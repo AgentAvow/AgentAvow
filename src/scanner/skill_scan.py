@@ -325,6 +325,14 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
             result.findings.extend(_scan_prose(
                 files[path], path, skip_frontmatter=path.lower().endswith("skill.md")))
 
+    # 2a'. pipe-to-shell in the SKILL.md body (#426): the package path's own rule and
+    # its precision (src/scanner/pipe_shell.py), not a second detector. The frontmatter
+    # is blanked: its description was read above.
+    skill_md_key = skill_md_path if files.get(skill_md_path) else next(
+        (k for k, v in files.items() if v and k.lower().endswith("skill.md")), None)
+    if skill_md:
+        result.findings.extend(_body_pipe_shell(skill_md, skill_md_key or skill_md_path))
+
     # 2b. encoded instructions in the skill's prose (SKILL.md, every other markdown /
     # text file it ships): decoded and read with the injection matcher.
     from src.scanner.encoded_instructions import Budget as _EncBudget
@@ -623,6 +631,19 @@ def _credential_findings(path: str, text: str, extern: dict[str, str] | None = N
             "secret:vendor_api_key",
         ))
     return out
+
+
+_FRONTMATTER_RE = re.compile(r"^\ufeff?---\s*\n.*?\n---\s*(?:\n|$)", re.S)
+
+
+def _body_pipe_shell(text: str, where: str) -> list:
+    """The package path's pipe-to-shell findings over a SKILL.md body, with the
+    frontmatter blanked (line numbers kept) so its description is not read twice."""
+    from src.scanner.pipe_shell import PIPE_TO_SHELL
+    m = _FRONTMATTER_RE.match(text)
+    if m:
+        text = "\n" * m.group(0).count("\n") + text[m.end():]
+    return [f for f in _scan_text(text, where) if f.name == PIPE_TO_SHELL]
 
 
 def _scan_text(text: str, where: str) -> list:
