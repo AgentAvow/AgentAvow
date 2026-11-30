@@ -188,12 +188,23 @@ def parse_frontmatter(text: str) -> dict:
     """Parse the leading ``---``-delimited YAML frontmatter of a SKILL.md into a
     dict. Minimal + dependency-free — handles ``key: value``, inline lists
     (``[a, b]`` / ``a, b``), and block lists (``  - a``). Returns {} if absent."""
-    m = re.match(r"^﻿?---\s*\n(.*?)\n---\s*(\n|$)", text, re.S)
+    return _parse_frontmatter(text)[0]
+
+
+def _parse_frontmatter(text: str) -> tuple[dict, dict[str, tuple[int, int]]]:
+    """:func:`parse_frontmatter` plus, per key, the ``(start, end)`` character span in
+    ``text`` of the line its final value was read from. The spans are what lets the body
+    check skip exactly the text the frontmatter check reads (:func:`_frontmatter_read_spans`)."""
+    m = re.match(r"^\ufeff?---\s*\n(.*?)\n---\s*(\n|$)", text, re.S)
     if not m:
-        return {}
+        return {}, {}
     out: dict = {}
+    spans: dict[str, tuple[int, int]] = {}
     cur_key: str | None = None
-    for raw in m.group(1).splitlines():
+    off = m.start(1)
+    for raw_end in m.group(1).splitlines(keepends=True):
+        start, off = off, off + len(raw_end)
+        raw = raw_end.rstrip("\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029")
         line = raw.rstrip()
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -211,7 +222,23 @@ def parse_frontmatter(text: str) -> dict:
                 out[cur_key] = []
             else:
                 out[cur_key] = val.strip("'\"")
-    return out
+            spans[cur_key] = (start, start + len(raw))
+    return out, spans
+
+
+# The frontmatter fields the always-loaded check in analyze_skill reads (as strings).
+_FRONTMATTER_READ_KEYS = ("name", "description")
+
+
+def _frontmatter_read_spans(text: str) -> list[tuple[int, int]]:
+    """The character spans of ``text`` the frontmatter check reads: the line each of
+    :data:`_FRONTMATTER_READ_KEYS` took its final string value from. Every other
+    character (other fields, folded or block-list continuation lines, an overwritten
+    duplicate key, comments, anything after the closing ``---``, a file with no
+    frontmatter) is read by the body check, so each line is checked exactly once."""
+    fm, spans = _parse_frontmatter(text)
+    return sorted(spans[k] for k in _FRONTMATTER_READ_KEYS
+                  if isinstance(fm.get(k), str) and k in spans)
 
 
 def _tool_list(raw) -> list[str]:
@@ -248,9 +275,10 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         h.update(b"\0")
     result.tree_digest = "sha256:" + h.hexdigest()
 
-    skill_md = files.get(skill_md_path) or next(
-        (v for k, v in files.items() if k.lower().endswith("skill.md")), None
-    )
+    # The primary SKILL.md: worked out once, the same truthiness for key and text.
+    skill_md_key = skill_md_path if files.get(skill_md_path) else next(
+        (k for k, v in files.items() if v and k.lower().endswith("skill.md")), None)
+    skill_md = files[skill_md_key] if skill_md_key else None
 
     # 1 + 2. SKILL.md manifest + always-loaded description
     if skill_md:
@@ -326,12 +354,10 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
                 files[path], path, skip_frontmatter=path.lower().endswith("skill.md")))
 
     # 2a'. pipe-to-shell in the SKILL.md body (#426): the package path's own rule and
-    # its precision (src/scanner/pipe_shell.py), not a second detector. The frontmatter
-    # is blanked: its description was read above.
-    skill_md_key = skill_md_path if files.get(skill_md_path) else next(
-        (k for k, v in files.items() if v and k.lower().endswith("skill.md")), None)
+    # its precision (src/scanner/pipe_shell.py), not a second detector. Only the lines
+    # the frontmatter check read above are blanked, so every line is read exactly once.
     if skill_md:
-        result.findings.extend(_body_pipe_shell(skill_md, skill_md_key or skill_md_path))
+        result.findings.extend(_body_pipe_shell(skill_md, skill_md_key))
 
     # 2b. encoded instructions in the skill's prose (SKILL.md, every other markdown /
     # text file it ships): decoded and read with the injection matcher.
@@ -633,17 +659,18 @@ def _credential_findings(path: str, text: str, extern: dict[str, str] | None = N
     return out
 
 
-_FRONTMATTER_RE = re.compile(r"^\ufeff?---\s*\n.*?\n---\s*(?:\n|$)", re.S)
-
-
 def _body_pipe_shell(text: str, where: str) -> list:
-    """The package path's pipe-to-shell findings over a SKILL.md body, with the
-    frontmatter blanked (line numbers kept) so its description is not read twice."""
+    """The package path's pipe-to-shell findings over every part of a SKILL.md the
+    frontmatter check does not read. Those spans are blanked in place (newlines kept,
+    so line numbers hold); nothing else is stripped."""
     from src.scanner.pipe_shell import PIPE_TO_SHELL
-    m = _FRONTMATTER_RE.match(text)
-    if m:
-        text = "\n" * m.group(0).count("\n") + text[m.end():]
-    return [f for f in _scan_text(text, where) if f.name == PIPE_TO_SHELL]
+    parts, pos = [], 0
+    for start, end in _frontmatter_read_spans(text):
+        parts.append(text[pos:start])
+        parts.append(re.sub(r"[^\n]", " ", text[start:end]))
+        pos = end
+    parts.append(text[pos:])
+    return [f for f in _scan_text("".join(parts), where) if f.name == PIPE_TO_SHELL]
 
 
 def _scan_text(text: str, where: str) -> list:
