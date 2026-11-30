@@ -185,7 +185,8 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
 _TERMS_CLAUSES: list[tuple[str, str]] = [
     ("1. Acceptance of Terms",
      'Effective October 9, 2026. By accessing or using AgentAvow (the "Service"), you '
-     "agree to be bound by these Terms of Service. If you do not agree, do not use the Service."),
+     "agree to be bound by these Terms of Service. If you do not agree, do not use the Service. "
+     "AgentAvow is operated by Kenneth Ives-Halperin (Kenne Ives), a sole proprietor."),
     ("2. The Service",
      "AgentAvow scans tools, MCP servers, and packages and produces a signed, verifiable "
      "safety score. Checking is free and requires no account. An account is needed only "
