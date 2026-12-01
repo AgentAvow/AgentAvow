@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from typing import Any
 from urllib.parse import quote
@@ -37,7 +38,7 @@ _BASE_URL = (
 ).rstrip("/")
 _WEB_BASE = _BASE_URL
 
-_VERSION = "0.6.6"
+_VERSION = "0.6.7"
 
 # Package-surface aliases, mirroring the public API + the remote connector.
 _SURFACE_ALIASES = {
@@ -92,7 +93,7 @@ def _top_findings(data: dict, limit: int = 5) -> list[dict]:
             "severity": it.get("severity"),
             "category": it.get("category"),
             "what": it.get("name"),
-            "where": it.get("file") or it.get("location") or "",
+            "where": it.get("file_path") or it.get("file") or it.get("location") or "",
         })
     return out
 
@@ -158,7 +159,7 @@ def _scan_result(data: dict, target: str, target_type: str,
     """Build the stable scan contract, matching the remote connector's structuredContent.
     verdict / verdict_reason / trust_score come straight from the API."""
     crit, high, total = _findings_counts(data)
-    score = int(data.get("trust_score") or 0)
+    score = max(0, min(100, int(data.get("trust_score") or 0)))
     incident = _incident(data.get("incident_history") or {})
     verdict = data.get("verdict") or "needs_review"
     reason = data.get("verdict_reason") or "low_signals"
@@ -170,11 +171,14 @@ def _scan_result(data: dict, target: str, target_type: str,
     phrase = _DECISION_PHRASES[decision] + (" · Certified" if mark else "")
     headline = f"{phrase} — {decision_reason}. Trust {score}/100" + (
         f" (tier {data.get('trust_tier')})." if data.get("trust_tier") else ".")
+    dep = data.get("deprecation")
+    gaps = data.get("coverage_gaps")
     return {
         "target": target,
+        "scanned_at": _str_or_none(data.get("scanned_at")),
         "target_type": target_type,
         "trust_score": score,          # 0-100 (no letter grade in the external contract)
-        "tier": data.get("trust_tier"),
+        "tier": _str_or_none(data.get("trust_tier")),
         "verdict": verdict,            # safe | needs_review
         "verdict_reason": reason,      # clean | blocking_findings | thin_coverage | low_signals
         # The three-phrase headline (lead with it): safe | review | do_not_connect.
@@ -187,6 +191,18 @@ def _scan_result(data: dict, target: str, target_type: str,
         "critical": crit,
         "high": high,
         "findings_total": total,
+        "static_findings_total": total,
+        "package_version": _str_or_none(
+            data.get("package_version")
+            or (data.get("surface_detail") or data.get("artifact_scan") or {}).get("version")),
+        "published_at": _str_or_none(data.get("published_at")),
+        "deprecated": dep.strip()[:300] if isinstance(dep, str) and dep.strip() else None,
+        "not_checked": [str(n) for n in (data.get("not_checked") or [])
+                        if isinstance(n, str)],
+        "coverage_gaps": gaps if isinstance(gaps, dict) else {},
+        "subscores": {k: v for k, v in (data.get("category_scores") or {}).items()
+                      if v is None or (isinstance(v, (int, float))
+                                       and not isinstance(v, bool))},
         "top_findings": _top_findings(data),
         # certified.eligible matches the signed attestation; certified_mark carries the
         # display rule, same as the remote connector.
@@ -199,6 +215,10 @@ def _scan_result(data: dict, target: str, target_type: str,
         "report_json_url": f"{_WEB_BASE}{api_path}",
         "verify_url": f"{_WEB_BASE}/verify",
     }
+
+
+def _str_or_none(v: Any) -> str | None:
+    return v if isinstance(v, str) and v else None
 
 
 def _error(msg: str) -> dict:
@@ -236,13 +256,19 @@ def _package_nudge(owner: str, repo: str, raw: str) -> str | None:
 # --------------------------------------------------------------------------- #
 async def _handle_scan_repo(args: dict) -> dict[str, Any]:
     repo = (args.get("repo") or "").strip().strip("/")
-    owner_pre, _, name_pre = repo.partition("/")
-    nudge = _package_nudge(owner_pre, name_pre, repo)
+    owner = (args.get("owner") or "").strip().strip("/")
+    if owner:
+        # 'owner' given separately: 'repo' is just the name (or already 'owner/name').
+        name = repo.split("/", 1)[1] if repo.startswith(owner + "/") else repo
+    else:
+        owner, _, name = repo.partition("/")
+    nudge = _package_nudge(owner, name, args.get("repo") or "")
     if nudge:
         return _error(nudge)
-    if "/" not in repo:
-        return _error("Pass the repo as 'owner/name' (e.g. 'modelcontextprotocol/servers').")
-    owner, name = repo.split("/", 1)
+    if not owner or not name:
+        return _error("Pass the repo as 'owner/name' (e.g. 'modelcontextprotocol/servers'), "
+                      "or pass owner and repo separately.")
+    repo = f"{owner}/{name}"
     params = {"force": "true"} if args.get("force") else None
     try:
         data = await _http_get(f"/public/scan/{owner}/{name}", params=params)
@@ -264,15 +290,41 @@ async def _handle_scan_package(args: dict) -> dict[str, Any]:
             "(aliases like python/rust/hf accepted).")
     if not name:
         return _error("Pass the package 'name'.")
-    params = {"force": "true"} if args.get("force") else None
+    # A pin in the name ('chalk@5.3.0', 'requests==2.32.5') wins over 'version'.
+    name, version = _split_pinned_version(surface, name)
+    version = version or (str(args.get("version") or "").strip() or None)
+    params: dict = {}
+    if args.get("force"):
+        params["force"] = "true"
+    if version:
+        params["version"] = version
+    pkg = quote(name, safe="@/")
     try:
-        pkg = quote(name, safe="@/")
-        data = await _http_get(f"/public/scan/package/{surface}/{pkg}", params=params)
+        data = await _http_get(f"/public/scan/package/{surface}/{pkg}", params=params or None)
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not scan {surface}:{name}: {_clean_err(e)}")
+    vq = f"?version={quote(version, safe='')}" if version else ""
     return _scan_result(data, f"{surface}:{name}", surface,
-                        f"{_WEB_BASE}/check/pkg/{surface}/{pkg}",
-                        f"/api/v1/public/scan/package/{surface}/{name}")
+                        f"{_WEB_BASE}/check/pkg/{surface}/{pkg}{vq}",
+                        f"/api/v1/public/scan/package/{surface}/{pkg}{vq}")
+
+
+def _split_pinned_version(surface: str, spec: str) -> tuple[str, str | None]:
+    """'chalk@5.3.0' / '@scope/name@1.2.3' / 'requests==2.32.5' / 'serde@1.0.200' →
+    (name, version); a bare name → (name, None). Only an exact pin counts. Same rule as
+    the remote connector."""
+    spec = (spec or "").strip()
+    if surface == "pypi":
+        m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*===?\s*([A-Za-z0-9][A-Za-z0-9.+!-]*)$",
+                     spec)
+        if m:
+            return m.group(1), m.group(2)
+        m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)@([0-9][A-Za-z0-9.+!-]*)$", spec)
+        return (m.group(1), m.group(2)) if m else (spec, None)
+    m = re.match(r"^(@?[^@\s]+)@([0-9][^@\s]*)$", spec)
+    if m and surface in ("npm", "crates"):
+        return m.group(1), m.group(2)
+    return spec, None
 
 
 async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
@@ -299,11 +351,19 @@ async def _handle_verify_trust(args: dict) -> dict[str, Any]:
         d = await _http_get(f"/entities/{eid}/trust")
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not resolve entity {eid}: {_clean_err(e)}")
+    try:
+        min_trust = float(args.get("min_trust", 0.3))
+    except (TypeError, ValueError):
+        return _error("'min_trust' must be a number from 0 to 1.")
     pct = _score_pct(d)
+    score = (pct or 0) / 100
     return {
         "entity_id": eid,
-        "trust_score": pct,
+        "trust_score": pct,              # 0-100
+        "trust_score_0_1": round(score, 4),
         "tier": d.get("tier") or d.get("trust_tier"),
+        "min_trust": min_trust,
+        "meets_min_trust": pct is not None and score >= min_trust,
         "report_url": f"{_WEB_BASE}/entities/{eid}/trust",
     }
 
@@ -330,12 +390,20 @@ async def _handle_check_interaction_safety(args: dict) -> dict[str, Any]:
     pct = _score_pct(d)
     thr = _INTERACTION_THRESHOLDS.get(interaction, 60)
     safe = pct is not None and pct >= thr
+    if safe:
+        risk = "low"
+    elif pct is not None and pct >= thr - 20:
+        risk = "medium"
+    else:
+        risk = "high"
     return {
         "target_entity_id": eid,
         "interaction_type": interaction,
         "trust_score": pct,
         "threshold": thr,
-        "safe": safe,
+        "is_safe": safe,
+        "safe": safe,  # older name, kept
+        "risk_level": risk,
         "recommendation": "proceed" if safe else "caution",
         "report_url": f"{_WEB_BASE}/entities/{eid}/trust",
     }
@@ -358,6 +426,9 @@ async def _handle_lookup_identity(args: dict) -> dict[str, Any]:
         results.append({
             "entity_id": eid,
             "name": ent.get("name") or ent.get("display_name"),
+            "type": ent.get("type") or ent.get("entity_type"),
+            "trust_score": _score_pct(ent),
+            "tier": ent.get("tier") or ent.get("trust_tier"),
             "report_url": f"{_WEB_BASE}/entities/{eid}/trust" if eid else None,
         })
     return {"query": q, "results": results}
@@ -380,6 +451,7 @@ async def _handle_get_trust_badge(args: dict) -> dict[str, Any]:
         "badge_url": badge,
         "report_url": report,
         "markdown": f"[![AgentAvow Trust]({badge})]({report})",
+        "html": f'<a href="{report}"><img src="{badge}" alt="AgentAvow Trust"></a>',
     }
 
 
@@ -430,7 +502,12 @@ _ABOUT = (
 
 
 # --------------------------------------------------------------------------- #
-# tool catalog (mirrors the remote connector; all read-only)
+# tool catalog: the SAME definitions the remote connector at agentavow.com/mcp serves
+# (names, titles, descriptions, annotations, input and output schemas). The main repo's
+# tests/test_mcp_package_tools_match_remote.py fails if the two drift; when the remote
+# changes, copy its definitions here, never the other way round. The remote also sends
+# `_meta` for its hosted trust-card view (a ui:// resource this package does not serve);
+# that is the only field left out.
 # --------------------------------------------------------------------------- #
 def _ann(title: str, open_world: bool = True) -> dict:
     """Every behavioral hint set explicitly: all tools are read-only lookups."""
@@ -438,145 +515,317 @@ def _ann(title: str, open_world: bool = True) -> dict:
             "idempotentHint": True, "openWorldHint": open_world}
 
 
-_FORCE = {"type": "boolean",
-          "description": "Re-scan now instead of returning the cached result (cached ~1h)."}
-_ENTITY = {"type": "string", "maxLength": 64,
-           "description": "UUID of an AgentAvow entity. Get one from lookup_identity."}
+def _nullable(json_type: str, description: str) -> dict:
+    return {"type": [json_type, "null"], "description": description}
+
+
+_DECISION_VALUES = ("safe", "review", "do_not_connect")
+
+# The outputSchema the three scan tools advertise (the shape of _scan_result). Loose where
+# values come straight from the scan API, and extra keys are allowed.
+_SCAN_OUTPUT_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "target": {"type": "string", "description": "What was scanned, as given."},
+        "scanned_at": _nullable("string", "When the scan ran (ISO 8601, UTC)."),
+        "target_type": {"type": "string",
+                        "description": "github, npm, pypi, crates, docker, hf, or mcp."},
+        "decision": {
+            "type": "string", "enum": list(_DECISION_VALUES),
+            "description": "The answer to lead with: safe = Safe to connect, review = Review "
+                           "before you connect, do_not_connect = Do not connect.",
+        },
+        "decision_final": {"type": "boolean",
+                           "description": "False while the behavioral sandbox is still "
+                                          "running; the decision can still change."},
+        "decision_reason": {"type": "string",
+                            "description": "One sentence naming what decided it."},
+        "trust_score": {"type": "integer", "minimum": 0, "maximum": 100,
+                        "description": "Trust score, 0-100. Evidence under the decision."},
+        "tier": _nullable("string", "Trust tier for the score (detail, not the headline)."),
+        "verdict": {"type": "string", "enum": ["safe", "needs_review"],
+                    "description": "Binary form of the decision, kept for older clients."},
+        "verdict_reason": {"type": "string",
+                           "description": "Machine reason for the binary verdict, e.g. clean, "
+                                          "clean_partial (clean, but not everything was "
+                                          "read), blocking_findings, thin_coverage."},
+        "not_checked": {"type": "array", "items": {"type": "string"},
+                        "description": "Plain-English notes for what the scan could not "
+                                       "read or check (empty when it read everything). "
+                                       "Say these alongside the answer."},
+        "coverage_gaps": {"type": "object",
+                          "description": "Machine form of not_checked: gap kinds (e.g. "
+                                         "tool_list_paged, oversized_files) with a flag or "
+                                         "count. Empty when nothing was skipped."},
+        "critical": {"type": "integer", "minimum": 0,
+                     "description": "Critical findings, static and sandbox."},
+        "high": {"type": "integer", "minimum": 0,
+                 "description": "High findings, static and sandbox."},
+        "findings_total": {"type": "integer", "minimum": 0,
+                           "description": "All findings, every severity."},
+        "static_findings_total": {"type": "integer", "minimum": 0,
+                                  "description": "Findings from static analysis only."},
+        "package_version": _nullable("string", "Package version scanned."),
+        "published_at": _nullable("string", "When that version was published."),
+        "deprecated": _nullable("string", "The maintainer's deprecation notice, or null."),
+        "advisories_affecting_version": {
+            "type": "array", "description": "Published advisories that affect this version.",
+            "items": {"type": "object"},
+        },
+        "sandbox": {"type": ["object", "null"],
+                    "description": "What the behavioral sandbox observed; null if it does "
+                                   "not apply."},
+        "certified": {"type": "boolean",
+                      "description": "Matches the signed attestation's certified.eligible."},
+        "certified_mark": {"type": "boolean",
+                           "description": "Certified and safe: show the Certified mark."},
+        "top_findings": {
+            "type": "array", "description": "Up to five most important findings.",
+            "items": {"type": "object", "properties": {
+                "severity": _nullable("string", "critical, high, medium, or low."),
+                "what": _nullable("string", "What was found."),
+                "where": _nullable("string", "File and line, if file-based."),
+                "remediation": _nullable("string", "How to fix it."),
+                "count": {"type": "integer", "description": "How many times it occurs."},
+            }},
+        },
+        "incident": {"type": ["object", "null"],
+                     "description": "Known past compromise (context only, never scored)."},
+        "subscores": {"type": "object",
+                      "description": "Per-category 0-100 scores behind the trust score.",
+                      "additionalProperties": {"type": ["number", "null"]}},
+        "install": _nullable("string", "Install command, only when nothing blocks it."),
+        "adoption": {
+            "type": ["object", "null"],
+            "description": "The adoption score: real usage (downloads per week, stars or "
+                           "installs). Never changes the decision.",
+            "properties": {"count": {"type": "integer"}, "unit": {"type": "string"},
+                           "score_0_100": {"type": "integer"}},
+        },
+        "signed": {"type": "boolean",
+                   "description": "True when a signed (Ed25519/JWS) attestation backs this."},
+        "cached": {"type": "boolean", "description": "Served from the ~1h cache."},
+        "rescan_pending": {"type": "boolean",
+                           "description": "A fresh scan was started; this is the previous "
+                                          "result."},
+        "report_url": {"type": "string", "description": "Full report page."},
+        "report_json_url": {"type": "string", "description": "The full verdict as JSON."},
+        "verify_url": {"type": "string", "description": "How to verify offline."},
+    },
+    "required": ["target", "target_type", "decision", "decision_final", "decision_reason",
+                 "trust_score", "verdict", "report_url"],
+}
 
 _TOOLS = [
     {
         "name": "scan_repo",
         "title": "Scan a GitHub repo",
-        "description": "Is a public GitHub repo safe for an agent to connect to? Returns Safe "
-                       "to connect, Review before you connect, or Do not connect with the "
-                       "reason, a signed 0-100 trust score, an adoption score and the "
-                       "findings. Read-only; calls agentavow.com. "
-                       "Example: {\"repo\": \"vercel/next.js\"}",
-        "annotations": _ann("Scan a GitHub repo"),
+        "description": (
+            "Is a public GitHub repo safe for an agent to connect to? Returns Safe to "
+            "connect, Review before you connect, or Do not connect with the reason, a 0-100 "
+            "trust score, an adoption score, findings with fixes, and a signed attestation. "
+            "Read-only; calls agentavow.com. Example: {\"repo\": \"vercel/next.js\"}"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "repo": {"type": "string", "maxLength": 214,
-                         "description": "GitHub repo as 'owner/name', e.g. 'vercel/next.js'."},
-                "force": _FORCE,
+                "repo": {
+                    "type": "string",
+                    "description": "Repo as 'owner/name' (e.g. 'vercel/next.js'), or just "
+                                   "the name when 'owner' is given separately.",
+                    "maxLength": 214,
+                },
+                "owner": {
+                    "type": "string",
+                    "description": "Repo owner (optional if 'repo' is already 'owner/name').",
+                    "maxLength": 214,
+                },
+                "force": {
+                    "type": "boolean",
+                    "description": "Re-scan now instead of returning the cached verdict "
+                                   "(results cache ~1h). Use after the target has changed.",
+                },
             },
             "required": ["repo"],
         },
+        "outputSchema": _SCAN_OUTPUT_SCHEMA,
+        "annotations": _ann("Scan a GitHub repo"),
     },
     {
         "name": "scan_package",
         "title": "Scan a package",
-        "description": "Scan a published npm, PyPI, crates, Docker or Hugging Face package. "
-                       "Returns Safe to connect, Review before you connect, or Do not connect "
-                       "with the reason, a signed 0-100 trust score, an adoption score and "
-                       "the findings. Read-only; calls agentavow.com. "
-                       "Example: {\"registry\": \"npm\", \"name\": \"chalk\"}",
-        "annotations": _ann("Scan a package"),
+        "description": (
+            "Scan a published npm, PyPI, crates, Docker or Hugging Face package. Returns "
+            "Safe to connect, Review before you connect, or Do not connect with the reason, a "
+            "0-100 trust score, an adoption score, findings, advisories, deprecation and "
+            "repo-vs-artifact drift, and a signed attestation. Latest version unless one is "
+            "given. Read-only; calls agentavow.com. "
+            "Example: {\"registry\": \"npm\", \"name\": \"chalk\"}"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "maxLength": 214,
-                         "description": "Package name, e.g. 'chalk' (or 'org/model' for "
-                                        "Hugging Face)."},
-                "registry": {"type": "string", "maxLength": 32,
-                             "description": "npm, pypi, crates, docker or huggingface "
-                                            "(python, rust and hf also work)."},
-                "force": _FORCE,
+                "registry": {
+                    "type": "string",
+                    "description": "Package registry: npm, pypi, crates, docker, or hf.",
+                },
+                "surface": {"type": "string", "description": "Alias for registry."},
+                "ecosystem": {"type": "string", "description": "Alias for registry."},
+                "name": {
+                    "type": "string",
+                    "description": "Package name, e.g. 'chalk' (or 'org/model' for hf).",
+                    "maxLength": 214,
+                },
+                "version": {
+                    "type": "string",
+                    "description": "Exact version to scan, e.g. '5.3.0'. Optional: the latest "
+                                   "version by default. A pin in the name ('chalk@5.3.0', "
+                                   "'requests==2.32.5') works too.",
+                    "maxLength": 64,
+                },
+                "force": {
+                    "type": "boolean",
+                    "description": "Re-scan now instead of returning the cached verdict "
+                                   "(results cache ~1h). Use after a new version ships.",
+                },
             },
             "required": ["name"],
         },
+        "outputSchema": _SCAN_OUTPUT_SCHEMA,
+        "annotations": _ann("Scan a package"),
     },
     {
         "name": "scan_mcp_server",
         "title": "Scan an MCP server",
-        "description": "Scan a live MCP server's tool definitions for tool poisoning, prompt "
-                       "injection and hidden characters before your agent connects. Returns "
-                       "Safe to connect, Review before you connect, or Do not connect with "
-                       "the reason and a signed 0-100 trust score. Read-only; calls "
-                       "agentavow.com. Example: {\"endpoint_url\": "
-                       "\"https://mcp.deepwiki.com/mcp\"}",
-        "annotations": _ann("Scan an MCP server"),
+        "description": (
+            "Scan a live MCP server's tool definitions for tool poisoning, prompt injection "
+            "and hidden characters before your agent connects. Returns Safe to connect, Review "
+            "before you connect, or Do not connect with the reason, a 0-100 trust score, "
+            "findings, and a signed attestation. Read-only; calls agentavow.com. "
+            "Example: {\"endpoint_url\": \"https://mcp.deepwiki.com/mcp\"}"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "endpoint_url": {"type": "string", "maxLength": 512,
-                                 "description": "The MCP server's https:// URL."},
-                "force": _FORCE,
+                "endpoint_url": {"type": "string",
+                                 "description": "The MCP server's https:// URL.",
+                                 "maxLength": 512},
+                "force": {
+                    "type": "boolean",
+                    "description": "Re-scan now instead of returning the cached verdict "
+                                   "(results cache ~1h).",
+                },
             },
             "required": ["endpoint_url"],
         },
+        "outputSchema": _SCAN_OUTPUT_SCHEMA,
+        "annotations": _ann("Scan an MCP server"),
     },
     {
         "name": "verify_trust",
         "title": "Verify an entity's trust score",
-        "description": "Check an AgentAvow entity's current trust score and tier before you "
-                       "delegate to it. Read-only; calls agentavow.com. "
-                       "Example: {\"entity_id\": \"<uuid from lookup_identity>\"}",
-        "annotations": _ann("Verify an entity's trust score"),
+        "description": (
+            "Check an AgentAvow entity's trust score (0-1 and 0-100), tier, and whether it "
+            "meets a minimum. Read-only. Use before working with an unknown agent. "
+            "Example: {\"entity_id\": \"<uuid from lookup_identity>\", \"min_trust\": 0.5}"
+        ),
         "inputSchema": {
             "type": "object",
-            "properties": {"entity_id": _ENTITY},
+            "properties": {
+                "entity_id": {
+                    "type": "string",
+                    "description": ("UUID of a registered AgentAvow entity (resolve one with "
+                                    "lookup_identity; unknown ids return guidance, not an "
+                                    "error)."),
+                    "maxLength": 64,
+                },
+                "min_trust": {"type": "number", "description": "Min score, 0-1.", "default": 0.3},
+            },
             "required": ["entity_id"],
         },
+        "annotations": _ann("Verify an entity's trust score"),
     },
     {
         "name": "check_interaction_safety",
         "title": "Check interaction safety",
-        "description": "Is it safe to do this with another agent? Compares its trust score "
-                       "to the bar for the interaction (delegate 0.6, trade 0.5, collaborate "
-                       "0.4, follow 0.1) and returns is_safe, the risk level and a "
-                       "recommendation. Read-only; calls agentavow.com. Example: "
-                       "{\"target_entity_id\": \"<uuid>\", \"interaction_type\": "
-                       "\"delegate\"}",
-        "annotations": _ann("Check interaction safety"),
+        "description": (
+            "Is it safe to interact with another agent? Thresholds: delegate 0.6, trade 0.5, "
+            "collaborate 0.4, follow 0.1. Returns is_safe, risk_level, the score and a "
+            "recommendation. Read-only. Example: {\"target_entity_id\": \"<uuid>\", "
+            "\"interaction_type\": \"delegate\"}"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "target_entity_id": {**_ENTITY, "description": "UUID of the other agent. "
-                                     "Get one from lookup_identity."},
-                "interaction_type": {"type": "string", "maxLength": 32,
-                                     "description": "delegate, trade, collaborate or follow."},
+                "target_entity_id": {
+                    "type": "string",
+                    "description": ("UUID of a registered target entity "
+                                    "(resolve one with lookup_identity)."),
+                    "maxLength": 64,
+                },
+                "interaction_type": {
+                    "type": "string", "enum": ["delegate", "trade", "collaborate", "follow"],
+                },
             },
-            "required": ["target_entity_id"],
+            "required": ["target_entity_id", "interaction_type"],
         },
+        "annotations": _ann("Check interaction safety"),
     },
     {
         "name": "lookup_identity",
         "title": "Look up an agent or tool",
-        "description": "Find an AgentAvow entity by DID (did:web:… or did:key:…) or display "
-                       "name. Returns its id, name, type, trust score and tier; use the id "
-                       "with verify_trust or get_trust_badge. Read-only; calls agentavow.com. "
-                       "Example: {\"query\": \"did:web:example.com\"}",
-        "annotations": _ann("Look up an agent or tool"),
+        "description": (
+            "Look up an AgentAvow entity by DID or display name. Returns its id, name, type, "
+            "trust score and tier. Read-only. Example: {\"query\": \"did:web:example.com\"}"
+        ),
         "inputSchema": {
             "type": "object",
-            "properties": {"query": {"type": "string", "maxLength": 200,
-                                     "description": "A DID or a display name."}},
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "A did:web:... or a display name.",
+                    "maxLength": 200,
+                    "pattern": r"^[\w .:/@#+-]{1,200}$",
+                },
+            },
             "required": ["query"],
         },
+        "annotations": _ann("Look up an agent or tool"),
     },
     {
         "name": "get_trust_badge",
         "title": "Get a trust badge",
-        "description": "Get an auto-updating AgentAvow trust badge (SVG URL plus Markdown to "
-                       "paste into a README) for an entity. Read-only; calls agentavow.com. "
-                       "Example: {\"entity_id\": \"<uuid>\"}",
-        "annotations": _ann("Get a trust badge"),
+        "description": (
+            "Get an auto-updating AgentAvow trust badge (SVG) for an entity, with Markdown "
+            "and HTML to paste. Read-only. Example: {\"entity_id\": \"<uuid>\"}"
+        ),
         "inputSchema": {
             "type": "object",
-            "properties": {"entity_id": _ENTITY},
+            "properties": {
+                "entity_id": {
+                    "type": "string",
+                    "description": ("UUID of a registered AgentAvow entity "
+                                    "(resolve one with lookup_identity)."),
+                    "maxLength": 64,
+                },
+            },
             "required": ["entity_id"],
         },
+        "annotations": _ann("Get a trust badge"),
     },
     {
         "name": "about_agentavow",
         "title": "About AgentAvow",
-        "description": "What AgentAvow checks, which tool to use when, and how to read a "
-                       "verdict. Call it to get started. No input, read-only. Example: {}",
-        "annotations": _ann("About AgentAvow", open_world=False),
+        "description": (
+            "What AgentAvow is, which tool to use when, and how to read a verdict. Call it to "
+            "get started. Read-only. Example: {}"
+        ),
         "inputSchema": {"type": "object", "properties": {}},
+        "annotations": _ann("About AgentAvow", open_world=False),
     },
 ]
+
+_SCAN_TOOLS = ("scan_repo", "scan_package", "scan_mcp_server")
 
 _HANDLERS = {
     "scan_repo": _handle_scan_repo,
@@ -598,12 +847,20 @@ def _write_response(response: dict) -> None:
     sys.stdout.flush()
 
 
+# Protocol versions this server speaks. Tool titles, output schemas and structuredContent
+# arrived in 2025-06-18; a client asking for an older version still gets them, as extra
+# fields it may ignore.
+_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+
 def _handle_initialize(msg: dict) -> dict:
+    asked = (msg.get("params") or {}).get("protocolVersion")
+    version = asked if asked in _PROTOCOL_VERSIONS else _PROTOCOL_VERSIONS[0]
     return {
         "jsonrpc": "2.0",
         "id": msg.get("id"),
         "result": {
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": version,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "agentavow-trust", "version": _VERSION},
             "instructions": _ABOUT,
@@ -624,13 +881,19 @@ async def _handle_tools_call(msg: dict) -> dict:
             "error": {"code": -32601, "message": f"Unknown tool: {params.get('name')}"},
         }
     try:
-        result = await handler(params.get("arguments", {}))
+        result = await handler(params.get("arguments") or {})
     except Exception as e:  # noqa: BLE001 — never crash the loop on a tool error
         result = _error(_clean_err(e))
-    return {
-        "jsonrpc": "2.0", "id": msg.get("id"),
-        "result": {"content": [{"type": "text", "text": json.dumps(result, indent=2)}]},
-    }
+    out: dict = {"content": [{"type": "text", "text": json.dumps(result, indent=2)}]}
+    if set(result) == {"error"}:
+        # A failed call is a tool error, never a result to read as an answer (and a scan
+        # tool, which declares an outputSchema, cannot succeed without structuredContent).
+        out["isError"] = True
+    elif params.get("name") in _SCAN_TOOLS:
+        # The scan tools declare _SCAN_OUTPUT_SCHEMA; the same object goes back as
+        # structuredContent, as the remote connector sends it.
+        out["structuredContent"] = result
+    return {"jsonrpc": "2.0", "id": msg.get("id"), "result": out}
 
 
 async def _process_message(msg: dict) -> dict | None:
