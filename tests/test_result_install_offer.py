@@ -32,7 +32,7 @@ def test_offer_sits_directly_under_the_answer_on_every_result():
 
 def test_offer_copies_and_emails_count_as_the_claude_code_ctas():
     offer = (REBRAND / "components" / "InstallOffer.tsx").read_text()
-    assert 'placement="answer_offer"' in offer
+    assert "placement = 'answer_offer'" in offer
     assert "<PluginLines " in offer and "<EmailSetup " in offer
     assert "Get this answer every time Claude Code adds a server." in offer
     # Wording per answer: Review doesn't claim to stay quiet.

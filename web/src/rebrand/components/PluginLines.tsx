@@ -36,7 +36,7 @@ function selectNode(el: HTMLElement | null): void {
   }
 }
 
-export function PluginLines({ id, placement, onCopied, onSelectionCopy }: {
+export function PluginLines({ id, placement, onCopied, onSelectionCopy, side = false }: {
   /** the id of the lines' element (unique on the page), for the manual-copy fallback */
   id: string
   placement?: CtaPlacement
@@ -44,6 +44,8 @@ export function PluginLines({ id, placement, onCopied, onSelectionCopy }: {
   onCopied?: () => void
   /** after any copy by hand from the block */
   onSelectionCopy?: () => void
+  /** on computers (md and up), the button sits beside the lines instead of under them */
+  side?: boolean
 }) {
   const [done, setDone] = useState(false)
   const [manual, setManual] = useState(false)
@@ -64,8 +66,8 @@ export function PluginLines({ id, placement, onCopied, onSelectionCopy }: {
     onSelectionCopy?.()
   }
   return (
-    <div onCopy={selectionCopied} className="p-2 bg-background border border-border rounded-[14px]">
-      <div id={id} className="px-2.5 py-2 grid gap-1.5">
+    <div onCopy={selectionCopied} className={`p-2 bg-background border border-border rounded-[14px] ${side ? 'md:flex md:flex-wrap md:items-center md:gap-x-2.5' : ''}`}>
+      <div id={id} className={`px-2.5 py-2 grid gap-1.5 ${side ? 'md:flex-1 md:min-w-0' : ''}`}>
         {PLUGIN_LINES.map((line) => (
           <code key={line} className="block font-mono text-[14.5px] text-text [overflow-wrap:anywhere]">{line}</code>
         ))}
@@ -73,13 +75,13 @@ export function PluginLines({ id, placement, onCopied, onSelectionCopy }: {
       <button
         type="button"
         onClick={copy}
-        className={`mt-1 w-full text-[14.5px] font-semibold px-4 py-[10px] rounded-[10px] ${done ? 'bg-surface-hover text-success' : 'text-white bg-gradient-to-r from-primary to-primary-dark'}`}
+        className={`mt-1 w-full text-[14.5px] font-semibold px-4 py-[10px] rounded-[10px] ${side ? 'md:mt-0 md:w-auto md:px-5 md:py-3 md:whitespace-nowrap' : ''} ${done ? 'bg-surface-hover text-success' : 'text-white bg-gradient-to-r from-primary to-primary-dark'}`}
       >
         {done ? 'Copied both lines' : 'Copy both lines'}
       </button>
       <span role="status" aria-live="polite" className="sr-only">{done ? 'Copied both lines' : ''}</span>
       {manual && (
-        <p role="status" className="px-2.5 pt-1.5 pb-1 text-[12.5px] text-text-muted">
+        <p role="status" className={`px-2.5 pt-1.5 pb-1 text-[12.5px] text-text-muted ${side ? 'md:basis-full' : ''}`}>
           This browser blocked the copy button. The lines are selected: press and hold (or Cmd/Ctrl+C) to copy them.
         </p>
       )}
