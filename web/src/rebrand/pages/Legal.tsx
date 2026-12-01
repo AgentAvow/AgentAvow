@@ -20,7 +20,7 @@ const SECTIONS = [
 interface Clause { h: string; body?: React.ReactNode; html?: string }
 
 const TERMS: Clause[] = [
-  { h: '1. Acceptance of Terms', body: 'Effective October 9, 2026. By accessing or using AgentAvow (the "Service"), you agree to be bound by these Terms of Service. If you do not agree, do not use the Service.' },
+  { h: '1. Acceptance of Terms', body: 'Effective October 9, 2026. By accessing or using AgentAvow (the "Service"), you agree to be bound by these Terms of Service. If you do not agree, do not use the Service. AgentAvow is operated by Kenneth Ives-Halperin (Kenne Ives), a sole proprietor.' },
   { h: '2. The Service', body: 'AgentAvow scans tools, MCP servers, and packages and produces a signed, verifiable safety score. Checking is free and requires no account. An account is needed only for watch/alerts, API keys, and claiming repositories you own.' },
   { h: '3. Eligibility', body: 'You must be at least 13 years of age (16 in the European Economic Area) to create an account. By registering, you represent that you meet this requirement.' },
   { h: '4. Accounts', body: (<ul className="list-disc pl-5 space-y-1 mt-1"><li>Provide accurate information when creating an account.</li><li>You are responsible for keeping your credentials and API keys secure.</li><li>Do not create accounts for spamming, impersonation, or abuse.</li><li>We may suspend or terminate accounts that violate these Terms.</li></ul>) },
