@@ -115,6 +115,17 @@ def test_verify_treats_hasher_value_error_as_no_match(monkeypatch):
     assert verify_password("Str0ngP@ss", "$2b$04$whatever") is False
 
 
+def test_verify_treats_unknown_stored_hash_as_no_match(monkeypatch):
+    from pwdlib.exceptions import UnknownHashError
+
+    class Boom:
+        def verify(self, plain, h):
+            raise UnknownHashError(h)
+
+    monkeypatch.setattr(auth_service, "_pwd_hasher", Boom())
+    assert verify_password("Str0ngP@ss", "not-a-known-hash") is False
+
+
 # --- Schemas ---
 
 

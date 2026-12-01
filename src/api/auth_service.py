@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 from pwdlib import PasswordHash
+from pwdlib.exceptions import PwdlibError
 from pwdlib.hashers.bcrypt import BcryptHasher
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -63,7 +64,7 @@ def verify_password(plain: str, hashed: str) -> bool:
         matched = _pwd_hasher.verify(
             _TIMING_DUMMY_PASSWORD if too_long else plain, hashed,
         )
-    except ValueError:
+    except (ValueError, PwdlibError):
         # Defensive: the hasher rejected the input or the stored hash.
         # Treat it as a failed check, never a 500.
         logger.warning("Password check failed inside the hasher; treated as no match")
