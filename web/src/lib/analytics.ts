@@ -162,8 +162,15 @@ export function trackResultView(): void {
   trackEvent('result_view', currentPath())
 }
 
-export function trackCta(destination: CtaDestination): void {
-  trackEvent('cta_click', currentPath(), destination)
+/**
+ * Where on a page a CTA sits, sent as `metadata.placement` when the page has more than
+ * one place for the same action (the result page's offer under the answer, and its
+ * next-steps chooser). The event's page path already says which page it was.
+ */
+export type CtaPlacement = 'answer_offer' | 'next_steps'
+
+export function trackCta(destination: CtaDestination, placement?: CtaPlacement): void {
+  trackEvent('cta_click', currentPath(), destination, placement ? { placement } : undefined)
 }
 
 export function trackBadgeCopied(format: BadgeFormat): void {
@@ -179,17 +186,23 @@ export function trackContactSubmit(): void {
  * The selection itself is not sent.
  */
 export function trackPluginCommandCopy(): void {
+  trackPluginCommandCopyAt()
+}
+
+/** trackPluginCommandCopy, tagged with where the text sits. (A separate function so the
+ * untagged one stays safe to pass straight to onCopy, which hands it the event.) */
+export function trackPluginCommandCopyAt(placement?: CtaPlacement): void {
   try {
-    if (PLUGIN_COMMAND.test(String(window.getSelection()))) trackCta('copy_plugin_cmd')
+    if (PLUGIN_COMMAND.test(String(window.getSelection()))) trackCta('copy_plugin_cmd', placement)
   } catch {
     // Silently ignore
   }
 }
 
 /** Same as trackPluginCommandCopy, for a copy button: checks the copied text instead of the selection. */
-export function trackPluginCommandText(text: string): void {
+export function trackPluginCommandText(text: string, placement?: CtaPlacement): void {
   try {
-    if (PLUGIN_COMMAND.test(text)) trackCta('copy_plugin_cmd')
+    if (PLUGIN_COMMAND.test(text)) trackCta('copy_plugin_cmd', placement)
   } catch {
     // Silently ignore
   }

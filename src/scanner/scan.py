@@ -6610,17 +6610,60 @@ def _is_inert_local_require(code: str) -> bool:
     return normalized != ".." and not normalized.startswith("../")
 
 
+# A snippet whose only effect is marking one of the package's own files executable, e.g.
+# @tacticlaunch/mcp-linear's ``try { require('fs').chmodSync('./dist/index.js', '755') }
+# catch (e) {}`` (DNC report 2026-11-23). No more than a ``chmod 755 dist/index.js`` hook
+# (medium). One ``chmodSync`` on ``require('fs')`` / ``require('node:fs')``, a constant
+# relative path inside the package, and a constant mode with no bit beyond 0755: no
+# group / other write, no setuid / setgid / sticky (a setuid file under ``sudo npm i -g``
+# is root). The catch body may be empty or a constant log line. Anything else (another
+# call, a variable or absolute path, an alias of fs, a second statement) stays critical.
+_CHMOD_MODE = r"""(?:'[0-7]{3,4}'|"[0-7]{3,4}"|0o[0-7]{3,4}|[0-9]{1,4})"""
+_INERT_LOCAL_CHMOD_RE = re.compile(
+    rf"""^\s*(?P<try>try\s*\{{\s*)?"""
+    rf"""require\(\s*(?:'(?:node:)?fs'|"(?:node:)?fs")\s*\)\.chmodSync\(\s*"""
+    rf"""(?:'(?P<p1>{_LOCAL_PATH})'|"(?P<p2>{_LOCAL_PATH})")\s*,\s*"""
+    rf"""(?P<mode>{_CHMOD_MODE})\s*\)\s*;?\s*"""
+    rf"""(?(try)\}}\s*catch\s*(?:\(\s*\w+\s*\))?\s*\{{\s*(?:{_CONST_LOG}\s*;?\s*)?\}}\s*;?\s*)$""",
+)
+
+
+def _is_inert_local_chmod(code: str) -> bool:
+    m = _INERT_LOCAL_CHMOD_RE.match(code)
+    if not m:
+        return False
+    path = m.group("p1") if m.group("p1") is not None else m.group("p2")
+    normalized = posixpath.normpath(path)
+    if normalized in (".", "..") or normalized.startswith("../"):
+        return False
+    raw = m.group("mode").strip("'\"")
+    if raw.startswith("0o"):
+        mode = int(raw[2:], 8)
+    elif m.group("mode")[0] in "'\"" or (len(raw) > 1 and raw.startswith("0")):
+        # A mode string is octal (`'755'`), and so is a legacy `0755` literal.
+        if any(c not in "01234567" for c in raw):
+            return False
+        mode = int(raw, 8)
+    else:
+        mode = int(raw)  # a plain number is decimal: 493 is 0o755
+    return mode & ~0o755 == 0
+
+
 def _strip_inert_node_eval(cmd: str) -> str:
     """Remove ``node -e "<snippet>"`` segments whose snippet is a known no-op
     (``process.exit(0)`` as an ``||`` fallback, a constant ``console.log``), only
-    requires a local file inside the package (optionally in an empty try/catch), or is
+    requires a local file inside the package (optionally in an empty try/catch), only
+    marks one of the package's own files executable (``_is_inert_local_chmod``), or is
     an inert package-manager / engine guard (``_is_inert_guard_snippet``) before the
     danger check. Anything else (other ``require(…)``, fetch, eval, shell expansion)
     stays."""
     def _inert(m: re.Match) -> str:
         code = m.group(1) if m.group(1) is not None else m.group(2)
+        # The chmod must be the whole hook: `chmod +x x && ./x` is the drop-and-run
+        # shape `INSTALL_SCRIPT_DANGER_RE` keeps critical, and so is its JS spelling.
+        whole = m.group(0).strip() == cmd.strip()
         if (_INERT_NODE_SNIPPET_RE.match(code) or _is_inert_local_require(code)
-                or _is_inert_guard_snippet(code)):
+                or (whole and _is_inert_local_chmod(code)) or _is_inert_guard_snippet(code)):
             return "node <inert-inline>"
         return m.group(0)
     return _NODE_EVAL_SEGMENT_RE.sub(_inert, cmd)
@@ -8483,13 +8526,37 @@ def _yank_finding(name: str, version: str, reason: str | None) -> Finding:
                      "release that isn't yanked."))
 
 
+_ADVISORY_ID_RE = re.compile(r"\b(?:CVE-\d{4}-\d{4,}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})\b",
+                             re.IGNORECASE)
+DEPRECATION_IDS_MAX = 3
+
+
+def _deprecation_name(message: str | None) -> str:
+    """The finding's title. When the maintainer's message names advisories (CVE or GHSA
+    ids), the title cites the ids, whole and normalised (a wrapper deprecated because
+    the core it pins has a CVE). The message itself never goes into the signed title;
+    it stays in the unsigned snippet and the response's ``deprecation`` field."""
+    base = "Package deprecated by its maintainer"
+    ids: list[str] = []
+    for m in _ADVISORY_ID_RE.finditer(str(message or "")):
+        raw = m.group(0)
+        norm = ("CVE" + raw[3:]) if raw.upper().startswith("CVE") else "GHSA" + raw[4:].lower()
+        if norm not in ids:
+            ids.append(norm)
+    if not ids:
+        return base
+    more = len(ids) - DEPRECATION_IDS_MAX
+    cited = ", ".join(ids[:DEPRECATION_IDS_MAX]) + (f" and {more} more" if more > 0 else "")
+    return f"{base}, citing {cited}"
+
+
 def _deprecation_finding(eco: str, name: str, version: str, message: str) -> Finding:
     """'Clean but abandoned': the maintainer retired the package. Not malicious, so it is
     a MEDIUM maintenance finding (no security fixes are coming), never a blocker."""
     where = "package.json" if eco == "npm" else "registry metadata"
     return Finding(
         category="maintenance",
-        name="Package deprecated by its maintainer",
+        name=_deprecation_name(message),
         severity="medium",
         file_path=where,
         line_number=0,
@@ -8722,8 +8789,9 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
     # A failed lookup or an unparseable range is disclosed, never read as clean.
     try:
         await _apply_repo_advisories(result, eco, name, fetched.packaged_manifest)
-    except Exception:  # noqa: BLE001 — fail-open
-        logger.debug("repo advisory lookup failed for %s:%s", eco, name, exc_info=True)
+    except Exception:  # noqa: BLE001 — fail-open, but never read as clean
+        _repo_advisory_lookup_failed(result, f"{eco}:{name}")
+    _flag_unreadable_critical_advisories(result)
     # An ecosystem OSV covers whose lookup did not complete: "no advisories" was not
     # checked, so say so beside the answer (disclosure only, never scored).
     try:
@@ -8739,6 +8807,12 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         # cosign signature/attestation → provenance, and what the layer walk read.
         from src.scanner.docker_image import apply_docker_image_extras
         await apply_docker_image_extras(result, fetched)
+        # The security advisories of the repository the image says it was built from,
+        # read against the tag, as npm / PyPI / crates scans read their repository's.
+        try:
+            await _apply_image_repo_advisories(result, fetched)
+        except Exception:  # noqa: BLE001 — fail-open, but never read as clean
+            _repo_advisory_lookup_failed(result, f"docker:{name}")
 
     result.trust_score = _calculate_trust_score(result)
     result.category_scores = _calculate_category_scores(result)
@@ -8937,6 +9011,8 @@ async def _apply_repo_advisories(result, eco: str, name: str, manifest: dict | N
     from src.config import settings
     from src.scanner.incident_history import (
         _OSV_ECOSYSTEM,
+        advisory_order,
+        enrich_cvss,
         fetch_repo_advisories,
         merge_advisories,
         summarize_repo_advisories,
@@ -8956,19 +9032,103 @@ async def _apply_repo_advisories(result, eco: str, name: str, manifest: dict | N
     if not mine:
         return
     inc = dict(result.incident_history or {})
-    existing = list(inc.get("advisories") or [])
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    # The same advisory already read from OSV keeps its entry, and takes the CVSS score
+    # the repository lists (OSV records carry only a vector).
+    if existing:
+        enrich_cvss(existing, mine)
+        inc["advisories"] = existing
+        result.incident_history = inc
     extra = merge_advisories(existing, mine)
     if not extra:
         return
-    inc["advisories"] = sorted(existing + extra,
-                               key=lambda a: (not a.get("affects_scanned_version"),
-                                              a.get("id") or ""))[:20]
+    inc["advisories"] = sorted(existing + extra, key=advisory_order)[:20]
     result.incident_history = inc
     result.findings = result.findings + _own_advisory_findings(name, version, extra)
     n = sum(1 for a in extra if a.get("range_unparsed"))
     if n:
         result.coverage_gaps = {**(result.coverage_gaps or {}),
                                 "repo_advisory_range_unparsed": n}
+
+
+def _flag_unreadable_critical_advisories(result) -> None:
+    """A critical advisory from the vulnerability database (OSV) naming this package,
+    whose range we could not read against the scanned version (a commit range, a
+    version we cannot parse): disclosed as ``advisory_range_unparsed``, which withholds
+    the Certified mark. Never a finding and never the answer: it was not read as
+    affecting. Runs after the repository advisories, which can supply a CVSS score."""
+    from src.scanner.incident_history import unreadable_critical_advisories
+
+    inc = result.incident_history or {}
+    n = unreadable_critical_advisories(inc.get("advisories") or [],
+                                       inc.get("unreadable_critical") or [])
+    if n:
+        result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                "advisory_range_unparsed": n}
+
+
+def _repo_advisory_lookup_failed(result, what: str) -> None:
+    """A repository-advisory lookup that raised: disclosed as a failed lookup (never read
+    as "no advisories") and logged."""
+    logger.warning("repo advisory lookup failed for %s", what, exc_info=True)
+    result.coverage_gaps = {**(result.coverage_gaps or {}),
+                            "repo_advisory_lookup": "failed"}
+
+
+async def _apply_image_repo_advisories(result, fetched) -> None:
+    """A container image whose ``org.opencontainers.image.source`` label names a GitHub
+    repository: that repository's published security advisories for its own package,
+    read against the release the image tag names (or, when the tag names none, such as
+    ``latest``, the ``org.opencontainers.image.version`` label). One that affects the
+    release is a finding, exactly like a package's own advisory. One that cannot be
+    read against the tag with confidence is listed and disclosed
+    (``repo_advisory_unmatched``), never affected. A failed lookup is disclosed
+    (``repo_advisory_lookup``), never read as clean. Without the label there is
+    nothing to read: an image's README link is not a declared source."""
+    from src.config import settings
+    from src.scanner.incident_history import (
+        advisory_order,
+        enrich_cvss,
+        fetch_repo_advisories,
+        image_tag_version,
+        merge_advisories,
+        summarize_image_repo_advisories,
+    )
+
+    image = getattr(fetched, "image", None)
+    if not isinstance(image, dict):
+        return
+    slug = _github_slug(str(image.get("source_label") or ""))
+    if not slug:
+        return
+    tag = str(image.get("tag") or getattr(fetched, "version", "") or "")
+    if image_tag_version(tag) is None and image_tag_version(image.get("version_label")):
+        tag = str(image.get("version_label"))
+    got = await fetch_repo_advisories(slug, getattr(settings, "github_token", None))
+    if got.get("checked") is not True:
+        result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                "repo_advisory_lookup": "failed"}
+        return
+    mine = summarize_image_repo_advisories(got.get("advisories") or [], slug, tag)
+    if not mine:
+        return
+    inc = dict(result.incident_history or {})
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    enrich_cvss(existing, mine)
+    extra = merge_advisories(existing, mine)
+    inc["advisories"] = sorted(existing + extra, key=advisory_order)[:20]
+    result.incident_history = inc
+    result.findings = result.findings + _own_advisory_findings(
+        getattr(fetched, "name", "") or "", image_tag_version(tag) or tag, extra)
+    gaps = {}
+    n = sum(1 for a in extra if a.get("unmatched"))
+    if n:
+        gaps["repo_advisory_unmatched"] = n
+    n = sum(1 for a in extra if a.get("range_unparsed"))
+    if n:
+        gaps["repo_advisory_range_unparsed"] = n
+    if gaps:
+        result.coverage_gaps = {**(result.coverage_gaps or {}), **gaps}
 
 
 def _own_advisory_findings(name: str, version: str | None, advisories: list[dict]) -> list:

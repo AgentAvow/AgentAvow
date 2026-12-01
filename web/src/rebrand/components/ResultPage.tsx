@@ -6,12 +6,15 @@ import { publicApi } from '../../lib/scanApi'
 import { coverageGapNotes, decisionOf, decisionPhrase, isCertified, type Decision } from '../../components/trust/gradeSystem'
 import { TrustBar, AdoptionNeedle, CertifiedBadge } from './TrustMark'
 import { AgentAvowChooser } from './AgentAvowChooser'
+import { InstallOffer } from './InstallOffer'
 import { Reveal } from './motion'
 import { useIsDesktop } from '../lib/hooks'
 import {
   certifiedPending, certifiedRows, certifiedStatus, checkedAgo, fixPrompt, fixText, sandboxSummary, topFindings,
   type CheckRow, type CheckRowState, type ResultKind, type TopFinding,
 } from '../lib/resultPage'
+import { askLinks, type AskLink, type AskTarget } from '../lib/askAssistant'
+import { currentPath, trackEvent } from '../../lib/analytics'
 
 export type { ResultKind } from '../lib/resultPage'
 
@@ -35,7 +38,8 @@ const SEV_CLASS: Record<string, string> = {
  *
  *   incident banner · eyebrow (surface, name, version, checked time, Re-check) · title
  *   1  the answer and its reason
- *   2  trust score (the Certified badge in its place when earned) and adoption score
+ *   2  trust score (the Certified badge in its place when earned) and adoption score,
+ *      then the Claude Code offer (InstallOffer; approved 2026-11-30)
  *   3  the Certified checklist, always ending with the line that decides it
  *   4  what the check found: top 3 findings with fixes, then all findings
  *   5  what we couldn't check
@@ -121,6 +125,9 @@ export interface ResultPageProps {
   proof?: ReactNode
   /** the incident / deprecation banner, above the title */
   banner?: ReactNode
+  /** the public tool identifier for "Ask about this in ChatGPT / Claude"; leave it out
+   * where the connector can't check the tool. Never shown on a private scan. */
+  ask?: AskTarget
 }
 
 /** Step 2's body: one line and the claim (or publish) control. */
@@ -261,6 +268,40 @@ function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['sc
         </div>
       </div>
     </Reveal>
+  )
+}
+
+/** A quiet row under the answer: ask ChatGPT or Claude to run the AgentAvow connector
+ * on this tool. ChatGPT opens with the question filled in; Claude opens a blank chat
+ * and the question goes to the clipboard (see lib/askAssistant). Only the public
+ * identifier is ever sent. */
+export function AskAssistantRow({ target }: { target: AskTarget }) {
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const links = askLinks(target)
+  if (!links.length) return null
+  const onClick = (l: AskLink) => () => {
+    trackEvent('guest_cta_click', currentPath(), `ask:${l.assistant.toLowerCase()}`)
+    if (!l.copy) return
+    // The link still opens Claude in a new tab; the copy rides on the same click.
+    const done = (st: 'copied' | 'failed') => { setCopy(st); if (st === 'copied') setTimeout(() => setCopy('idle'), 4000) }
+    if (!navigator.clipboard) { done('failed'); return }
+    navigator.clipboard.writeText(l.copy).then(() => done('copied'), () => done('failed'))
+  }
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px] text-text-muted" data-testid="ask-assistant">
+      <span>Ask your assistant:</span>
+      {links.map((l) => (
+        <a key={l.assistant} href={l.href} target="_blank" rel="noopener noreferrer"
+          data-assistant={l.assistant} onClick={onClick(l)}
+          className="font-semibold text-primary-light hover:text-primary">
+          {l.label} ↗
+        </a>
+      ))}
+      <span role="status" aria-live="polite" className={copy === 'failed' ? 'basis-full' : 'text-success'}>
+        {copy === 'copied' && 'Question copied — paste it into Claude'}
+        {copy === 'failed' && <>Couldn&apos;t copy. Paste this into Claude: <span className="font-mono text-text select-all">{links.find((l) => l.copy)?.copy}</span></>}
+      </span>
+    </div>
   )
 }
 
@@ -485,6 +526,9 @@ export function ResultPage(props: ResultPageProps) {
 
       {/* 1 + 2 · the answer and the two scores (the Certified badge in the trust slot) */}
       <AnswerCard scan={scan} kind={kind} adoption={adoption} share={canShare} />
+      {/* the next step, right under the answer: Claude Code checks tools like this by itself */}
+      <InstallOffer kind={kind} decision={d.decision} />
+      {props.ask && !privateScan && <AskAssistantRow target={props.ask} />}
 
       {/* 3 · why it's Certified, or which check is missing; the deciding line last */}
       <CertifiedChecklist scan={scan} kind={kind} decision={d} />

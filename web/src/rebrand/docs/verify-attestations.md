@@ -47,10 +47,13 @@ to the key that signed a scan.
 
 The keys are not rotated on a schedule. A key changes only when it is retired on purpose or compromised.
 
-- **Planned change.** We announce it at least 30 days ahead and publish the new key in the JWKS and both DID
-  documents, beside the old one, for that whole period. A retired key stays in the JWKS, so attestations it
-  signed still verify.
-- **Compromise.** We remove the key at once and post a notice on this page and in the repository.
+- **Planned change.** We announce it at least 30 days ahead on this page and in the repository, with the new
+  key's RFC 7638 thumbprint. Each role (scan attestations, trust-score envelopes, the catalog) has one key at
+  a time under a fixed `kid` (plus the scan key's thumbprint `kid`), so on the day of the change the new key
+  replaces the old one under the same `kid`; tell them apart by thumbprint. The retired key's public JWK and thumbprint stay on this page and in
+  the repository, so attestations it signed can still be checked.
+- **Compromise.** We add the key to the revocation list below, with the time the revocation takes effect,
+  remove it from the JWKS at once, and post a notice on this page and in the repository.
 
 The JWKS and the DID documents are served from our own domains, so a verifier that trusts only them also
 trusts whoever controls those domains. To check a key against a second source, compare its RFC 7638
@@ -63,6 +66,54 @@ on GitHub, a separate origin, and any change to the list shows in its history.
 | `agentgraph-security-v1` | Ed25519, scan attestations and behavioral observations | `6U8Zqv4KpmzaI_MMt0-72wwKx7p72zvQdULYhS3uUWQ` |
 | `trust-v2-2026` | Ed25519, trust-score envelopes | `xr4BogLMhNgo-RysVqQcjPCyfhXmtexql0Enihmi4e4` |
 | `catalog-es256-v1` | P-256, signed AI catalog | `dzj8bdIChCQ-S1i7jI81Kcjh3p0kJuFII1tO3e9FrwA` |
+
+### The revocation list
+
+A verifier that pins a key never needs the JWKS again, so removing a key from the JWKS does not reach it.
+The signed revocation list does:
+
+```
+GET https://agentavow.com/.well-known/key-revocations.json
+```
+
+It returns `jws`, a compact JWS (`EdDSA`) over the RFC 8785 bytes of the list, and `payload`, an unsigned
+copy for reading. The list gives:
+
+- `type` (`agentavow-key-revocations-v1`) and `issuer` (`did:web:agentgraph.co`).
+- `keysCovered`: every key in the JWKS, and every key ever revoked, by `kid` and RFC 7638 thumbprint.
+- `revocations`: each revoked key with its `kid`, `thumbprint`, `effectiveFrom`, `reason` and a link to the
+  public `notice`.
+- `issuedAt`, the time the list was served, and `nextUpdate`, one day later.
+
+To check it:
+
+1. Verify the JWS with a key you already trust, chosen by its RFC 7638 thumbprint, not by the header `kid`
+   alone. The list is signed under the `kid` `agentgraph-security-v1`, and a replacement scan key would
+   reuse that name with a different key.
+2. Read the list decoded from the JWS, not the unsigned copy. Accept it only if `type` and `issuer` are the
+   values above.
+3. Reject a list whose `issuedAt` is earlier than the last one you accepted. Once `nextUpdate` has passed,
+   treat the list you hold as stale and fetch it again before you rely on a pinned key.
+4. Entries are only ever added. Once you have seen a validly signed revocation, keep it, even if a later
+   list leaves it out.
+
+A covered key with no entry in `revocations` was not revoked in the record that was live when the list was
+served. A key missing from `keysCovered` is one the list says nothing about.
+
+If the scan key itself is compromised, we publish its revocation while that key is still the one signing,
+so lists carrying the revocation are signed by the key you pinned. We keep that list live for at least two
+days, so a verifier that fetches once a day sees it, and post the notice on this page and in the repository
+(`src/key_revocations.py`). Only then do we change the key. Attestations issued in those two days are still
+signed by the revoked key, so they count as revoked too. Later lists are signed by the new key under the same
+`kid`; its thumbprint is added to the table above and to the repository before the swap, so check the new
+thumbprint against both before you accept it.
+
+Limits. The list is signed with the scan key, so whoever stole that key could sign a list that leaves it out;
+they would still have to serve it to you in place of ours, and a revocation you have already seen stays
+revoked. The record behind the list is kept in the public repository (`src/key_revocations.py`), a second
+origin with its own history. Our attestations carry their own `issued_at`, not a timestamp from an outside
+authority, so `effectiveFrom` cannot show that a given signature was made before a compromise: treat every
+signature under a revoked key as revoked.
 
 ### The signed catalog
 
