@@ -218,3 +218,128 @@ def test_package_version_agrees_everywhere():
     assert [p["version"] for p in server_json["packages"]] == [version]
     changelog = (PKG_DIR / "CHANGELOG.md").read_text()
     assert re.search(r"^## (\S+)", changelog, re.M).group(1) == version
+
+
+# ── a scan still running (HTTP 202) is never read as a result ───────────────────
+
+class _Resp:
+    """Enough of an httpx.Response for _http_get."""
+
+    def __init__(self, status: int, body: dict, headers: dict | None = None):
+        self.status_code = status
+        self._body = body
+        self.headers = headers or {}
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._body
+
+
+def _fake_client(resp: _Resp, seen: list):
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, params=None):
+            seen.append((url, params))
+            return resp
+
+    return _Client
+
+
+_CHECKING = _Resp(202, {"state": "checking", "status": "checking", "retry_after": 20,
+                        "detail": "The first check of this target is still running."},
+                  {"Retry-After": "20"})
+_QUEUED = _Resp(202, {"status": "queued", "surface": "npm", "name": "chalk",
+                      "detail": "No stored grade yet; a scan has been queued."})
+
+
+@pytest.mark.parametrize("resp,wait", [(_CHECKING, 20), (_QUEUED, 30)])
+@pytest.mark.parametrize("name,args,target", [
+    ("scan_repo", {"repo": "vercel/next.js"}, "vercel/next.js"),
+    ("scan_package", {"registry": "npm", "name": "chalk"}, "npm:chalk"),
+    ("scan_mcp_server", {"endpoint_url": "https://mcp.example.com/mcp"},
+     "https://mcp.example.com/mcp"),
+])
+def test_a_202_is_still_checking_not_a_grade(resp, wait, name, args, target, monkeypatch):
+    import httpx
+    seen: list = []
+    monkeypatch.setattr(httpx, "AsyncClient", _fake_client(resp, seen))
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": name, "arguments": args}}
+    result = asyncio.run(srv._process_message(msg))["result"]
+    assert seen, "the API was called"
+    assert result["isError"] is True and "structuredContent" not in result
+    text = json.loads(result["content"][0]["text"])["error"]
+    assert text.startswith(f"Still checking {target}; ask again in about {wait} seconds")
+    assert "trust_score" not in result["content"][0]["text"]
+
+
+# ── input hygiene and protocol edges ────────────────────────────────────────────
+
+def test_path_segments_are_encoded(monkeypatch):
+    _, seen = _call("scan_repo", {"owner": "a?x=1", "repo": "b#c"}, _FULL, monkeypatch)
+    assert seen[0][0] == "/public/scan/a%3Fx%3D1/b%23c"
+    for tool, key in (("verify_trust", "entity_id"), ("get_trust_badge", "entity_id"),
+                      ("check_interaction_safety", "target_entity_id")):
+        args = {key: "../admin?x=1"}
+        if tool == "check_interaction_safety":
+            args["interaction_type"] = "follow"
+        result, seen = _call(tool, args, {"score": 0.5}, monkeypatch)
+        assert seen[0][0] == "/entities/..%2Fadmin%3Fx%3D1/trust", tool
+        assert "/entities/..%2Fadmin%3Fx%3D1/trust" in result["content"][0]["text"]
+
+
+def test_badge_html_is_escaped(monkeypatch):
+    result, _ = _call("get_trust_badge", {"entity_id": 'e"><script>'}, {"score": 0.7},
+                      monkeypatch)
+    out = json.loads(result["content"][0]["text"])
+    base = srv._WEB_BASE
+    assert out["html"] == (
+        f'<a href="{base}/entities/e%22%3E%3Cscript%3E/trust"><img '
+        f'src="{base}/api/v1/badges/trust/e%22%3E%3Cscript%3E.svg" alt="AgentAvow Trust"></a>')
+    assert srv.html.escape('a"<&', quote=True) == "a&quot;&lt;&amp;"  # attribute-safe
+
+
+def test_ping_answers_an_empty_result():
+    resp = asyncio.run(srv._process_message({"jsonrpc": "2.0", "id": 9, "method": "ping"}))
+    assert resp == {"jsonrpc": "2.0", "id": 9, "result": {}}
+
+
+@pytest.mark.parametrize("msg", [[{"jsonrpc": "2.0", "id": 1, "method": "ping"}], 5, "x"])
+def test_a_batch_or_non_object_gets_one_error(msg):
+    resp = asyncio.run(srv._process_message(msg))
+    assert resp["error"]["code"] == -32600 and resp["id"] is None
+
+
+def test_the_stdio_loop_survives_a_batch(monkeypatch, capsys):
+    import io
+    lines = "\n".join([json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "ping"}]),
+                       "{not json", json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(lines + "\n"))
+    srv.main()
+    out = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert [o.get("error", {}).get("code") for o in out] == [-32600, -32700, None]
+    assert out[2] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
+@pytest.mark.parametrize("bad", [-0.1, 1.5, float("nan"), float("inf"), "high", True, None])
+def test_min_trust_outside_0_to_1_is_rejected_before_the_call(bad, monkeypatch):
+    result, seen = _call("verify_trust", {"entity_id": "e1", "min_trust": bad},
+                         {"score": 0.5}, monkeypatch)
+    assert result["isError"] is True and seen == []
+    assert "from 0 to 1" in result["content"][0]["text"]
+
+
+def test_min_trust_range_matches_the_remote_schema():
+    prop = next(t for t in srv._TOOLS if t["name"] == "verify_trust")[
+        "inputSchema"]["properties"]["min_trust"]
+    assert prop["description"] == "Min score, 0-1." and 0 <= prop["default"] <= 1

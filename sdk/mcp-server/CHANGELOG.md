@@ -6,6 +6,9 @@
 - New inputs, as on the remote: `scan_repo` takes `owner` separately; `scan_package` takes `version` (or a pin in the name, `chalk@5.3.0`, `requests==2.32.5`); `verify_trust` takes `min_trust` (0-1, default 0.3) and returns `meets_min_trust`; `check_interaction_safety.interaction_type` is required and one of delegate, trade, collaborate or follow.
 - The three scan tools declare an output schema and return their result as `structuredContent` too. A failed call comes back with `isError: true`.
 - `check_interaction_safety` returns `is_safe` and `risk_level` (`safe` stays), `lookup_identity` returns each match's type, trust score and tier, and `get_trust_badge` returns HTML beside the Markdown.
+- A scan the API is still running (HTTP 202) comes back as a tool error, "Still checking <target>; ask again in about N seconds", where it used to read as a Review answer with a trust score of 0.
+- Repo owner and name and entity ids are encoded as single URL path segments; the badge HTML escapes its attributes; `verify_trust` refuses a `min_trust` outside 0-1 before calling the API.
+- `ping` gets an empty result, and a JSON-RPC batch or other non-object line gets one error answer instead of stopping the server.
 - `initialize` answers with the protocol version the client asked for (2024-11-05 through 2025-11-25), where it always said 2024-11-05.
 
 ## 0.6.6 (2026-11-15)

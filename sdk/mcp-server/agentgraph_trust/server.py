@@ -22,7 +22,9 @@ Env:
 from __future__ import annotations
 
 import asyncio
+import html
 import json
+import math
 import os
 import re
 import sys
@@ -62,7 +64,52 @@ async def _http_get(path: str, params: dict | None = None) -> dict:
     async with httpx.AsyncClient(timeout=110.0) as client:
         resp = await client.get(_api_url(path), params=params)
         resp.raise_for_status()
+        if resp.status_code == 202:
+            # A 202 body is {state: checking, retry_after, ...} or {status: queued, ...}:
+            # the first scan is still running. Never a result (reading it as one would
+            # show an empty grade), so raise, as the remote connector does.
+            raise ScanStillChecking(_retry_after(resp))
         return resp.json()
+
+
+_DEFAULT_RETRY_AFTER = 30
+
+
+class ScanStillChecking(Exception):  # noqa: N818 (a state, not a failure)
+    """The API answered 202: a first scan is still running in the background."""
+
+    def __init__(self, retry_after: int = _DEFAULT_RETRY_AFTER):
+        super().__init__("still checking")
+        self.retry_after = retry_after
+
+
+def _retry_after(resp: Any) -> int:
+    """Seconds to wait, from the 202 body's retry_after or the Retry-After header."""
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001
+        body = None
+    candidates = [body.get("retry_after") if isinstance(body, dict) else None,
+                  resp.headers.get("Retry-After")]
+    for v in candidates:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if 0 < n <= 3600:
+            return n
+    return _DEFAULT_RETRY_AFTER
+
+
+def _still_checking(target: str, e: ScanStillChecking) -> dict:
+    return _error(f"Still checking {target}; ask again in about {e.retry_after} seconds. "
+                  "The first check of this target is still running, and the result is "
+                  "cached once ready. Not checked yet is neither safe nor unsafe.")
+
+
+def _seg(x: str) -> str:
+    """One URL path segment, fully encoded (a '/' or '?' cannot reach another route)."""
+    return quote(x, safe="")
 
 
 # --------------------------------------------------------------------------- #
@@ -270,13 +317,16 @@ async def _handle_scan_repo(args: dict) -> dict[str, Any]:
                       "or pass owner and repo separately.")
     repo = f"{owner}/{name}"
     params = {"force": "true"} if args.get("force") else None
+    path = f"/public/scan/{_seg(owner)}/{_seg(name)}"
     try:
-        data = await _http_get(f"/public/scan/{owner}/{name}", params=params)
+        data = await _http_get(path, params=params)
+    except ScanStillChecking as e:
+        return _still_checking(repo, e)
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not scan {repo}: {_clean_err(e)}")
     return _scan_result(data, repo, "github",
-                        f"{_WEB_BASE}/check/{owner}/{name}",
-                        f"/api/v1/public/scan/{owner}/{name}")
+                        f"{_WEB_BASE}/check/{_seg(owner)}/{_seg(name)}",
+                        f"/api/v1{path}")
 
 
 async def _handle_scan_package(args: dict) -> dict[str, Any]:
@@ -301,6 +351,8 @@ async def _handle_scan_package(args: dict) -> dict[str, Any]:
     pkg = quote(name, safe="@/")
     try:
         data = await _http_get(f"/public/scan/package/{surface}/{pkg}", params=params or None)
+    except ScanStillChecking as e:
+        return _still_checking(f"{surface}:{name}", e)
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not scan {surface}:{name}: {_clean_err(e)}")
     vq = f"?version={quote(version, safe='')}" if version else ""
@@ -336,6 +388,8 @@ async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
         params["force"] = "true"
     try:
         data = await _http_get("/public/scan/mcp", params=params)
+    except ScanStillChecking as e:
+        return _still_checking(url, e)
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not scan MCP server {url}: {_clean_err(e)}")
     return _scan_result(data, url, "mcp",
@@ -347,14 +401,17 @@ async def _handle_verify_trust(args: dict) -> dict[str, Any]:
     eid = (args.get("entity_id") or "").strip()
     if not eid:
         return _error("Pass the agent's 'entity_id'.")
+    raw = args.get("min_trust", 0.3)
     try:
-        d = await _http_get(f"/entities/{eid}/trust")
+        min_trust = float(raw)
+    except (TypeError, ValueError):
+        min_trust = float("nan")
+    if isinstance(raw, bool) or not math.isfinite(min_trust) or not 0 <= min_trust <= 1:
+        return _error("'min_trust' must be a number from 0 to 1 (e.g. 0.5).")
+    try:
+        d = await _http_get(f"/entities/{_seg(eid)}/trust")
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not resolve entity {eid}: {_clean_err(e)}")
-    try:
-        min_trust = float(args.get("min_trust", 0.3))
-    except (TypeError, ValueError):
-        return _error("'min_trust' must be a number from 0 to 1.")
     pct = _score_pct(d)
     score = (pct or 0) / 100
     return {
@@ -364,7 +421,7 @@ async def _handle_verify_trust(args: dict) -> dict[str, Any]:
         "tier": d.get("tier") or d.get("trust_tier"),
         "min_trust": min_trust,
         "meets_min_trust": pct is not None and score >= min_trust,
-        "report_url": f"{_WEB_BASE}/entities/{eid}/trust",
+        "report_url": f"{_WEB_BASE}/entities/{_seg(eid)}/trust",
     }
 
 
@@ -384,7 +441,7 @@ async def _handle_check_interaction_safety(args: dict) -> dict[str, Any]:
     if not eid:
         return _error("Pass the 'target_entity_id' you want to interact with.")
     try:
-        d = await _http_get(f"/entities/{eid}/trust")
+        d = await _http_get(f"/entities/{_seg(eid)}/trust")
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not resolve entity {eid}: {_clean_err(e)}")
     pct = _score_pct(d)
@@ -405,7 +462,7 @@ async def _handle_check_interaction_safety(args: dict) -> dict[str, Any]:
         "safe": safe,  # older name, kept
         "risk_level": risk,
         "recommendation": "proceed" if safe else "caution",
-        "report_url": f"{_WEB_BASE}/entities/{eid}/trust",
+        "report_url": f"{_WEB_BASE}/entities/{_seg(eid)}/trust",
     }
 
 
@@ -429,7 +486,7 @@ async def _handle_lookup_identity(args: dict) -> dict[str, Any]:
             "type": ent.get("type") or ent.get("entity_type"),
             "trust_score": _score_pct(ent),
             "tier": ent.get("tier") or ent.get("trust_tier"),
-            "report_url": f"{_WEB_BASE}/entities/{eid}/trust" if eid else None,
+            "report_url": f"{_WEB_BASE}/entities/{_seg(str(eid))}/trust" if eid else None,
         })
     return {"query": q, "results": results}
 
@@ -439,19 +496,20 @@ async def _handle_get_trust_badge(args: dict) -> dict[str, Any]:
     if not eid:
         return _error("Pass the 'entity_id' to badge.")
     try:
-        d = await _http_get(f"/entities/{eid}/trust")  # 404s cleanly if unknown
+        d = await _http_get(f"/entities/{_seg(eid)}/trust")  # 404s cleanly if unknown
     except Exception as e:  # noqa: BLE001
         return _error(f"Unknown entity {eid}: {_clean_err(e)}")
     pct = _score_pct(d)
-    badge = f"{_WEB_BASE}/api/v1/badges/trust/{eid}.svg"
-    report = f"{_WEB_BASE}/entities/{eid}/trust"
+    badge = f"{_WEB_BASE}/api/v1/badges/trust/{_seg(eid)}.svg"
+    report = f"{_WEB_BASE}/entities/{_seg(eid)}/trust"
     return {
         "entity_id": eid,
         "trust_score": pct,
         "badge_url": badge,
         "report_url": report,
         "markdown": f"[![AgentAvow Trust]({badge})]({report})",
-        "html": f'<a href="{report}"><img src="{badge}" alt="AgentAvow Trust"></a>',
+        "html": (f'<a href="{html.escape(report, quote=True)}"><img '
+                 f'src="{html.escape(badge, quote=True)}" alt="AgentAvow Trust"></a>'),
     }
 
 
@@ -484,6 +542,8 @@ def _clean_err(e: Exception) -> str:
         if code == 503:
             return "the scan is taking longer than usual — try again shortly"
         return f"the service returned HTTP {code}"
+    if isinstance(e, ScanStillChecking):
+        return f"still checking; ask again in about {e.retry_after} seconds"
     if isinstance(e, httpx.TimeoutException):
         return "the scan timed out — try again shortly"
     return "temporary error, please retry"
@@ -873,7 +933,7 @@ def _handle_tools_list(msg: dict) -> dict:
 
 
 async def _handle_tools_call(msg: dict) -> dict:
-    params = msg.get("params", {})
+    params = msg.get("params") or {}
     handler = _HANDLERS.get(params.get("name", ""))
     if handler is None:
         return {
@@ -896,8 +956,16 @@ async def _handle_tools_call(msg: dict) -> dict:
     return {"jsonrpc": "2.0", "id": msg.get("id"), "result": out}
 
 
-async def _process_message(msg: dict) -> dict | None:
+async def _process_message(msg: Any) -> dict | None:
+    if not isinstance(msg, dict):
+        # A JSON-RPC batch (an array; removed from MCP in 2025-06-18) or any other
+        # non-object: one error answer, and the loop keeps running.
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600, "message": "Invalid Request: send one JSON-RPC "
+                                                     "object per line (no batches)"}}
     method = msg.get("method", "")
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}
     if method == "initialize":
         return _handle_initialize(msg)
     if method == "notifications/initialized":
@@ -927,7 +995,12 @@ def main() -> None:
                 _write_response({"jsonrpc": "2.0", "id": None,
                                  "error": {"code": -32700, "message": "Parse error"}})
                 continue
-            response = await _process_message(msg)
+            try:
+                response = await _process_message(msg)
+            except Exception:  # noqa: BLE001 — one bad message never ends the server
+                response = {"jsonrpc": "2.0",
+                            "id": msg.get("id") if isinstance(msg, dict) else None,
+                            "error": {"code": -32603, "message": "Internal error"}}
             if response is not None:
                 _write_response(response)
 
