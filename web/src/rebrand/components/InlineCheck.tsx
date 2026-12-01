@@ -1,0 +1,212 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+
+import { decisionOf, decisionPhrase, isCertified } from '../../components/trust/gradeSystem'
+import { trackCheckSubmit, trackResultView } from '../../lib/analytics'
+import { fetchTargetScan, ScanStillCheckingError } from '../../lib/scanApi'
+import { rp } from '../basePath'
+import { CLAUDE_CODE_CHIPS, routeCheckInput, type CheckTarget } from '../lib/checkRoute'
+import type { ResultKind } from '../lib/resultPage'
+import { inSnapshot } from '../lib/snapshot'
+import { InstallOffer } from './InstallOffer'
+
+/**
+ * The check box in the /claude-code hero (landing-conversion proposal 2026-11-30,
+ * Option 3, mockup 3b): a visitor tries a check on a server they already use, and the
+ * answer shows on this page. It never navigates: this page loads the ad pixel, and every
+ * link out of it is a full page load (see ClaudeCode.tsx).
+ *
+ * Input routing is the homepage's (lib/checkRoute.ts). The scan is the report pages' own
+ * request, with the same 202 "checking" polling (lib/scanApi.ts getScan). A run counts
+ * as check_submit and the answer as result_view, both tagged
+ * `placement: claude_code_hero`; the install offer under the answer counts its copies
+ * and emails with the same tag. Nothing runs or counts until someone submits, so the
+ * prerendered page sends nothing.
+ */
+
+type InlineTarget = Exclude<CheckTarget, { kind: 'erc8004' }>
+
+const KIND: Record<InlineTarget['kind'], ResultKind> = {
+  package: 'package', mcp: 'mcp', repo: 'repo', skill: 'skill', a2a: 'a2a',
+}
+
+/** What the answer line calls the tool. */
+function targetLabel(t: InlineTarget): string {
+  switch (t.kind) {
+    case 'package': return `${t.surface}:${t.name}`
+    case 'mcp': {
+      try {
+        const u = new URL(t.endpoint)
+        return u.hostname + (u.pathname !== '/' ? u.pathname : '')
+      } catch {
+        return 'this MCP server'
+      }
+    }
+    case 'repo':
+    case 'skill': return `${t.owner}/${t.repo}`
+    case 'a2a': return 'this agent card'
+  }
+}
+
+const TONE = {
+  safe: { text: 'text-success', icon: '✓', bg: 'bg-success/15', border: 'border-success/40' },
+  review: { text: 'text-warning', icon: '!', bg: 'bg-warning/15', border: 'border-warning/40' },
+  do_not_connect: { text: 'text-danger', icon: '✕', bg: 'bg-danger/15', border: 'border-danger/40' },
+} as const
+
+const sentence = (s: string) => (s ? `${s[0].toUpperCase()}${s.slice(1)}${/[.!?]$/.test(s) ? '' : '.'}` : '')
+
+function errorText(error: unknown): string {
+  if (error instanceof ScanStillCheckingError) {
+    return 'Still checking. The first check of this one is taking longer than usual, and it keeps running on our side. Try again in a minute.'
+  }
+  const status = (error as { response?: { status?: number } })?.response?.status
+  if (status === 429) return 'Too many checks from here just now. Try again in a minute.'
+  if (status === 404 || status === 422 || status === 400) return 'We couldn’t find that one. Check the name or link.'
+  return 'We couldn’t check that just now.'
+}
+
+export function InlineCheck({ onCopied, onSelectionCopy }: {
+  /** the install offer's counted copy (the page's ad pixel) */
+  onCopied?: () => void
+  onSelectionCopy?: () => void
+}) {
+  const inputId = useId()
+  const [value, setValue] = useState('')
+  const [run, setRun] = useState<{ target: InlineTarget; path: string } | null>(null)
+  const [message, setMessage] = useState<{ text: string; href?: string } | null>(null)
+  const [slow, setSlow] = useState(false)
+  const outRef = useRef<HTMLDivElement>(null)
+
+  const submit = (input: string) => {
+    const v = input.trim()
+    setMessage(null)
+    if (!v) {
+      setMessage({ text: 'Paste an MCP server URL, an npm or PyPI package, or a GitHub repo.' })
+      return
+    }
+    if (!inSnapshot()) trackCheckSubmit('claude_code_hero')
+    const route = routeCheckInput(v)
+    if ('notice' in route) { setRun(null); setMessage({ text: route.notice }); return }
+    const t = route.target
+    if (!t) {
+      setRun(null)
+      setMessage({ text: 'We can’t check that as typed. Paste an MCP server URL (https://…), an npm or PyPI package (npm:name, or its npmjs.com or pypi.org link), or a GitHub repo (owner/name).' })
+      return
+    }
+    if (t.kind === 'erc8004') {
+      setRun(null)
+      setMessage({ text: 'On-chain agents get their answer on the report page.', href: rp(route.path) })
+      return
+    }
+    setSlow(false)
+    setRun({ target: t, path: route.path })
+  }
+
+  const { data: scan, error, isFetching, refetch } = useQuery({
+    queryKey: ['claude-code-inline-check', run?.path ?? ''],
+    queryFn: () => fetchTargetScan(run!.target, () => setSlow(true)),
+    enabled: !!run,
+    retry: 0,
+    staleTime: 10 * 60_000,
+  })
+  const answered = !!run && !!scan && typeof scan.trust_score === 'number' && !isFetching
+
+  // One result_view per answer shown (a new target, or a retry that answers).
+  useEffect(() => {
+    if (answered && !inSnapshot()) trackResultView('claude_code_hero')
+  }, [answered, run?.path])
+
+  // On a phone the answer lands under the fold: bring its top into view (no jump when it's
+  // already on screen).
+  useEffect(() => {
+    if (!answered) return
+    const el = outRef.current
+    if (el && el.getBoundingClientRect().top > window.innerHeight - 80) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [answered, run?.path])
+
+  const d = answered ? decisionOf(scan) : null
+  const tone = d ? TONE[d.decision] ?? TONE.review : null
+
+  return (
+    <section aria-labelledby={`${inputId}-h`} data-testid="inline-check"
+      className="glass rounded-2xl border border-border/60 px-4 py-3.5 md:px-5 md:py-4">
+      <h2 id={`${inputId}-h`} className="text-[16px] font-bold tracking-tight">See it work on a server you use</h2>
+      <p className="mt-0.5 text-[13.5px] text-text-muted">Free, no account. The answer shows right here.</p>
+      <form onSubmit={(e) => { e.preventDefault(); submit(value) }} className="mt-2.5 flex gap-2">
+        <label htmlFor={inputId} className="sr-only">MCP server URL, package or GitHub repo to check</label>
+        <input
+          id={inputId}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="URL, package or repo"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          className="flex-1 min-w-0 rounded-xl border border-border bg-background px-3.5 py-[10px] font-mono text-[14.5px] text-text placeholder:font-sans placeholder:text-text-muted outline-none focus:border-primary-light"
+        />
+        <button type="submit" disabled={isFetching}
+          className="shrink-0 font-semibold text-[15px] px-4 md:px-5 py-[10px] rounded-xl border border-primary-light text-primary-light hover:bg-primary/10 transition-colors whitespace-nowrap disabled:opacity-70">
+          Check it
+        </button>
+      </form>
+      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[12.5px] text-text-muted">
+        <span>Try:</span>
+        {CLAUDE_CODE_CHIPS.map((c) => (
+          <button key={c.label} type="button" title={c.input}
+            onClick={() => { setValue(c.input); submit(c.input) }}
+            className="rounded-full border border-border px-2.5 py-[3px] text-[13px] text-text hover:border-primary-light hover:text-primary-light transition-colors">
+            {c.label}
+          </button>
+        ))}
+      </div>
+
+      {message && (
+        <p role="alert" className="mt-3 text-[13.5px] text-warning">
+          {message.text}{message.href && <> <a href={message.href} className="font-semibold text-primary-light hover:text-primary">Open the report →</a></>}
+        </p>
+      )}
+
+      {run && !message && (
+        <div ref={outRef} aria-live="polite" className="mt-3 scroll-mt-20">
+          {isFetching && (
+            <p role="status" className="flex items-center gap-2 text-[14px] text-text-muted">
+              <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-primary-light border-t-transparent animate-spin" aria-hidden="true" />
+              {slow ? 'Checking, this can take about a minute.' : `Checking ${targetLabel(run.target)}…`}
+            </p>
+          )}
+          {!isFetching && (error || (scan && !answered)) && (
+            <div role="alert" className="text-[13.5px] text-warning">
+              {errorText(error)}{' '}
+              <button type="button" onClick={() => { setSlow(false); void refetch() }} className="font-semibold text-primary-light hover:text-primary underline underline-offset-2">Try again</button>
+            </div>
+          )}
+          {answered && d && tone && (
+            <>
+              <div className={`rounded-xl border ${tone.border} bg-background/60 px-3.5 py-3`}>
+                <div className="grid grid-cols-[22px_1fr] gap-x-2.5">
+                  <span className={`mt-[2px] w-[22px] h-[22px] rounded-full inline-grid place-items-center text-[12px] font-extrabold ${tone.text} ${tone.bg}`} aria-hidden="true">{tone.icon}</span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <b className={`text-[16px] font-bold ${tone.text}`}>{decisionPhrase(d.decision).phrase}</b>
+                      {isCertified(scan) && <span className="font-mono text-[11px] font-extrabold tracking-[0.14em] gradient-text">· CERTIFIED</span>}
+                      {!d.final && <span className="font-mono text-[10.5px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted">provisional</span>}
+                    </div>
+                    <p className="mt-0.5 font-mono text-[12.5px] text-text-muted [overflow-wrap:anywhere]">{targetLabel(run.target)} · trust score {scan.trust_score}/100</p>
+                    {d.reason && <p className="mt-1 text-[14px] text-text">{sentence(d.reason)}</p>}
+                    {/* Full page load on purpose: the ad pixel stays on this page. */}
+                    <a href={rp(run.path)} className="mt-1.5 inline-block text-[13.5px] font-semibold text-primary-light hover:text-primary">See the full report →</a>
+                  </div>
+                </div>
+              </div>
+              <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement="claude_code_hero"
+                otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy} />
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}

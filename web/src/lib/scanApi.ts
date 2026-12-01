@@ -88,12 +88,14 @@ export class ScanStillCheckingError extends Error {
   }
 }
 
-export async function getScan(url: string, timeout?: number): Promise<PublicScanResponse> {
+/** `onChecking` runs on each 202, so a page can say the first check takes a while. */
+export async function getScan(url: string, timeout?: number, onChecking?: () => void): Promise<PublicScanResponse> {
   const started = Date.now()
   for (;;) {
     const res = await publicApi.get(url, timeout ? { timeout } : undefined)
     const body = res.data as { state?: string; retry_after?: number } | undefined
     if (res.status !== 202 && body?.state !== 'checking') return res.data as PublicScanResponse
+    onChecking?.()
     const waitMs = Math.min(Math.max(Number(body?.retry_after) || 15, 3), 30) * 1000
     if (Date.now() - started + waitMs > SCAN_CHECKING_MAX_MS) throw new ScanStillCheckingError()
     await new Promise((r) => setTimeout(r, waitMs))
@@ -150,6 +152,22 @@ export async function fetchSkillBehavioral(owner: string, repo: string): Promise
 /** Grade a LIVE MCP server by its Streamable-HTTP endpoint URL. */
 export async function fetchMcpScan(endpoint: string, force = false): Promise<PublicScanResponse> {
   return getScan(`/public/scan/mcp?endpoint=${encodeURIComponent(endpoint)}${force ? '&force=true' : ''}`)
+}
+
+/** One check for a target from the check box router (rebrand/lib/checkRoute.ts): the same
+ * routes and 202 polling as the report pages. An ERC-8004 agent isn't checked inline. */
+export async function fetchTargetScan(
+  target: { kind: 'package'; surface: string; name: string } | { kind: 'mcp'; endpoint: string }
+    | { kind: 'repo' | 'skill'; owner: string; repo: string } | { kind: 'a2a'; card: string },
+  onChecking?: () => void,
+): Promise<PublicScanResponse> {
+  switch (target.kind) {
+    case 'package': return getScan(packageScanUrl(target.surface, target.name, {}), undefined, onChecking)
+    case 'mcp': return getScan(`/public/scan/mcp?endpoint=${encodeURIComponent(target.endpoint)}`, undefined, onChecking)
+    case 'repo': return getScan(`/public/scan/${target.owner}/${target.repo}`, undefined, onChecking)
+    case 'skill': return getScan(`/public/scan/skill/${target.owner}/${target.repo}`, undefined, onChecking)
+    case 'a2a': return fetchA2aScan(target.card)
+  }
 }
 
 /** Grade an A2A Agent Card by its URL (or the agent's base URL). */

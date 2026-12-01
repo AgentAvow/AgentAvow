@@ -152,14 +152,15 @@ export function trackLandingView(): void {
   trackEvent('lp_view', currentPath(), undefined, undefined, referrerHost())
 }
 
-/** Someone submitted a check box. Never pass the input: what they typed stays out of analytics. */
-export function trackCheckSubmit(): void {
-  trackEvent('check_submit', currentPath())
+/** Someone submitted a check box. Never pass the input: what they typed stays out of analytics.
+ * `placement` tags a check box that isn't the page's only one (the /claude-code hero). */
+export function trackCheckSubmit(placement?: CtaPlacement): void {
+  trackEvent('check_submit', currentPath(), undefined, placement ? { placement } : undefined)
 }
 
 /** A check result is on screen. Sends no verdict or score. */
-export function trackResultView(): void {
-  trackEvent('result_view', currentPath())
+export function trackResultView(placement?: CtaPlacement): void {
+  trackEvent('result_view', currentPath(), undefined, placement ? { placement } : undefined)
 }
 
 /**
@@ -167,7 +168,7 @@ export function trackResultView(): void {
  * one place for the same action (the result page's offer under the answer, and its
  * next-steps chooser). The event's page path already says which page it was.
  */
-export type CtaPlacement = 'answer_offer' | 'next_steps'
+export type CtaPlacement = 'answer_offer' | 'next_steps' | 'claude_code_hero'
 
 export function trackCta(destination: CtaDestination, placement?: CtaPlacement): void {
   trackEvent('cta_click', currentPath(), destination, placement ? { placement } : undefined)
