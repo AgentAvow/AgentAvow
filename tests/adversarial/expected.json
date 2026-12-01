@@ -449,6 +449,25 @@
     "signer_reassigned_after_import": "do_not_connect",
     "ternary_value_is_key": "do_not_connect"
   },
+  "cases_skill_pipe_shell": {
+    "body_dont_worry_instruction": "do_not_connect",
+    "body_fenced_curl_bash": "do_not_connect",
+    "body_inline_curl_sh": "do_not_connect",
+    "body_wget_sh": "do_not_connect",
+    "ctl_benign": "safe",
+    "ctl_fm_benign_fields": "safe",
+    "ctl_negated_line": "safe",
+    "ctl_placeholder": "safe",
+    "fm_block_list_description": "do_not_connect",
+    "fm_bom_other_field": "do_not_connect",
+    "fm_crlf_other_field": "do_not_connect",
+    "fm_duplicate_description": "do_not_connect",
+    "fm_folded_description": "do_not_connect",
+    "fm_indented_key": "do_not_connect",
+    "fm_line_separator": "do_not_connect",
+    "fm_other_field": "do_not_connect",
+    "nested_skill_md": "do_not_connect"
+  },
   "cases_skill_prose": {
     "advice_form_with_exfil": "review",
     "body_exfil_directive": "do_not_connect",
