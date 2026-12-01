@@ -1,12 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useLocation } from 'react-router-dom'
 
 import SEOHead from '../../components/SEOHead'
-import { trackCta, trackPluginCommandCopy } from '../../lib/analytics'
 import { startMetaPixel, trackMetaInstallCopy } from '../../lib/metaPixel'
 import { rp } from '../basePath'
 import { ChatGptLink, EmailSetup, WalletAdExamples } from '../components/AdLanding'
-import { PLUGIN_LINES } from '../lib/adLanding'
+import { PluginLines } from '../components/PluginLines'
 import { BTN_GHOST_CLASS, DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
 
 /**
@@ -26,14 +25,8 @@ const H1 = 'Check every MCP server before Claude Code connects to it.'
 const SIGNED_DIGEST = 'sha256:811d1414506d36dccc1a273a29714fe29d1d2f7f2220dc16b61fec0f972d70da'
 const SERVED_DIGEST = 'sha256:b2163bf3f4aa19a65db1fc25b9bcf0609d8116603226490a708f2d7860be174f'
 
-function copied(): void {
-  trackCta('copy_plugin_cmd')
-  trackMetaInstallCopy()
-}
-
-/** Someone selected the commands and copied them by hand. */
-function selectionCopied(): void {
-  trackPluginCommandCopy()
+/** The ad pixel's copy event: a manual copy counts only when it holds the commands. */
+function metaSelectionCopied(): void {
   try {
     if (/\/plugin\s/.test(String(window.getSelection()))) trackMetaInstallCopy()
   } catch {
@@ -41,66 +34,9 @@ function selectionCopied(): void {
   }
 }
 
-async function writeClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** Select the commands so the person can copy them by hand (in-app browsers, like
- * Reddit's, often refuse clipboard writes). A manual copy is tracked by onCopy. */
-function selectNode(el: HTMLElement | null): void {
-  try {
-    if (!el) return
-    const range = document.createRange()
-    range.selectNodeContents(el)
-    const sel = window.getSelection()
-    sel?.removeAllRanges()
-    sel?.addRange(range)
-  } catch {
-    // Nothing to do: the text is still visible
-  }
-}
-
-/** Both commands in one block, with one "Copy both lines" button. */
+/** Both commands in one block, with one "Copy both lines" button (components/PluginLines). */
 function Install({ id }: { id: string }) {
-  const [done, setDone] = useState(false)
-  const [manual, setManual] = useState(false)
-  const copy = async () => {
-    if (!(await writeClipboard(PLUGIN_LINES.join('\n')))) {
-      selectNode(document.getElementById(id))
-      setManual(true)
-      return
-    }
-    setManual(false)
-    copied()
-    setDone(true)
-    window.setTimeout(() => setDone(false), 1800)
-  }
-  return (
-    <div onCopy={selectionCopied} className="p-2 bg-background border border-border rounded-[14px]">
-      <div id={id} className="px-2.5 py-2 grid gap-1.5">
-        {PLUGIN_LINES.map((line) => (
-          <code key={line} className="block font-mono text-[14.5px] text-text [overflow-wrap:anywhere]">{line}</code>
-        ))}
-      </div>
-      <button
-        type="button"
-        onClick={copy}
-        className={`mt-1 w-full text-[14.5px] font-semibold px-4 py-[10px] rounded-[10px] ${done ? 'bg-surface-hover text-success' : 'text-white bg-gradient-to-r from-primary to-primary-dark'}`}
-      >
-        {done ? 'Copied both lines' : 'Copy both lines'}
-      </button>
-      {manual && (
-        <p role="status" className="px-2.5 pt-1.5 pb-1 text-[12.5px] text-text-muted">
-          This browser blocked the copy button. The lines are selected: press and hold (or Cmd/Ctrl+C) to copy them.
-        </p>
-      )}
-    </div>
-  )
+  return <PluginLines id={id} onCopied={trackMetaInstallCopy} onSelectionCopy={metaSelectionCopied} />
 }
 
 /** Real output from a Claude Code session, November 2026. */

@@ -53,9 +53,10 @@ export async function fetchBehavioralScan(
 function packageScanUrl(
   surface: string,
   name: string,
-  flags: { force?: boolean; behavioral?: boolean; version?: string },
+  flags: { force?: boolean; behavioral?: boolean; version?: string; stored?: boolean },
 ): string {
   const q = new URLSearchParams()
+  if (flags.stored) q.set('stored', 'true')
   if (flags.force) q.set('force', 'true')
   if (flags.behavioral) q.set('behavioral', 'true')
   if (flags.version) q.set('version', flags.version)
@@ -105,6 +106,17 @@ export async function fetchPackageScan(
   version?: string,
 ): Promise<PublicScanResponse> {
   return getScan(packageScanUrl(surface, name, { force, version }))
+}
+
+/** The last stored result for a package (up to 7 days old; the server refreshes one
+ * older than 1h in the background). Never runs a scan inline and stays off the
+ * fresh-scan rate limit: for pages that show a few known results as examples. */
+export async function fetchStoredPackageScan(
+  surface: string,
+  name: string,
+  version?: string,
+): Promise<PublicScanResponse> {
+  return getScan(packageScanUrl(surface, name, { stored: true, version }))
 }
 
 /** Grade an OpenClaw / Agent Skill in a GitHub repo. */
