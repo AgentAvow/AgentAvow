@@ -4,7 +4,7 @@ import { useLocation } from 'react-router-dom'
 import SEOHead from '../../components/SEOHead'
 import { startMetaPixel, trackMetaInstallCopy } from '../../lib/metaPixel'
 import { rp } from '../basePath'
-import { ChatGptLink, EmailSetup, WalletAdExamples } from '../components/AdLanding'
+import { ChatGptLink, EmailSetup, ShareSetupLink, WalletAdExamples } from '../components/AdLanding'
 import { PluginLines } from '../components/PluginLines'
 import { InlineCheck } from '../components/InlineCheck'
 import { DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
@@ -128,7 +128,8 @@ export default function RebrandClaudeCode() {
             {/* Phone: the plugin needs a computer, so send the setup there. */}
             <div className="md:hidden mt-2">
               <p className="text-[14.5px] leading-snug text-text-muted mb-2.5">A free plugin for your computer. Email yourself the setup:</p>
-              <EmailSetup search={search} />
+              {/* Share sits under the check on phones, so the check box starts higher. */}
+              <EmailSetup search={search} share={false} />
             </div>
 
             <div className="mt-5 md:mt-5"><InlineCheck onCopied={trackMetaInstallCopy} onSelectionCopy={metaSelectionCopied} /></div>
@@ -147,6 +148,7 @@ export default function RebrandClaudeCode() {
 
           {/* Phone: more to do right now, then the commands for later. */}
           <div className="md:hidden mt-6 grid gap-2.5">
+            <ShareSetupLink search={search} />
             <ChatGptLink />
             <p className="mt-4 text-[14.5px] text-text-muted">On a computer? Paste these into Claude Code. Free · No account.</p>
             <Install id="plugin-lines-phone" />
