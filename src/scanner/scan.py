@@ -5653,17 +5653,60 @@ def _is_inert_local_require(code: str) -> bool:
     return normalized != ".." and not normalized.startswith("../")
 
 
+# A snippet whose only effect is marking one of the package's own files executable, e.g.
+# @tacticlaunch/mcp-linear's ``try { require('fs').chmodSync('./dist/index.js', '755') }
+# catch (e) {}`` (DNC report 2026-11-23). No more than a ``chmod 755 dist/index.js`` hook
+# (medium). One ``chmodSync`` on ``require('fs')`` / ``require('node:fs')``, a constant
+# relative path inside the package, and a constant mode with no bit beyond 0755: no
+# group / other write, no setuid / setgid / sticky (a setuid file under ``sudo npm i -g``
+# is root). The catch body may be empty or a constant log line. Anything else (another
+# call, a variable or absolute path, an alias of fs, a second statement) stays critical.
+_CHMOD_MODE = r"""(?:'[0-7]{3,4}'|"[0-7]{3,4}"|0o[0-7]{3,4}|[0-9]{1,4})"""
+_INERT_LOCAL_CHMOD_RE = re.compile(
+    rf"""^\s*(?P<try>try\s*\{{\s*)?"""
+    rf"""require\(\s*(?:'(?:node:)?fs'|"(?:node:)?fs")\s*\)\.chmodSync\(\s*"""
+    rf"""(?:'(?P<p1>{_LOCAL_PATH})'|"(?P<p2>{_LOCAL_PATH})")\s*,\s*"""
+    rf"""(?P<mode>{_CHMOD_MODE})\s*\)\s*;?\s*"""
+    rf"""(?(try)\}}\s*catch\s*(?:\(\s*\w+\s*\))?\s*\{{\s*(?:{_CONST_LOG}\s*;?\s*)?\}}\s*;?\s*)$""",
+)
+
+
+def _is_inert_local_chmod(code: str) -> bool:
+    m = _INERT_LOCAL_CHMOD_RE.match(code)
+    if not m:
+        return False
+    path = m.group("p1") if m.group("p1") is not None else m.group("p2")
+    normalized = posixpath.normpath(path)
+    if normalized in (".", "..") or normalized.startswith("../"):
+        return False
+    raw = m.group("mode").strip("'\"")
+    if raw.startswith("0o"):
+        mode = int(raw[2:], 8)
+    elif m.group("mode")[0] in "'\"" or (len(raw) > 1 and raw.startswith("0")):
+        # A mode string is octal (`'755'`), and so is a legacy `0755` literal.
+        if any(c not in "01234567" for c in raw):
+            return False
+        mode = int(raw, 8)
+    else:
+        mode = int(raw)  # a plain number is decimal: 493 is 0o755
+    return mode & ~0o755 == 0
+
+
 def _strip_inert_node_eval(cmd: str) -> str:
     """Remove ``node -e "<snippet>"`` segments whose snippet is a known no-op
     (``process.exit(0)`` as an ``||`` fallback, a constant ``console.log``), only
-    requires a local file inside the package (optionally in an empty try/catch), or is
+    requires a local file inside the package (optionally in an empty try/catch), only
+    marks one of the package's own files executable (``_is_inert_local_chmod``), or is
     an inert package-manager / engine guard (``_is_inert_guard_snippet``) before the
     danger check. Anything else (other ``require(…)``, fetch, eval, shell expansion)
     stays."""
     def _inert(m: re.Match) -> str:
         code = m.group(1) if m.group(1) is not None else m.group(2)
+        # The chmod must be the whole hook: `chmod +x x && ./x` is the drop-and-run
+        # shape `INSTALL_SCRIPT_DANGER_RE` keeps critical, and so is its JS spelling.
+        whole = m.group(0).strip() == cmd.strip()
         if (_INERT_NODE_SNIPPET_RE.match(code) or _is_inert_local_require(code)
-                or _is_inert_guard_snippet(code)):
+                or (whole and _is_inert_local_chmod(code)) or _is_inert_guard_snippet(code)):
             return "node <inert-inline>"
         return m.group(0)
     return _NODE_EVAL_SEGMENT_RE.sub(_inert, cmd)
