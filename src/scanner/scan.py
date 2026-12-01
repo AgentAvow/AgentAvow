@@ -6196,7 +6196,7 @@ def _signing_key_send_findings(
         return []
     if _is_allowlisted(file_path, _SIGNING_KEY_SEND_NAME, allowlist):
         return []
-    from src.scanner.signing_key_flow import READS_DOCSTRINGS_RE, signing_key_sends
+    from src.scanner.signing_key_flow import signing_key_sends
 
     sends = signing_key_sends(content, file_path)
     if not sends:
@@ -6205,20 +6205,6 @@ def _signing_key_send_findings(
     head = worst.line[:24]
     line_no = next((i for i, ln in enumerate(lines, 1) if head and head in ln), 1)
     where = ", ".join(worst.hosts[:3]) or "an endpoint you configure"
-    # A usage example in a Python docstring (`client = Pay(private_key=os.getenv(...))`
-    # then `client.get("https://…")`) is text, not a send (iagent-pay, DNC shortlist
-    # 2026-11-23). Only when the whole flow disappears with the docstrings blanked and
-    # this file reads no docstring or its own source; low until the tree pass checks
-    # that no other file does (npm_scripts.restore_docstring_example).
-    if (file_lang == "python" and not READS_DOCSTRINGS_RE.search(content)
-            and not signing_key_sends(content, file_path, skip_docstrings=True)):
-        from src.scanner import npm_scripts
-        f_low = Finding(
-            category="exfiltration", name=_SIGNING_KEY_SEND_NAME, severity="low",
-            file_path=file_path, line_number=line_no,
-            snippet=f"{worst.env_name} reaches a network call only in a docstring example")
-        npm_scripts.mark_docstring_example(f_low, worst.severity)
-        return [f_low]
     return [Finding(
         category="exfiltration",
         name=_SIGNING_KEY_SEND_NAME,

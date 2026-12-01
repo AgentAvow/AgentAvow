@@ -1066,33 +1066,6 @@ def restore_signing_relaxed(findings: list, texts: dict[str, str]) -> None:
             f._signing_restore = None
 
 
-DOCSTRING_WHY = (
-    "The wallet key reaches a network call only inside a Python docstring's usage "
-    "example, in a package where no file reads docstrings or source text as data.")
-
-
-def mark_docstring_example(finding: object, severity: str) -> None:
-    """A signing-key send found only in a Python docstring example (scan.py
-    ``_signing_key_send_findings``), reported low until the rest of the tree is checked
-    (``restore_docstring_example``)."""
-    finding._docstring_restore = severity  # type: ignore[attr-defined]
-    finding.remediation = DOCSTRING_WHY  # type: ignore[attr-defined]
-
-
-def restore_docstring_example(findings: list, texts: dict[str, str]) -> None:
-    """Any file of the tree that reads docstrings or source text as data (``__doc__``,
-    ``inspect.getsource``, ``open(__file__)`` …, ``signing_key_flow.READS_DOCSTRINGS_RE``)
-    may run the example: restore the finding. A file not in ``texts`` restores too."""
-    from src.scanner.signing_key_flow import READS_DOCSTRINGS_RE
-    marked = [f for f in findings if getattr(f, "_docstring_restore", None)
-              and f.severity == "low" and f.remediation == DOCSTRING_WHY]
-    for f in marked:
-        if f.file_path not in texts or any(
-                t and READS_DOCSTRINGS_RE.search(t) for t in texts.values()):
-            f.severity, f.remediation = f._docstring_restore, ""
-            f._docstring_restore = None
-
-
 def _restore_allowlist_hosts(findings: list, texts: dict[str, str]) -> None:
     """Another file of the tree that reads the allowlist (``settings.ALLOWED_HOSTS``,
     an import of the config) may send to it: restore the finding's severity."""
@@ -1169,7 +1142,6 @@ def restore_externally_invoked(findings: list, texts: dict[str, str], *,
     restore_signature_hosts(findings, texts)
     restore_tunnel_data(findings, texts)
     restore_signing_relaxed(findings, texts)
-    restore_docstring_example(findings, texts)
     _restore_datasets(findings, texts)
     _restore_helper_scripts(findings, texts)
     _restore_dev_tooling(findings, texts,

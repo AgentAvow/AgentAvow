@@ -400,7 +400,6 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     # bundled file that names the array or sources the file puts it back.
     # Likewise a signed payload whose signer another bundled file redefines.
     from src.scanner.npm_scripts import (
-        restore_docstring_example,
         restore_signature_hosts,
         restore_signing_relaxed,
         restore_tunnel_data,
@@ -409,7 +408,6 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     restore_signature_hosts(result.findings, tree)
     restore_tunnel_data(result.findings, tree)
     restore_signing_relaxed(result.findings, tree)
-    restore_docstring_example(result.findings, tree)
 
     # 6. Declared-vs-actual capability DRIFT — a bundled script exercises a capability
     # the always-loaded `allowed-tools` never declared. The user approves a narrow
