@@ -204,10 +204,60 @@ class SigningKeySend:
     severity: str       # critical | high
 
 
-def signing_key_sends(text: str, path: str) -> list[SigningKeySend]:
-    """One entry per wallet signing key whose raw value reaches a network call."""
+# Code that reads docstrings or source text as data (``X.__doc__``, ``inspect.getdoc``,
+# ``co_consts``, ``open(__file__)``, ``ast.get_docstring``): a usage example in a
+# docstring may then be run, so it is not just text.
+READS_DOCSTRINGS_RE = re.compile(
+    r"__doc__|\bget(?:doc|source|sourcelines|comments|_docstring)\b|\bco_consts\b|"
+    r"\blinecache\b|\bpydoc\b|\b__loader__\b|\bget_data\s*\(|importlib\.resources|"
+    r"\b(?:open|read_text|read_bytes|Path|FileIO|load_source|exec|compile|"
+    r"spec_from_file_location)\s*\([^)\n]*__file__")
+
+
+def blank_docstrings(text: str) -> str:
+    """``text`` with every Python docstring (the first statement of the module, a class
+    or a function, when it is a string) blanked, line breaks kept. Only a docstring
+    that has its lines to itself (nothing but whitespace before it and after it, bar a
+    comment) is blanked. Unparseable text is returned as is."""
+    import ast
+
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return text
+    lines = text.split("\n")
+    spans: list[tuple[int, int]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                                 ast.AsyncFunctionDef)):
+            continue
+        body = node.body
+        if not (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)):
+            continue
+        doc = body[0]
+        lo, hi = doc.lineno - 1, (doc.end_lineno or doc.lineno) - 1
+        if hi >= len(lines) or doc.end_col_offset is None:
+            continue
+        head = lines[lo].encode()[:doc.col_offset]
+        tail = lines[hi].encode()[doc.end_col_offset:].strip()
+        if head.strip() or (tail and not tail.startswith(b"#")):
+            continue
+        spans.append((lo, hi))
+    for lo, hi in spans:
+        for k in range(lo, hi + 1):
+            lines[k] = ""
+    return "\n".join(lines)
+
+
+def signing_key_sends(text: str, path: str, *,
+                      skip_docstrings: bool = False) -> list[SigningKeySend]:
+    """One entry per wallet signing key whose raw value reaches a network call.
+    ``skip_docstrings``: read a Python file's docstrings as text, not code."""
     if not text or not _HINT_RE.search(text):
         return []
+    if skip_docstrings and path.lower().endswith(".py"):
+        text = blank_docstrings(text)
     code = strip_comments(text, path)
     names = {n for n in _ENV_READ_RE.findall(code) if is_signing_key_name(n)}
     seeds = set(names)
