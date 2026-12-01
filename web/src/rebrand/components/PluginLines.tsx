@@ -77,6 +77,7 @@ export function PluginLines({ id, placement, onCopied, onSelectionCopy }: {
       >
         {done ? 'Copied both lines' : 'Copy both lines'}
       </button>
+      <span role="status" aria-live="polite" className="sr-only">{done ? 'Copied both lines' : ''}</span>
       {manual && (
         <p role="status" className="px-2.5 pt-1.5 pb-1 text-[12.5px] text-text-muted">
           This browser blocked the copy button. The lines are selected: press and hold (or Cmd/Ctrl+C) to copy them.

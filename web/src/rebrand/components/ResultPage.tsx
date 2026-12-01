@@ -527,7 +527,7 @@ export function ResultPage(props: ResultPageProps) {
       {/* 1 + 2 · the answer and the two scores (the Certified badge in the trust slot) */}
       <AnswerCard scan={scan} kind={kind} adoption={adoption} share={canShare} />
       {/* the next step, right under the answer: Claude Code checks tools like this by itself */}
-      <InstallOffer dnc={dnc} />
+      <InstallOffer kind={kind} decision={d.decision} />
       {props.ask && !privateScan && <AskAssistantRow target={props.ask} />}
 
       {/* 3 · why it's Certified, or which check is missing; the deciding line last */}

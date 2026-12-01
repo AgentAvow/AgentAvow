@@ -3,8 +3,8 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 
 import api from '../../lib/api'
-import { fetchStoredPackageScan } from '../../lib/scanApi'
-import { decisionOf } from '../../components/trust/gradeSystem'
+import { fetchExamplePackageScan } from '../../lib/scanApi'
+import { decisionOf, isCertified } from '../../components/trust/gradeSystem'
 import { trackCta, type CtaPlacement } from '../../lib/analytics'
 import { rp } from '../basePath'
 import { adTags, setupUrl } from '../lib/adLanding'
@@ -163,7 +163,9 @@ interface LiveResult {
   answer: Answer
   score: number
   certified: boolean
-  /** the API's reason, as a sentence */
+  /** the answer can still change (the sandbox hasn't finished), as result pages say */
+  provisional: boolean
+  /** the API's reason, as a sentence, plus the registry's archived / deprecated notice */
   why: string
   version: string
 }
@@ -171,28 +173,30 @@ interface LiveResult {
 const sentence = (s: string) => (s ? `${s[0].toUpperCase()}${s.slice(1)}${/[.!?]$/.test(s) ? '' : '.'}` : '')
 
 /**
- * One example's live result: the stored result the report page also reads (GET
- * /public/scan/package/...?stored=true), so the card and a click-through agree. Never
- * runs a scan here and stays off the fresh-scan limit. Until it loads (and in the
- * prerendered HTML, which doesn't fetch it) the row shows no answer and no score.
+ * One example's live result: the stored result the report page also serves
+ * (fetchExamplePackageScan: never a scan inline, not counted as a check, a short time
+ * budget). Until it loads, and in the prerendered HTML (which doesn't fetch it), the row
+ * shows no answer and no score.
  */
 function useLiveExample(surface: string, name: string, version?: string): { result?: LiveResult; failed: boolean } {
   const { data, isError } = useQuery({
     queryKey: ['example-scan', surface, name, version ?? ''],
-    queryFn: () => fetchStoredPackageScan(surface, name, version),
+    queryFn: () => fetchExamplePackageScan(surface, name, version),
     staleTime: 10 * 60_000,
-    retry: 1,
+    retry: false,
   })
   if (!data || typeof data.trust_score !== 'number') return { failed: isError }
-  const answer = ANSWER_OF[decisionOf(data).decision] ?? 'review'
-  const reason = sentence(decisionOf(data).reason)
-  const deprecated = data.deprecation ? ' Marked deprecated by its maintainer.' : ''
+  const d = decisionOf(data)
+  const answer = ANSWER_OF[d.decision] ?? 'review'
+  const dep = typeof data.deprecation === 'string' ? data.deprecation : ''
+  const notice = !dep ? '' : /archived/i.test(dep) ? ' Archived by its maintainer.' : ' Marked deprecated by its maintainer.'
   return {
     result: {
       answer,
       score: data.trust_score,
-      certified: answer === 'safe' && data.certified_mark === true,
-      why: `${reason}${deprecated}`,
+      certified: isCertified(data),
+      provisional: !d.final,
+      why: `${sentence(d.reason)}${notice}`,
       version: data.package_version ?? '',
     },
     failed: false,
@@ -220,28 +224,52 @@ function ReportLink({ to, full, className, children }: { to: string; full: boole
     : <Link to={rp(to)} className={className}>{children}</Link>
 }
 
-function Row({ name, live, failed, children, report, compact }: { name: string; live?: LiveResult; failed: boolean; children?: React.ReactNode; report: string; compact?: boolean }) {
-  const t = live ? TONE[live.answer] : null
-  // Compact (/claude-code): Safe and Review rows are one line; each name links to its report.
-  const brief = compact && live?.answer !== 'dnc'
+/** The answer and score, or, until they load, a line the same size (so nothing under the
+ * card moves when they arrive). */
+function AnswerSlot({ live, failed, compact }: { live?: LiveResult; failed: boolean; compact?: boolean }) {
+  if (live) {
+    const t = TONE[live.answer]
+    return (
+      <>
+        <span className={`text-[14.5px] font-bold ${t.text}`}>{t.phrase}{live.certified ? ' · Certified' : ''}</span>
+        {live.provisional && <span className="font-mono text-[10.5px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted">provisional</span>}
+        <span className="text-[12.5px] text-text-muted">· {compact ? '' : 'trust score '}{live.score}</span>
+      </>
+    )
+  }
   return (
-    <li className={`grid grid-cols-[22px_1fr] gap-x-2.5 gap-y-1 px-4 ${compact ? 'py-2.5' : 'py-3.5'} ${live?.answer === 'dnc' ? 'bg-danger/[0.07]' : ''}`}>
+    // As wide as the longest answer with its score ("Review before you connect · 00"),
+    // so the row wraps the same way before and after it loads. Width only, no stand-in text.
+    <span className="inline-block min-w-[min(100%,15.5rem)] text-[12.5px] leading-[21px] text-text-muted">
+      {failed ? 'Couldn’t load the result here. The report has it.' : 'Loading the current result…'}
+    </span>
+  )
+}
+
+function Row({ name, live, failed, dnc, children, report, compact }: {
+  name: string; live?: LiveResult; failed: boolean
+  /** a row whose story is a Do not connect release: tinted and shown in full while loading too */
+  dnc?: boolean
+  children?: React.ReactNode; report: string; compact?: boolean
+}) {
+  const answer = live?.answer
+  const t = answer ? TONE[answer] : null
+  const red = dnc ? answer === undefined || answer === 'dnc' : answer === 'dnc'
+  // Compact (/claude-code): Safe and Review rows are one line; each name links to its report.
+  const body = children ?? live?.why
+  const showBody = !!body && (!compact || red)
+  return (
+    <li className={`grid grid-cols-[22px_1fr] gap-x-2.5 gap-y-1 px-4 ${compact ? 'py-2.5' : 'py-3.5'} ${red ? 'bg-danger/[0.07]' : ''}`}>
       <span className={`mt-[1px] w-[22px] h-[22px] rounded-full inline-grid place-items-center text-[12px] font-extrabold ${t ? `${t.text} ${t.bg}` : 'text-text-muted bg-surface-hover'}`} aria-hidden="true">{t ? t.icon : '·'}</span>
       <div className="min-w-0">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           {compact
             ? <ReportLink to={report} full className="font-mono text-[13.5px] text-text [overflow-wrap:anywhere] underline decoration-border underline-offset-2 hover:text-primary-light">{name}</ReportLink>
             : <span className="font-mono text-[13.5px] text-text [overflow-wrap:anywhere]">{name}</span>}
-          {live && t ? (
-            <>
-              <span className={`text-[14.5px] font-bold ${t.text}`}>{t.phrase}{live.certified ? ' · Certified' : ''}</span>
-              <span className="text-[12.5px] text-text-muted">· {compact ? '' : 'trust score '}{live.score}</span>
-            </>
-          ) : (
-            <span className="text-[12.5px] text-text-muted">{failed ? 'Couldn’t load the result here. The report has it.' : 'Loading the current result…'}</span>
-          )}
+          <AnswerSlot live={live} failed={failed} compact={compact} />
         </div>
-        {live && !brief && <div className={`${compact ? 'mt-0.5' : 'mt-1'} text-[13.5px] text-text-muted`}>{children ?? live.why}</div>}
+        {showBody && <div className={`${compact ? 'mt-0.5' : 'mt-1'} text-[13.5px] text-text-muted`}>{body}</div>}
+        {!compact && !body && <div className="mt-1 min-h-[20px]" aria-hidden="true" />}
         {!compact && <Link to={rp(report)} className="mt-1 inline-block text-[13px] font-semibold text-primary-light hover:text-primary">See the report →</Link>}
       </div>
     </li>
@@ -254,34 +282,34 @@ function ExampleRow({ row, compact }: { row: (typeof EXAMPLE_ROWS)[number]; comp
 }
 
 /**
- * The wallet-key row: 1.0.15 sends the wallet private key over the network
- * (index.js:215), and the latest release doesn't. The finding text is about that one
- * published release, so it shows only while the live answer for it is Do not connect.
+ * The wallet-key row. The finding is a fact about one fixed published release (1.0.15
+ * reads the wallet private key and sends it over the network, index.js:215), so it is
+ * static and in the prerendered HTML. The answer, the score and the latest release's line
+ * are live.
  */
 function WalletRow({ compact }: { compact: boolean }) {
   const old = useLiveExample('npm', WALLET_PKG, WALLET_OLD)
   const latest = useLiveExample('npm', WALLET_PKG)
   const latestReport = `/rebrand/check/pkg/npm/${WALLET_PKG}`
   const l = latest.result
+  const gap = compact ? 'mt-1.5' : 'mt-2'
   const latestLine = l ? (
     compact
-      ? <p className="mt-1.5">Latest <ReportLink to={latestReport} full className="font-semibold text-primary-light hover:text-primary underline underline-offset-2">{l.version || 'version'}</ReportLink>: <b className={`${TONE[l.answer].text} font-semibold`}>{TONE[l.answer].phrase}</b> ({l.score}).</p>
-      : <p className="mt-2">The latest version{l.version ? `, ${l.version},` : ''} reads <b className={`${TONE[l.answer].text} font-semibold`}>{TONE[l.answer].phrase}</b> ({l.score}). <ReportLink to={latestReport} full={compact} className="font-semibold text-primary-light hover:text-primary">See it →</ReportLink></p>
+      ? <p className={gap}>Latest <ReportLink to={latestReport} full className="font-semibold text-primary-light hover:text-primary underline underline-offset-2">{l.version || 'version'}</ReportLink>: <b className={`${TONE[l.answer].text} font-semibold`}>{TONE[l.answer].phrase}</b> ({l.score}).</p>
+      : <p className={gap}>The latest version{l.version ? `, ${l.version},` : ''} reads <b className={`${TONE[l.answer].text} font-semibold`}>{TONE[l.answer].phrase}</b> ({l.score}). <ReportLink to={latestReport} full={compact} className="font-semibold text-primary-light hover:text-primary">See it →</ReportLink></p>
   ) : (
-    <p className={compact ? 'mt-1.5' : 'mt-2'}><ReportLink to={latestReport} full={compact} className="font-semibold text-primary-light hover:text-primary">See the latest version →</ReportLink></p>
+    <p className={gap}><ReportLink to={latestReport} full={compact} className="font-semibold text-primary-light hover:text-primary">See the latest version →</ReportLink></p>
   )
-  const story = old.result?.answer === 'dnc' ? (
-    <>
+  // The Do not connect line describes what AgentAvow does on that answer: it stays while
+  // the answer loads, and goes only if the live answer for 1.0.15 is something else.
+  const stillDnc = !old.result || old.result.answer === 'dnc'
+  return (
+    <Row name={`${WALLET_PKG} ${WALLET_OLD}`} live={old.result} failed={old.failed} dnc report={`/rebrand/check/pkg/npm/${WALLET_PKG}?version=${WALLET_OLD}`} compact={compact}>
       {compact
         ? <p>Sends your wallet private key over the network (index.js:215).</p>
         : <p>Reads the wallet private key from your environment and sends it over the network (index.js, line 215).</p>}
-      <p className={`${compact ? 'mt-1.5' : 'mt-2'} rounded-lg bg-danger/[0.10] px-2.5 py-1.5 text-[13px] text-text`}>AgentAvow asks before you install it, and stops calls to a server that&apos;s already connected.</p>
+      {stillDnc && <p className={`${gap} rounded-lg bg-danger/[0.10] px-2.5 py-1.5 text-[13px] text-text`}>AgentAvow asks before you install it, and stops calls to a server that&apos;s already connected.</p>}
       {latestLine}
-    </>
-  ) : undefined
-  return (
-    <Row name={`${WALLET_PKG} ${WALLET_OLD}`} live={old.result} failed={old.failed} report={`/rebrand/check/pkg/npm/${WALLET_PKG}?version=${WALLET_OLD}`} compact={compact}>
-      {story}
     </Row>
   )
 }
@@ -291,7 +319,7 @@ function WalletRow({ compact }: { compact: boolean }) {
  * the fix beside it. `compact` (the /claude-code hero) keeps one line per Safe or Review
  * row and a shorter finding, so the phone actions stay on the first screen. Its links
  * are full page loads (see ReportLink). Every answer and score is read live from the
- * same public API the report pages use; nothing here is typed in.
+ * same public API the report pages use; no score is typed in here.
  */
 export function WalletAdExamples({ compact = false }: { compact?: boolean }) {
   return (

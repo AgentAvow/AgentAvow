@@ -35,6 +35,8 @@ def test_offer_copies_and_emails_count_as_the_claude_code_ctas():
     assert 'placement="answer_offer"' in offer
     assert "<PluginLines " in offer and "<EmailSetup " in offer
     assert "Get this answer every time Claude Code adds a server." in offer
+    # Wording per answer: Review doesn't claim to stay quiet.
+    assert "review: 'On Review before you connect" in offer
     assert "Copy both lines" in (REBRAND / "components" / "PluginLines.tsx").read_text()
     lines = (REBRAND / "components" / "PluginLines.tsx").read_text()
     assert "trackCta('copy_plugin_cmd', placement)" in lines
@@ -67,9 +69,21 @@ def test_example_card_has_no_typed_in_scores():
     # No number typed into the wallet row either: its scores come from the same reads.
     wallet = card[card.index("function WalletRow"):card.index("export function WalletAdExamples")]
     assert not re.search(r"\(\d{2}\)|score=\{\d", wallet), wallet
-    assert "fetchStoredPackageScan(" in card
+    assert "fetchExamplePackageScan(" in card
+    assert "isCertified(data)" in card
+    # The wallet finding is about one fixed release: static, so it is in the prerendered HTML.
+    assert "Sends your wallet private key over the network (index.js:215)." in wallet
     # Until the live result loads, a row shows no answer and no score.
     assert "Loading the current result" in card
+
+
+def test_example_reads_send_the_uncounted_marker_with_a_short_budget():
+    api = _read("web/src/lib/scanApi.ts")
+    fn = api[api.index("export async function fetchExamplePackageScan"):]
+    fn = fn[:fn.index("\n}\n")]
+    assert "stored: true, example: true" in fn
+    assert "timeout: 8_000" in fn and "attempt >= 1" in fn
+    assert "if (flags.example) q.set('example', '1')" in api
 
 
 def test_prerender_does_not_bake_example_results_into_html():

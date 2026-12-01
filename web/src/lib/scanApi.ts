@@ -53,10 +53,11 @@ export async function fetchBehavioralScan(
 function packageScanUrl(
   surface: string,
   name: string,
-  flags: { force?: boolean; behavioral?: boolean; version?: string; stored?: boolean },
+  flags: { force?: boolean; behavioral?: boolean; version?: string; stored?: boolean; example?: boolean },
 ): string {
   const q = new URLSearchParams()
   if (flags.stored) q.set('stored', 'true')
+  if (flags.example) q.set('example', '1')
   if (flags.force) q.set('force', 'true')
   if (flags.behavioral) q.set('behavioral', 'true')
   if (flags.version) q.set('version', flags.version)
@@ -108,15 +109,30 @@ export async function fetchPackageScan(
   return getScan(packageScanUrl(surface, name, { force, version }))
 }
 
-/** The last stored result for a package (up to 7 days old; the server refreshes one
- * older than 1h in the background). Never runs a scan inline and stays off the
- * fresh-scan rate limit: for pages that show a few known results as examples. */
-export async function fetchStoredPackageScan(
+/** A package's last stored result for the site's example cards (/claude-code, the X-ad
+ * homepage): `stored=true` never runs a scan inline and stays off the fresh-scan limit,
+ * and `example=1` keeps these reads out of the public "most checked" counts (only with
+ * stored=true; see src/tool_checks.py). A short budget: one try, one retry after a 202 or
+ * an error, about 20 s at most, then it throws and the card says the report has it. */
+export async function fetchExamplePackageScan(
   surface: string,
   name: string,
   version?: string,
 ): Promise<PublicScanResponse> {
-  return getScan(packageScanUrl(surface, name, { stored: true, version }))
+  const url = packageScanUrl(surface, name, { stored: true, example: true, version })
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await publicApi.get(url, { timeout: 8_000 })
+      const body = res.data as { state?: string; status?: string } | undefined
+      if (res.status === 200 && body?.state !== 'checking' && body?.status !== 'queued') {
+        return res.data as PublicScanResponse
+      }
+    } catch (e) {
+      if (attempt >= 1) throw e
+    }
+    if (attempt >= 1) throw new Error('No stored result yet')
+    await new Promise((r) => setTimeout(r, 4_000))
+  }
 }
 
 /** Grade an OpenClaw / Agent Skill in a GitHub repo. */
