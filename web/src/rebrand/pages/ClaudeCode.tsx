@@ -82,7 +82,7 @@ const STEPS: [string, string, React.ReactNode][] = [
   )],
   ['3', 'Quiet until it matters', (
     <p>
-      <b className="text-success font-semibold">Safe to connect</b>: nothing. <b className="text-warning font-semibold">Review</b>: one line with the reason. <b className="text-danger font-semibold">Do not connect</b>: asks before you install it, and stops calls to a server that&apos;s already connected.
+      <b className="text-success font-semibold">Safe to connect</b>: nothing. <b className="text-warning font-semibold">Review before you connect</b>: one line with the reason. <b className="text-danger font-semibold">Do not connect</b>: asks before you install it, and stops calls to a server that&apos;s already connected.
     </p>
   )],
 ]

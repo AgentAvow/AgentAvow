@@ -75,7 +75,8 @@ export function InlineCheck({ onCopied, onSelectionCopy }: {
   const [value, setValue] = useState('')
   const [run, setRun] = useState<{ target: InlineTarget; path: string } | null>(null)
   const [message, setMessage] = useState<{ text: string; href?: string } | null>(null)
-  const [slow, setSlow] = useState(false)
+  // The path whose scan answered 202: a slow earlier check never marks a newer one.
+  const [slowPath, setSlowPath] = useState<string | null>(null)
   const outRef = useRef<HTMLDivElement>(null)
 
   const submit = (input: string) => {
@@ -85,7 +86,6 @@ export function InlineCheck({ onCopied, onSelectionCopy }: {
       setMessage({ text: 'Paste an MCP server URL, an npm or PyPI package, or a GitHub repo.' })
       return
     }
-    if (!inSnapshot()) trackCheckSubmit('claude_code_hero')
     const route = routeCheckInput(v)
     if ('notice' in route) { setRun(null); setMessage({ text: route.notice }); return }
     const t = route.target
@@ -99,17 +99,23 @@ export function InlineCheck({ onCopied, onSelectionCopy }: {
       setMessage({ text: 'On-chain agents get their answer on the report page.', href: rp(route.path) })
       return
     }
-    setSlow(false)
+    // Counted only when a check actually runs (not hints or notices).
+    if (!inSnapshot()) trackCheckSubmit('claude_code_hero')
+    setSlowPath(null)
     setRun({ target: t, path: route.path })
   }
 
   const { data: scan, error, isFetching, refetch } = useQuery({
     queryKey: ['claude-code-inline-check', run?.path ?? ''],
-    queryFn: () => fetchTargetScan(run!.target, () => setSlow(true)),
+    queryFn: () => { const p = run!.path; return fetchTargetScan(run!.target, () => setSlowPath(p)) },
     enabled: !!run,
     retry: 0,
     staleTime: 10 * 60_000,
+    // An answer on screen stays put: no background refetch, flicker or second result_view.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
+  const slow = !!run && slowPath === run.path
   const answered = !!run && !!scan && typeof scan.trust_score === 'number' && !isFetching
 
   // One result_view per answer shown (a new target, or a retry that answers).
@@ -180,7 +186,7 @@ export function InlineCheck({ onCopied, onSelectionCopy }: {
           {!isFetching && (error || (scan && !answered)) && (
             <div role="alert" className="text-[13.5px] text-warning">
               {errorText(error)}{' '}
-              <button type="button" onClick={() => { setSlow(false); void refetch() }} className="font-semibold text-primary-light hover:text-primary underline underline-offset-2">Try again</button>
+              <button type="button" onClick={() => { setSlowPath(null); void refetch() }} className="font-semibold text-primary-light hover:text-primary underline underline-offset-2">Try again</button>
             </div>
           )}
           {answered && d && tone && (
