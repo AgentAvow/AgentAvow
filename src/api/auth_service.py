@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -24,13 +25,50 @@ from src.models import (
 PASSWORD_HASH_ROUNDS = 12
 _pwd_hasher = PasswordHash((BcryptHasher(rounds=PASSWORD_HASH_ROUNDS),))
 
+logger = logging.getLogger(__name__)
+
+# bcrypt only reads the first 72 bytes of a password, and bcrypt 5 raises
+# ValueError instead of truncating. The limit is in UTF-8 bytes, not
+# characters: "€" is one character and three bytes.
+MAX_PASSWORD_BYTES = 72
+PASSWORD_TOO_LONG_MESSAGE = f"Password is too long: at most {MAX_PASSWORD_BYTES} bytes"
+
+# Checked against the stored hash in place of an over-long password, so a
+# login with one costs the same bcrypt work as a wrong password.
+_TIMING_DUMMY_PASSWORD = "timing-attack-dummy"
+
+
+class PasswordTooLongError(ValueError):
+    """A password bcrypt cannot hash: more than MAX_PASSWORD_BYTES in UTF-8."""
+
+
+def password_too_long(password: str) -> bool:
+    return len(password.encode("utf-8")) > MAX_PASSWORD_BYTES
+
 
 def hash_password(password: str) -> str:
+    if password_too_long(password):
+        raise PasswordTooLongError(PASSWORD_TOO_LONG_MESSAGE)
     return _pwd_hasher.hash(password)
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return _pwd_hasher.verify(plain, hashed)
+    """Check a password against a stored hash.
+
+    An over-long password is a wrong password: it could never have been
+    hashed, so it returns False after the same bcrypt work as a real check.
+    """
+    too_long = password_too_long(plain)
+    try:
+        matched = _pwd_hasher.verify(
+            _TIMING_DUMMY_PASSWORD if too_long else plain, hashed,
+        )
+    except ValueError:
+        # Defensive: the hasher rejected the input or the stored hash.
+        # Treat it as a failed check, never a 500.
+        logger.warning("Password check failed inside the hasher; treated as no match")
+        return False
+    return matched and not too_long
 
 
 def create_access_token(entity_id: uuid.UUID, entity_type: str) -> str:
