@@ -552,3 +552,66 @@ class TestFlagsRound3:
         assert not _crit(_scan(f"a = '{_flag('usca')}'\n", "pkg/f.py"))
         many = "".join(f"a{i} = '{_flag('usca')} {_flag('frbre')}'\n" for i in range(3))
         assert _crit(_scan(many, "pkg/f.py"))
+
+
+# ── review #380 round 4: cross-file restores ─────────────────────────────────────
+
+_CLIENT_PY = ("import requests\nfrom .ca_key import SVC_KEY\n"
+              "requests.post('https://api.example.com', headers={'Authorization': SVC_KEY})\n")
+
+
+class TestCrossFileRestoreOrder:
+    """``restore_trivial_keys`` runs at its call site, not hidden inside
+    ``restore_rule_examples``; findings from an oversized file's head / tail windows
+    go through the same cross-file restores as findings in a file read whole."""
+
+    def _pem(self, scalar: int) -> str:
+        ec = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ec")
+        from cryptography.hazmat.primitives import serialization as s
+        return _pem(ec.derive_private_key(scalar, ec.SECP256R1()), s.PrivateFormat.PKCS8)
+
+    def test_rule_example_restore_leaves_trivial_keys_alone(self):
+        from src.scanner.scan import restore_rule_examples
+        key_py = f'SVC_KEY = """\n{self._pem(4)}"""\n'
+        f = _scan(key_py, "pkg/ca_key.py")
+        restore_rule_examples(f, {"pkg/ca_key.py": key_py, "pkg/client.py": _CLIENT_PY})
+        assert not _crit(f, "secret")
+
+    def test_shown_scripts_call_site_still_restores_trivial_keys(self):
+        from src.scanner.package_context import restore_shown_scripts
+        key_py = f'SVC_KEY = """\n{self._pem(4)}"""\n'
+        f = _scan(key_py, "pkg/ca_key.py")
+        restore_shown_scripts(f, {"pkg/ca_key.py": key_py, "pkg/client.py": _CLIENT_PY})
+        assert _crit(f, "secret")
+
+    def _secret_sev(self, tmp_path, key_py: str, *, big: bool, client: bool) -> list:
+        from src.scanner.local_scan import scan_local
+        from src.scanner.scan import _MAX_FILE_SIZE
+        pkg = tmp_path / "pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("")
+        filler = "def helper_%d(x):\n    return x + %d\n\n\n"
+        body = key_py
+        if big:  # a real function body, not padding: only the head window holds the key
+            body += "".join(filler % (i, i) for i in range(_MAX_FILE_SIZE // 30))
+            assert len(body) > _MAX_FILE_SIZE
+        (pkg / "ca_key.py").write_text(body)
+        if client:
+            (pkg / "client.py").write_text(_CLIENT_PY)
+        res = scan_local(tmp_path)
+        assert res.sampled is big
+        return sorted(f.severity for f in res.findings
+                      if f.category == "secret" and f.file_path == "pkg/ca_key.py")
+
+    @pytest.mark.parametrize("client", [False, True])
+    def test_window_trivial_key_matches_normal_file(self, tmp_path, client):
+        key_py = f'SVC_KEY = """\n{self._pem(4)}"""\n'
+        normal = self._secret_sev(tmp_path / "a", key_py, big=False, client=client)
+        window = self._secret_sev(tmp_path / "b", key_py, big=True, client=client)
+        assert normal and window == normal
+        # exempted alone, restored when another file uses it live, in both
+        assert ("critical" in window) is client
+
+    def test_window_real_key_stays_critical(self, tmp_path):
+        key_py = f'SVC_KEY = """\n{self._pem(0x5A17C0FFEE1234567890ABCDEF)}"""\n'
+        assert "critical" in self._secret_sev(tmp_path, key_py, big=True, client=False)

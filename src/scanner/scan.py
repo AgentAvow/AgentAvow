@@ -4912,7 +4912,6 @@ def restore_rule_examples(findings: list, texts: dict[str, str]) -> list:
     """A pipe-to-shell in a YAML rule example lowered per file (``rule_example_pre``)
     gets its grade back when any file in view, workflow YAML included, runs that
     example field (``runs_yaml_field``). Mutates and returns ``findings``."""
-    restore_trivial_keys(findings, texts)
     memo: dict[tuple[str, str], bool] = {}
     for f in findings:
         pre = getattr(f, "rule_example_pre", None)
@@ -10018,30 +10017,10 @@ async def scan_repo(
             gaps["fetch_failed"] = fetch_failed
         if scan_errors:
             gaps["scan_errors"] = scan_errors
-        # Python bytecode committed to the repo (the PyCache trap): never read, so it is
-        # reported by itself. The tree lists tracked files only.
-        from src.scanner.bytecode import repo_bytecode
-        _bc_findings, _bc_gaps = repo_bytecode(
-            [it["path"] for it in tree if isinstance(it, dict) and it.get("path")]
-            + [str(it.get("path")) for it in (_repo_meta.get("oversized") or [])
-               if isinstance(it, dict) and it.get("path")])
-        result.findings.extend(_bc_findings)
-        gaps.update(_bc_gaps)
-        npm_scripts.restore_externally_invoked(result.findings, repo_texts)
-        # A test-named file that is not test code (or that running code uses) is graded
-        # as shipped code.
-        result.findings = _regrade_misnamed_tests(
-            result.findings, repo_texts, allowlist,
-            paths=[it["path"] for it in tree if isinstance(it, dict) and it.get("path")])
-        # A printed install hint lowered per file holds only with the whole repo in view.
-        from src.scanner.package_context import recheck_printed_hints
-        recheck_printed_hints(result.findings, repo_texts)
-        restore_unread_rule_examples(
-            result.findings, repo_texts,
-            [it["path"] for it in tree
-             if isinstance(it, dict) and it.get("path") and it.get("size", 1)])
-
         # Oversized source files: scan head + tail and disclose (see _scan_oversized_text).
+        # Added before the cross-file restores below, so a finding lowered per file in a
+        # window gets the same restore as one in a file read whole. (Passes that lower
+        # skip files outside repo_texts, so a window finding can only be restored.)
         oversized = _oversized_scan_files(getattr(tree, "oversized", []), user_excludes)
         if oversized:
             result.sampled = True  # the middle of each file is not read
@@ -10067,6 +10046,29 @@ async def scan_repo(
                 else:
                     result.findings.extend(_scan_oversized_text(
                         None, None, item["path"], int(item.get("size", 0))))
+
+        # Python bytecode committed to the repo (the PyCache trap): never read, so it is
+        # reported by itself. The tree lists tracked files only.
+        from src.scanner.bytecode import repo_bytecode
+        _bc_findings, _bc_gaps = repo_bytecode(
+            [it["path"] for it in tree if isinstance(it, dict) and it.get("path")]
+            + [str(it.get("path")) for it in (_repo_meta.get("oversized") or [])
+               if isinstance(it, dict) and it.get("path")])
+        result.findings.extend(_bc_findings)
+        gaps.update(_bc_gaps)
+        npm_scripts.restore_externally_invoked(result.findings, repo_texts)
+        # A test-named file that is not test code (or that running code uses) is graded
+        # as shipped code.
+        result.findings = _regrade_misnamed_tests(
+            result.findings, repo_texts, allowlist,
+            paths=[it["path"] for it in tree if isinstance(it, dict) and it.get("path")])
+        # A printed install hint lowered per file holds only with the whole repo in view.
+        from src.scanner.package_context import recheck_printed_hints
+        recheck_printed_hints(result.findings, repo_texts)
+        restore_unread_rule_examples(
+            result.findings, repo_texts,
+            [it["path"] for it in tree
+             if isinstance(it, dict) and it.get("path") and it.get("size", 1)])
 
         result.tool_manifest_digest = _compute_manifest_digest(result.tool_digests)
 
