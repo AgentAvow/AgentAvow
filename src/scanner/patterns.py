@@ -391,8 +391,27 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     # (E) pipe-to-shell (rug-pull via install/launch)
     (
         "curl/wget piped to shell",
+        # The forms (src/scanner/pipe_shell.py reads the target of each one):
+        # * curl / wget piped to sh / bash;
+        # * python, a shell, `source` or `.` reading a process substitution of curl /
+        #   wget;
+        # * command substitution of curl / wget (`$(…)`, backticks, any quotes) handed
+        #   to a shell's `-c`;
+        # * PowerShell: a web request (iwr / irm / Invoke-WebRequest /
+        #   Invoke-RestMethod / curl / wget aliases) piped to iex / Invoke-Expression,
+        #   or iex wrapping one (`iex (iwr …)`, `iex (New-Object Net.WebClient)
+        #   .DownloadString(…)`).
         re.compile(
-            r"""(?:curl|wget)\s+[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b|python3?\s+<\(\s*(?:curl|wget)""",
+            r"""(?:curl|wget)\s+[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b"""
+            r"""|(?:\bpython3?|(?<![\w-])(?:ba|z|da|k)?sh|\bsource|(?<![\w.])\.)"""
+            r"""(?:\s+-\S+)*\s+<\(\s*(?:curl|wget)\b"""
+            r"""|(?<![\w-])(?:ba|z|da|k)?sh(?:\s+-[A-Za-bd-z]+)*\s+-[A-Za-z]*c\s+(?:\\?["'])?\s*"""
+            r"""(?:\$\(|`)\s*(?:curl|wget)\b[^)`\n]*[)`]"""
+            r"""|(?i:\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|curl|wget)\b"""
+            r"""[^\n|]*\|\s*(?:iex|Invoke-Expression)\b"""
+            r"""|\b(?:iex|Invoke-Expression)\s*\(+\s*(?:iwr|irm|Invoke-WebRequest"""
+            r"""|Invoke-RestMethod|New-Object\s+(?:System\.)?Net\.WebClient\s*\)\s*"""
+            r"""\.\s*DownloadString)\b[^)\n]*\))""",
         ),
         "critical",
     ),
