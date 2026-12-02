@@ -137,10 +137,17 @@ def test_hero_order_and_wording():
 
 def test_inline_check_counts_with_its_placement_and_keeps_certified():
     check = (REBRAND / "components" / "InlineCheck.tsx").read_text()
-    assert "trackCheckSubmit('claude_code_hero')" in check
-    assert "trackResultView('claude_code_hero')" in check
+    # The placement is a prop (/codex passes codex_hero); /claude-code keeps the default.
+    assert "placement = 'claude_code_hero'" in check
+    assert "chips = CLAUDE_CODE_CHIPS" in check and "app = 'claude_code'" in check
+    assert "trackCheckSubmit(placement)" in check
+    assert "trackResultView(placement)" in check
     assert check.count("inSnapshot()") >= 2
-    assert 'placement="claude_code_hero"' in check and "<InstallOffer " in check
+    assert "placement={placement} app={app}" in check and "<InstallOffer " in check
+    page = (REBRAND / "pages" / "ClaudeCode.tsx").read_text()
+    tag = page[page.index("<InlineCheck "):]
+    tag = tag[:tag.index("/>")]
+    assert "placement=" not in tag and "chips=" not in tag and "app=" not in tag
     assert "isCertified(scan)" in check
     assert "Checking, this can take about a minute." in check
     # No in-app navigation from the ad page: report links are full page loads.

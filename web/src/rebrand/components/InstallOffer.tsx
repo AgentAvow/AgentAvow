@@ -3,8 +3,9 @@ import { useLocation } from 'react-router-dom'
 import type { DecisionValue } from '../../components/trust/gradeSystem'
 import type { CtaPlacement } from '../../lib/analytics'
 import type { ResultKind } from '../lib/resultPage'
-import { EmailSetup } from './AdLanding'
-import { PluginLines } from './PluginLines'
+import { CODEX_SETUP } from '../lib/adLanding'
+import { EmailSetup, ShareSetupLink } from './AdLanding'
+import { PluginLines, type PluginApp } from './PluginLines'
 
 /** What the plugin checks, as it fits the result's type: it checks MCP servers and the
  * packages Claude Code installs, not repos or skills as such. */
@@ -23,6 +24,23 @@ const ON_ANSWER: Record<DecisionValue, string> = {
   do_not_connect: 'On Do not connect, it asks before you install it, and stops calls to a server that\'s already connected.',
 }
 
+/** The same offer for the Codex CLI plugin (the inline check on /codex). A Codex hook
+ * can't ask, so on Do not connect it stops the step and says why; it makes no claim
+ * about servers that are already connected (see Codex.tsx). */
+const CODEX_HEADLINE: Record<ResultKind, string> = {
+  mcp: 'Get this answer every time Codex adds a server.',
+  package: 'Get this answer every time Codex installs a package.',
+  repo: 'Get answers like this every time Codex adds a server or installs a package.',
+  skill: 'Get answers like this every time Codex adds a server or installs a package.',
+  a2a: 'Get answers like this every time Codex adds a server or installs a package.',
+}
+
+const CODEX_ON_ANSWER: Record<DecisionValue, string> = {
+  safe: 'On Safe to connect, the step goes ahead.',
+  review: 'On Review before you connect, it gives one line with the reason, and the step goes ahead.',
+  do_not_connect: 'On Do not connect, it stops the step and says why.',
+}
+
 /**
  * The Claude Code offer directly under the answer on every check result
  * (landing-conversion proposal 2026-11-30, Option 1, approved). Computers get the two
@@ -33,19 +51,53 @@ const ON_ANSWER: Record<DecisionValue, string> = {
  *
  * The inline check on /claude-code reuses it with its own placement, its ad pixel's copy
  * event and an "Other ways" link to /get (that page has no Next steps section).
+ *
+ * `app="codex"` (the inline check on /codex) shows the Codex CLI lines and wording. Its
+ * phone side shares the /codex link instead of "Email me the setup", whose email carries
+ * the Claude Code lines.
  */
-export function InstallOffer({ kind, decision, placement = 'answer_offer', otherHref = '#next-steps', onCopied, onSelectionCopy }: {
+export function InstallOffer({ kind, decision, placement = 'answer_offer', otherHref = '#next-steps', onCopied, onSelectionCopy, app = 'claude_code' }: {
   kind: ResultKind
   decision: DecisionValue
   placement?: CtaPlacement
   otherHref?: string
   onCopied?: () => void
   onSelectionCopy?: () => void
+  app?: PluginApp
 }) {
   const { search } = useLocation()
   const other = (
     <a href={otherHref} aria-label="Other ways to get AgentAvow" className="font-semibold text-primary-light hover:text-primary whitespace-nowrap">Other ways {otherHref.startsWith('#') ? '↓' : '→'}</a>
   )
+  if (app === 'codex') {
+    return (
+      <section aria-label="Next step: AgentAvow in Codex" data-testid="install-offer"
+        className="mt-4 rounded-2xl border border-primary/70 bg-primary/[0.08] px-4 py-4 sm:px-5">
+        <span className="block font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-primary-light">Next step</span>
+
+        {/* Computer: paste the two Codex lines. */}
+        <div className="hidden md:block">
+          <h2 className="mt-1 text-[16.5px] font-bold tracking-tight">{CODEX_HEADLINE[kind] ?? CODEX_HEADLINE.repo}</h2>
+          <p className="mt-1 text-[14px] text-text-muted max-w-[68ch]">
+            The free plugin checks each new MCP server and package before Codex adds it. {CODEX_ON_ANSWER[decision] ?? CODEX_ON_ANSWER.review}
+          </p>
+          <div className="mt-3"><PluginLines app="codex" id={`plugin-lines-${placement}`} placement={placement} onCopied={onCopied} onSelectionCopy={onSelectionCopy} /></div>
+          <p className="mt-2.5 text-[13px] text-text-muted">
+            <b className="font-semibold text-text">Free · No account · MIT licensed.</b> Paste into your terminal, start Codex, then choose Trust all and continue.
+            Use Claude Code, Cursor or ChatGPT? {other}
+          </p>
+        </div>
+
+        {/* Phone: the plugin needs a computer, so send this page there. */}
+        <div className="md:hidden">
+          <h2 className="mt-1 text-[16px] font-bold tracking-tight">Get this check automatically in Codex.</h2>
+          <p className="mt-1 mb-2.5 text-[14px] text-text-muted">It installs on your computer. Send yourself this page:</p>
+          <ShareSetupLink search={search} target={CODEX_SETUP} placement={placement} />
+          <p className="mt-2.5 text-[13px] text-text-muted">Use ChatGPT or Claude Code? {other}</p>
+        </div>
+      </section>
+    )
+  }
   return (
     <section aria-label="Next step: AgentAvow in Claude Code" data-testid="install-offer"
       className="mt-4 rounded-2xl border border-primary/70 bg-primary/[0.08] px-4 py-4 sm:px-5">
