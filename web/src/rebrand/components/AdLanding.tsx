@@ -335,3 +335,30 @@ export function WalletAdExamples({ compact = false }: { compact?: boolean }) {
     </div>
   )
 }
+
+/**
+ * /codex: one package, two versions. The 1.0.15 finding is a fact about one fixed
+ * published release, so it is static (and in the prerendered HTML); both answers and
+ * scores, and the latest version's number, are read live like WalletAdExamples'. Links
+ * are full page loads, like the rest of /codex.
+ */
+export function CodexVersionExample() {
+  const old = useLiveExample('npm', WALLET_PKG, WALLET_OLD)
+  const latest = useLiveExample('npm', WALLET_PKG)
+  const stillDnc = !old.result || old.result.answer === 'dnc'
+  const v = latest.result?.version
+  return (
+    <div className="glass rounded-2xl border border-border/60 overflow-hidden text-left" data-testid="codex-version-example">
+      <div className="px-4 py-2.5 border-b border-border/60 text-[12.5px] font-semibold text-text-muted">Real results and trust scores, read live from each report</div>
+      <ul className="divide-y divide-border/60">
+        <Row name={`${WALLET_PKG} ${WALLET_OLD}`} live={old.result} failed={old.failed} dnc compact
+          report={`/rebrand/check/pkg/npm/${WALLET_PKG}?version=${WALLET_OLD}`}>
+          <p>Sends your wallet private key over the network (index.js:215).</p>
+          {stillDnc && <p className="mt-1.5 rounded-lg bg-danger/[0.10] px-2.5 py-1.5 text-[13px] text-text">In Codex, the plugin stops a <code className="font-mono text-[12.5px]">codex mcp add</code> of this version and tells you why.</p>}
+        </Row>
+        <Row name={v ? `${WALLET_PKG} ${v} (latest)` : `${WALLET_PKG} (latest)`} live={latest.result} failed={latest.failed} compact
+          report={`/rebrand/check/pkg/npm/${WALLET_PKG}`} />
+      </ul>
+    </div>
+  )
+}
