@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from src.api.auth_service import hash_password, verify_password
+from src.api.auth_service import PasswordTooLongError, hash_password, verify_password
 from src.api.deactivation import cascade_deactivate
 from src.api.deps import get_current_entity, require_scope
 from src.api.rate_limit import rate_limit_auth, rate_limit_reads, rate_limit_writes
@@ -107,7 +107,10 @@ async def change_password(
             status_code=401, detail="Current password is incorrect",
         )
 
-    current_entity.password_hash = hash_password(body.new_password)
+    try:
+        current_entity.password_hash = hash_password(body.new_password)
+    except PasswordTooLongError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     await db.flush()
 
     # 1) Blacklist the current access token by JTI (immediate, exact)

@@ -341,6 +341,30 @@ async def test_counted_decorator_skips_bots_owner_internal_and_202(fake_redis, m
     assert counts == {"/check/acme/tool": 2}
 
 
+def _query_request(ua: str, query: bytes) -> Request:
+    return Request({"type": "http", "method": "GET", "path": "/", "query_string": query,
+                    "headers": [(b"user-agent", ua.encode())], "client": ("203.0.113.9", 1234)})
+
+
+@pytest.mark.asyncio
+async def test_counted_decorator_skips_the_example_cards_reads_only(fake_redis):
+    """The /claude-code example card sends example=1 with stored=true: not a check. The
+    same request without the marker counts, and the marker alone (no stored=true, as a
+    report page would read) never makes a check uncountable."""
+    @tool_checks.counted(tool_checks.package_key)
+    async def route(surface: str, name: str, request=None):
+        return {"ok": True}
+
+    await route(surface="npm", name="ex-pkg",
+                request=_query_request(BROWSER_UA, b"stored=true&example=1"))
+    assert await tool_checks.week_counts() == {}
+    await route(surface="npm", name="ex-pkg", request=_query_request(BROWSER_UA, b"stored=true"))
+    await route(surface="npm", name="ex-pkg", request=_query_request(BROWSER_UA, b"example=1"))
+    await route(surface="npm", name="ex-pkg", request=_query_request(BROWSER_UA, b""))
+    counts = await tool_checks.week_counts()
+    assert list(counts.values()) == [3], counts
+
+
 def test_page_keys_match_the_catalog():
     assert tool_checks.repo_key({"owner": "Acme", "repo": "Tool"}) == "/check/acme/tool"
     assert tool_checks.skill_key({"owner": "a", "repo": "b"}) == "/check/skill/a/b"

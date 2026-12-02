@@ -264,6 +264,17 @@ CASES = [
         {"id": "GHSA-b", "severity": "critical", "fixed_in": "3.0.0"}]),
      "do_not_connect", True, "critical known vulnerability GHSA-b affects this version "
      "(fixed in 3.0.0)"),
+    # The card items carry cvss and aliases (additive): the same answer and the same CVE
+    # name the server gives for the same advisory.
+    ("mcp_card_shape_critical_cvss", _scan(40, 200, advisories_affecting_version=[
+        {"id": "GHSA-b", "aliases": ["CVE-2026-5"], "severity": "high", "cvss": 9.8,
+         "fixed_in": "3.0.0", "summary": "rce"}]),
+     "do_not_connect", True, "critical known vulnerability CVE-2026-5 affects this version "
+     "(CVSS 9.8; fixed in 3.0.0)"),
+    ("mcp_card_shape_cvss_outranks_label", _scan(66, 200, advisories_affecting_version=[
+        {"id": "GHSA-b", "aliases": ["CVE-2026-5"], "severity": "critical", "cvss": 8.1,
+         "fixed_in": None, "summary": ""}]),
+     "review", True, "known vulnerability CVE-2026-5 affects this version"),
     ("malware_reason_not_appended", _scan(90, 200, incident_history={
         "current_version_affected": True, "advisories": [
             {"id": "GHSA-m", "severity": "critical", "affects_scanned_version": True}]}),
@@ -278,6 +289,11 @@ CASES = [
         "repo_advisory_unmatched": 1}), "safe", True,
      "nothing found in 340 files; 1 repository security advisory could not be matched "
      "to this image's version"),
+    # A critical advisory whose range could not be read is disclosed, never decides.
+    ("unreadable_critical_advisory_stays_safe", _scan(92, 340, coverage_gaps={
+        "advisory_range_unparsed": 1}), "safe", True,
+     "nothing found in 340 files; 1 critical security advisory had a version range "
+     "that could not be read"),
     ("advisory_aliases_not_a_list", _scan(66, 200, incident_history={"advisories": [
         {"id": "GHSA-x", "aliases": "CVE-2026-9", "affects_scanned_version": True}]}),
      "review", True, "known vulnerability GHSA-x affects this version"),
@@ -912,6 +928,15 @@ MARK_CASES = [
     ("gap_repo_advisory_range_unparsed", _scan(
         92, 340, certified=CERTIFIED, coverage_gaps={"repo_advisory_range_unparsed": 1}),
      False, "coverage_gaps"),
+    ("gap_advisory_range_unparsed", _scan(
+        92, 340, certified=CERTIFIED, coverage_gaps={"advisory_range_unparsed": 1}),
+     False, "coverage_gaps"),
+    ("gap_advisory_range_unparsed_string", _scan(
+        92, 340, certified=CERTIFIED, coverage_gaps={"advisory_range_unparsed": "2"}),
+     False, "coverage_gaps"),
+    ("gap_advisory_range_unparsed_zero_keeps_mark", _scan(
+        92, 340, certified=CERTIFIED, coverage_gaps={"advisory_range_unparsed": 0}),
+     True, ""),
     ("gap_repo_advisory_unmatched", _scan(
         92, 340, certified=CERTIFIED, coverage_gaps={"repo_advisory_unmatched": 1}),
      False, "coverage_gaps"),

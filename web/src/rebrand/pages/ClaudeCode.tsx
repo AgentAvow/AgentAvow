@@ -1,23 +1,25 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useLocation } from 'react-router-dom'
 
 import SEOHead from '../../components/SEOHead'
-import { trackCta, trackPluginCommandCopy } from '../../lib/analytics'
 import { startMetaPixel, trackMetaInstallCopy } from '../../lib/metaPixel'
 import { rp } from '../basePath'
-import { ChatGptLink, EmailSetup, WalletAdExamples } from '../components/AdLanding'
-import { PLUGIN_LINES } from '../lib/adLanding'
-import { BTN_GHOST_CLASS, DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
+import { ChatGptLink, EmailSetup, ShareSetupLink, WalletAdExamples } from '../components/AdLanding'
+import { PluginLines } from '../components/PluginLines'
+import { InlineCheck } from '../components/InlineCheck'
+import { DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
 
 /**
  * /claude-code: the landing page for the Claude Code plugin (Google search ads, and
- * any link to the plugin). Concept v3, 2026-11-17: one H1, the real-results card the
- * X ad's homepage uses (compact), then the two commands with one copy button, then the
- * three answers in one row. Session output and detail sit lower, under "How it works".
+ * any link to the plugin). Hero per the landing-conversion proposal 2026-11-30, Option 3
+ * (mockup 3b, "copy, then check"): the H1, the two commands with one copy button and a
+ * line of facts, then a check box that answers on this page (components/InlineCheck),
+ * then three panels on what happens in a session. The real-results card is the first
+ * section under the hero; session output and detail sit lower, under "How it works".
  *
  * Phones (below the md breakpoint, by CSS only): the plugin installs on a computer, so
- * the first screen offers "Email me the setup" and a copy/share link under the card,
- * then "Check a server" and "Add to ChatGPT". The full site nav stays (Kenne, 11-11).
+ * the first screen offers "Email me the setup", then the same check box, then "Add to
+ * ChatGPT" and the commands for later. The full site nav stays (Kenne, 11-11).
  * The Meta Pixel loads here and nowhere else (lib/metaPixel.ts).
  */
 
@@ -26,14 +28,8 @@ const H1 = 'Check every MCP server before Claude Code connects to it.'
 const SIGNED_DIGEST = 'sha256:811d1414506d36dccc1a273a29714fe29d1d2f7f2220dc16b61fec0f972d70da'
 const SERVED_DIGEST = 'sha256:b2163bf3f4aa19a65db1fc25b9bcf0609d8116603226490a708f2d7860be174f'
 
-function copied(): void {
-  trackCta('copy_plugin_cmd')
-  trackMetaInstallCopy()
-}
-
-/** Someone selected the commands and copied them by hand. */
-function selectionCopied(): void {
-  trackPluginCommandCopy()
+/** The ad pixel's copy event: a manual copy counts only when it holds the commands. */
+function metaSelectionCopied(): void {
   try {
     if (/\/plugin\s/.test(String(window.getSelection()))) trackMetaInstallCopy()
   } catch {
@@ -41,66 +37,9 @@ function selectionCopied(): void {
   }
 }
 
-async function writeClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** Select the commands so the person can copy them by hand (in-app browsers, like
- * Reddit's, often refuse clipboard writes). A manual copy is tracked by onCopy. */
-function selectNode(el: HTMLElement | null): void {
-  try {
-    if (!el) return
-    const range = document.createRange()
-    range.selectNodeContents(el)
-    const sel = window.getSelection()
-    sel?.removeAllRanges()
-    sel?.addRange(range)
-  } catch {
-    // Nothing to do: the text is still visible
-  }
-}
-
-/** Both commands in one block, with one "Copy both lines" button. */
-function Install({ id }: { id: string }) {
-  const [done, setDone] = useState(false)
-  const [manual, setManual] = useState(false)
-  const copy = async () => {
-    if (!(await writeClipboard(PLUGIN_LINES.join('\n')))) {
-      selectNode(document.getElementById(id))
-      setManual(true)
-      return
-    }
-    setManual(false)
-    copied()
-    setDone(true)
-    window.setTimeout(() => setDone(false), 1800)
-  }
-  return (
-    <div onCopy={selectionCopied} className="p-2 bg-background border border-border rounded-[14px]">
-      <div id={id} className="px-2.5 py-2 grid gap-1.5">
-        {PLUGIN_LINES.map((line) => (
-          <code key={line} className="block font-mono text-[14.5px] text-text [overflow-wrap:anywhere]">{line}</code>
-        ))}
-      </div>
-      <button
-        type="button"
-        onClick={copy}
-        className={`mt-1 w-full text-[14.5px] font-semibold px-4 py-[10px] rounded-[10px] ${done ? 'bg-surface-hover text-success' : 'text-white bg-gradient-to-r from-primary to-primary-dark'}`}
-      >
-        {done ? 'Copied both lines' : 'Copy both lines'}
-      </button>
-      {manual && (
-        <p role="status" className="px-2.5 pt-1.5 pb-1 text-[12.5px] text-text-muted">
-          This browser blocked the copy button. The lines are selected: press and hold (or Cmd/Ctrl+C) to copy them.
-        </p>
-      )}
-    </div>
-  )
+/** Both commands in one block, with one "Copy both lines" button (components/PluginLines). */
+function Install({ id, side }: { id: string; side?: boolean }) {
+  return <PluginLines id={id} side={side} onCopied={trackMetaInstallCopy} onSelectionCopy={metaSelectionCopied} />
 }
 
 /** Real output from a Claude Code session, November 2026. */
@@ -116,6 +55,37 @@ function SessionOutput() {
     </div>
   )
 }
+
+const PLUGIN_SOURCE = 'https://github.com/AgentAvow/AgentAvow/tree/main/plugins/agentavow-trust'
+
+/** One line of facts under the install lines (computers). */
+function Facts() {
+  const tick = <span className="text-primary-light font-bold mr-1.5" aria-hidden="true">✓</span>
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2.5 text-[13.5px] text-text-muted">
+      <span>{tick}Free, no account</span>
+      <span>{tick}MIT licensed, <a href={PLUGIN_SOURCE} target="_blank" rel="noopener noreferrer" className="text-primary-light hover:underline">read the code ↗</a></span>
+      <span>{tick}0 tokens per check</span>
+      {/* Full page load on purpose, like the footer links: the ad pixel stays on this page. */}
+      <span>Using Codex? <a href={rp('/rebrand/codex')} className="text-primary-light hover:underline">Set it up here →</a></span>
+    </div>
+  )
+}
+
+/** The three panels under the hero check (computers): what happens after the paste. */
+const STEPS: [string, string, React.ReactNode][] = [
+  ['1', 'Paste and restart', 'Two lines, then start a new session. Needs python3.'],
+  ['2', 'One line at session start', (
+    <div className="mt-1.5 bg-background border border-border rounded-[9px] px-2.5 py-2 font-mono text-[11.5px] leading-normal text-text [overflow-wrap:anywhere]">
+      <span className="text-primary-light">AgentAvow pre-check:</span> MCP servers unchanged. <span className="text-text-muted">Dependencies:</span> checked 8 of 27 — <span className="text-success">8 Safe</span>, 0 Review.
+    </div>
+  )],
+  ['3', 'Quiet until it matters', (
+    <p>
+      <b className="text-success font-semibold">Safe to connect</b>: nothing. <b className="text-warning font-semibold">Review before you connect</b>: one line with the reason. <b className="text-danger font-semibold">Do not connect</b>: asks before you install it, and stops calls to a server that&apos;s already connected.
+    </p>
+  )],
+]
 
 const LEGEND: [string, string, string, string][] = [
   ['Safe to connect', 'text-success', 'border-success/40', 'Nothing to act on. Claude Code says nothing.'],
@@ -142,37 +112,55 @@ export default function RebrandClaudeCode() {
       />
 
       {/* HERO */}
-      <div className="relative pt-4 md:pt-12 pb-9 md:pb-12">
+      <div className="relative pt-3 md:pt-12 pb-9 md:pb-12">
         <div className="relative z-[2] max-w-[1080px] mx-auto px-6">
           <div className="max-w-[720px]">
-            <Eyebrow className="hidden md:block">AgentAvow for Claude Code</Eyebrow>
-            <h1 className="md:mt-3 text-[clamp(27px,4.4vw,44px)] font-extrabold leading-[1.1] tracking-[-.025em] [text-wrap:balance]">{H1}</h1>
+            <Eyebrow className="hidden md:block">AgentAvow for Claude Code · free plugin</Eyebrow>
+            <h1 className="md:mt-3 text-[clamp(24px,4.4vw,44px)] font-extrabold leading-[1.1] tracking-[-.025em] [text-wrap:balance]">{H1}</h1>
 
-            {/* Real results, the same card as the X ad's homepage. */}
-            <div className="mt-3.5 md:mt-6"><WalletAdExamples compact /></div>
+            {/* Computer: paste the two lines, then try a check right here. */}
+            <div className="hidden md:block">
+              <p className="mt-3 text-[16px] text-text-muted max-w-[60ch]">Paste two lines into Claude Code. From then on, each new server and package gets an answer before it&apos;s used.</p>
+              <div className="mt-4"><Install id="plugin-lines-hero" side /></div>
+              <Facts />
+            </div>
 
             {/* Phone: the plugin needs a computer, so send the setup there. */}
-            <div className="md:hidden mt-3">
-              <p className="text-[14.5px] text-text-muted mb-2">It installs on a computer. Email yourself the setup:</p>
-              <EmailSetup search={search} />
+            <div className="md:hidden mt-2">
+              <p className="text-[14.5px] leading-snug text-text-muted mb-2.5">A free plugin for your computer. Email yourself the setup:</p>
+              {/* Share sits under the check on phones, so the check box starts higher. */}
+              <EmailSetup search={search} share={false} />
             </div>
 
-            {/* Computer: paste the two lines. */}
-            <div className="hidden md:block mt-5">
-              <Install id="plugin-lines-hero" />
-              <p className="mt-2.5 text-[14px] text-text-muted"><b className="font-semibold text-text">Free · No account</b> · Paste into Claude Code, then start a new session.</p>
-            </div>
+            <div className="mt-5 md:mt-5"><InlineCheck onCopied={trackMetaInstallCopy} onSelectionCopy={metaSelectionCopied} /></div>
           </div>
 
-          {/* Phone: things to do right now, then the commands for later. */}
-          <div className="md:hidden mt-7 grid gap-2.5">
-            <p className="text-[14.5px] text-text-muted">Or, from your phone:</p>
-            {/* Full page load on purpose, like the footer links: the ad pixel stays on this page. */}
-            <a href={rp('/rebrand/check')} className={BTN_GHOST_CLASS}>Check a server</a>
+          {/* Computer: what happens after you paste. */}
+          <div className="hidden md:grid grid-cols-3 gap-3 mt-5">
+            {STEPS.map(([n, title, body]) => (
+              <div key={n} className="glass rounded-[14px] border border-border/60 px-4 py-3.5">
+                <span className="inline-grid place-items-center w-[22px] h-[22px] rounded-full bg-primary/15 text-primary-light font-extrabold text-[12px]" aria-hidden="true">{n}</span>
+                <h3 className="mt-1.5 text-[15px] font-bold">{title}</h3>
+                <div className="mt-1 text-[13.5px] text-text-muted">{body}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Phone: more to do right now, then the commands for later. */}
+          <div className="md:hidden mt-6 grid gap-2.5">
+            <ShareSetupLink search={search} />
             <ChatGptLink />
             <p className="mt-4 text-[14.5px] text-text-muted">On a computer? Paste these into Claude Code. Free · No account.</p>
             <Install id="plugin-lines-phone" />
+            <p className="mt-2 text-[14px] text-text-muted">Using Codex? <a href={rp('/rebrand/codex')} className="text-primary-light hover:underline">Set it up here →</a></p>
           </div>
+        </div>
+      </div>
+
+      {/* REAL RESULTS: the card the X ad's homepage uses, read live (moved under the hero). */}
+      <div className={`${section} !py-9`}>
+        <div className="max-w-[1080px] mx-auto px-6">
+          <div className="max-w-[720px]"><WalletAdExamples compact /></div>
         </div>
       </div>
 

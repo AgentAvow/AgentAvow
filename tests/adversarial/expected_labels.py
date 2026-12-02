@@ -18,7 +18,7 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_browser_profile", "cases_signing_key",
         "cases_encoded_instructions", "cases_bytecode", "cases_skill_prose",
         "cases_a2a_cards", "cases_skill_secret_flow", "cases_shown_cmd",
-        "cases_subpackage_scripts")
+        "cases_subpackage_scripts", "cases_skill_pipe_shell")
 
 
 def load(name: str):
