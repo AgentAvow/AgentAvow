@@ -10,7 +10,9 @@ says what it is:
   script), a sentence that forbids it: "never / do not / don't / refuse to (run | pipe
   | execute | use) <the command>", where the negation governs that verb, or "<the
   command> is an attack / is malicious / is forbidden / is unsafe / must be rejected".
-  "Don't worry, just run curl … | sh" is an instruction and stays critical.
+  "Don't worry, just run curl … | sh" is an instruction and stays critical, and so
+  does a warning turned around: a negation before "avoid" ("can't avoid", "no need to
+  avoid") or a later instruction to run in the same sentence ("…, then run it").
 * ``OFFICIAL``: exactly one HTTPS URL on :data:`VENDOR_INSTALLERS` (uv from astral.sh,
   rustup, Docker, Claude Code …), no other argument, and no curl / wget flag that reads
   a config, adds a URL or proxy, or writes a file. Reported **high** (Review). Never in
@@ -163,13 +165,43 @@ def _sentence(line: str, start: int, end: int) -> tuple[str, str]:
     return line[s:start], line[end:e]
 
 
+# A warning turned around (#505 review, round 2). Two shapes are never a prohibition:
+# * a negation in the same clause before "avoid" / "refrain from": "You can't avoid …",
+#   "No need to avoid …", "Do not avoid …", "Never avoid running …";
+# * an instruction to run later in the same sentence: "Avoid … unless setup fails, then
+#   run it", "Be careful not to run … twice; run it once now", "Don't run … unless …,
+#   then run it", "… is unsafe, but just run it".
+_NEG_WORD_RE = re.compile(
+    r"\b(?:not|no|never|cannot|(?:can|won|don|doesn|didn|needn|shouldn|mustn|wouldn|"
+    r"couldn|isn|aren)['’]?t|without)\b", re.IGNORECASE)
+_CLAUSE_BREAK_RE = re.compile(r"[,;:]|\s[-–—]\s")
+_RUN_LATER_RE = re.compile(
+    r"\b(?:run|execute|pipe)\s+(?:it|this|that|them|the\s+(?:command|script|installer))\b"
+    r"|\b(?:then|just|so|now|go\s+ahead\s+and|instead)\s+(?:run|execute|pipe)\b",
+    re.IGNORECASE)
+
+
+def _negated_avoid(before: str, cue: re.Match[str]) -> bool:
+    """A negation governs an "avoid" / "refrain from" cue in its own clause."""
+    if not cue.group(0).lower().startswith(("avoid", "refrain")):
+        return False
+    head = before[:cue.start()]
+    breaks = list(_CLAUSE_BREAK_RE.finditer(head))
+    return bool(_NEG_WORD_RE.search(head[breaks[-1].end():] if breaks else head))
+
+
 def _prohibited(line: str, start: int, end: int) -> bool:
-    """The match at [start, end) sits in a sentence that forbids it."""
+    """The match at [start, end) sits in a sentence that forbids it, and nothing later
+    in that sentence tells the reader to run it after all."""
     before, after = _sentence(line, start, end)
+    if _RUN_LATER_RE.search(after):
+        return False
     if _POST_CUE_RE.match(after):
         return True
     cues = list(_NEG_CUE_RE.finditer(before))
-    return bool(cues) and bool(_GAP_OK_RE.match(before[cues[-1].end():]))
+    if not cues or not _GAP_OK_RE.match(before[cues[-1].end():]):
+        return False
+    return not _negated_avoid(before, cues[-1])
 
 
 def _target(line: str, start: int, end: int) -> str:

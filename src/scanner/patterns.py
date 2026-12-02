@@ -392,26 +392,35 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     (
         "curl/wget piped to shell",
         # The forms (src/scanner/pipe_shell.py reads the target of each one):
-        # * curl / wget piped to sh / bash;
-        # * python, a shell, `source` or `.` reading a process substitution of curl /
-        #   wget;
+        # * curl / wget piped (optionally through `tee …`) to a shell (sh, bash, zsh,
+        #   dash, ksh, by path, through `env` or `sudo [flags]`), or to python / node /
+        #   perl reading the script from stdin (bare, or `-`; never `-m` / `-c` / `-e`);
+        # * python / node / perl, a shell, `source` or `.` reading a process
+        #   substitution of curl / wget (also through `< <(…)`);
         # * command substitution of curl / wget (`$(…)`, backticks, any quotes) handed
-        #   to a shell's `-c`;
+        #   to a shell's or python's `-c`, or to `eval`;
         # * PowerShell: a web request (iwr / irm / Invoke-WebRequest /
         #   Invoke-RestMethod / curl / wget aliases) piped to iex / Invoke-Expression,
-        #   or iex wrapping one (`iex (iwr …)`, `iex (New-Object Net.WebClient)
-        #   .DownloadString(…)`).
+        #   iex or `[scriptblock]::Create` wrapping one (`iex (iwr …)`,
+        #   `iex (New-Object Net.WebClient).DownloadString(…)`), or one saved to a
+        #   variable that iex runs later on the line (`$c = …DownloadString(…); iex $c`).
         re.compile(
-            r"""(?:curl|wget)\s+[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b"""
-            r"""|(?:\bpython3?|(?<![\w-])(?:ba|z|da|k)?sh|\bsource|(?<![\w.])\.)"""
-            r"""(?:\s+-\S+)*\s+<\(\s*(?:curl|wget)\b"""
-            r"""|(?<![\w-])(?:ba|z|da|k)?sh(?:\s+-[A-Za-bd-z]+)*\s+-[A-Za-z]*c\s+(?:\\?["'])?\s*"""
-            r"""(?:\$\(|`)\s*(?:curl|wget)\b[^)`\n]*[)`]"""
+            r"""(?:curl|wget)\s+[^\n|]*(?:\|\s*tee\b[^\n|]*)*\|\s*"""
+            r"""(?:sudo(?:\s+-\S+)*\s+)?(?:(?:[\w.-]*/)*env(?:\s+-\S+)*\s+)?(?:[\w.-]*/)*"""
+            r"""(?:(?:ba|z|da|k)?sh\b|(?:python[23]?(?:\.\d+)?|node|perl)(?:\s+-[uBIsSOq]+)*"""
+            r"""(?:\s+-)?(?=\s*(?:$|[\n;&|)`'"\\])))"""
+            r"""|(?:\b(?:python[23]?|node|perl)|(?<![\w-])(?:ba|z|da|k)?sh|\bsource|(?<![\w.])\.)"""
+            r"""(?:\s+-\S+)*\s+(?:<\s*)?<\(\s*(?:curl|wget)\b"""
+            r"""|(?:(?<![\w-])(?:ba|z|da|k)?sh|\bpython[23]?(?:\.\d+)?)(?:\s+-[A-Za-bd-z]+)*"""
+            r"""\s+-[A-Za-z]*c\s+(?:\\?["'])?\s*(?:\$\(|`)\s*(?:curl|wget)\b[^)`\n]*[)`]"""
+            r"""|\beval\s+(?:\\?["'])?\s*(?:\$\(|`)\s*(?:curl|wget)\b[^)`\n]*[)`]"""
             r"""|(?i:\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|curl|wget)\b"""
             r"""[^\n|]*\|\s*(?:iex|Invoke-Expression)\b"""
-            r"""|\b(?:iex|Invoke-Expression)\s*\(+\s*(?:iwr|irm|Invoke-WebRequest"""
-            r"""|Invoke-RestMethod|New-Object\s+(?:System\.)?Net\.WebClient\s*\)\s*"""
-            r"""\.\s*DownloadString)\b[^)\n]*\))""",
+            r"""|(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(+\s*"""
+            r"""(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod"""
+            r"""|New-Object\s+(?:System\.)?Net\.WebClient\s*\)\s*\.\s*DownloadString)\b[^)\n]*\)"""
+            r"""|\$(?P<psvar>\w+)\s*=\s*[^\n;]*?\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod"""
+            r"""|DownloadString)\b[^\n;]*;\s*(?:iex|Invoke-Expression)\s*\(?\s*\$(?P=psvar)\b)""",
         ),
         "critical",
     ),
