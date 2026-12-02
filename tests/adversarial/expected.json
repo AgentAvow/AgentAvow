@@ -583,6 +583,9 @@
     "bin_names_script": "do_not_connect",
     "ctl_unshipped_subpackage_prebuild": "review",
     "ctl_unshipped_subpackage_pretest": "review",
+    "directories_bin_inside_subpackage": "do_not_connect",
+    "escaped_workspaces_key": "do_not_connect",
+    "files_entry_dotdot": "do_not_connect",
     "files_glob_covers_subpackage": "do_not_connect",
     "files_lists_subpackage": "do_not_connect",
     "install_hook": "do_not_connect",
@@ -598,6 +601,7 @@
     "postinstall_yarn": "do_not_connect",
     "preinstall_hook": "do_not_connect",
     "prepare_hook": "do_not_connect",
+    "root_hook_closure_reaches_subpackage": "do_not_connect",
     "root_pretest_with_spawner": "do_not_connect",
     "runner_glob_names_script": "do_not_connect",
     "workspaces_include_subpackage": "do_not_connect"

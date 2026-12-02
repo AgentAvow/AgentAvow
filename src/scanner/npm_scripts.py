@@ -45,6 +45,7 @@ from __future__ import annotations
 import bisect
 import fnmatch
 import json
+import posixpath
 import re
 import shlex
 from collections.abc import Callable
@@ -1143,11 +1144,12 @@ def _covers(entry: str, sub: str) -> bool:
     """Whether a root ``files`` entry (or a ``main`` / ``bin`` path) can ship anything
     under folder ``sub``. Over-approximate: a glob counts when its static prefix and
     ``sub`` overlap at all."""
-    e = entry.strip()
-    while e.startswith("./"):
-        e = e[2:]
-    e = e.strip("/")
-    if not e or e in (".", "..") or e.startswith("../"):
+    e = entry.strip().strip("/")
+    if not e:
+        return True
+    # npm resolves `lib/../ext` to `ext`: compare the normalised path.
+    e = posixpath.normpath(e)
+    if e in (".", "..") or e.startswith("../"):
         return True
     cut = next((i for i, c in enumerate(e) if c in _GLOB_CHARS), None)
     if cut is not None:
@@ -1182,9 +1184,17 @@ def unshipped_subpackage(pkg_path: str, texts: dict[str, str]) -> bool:
         leaf = p.rsplit("/", 1)[-1].lower()
         if _dir(p) not in above:
             continue
-        if leaf in _WORKSPACE_FILES or (leaf == "package.json" and t
-                                        and '"workspaces"' in t):
+        if leaf in _WORKSPACE_FILES:
             return False
+        if leaf == "package.json" and t:
+            # Parse, don't grep: a JSON escape (`"\u0077orkspaces"`) hides the key from
+            # a text test. Unparseable counts as a workspace (doubt keeps the finding).
+            try:
+                data = json.loads(t.lstrip("\ufeff"))
+            except ValueError:
+                return False
+            if not isinstance(data, dict) or "workspaces" in data:
+                return False
     try:
         root = json.loads((norm["package.json"] or "").lstrip("﻿"))
     except ValueError:
@@ -1201,7 +1211,60 @@ def unshipped_subpackage(pkg_path: str, texts: dict[str, str]) -> bool:
         shipped += [v for v in bin_.values() if isinstance(v, str)]
     elif bin_ is not None:
         return False
+    # npm also packs every file under `directories.bin`.
+    dirs = root.get("directories")
+    if isinstance(dirs, dict):
+        dbin = dirs.get("bin")
+        if isinstance(dbin, str):
+            shipped.append(dbin)
+        elif dbin is not None:
+            return False
+    elif dirs is not None:
+        return False
     return not any(_covers(x, sub) for x in shipped)
+
+
+def _root_hooks_run_package_manager(texts: dict[str, str]) -> bool:
+    """Whether the root package.json's consumer install hooks (``CONSUMER_ROOTS``:
+    the install trio plus ``prepare`` / pack, which npm runs in a git dependency's
+    full clone before packing, and which a user running ``npm install`` in a clone
+    runs too) can run a package manager: a hook command, or a local file it runs
+    (transitive local requires included), that builds a script name at runtime or
+    spawns a package manager. Such a hook runs with the whole tree on disk, so it can
+    reach an unshipped sub-package's scripts. Any doubt (no or unparseable root, a
+    hook file the tree does not hold, a hook running package code, the walk's
+    budget exhausted) answers ``True``."""
+    norm = {p[2:] if p.startswith("./") else p: p for p in texts}
+    if "package.json" not in norm:
+        return True
+    info = parse_scripts(texts[norm["package.json"]] or "")
+    if info is None:
+        return True
+
+    def risky(t: str) -> bool:
+        return bool(_DYNAMIC_RUN_RE.search(t)
+                    or (_SPAWN_RE.search(t) and _PM_STRING_RE.search(t)))
+
+    if any(risky(info.scripts[n]) for n in reachable_scripts(info.scripts, CONSUMER_ROOTS)):
+        return True
+    found, missing = _named_files(info, norm["package.json"], CONSUMER_ROOTS, texts)
+    if missing or RUNS_PACKAGE_CODE in found:
+        return True
+    todo, seen = list(found), set(found)
+    while todo:
+        path = todo.pop()
+        text = texts.get(path) or ""
+        if risky(text):
+            return True
+        base = path.rsplit("/", 1)[0] + "/" if "/" in path else ""
+        for rel in _local_refs(text):
+            hit = _resolve(norm, base, rel)
+            if hit is not None and hit not in seen:
+                if len(seen) >= _MAX_HOOK_FILES:
+                    return True
+                seen.add(hit)
+                todo.append(hit)
+    return False
 
 
 def restore_externally_invoked(findings: list, texts: dict[str, str], *,
@@ -1218,10 +1281,15 @@ def restore_externally_invoked(findings: list, texts: dict[str, str], *,
 
     In a repo / local tree, a sub-package the root never ships
     (:func:`unshipped_subpackage`) skips the tree-wide "some file builds a script name
-    at runtime" signal: code elsewhere in the tree runs ``npm`` in the consumer's
-    folder, and the sub-package's folder is not on the consumer's machine. Its own
-    install hooks, a hook file of its own beside any spawner, and any code naming the
-    script still restore the finding.
+    at runtime" signal, unless the ROOT package's own install-hook closure
+    (:func:`_root_hooks_run_package_manager`) can run a package manager. A registry
+    install never has the folder. A git dependency does: npm runs ``prepare`` in the
+    full clone before it packs, and a user who clones and runs ``npm install`` has the
+    whole tree too, so a root hook that runs ``npm`` with a computed script name and
+    working directory can reach the folder's scripts. Without such a root hook, other
+    code that spawns ``npm`` runs only when someone runs it from a checkout. The
+    sub-package's own install hooks, a hook file of its own beside any spawner, and
+    any code naming the script still restore the finding.
     Every caller of ``_scan_content`` that can see a package.json must call this."""
     _restore_allowlist_hosts(findings, texts)
     restore_signature_hosts(findings, texts)
@@ -1242,8 +1310,14 @@ def restore_externally_invoked(findings: list, texts: dict[str, str], *,
     named: set[str] = set()
     own_named: dict[str, set[str]] = {}
     unshipped: dict[str, bool] = {}
+    root_runs_pm: bool | None = None
     for path in {f.file_path for f in marked}:
         unshipped[path] = not registry_artifact and unshipped_subpackage(path, texts)
+        if unshipped[path]:
+            if root_runs_pm is None:
+                root_runs_pm = _root_hooks_run_package_manager(texts)
+            # The root's install hooks run with the folder on disk: no exemption.
+            unshipped[path] = not root_runs_pm
         info = parse_scripts(texts[path]) if texts.get(path) else None
         if info is None:
             missing[path] = True
