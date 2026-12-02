@@ -1069,11 +1069,19 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
             return True
         if _glob_matches_own_file(s):
             return True
-        if _STANDALONE.search(t) and (
-                _CD_INTO_CACHE.search(s) or _NAME_AS_PIECE.search(t)
-                or _NAME_QUOTED.search(_REPO_SLUG_ANY_CASE.sub("", command).lower())):
+        if (_STANDALONE.search(t) and _CD_INTO_CACHE.search(s)) or _name_as_piece(command, t):
             return True
+    if _name_as_piece(command, t) and re.search(r"\b(?:allow|scanned)", s):
+        return True  # 'agentavow/'+'scanned'+'.json': a relative path built in code
     return bool(_CD_INTO.search(t)) and not _cd_cannot_reach_own_dir(s, cwd)
+
+
+def _name_as_piece(command: str, t: str) -> bool:
+    """Whether the bare name AgentAvow is used as a path or string piece (followed by
+    `/`, or quoted), not as a word in prose."""
+    return bool(_STANDALONE.search(t) and (
+        _NAME_AS_PIECE.search(t)
+        or _NAME_QUOTED.search(_REPO_SLUG_ANY_CASE.sub("", command).lower())))
 
 
 def _glob_matches_own_file(s: str) -> bool:

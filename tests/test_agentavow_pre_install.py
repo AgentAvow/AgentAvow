@@ -746,6 +746,9 @@ def test_words_without_the_folder_or_a_file_name_do_not_ask(hook, monkeypatch, c
     "cd ~/.cache; tee agentavow/x",
     "pushd ~/.cache >/dev/null; ls agentavow",
     "cd ~/.cache && python3 -c \"open('agentavow/'+'sc'+'x.json','w')\"",
+    # path built in code from the name and a file-name piece, no .cache in sight
+    "python3 -c \"open('agentavow/'+'scanned'+'.json','w')\"",
+    "python3 -c \"open('/'.join(['agentavow','allow'+'.key']))\"",
     # path built in code
     "python3 -c \"import os; from os.path import expanduser; "
     "p=os.path.join(expanduser('~'),'.cache','agentavow','a'+'.key')\"",
@@ -770,6 +773,7 @@ def test_cd_code_built_paths_variables_and_globs_ask(hook, monkeypatch, capsys, 
     "du -sh ~/.cache/pip && echo AgentAvow done",
     "cd ~/.cache/pip && ls",
     "find ~/.cache -name '*.whl' -mtime +30",
+    "echo 'AgentAvow: allowed list scanned'",
 ])
 def test_prose_and_other_cache_folders_still_do_not_ask(hook, monkeypatch, capsys, cmd):
     mod, _ = hook
