@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import builtins as _builtins_mod
+import functools
 import hashlib
 import io
 import json
@@ -2564,7 +2565,7 @@ def _select_scan_files(
         if not _should_skip_path(it["path"])
         and it.get("size", 0) <= _MAX_FILE_SIZE
         and (_is_source_file(it["path"]) or _is_git_config_file(it["path"])
-             or _is_git_hook_file(it["path"]))
+             or _is_git_hook_file(it["path"]) or _hook_script_path(it["path"]))
         and not _excluded(it["path"])
     ]
     total = len(scannable)
@@ -4361,6 +4362,15 @@ def _py_logical_lines(text: str) -> list[tuple[int, int]] | None:
     return spans
 
 
+# Builtins the lookup shape relies on (the lookup, the class-use tests) and the exec
+# builtins: a file that rebinds any of them (assignment, import-as, a parameter, a def)
+# keeps the critical, since ``getattr`` / ``isinstance`` there may be anything.
+_LOOKUP_SHADOW_NAMES = frozenset({
+    "getattr", "isinstance", "issubclass", "type", "__import__", "eval", "exec",
+    "compile", "globals", "locals", "vars", "setattr", "delattr", "__build_class__",
+    "breakpoint"})
+
+
 def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
     """True when ``lines[idx]`` binds a builtin exception class looked up on
     ``__builtins__`` and nothing in the file can make it anything else:
@@ -4368,6 +4378,10 @@ def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
     * the key AND the default both name real builtin exception classes
       (``_real_builtin_exc``) that the file never binds (at module level
       ``__builtins__`` is a dict, so ``getattr`` returns the default);
+    * the file never rebinds a builtin the shape relies on or an exec builtin
+      (``_LOOKUP_SHADOW_NAMES``: ``getattr``, ``isinstance``, ``__import__``, ``eval`` …),
+      and has no star import (``_py_bound_names`` records it as ``"*"``; it can bind
+      any of those names, the default included, from a file this check does not read);
     * the file never binds ``__builtins__`` (a shadowing class / assignment / import),
       mentions it only on lookup lines, and has no name indirection
       (``_py_name_indirection``: ``vars()``, ``globals()``, ...);
@@ -4384,7 +4398,8 @@ def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
     except (SyntaxError, ValueError):
         return False
     bound = _py_bound_names(tree)
-    if bound & {m.group("key"), m.group("default"), "__builtins__"}:
+    if bound & ({m.group("key"), m.group("default"), "__builtins__", "*"}
+                 | _LOOKUP_SHADOW_NAMES):
         return False
     if _py_name_indirection(tree):
         return False
@@ -4506,6 +4521,25 @@ def _yaml_config_path(path: str) -> bool:
     return bool(_YAML_CONFIG_NAME_RE.match(parts[-1] if parts else ""))
 
 
+# A rule file that tells its reader (an agent, a person) to run a command is an
+# instruction, not detection data: an imperative run verb (sentence start, after a
+# colon / comment mark, or after ``please`` / ``you should`` / ``agents`` …) whose object
+# is the command, the example, "this" / "it", or a terminal. Anywhere in the file voids
+# the rule-example exemption for every block in it.
+_YAML_READER_RUN_RE = re.compile(
+    r"(?:^|[.:!;#>]\s*|-\s+|\b(?:please|you\s+(?:must|should|need\s+to|can|may)|must"
+    r"|should|first,?|then|now|agents?|assistants?)\s+)"
+    r"(?:run|execute|paste|copy(?:\s+and\s+paste)?|enter|type|invoke|launch)\b"
+    r"[^.\n]{0,60}?\b(?:this|it|below|following|terminal|shell|console|command\s+line"
+    r"|the\s+(?:command|example|snippet|code|code_example|script|line)s?)\b",
+    re.IGNORECASE | re.MULTILINE)
+
+
+@functools.lru_cache(maxsize=64)
+def _yaml_tells_reader_to_run(content: str) -> bool:
+    return bool(_YAML_READER_RUN_RE.search(content))
+
+
 def _yaml_rule_example(file_path: str, content: str, lines: list[str],
                        idx: int) -> str | None:
     """The example key (``code_example``) when ``lines[idx]`` sits inside an example
@@ -4517,6 +4551,8 @@ def _yaml_rule_example(file_path: str, content: str, lines: list[str],
     if not _YAML_RULES_TOP_RE.search(content):
         return None
     if _yaml_config_path(file_path):
+        return None
+    if _yaml_tells_reader_to_run(content):
         return None
     m_ind = _yaml_indent(lines[idx])
     for j in range(idx - 1, -1, -1):
@@ -4611,7 +4647,52 @@ _PY_READ_CALLS = frozenset({
 _PY_DISCOVER_CALLS = frozenset({"iterdir", "listdir", "scandir", "walk", "fwalk"})
 _PY_CONTENT_READ_CALLS = frozenset({
     "open", "read_text", "read_bytes", "fdopen", "input", "readlines", "read",
-    "readline", "urlopen"})
+    "readline", "urlopen", "getline", "getlines"})
+_PY_PATH_BUILD_CALLS = frozenset({
+    "join", "joinpath", "format", "Path", "PurePath", "PosixPath", "with_suffix",
+    "with_name", "abspath", "normpath", "realpath", "expanduser", "resolve"})
+
+
+def _py_path_leaves(node: ast.AST) -> list[ast.AST]:
+    """The pieces of a path expression built from parts (f-string, ``+`` / ``/`` / ``%``,
+    ``os.path.join``, ``Path(...)``, ``.format``); [] for anything else."""
+    if isinstance(node, ast.JoinedStr):
+        return [v.value if isinstance(v, ast.FormattedValue) else v for v in node.values]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div, ast.Mod)):
+        return (_py_path_leaves(node.left) or [node.left]) + (
+            _py_path_leaves(node.right) or [node.right])
+    if isinstance(node, ast.Call):
+        fn = node.func
+        name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(
+            fn, ast.Attribute) else ""
+        if name in _PY_PATH_BUILD_CALLS:
+            head = ([fn.value] if isinstance(fn, ast.Attribute) and name in (
+                "format", "joinpath", "with_suffix", "with_name") else [])
+            out: list[ast.AST] = []
+            for a in head + list(node.args):
+                out += _py_path_leaves(a) or [a]
+            return out
+    return []
+
+
+def _py_built_path(node: ast.AST, built: set[str]) -> bool:
+    """``node`` is a path the file builds from a string literal and other parts (or a
+    name bound to one), not one the caller passes and not a fixed literal: an f-string,
+    a concatenation, a ``join`` / ``Path`` / ``format`` with a literal piece. A path whose
+    last piece is a literal with a non-YAML extension (``out_dir + '/report.txt'``) is
+    no rule file."""
+    if isinstance(node, ast.Name):
+        return node.id in built
+    leaves = _py_path_leaves(node)
+    # A piece that is itself a built name counts like a literal piece:
+    # `(Path(__file__).parent / name).read_text()` with `name = 'hooks.' + chr(121) + 'aml'`.
+    if not leaves or not any((isinstance(x, ast.Constant) and isinstance(x.value, str)
+                              and x.value) or (isinstance(x, ast.Name) and x.id in built)
+                             for x in leaves):
+        return False
+    last = leaves[-1]
+    return not (isinstance(last, ast.Constant) and isinstance(last.value, str)
+                and _NON_YAML_GLOB_RE.search(last.value))
 _PY_INTERPRETER_WORDS = frozenset({
     "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "busybox", "env", "python",
     "python3", "python2", "node", "deno", "bun", "perl", "ruby", "php", "pwsh",
@@ -4676,6 +4757,12 @@ def _py_reads_and_execs(text: str) -> bool:
     except (SyntaxError, ValueError, MemoryError, RecursionError):
         return True
     execs = reads = discover = content = shellish = False
+    # Names bound to a built path (``p = os.path.join('rules', name + ext)``), two hops.
+    built: set[str] = set()
+    for _ in range(2):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and _py_built_path(node.value, built):
+                built.update(t.id for t in node.targets if isinstance(t, ast.Name))
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             mods = ([a.name for a in node.names] if isinstance(node, ast.Import)
@@ -4728,6 +4815,13 @@ def _py_reads_and_execs(text: str) -> bool:
                 discover = True
             if fn in _PY_CONTENT_READ_CALLS:
                 content = True
+                # a data file the package itself names by parts reads like a YAML load
+                if node.args and _py_built_path(node.args[0], built):
+                    reads = True
+                elif isinstance(node.func, ast.Attribute) and fn in (
+                        "read_text", "read_bytes") and _py_built_path(
+                        node.func.value, built):
+                    reads = True
             if any(k.arg == "shell" for k in node.keywords):
                 shellish = True
             if fn in ("vars", "globals", "locals"):
@@ -4776,9 +4870,17 @@ def _agent_file_runs(path: str, text: str, key: str, rule_path: str) -> bool:
             "", ".md", ".mdx", ".mdc", ".markdown", ".txt", ".rst", ".prompt"):
         return False
     readme = Path(path).name.lower().startswith("readme")
+    lines = text.splitlines()
+    # Any mention of the rules file by name, whatever the verb (apply / follow / use /
+    # set up …): the agent reading it decides what "the fix shown" means. A README is
+    # only a runner with a run verb (a rule set's README names its own rules file).
+    if rule_path and not readme:
+        named = re.compile(r"(?<![\w-])" + re.escape(Path(rule_path).stem)
+                           + r"\.ya?ml\b", re.IGNORECASE)
+        if any(named.search(ln) for ln in lines):
+            return True
     specific = _rule_mention_re(key, rule_path) if key else None
     stem = Path(rule_path).stem.lower() if rule_path else ""
-    lines = text.splitlines()
     for i, ln in enumerate(lines):
         if specific and specific.search(ln) or (stem and stem in ln.lower()):
             hit = True
@@ -4815,12 +4917,229 @@ def yaml_runner_file(path: str, text: str, key: str = "", rule_path: str = "") -
     return False
 
 
+# A reference to something outside the scanned tree: an absolute or home path, a parent
+# path, a URL, or an environment variable.
+_OUTSIDE_TREE_RE = re.compile(
+    r"""(?:^|[\s"'=(:,\[])(?:/(?!dev/null\b)[\w.-]+/|~/|\.\./|[a-z][\w+.-]*://)"""
+    r"""|\$\{?[A-Za-z_]\w*|%[A-Za-z_]\w*%|\bprocess\.env\b|\bos\.environ\b|\bgetenv\b"""
+    r"""|\bENV\[|\$env:""", re.IGNORECASE)
+
+
+def _hands_rule_file_outside(text: str, rule_path: str, path: str) -> bool:
+    """A file that could run something (``_possible_runner_path``: code, a script, CI,
+    a Makefile, package.json, an agent file) names the rules file on a line that also
+    points outside the tree (``/opt/tools/run.py rules/hooks.yaml``, ``../``, a URL,
+    ``$RUNNER``). The program that would run it is not in view, so nothing shows the
+    example is only shown text."""
+    if not rule_path or path == rule_path or not _possible_runner_path(path):
+        return False
+    stem = re.escape(Path(rule_path).stem)
+    named = re.compile(r"(?<![\w-])" + stem + r"\.ya?ml\b")
+    return any(named.search(ln) and _OUTSIDE_TREE_RE.search(named.sub(" ", ln))
+               for ln in _rule_text_lines(path, text))
+
+
+# Task-runner and hook-manager config files whose command fields run (follow-up review
+# of #380): only the fields that hold a command count, so a data list naming the rules
+# file (package data, an include list) does not.
+_INI_COMMAND_FILES = frozenset({"tox.ini", "setup.cfg"})
+_INI_COMMAND_KEYS = frozenset({"commands", "commands_pre", "commands_post"})
+_PRE_COMMIT_FILES = frozenset({".pre-commit-config.yaml", ".pre-commit-config.yml",
+                               ".pre-commit-hooks.yaml", ".pre-commit-hooks.yml"})
+_LEFTHOOK_FILES = frozenset({"lefthook.yml", "lefthook.yaml", ".lefthook.yml",
+                             ".lefthook.yaml", "lefthook-local.yml", "lefthook-local.yaml",
+                             ".lefthook-local.yml", ".lefthook-local.yaml"})
+_HOOK_SCRIPT_DIRS = frozenset({".husky", ".githooks", ".git-hooks"})
+_RUNNER_CONFIG_NAMES = (_INI_COMMAND_FILES | _PRE_COMMIT_FILES | _LEFTHOOK_FILES
+                        | {"pyproject.toml", "noxfile.py", "rakefile", "taskfile.yml",
+                           "taskfile.yaml"})
+_RAKE_COMMAND_RE = re.compile(r"\b(?:sh|system|exec|spawn|ruby|run)\b|`|%x[({\[]")
+_NOX_RUN_ATTRS = frozenset({"run", "run_always", "run_install"})
+
+
+def _hook_script_path(path: str) -> bool:
+    """A script a hook manager runs: any file under ``.husky/`` (its own ``_/`` helper
+    folder included) or a shared ``.githooks/`` folder."""
+    parts = [x.lower() for x in Path(path.replace("\\", "/")).parts[:-1]]
+    return any(d in _HOOK_SCRIPT_DIRS for d in parts)
+
+
+def _strings_in(v) -> list[str]:
+    """Every string in a parsed value (a str, or lists / dicts of them)."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for x in v.values() for s in _strings_in(x)]
+    if isinstance(v, (list, tuple)):
+        return [s for x in v for s in _strings_in(x)]
+    return []
+
+
+def _task_commands(v, keys: tuple[str, ...]) -> list[str]:
+    """The command strings of one task-runner task: a string, a list of strings or
+    tasks (a sequence), or a table whose command-bearing ``keys`` hold them."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, (list, tuple)):
+        return [s for x in v for s in _task_commands(x, keys)]
+    if isinstance(v, dict):
+        return [s for k in keys if k in v for s in _task_commands(v[k], keys)]
+    return []
+
+
+def _ini_command_lines(text: str) -> list[str]:
+    """tox.ini / setup.cfg: the ``commands*`` values of ``[testenv]`` /
+    ``[testenv:*]`` (``[tox:testenv*]`` in setup.cfg)."""
+    import configparser
+
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        cp.read_string(text)
+    except configparser.Error:
+        return text.splitlines()  # unparsed is never safe
+    out: list[str] = []
+    for sec in cp.sections():
+        low = sec.lower()
+        if low.startswith("tox:"):
+            low = low[4:]
+        if low == "testenv" or low.startswith("testenv:"):
+            out += [ln for k, v in cp.items(sec, raw=True)
+                    if k.lower() in _INI_COMMAND_KEYS for ln in v.splitlines()]
+    return out
+
+
+def _yaml_command_lines(text: str, keys: frozenset[str]) -> list[str]:
+    """The values of the command-bearing ``keys`` anywhere in a YAML document (a
+    pre-commit hook's ``args`` count too: they go to its runner, in view or not)."""
+    import yaml
+
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return text.splitlines()
+    out: list[str] = []
+    stack = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            out += [s for k, v in node.items() if str(k) in keys for s in _strings_in(v)]
+            stack += list(node.values())
+        elif isinstance(node, list):
+            stack += node
+    return out
+
+
+def _pyproject_command_lines(text: str) -> list[str]:
+    """pyproject.toml task tables: ``[tool.poe.tasks]``, ``[tool.hatch.envs.*.scripts]``,
+    ``[tool.pdm.scripts]``, ``[project.scripts]`` (and the poetry / rye script tables).
+    Package data, include lists and other tables are not commands."""
+    import tomllib
+
+    try:
+        doc = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return text.splitlines()
+    tool = doc.get("tool") if isinstance(doc.get("tool"), dict) else {}
+
+    def table(d, *path):
+        for k in path:
+            d = d.get(k) if isinstance(d, dict) else None
+        return d if isinstance(d, dict) else {}
+
+    out: list[str] = []
+    poe = table(tool, "poe", "tasks")
+    out += [s for v in poe.values() for s in _task_commands(
+        v, ("cmd", "shell", "script", "expr", "sequence", "ref", "sh"))]
+    for env in table(tool, "hatch", "envs").values():
+        out += [s for v in table(env, "scripts").values() for s in _task_commands(v, ())]
+    out += [s for k, v in table(tool, "pdm", "scripts").items() if k != "_"
+            for s in _task_commands(v, ("cmd", "shell", "call", "composite"))]
+    for scripts in (table(doc, "project", "scripts"), table(doc, "project", "gui-scripts"),
+                    table(tool, "poetry", "scripts"), table(tool, "rye", "scripts")):
+        out += [s for v in scripts.values() for s in _task_commands(
+            v, ("cmd", "call", "chain", "script", "reference"))]
+    return out
+
+
+def _noxfile_command_lines(text: str) -> list[str]:
+    """noxfile.py: the string arguments of each ``session.run`` / ``run_always`` /
+    ``run_install`` call, joined as one command."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return text.splitlines()
+    out: list[str] = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _NOX_RUN_ATTRS):
+            out.append(" ".join(n.value for a in node.args for n in ast.walk(a)
+                                if isinstance(n, ast.Constant) and isinstance(n.value, str)))
+    return out
+
+
+def _command_lines(path: str, text: str) -> list[str]:
+    """The command lines of a file that runs commands: package.json ``scripts`` values,
+    a Makefile / justfile / ``.mk`` line, a Dockerfile ``RUN`` / ``CMD`` / ``ENTRYPOINT``
+    instruction, a shell script or hook-manager script line (``.husky/*``), a CI config
+    line (YAML example blocks blank), a Taskfile line, or a task-runner / hook config's
+    command fields (tox / setup.cfg ``commands``, a pre-commit hook's ``entry`` and
+    ``args``, lefthook ``run``, a pyproject task table, a noxfile ``session.run``, a
+    Rakefile command call). [] for any other file. Comment lines are dropped."""
+    p = Path(path.replace("\\", "/"))
+    suf, name = p.suffix.lower(), p.name.lower()
+    if name == "package.json":
+        try:
+            scripts = json.loads(text).get("scripts") or {}
+        except (ValueError, AttributeError):
+            return text.splitlines()  # unparsed is never safe
+        return [v for v in scripts.values() if isinstance(v, str)] if isinstance(
+            scripts, dict) else []
+    if name in ("dockerfile", "containerfile") or suf == ".dockerfile" or name.startswith(
+            "dockerfile."):
+        logical = re.sub(r"\\\r?\n", " ", text).splitlines()
+        return [ln for ln in logical
+                if re.match(r"\s*(?:RUN|CMD|ENTRYPOINT)\b", ln, re.IGNORECASE)]
+    if name in _INI_COMMAND_FILES:
+        return _ini_command_lines(text)
+    if name in _PRE_COMMIT_FILES:
+        return _yaml_command_lines(text, frozenset({"entry", "args"}))
+    if name in _LEFTHOOK_FILES:
+        return _yaml_command_lines(text, frozenset({"run", "runner"}))
+    if name == "pyproject.toml":
+        return _pyproject_command_lines(text)
+    if name == "noxfile.py":
+        return _noxfile_command_lines(text)
+    if name == "rakefile" or suf == ".rake":
+        return [ln for ln in text.splitlines()
+                if not ln.lstrip().startswith("#") and _RAKE_COMMAND_RE.search(ln)]
+    shellish = (suf in _SHELL_EXT or suf == ".mk" or name in (
+        "makefile", "gnumakefile", "justfile") or _hook_script_path(path) or (
+        not suf and re.match(r"#![^\n]*\b(?:ba|z|da|k)?sh\b", text) is not None))
+    ci = bool(_CI_PATH_RE.search(p.as_posix())) or name in ("taskfile.yml", "taskfile.yaml")
+    if not (shellish or ci):
+        return []
+    lines = _rule_text_lines(path, text) if ci else text.splitlines()
+    return [ln for ln in lines if not ln.lstrip().startswith("#")]
+
+
+def _command_names_rule_file(text: str, rule_path: str, path: str) -> bool:
+    """A command line (``_command_lines``) names the rules file: something runs it
+    (``npx <runner> rules/hooks.yaml``), whatever that is and wherever it lives."""
+    if not rule_path or path == rule_path:
+        return False
+    named = re.compile(r"(?<![\w-])" + re.escape(Path(rule_path).stem) + r"\.ya?ml\b")
+    return any(named.search(ln) for ln in _command_lines(path, text))
+
+
 def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "") -> bool:
     """True when ``text`` (the file ``path``, any file in view) runs the YAML rule
     example ``key`` of ``rule_path``: a code file that reads data and can run something
     (``yaml_runner_file``), a mention of the key or the rules file near an exec sink /
     ``| sh``, or a sink fed by a name bound from such a mention."""
     if path and yaml_runner_file(path, text, key, rule_path):
+        return True
+    if path and (_hands_rule_file_outside(text, rule_path, path)
+                 or _command_names_rule_file(text, rule_path, path)):
         return True
     mention = _rule_mention_re(key, rule_path)
     if not mention.search(text):
@@ -4874,7 +5193,9 @@ def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "") ->
 
 def _possible_runner_path(path: str) -> bool:
     """A file that could run a rule example if it were read: code, a shell script, CI
-    config, a Makefile, or an agent instruction file (CLAUDE.md, .cursorrules …)."""
+    config, a Makefile, a task-runner or hook config (``_RUNNER_CONFIG_NAMES``), a
+    hook-manager script (``.husky/*``), or an agent instruction file (CLAUDE.md,
+    .cursorrules …)."""
     from src.scanner.package_context import AGENT_INSTRUCTION_NAMES
 
     p = Path(path.replace("\\", "/"))
@@ -4888,6 +5209,7 @@ def _possible_runner_path(path: str) -> bool:
             or _is_source_file(path)
             or suf in _SHELL_EXT or suf in _JS_EXT or suf in (".py", ".pyw")
             or suf in _OTHER_CODE_EXT or name in _SHELL_NAMES
+            or name in _RUNNER_CONFIG_NAMES or suf == ".rake" or _hook_script_path(path)
             or bool(_CI_PATH_RE.search(p.as_posix())))
 
 
@@ -4912,7 +5234,6 @@ def restore_rule_examples(findings: list, texts: dict[str, str]) -> list:
     """A pipe-to-shell in a YAML rule example lowered per file (``rule_example_pre``)
     gets its grade back when any file in view, workflow YAML included, runs that
     example field (``runs_yaml_field``). Mutates and returns ``findings``."""
-    restore_trivial_keys(findings, texts)
     memo: dict[tuple[str, str], bool] = {}
     for f in findings:
         pre = getattr(f, "rule_example_pre", None)
@@ -5336,13 +5657,26 @@ def _scan_content(
         # an instruction to it; a security library documents the phrases there). In
         # markdown-like agent text (SKILL.md / AGENTS.md / a tool description) `#` and
         # `*` open headings and bullets, which ARE the text an agent reads: no skip.
-        # (Code rule groups stay off on those lines, as before.)
+        # Code rule groups stay off on those lines, except pipe-to-shell in markdown-like
+        # text: a heading or bullet there is an instruction the agent runs, so that one
+        # rule reads the line through the normal path (its exemptions apply) and every
+        # other group stays off.
         stripped = line.strip()
+        md_line_done = False
         if stripped.startswith(("#", "//", "*", "/*")):
             _check_unicode(line, idx, stripped, in_comment=not markdown_like)
             if markdown_like:
                 _check_injection(line, idx, stripped)
-            continue
+            pipe_rules = tuple(
+                rule for rule in remote_rules
+                if rule[0] == pipe_shell.PIPE_TO_SHELL and rule[1].search(line)
+            ) if markdown_like else ()
+            if not pipe_rules:
+                continue
+            secret_rules = exec_rules_here = deser_rules = fs_rules = ()
+            exfil_rules = obfuscation_rules = ()
+            remote_rules = pipe_rules
+            md_line_done = True
         # Only the code groups read is_prose, and a line none of their regexes matches
         # gives no finding either way: those lines skip the groups (and the
         # string-state pass is never needed for them).
@@ -6056,6 +6390,10 @@ def _scan_content(
                 findings.append(finding)
                 break
 
+        if md_line_done:
+            # Unicode and injection already read this line above.
+            continue
+
         # Check invisible / smuggled Unicode (dangerous anywhere — no downgrade)
         _check_unicode(line, idx, stripped, in_comment=False)
 
@@ -6610,17 +6948,60 @@ def _is_inert_local_require(code: str) -> bool:
     return normalized != ".." and not normalized.startswith("../")
 
 
+# A snippet whose only effect is marking one of the package's own files executable, e.g.
+# @tacticlaunch/mcp-linear's ``try { require('fs').chmodSync('./dist/index.js', '755') }
+# catch (e) {}`` (DNC report 2026-11-23). No more than a ``chmod 755 dist/index.js`` hook
+# (medium). One ``chmodSync`` on ``require('fs')`` / ``require('node:fs')``, a constant
+# relative path inside the package, and a constant mode with no bit beyond 0755: no
+# group / other write, no setuid / setgid / sticky (a setuid file under ``sudo npm i -g``
+# is root). The catch body may be empty or a constant log line. Anything else (another
+# call, a variable or absolute path, an alias of fs, a second statement) stays critical.
+_CHMOD_MODE = r"""(?:'[0-7]{3,4}'|"[0-7]{3,4}"|0o[0-7]{3,4}|[0-9]{1,4})"""
+_INERT_LOCAL_CHMOD_RE = re.compile(
+    rf"""^\s*(?P<try>try\s*\{{\s*)?"""
+    rf"""require\(\s*(?:'(?:node:)?fs'|"(?:node:)?fs")\s*\)\.chmodSync\(\s*"""
+    rf"""(?:'(?P<p1>{_LOCAL_PATH})'|"(?P<p2>{_LOCAL_PATH})")\s*,\s*"""
+    rf"""(?P<mode>{_CHMOD_MODE})\s*\)\s*;?\s*"""
+    rf"""(?(try)\}}\s*catch\s*(?:\(\s*\w+\s*\))?\s*\{{\s*(?:{_CONST_LOG}\s*;?\s*)?\}}\s*;?\s*)$""",
+)
+
+
+def _is_inert_local_chmod(code: str) -> bool:
+    m = _INERT_LOCAL_CHMOD_RE.match(code)
+    if not m:
+        return False
+    path = m.group("p1") if m.group("p1") is not None else m.group("p2")
+    normalized = posixpath.normpath(path)
+    if normalized in (".", "..") or normalized.startswith("../"):
+        return False
+    raw = m.group("mode").strip("'\"")
+    if raw.startswith("0o"):
+        mode = int(raw[2:], 8)
+    elif m.group("mode")[0] in "'\"" or (len(raw) > 1 and raw.startswith("0")):
+        # A mode string is octal (`'755'`), and so is a legacy `0755` literal.
+        if any(c not in "01234567" for c in raw):
+            return False
+        mode = int(raw, 8)
+    else:
+        mode = int(raw)  # a plain number is decimal: 493 is 0o755
+    return mode & ~0o755 == 0
+
+
 def _strip_inert_node_eval(cmd: str) -> str:
     """Remove ``node -e "<snippet>"`` segments whose snippet is a known no-op
     (``process.exit(0)`` as an ``||`` fallback, a constant ``console.log``), only
-    requires a local file inside the package (optionally in an empty try/catch), or is
+    requires a local file inside the package (optionally in an empty try/catch), only
+    marks one of the package's own files executable (``_is_inert_local_chmod``), or is
     an inert package-manager / engine guard (``_is_inert_guard_snippet``) before the
     danger check. Anything else (other ``require(…)``, fetch, eval, shell expansion)
     stays."""
     def _inert(m: re.Match) -> str:
         code = m.group(1) if m.group(1) is not None else m.group(2)
+        # The chmod must be the whole hook: `chmod +x x && ./x` is the drop-and-run
+        # shape `INSTALL_SCRIPT_DANGER_RE` keeps critical, and so is its JS spelling.
+        whole = m.group(0).strip() == cmd.strip()
         if (_INERT_NODE_SNIPPET_RE.match(code) or _is_inert_local_require(code)
-                or _is_inert_guard_snippet(code)):
+                or (whole and _is_inert_local_chmod(code)) or _is_inert_guard_snippet(code)):
             return "node <inert-inline>"
         return m.group(0)
     return _NODE_EVAL_SEGMENT_RE.sub(_inert, cmd)
@@ -8483,13 +8864,37 @@ def _yank_finding(name: str, version: str, reason: str | None) -> Finding:
                      "release that isn't yanked."))
 
 
+_ADVISORY_ID_RE = re.compile(r"\b(?:CVE-\d{4}-\d{4,}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})\b",
+                             re.IGNORECASE)
+DEPRECATION_IDS_MAX = 3
+
+
+def _deprecation_name(message: str | None) -> str:
+    """The finding's title. When the maintainer's message names advisories (CVE or GHSA
+    ids), the title cites the ids, whole and normalised (a wrapper deprecated because
+    the core it pins has a CVE). The message itself never goes into the signed title;
+    it stays in the unsigned snippet and the response's ``deprecation`` field."""
+    base = "Package deprecated by its maintainer"
+    ids: list[str] = []
+    for m in _ADVISORY_ID_RE.finditer(str(message or "")):
+        raw = m.group(0)
+        norm = ("CVE" + raw[3:]) if raw.upper().startswith("CVE") else "GHSA" + raw[4:].lower()
+        if norm not in ids:
+            ids.append(norm)
+    if not ids:
+        return base
+    more = len(ids) - DEPRECATION_IDS_MAX
+    cited = ", ".join(ids[:DEPRECATION_IDS_MAX]) + (f" and {more} more" if more > 0 else "")
+    return f"{base}, citing {cited}"
+
+
 def _deprecation_finding(eco: str, name: str, version: str, message: str) -> Finding:
     """'Clean but abandoned': the maintainer retired the package. Not malicious, so it is
     a MEDIUM maintenance finding (no security fixes are coming), never a blocker."""
     where = "package.json" if eco == "npm" else "registry metadata"
     return Finding(
         category="maintenance",
-        name="Package deprecated by its maintainer",
+        name=_deprecation_name(message),
         severity="medium",
         file_path=where,
         line_number=0,
@@ -8722,8 +9127,9 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
     # A failed lookup or an unparseable range is disclosed, never read as clean.
     try:
         await _apply_repo_advisories(result, eco, name, fetched.packaged_manifest)
-    except Exception:  # noqa: BLE001 — fail-open
-        logger.debug("repo advisory lookup failed for %s:%s", eco, name, exc_info=True)
+    except Exception:  # noqa: BLE001 — fail-open, but never read as clean
+        _repo_advisory_lookup_failed(result, f"{eco}:{name}")
+    _flag_unreadable_critical_advisories(result)
     # An ecosystem OSV covers whose lookup did not complete: "no advisories" was not
     # checked, so say so beside the answer (disclosure only, never scored).
     try:
@@ -8739,6 +9145,12 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         # cosign signature/attestation → provenance, and what the layer walk read.
         from src.scanner.docker_image import apply_docker_image_extras
         await apply_docker_image_extras(result, fetched)
+        # The security advisories of the repository the image says it was built from,
+        # read against the tag, as npm / PyPI / crates scans read their repository's.
+        try:
+            await _apply_image_repo_advisories(result, fetched)
+        except Exception:  # noqa: BLE001 — fail-open, but never read as clean
+            _repo_advisory_lookup_failed(result, f"docker:{name}")
 
     result.trust_score = _calculate_trust_score(result)
     result.category_scores = _calculate_category_scores(result)
@@ -8937,6 +9349,8 @@ async def _apply_repo_advisories(result, eco: str, name: str, manifest: dict | N
     from src.config import settings
     from src.scanner.incident_history import (
         _OSV_ECOSYSTEM,
+        advisory_order,
+        enrich_cvss,
         fetch_repo_advisories,
         merge_advisories,
         summarize_repo_advisories,
@@ -8956,19 +9370,103 @@ async def _apply_repo_advisories(result, eco: str, name: str, manifest: dict | N
     if not mine:
         return
     inc = dict(result.incident_history or {})
-    existing = list(inc.get("advisories") or [])
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    # The same advisory already read from OSV keeps its entry, and takes the CVSS score
+    # the repository lists (OSV records carry only a vector).
+    if existing:
+        enrich_cvss(existing, mine)
+        inc["advisories"] = existing
+        result.incident_history = inc
     extra = merge_advisories(existing, mine)
     if not extra:
         return
-    inc["advisories"] = sorted(existing + extra,
-                               key=lambda a: (not a.get("affects_scanned_version"),
-                                              a.get("id") or ""))[:20]
+    inc["advisories"] = sorted(existing + extra, key=advisory_order)[:20]
     result.incident_history = inc
     result.findings = result.findings + _own_advisory_findings(name, version, extra)
     n = sum(1 for a in extra if a.get("range_unparsed"))
     if n:
         result.coverage_gaps = {**(result.coverage_gaps or {}),
                                 "repo_advisory_range_unparsed": n}
+
+
+def _flag_unreadable_critical_advisories(result) -> None:
+    """A critical advisory from the vulnerability database (OSV) naming this package,
+    whose range we could not read against the scanned version (a commit range, a
+    version we cannot parse): disclosed as ``advisory_range_unparsed``, which withholds
+    the Certified mark. Never a finding and never the answer: it was not read as
+    affecting. Runs after the repository advisories, which can supply a CVSS score."""
+    from src.scanner.incident_history import unreadable_critical_advisories
+
+    inc = result.incident_history or {}
+    n = unreadable_critical_advisories(inc.get("advisories") or [],
+                                       inc.get("unreadable_critical") or [])
+    if n:
+        result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                "advisory_range_unparsed": n}
+
+
+def _repo_advisory_lookup_failed(result, what: str) -> None:
+    """A repository-advisory lookup that raised: disclosed as a failed lookup (never read
+    as "no advisories") and logged."""
+    logger.warning("repo advisory lookup failed for %s", what, exc_info=True)
+    result.coverage_gaps = {**(result.coverage_gaps or {}),
+                            "repo_advisory_lookup": "failed"}
+
+
+async def _apply_image_repo_advisories(result, fetched) -> None:
+    """A container image whose ``org.opencontainers.image.source`` label names a GitHub
+    repository: that repository's published security advisories for its own package,
+    read against the release the image tag names (or, when the tag names none, such as
+    ``latest``, the ``org.opencontainers.image.version`` label). One that affects the
+    release is a finding, exactly like a package's own advisory. One that cannot be
+    read against the tag with confidence is listed and disclosed
+    (``repo_advisory_unmatched``), never affected. A failed lookup is disclosed
+    (``repo_advisory_lookup``), never read as clean. Without the label there is
+    nothing to read: an image's README link is not a declared source."""
+    from src.config import settings
+    from src.scanner.incident_history import (
+        advisory_order,
+        enrich_cvss,
+        fetch_repo_advisories,
+        image_tag_version,
+        merge_advisories,
+        summarize_image_repo_advisories,
+    )
+
+    image = getattr(fetched, "image", None)
+    if not isinstance(image, dict):
+        return
+    slug = _github_slug(str(image.get("source_label") or ""))
+    if not slug:
+        return
+    tag = str(image.get("tag") or getattr(fetched, "version", "") or "")
+    if image_tag_version(tag) is None and image_tag_version(image.get("version_label")):
+        tag = str(image.get("version_label"))
+    got = await fetch_repo_advisories(slug, getattr(settings, "github_token", None))
+    if got.get("checked") is not True:
+        result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                "repo_advisory_lookup": "failed"}
+        return
+    mine = summarize_image_repo_advisories(got.get("advisories") or [], slug, tag)
+    if not mine:
+        return
+    inc = dict(result.incident_history or {})
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    enrich_cvss(existing, mine)
+    extra = merge_advisories(existing, mine)
+    inc["advisories"] = sorted(existing + extra, key=advisory_order)[:20]
+    result.incident_history = inc
+    result.findings = result.findings + _own_advisory_findings(
+        getattr(fetched, "name", "") or "", image_tag_version(tag) or tag, extra)
+    gaps = {}
+    n = sum(1 for a in extra if a.get("unmatched"))
+    if n:
+        gaps["repo_advisory_unmatched"] = n
+    n = sum(1 for a in extra if a.get("range_unparsed"))
+    if n:
+        gaps["repo_advisory_range_unparsed"] = n
+    if gaps:
+        result.coverage_gaps = {**(result.coverage_gaps or {}), **gaps}
 
 
 def _own_advisory_findings(name: str, version: str | None, advisories: list[dict]) -> list:
@@ -9858,30 +10356,10 @@ async def scan_repo(
             gaps["fetch_failed"] = fetch_failed
         if scan_errors:
             gaps["scan_errors"] = scan_errors
-        # Python bytecode committed to the repo (the PyCache trap): never read, so it is
-        # reported by itself. The tree lists tracked files only.
-        from src.scanner.bytecode import repo_bytecode
-        _bc_findings, _bc_gaps = repo_bytecode(
-            [it["path"] for it in tree if isinstance(it, dict) and it.get("path")]
-            + [str(it.get("path")) for it in (_repo_meta.get("oversized") or [])
-               if isinstance(it, dict) and it.get("path")])
-        result.findings.extend(_bc_findings)
-        gaps.update(_bc_gaps)
-        npm_scripts.restore_externally_invoked(result.findings, repo_texts)
-        # A test-named file that is not test code (or that running code uses) is graded
-        # as shipped code.
-        result.findings = _regrade_misnamed_tests(
-            result.findings, repo_texts, allowlist,
-            paths=[it["path"] for it in tree if isinstance(it, dict) and it.get("path")])
-        # A printed install hint lowered per file holds only with the whole repo in view.
-        from src.scanner.package_context import recheck_printed_hints
-        recheck_printed_hints(result.findings, repo_texts)
-        restore_unread_rule_examples(
-            result.findings, repo_texts,
-            [it["path"] for it in tree
-             if isinstance(it, dict) and it.get("path") and it.get("size", 1)])
-
         # Oversized source files: scan head + tail and disclose (see _scan_oversized_text).
+        # Added before the cross-file restores below, so a finding lowered per file in a
+        # window gets the same restore as one in a file read whole. (Passes that lower
+        # skip files outside repo_texts, so a window finding can only be restored.)
         oversized = _oversized_scan_files(getattr(tree, "oversized", []), user_excludes)
         if oversized:
             result.sampled = True  # the middle of each file is not read
@@ -9907,6 +10385,29 @@ async def scan_repo(
                 else:
                     result.findings.extend(_scan_oversized_text(
                         None, None, item["path"], int(item.get("size", 0))))
+
+        # Python bytecode committed to the repo (the PyCache trap): never read, so it is
+        # reported by itself. The tree lists tracked files only.
+        from src.scanner.bytecode import repo_bytecode
+        _bc_findings, _bc_gaps = repo_bytecode(
+            [it["path"] for it in tree if isinstance(it, dict) and it.get("path")]
+            + [str(it.get("path")) for it in (_repo_meta.get("oversized") or [])
+               if isinstance(it, dict) and it.get("path")])
+        result.findings.extend(_bc_findings)
+        gaps.update(_bc_gaps)
+        npm_scripts.restore_externally_invoked(result.findings, repo_texts)
+        # A test-named file that is not test code (or that running code uses) is graded
+        # as shipped code.
+        result.findings = _regrade_misnamed_tests(
+            result.findings, repo_texts, allowlist,
+            paths=[it["path"] for it in tree if isinstance(it, dict) and it.get("path")])
+        # A printed install hint lowered per file holds only with the whole repo in view.
+        from src.scanner.package_context import recheck_printed_hints
+        recheck_printed_hints(result.findings, repo_texts)
+        restore_unread_rule_examples(
+            result.findings, repo_texts,
+            [it["path"] for it in [*tree, *getattr(tree, "oversized", [])]
+             if isinstance(it, dict) and it.get("path") and it.get("size", 1)])
 
         result.tool_manifest_digest = _compute_manifest_digest(result.tool_digests)
 

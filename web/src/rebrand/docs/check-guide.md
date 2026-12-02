@@ -37,7 +37,12 @@ GET https://agentavow.com/api/v1/public/scan/package/{npm|pypi|crates|docker}/{n
 For npm, PyPI and crates that is the published version; for a container image it is the tag. The scan
 runs on that release's bytes, and a published advisory (GHSA / PYSEC / CVE) against the package itself is
 reported as a finding only when it affects the version scanned, with the fixed release named in the
-remediation. In the [MCP connector](./mcp-connector.md), pin the same way inside the package name:
+remediation. For a container image, the advisories come from the GitHub repository its
+`org.opencontainers.image.source` label names, read against the tag (or, for a tag such as `latest`, the
+`org.opencontainers.image.version` label). Only the repository's own package counts. When the tag can't be
+mapped to one release (a variant such as `-alpine`, a date tag) or the package's range can't be read, the advisory
+is listed and the scan says it couldn't be matched; it is never read as affected or clean. An image without the
+source label has no declared source to read. In the [MCP connector](./mcp-connector.md), pin the same way inside the package name:
 `chalk@5.3.0`, `@scope/name@1.2.3`, `requests==2.32.5`, `serde@1.0.200`.
 
 ### A first scan that takes a while
@@ -59,10 +64,11 @@ Every result leads with one answer and the one condition that triggered it (`dec
   inspect" (or, for a remote MCP server, "tool definitions clean; server code not inspected"), and its
   score stays capped at 74 or 82 (5 more if the repo has tests).
 - **Review before you connect** (`review`, *Review*) — a hardcoded credential, a high finding in the code or the
-  sandbox, a published advisory affecting the version scanned, a deprecated package, a score under 51, or a scan
+  sandbox, any other published advisory affecting the version scanned, a deprecated package, a score under 51, or a scan
   that couldn't read what it exists to read.
 - **Do not connect** (`do_not_connect`, *Don't connect*) — a critical finding (other than a hardcoded credential,
-  which on its own reads Review), a planted credential leaving the sandbox, a critical sandbox finding, or a known-malicious package or dependency.
+  which on its own reads Review), a planted credential leaving the sandbox, a critical sandbox finding, a known-malicious package or dependency, or a
+  published advisory affecting the version scanned with a CVSS score of 9.0 or more.
 
 The popularity of a tool never changes the answer. While the sandbox is still running the reason ends
 "sandbox still running" and `decision_final` is `false`; the answer can move once the run lands. The exact

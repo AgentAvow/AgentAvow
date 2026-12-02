@@ -55,7 +55,7 @@ jobs:
         run: pip install -e ".[prod,dev]"
 
       - name: Restore archive cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/agentavow-static-corpus
           key: static-corpus-${{ hashFiles('tests/corpus/static/manifest.json') }}
@@ -78,7 +78,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: static-corpus-report
           path: ${{ runner.temp }}/static-corpus-report.md
@@ -102,7 +102,7 @@ jobs:
         run: pip install -e ".[prod,dev]"
 
       - name: Restore archive cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/agentavow-install-check-corpus
           key: install-check-corpus-${{ hashFiles('tests/corpus/static/install_check_manifest.json') }}
@@ -128,7 +128,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: install-check-corpus-report
           path: ${{ runner.temp }}/install-check-corpus-report.md

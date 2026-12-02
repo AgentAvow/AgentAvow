@@ -768,10 +768,13 @@ def restore_shown_scripts(findings: list, texts: dict[str, str]) -> list:
     when any file in view runs that script's OUTPUT (``sh help.sh | sh`` in a
     package.json script, ``eval "$(./help.sh)"`` in another script, a Makefile or
     Dockerfile …). A YAML rule example lowered per file is restored the same way when a
-    file in view runs that field (``scan.restore_rule_examples``). Mutates and returns
-    ``findings``."""
-    from src.scanner.scan import restore_rule_examples
+    file in view runs that field (``scan.restore_rule_examples``), and a trivial key
+    lowered per file is restored when another file uses it live
+    (``scan.restore_trivial_keys``). Mutates and returns ``findings``."""
+    from src.scanner.scan import restore_rule_examples, restore_trivial_keys
     from src.scanner.shown_text import HTML_EXTS, WHY_SHOWN, script_output_run
+    # Three independent cross-file restores: each touches only its own lowered findings.
+    restore_trivial_keys(findings, texts)
     restore_rule_examples(findings, texts)
     memo: dict[str, bool] = {}
     for f in findings:

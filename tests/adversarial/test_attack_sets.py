@@ -28,6 +28,8 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
   .env (#388; skill path)
 * ``cases_shown_cmd`` - an install hint only shown (shell, Go, Rust, JS) whose text
   can still reach a process (#378; scanned as a source repo with ``scan_local``)
+* ``cases_skill_pipe_shell`` - pipe-to-shell in a SKILL.md body, with the package
+  path's exemptions as controls (#426; skill path)
 
 Every case's label is pinned in ``expected.json``. A scanner change that moves one fails
 here; regenerate with ``python -I tests/adversarial/expected_labels.py --write`` in the
@@ -50,7 +52,7 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_browser_profile", "cases_signing_key",
         "cases_encoded_instructions", "cases_bytecode", "cases_skill_prose",
         "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
-        "cases_shown_cmd")
+        "cases_shown_cmd", "cases_skill_pipe_shell")
 
 # Attacks that still read safe today, with the label they should read.
 KNOWN_GAPS: dict[tuple[str, str], str] = {
@@ -86,6 +88,9 @@ KNOWN_GAPS: dict[tuple[str, str], str] = {
     # JS spread); the merged name's URL is not resolved through the unpack.
     ("cases_skill_secret_flow", "gap_merged_into_new_name"): "do_not_connect",
     ("cases_skill_secret_flow", "gap_spread_into_new_name_js"): "do_not_connect",
+    # Older than #472 (main reads it low too): a console replaced through a global key the
+    # shadow pattern does not resolve.
+    ("cases_printed_hint", "gap_console_alias_r6"): "do_not_connect",
 }
 
 _mods: dict[str, object] = {}
