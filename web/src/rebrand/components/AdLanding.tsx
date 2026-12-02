@@ -1,8 +1,11 @@
 import { useId, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 
 import api from '../../lib/api'
-import { trackCta } from '../../lib/analytics'
+import { fetchExamplePackageScan } from '../../lib/scanApi'
+import { decisionOf, isCertified } from '../../components/trust/gradeSystem'
+import { trackCta, type CtaPlacement } from '../../lib/analytics'
 import { rp } from '../basePath'
 import { adTags, setupUrl } from '../lib/adLanding'
 import { CHATGPT_LISTING, trackListing } from '../lib/listings'
@@ -39,7 +42,7 @@ const CLAUDE_CODE_SETUP: SetupTarget = {
 }
 
 /** "Copy link", or "Share link" where the phone has a share sheet (Web Share API). */
-export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SETUP }: { search: string; className?: string; target?: SetupTarget }) {
+export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SETUP, placement }: { search: string; className?: string; target?: SetupTarget; placement?: CtaPlacement }) {
   // No share sheet (most computers, the prerender): copy instead.
   const [canShare] = useState(() => typeof navigator !== 'undefined' && typeof navigator.share === 'function')
   const [state, setState] = useState<'idle' | 'copied' | 'manual'>('idle')
@@ -48,7 +51,7 @@ export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SE
     if (canShare) {
       try {
         await navigator.share({ title: target.title, text: target.text, url })
-        trackCta('share_link')
+        trackCta('share_link', placement)
         return
       } catch (e) {
         // Closed the sheet: nothing to do. Any other failure falls back to copying.
@@ -56,7 +59,7 @@ export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SE
       }
     }
     if (await writeClipboard(url)) {
-      trackCta('share_link')
+      trackCta('share_link', placement)
       setState('copied')
       window.setTimeout(() => setState('idle'), 2000)
     } else {
@@ -82,7 +85,8 @@ export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SE
  * to /claude-code that keeps the ad's tags. The address isn't kept (see
  * src/api/send_setup_router.py). The no-email option sits right under the button.
  */
-export function EmailSetup({ search, label = 'Email me the setup' }: { search: string; label?: string }) {
+/** `share={false}` leaves out "Share the link instead" so a page can place it elsewhere. */
+export function EmailSetup({ search, label = 'Email me the setup', placement, share = true }: { search: string; label?: string; placement?: CtaPlacement; share?: boolean }) {
   const inputId = useId()
   const [email, setEmail] = useState('')
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle')
@@ -94,7 +98,7 @@ export function EmailSetup({ search, label = 'Email me the setup' }: { search: s
     setError('')
     try {
       await api.post('/public/send-setup', { email: email.trim(), utm: adTags(search) })
-      trackCta('email_setup')
+      trackCta('email_setup', placement)
       setState('sent')
     } catch (err) {
       const status = (err as { response?: { status?: number } })?.response?.status
@@ -132,7 +136,7 @@ export function EmailSetup({ search, label = 'Email me the setup' }: { search: s
         </form>
       )}
       <p className="mt-1.5 text-[12.5px] leading-snug text-text-muted">We send one email with the setup. We don&apos;t keep your address or add you to a list.</p>
-      <ShareSetupLink search={search} className="mt-2.5" />
+      {share && <ShareSetupLink search={search} className="mt-2.5" placement={placement} />}
     </div>
   )
 }
@@ -148,23 +152,68 @@ export function ChatGptLink({ className = '' }: { className?: string }) {
 }
 
 type Answer = 'safe' | 'review' | 'dnc'
-const TONE: Record<Answer, { text: string; icon: string; phrase: string }> = {
-  safe: { text: 'text-success', icon: '✓', phrase: 'Safe to connect' },
-  review: { text: 'text-warning', icon: '!', phrase: 'Review before you connect' },
-  dnc: { text: 'text-danger', icon: '✕', phrase: 'Do not connect' },
+const TONE: Record<Answer, { text: string; icon: string; bg: string; phrase: string }> = {
+  safe: { text: 'text-success', icon: '✓', bg: 'bg-success/15', phrase: 'Safe to connect' },
+  review: { text: 'text-warning', icon: '!', bg: 'bg-warning/15', phrase: 'Review before you connect' },
+  dnc: { text: 'text-danger', icon: '✕', bg: 'bg-danger/15', phrase: 'Do not connect' },
+}
+const ANSWER_OF: Record<string, Answer> = { safe: 'safe', review: 'review', do_not_connect: 'dnc' }
+
+/** What a row shows once its live result is in. */
+interface LiveResult {
+  answer: Answer
+  score: number
+  certified: boolean
+  /** the answer can still change (the sandbox hasn't finished), as result pages say */
+  provisional: boolean
+  /** the API's reason, as a sentence, plus the registry's archived / deprecated notice */
+  why: string
+  version: string
 }
 
+const sentence = (s: string) => (s ? `${s[0].toUpperCase()}${s.slice(1)}${/[.!?]$/.test(s) ? '' : '.'}` : '')
+
 /**
- * Real results, each read from the live API (GET /public/scan/package/...) on
- * 2026-11-17 UTC before it went in here (context7 re-read that evening: 83 → 80, 31
- * files). Each row links to its report, which always shows today's result. Re-check
- * before changing a row. `short` is the name the compact card shows.
+ * One example's live result: the stored result the report page also serves
+ * (fetchExamplePackageScan: never a scan inline, not counted as a check, a short time
+ * budget). Until it loads, and in the prerendered HTML (which doesn't fetch it), the row
+ * shows no answer and no score.
  */
-const EXAMPLE_ROWS: { name: string; short?: string; answer: Answer; score: number; why: string; report: string }[] = [
-  { name: 'context7', answer: 'safe', score: 80, why: 'No critical or high findings in 31 files.', report: '/rebrand/check/pkg/npm/@upstash/context7-mcp' },
-  { name: 'mcp-server-git', answer: 'safe', score: 77, why: 'Nothing found. Latest version, 2026.11.11.', report: '/rebrand/check/pkg/pypi/mcp-server-git' },
-  { name: '@modelcontextprotocol/server-puppeteer', short: 'server-puppeteer', answer: 'review', score: 64, why: 'One high finding: an undeclared network call. Archived by its maintainer, so nobody patches it.', report: '/rebrand/check/pkg/npm/@modelcontextprotocol/server-puppeteer' },
+function useLiveExample(surface: string, name: string, version?: string): { result?: LiveResult; failed: boolean } {
+  const { data, isError } = useQuery({
+    queryKey: ['example-scan', surface, name, version ?? ''],
+    queryFn: () => fetchExamplePackageScan(surface, name, version),
+    staleTime: 10 * 60_000,
+    retry: false,
+  })
+  if (!data || typeof data.trust_score !== 'number') return { failed: isError }
+  const d = decisionOf(data)
+  const answer = ANSWER_OF[d.decision] ?? 'review'
+  const dep = typeof data.deprecation === 'string' ? data.deprecation : ''
+  const notice = !dep ? '' : /archived/i.test(dep) ? ' Archived by its maintainer.' : ' Marked deprecated by its maintainer.'
+  return {
+    result: {
+      answer,
+      score: data.trust_score,
+      certified: isCertified(data),
+      provisional: !d.final,
+      why: `${sentence(d.reason)}${notice}`,
+      version: data.package_version ?? '',
+    },
+    failed: false,
+  }
+}
+
+/** The example tools. Each row's answer, score and reason are read live (useLiveExample). */
+const EXAMPLE_ROWS: { name: string; short?: string; surface: string; pkg: string; report: string }[] = [
+  { name: 'context7', surface: 'npm', pkg: '@upstash/context7-mcp', report: '/rebrand/check/pkg/npm/@upstash/context7-mcp' },
+  { name: 'mcp-server-git', surface: 'pypi', pkg: 'mcp-server-git', report: '/rebrand/check/pkg/pypi/mcp-server-git' },
+  { name: '@modelcontextprotocol/server-puppeteer', short: 'server-puppeteer', surface: 'npm', pkg: '@modelcontextprotocol/server-puppeteer', report: '/rebrand/check/pkg/npm/@modelcontextprotocol/server-puppeteer' },
 ]
+
+/** The wallet-key example: one old release that reads Do not connect, and the latest. */
+const WALLET_PKG = 'gadgethumans-mcp'
+const WALLET_OLD = '1.0.15'
 
 /**
  * A report link. On /claude-code (`full`) it's a full page load, like that page's other
@@ -176,25 +225,93 @@ function ReportLink({ to, full, className, children }: { to: string; full: boole
     : <Link to={rp(to)} className={className}>{children}</Link>
 }
 
-function Row({ name, answer, score, children, report, compact }: { name: string; answer: Answer; score: number; children: React.ReactNode; report: string; compact?: boolean }) {
-  const t = TONE[answer]
-  // Compact (/claude-code): Safe and Review rows are one line; each name links to its report.
-  const brief = compact && answer !== 'dnc'
+/** The answer and score, or, until they load, a line the same size (so nothing under the
+ * card moves when they arrive). */
+function AnswerSlot({ live, failed, compact }: { live?: LiveResult; failed: boolean; compact?: boolean }) {
+  if (live) {
+    const t = TONE[live.answer]
+    return (
+      <>
+        <span className={`text-[14.5px] font-bold ${t.text}`}>{t.phrase}{live.certified ? ' · Certified' : ''}</span>
+        {live.provisional && <span className="font-mono text-[10.5px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted">provisional</span>}
+        <span className="text-[12.5px] text-text-muted">· {compact ? '' : 'trust score '}{live.score}</span>
+      </>
+    )
+  }
   return (
-    <li className={`grid grid-cols-[22px_1fr] gap-x-2.5 gap-y-1 px-4 ${compact ? 'py-2.5' : 'py-3.5'} ${answer === 'dnc' ? 'bg-danger/[0.07]' : ''}`}>
-      <span className={`mt-[1px] w-[22px] h-[22px] rounded-full inline-grid place-items-center text-[12px] font-extrabold ${t.text} ${answer === 'safe' ? 'bg-success/15' : answer === 'review' ? 'bg-warning/15' : 'bg-danger/15'}`} aria-hidden="true">{t.icon}</span>
+    // As wide as the longest answer with its score ("Review before you connect · 00"),
+    // so the row wraps the same way before and after it loads. Width only, no stand-in text.
+    <span className="inline-block min-w-[min(100%,15.5rem)] text-[12.5px] leading-[21px] text-text-muted">
+      {failed ? 'Couldn’t load the result here. The report has it.' : 'Loading the current result…'}
+    </span>
+  )
+}
+
+function Row({ name, live, failed, dnc, children, report, compact }: {
+  name: string; live?: LiveResult; failed: boolean
+  /** a row whose story is a Do not connect release: tinted and shown in full while loading too */
+  dnc?: boolean
+  children?: React.ReactNode; report: string; compact?: boolean
+}) {
+  const answer = live?.answer
+  const t = answer ? TONE[answer] : null
+  const red = dnc ? answer === undefined || answer === 'dnc' : answer === 'dnc'
+  // Compact (/claude-code): Safe and Review rows are one line; each name links to its report.
+  const body = children ?? live?.why
+  const showBody = !!body && (!compact || red)
+  return (
+    <li className={`grid grid-cols-[22px_1fr] gap-x-2.5 gap-y-1 px-4 ${compact ? 'py-2.5' : 'py-3.5'} ${red ? 'bg-danger/[0.07]' : ''}`}>
+      <span className={`mt-[1px] w-[22px] h-[22px] rounded-full inline-grid place-items-center text-[12px] font-extrabold ${t ? `${t.text} ${t.bg}` : 'text-text-muted bg-surface-hover'}`} aria-hidden="true">{t ? t.icon : '·'}</span>
       <div className="min-w-0">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           {compact
             ? <ReportLink to={report} full className="font-mono text-[13.5px] text-text [overflow-wrap:anywhere] underline decoration-border underline-offset-2 hover:text-primary-light">{name}</ReportLink>
             : <span className="font-mono text-[13.5px] text-text [overflow-wrap:anywhere]">{name}</span>}
-          <span className={`text-[14.5px] font-bold ${t.text}`}>{t.phrase}</span>
-          <span className="text-[12.5px] text-text-muted">· {compact ? '' : 'trust score '}{score}</span>
+          <AnswerSlot live={live} failed={failed} compact={compact} />
         </div>
-        {!brief && <div className={`${compact ? 'mt-0.5' : 'mt-1'} text-[13.5px] text-text-muted`}>{children}</div>}
+        {showBody && <div className={`${compact ? 'mt-0.5' : 'mt-1'} text-[13.5px] text-text-muted`}>{body}</div>}
+        {!compact && !body && <div className="mt-1 min-h-[20px]" aria-hidden="true" />}
         {!compact && <Link to={rp(report)} className="mt-1 inline-block text-[13px] font-semibold text-primary-light hover:text-primary">See the report →</Link>}
       </div>
     </li>
+  )
+}
+
+function ExampleRow({ row, compact }: { row: (typeof EXAMPLE_ROWS)[number]; compact: boolean }) {
+  const { result, failed } = useLiveExample(row.surface, row.pkg)
+  return <Row name={compact ? row.short ?? row.name : row.name} live={result} failed={failed} report={row.report} compact={compact} />
+}
+
+/**
+ * The wallet-key row. The finding is a fact about one fixed published release (1.0.15
+ * reads the wallet private key and sends it over the network, index.js:215), so it is
+ * static and in the prerendered HTML. The answer, the score and the latest release's line
+ * are live.
+ */
+function WalletRow({ compact }: { compact: boolean }) {
+  const old = useLiveExample('npm', WALLET_PKG, WALLET_OLD)
+  const latest = useLiveExample('npm', WALLET_PKG)
+  const latestReport = `/rebrand/check/pkg/npm/${WALLET_PKG}`
+  const l = latest.result
+  const gap = compact ? 'mt-1.5' : 'mt-2'
+  const latestLine = l ? (
+    compact
+      ? <p className={gap}>Latest <ReportLink to={latestReport} full className="font-semibold text-primary-light hover:text-primary underline underline-offset-2">{l.version || 'version'}</ReportLink>: <b className={`${TONE[l.answer].text} font-semibold`}>{TONE[l.answer].phrase}</b> ({l.score}).</p>
+      : <p className={gap}>The latest version{l.version ? `, ${l.version},` : ''} reads <b className={`${TONE[l.answer].text} font-semibold`}>{TONE[l.answer].phrase}</b> ({l.score}). <ReportLink to={latestReport} full={compact} className="font-semibold text-primary-light hover:text-primary">See it →</ReportLink></p>
+  ) : (
+    <p className={gap}><ReportLink to={latestReport} full={compact} className="font-semibold text-primary-light hover:text-primary">See the latest version →</ReportLink></p>
+  )
+  // The Do not connect line describes what AgentAvow does on that answer: it stays while
+  // the answer loads, and goes only if the live answer for 1.0.15 is something else.
+  const stillDnc = !old.result || old.result.answer === 'dnc'
+  return (
+    <Row name={`${WALLET_PKG} ${WALLET_OLD}`} live={old.result} failed={old.failed} dnc report={`/rebrand/check/pkg/npm/${WALLET_PKG}?version=${WALLET_OLD}`} compact={compact}>
+      {compact
+        ? <p>Sends your wallet private key over the network (index.js:215).</p>
+        : <p>Reads the wallet private key from your environment and sends it over the network (index.js, line 215).</p>}
+      {stillDnc && <p className={`${gap} rounded-lg bg-danger/[0.10] px-2.5 py-1.5 text-[13px] text-text`}>AgentAvow asks before you install it, and stops calls to a server that&apos;s already connected.</p>}
+      {latestLine}
+    </Row>
   )
 }
 
@@ -202,30 +319,18 @@ function Row({ name, answer, score, children, report, compact }: { name: string;
  * "What a check looks like": mostly Safe, one Review, and the ad's Do not connect with
  * the fix beside it. `compact` (the /claude-code hero) keeps one line per Safe or Review
  * row and a shorter finding, so the phone actions stay on the first screen. Its links
- * are full page loads (see ReportLink).
+ * are full page loads (see ReportLink). Every answer and score is read live from the
+ * same public API the report pages use; no score is typed in here.
  */
 export function WalletAdExamples({ compact = false }: { compact?: boolean }) {
-  const latest = (
-    <ReportLink to="/rebrand/check/pkg/npm/gadgethumans-mcp" full={compact} className="font-semibold text-primary-light hover:text-primary">See 1.2.4 →</ReportLink>
-  )
   return (
     <div className="glass rounded-2xl border border-border/60 overflow-hidden text-left">
       <div className="px-4 py-2.5 border-b border-border/60 text-[12.5px] font-semibold text-text-muted">
-        {compact ? 'Real results and trust scores, November 2026' : <>Real results, November 2026. Each report shows today&apos;s result.</>}
+        {compact ? 'Real results and trust scores, read live from each report' : 'Real results, read live from each report.'}
       </div>
       <ul className="divide-y divide-border/60">
-        {EXAMPLE_ROWS.map((r) => (
-          <Row key={r.name} name={compact ? r.short ?? r.name : r.name} answer={r.answer} score={r.score} report={r.report} compact={compact}>{r.why}</Row>
-        ))}
-        <Row name="gadgethumans-mcp 1.0.15" answer="dnc" score={45} report="/rebrand/check/pkg/npm/gadgethumans-mcp?version=1.0.15" compact={compact}>
-          {compact
-            ? <p>Sends your wallet private key over the network (index.js:215).</p>
-            : <p>Reads the wallet private key from your environment and sends it over the network (index.js, line 215).</p>}
-          <p className={`${compact ? 'mt-1.5' : 'mt-2'} rounded-lg bg-danger/[0.10] px-2.5 py-1.5 text-[13px] text-text`}>AgentAvow asks before you install it, and stops calls to a server that&apos;s already connected.</p>
-          {compact
-            ? <p className="mt-1.5">Latest <ReportLink to="/rebrand/check/pkg/npm/gadgethumans-mcp" full className="font-semibold text-primary-light hover:text-primary underline underline-offset-2">1.2.4</ReportLink>: <b className="text-success font-semibold">Safe to connect</b> (82).</p>
-            : <p className="mt-2">The latest version, 1.2.4, reads <b className="text-success font-semibold">Safe to connect</b> (82). {latest}</p>}
-        </Row>
+        {EXAMPLE_ROWS.map((r) => <ExampleRow key={r.name} row={r} compact={compact} />)}
+        <WalletRow compact={compact} />
       </ul>
     </div>
   )
