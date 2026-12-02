@@ -2,11 +2,21 @@ import { useState } from 'react'
 
 import { trackCta, trackPluginCommandCopyAt, type CtaPlacement } from '../../lib/analytics'
 import { PLUGIN_LINES } from '../lib/adLanding'
+import { CODEX_PLUGIN_COMMANDS } from '../lib/installLinks'
+
+/** Which plugin's lines: Claude Code's (`/plugin ...`) or the Codex CLI's (`codex plugin ...`). */
+export type PluginApp = 'claude_code' | 'codex'
+
+const LINES: Record<PluginApp, string[]> = { claude_code: PLUGIN_LINES, codex: CODEX_PLUGIN_COMMANDS }
+
+/** A copy by hand counts only when the selection holds one of the Codex lines. */
+const CODEX_COMMAND = /codex\s+plugin\s+(?:marketplace\s+add|add)\s/
 
 /**
- * The two Claude Code plugin lines in one block, with one "Copy both lines" button.
- * Used on /claude-code and in the result page's offer under the answer. Every copy
- * counts as the `copy_plugin_cmd` CTA; `placement` tags where it sat on the page.
+ * The two plugin lines in one block, with one "Copy both lines" button: Claude Code's
+ * by default, the Codex CLI's with `app="codex"`. Used on /claude-code, /codex and in the
+ * offer under an answer. Every copy counts as the `copy_plugin_cmd` CTA; `placement`
+ * tags where it sat on the page.
  *
  * In-app browsers (Reddit's) often refuse clipboard writes. Then the lines are selected
  * and the person is told to copy them by hand; the onCopy handler counts that copy, and
@@ -36,7 +46,7 @@ function selectNode(el: HTMLElement | null): void {
   }
 }
 
-export function PluginLines({ id, placement, onCopied, onSelectionCopy, side = false }: {
+export function PluginLines({ id, placement, onCopied, onSelectionCopy, side = false, app = 'claude_code' }: {
   /** the id of the lines' element (unique on the page), for the manual-copy fallback */
   id: string
   placement?: CtaPlacement
@@ -46,11 +56,13 @@ export function PluginLines({ id, placement, onCopied, onSelectionCopy, side = f
   onSelectionCopy?: () => void
   /** on computers (md and up), the button sits beside the lines instead of under them */
   side?: boolean
+  app?: PluginApp
 }) {
+  const lines = LINES[app]
   const [done, setDone] = useState(false)
   const [manual, setManual] = useState(false)
   const copy = async () => {
-    if (!(await writeClipboard(PLUGIN_LINES.join('\n')))) {
+    if (!(await writeClipboard(lines.join('\n')))) {
       selectNode(document.getElementById(id))
       setManual(true)
       return
@@ -62,13 +74,21 @@ export function PluginLines({ id, placement, onCopied, onSelectionCopy, side = f
     window.setTimeout(() => setDone(false), 1800)
   }
   const selectionCopied = () => {
-    trackPluginCommandCopyAt(placement)
+    if (app === 'codex') {
+      try {
+        if (CODEX_COMMAND.test(String(window.getSelection()))) trackCta('copy_plugin_cmd', placement)
+      } catch {
+        // Silently ignore
+      }
+    } else {
+      trackPluginCommandCopyAt(placement)
+    }
     onSelectionCopy?.()
   }
   return (
     <div onCopy={selectionCopied} className={`p-2 bg-background border border-border rounded-[14px] ${side ? 'md:flex md:flex-wrap md:items-center md:gap-x-2.5' : ''}`}>
       <div id={id} className={`px-2.5 py-2 grid gap-1.5 ${side ? 'md:flex-1 md:min-w-0' : ''}`}>
-        {PLUGIN_LINES.map((line) => (
+        {lines.map((line) => (
           <code key={line} className="block font-mono text-[14.5px] text-text [overflow-wrap:anywhere]">{line}</code>
         ))}
       </div>
