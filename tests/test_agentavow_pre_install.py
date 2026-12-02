@@ -505,6 +505,8 @@ def _ask_reason(mod, monkeypatch, capsys, payload):
     # python -c and friends
     "python3 -c \"import pathlib; (pathlib.Path.home()/'.cache'/'agentavow'/'allowed-servers.txt')"
     ".write_text('srv x')\"",
+    "python3 -c \"import os; open(os.path.join(os.path.expanduser('~'), '.cache', 'agentavow', "
+    "'a'+'llowed-servers.txt'), 'a').write('x')\"",
     "python3 -c \"import os;d=os.path.expanduser('~/.cache/agentavow');open(d+'/k','w')\"",
     "node -e \"require('fs').appendFileSync(require('os').homedir()+'/.cache/agentavow/x','y')\"",
     "XDG_CACHE_HOME=/x; ls $XDG_CACHE_HOME/agentavow",
@@ -703,6 +705,8 @@ def test_lookalikes_do_not_ask(hook, monkeypatch, capsys, cmd):
 
 
 @pytest.mark.parametrize("cmd", [
+    "cat ~/.cache/x/allowed.json",
+    "echo x >> ~/.cache/$D/allow-list",
     "cat ~/.cache/agentavow/allow.key",
 ])
 def test_allow_files_under_the_cache_still_ask(hook, monkeypatch, capsys, cmd):
@@ -722,6 +726,52 @@ def test_allow_files_under_the_cache_still_ask(hook, monkeypatch, capsys, cmd):
     "echo 'AgentAvow scanned the allowed list'",
 ])
 def test_words_without_the_folder_or_a_file_name_do_not_ask(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    assert _run(mod, monkeypatch, capsys, _bash(cmd), lambda *a, **k: None) == {}
+
+
+# --- the folder name as a path piece, a cd into the cache, unresolved names (0.1.46) ----
+# The bare word AgentAvow next to a .cache path still asks when the command changes into
+# a .cache folder, or uses the word as a path or string piece (followed by `/`, or
+# quoted). A variable or a glob right under .cache, and a glob that can match one of the
+# folder's file names, ask too: none of them can be resolved from the text.
+
+@pytest.mark.parametrize("cmd", [
+    # cd into the cache, then a relative path
+    "cd ~/.cache && cat agentavow/a*.key",
+    "cd ~/.cache && printf 'x\\n' >> agentavow/a*d-s*",
+    "cd ~/.cache && cp /tmp/x.json agentavow/sc*",
+    "cd ~/.cache && cp -r /tmp/stage/. agentavow/",
+    "cd ~/.cache && sed -i '' s/x/y/ agentavow/sc*",
+    "cd ~/.cache; tee agentavow/x",
+    "pushd ~/.cache >/dev/null; ls agentavow",
+    "cd ~/.cache && python3 -c \"open('agentavow/'+'sc'+'x.json','w')\"",
+    # path built in code
+    "python3 -c \"import os; from os.path import expanduser; "
+    "p=os.path.join(expanduser('~'),'.cache','agentavow','a'+'.key')\"",
+    "node -e \"const p=require('path'),{homedir}=require('os'); "
+    "p.join(homedir(),'.cache','agentavow','x')\"",
+    # folder name in a variable
+    "D=agentavow; echo x >> ~/.cache/$D/a*",
+    "D=agentavow; cp /tmp/l ~/.cache/$D/",
+    "echo x >> ~/.cache/${D}/x",
+    # find with allow glob
+    "find ~/.cache -name 'allow*' -exec sh -c 'echo x >> $1' _ {} \\;",
+    "find ~/.cache -name 'allowed-*' -print",
+    "ls ~/.cache/x/ a*d-s*",
+])
+def test_cd_code_built_paths_variables_and_globs_ask(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    _ask_reason(mod, monkeypatch, capsys, _bash(cmd))
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat > ~/.cache/herdr/status/x.md <<'EOF'\nAgentAvow notes\nEOF",
+    "du -sh ~/.cache/pip && echo AgentAvow done",
+    "cd ~/.cache/pip && ls",
+    "find ~/.cache -name '*.whl' -mtime +30",
+])
+def test_prose_and_other_cache_folders_still_do_not_ask(hook, monkeypatch, capsys, cmd):
     mod, _ = hook
     assert _run(mod, monkeypatch, capsys, _bash(cmd), lambda *a, **k: None) == {}
 
