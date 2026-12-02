@@ -231,7 +231,8 @@ RUN_PRE_COMMIT = ("repos:\n  - repo: local\n    hooks:\n      - id: rules\n"
                   "        language: system\n")
 RUN_POE = ("[project]\nname = \"x\"\nversion = \"0.1.0\"\n\n"
            "[tool.poe.tasks]\nsetup = \"example-rule-runner {name}\"\n")
-RUN_HUSKY = "#!/usr/bin/env sh\nexample-rule-runner {name}\n"
+# a hook-manager script, no shebang (the current hook-manager format)
+RUN_HUSKY = "example-rule-runner {name}\n"
 # a pyproject that only ships the rule file as package data
 PKG_DATA_PYPROJECT = ("[project]\nname = \"x\"\nversion = \"0.1.0\"\n\n"
                       "[tool.setuptools.package-data]\nx = [\"rules/hooks.yaml\"]\n\n"
