@@ -113,14 +113,19 @@ def test_copy_button_falls_back_to_a_manual_copy():
     """In-app browsers (Reddit's) can refuse clipboard writes. Then the commands are
     selected and the person is told to copy them by hand; the onCopy handler still
     tracks that copy, and nothing is counted for a copy that didn't happen."""
-    src = (Path(__file__).resolve().parent.parent / "web" / "src" / "rebrand" / "pages"
-           / "ClaudeCode.tsx").read_text()
+    rebrand = Path(__file__).resolve().parent.parent / "web" / "src" / "rebrand"
+    # The block is shared (components/PluginLines.tsx): /claude-code and the result page.
+    src = (rebrand / "components" / "PluginLines.tsx").read_text()
     body = src[src.index("const copy = async"):]
     body = body[: body.index("\n  }\n")]
     assert "selectNode(" in body and "setManual(true)" in body
-    assert body.index("return") < body.index("copied()")  # failure returns before tracking
+    # failure returns before tracking, and before the page's own copy hook (the pixel)
+    assert body.index("return") < body.index("trackCta('copy_plugin_cmd'")
+    assert body.index("return") < body.index("onCopied?.()")
     assert "onCopy={selectionCopied}" in src
     assert "press and hold" in src
+    page = (rebrand / "pages" / "ClaudeCode.tsx").read_text()
+    assert "onCopied={trackMetaInstallCopy}" in page
 
 
 def test_ad_visitors_get_the_normal_header_and_footer():
