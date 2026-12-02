@@ -1,6 +1,7 @@
 import { useLocation } from 'react-router-dom'
 
 import type { DecisionValue } from '../../components/trust/gradeSystem'
+import type { CtaPlacement } from '../../lib/analytics'
 import type { ResultKind } from '../lib/resultPage'
 import { EmailSetup } from './AdLanding'
 import { PluginLines } from './PluginLines'
@@ -29,11 +30,21 @@ const ON_ANSWER: Record<DecisionValue, string> = {
  * get "Email me the setup", since the plugin installs on a computer. Copies, emails and
  * shares count as the same CTAs /claude-code sends, tagged `placement: answer_offer`.
  * The full chooser (Cursor, Codex, ChatGPT ...) stays in Next steps further down.
+ *
+ * The inline check on /claude-code reuses it with its own placement, its ad pixel's copy
+ * event and an "Other ways" link to /get (that page has no Next steps section).
  */
-export function InstallOffer({ kind, decision }: { kind: ResultKind; decision: DecisionValue }) {
+export function InstallOffer({ kind, decision, placement = 'answer_offer', otherHref = '#next-steps', onCopied, onSelectionCopy }: {
+  kind: ResultKind
+  decision: DecisionValue
+  placement?: CtaPlacement
+  otherHref?: string
+  onCopied?: () => void
+  onSelectionCopy?: () => void
+}) {
   const { search } = useLocation()
   const other = (
-    <a href="#next-steps" aria-label="Other ways to get AgentAvow" className="font-semibold text-primary-light hover:text-primary whitespace-nowrap">Other ways ↓</a>
+    <a href={otherHref} aria-label="Other ways to get AgentAvow" className="font-semibold text-primary-light hover:text-primary whitespace-nowrap">Other ways {otherHref.startsWith('#') ? '↓' : '→'}</a>
   )
   return (
     <section aria-label="Next step: AgentAvow in Claude Code" data-testid="install-offer"
@@ -46,7 +57,7 @@ export function InstallOffer({ kind, decision }: { kind: ResultKind; decision: D
         <p className="mt-1 text-[14px] text-text-muted max-w-[68ch]">
           The free plugin checks each new MCP server and package before Claude Code uses it. {ON_ANSWER[decision] ?? ON_ANSWER.review}
         </p>
-        <div className="mt-3"><PluginLines id="plugin-lines-answer" placement="answer_offer" /></div>
+        <div className="mt-3"><PluginLines id={`plugin-lines-${placement}`} placement={placement} onCopied={onCopied} onSelectionCopy={onSelectionCopy} /></div>
         <p className="mt-2.5 text-[13px] text-text-muted">
           <b className="font-semibold text-text">Free · No account · MIT licensed.</b> Paste into Claude Code, then start a new session.
           Use Cursor, Codex or ChatGPT? {other}
@@ -57,7 +68,7 @@ export function InstallOffer({ kind, decision }: { kind: ResultKind; decision: D
       <div className="md:hidden">
         <h2 className="mt-1 text-[16px] font-bold tracking-tight">Get this check automatically in Claude Code.</h2>
         <p className="mt-1 mb-2.5 text-[14px] text-text-muted">It installs on your computer. We&apos;ll email you the two lines.</p>
-        <EmailSetup search={search} placement="answer_offer" />
+        <EmailSetup search={search} placement={placement} />
         <p className="mt-2.5 text-[13px] text-text-muted">Use ChatGPT or Codex? {other}</p>
       </div>
     </section>

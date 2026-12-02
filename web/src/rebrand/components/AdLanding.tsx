@@ -85,7 +85,8 @@ export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SE
  * to /claude-code that keeps the ad's tags. The address isn't kept (see
  * src/api/send_setup_router.py). The no-email option sits right under the button.
  */
-export function EmailSetup({ search, label = 'Email me the setup', placement }: { search: string; label?: string; placement?: CtaPlacement }) {
+/** `share={false}` leaves out "Share the link instead" so a page can place it elsewhere. */
+export function EmailSetup({ search, label = 'Email me the setup', placement, share = true }: { search: string; label?: string; placement?: CtaPlacement; share?: boolean }) {
   const inputId = useId()
   const [email, setEmail] = useState('')
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle')
@@ -135,7 +136,7 @@ export function EmailSetup({ search, label = 'Email me the setup', placement }: 
         </form>
       )}
       <p className="mt-1.5 text-[12.5px] leading-snug text-text-muted">We send one email with the setup. We don&apos;t keep your address or add you to a list.</p>
-      <ShareSetupLink search={search} className="mt-2.5" placement={placement} />
+      {share && <ShareSetupLink search={search} className="mt-2.5" placement={placement} />}
     </div>
   )
 }
