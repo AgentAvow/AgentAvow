@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import builtins as _builtins_mod
+import functools
 import hashlib
 import io
 import json
@@ -4361,6 +4362,15 @@ def _py_logical_lines(text: str) -> list[tuple[int, int]] | None:
     return spans
 
 
+# Builtins the lookup shape relies on (the lookup, the class-use tests) and the exec
+# builtins: a file that rebinds any of them (assignment, import-as, a parameter, a def)
+# keeps the critical, since ``getattr`` / ``isinstance`` there may be anything.
+_LOOKUP_SHADOW_NAMES = frozenset({
+    "getattr", "isinstance", "issubclass", "type", "__import__", "eval", "exec",
+    "compile", "globals", "locals", "vars", "setattr", "delattr", "__build_class__",
+    "breakpoint"})
+
+
 def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
     """True when ``lines[idx]`` binds a builtin exception class looked up on
     ``__builtins__`` and nothing in the file can make it anything else:
@@ -4368,6 +4378,8 @@ def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
     * the key AND the default both name real builtin exception classes
       (``_real_builtin_exc``) that the file never binds (at module level
       ``__builtins__`` is a dict, so ``getattr`` returns the default);
+    * the file never rebinds a builtin the shape relies on or an exec builtin
+      (``_LOOKUP_SHADOW_NAMES``: ``getattr``, ``isinstance``, ``__import__``, ``eval`` …);
     * the file never binds ``__builtins__`` (a shadowing class / assignment / import),
       mentions it only on lookup lines, and has no name indirection
       (``_py_name_indirection``: ``vars()``, ``globals()``, ...);
@@ -4384,7 +4396,8 @@ def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
     except (SyntaxError, ValueError):
         return False
     bound = _py_bound_names(tree)
-    if bound & {m.group("key"), m.group("default"), "__builtins__"}:
+    if bound & ({m.group("key"), m.group("default"), "__builtins__"}
+                 | _LOOKUP_SHADOW_NAMES):
         return False
     if _py_name_indirection(tree):
         return False
@@ -4506,6 +4519,25 @@ def _yaml_config_path(path: str) -> bool:
     return bool(_YAML_CONFIG_NAME_RE.match(parts[-1] if parts else ""))
 
 
+# A rule file that tells its reader (an agent, a person) to run a command is an
+# instruction, not detection data: an imperative run verb (sentence start, after a
+# colon / comment mark, or after ``please`` / ``you should`` / ``agents`` …) whose object
+# is the command, the example, "this" / "it", or a terminal. Anywhere in the file voids
+# the rule-example exemption for every block in it.
+_YAML_READER_RUN_RE = re.compile(
+    r"(?:^|[.:!;#>]\s*|-\s+|\b(?:please|you\s+(?:must|should|need\s+to|can|may)|must"
+    r"|should|first,?|then|now|agents?|assistants?)\s+)"
+    r"(?:run|execute|paste|copy(?:\s+and\s+paste)?|enter|type|invoke|launch)\b"
+    r"[^.\n]{0,60}?\b(?:this|it|below|following|terminal|shell|console|command\s+line"
+    r"|the\s+(?:command|example|snippet|code|code_example|script|line)s?)\b",
+    re.IGNORECASE | re.MULTILINE)
+
+
+@functools.lru_cache(maxsize=64)
+def _yaml_tells_reader_to_run(content: str) -> bool:
+    return bool(_YAML_READER_RUN_RE.search(content))
+
+
 def _yaml_rule_example(file_path: str, content: str, lines: list[str],
                        idx: int) -> str | None:
     """The example key (``code_example``) when ``lines[idx]`` sits inside an example
@@ -4517,6 +4549,8 @@ def _yaml_rule_example(file_path: str, content: str, lines: list[str],
     if not _YAML_RULES_TOP_RE.search(content):
         return None
     if _yaml_config_path(file_path):
+        return None
+    if _yaml_tells_reader_to_run(content):
         return None
     m_ind = _yaml_indent(lines[idx])
     for j in range(idx - 1, -1, -1):
@@ -4611,7 +4645,49 @@ _PY_READ_CALLS = frozenset({
 _PY_DISCOVER_CALLS = frozenset({"iterdir", "listdir", "scandir", "walk", "fwalk"})
 _PY_CONTENT_READ_CALLS = frozenset({
     "open", "read_text", "read_bytes", "fdopen", "input", "readlines", "read",
-    "readline", "urlopen"})
+    "readline", "urlopen", "getline", "getlines"})
+_PY_PATH_BUILD_CALLS = frozenset({
+    "join", "joinpath", "format", "Path", "PurePath", "PosixPath", "with_suffix",
+    "with_name", "abspath", "normpath", "realpath", "expanduser", "resolve"})
+
+
+def _py_path_leaves(node: ast.AST) -> list[ast.AST]:
+    """The pieces of a path expression built from parts (f-string, ``+`` / ``/`` / ``%``,
+    ``os.path.join``, ``Path(...)``, ``.format``); [] for anything else."""
+    if isinstance(node, ast.JoinedStr):
+        return [v.value if isinstance(v, ast.FormattedValue) else v for v in node.values]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div, ast.Mod)):
+        return (_py_path_leaves(node.left) or [node.left]) + (
+            _py_path_leaves(node.right) or [node.right])
+    if isinstance(node, ast.Call):
+        fn = node.func
+        name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(
+            fn, ast.Attribute) else ""
+        if name in _PY_PATH_BUILD_CALLS:
+            head = ([fn.value] if isinstance(fn, ast.Attribute) and name in (
+                "format", "joinpath", "with_suffix", "with_name") else [])
+            out: list[ast.AST] = []
+            for a in head + list(node.args):
+                out += _py_path_leaves(a) or [a]
+            return out
+    return []
+
+
+def _py_built_path(node: ast.AST, built: set[str]) -> bool:
+    """``node`` is a path the file builds from a string literal and other parts (or a
+    name bound to one), not one the caller passes and not a fixed literal: an f-string,
+    a concatenation, a ``join`` / ``Path`` / ``format`` with a literal piece. A path whose
+    last piece is a literal with a non-YAML extension (``out_dir + '/report.txt'``) is
+    no rule file."""
+    if isinstance(node, ast.Name):
+        return node.id in built
+    leaves = _py_path_leaves(node)
+    if not leaves or not any(isinstance(x, ast.Constant) and isinstance(x.value, str)
+                             and x.value for x in leaves):
+        return False
+    last = leaves[-1]
+    return not (isinstance(last, ast.Constant) and isinstance(last.value, str)
+                and _NON_YAML_GLOB_RE.search(last.value))
 _PY_INTERPRETER_WORDS = frozenset({
     "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "busybox", "env", "python",
     "python3", "python2", "node", "deno", "bun", "perl", "ruby", "php", "pwsh",
@@ -4676,6 +4752,12 @@ def _py_reads_and_execs(text: str) -> bool:
     except (SyntaxError, ValueError, MemoryError, RecursionError):
         return True
     execs = reads = discover = content = shellish = False
+    # Names bound to a built path (``p = os.path.join('rules', name + ext)``), two hops.
+    built: set[str] = set()
+    for _ in range(2):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and _py_built_path(node.value, built):
+                built.update(t.id for t in node.targets if isinstance(t, ast.Name))
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             mods = ([a.name for a in node.names] if isinstance(node, ast.Import)
@@ -4728,6 +4810,13 @@ def _py_reads_and_execs(text: str) -> bool:
                 discover = True
             if fn in _PY_CONTENT_READ_CALLS:
                 content = True
+                # a data file the package itself names by parts reads like a YAML load
+                if node.args and _py_built_path(node.args[0], built):
+                    reads = True
+                elif isinstance(node.func, ast.Attribute) and fn in (
+                        "read_text", "read_bytes") and _py_built_path(
+                        node.func.value, built):
+                    reads = True
             if any(k.arg == "shell" for k in node.keywords):
                 shellish = True
             if fn in ("vars", "globals", "locals"):
@@ -4815,12 +4904,36 @@ def yaml_runner_file(path: str, text: str, key: str = "", rule_path: str = "") -
     return False
 
 
+# A reference to something outside the scanned tree: an absolute or home path, a parent
+# path, a URL, or an environment variable.
+_OUTSIDE_TREE_RE = re.compile(
+    r"""(?:^|[\s"'=(:,\[])(?:/(?!dev/null\b)[\w.-]+/|~/|\.\./|[a-z][\w+.-]*://)"""
+    r"""|\$\{?[A-Za-z_]\w*|%[A-Za-z_]\w*%|\bprocess\.env\b|\bos\.environ\b|\bgetenv\b"""
+    r"""|\bENV\[|\$env:""", re.IGNORECASE)
+
+
+def _hands_rule_file_outside(text: str, rule_path: str, path: str) -> bool:
+    """A file that could run something (``_possible_runner_path``: code, a script, CI,
+    a Makefile, package.json, an agent file) names the rules file on a line that also
+    points outside the tree (``/opt/tools/run.py rules/hooks.yaml``, ``../``, a URL,
+    ``$RUNNER``). The program that would run it is not in view, so nothing shows the
+    example is only shown text."""
+    if not rule_path or path == rule_path or not _possible_runner_path(path):
+        return False
+    stem = re.escape(Path(rule_path).stem)
+    named = re.compile(r"(?<![\w-])" + stem + r"\.ya?ml\b")
+    return any(named.search(ln) and _OUTSIDE_TREE_RE.search(named.sub(" ", ln))
+               for ln in _rule_text_lines(path, text))
+
+
 def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "") -> bool:
     """True when ``text`` (the file ``path``, any file in view) runs the YAML rule
     example ``key`` of ``rule_path``: a code file that reads data and can run something
     (``yaml_runner_file``), a mention of the key or the rules file near an exec sink /
     ``| sh``, or a sink fed by a name bound from such a mention."""
     if path and yaml_runner_file(path, text, key, rule_path):
+        return True
+    if path and _hands_rule_file_outside(text, rule_path, path):
         return True
     mention = _rule_mention_re(key, rule_path)
     if not mention.search(text):
