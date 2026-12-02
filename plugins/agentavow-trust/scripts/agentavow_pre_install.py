@@ -923,8 +923,11 @@ def _own_dir() -> pathlib.Path:
 # one of its file names, a variable, or a name starting with "allow" in a path under
 # .cache; and the bare name AgentAvow next to a .cache path when the command changes into
 # a .cache folder or uses the name as a path or string piece (followed by `/`, or
-# quoted). Words in prose (allowed, scanned, the name AgentAvow in a status note) never
-# count on their own; no string match can catch every disguise.
+# quoted). Relative paths resolve against the working directory the hook is given: a
+# step run inside the folder always counts, and one run from ~/.cache counts when a
+# relative word (`agentavow/`, `agentavow`, a glob like `*`) reaches the folder. Words in
+# prose (allowed, scanned, the name AgentAvow in a status note) never count on their
+# own; no string match can catch every disguise.
 _NAMED_FILE = re.compile(r"allowed[-_]?servers|allow\.key|allow[-_]line|scanned\.json")
 _OWN_FILE_NAMES = ("allowed-servers.txt", "allow.key", "scanned.json")
 _STANDALONE = re.compile(r"(?<![\w.@-])agentavow(?![\w.-])")
@@ -1032,6 +1035,43 @@ def _other_agentavow_dirs(text: str, cwd: object = None) -> str:
 
 
 _CD_WORD = re.compile(r"\b(?:cd|pushd|chdir)\b")
+# A here-document body (text fed to a command, not paths it opens), and a shell word.
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
+_SHELL_WORD = re.compile(r"[^\s;&|<>()=,]+")
+
+
+def _cwd_place(cwd: object) -> str:
+    """Where the step runs: "own" inside AgentAvow's folder, "cache" in the folder that
+    holds it (~/.cache), "" anywhere else or unknown. Real paths, so a link counts."""
+    if not isinstance(cwd, str) or not cwd:
+        return ""
+    try:
+        here = os.path.realpath(os.path.expanduser(cwd)).lower()
+        own = os.path.realpath(_own_dir()).lower()
+        if here == own or here.startswith(own.rstrip(os.sep) + os.sep):
+            return "own"
+        if here == os.path.realpath(_own_dir().parent).lower():
+            return "cache"
+    except Exception:
+        return ""
+    return ""
+
+
+def _relative_word_reaches_own_dir(command: str) -> bool:
+    """Run from ~/.cache: whether a relative word in the command (``agentavow``,
+    ``agentavow/x``, ``./agentavow``, or a glob such as ``agent*/`` or ``*``) resolves to
+    AgentAvow's folder. Here-document bodies are text, not paths, and are skipped."""
+    body = re.sub(r"[\"'`\\]", "", _HEREDOC.sub(" ", command)).lower()
+    for m in _SHELL_WORD.finditer(body):
+        word = m.group(0)
+        while word.startswith("./"):
+            word = word[2:]
+        if word[:1] in ("/", "~", "$", "-"):
+            continue
+        head = word.split("/", 1)[0]
+        if head and fnmatch.fnmatchcase("agentavow", head):
+            return True
+    return False
 
 
 def _cd_cannot_reach_own_dir(s: str, cwd: object) -> bool:
@@ -1060,6 +1100,11 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     raw = re.sub(r"[\"'`\\]", "", command)
     s = raw.lower()
     if _NAMED_FILE.search(s):
+        return True
+    place = _cwd_place(cwd)
+    if place == "own":  # every relative path, and the implied one (tar -x, `> f`), is ours
+        return True
+    if place == "cache" and _relative_word_reaches_own_dir(command):
         return True
     t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd).lower()
     if _PATH_PART.search(t):  # .../agentavow as a folder, however the rest is spelled

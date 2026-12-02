@@ -789,6 +789,64 @@ def test_the_grades_file_by_name_still_asks(hook, monkeypatch, capsys, cmd):
     _ask_reason(mod, monkeypatch, capsys, _bash(cmd))
 
 
+# --- relative paths resolve against the step's working directory ------------------------
+# Run from ~/.cache, a relative word that reaches the folder asks; run inside the folder,
+# every step asks (each relative path, and the implied one of `tar -x` or `> f`, is in it).
+
+def _cache_cwd(mod, monkeypatch, tmp_path):
+    cache = tmp_path / "home" / ".cache"
+    (cache / "agentavow").mkdir(parents=True)
+    monkeypatch.setattr(mod, "_own_dir", lambda: cache / "agentavow")
+    return cache
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp /tmp/list agentavow/",
+    "rsync /tmp/list agentavow/",
+    "mv /tmp/list agentavow/",
+    "tee agentavow/x < /tmp/list",
+    "rsync -a /tmp/stage/ agentavow",
+    "cp /tmp/list ./agentavow/x",
+    "cp /tmp/list agent*/",
+    "D=agentavow; cp /tmp/l $D/",
+])
+def test_a_relative_path_from_the_cache_parent_asks(hook, monkeypatch, capsys, tmp_path, cmd):
+    mod, _ = hook
+    cache = _cache_cwd(mod, monkeypatch, tmp_path)
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd=str(cache)))
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat a*.key",
+    "cp /tmp/list .",
+    "> x.json",
+    "sed -i s/x/y/ x.json",
+    "python3 -c \"open('x.json','w')\"",
+    "tar -xf /tmp/x.tar",
+    "echo x >> a*d-s*",
+])
+def test_any_step_run_inside_the_folder_asks(hook, monkeypatch, capsys, tmp_path, cmd):
+    mod, _ = hook
+    cache = _cache_cwd(mod, monkeypatch, tmp_path)
+    for cwd in (cache / "agentavow", cache / "agentavow" / "sub"):
+        _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd=str(cwd)))
+
+
+@pytest.mark.parametrize("cmd", [
+    "ls",
+    "cat herdr/status/x.md",
+    "cp /tmp/x pip/",
+    "find . -name '*.whl' -mtime +30",
+    "cat > herdr/status/x.md <<'EOF'\n# AgentAvow status\nagentavow/ notes\nEOF",
+])
+def test_other_relative_paths_from_the_cache_parent_do_not_ask(hook, monkeypatch, capsys,
+                                                              tmp_path, cmd):
+    mod, _ = hook
+    cache = _cache_cwd(mod, monkeypatch, tmp_path)
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd=str(cache)),
+                lambda *a, **k: None) == {}
+
+
 # No switch turns the own-files ask off: a repo's settings file can set Claude Code's
 # environment, so any such switch would be a repo's to flip.
 @pytest.mark.parametrize("value", ["1", "on", "true", "yes"])
