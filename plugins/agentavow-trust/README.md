@@ -126,7 +126,10 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
     with "allow" in a path under `.cache`, or a glob that could match one of those file
     names next to a `.cache` path;
   - uses the name AgentAvow next to a `.cache` path, either after a `cd` or `pushd` into
-    a `.cache` folder, or as a path or string piece (`agentavow/...`, or quoted).
+    a `.cache` folder, or as a path or string piece (`agentavow/...`, or quoted);
+  - runs with Claude's working directory inside that folder (any command), or in
+    `~/.cache` with a relative path that reaches it (`agentavow/...`, `agentavow`, or a
+    glob such as `agent*` or `*`).
 
   The gate asks too for an MCP tool call that names the folder or a file. This is a
   string check, so a command that builds the name some other way can still get past
