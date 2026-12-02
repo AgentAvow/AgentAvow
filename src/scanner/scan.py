@@ -9541,6 +9541,14 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
         server_url=endpoint_url,
     )
     result.findings = mcp.findings
+    # Skills the server ships (io.modelcontextprotocol/skills): every SKILL.md, its
+    # frontmatter and bundled files, graded like a skill and checked against the
+    # server's own manifest. Absent for servers that do not declare the extension.
+    _skills = None
+    if isinstance(data.get("skills"), dict):
+        from src.scanner.mcp_skills import analyze_server_skills
+        _skills = analyze_server_skills(data.get("skills"))
+        result.findings.extend(_skills.findings)
     # A server that serves agents different tools than it served the scanner: grade the
     # agent's view too (its poisoning is what reaches an agent) and report the switch.
     from src.scanner.mcp_scan import client_view_findings, oversize_findings
@@ -9596,6 +9604,9 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
         # read/write split). Unsigned display data for Connector Preflight; not scored.
         "review_facts": tool_review_facts(data.get("tools")),
     }
+    if _skills is not None:
+        result.artifact_scan["skill_count"] = len(_skills.skills)
+        result.artifact_scan["skills"] = _skills.skills
     result.coverage = build_coverage(
         surface="mcp", scan_depth=SCAN_DEPTH_ARTIFACT_LIVE, live_observed=True,
     )
@@ -9618,6 +9629,10 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
     for _m in data.get("lists_too_large") or ():
         if _m in _lists:
             _gaps[f"{_lists[_m]}_list_too_large"] = True
+    # Skills the server ships that were not read in full, or that it generates on
+    # request (no manifest to pin); each reads Review (verdict.decide).
+    if _skills is not None:
+        _gaps.update(_skills.coverage_gaps)
     # Encoded agent-facing text the decode budget did not cover (both views).
     for _g in (mcp.coverage_gaps, _view_gaps):
         for _k, _v in (_g or {}).items():

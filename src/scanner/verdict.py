@@ -308,6 +308,14 @@ TOOL_LIST_PAGED_REASON = "only part of the server's tool list could be read"
 RESOURCE_LIST_UNREAD_REASON = "the server's resource list could not be read"
 PROMPT_LIST_UNREAD_REASON = "the server's prompt list could not be read"
 RESOURCE_PROMPT_LISTS_UNREAD_REASON = "the server's resource and prompt lists could not be read"
+# Skills a live MCP server ships (io.modelcontextprotocol/skills, src/scanner/mcp_skills.py):
+# a skill is instructions an agent follows, so one not read in full reads Review, and so
+# does a skill the server generates on request (nothing to pin the checked version to).
+SKILL_LIST_UNREAD_REASON = "the server's skill list could not be read"
+SERVER_SKILL_UNREAD_REASON = "a skill the server ships could not be read"
+SERVER_SKILL_FILE_UNREAD_REASON = "a file in a skill the server ships could not be read"
+DYNAMIC_SKILL_REASON = ("the server generates a skill on request, so the version checked may "
+                        "not be the one an agent gets")
 # The same principle for the other things we exist to read (partial-coverage audit,
 # 2026-10-20). Each reads Review with its own reason; disclosure-only gaps stay Safe.
 # No file read because the tree or every fetch failed (an outage, not an empty
@@ -713,6 +721,18 @@ def coverage_gap_notes(data: dict) -> list[str]:
             notes.append(f"the server's {kind} list was too large to read")
         elif g.get(f"{kind}_list_unread") is True:
             notes.append(f"the server's {kind} list could not be read")
+    if g.get("skill_list_unread") is True:
+        notes.append("the server's skill list could not be read")
+    n = _int(g.get("server_skills_unread"))
+    if n > 0:
+        notes.append(f"{_files_phrase(n, 'skill')} the server ships {_was(n)} not read")
+    n = _int(g.get("server_skill_files_unread"))
+    if n > 0:
+        notes.append(f"{_files_phrase(n, 'file')} in the server's skills {_was(n)} not read")
+    n = _int(g.get("dynamic_skills"))
+    if n > 0:
+        notes.append(f"{_files_phrase(n, 'skill')} the server generates on request could not "
+                     "be pinned")
     if _int(g.get("card_signature_unverified")) > 0:
         notes.append("the agent card's signature could not be verified")
     n = _int(g.get("image_layers_unread"))
@@ -914,6 +934,14 @@ def decide(data: dict) -> Decision:
     if res_gap or pr_gap:
         return done(DECISION_REVIEW, RESOURCE_PROMPT_LISTS_UNREAD_REASON if res_gap and pr_gap
                     else RESOURCE_LIST_UNREAD_REASON if res_gap else PROMPT_LIST_UNREAD_REASON)
+    if gap.get("skill_list_unread") is True:
+        return done(DECISION_REVIEW, SKILL_LIST_UNREAD_REASON)
+    if _int(gap.get("server_skills_unread")) > 0:
+        return done(DECISION_REVIEW, SERVER_SKILL_UNREAD_REASON)
+    if _int(gap.get("server_skill_files_unread")) > 0:
+        return done(DECISION_REVIEW, SERVER_SKILL_FILE_UNREAD_REASON)
+    if _int(gap.get("dynamic_skills")) > 0:
+        return done(DECISION_REVIEW, DYNAMIC_SKILL_REASON)
     if files_known and files == 0 and (
             gap.get("tree_truncated") is True or gap.get("tree_unavailable") is True
             or _int(gap.get("fetch_failed")) > 0
@@ -1049,6 +1077,11 @@ def cheap_coverage_gap(data: dict) -> bool:
     if _int(g.get("bytecode_unread")) > 0:
         return True
     if _int(g.get("skills_ungraded")) > 0:
+        return True
+    # A skill a live MCP server ships, not read in full or generated on request.
+    if (g.get("skill_list_unread") is True or _int(g.get("server_skills_unread")) > 0
+            or _int(g.get("server_skill_files_unread")) > 0
+            or _int(g.get("dynamic_skills")) > 0):
         return True
     # An x402 endpoint: only its listing was read, never the code behind it.
     if g.get("x402_code_unread") is True:
