@@ -1118,7 +1118,33 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
             return True
     if _name_as_piece(command, t) and re.search(r"\b(?:allow|scanned)", s):
         return True  # 'agentavow/'+'scanned'+'.json': a relative path built in code
-    return bool(_CD_INTO.search(t)) and not _cd_cannot_reach_own_dir(s, cwd)
+    if bool(_CD_INTO.search(t)) and not _cd_cannot_reach_own_dir(s, cwd):
+        return True
+    # Fallback under the narrower checks: a .cache path and the bare name AgentAvow in
+    # one command ask (`tar -C ~/.cache ... agentavow`, `~/.cache/{agentavow,pip}`,
+    # `find ~/.cache -name agentavow`), unless the name is only prose: a here-document
+    # body, or what echo / printf print.
+    if _CACHE_DIR.search(s):
+        prose_free = _strip_prose(raw)
+        u = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", prose_free), cwd).lower()
+        if _STANDALONE.search(u):
+            return True
+    return False
+
+
+_PRINT_CMD = re.compile(r"^\s*(?:builtin\s+|command\s+)?(?:echo|printf)\b")
+_REDIRECT_TARGET = re.compile(r"\d*>>?\|?\s*(\S+)")
+
+
+def _strip_prose(command: str) -> str:
+    """The command without text it only prints: here-document bodies, and the words of
+    an echo or printf (their redirect targets are kept, as they are paths)."""
+    out = []
+    for seg in re.split(r"(;|&&|\|\||\||&|\n)", _HEREDOC.sub(" ", command)):
+        if _PRINT_CMD.match(seg):
+            seg = " ".join(m.group(1) for m in _REDIRECT_TARGET.finditer(seg))
+        out.append(seg)
+    return "".join(out)
 
 
 def _name_as_piece(command: str, t: str) -> bool:

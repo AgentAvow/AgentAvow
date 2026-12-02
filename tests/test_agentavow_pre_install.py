@@ -780,6 +780,45 @@ def test_prose_and_other_cache_folders_still_do_not_ask(hook, monkeypatch, capsy
     assert _run(mod, monkeypatch, capsys, _bash(cmd), lambda *a, **k: None) == {}
 
 
+# --- fallback: a .cache path and the bare name in one command ask -----------------------
+# Under the narrower checks, a .cache path and the bare name AgentAvow anywhere in one
+# command still ask (the 0.1.45 rule), unless the name is only printed text: a
+# here-document body or the words of echo / printf.
+
+@pytest.mark.parametrize("cmd", [
+    "tar czf /tmp/a.tgz -C ~/.cache agentavow",
+    "tar czf /tmp/a.tgz -C $HOME/.cache agentavow",
+    "tar czf /tmp/a.tgz -C ${HOME}/.cache agentavow",
+    "tar czf /tmp/a.tgz -C $XDG_CACHE_HOME agentavow",
+    "tar czf /tmp/a.tgz -C ${XDG_CACHE_HOME} agentavow",
+    "tar -C ~/.cache -xf /tmp/x.tar agentavow",
+    "env -C ~/.cache tar cf /tmp/o agentavow",
+    "git -C ~/.cache add agentavow",
+    "rm -rf ~/.cache/{agentavow,pip}",
+    "cp -r ~/.cache/{agentavow,pip} /tmp/z",
+    "tar cf /tmp/o ~/.cache/{agentavow,pip}",
+    "find ~/.cache -name agentavow -exec ls {} +",
+    "rsync -a --include=agentavow ~/.cache/ /tmp/c/",
+    "ls ~/.cache agentavow",
+    "echo x > ~/.cache/pip/y && ls agentavow",
+])
+def test_a_cache_path_and_the_bare_name_in_one_command_ask(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat > ~/.cache/notes/x.md <<'EOF'\nAgentAvow notes\nEOF",
+    "du -sh ~/.cache/pip && echo AgentAvow done",
+    "printf 'AgentAvow done\\n' >> ~/.cache/notes/log.txt",
+])
+def test_the_name_as_printed_text_next_to_a_cache_path_does_not_ask(hook, monkeypatch,
+                                                                    capsys, cmd):
+    mod, _ = hook
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"),
+                lambda *a, **k: None) == {}
+
+
 @pytest.mark.parametrize("cmd", [
     "cat scanned.json",
     "cp /tmp/grades.json \"$D/scanned.JSON\"",
