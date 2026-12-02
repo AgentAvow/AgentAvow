@@ -1273,7 +1273,8 @@ _CD_RE = re.compile(r"""(?<![\w\-])(?:cd|pushd)\s+['"]?([^\s'"`;&|)]+)""")
 # A spawn option naming the working folder (`{ cwd: path.join(__dirname, 'ext') }`).
 _CWD_OPT_RE = re.compile(r"""\bcwd['"]?\s*[:=]\s*([^,}\n]{1,300})""")
 # A shell script a command or a string runs (`sh scripts/prep.sh`, `./prep.sh`).
-_SH_REF_RE = re.compile(r"""(?<![\w.\-/])((?:\.{1,2}/)?[\w@.\-]+(?:/[\w@.\-]+)*\.(?:sh|bash|zsh))(?![\w\-])""")
+_SH_REF_RE = re.compile(
+    r"""(?<![\w.\-/])((?:\.{1,2}/)?[\w@.\-]+(?:/[\w@.\-]+)*\.(?:sh|bash|zsh))(?![\w\-])""")
 
 
 def _names_folder(value: str, subs: set[str], names: set[str]) -> bool:
