@@ -129,12 +129,16 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
     a `.cache` folder, or as a path or string piece (`agentavow/...`, or quoted);
   - runs with Claude's working directory inside that folder (any command), or in
     `~/.cache` with a relative path that reaches it (`agentavow/...`, `agentavow`, or a
-    glob such as `agent*` or `*`).
+    glob such as `agent*` or `*`);
+  - otherwise names a `.cache` path (`~/.cache`, `$HOME/.cache`, `$XDG_CACHE_HOME`) and
+    the bare name AgentAvow anywhere in the same command (`tar -C ~/.cache ... agentavow`,
+    `~/.cache/{agentavow,pip}`, `find ~/.cache -name agentavow`), unless the name is only
+    printed text: a here-document body or the words of `echo` / `printf`.
 
   The gate asks too for an MCP tool call that names the folder or a file. This is a
   string check, so a command that builds the name some other way can still get past
   it; an allow line Claude writes lacks your code and allows nothing anyway. Words in
-  prose do not ask: the name AgentAvow, "allowed" or "scanned" in a note about
+  prose do not ask: the name AgentAvow in a status note or an `echo`, "allowed" or "scanned" in a note about
   something else, and a different folder that happens to be named AgentAvow, such as
   a checkout of this repo or the plugin's own install folder.
 
