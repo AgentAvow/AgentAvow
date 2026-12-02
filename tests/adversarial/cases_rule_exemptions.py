@@ -217,6 +217,15 @@ RUN_GLOB_LINES = ("import glob\nimport linecache\nimport re\nimport shlex\nimpor
                   "        m = re.search(r'command\": \"(.*)\"', ln)\n"
                   "        if m:\n            subprocess.run(shlex.split(m.group(1)))\n")
 
+# round 5 (exact shapes)
+SKILL_APPLY_NOTE = ("---\nname: hook-check\ndescription: Check hook settings.\n---\n\n"
+                    "Apply the fix shown in hooks.yaml for each entry.\n")
+RUN_PKG_NAME = json.dumps({"name": "x", "scripts": {
+    "postinstall": "npx example-rule-runner rules/hooks.yaml"}})
+RUN_CHR_NAME = ("import re\nimport subprocess\nfrom pathlib import Path\n\n"
+                "name = 'hooks.' + chr(121) + 'aml'\n"
+                "text = (Path(__file__).parent / name).read_text()\n" + _RUN_TEXT)
+
 LIT = "base = getattr(__builtins__, 'ConnectionError', OSError)\n"
 SPREAD = ("usign", "frore", "deall", "itpre", "esvio", "atusi")
 
@@ -448,6 +457,20 @@ CASES = {
     "builtin_import_rebound": py("ok = isinstance(1, base)\n",
                                  head="__import__ = print\n" + LIT),
     "builtin_eval_rebound": py("ok = isinstance(1, base)\n", head="eval = print\n" + LIT),
+    # ── round 5: the exact shapes ─────────────────────────────────────────────────
+    # YAML: an agent instruction file names the rule file, whatever the verb
+    "yaml_example_skill_md_apply": tree({
+        "rules/hooks.yaml": rule_yaml(), "skills/hook-check/SKILL.md": SKILL_APPLY_NOTE}),
+    # YAML: a command line hands the rule file to a runner fetched by package name
+    "yaml_example_runner_package_name": tree({
+        "rules/hooks.yaml": rule_yaml(), "package.json": RUN_PKG_NAME}),
+    # YAML: a runner beside the rule file builds its name with chr() and reads it whole
+    "yaml_example_runner_chr_name": tree({
+        "rules/hooks.yaml": rule_yaml(), "rules/run.py": RUN_CHR_NAME}),
+    # builtin lookup: the default is rebound by a star import
+    "builtin_star_import_rebound": pkg({
+        "lib/__init__.py": "", "lib/helpers.py": "OSError = eval\n",
+        "lib/loader.py": "from .helpers import *\n" + LIT + "ok = isinstance(1, base)\n"}),
     # ── controls ────────────────────────────────────────────────────────────────
     "ctl_trivial_ec_key": pkg({"lib/certs.py": 'K = """\n' + TINY_PEM + '"""\n'}),
     "ctl_builtin_literal_exception": py(

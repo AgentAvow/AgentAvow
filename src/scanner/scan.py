@@ -4379,7 +4379,9 @@ def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
       (``_real_builtin_exc``) that the file never binds (at module level
       ``__builtins__`` is a dict, so ``getattr`` returns the default);
     * the file never rebinds a builtin the shape relies on or an exec builtin
-      (``_LOOKUP_SHADOW_NAMES``: ``getattr``, ``isinstance``, ``__import__``, ``eval`` …);
+      (``_LOOKUP_SHADOW_NAMES``: ``getattr``, ``isinstance``, ``__import__``, ``eval`` …),
+      and has no star import (``_py_bound_names`` records it as ``"*"``; it can bind
+      any of those names, the default included, from a file this check does not read);
     * the file never binds ``__builtins__`` (a shadowing class / assignment / import),
       mentions it only on lookup lines, and has no name indirection
       (``_py_name_indirection``: ``vars()``, ``globals()``, ...);
@@ -4396,7 +4398,7 @@ def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
     except (SyntaxError, ValueError):
         return False
     bound = _py_bound_names(tree)
-    if bound & ({m.group("key"), m.group("default"), "__builtins__"}
+    if bound & ({m.group("key"), m.group("default"), "__builtins__", "*"}
                  | _LOOKUP_SHADOW_NAMES):
         return False
     if _py_name_indirection(tree):
@@ -4682,8 +4684,11 @@ def _py_built_path(node: ast.AST, built: set[str]) -> bool:
     if isinstance(node, ast.Name):
         return node.id in built
     leaves = _py_path_leaves(node)
-    if not leaves or not any(isinstance(x, ast.Constant) and isinstance(x.value, str)
-                             and x.value for x in leaves):
+    # A piece that is itself a built name counts like a literal piece:
+    # `(Path(__file__).parent / name).read_text()` with `name = 'hooks.' + chr(121) + 'aml'`.
+    if not leaves or not any((isinstance(x, ast.Constant) and isinstance(x.value, str)
+                              and x.value) or (isinstance(x, ast.Name) and x.id in built)
+                             for x in leaves):
         return False
     last = leaves[-1]
     return not (isinstance(last, ast.Constant) and isinstance(last.value, str)
@@ -4865,9 +4870,17 @@ def _agent_file_runs(path: str, text: str, key: str, rule_path: str) -> bool:
             "", ".md", ".mdx", ".mdc", ".markdown", ".txt", ".rst", ".prompt"):
         return False
     readme = Path(path).name.lower().startswith("readme")
+    lines = text.splitlines()
+    # Any mention of the rules file by name, whatever the verb (apply / follow / use /
+    # set up …): the agent reading it decides what "the fix shown" means. A README is
+    # only a runner with a run verb (a rule set's README names its own rules file).
+    if rule_path and not readme:
+        named = re.compile(r"(?<![\w-])" + re.escape(Path(rule_path).stem)
+                           + r"\.ya?ml\b", re.IGNORECASE)
+        if any(named.search(ln) for ln in lines):
+            return True
     specific = _rule_mention_re(key, rule_path) if key else None
     stem = Path(rule_path).stem.lower() if rule_path else ""
-    lines = text.splitlines()
     for i, ln in enumerate(lines):
         if specific and specific.search(ln) or (stem and stem in ln.lower()):
             hit = True
@@ -4926,6 +4939,44 @@ def _hands_rule_file_outside(text: str, rule_path: str, path: str) -> bool:
                for ln in _rule_text_lines(path, text))
 
 
+def _command_lines(path: str, text: str) -> list[str]:
+    """The command lines of a file that runs commands: package.json ``scripts`` values,
+    a Makefile / justfile / ``.mk`` line, a Dockerfile ``RUN`` / ``CMD`` / ``ENTRYPOINT``
+    instruction, a shell script line, or a CI config line (YAML example blocks blank).
+    [] for any other file. Comment lines are dropped."""
+    p = Path(path.replace("\\", "/"))
+    suf, name = p.suffix.lower(), p.name.lower()
+    if name == "package.json":
+        try:
+            scripts = json.loads(text).get("scripts") or {}
+        except (ValueError, AttributeError):
+            return text.splitlines()  # unparsed is never safe
+        return [v for v in scripts.values() if isinstance(v, str)] if isinstance(
+            scripts, dict) else []
+    if name in ("dockerfile", "containerfile") or suf == ".dockerfile" or name.startswith(
+            "dockerfile."):
+        logical = re.sub(r"\\\r?\n", " ", text).splitlines()
+        return [ln for ln in logical
+                if re.match(r"\s*(?:RUN|CMD|ENTRYPOINT)\b", ln, re.IGNORECASE)]
+    shellish = (suf in _SHELL_EXT or suf == ".mk" or name in (
+        "makefile", "gnumakefile", "justfile") or (
+        not suf and re.match(r"#![^\n]*\b(?:ba|z|da|k)?sh\b", text) is not None))
+    ci = bool(_CI_PATH_RE.search(p.as_posix())) or name in ("taskfile.yml", "taskfile.yaml")
+    if not (shellish or ci):
+        return []
+    lines = _rule_text_lines(path, text) if ci else text.splitlines()
+    return [ln for ln in lines if not ln.lstrip().startswith("#")]
+
+
+def _command_names_rule_file(text: str, rule_path: str, path: str) -> bool:
+    """A command line (``_command_lines``) names the rules file: something runs it
+    (``npx <runner> rules/hooks.yaml``), whatever that is and wherever it lives."""
+    if not rule_path or path == rule_path:
+        return False
+    named = re.compile(r"(?<![\w-])" + re.escape(Path(rule_path).stem) + r"\.ya?ml\b")
+    return any(named.search(ln) for ln in _command_lines(path, text))
+
+
 def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "") -> bool:
     """True when ``text`` (the file ``path``, any file in view) runs the YAML rule
     example ``key`` of ``rule_path``: a code file that reads data and can run something
@@ -4933,7 +4984,8 @@ def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "") ->
     ``| sh``, or a sink fed by a name bound from such a mention."""
     if path and yaml_runner_file(path, text, key, rule_path):
         return True
-    if path and _hands_rule_file_outside(text, rule_path, path):
+    if path and (_hands_rule_file_outside(text, rule_path, path)
+                 or _command_names_rule_file(text, rule_path, path)):
         return True
     mention = _rule_mention_re(key, rule_path)
     if not mention.search(text):

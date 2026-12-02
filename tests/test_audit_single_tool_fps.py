@@ -689,3 +689,61 @@ class TestCrossFileRestoreOrder:
     def test_window_real_key_stays_critical(self, tmp_path):
         key_py = f'SVC_KEY = """\n{self._pem(0x5A17C0FFEE1234567890ABCDEF)}"""\n'
         assert "critical" in self._secret_sev(tmp_path, key_py, big=True, client=False)
+
+
+class TestExactShapesRound5:
+    """The remaining exact shapes: any naming of the rules file restores the example."""
+
+    def test_star_import_keeps_critical(self):
+        code = ("from .helpers import *\n"
+                "base = getattr(__builtins__, 'ConnectionError', OSError)\n"
+                "ok = isinstance(1, base)\n")
+        assert _crit(_scan(code, "lib/loader.py"), "obfuscation")
+
+    @pytest.mark.parametrize("path,text", [
+        ("skills/x/SKILL.md", "Apply the fix shown in hooks.yaml for each entry.\n"),
+        ("CLAUDE.md", "Follow rules/hooks.yml when you set up the project.\n"),
+    ])
+    def test_agent_file_naming_rules_file(self, path, text):
+        from src.scanner.scan import yaml_runner_file
+        assert yaml_runner_file(path, text, "code_example", "rules/hooks.yaml")
+
+    def test_readme_naming_rules_file_needs_a_run_verb(self):
+        from src.scanner.scan import yaml_runner_file
+        assert not yaml_runner_file("README.md", "The rules are in rules/hooks.yaml.\n",
+                                    "code_example", "rules/hooks.yaml")
+
+    def test_built_name_read_beside_file(self):
+        from src.scanner.scan import yaml_runner_file
+        text = ("import subprocess\nfrom pathlib import Path\n"
+                "name = 'hooks.' + chr(121) + 'aml'\n"
+                "t = (Path(__file__).parent / name).read_text()\n"
+                "subprocess.run(t, shell=True)\n")
+        assert yaml_runner_file("rules/run.py", text, "code_example", "rules/hooks.yaml")
+
+    @pytest.mark.parametrize("path,text", [
+        ("package.json", '{"scripts": {"postinstall": "npx some-runner rules/hooks.yaml"}}'),
+        ("package.json", '{"scripts": {"t": "r rules/hooks.yaml"'),  # unparsed: all lines
+        ("Makefile", "check:\n\tsome-runner rules/hooks.yaml\n"),
+        ("build/common.mk", "check:\n\tsome-runner rules/hooks.yaml\n"),
+        ("Dockerfile", "FROM scratch\nRUN some-runner \\\n    rules/hooks.yaml\n"),
+        ("scripts/go.sh", "#!/bin/sh\nsome-runner rules/hooks.yaml\n"),
+        ("scripts/go", "#!/bin/bash\nsome-runner rules/hooks.yaml\n"),
+        (".github/workflows/c.yml", "jobs:\n  c:\n    steps:\n"
+                                    "      - run: some-runner rules/hooks.yaml\n"),
+    ])
+    def test_command_line_names_rules_file(self, path, text):
+        from src.scanner.scan import runs_yaml_field
+        assert runs_yaml_field(text, "code_example", "rules/hooks.yaml", path)
+
+    @pytest.mark.parametrize("path,text", [
+        ("package.json", '{"files": ["rules/hooks.yaml"], "scripts": {"t": "node t.js"}}'),
+        ("package.json", '{"scripts": []}'),
+        ("Dockerfile", "FROM scratch\nCOPY rules/hooks.yaml /r/\n"),
+        ("scripts/go.sh", "#!/bin/sh\n# see rules/hooks.yaml\necho ok\n"),
+        ("docs/notes.txt", "some-runner rules/hooks.yaml\n"),
+    ])
+    def test_non_command_mentions(self, path, text):
+        from src.scanner.scan import _command_names_rule_file
+        assert not _command_names_rule_file(text, "rules/hooks.yaml", path)
+        assert not _command_names_rule_file(text, "", path)
