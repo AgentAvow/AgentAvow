@@ -322,10 +322,12 @@ CASES["e_stderr_target_hijacked"] = pkg({
 
 
 # (f) An install hint logged through a name bound only to `console` (bundled SDK code:
-# `this._logger = console; … this._logger.warn(hint)`). Accepted only when every use of
-# the name is a console method call and the name is bound to nothing else.
+# `const log = console; … log.warn(hint)`). Accepted only when every use of the name is a
+# console method call and the name is bound to nothing else.
 HINT_MSG = f"'Missing helper; install it with: ' + {Q}"
-CASES["ctl_console_alias_this_logger"] = pkg({
+# `this.NAME = console` is no longer accepted (a property is reachable by anything holding
+# the object); this was the `ctl_console_alias_this_logger` control and now stays critical.
+CASES["f_console_alias_this_property"] = pkg({
     "index.js": "class Client {\n  constructor() { this._logger = console; }\n"
                 f"  check() {{ this._logger.warn({HINT_MSG}); }}\n}}\n"
                 "new Client().check();\n"})

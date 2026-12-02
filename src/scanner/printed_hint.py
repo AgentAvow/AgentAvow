@@ -10,7 +10,7 @@ Python file: does the matched string reach ONLY human-facing output? It follows 
 string's value, conservatively, and says yes only when every path ends in
 
 * a print / log call (``console.*``, a name bound only to ``console`` and only called
-  with console methods (``this._logger = console``, :func:`console_aliases`),
+  with console methods (``const log = console``, :func:`console_aliases`),
   ``process.stdout|stderr.write``, a logger method
   the package itself defines whose body runs nothing, Python ``print`` / ``logging`` /
   ``click.echo`` …);
@@ -631,29 +631,26 @@ def _shadow_hit(rx: re.Pattern, text: str, tree: dict[str, str] | None = None) -
     for m in rx.finditer(text):
         if excused is None:
             excused = _stderr_routing_excused(text) | set(
-                console_aliases(text, tree if tree is not None else {"": text})[2])
+                console_aliases(text, tree if tree is not None else {"": text})[1])
         if m.start() not in excused:
             return True
     return False
 
 
-# A name bound ONLY to ``console`` in bundled SDK code (``this._logger = console;`` then
-# ``this._logger.warn("… curl … | sh")``). It counts as ``console`` when:
+# A variable bound ONLY to ``console`` in bundled SDK code (``const log = console;`` then
+# ``log.warn("… curl … | sh")``). It counts as ``console`` when:
 #
-# * every binding of the name is ``NAME = console`` / ``globalThis.console`` /
-#   ``window.console`` and nothing else on the right, ending the statement; ``NAME`` is
-#   a ``const`` / ``let`` / ``var`` / plain variable starting its statement, or
-#   ``this.NAME``;
-# * every other use is ``NAME.<m>(`` (``this.NAME.<m>(``) with ``m`` in
-#   ``_CONSOLE_METHODS``, and there is at least one.
+# * every binding of the name is ``NAME = console`` / ``globalThis.console`` and nothing
+#   else on the right, ending the statement; ``NAME`` is a variable the file declares
+#   (``const`` / ``let`` / ``var``) whose binding starts its statement;
+# * every other use is ``NAME.<m>(`` with ``m`` in ``_CONSOLE_METHODS``, and there is at
+#   least one.
 #
 # Anything else (handed to a function, reassigned to something else, another method,
 # exported or put in an object, called directly, a computed member, a declaration with no
-# value) keeps the name unrecognised and
-# its ``= console`` a shadow hit. A variable is checked in its own file (a direct
-# ``eval`` there disqualifies every alias); ``this.NAME`` is a property any holder of the
-# object can reach, so it is checked in every code file in view and must never appear as
-# a string. No flow through parameters or across files beyond that name scan.
+# value) keeps the name unrecognised and its ``= console`` a shadow hit. The name is
+# checked in its own file; a direct ``eval`` there disqualifies every alias. No flow
+# through parameters or across files beyond that name scan.
 #
 # Only a binding the file itself decides counts. A self-default (``NAME = NAME ??
 # console``, ``||``, a caller's ``opts.logger ?? console``) keeps whatever value was
@@ -662,31 +659,64 @@ def _shadow_hit(rx: re.Pattern, text: str, tree: dict[str, str] | None = None) -
 # applies only when the caller passes nothing. None of these is a binding: the target
 # must start its statement (not follow ``(`` / ``,`` / ``{`` / ``[`` / ``:``), and a
 # function parameter or destructured name is a non-call use that disqualifies the name.
+#
+# Not accepted, by rule:
+#
+# * ``this.NAME = console``. A property is reachable by anything holding the object
+#   (a computed write, a ``Proxy`` returned from the constructor, a method run with a
+#   foreign ``this`` through ``.call``), and no in-file name scan can rule those out.
+# * ``window.console``. In Node ``window`` is an ordinary global any file can assign.
+# * ``globalThis.console`` when any code file in view declares ``globalThis`` or
+#   ``window``, takes either as a parameter, assigns, indexes or passes it, or reads it
+#   bare (``const g = globalThis``): see :func:`_global_untouched`.
 _CONSOLE_ALIAS_CACHE: dict[tuple[int, int], tuple] = {}
 
 
 def _console_value_end(t: _Toks, k: int) -> int | None:
-    """``console`` / ``globalThis.console`` / ``window.console`` at ``k``: the index after
-    it, else None."""
+    """``console`` / ``globalThis.console`` at ``k``: the index after it, else None."""
     if t.is_p(k - 1, ".", "?."):
         return None
     if t.is_id(k, "console"):
         return k + 1
-    if t.is_id(k, "globalThis", "window") and t.is_p(k + 1, ".") and t.is_id(k + 2, "console"):
+    if t.is_id(k, "globalThis") and t.is_p(k + 1, ".") and t.is_id(k + 2, "console"):
         return k + 3
     return None
 
 
-def _alias_target(t: _Toks, eq: int) -> tuple[str, str, int] | None:
-    """For the ``=`` at ``eq``: (name, "var" | "this", first token of the target) when the
-    left side is ``[const|let|var] NAME`` or ``this.NAME``, else None."""
+def _global_untouched(tree: dict[str, str]) -> bool:
+    """No code file in ``tree`` can change what ``globalThis.console`` reads: every
+    ``globalThis`` / ``window`` is a bare read followed by ``.NAME`` / ``?.NAME`` (or
+    after ``typeof``), never declared, a parameter, assigned, indexed, passed or read
+    as a value, and a ``.globalThis`` / ``.window`` property is never assigned."""
+    for p, text in tree.items():
+        if "globalThis" not in text and "window" not in text:
+            continue
+        if p and Path(p.lower()).suffix not in JS_EXTS:
+            return False
+        t = _Toks(text)
+        if not t.clean:
+            return False
+        for name in ("globalThis", "window"):
+            for k in t.by_val.get(name, []):
+                if t.is_p(k + 1, *_ASSIGN_OPS):
+                    return False
+                if t.is_p(k - 1, ".", "?."):
+                    continue
+                if t.is_id(k - 1, "typeof"):
+                    continue
+                if not (t.is_p(k + 1, ".", "?.") and t.is_id(k + 2)):
+                    return False
+    return True
+
+
+def _alias_target(t: _Toks, eq: int) -> tuple[str, int] | None:
+    """For the ``=`` at ``eq``: (name, first token of the target) when the left side is
+    ``[const|let|var] NAME`` starting its statement, else None."""
     lhs = eq - 1
     if not t.is_id(lhs) or t.val[lhs] in _KEYWORDS:
         return None
     if t.is_p(lhs - 1, ".", "?."):
-        if t.is_p(lhs - 1, ".") and t.is_id(lhs - 2, "this") and not t.is_p(lhs - 3, ".", "?."):
-            return t.val[lhs], "this", lhs - 2
-        return None
+        return None  # ``this.NAME`` / ``obj.NAME``: a property, never an alias
     first = lhs - 1 if t.is_id(lhs - 1, "const", "let", "var") else lhs
     if t.is_id(first - 1, "export", "declare") or t.is_p(first - 1, "."):
         return None
@@ -695,31 +725,31 @@ def _alias_target(t: _Toks, eq: int) -> tuple[str, str, int] | None:
     if first == lhs and t.is_p(first - 1, "(", ",", "{", "[", ":", "=", "=>", "?", "&&",
                                 "||", "??"):
         return None
-    return t.val[lhs], "var", first
+    return t.val[lhs], first
 
 
-def _file_console_bindings(t: _Toks) -> list[tuple[str, str, int, int, set[int], bool]]:
-    """Every ``TARGET = console`` statement in one file: (name, kind, offset
-    of the operator before ``console`` (where a shadow hit starts), name-token index of
-    the target, name-token indices the binding itself uses, whether it is a ``const`` /
-    ``let`` / ``var`` declaration)."""
+def _file_console_bindings(t: _Toks) -> list[tuple[str, int, int, bool, bool]]:
+    """Every ``NAME = console`` statement in one file: (name, offset of the operator
+    before ``console`` (where a shadow hit starts), name-token index of the target,
+    whether it is a ``const`` / ``let`` / ``var`` declaration, whether the value is
+    ``globalThis.console``)."""
     out = []
-    for cname in ("console",):
-        for k in t.by_val.get(cname, []):
-            v = k - 2 if t.is_p(k - 1, ".") and t.is_id(k - 2, "globalThis", "window") else k
-            end = _console_value_end(t, v)
-            if end is None:
+    for k in t.by_val.get("console", []):
+        via_global = t.is_p(k - 1, ".") and t.is_id(k - 2, "globalThis")
+        v = k - 2 if via_global else k
+        end = _console_value_end(t, v)
+        if end is None:
+            continue
+        if not (end >= len(t) or t.is_p(end, ";", "}")
+                or (t.nl[end] and t.typ[end] == "id")):
+            continue
+        op = v - 1
+        if t.is_p(op, "="):
+            tgt = _alias_target(t, op)
+            if tgt is None:
                 continue
-            if not (end >= len(t) or t.is_p(end, ";", "}")
-                    or (t.nl[end] and t.typ[end] == "id")):
-                continue
-            op = v - 1
-            if t.is_p(op, "="):
-                tgt = _alias_target(t, op)
-                if tgt is None:
-                    continue
-                name, kind, first = tgt
-                out.append((name, kind, t.st[op], op - 1, {op - 1}, first != op - 1))
+            name, first = tgt
+            out.append((name, t.st[op], op - 1, first != op - 1, via_global))
     return out
 
 
@@ -729,11 +759,10 @@ def _console_call_use(t: _Toks, k: int) -> bool:
             and t.is_p(k + 3, "("))
 
 
-def console_aliases(text: str, tree: dict[str, str]) -> tuple[
-        frozenset[str], frozenset[str], frozenset[int]]:
-    """For one JS / TS file ``text``: (variables, ``this.`` properties) that count as
-    ``console`` (see above), and the start offsets of the ``_CONSOLE_SHADOW_RE`` hits
-    their bindings make. ``tree`` is every JS / TS code file in view (for ``this.``)."""
+def console_aliases(text: str, tree: dict[str, str]) -> tuple[frozenset[str], frozenset[int]]:
+    """For one JS / TS file ``text``: the variables that count as ``console`` (see
+    above), and the start offsets of the ``_CONSOLE_SHADOW_RE`` hits their bindings
+    make. ``tree`` is every JS / TS code file in view (for ``globalThis.console``)."""
     key = (id(text), id(tree))
     hit = _CONSOLE_ALIAS_CACHE.get(key)
     if hit is not None and hit[0] is text and hit[1] is tree:
@@ -745,10 +774,8 @@ def console_aliases(text: str, tree: dict[str, str]) -> tuple[
     return res
 
 
-def _console_aliases(text: str, tree: dict[str, str]) -> tuple[
-        frozenset[str], frozenset[str], frozenset[int]]:
-    none: tuple[frozenset[str], frozenset[str], frozenset[int]] = (
-        frozenset(), frozenset(), frozenset())
+def _console_aliases(text: str, tree: dict[str, str]) -> tuple[frozenset[str], frozenset[int]]:
+    none: tuple[frozenset[str], frozenset[int]] = (frozenset(), frozenset())
     if "console" not in text:
         return none
     t = _Toks(text)
@@ -757,70 +784,32 @@ def _console_aliases(text: str, tree: dict[str, str]) -> tuple[
     binds = _file_console_bindings(t)
     if not binds:
         return none
+    if any(t.is_p(k + 1, "(") and not t.is_p(k - 1, ".", "?.")
+           for k in t.by_val.get("eval", [])):
+        return none
     vars_ok: set[str] = set()
-    this_ok: set[str] = set()
     excused: set[int] = set()
-    has_eval = any(t.is_p(k + 1, "(") and not t.is_p(k - 1, ".", "?.")
-                   for k in t.by_val.get("eval", []))
-    by_name: dict[tuple[str, str], list] = {}
+    by_name: dict[str, list] = {}
     for b in binds:
-        by_name.setdefault((b[0], b[1]), []).append(b)
-    for (name, kind), group in by_name.items():
-        if (name, "var" if kind == "this" else "this") in by_name:
+        by_name.setdefault(b[0], []).append(b)
+    global_ok: bool | None = None
+    for name, group in by_name.items():
+        # A plain ``log = console`` with no declaration here assigns a name another
+        # file (or a caller's scope) owns.
+        if not any(b[3] for b in group):
             continue
-        allowed: set[int] = set()
-        for b in group:
-            allowed |= b[4]
-        if kind == "var":
-            # A plain ``log = console`` with no declaration here assigns a name another
-            # file (or a caller's scope) owns.
-            if has_eval or not any(b[5] for b in group):
+        if any(b[4] for b in group):
+            if global_ok is None:
+                global_ok = _global_untouched(tree)
+            if not global_ok:
                 continue
-            uses = [k for k in t.by_val.get(name, []) if not t.is_p(k - 1, ".", "?.")]
-            ok = (all(k in allowed or _console_call_use(t, k) for k in uses)
-                  and any(k not in allowed for k in uses))
-        else:
-            ok = _this_alias_ok(name, text, t, allowed, tree)
-        if ok:
-            (vars_ok if kind == "var" else this_ok).add(name)
-            excused.update(b[2] for b in group)
-    return frozenset(vars_ok), frozenset(this_ok), frozenset(excused)
-
-
-def _this_alias_ok(name: str, text: str, t: _Toks, allowed: set[int],
-                   tree: dict[str, str]) -> bool:
-    """Every mention of ``name`` in every code file is ``this.name`` bound here to
-    ``console`` or called with a console method, and no file names it in a string."""
-    quoted = re.compile(r"""['"`][^'"`\n]*\b""" + re.escape(name) + r"""\b""")
-    called = False
-    for p, other in tree.items():
-        if name not in other:
-            continue
-        if other is text:
-            ot, own = t, True
-        elif p and Path(p.lower()).suffix not in JS_EXTS:
-            return False
-        else:
-            ot, own = _Toks(other), False
-            if not ot.clean:
-                return False
-        for k in ot.by_val.get(name, []):
-            if not (ot.is_p(k - 1, ".") and ot.is_id(k - 2, "this")
-                    and not ot.is_p(k - 3, ".", "?.")):
-                return False
-            if own and k in allowed:
-                continue
-            if not _console_call_use(ot, k):
-                return False
-            called = True
-        # A string naming the property (``obj["_logger"]``, ``defineProperty(o, "_logger"``).
-        for m in quoted.finditer(other):
-            q = ot.at(m.start())
-            if q >= 0 and ot.typ[q] in ("str", "tpl", "tpl_head", "tpl_mid", "tpl_tail"):
-                return False
-            if q < 0:
-                return False
-    return called  # a binding nothing calls is still `console` read as a value
+        allowed = {b[2] for b in group}
+        uses = [k for k in t.by_val.get(name, []) if not t.is_p(k - 1, ".", "?.")]
+        if (all(k in allowed or _console_call_use(t, k) for k in uses)
+                and any(k not in allowed for k in uses)):
+            vars_ok.add(name)
+            excused.update(b[1] for b in group)
+    return frozenset(vars_ok), frozenset(excused)
 
 
 def _handler_body(text: str, start: int) -> str:
@@ -1631,7 +1620,7 @@ class _JsFlow:
             self.require_console_unshadowed()
             return None
         if self.console_alias(path, names):
-            # `this._logger.warn(x)` with `this._logger = console` and nothing else.
+            # `log.warn(x)` with `const log = console` and nothing else.
             self.require_console_unshadowed()
             self.require_plain_args(path, t, o)
             return None
@@ -2033,14 +2022,11 @@ class _JsFlow:
         return self._console_tree
 
     def console_alias(self, path: str, names: list[str]) -> bool:
-        """``NAME.<m>(`` / ``this.NAME.<m>(`` through a name bound only to ``console``
+        """``NAME.<m>(`` through a variable bound only to ``console``
         (:func:`console_aliases`)."""
-        if names[-1] not in _CONSOLE_METHODS or len(names) not in (2, 3):
+        if len(names) != 2 or names[-1] not in _CONSOLE_METHODS:
             return False
-        if len(names) == 3 and names[0] != "this":
-            return False
-        vars_ok, this_ok, _ = console_aliases(self.files[path], self.console_tree())
-        return names[0] in vars_ok if len(names) == 2 else names[1] in this_ok
+        return names[0] in console_aliases(self.files[path], self.console_tree())[0]
 
     def require_console_unshadowed(self) -> None:
         if self._console_ok is None:

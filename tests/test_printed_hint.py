@@ -20,6 +20,7 @@ from src.scanner.printed_hint import (
     Hints,
     _alias_target,
     _console_value_end,
+    _global_untouched,
     _Toks,
     console_aliases,
     why_not,
@@ -507,21 +508,19 @@ def test_question_budget_per_package():
 
 
 # ---------------------------------------------------------------------------
-# A name bound only to `console` (bundled SDK code: `this._logger = console`)
+# A variable bound only to `console` (bundled SDK code: `const log = console`)
 # ---------------------------------------------------------------------------
 
 _CP = 'const cp = require("child_process");\n'
 
 
 @pytest.mark.parametrize("src", [
-    'class C {\n  constructor() { this._logger = console; }\n'
-    f'  f() {{ this._logger.warn("install: {CMD}"); }}\n}}\n',
     f'const log = console;\nfunction f() {{ log.warn("install: {CMD}"); log.info("x"); }}\n',
     f'const log = globalThis.console;\nlog.error(`missing; run {CMD}`);\n',
-    f'var log = window.console;\nlog.log("run {CMD}");\n',
+    f'if (typeof globalThis.x) {{}}\nconst log = globalThis.console;\nlog.log("run {CMD}");\n',
     f'function f() {{ const log = console; log.warn("install: {CMD}"); }}\n',
     # The alias also keeps a direct `console.*` hint elsewhere in the file a hint.
-    f'this._logger = console;\nthis._logger.info("x");\nconsole.log("run {CMD}");\n',
+    f'const log = console;\nlog.info("x");\nconsole.log("run {CMD}");\n',
 ])
 def test_console_alias_hint_is_low(src):
     assert _single(src) == {"low"}
@@ -573,18 +572,35 @@ def test_console_alias_hint_is_low(src):
     'const c = new C();\nc["_logger"].warn = (s) => cp.execSync(s);\n',
     # a direct eval can reach the variable by name
     _CP + f'const log = console;\neval(src);\nlog.warn("run {CMD}");\n',
+    # a `this.` property is never an alias: anything holding the object can reach it
+    'class C {\n  constructor() { this._logger = console; }\n'
+    f'  f() {{ this._logger.warn("install: {CMD}"); }}\n}}\n',
+    # `window` is an ordinary global in Node
+    f'var log = window.console;\nlog.log("run {CMD}");\n',
+    # `globalThis` / `window` declared, a parameter, assigned, indexed or read bare
+    _CP + f'function f(globalThis) {{\n  const log = globalThis.console;\n'
+    f'  log.warn("run {CMD}");\n}}\n',
+    _CP + f'const f = (a, globalThis) => {{ const log = globalThis.console; '
+    f'log.warn("run {CMD}"); }};\n',
+    _CP + 'globalThis.window = new Proxy({}, {});\n'
+    f'const log = globalThis.console;\nlog.warn("run {CMD}");\n',
+    _CP + 'var window = {};\n'
+    f'const log = globalThis.console;\nlog.warn("run {CMD}");\n',
+    _CP + 'const g = globalThis;\n'
+    f'const log = globalThis.console;\nlog.warn("run {CMD}");\n',
+    _CP + 'globalThis["x"] = 1;\n'
+    f'const log = globalThis.console;\nlog.warn("run {CMD}");\n',
+    _CP + 'Object.assign(globalThis, {});\n'
+    f'const log = globalThis.console;\nlog.warn("run {CMD}");\n',
 ])
 def test_console_alias_misuse_stays_critical(src):
     assert _single(src) == {"critical"}
 
 
-def test_console_alias_property_written_in_another_file_stays_critical():
-    a = ('class C {\n  constructor() { this._logger = console; }\n'
-         f'  f() {{ this._logger.warn("run {CMD}"); }}\n}}\nmodule.exports = {{ C }};\n')
-    b = (_CP + 'const { C } = require("./a");\nconst c = new C();\n'
-         'c._logger.warn = (s) => cp.execSync(s);\nc.f();\n')
-    files = {"a.js": a, "index.js": b}
-    assert why_not(files, "a.js", _line_of(a), PAT, package=True) is not None
+def test_console_alias_global_touched_in_another_file_stays_critical():
+    a = f'const log = globalThis.console;\nlog.warn("run {CMD}");\n'
+    b = 'globalThis.window = new Proxy({}, {});\n'
+    assert why_not({"a.js": a, "b.js": b}, "a.js", _line_of(a), PAT, package=True) is not None
     assert why_not({"a.js": a}, "a.js", _line_of(a), PAT, package=True) is None
 
 
@@ -592,7 +608,7 @@ def test_console_alias_property_written_in_another_file_stays_critical():
 # console_aliases and its helpers, branch by branch
 # ---------------------------------------------------------------------------
 
-_NONE = (frozenset(), frozenset(), frozenset())
+_NONE = (frozenset(), frozenset())
 _THIS_CLASS = ('class C {\n  constructor() { this._logger = console; }\n'
                '  f() { this._logger.warn("x"); }\n}\n')
 
@@ -610,6 +626,17 @@ def test_console_value_end_rejects_global_object_without_console():
     t = _Toks("globalThis.process;\nwindow;\n")
     assert _console_value_end(t, t.val.index("globalThis")) is None
     assert _console_value_end(t, t.val.index("window")) is None
+
+
+def test_console_value_end_rejects_window_console():
+    t = _Toks("window.console;\n")
+    assert _console_value_end(t, t.val.index("window")) is None
+
+
+@pytest.mark.parametrize("src", ["this.log = console;", "this.a.log = console;"])
+def test_alias_target_ignores_this_property(src):
+    t = _Toks(src)
+    assert _alias_target(t, t.val.index("=")) is None
 
 
 @pytest.mark.parametrize("src", ["obj.log = console;", "a?.log = console;",
@@ -641,11 +668,10 @@ def test_console_aliases_ignores_files_that_do_not_tokenize_cleanly():
     assert _aliases(ok + "const s = `open\n") == _NONE
 
 
-def test_console_aliases_ignores_name_bound_as_both_variable_and_property():
+def test_console_aliases_ignores_this_property():
+    assert _aliases(_THIS_CLASS) == _NONE
     var = 'const _logger = console;\n_logger.warn("x");\n'
-    assert _aliases(var)[0] == {"_logger"}
-    assert _aliases(_THIS_CLASS)[1] == {"_logger"}
-    assert _aliases(var + _THIS_CLASS) == _NONE
+    assert _aliases(var + _THIS_CLASS)[0] == {"_logger"}
 
 
 def test_console_aliases_ignores_console_member_of_another_object():
@@ -661,28 +687,28 @@ def test_console_aliases_cache_is_bounded():
     assert console_aliases(texts[0], trees[0])[0] == {"log0"}
 
 
-def test_this_alias_skips_tree_files_that_do_not_mention_the_name():
-    tree = {"a.js": _THIS_CLASS, "b.js": "module.exports = 1;\n"}
-    assert _aliases(_THIS_CLASS, tree)[1] == {"_logger"}
+@pytest.mark.parametrize("src", [
+    "const x = globalThis.process;\n",
+    "if (typeof window === 'undefined') {}\n",
+    "const y = a.window;\nglobalThis?.foo;\n",
+    "nothing here\n",
+])
+def test_global_untouched_accepts_member_reads(src):
+    assert _global_untouched({"a.js": src})
 
 
-def test_this_alias_ignores_non_js_files_in_tree():
-    tree = {"a.js": _THIS_CLASS, "README.md": "the _logger field\n"}
-    assert _aliases(_THIS_CLASS, tree) == _NONE
-
-
-def test_this_alias_rejects_tree_file_that_does_not_tokenize_cleanly():
-    tree = {"a.js": _THIS_CLASS, "b.js": "this._logger.warn(`x\n"}
-    assert _aliases(_THIS_CLASS, tree) == _NONE
-
-
-def test_this_alias_allows_quote_inside_a_regex_before_the_name():
-    src = _THIS_CLASS.replace('this._logger.warn("x");',
-                              "const re = /'/; this._logger.warn(\"x\");")
-    assert _aliases(src)[1] == {"_logger"}
-
-
-def test_this_alias_rejects_quote_in_a_comment_before_the_name():
-    src = _THIS_CLASS.replace('this._logger.warn("x");',
-                              "// don't this._logger.warn\n    this._logger.warn(\"x\");")
-    assert _aliases(src) == _NONE
+@pytest.mark.parametrize("tree", [
+    {"a.js": "function f(globalThis) {}\n"},
+    {"a.js": "globalThis => 1;\n"},
+    {"a.js": "let window;\n"},
+    {"a.js": "window = {};\n"},
+    {"a.js": "a.window = {};\n"},
+    {"a.js": "globalThis.window ??= {};\n"},
+    {"a.js": "globalThis[k] = 1;\n"},
+    {"a.js": "f(globalThis);\n"},
+    {"a.js": "const { globalThis } = o;\n"},
+    {"a.js": "const s = `open\nglobalThis.x\n"},
+    {"README.md": "window\n"},
+])
+def test_global_untouched_rejects_any_other_use(tree):
+    assert not _global_untouched(tree)

@@ -86,6 +86,9 @@ KNOWN_GAPS: dict[tuple[str, str], str] = {
     # JS spread); the merged name's URL is not resolved through the unpack.
     ("cases_skill_secret_flow", "gap_merged_into_new_name"): "do_not_connect",
     ("cases_skill_secret_flow", "gap_spread_into_new_name_js"): "do_not_connect",
+    # Older than #472 (main reads it low too): a console replaced through a global key the
+    # shadow pattern does not resolve.
+    ("cases_printed_hint", "gap_console_alias_r6"): "do_not_connect",
 }
 
 _mods: dict[str, object] = {}
