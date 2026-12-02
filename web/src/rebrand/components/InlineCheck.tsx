@@ -2,26 +2,28 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { decisionOf, decisionPhrase, isCertified } from '../../components/trust/gradeSystem'
-import { trackCheckSubmit, trackResultView } from '../../lib/analytics'
+import { trackCheckSubmit, trackResultView, type CtaPlacement } from '../../lib/analytics'
 import { fetchTargetScan, ScanStillCheckingError } from '../../lib/scanApi'
 import { rp } from '../basePath'
 import { CLAUDE_CODE_CHIPS, routeCheckInput, type CheckTarget } from '../lib/checkRoute'
 import type { ResultKind } from '../lib/resultPage'
 import { inSnapshot } from '../lib/snapshot'
 import { InstallOffer } from './InstallOffer'
+import type { PluginApp } from './PluginLines'
 
 /**
- * The check box in the /claude-code hero (landing-conversion proposal 2026-11-30,
- * Option 3, mockup 3b): a visitor tries a check on a server they already use, and the
- * answer shows on this page. It never navigates: this page loads the ad pixel, and every
- * link out of it is a full page load (see ClaudeCode.tsx).
+ * The check box in the /claude-code and /codex heroes (landing-conversion proposal
+ * 2026-11-30, Option 3, mockup 3b): a visitor tries a check on a server they already
+ * use, and the answer shows on this page. It never navigates: /claude-code loads the ad
+ * pixel, and every link out of it is a full page load (see ClaudeCode.tsx).
  *
  * Input routing is the homepage's (lib/checkRoute.ts). The scan is the report pages' own
  * request, with the same 202 "checking" polling (lib/scanApi.ts getScan). A run counts
- * as check_submit and the answer as result_view, both tagged
- * `placement: claude_code_hero`; the install offer under the answer counts its copies
- * and emails with the same tag. Nothing runs or counts until someone submits, so the
- * prerendered page sends nothing.
+ * as check_submit and the answer as result_view, both tagged with the page's
+ * `placement` (`claude_code_hero` by default, `codex_hero` on /codex); the install offer
+ * under the answer counts its copies, emails and shares with the same tag, and shows the
+ * lines for `app` (Claude Code by default, Codex on /codex). Nothing runs or counts
+ * until someone submits, so the prerendered page sends nothing.
  */
 
 type InlineTarget = Exclude<CheckTarget, { kind: 'erc8004' }>
@@ -66,10 +68,16 @@ function errorText(error: unknown): string {
   return 'We couldn’t check that just now.'
 }
 
-export function InlineCheck({ onCopied, onSelectionCopy }: {
+export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_code_hero', chips = CLAUDE_CODE_CHIPS, app = 'claude_code' }: {
   /** the install offer's counted copy (the page's ad pixel) */
   onCopied?: () => void
   onSelectionCopy?: () => void
+  /** tags check_submit, result_view and the install offer's CTAs */
+  placement?: CtaPlacement
+  /** the "Try:" examples under the box */
+  chips?: { label: string; input: string }[]
+  /** whose install lines the offer under the answer shows */
+  app?: PluginApp
 }) {
   const inputId = useId()
   const [value, setValue] = useState('')
@@ -100,13 +108,13 @@ export function InlineCheck({ onCopied, onSelectionCopy }: {
       return
     }
     // Counted only when a check actually runs (not hints or notices).
-    if (!inSnapshot()) trackCheckSubmit('claude_code_hero')
+    if (!inSnapshot()) trackCheckSubmit(placement)
     setSlowPath(null)
     setRun({ target: t, path: route.path })
   }
 
   const { data: scan, error, isFetching, refetch } = useQuery({
-    queryKey: ['claude-code-inline-check', run?.path ?? ''],
+    queryKey: ['inline-check', placement, run?.path ?? ''],
     queryFn: () => { const p = run!.path; return fetchTargetScan(run!.target, () => setSlowPath(p)) },
     enabled: !!run,
     retry: 0,
@@ -120,8 +128,8 @@ export function InlineCheck({ onCopied, onSelectionCopy }: {
 
   // One result_view per answer shown (a new target, or a retry that answers).
   useEffect(() => {
-    if (answered && !inSnapshot()) trackResultView('claude_code_hero')
-  }, [answered, run?.path])
+    if (answered && !inSnapshot()) trackResultView(placement)
+  }, [answered, run?.path, placement])
 
   // On a phone the answer lands under the fold: bring its top into view (no jump when it's
   // already on screen).
@@ -160,7 +168,7 @@ export function InlineCheck({ onCopied, onSelectionCopy }: {
       </form>
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[12.5px] text-text-muted">
         <span>Try:</span>
-        {CLAUDE_CODE_CHIPS.map((c) => (
+        {chips.map((c) => (
           <button key={c.label} type="button" title={c.input}
             onClick={() => { setValue(c.input); submit(c.input) }}
             className="rounded-full border border-border px-2.5 py-[3px] text-[13px] text-text hover:border-primary-light hover:text-primary-light transition-colors">
@@ -207,7 +215,7 @@ export function InlineCheck({ onCopied, onSelectionCopy }: {
                   </div>
                 </div>
               </div>
-              <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement="claude_code_hero"
+              <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement={placement} app={app}
                 otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy} />
             </>
           )}

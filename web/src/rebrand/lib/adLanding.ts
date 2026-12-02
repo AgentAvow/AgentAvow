@@ -1,5 +1,6 @@
 import { getUtmParams } from '../../lib/analytics'
 import { rp } from '../basePath'
+import type { SetupTarget } from '../components/AdLanding'
 
 /** The two lines that install the Claude Code plugin. */
 export const PLUGIN_LINES = [
@@ -55,4 +56,13 @@ export function setupUrl(search: string, page = '/claude-code'): string {
   const origin = typeof window === 'undefined' ? 'https://agentavow.com' : window.location.origin
   const q = new URLSearchParams(adTags(search)).toString()
   return `${origin}${rp(`/rebrand${page}`)}${q ? `?${q}` : ''}`
+}
+
+/** The /codex page's link. No email option sits beside it (the emailed setup carries the
+ * Claude Code lines), so the button reads "Share the link". */
+export const CODEX_SETUP: SetupTarget = {
+  page: '/codex',
+  title: 'AgentAvow for Codex',
+  text: 'Set up AgentAvow in Codex on my computer',
+  alone: true,
 }
