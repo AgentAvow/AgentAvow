@@ -10067,7 +10067,7 @@ async def scan_repo(
         recheck_printed_hints(result.findings, repo_texts)
         restore_unread_rule_examples(
             result.findings, repo_texts,
-            [it["path"] for it in tree
+            [it["path"] for it in [*tree, *getattr(tree, "oversized", [])]
              if isinstance(it, dict) and it.get("path") and it.get("size", 1)])
 
         result.tool_manifest_digest = _compute_manifest_digest(result.tool_digests)
