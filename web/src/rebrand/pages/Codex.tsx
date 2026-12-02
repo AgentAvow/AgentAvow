@@ -87,7 +87,7 @@ function StopOutput() {
 
 /** The three panels under the hero check (computers): what happens after the paste. */
 const STEPS: [string, string, React.ReactNode][] = [
-  ['1', 'Paste and start Codex', 'Two lines in your terminal. Then choose Trust all and continue. Needs python3.'],
+  ['1', 'Paste and start Codex', 'Two lines in your terminal. Then choose Trust all and continue.'],
   ['2', 'One line at session start', (
     <div className="mt-1.5 bg-background border border-border rounded-[9px] px-2.5 py-2 font-mono text-[11.5px] leading-normal text-text [overflow-wrap:anywhere]">
       <span className="text-primary-light">AgentAvow pre-check:</span> checked 1 MCP server — <span className="text-success">1 Safe</span>, 0 Review.
@@ -131,7 +131,7 @@ export default function RebrandCodex() {
 
             {/* Computer: paste the two lines, then try a check right here. */}
             <div className="hidden md:block">
-              <p className="mt-3 text-[16px] text-text-muted max-w-[62ch]">Paste two lines into your terminal, start Codex, and choose Trust all and continue. From then on, each new server and package gets an answer before Codex adds it.</p>
+              <p className="mt-3 text-[16px] text-text-muted max-w-[62ch]">Paste two lines into your terminal, start Codex, and choose Trust all and continue. From then on, each new server and package gets an answer before Codex adds or installs it.</p>
               <div className="mt-4"><Install id="codex-lines-hero" side /></div>
               <Facts />
             </div>

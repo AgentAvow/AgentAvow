@@ -79,7 +79,7 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
         <div className="hidden md:block">
           <h2 className="mt-1 text-[16.5px] font-bold tracking-tight">{CODEX_HEADLINE[kind] ?? CODEX_HEADLINE.repo}</h2>
           <p className="mt-1 text-[14px] text-text-muted max-w-[68ch]">
-            The free plugin checks each new MCP server and package before Codex adds it. {CODEX_ON_ANSWER[decision] ?? CODEX_ON_ANSWER.review}
+            The free plugin checks each new MCP server before Codex adds it, and each package before it installs. {CODEX_ON_ANSWER[decision] ?? CODEX_ON_ANSWER.review}
           </p>
           <div className="mt-3"><PluginLines app="codex" id={`plugin-lines-${placement}`} placement={placement} onCopied={onCopied} onSelectionCopy={onSelectionCopy} /></div>
           <p className="mt-2.5 text-[13px] text-text-muted">
