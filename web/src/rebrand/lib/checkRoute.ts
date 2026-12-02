@@ -104,3 +104,9 @@ export const CLAUDE_CODE_CHIPS: { label: string; input: string }[] = [
   { label: 'Playwright MCP', input: 'npmjs.com/package/@playwright/mcp' },
   { label: 'Filesystem', input: 'npmjs.com/package/@modelcontextprotocol/server-filesystem' },
 ]
+
+/**
+ * The same chips on /codex: they're MCP servers Codex users add too. A separate name so
+ * either page can change its examples without moving the other's.
+ */
+export const CODEX_CHIPS: { label: string; input: string }[] = CLAUDE_CODE_CHIPS
