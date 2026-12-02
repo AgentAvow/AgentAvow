@@ -2565,7 +2565,7 @@ def _select_scan_files(
         if not _should_skip_path(it["path"])
         and it.get("size", 0) <= _MAX_FILE_SIZE
         and (_is_source_file(it["path"]) or _is_git_config_file(it["path"])
-             or _is_git_hook_file(it["path"]))
+             or _is_git_hook_file(it["path"]) or _hook_script_path(it["path"]))
         and not _excluded(it["path"])
     ]
     total = len(scannable)
@@ -4939,11 +4939,152 @@ def _hands_rule_file_outside(text: str, rule_path: str, path: str) -> bool:
                for ln in _rule_text_lines(path, text))
 
 
+# Task-runner and hook-manager config files whose command fields run (follow-up review
+# of #380): only the fields that hold a command count, so a data list naming the rules
+# file (package data, an include list) does not.
+_INI_COMMAND_FILES = frozenset({"tox.ini", "setup.cfg"})
+_INI_COMMAND_KEYS = frozenset({"commands", "commands_pre", "commands_post"})
+_PRE_COMMIT_FILES = frozenset({".pre-commit-config.yaml", ".pre-commit-config.yml",
+                               ".pre-commit-hooks.yaml", ".pre-commit-hooks.yml"})
+_LEFTHOOK_FILES = frozenset({"lefthook.yml", "lefthook.yaml", ".lefthook.yml",
+                             ".lefthook.yaml", "lefthook-local.yml", "lefthook-local.yaml",
+                             ".lefthook-local.yml", ".lefthook-local.yaml"})
+_HOOK_SCRIPT_DIRS = frozenset({".husky", ".githooks", ".git-hooks"})
+_RUNNER_CONFIG_NAMES = (_INI_COMMAND_FILES | _PRE_COMMIT_FILES | _LEFTHOOK_FILES
+                        | {"pyproject.toml", "noxfile.py", "rakefile", "taskfile.yml",
+                           "taskfile.yaml"})
+_RAKE_COMMAND_RE = re.compile(r"\b(?:sh|system|exec|spawn|ruby|run)\b|`|%x[({\[]")
+_NOX_RUN_ATTRS = frozenset({"run", "run_always", "run_install"})
+
+
+def _hook_script_path(path: str) -> bool:
+    """A script a hook manager runs: any file under ``.husky/`` (its own ``_/`` helper
+    folder included) or a shared ``.githooks/`` folder."""
+    parts = [x.lower() for x in Path(path.replace("\\", "/")).parts[:-1]]
+    return any(d in _HOOK_SCRIPT_DIRS for d in parts)
+
+
+def _strings_in(v) -> list[str]:
+    """Every string in a parsed value (a str, or lists / dicts of them)."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for x in v.values() for s in _strings_in(x)]
+    if isinstance(v, (list, tuple)):
+        return [s for x in v for s in _strings_in(x)]
+    return []
+
+
+def _task_commands(v, keys: tuple[str, ...]) -> list[str]:
+    """The command strings of one task-runner task: a string, a list of strings or
+    tasks (a sequence), or a table whose command-bearing ``keys`` hold them."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, (list, tuple)):
+        return [s for x in v for s in _task_commands(x, keys)]
+    if isinstance(v, dict):
+        return [s for k in keys if k in v for s in _task_commands(v[k], keys)]
+    return []
+
+
+def _ini_command_lines(text: str) -> list[str]:
+    """tox.ini / setup.cfg: the ``commands*`` values of ``[testenv]`` /
+    ``[testenv:*]`` (``[tox:testenv*]`` in setup.cfg)."""
+    import configparser
+
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        cp.read_string(text)
+    except configparser.Error:
+        return text.splitlines()  # unparsed is never safe
+    out: list[str] = []
+    for sec in cp.sections():
+        low = sec.lower()
+        if low.startswith("tox:"):
+            low = low[4:]
+        if low == "testenv" or low.startswith("testenv:"):
+            out += [ln for k, v in cp.items(sec, raw=True)
+                    if k.lower() in _INI_COMMAND_KEYS for ln in v.splitlines()]
+    return out
+
+
+def _yaml_command_lines(text: str, keys: frozenset[str]) -> list[str]:
+    """The values of the command-bearing ``keys`` anywhere in a YAML document (a
+    pre-commit hook's ``args`` count too: they go to its runner, in view or not)."""
+    import yaml
+
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return text.splitlines()
+    out: list[str] = []
+    stack = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            out += [s for k, v in node.items() if str(k) in keys for s in _strings_in(v)]
+            stack += list(node.values())
+        elif isinstance(node, list):
+            stack += node
+    return out
+
+
+def _pyproject_command_lines(text: str) -> list[str]:
+    """pyproject.toml task tables: ``[tool.poe.tasks]``, ``[tool.hatch.envs.*.scripts]``,
+    ``[tool.pdm.scripts]``, ``[project.scripts]`` (and the poetry / rye script tables).
+    Package data, include lists and other tables are not commands."""
+    import tomllib
+
+    try:
+        doc = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return text.splitlines()
+    tool = doc.get("tool") if isinstance(doc.get("tool"), dict) else {}
+
+    def table(d, *path):
+        for k in path:
+            d = d.get(k) if isinstance(d, dict) else None
+        return d if isinstance(d, dict) else {}
+
+    out: list[str] = []
+    poe = table(tool, "poe", "tasks")
+    out += [s for v in poe.values() for s in _task_commands(
+        v, ("cmd", "shell", "script", "expr", "sequence", "ref", "sh"))]
+    for env in table(tool, "hatch", "envs").values():
+        out += [s for v in table(env, "scripts").values() for s in _task_commands(v, ())]
+    out += [s for k, v in table(tool, "pdm", "scripts").items() if k != "_"
+            for s in _task_commands(v, ("cmd", "shell", "call", "composite"))]
+    for scripts in (table(doc, "project", "scripts"), table(doc, "project", "gui-scripts"),
+                    table(tool, "poetry", "scripts"), table(tool, "rye", "scripts")):
+        out += [s for v in scripts.values() for s in _task_commands(
+            v, ("cmd", "call", "chain", "script", "reference"))]
+    return out
+
+
+def _noxfile_command_lines(text: str) -> list[str]:
+    """noxfile.py: the string arguments of each ``session.run`` / ``run_always`` /
+    ``run_install`` call, joined as one command."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return text.splitlines()
+    out: list[str] = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _NOX_RUN_ATTRS):
+            out.append(" ".join(n.value for a in node.args for n in ast.walk(a)
+                                if isinstance(n, ast.Constant) and isinstance(n.value, str)))
+    return out
+
+
 def _command_lines(path: str, text: str) -> list[str]:
     """The command lines of a file that runs commands: package.json ``scripts`` values,
     a Makefile / justfile / ``.mk`` line, a Dockerfile ``RUN`` / ``CMD`` / ``ENTRYPOINT``
-    instruction, a shell script line, or a CI config line (YAML example blocks blank).
-    [] for any other file. Comment lines are dropped."""
+    instruction, a shell script or hook-manager script line (``.husky/*``), a CI config
+    line (YAML example blocks blank), a Taskfile line, or a task-runner / hook config's
+    command fields (tox / setup.cfg ``commands``, a pre-commit hook's ``entry`` and
+    ``args``, lefthook ``run``, a pyproject task table, a noxfile ``session.run``, a
+    Rakefile command call). [] for any other file. Comment lines are dropped."""
     p = Path(path.replace("\\", "/"))
     suf, name = p.suffix.lower(), p.name.lower()
     if name == "package.json":
@@ -4958,8 +5099,21 @@ def _command_lines(path: str, text: str) -> list[str]:
         logical = re.sub(r"\\\r?\n", " ", text).splitlines()
         return [ln for ln in logical
                 if re.match(r"\s*(?:RUN|CMD|ENTRYPOINT)\b", ln, re.IGNORECASE)]
+    if name in _INI_COMMAND_FILES:
+        return _ini_command_lines(text)
+    if name in _PRE_COMMIT_FILES:
+        return _yaml_command_lines(text, frozenset({"entry", "args"}))
+    if name in _LEFTHOOK_FILES:
+        return _yaml_command_lines(text, frozenset({"run", "runner"}))
+    if name == "pyproject.toml":
+        return _pyproject_command_lines(text)
+    if name == "noxfile.py":
+        return _noxfile_command_lines(text)
+    if name == "rakefile" or suf == ".rake":
+        return [ln for ln in text.splitlines()
+                if not ln.lstrip().startswith("#") and _RAKE_COMMAND_RE.search(ln)]
     shellish = (suf in _SHELL_EXT or suf == ".mk" or name in (
-        "makefile", "gnumakefile", "justfile") or (
+        "makefile", "gnumakefile", "justfile") or _hook_script_path(path) or (
         not suf and re.match(r"#![^\n]*\b(?:ba|z|da|k)?sh\b", text) is not None))
     ci = bool(_CI_PATH_RE.search(p.as_posix())) or name in ("taskfile.yml", "taskfile.yaml")
     if not (shellish or ci):
@@ -5039,7 +5193,9 @@ def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "") ->
 
 def _possible_runner_path(path: str) -> bool:
     """A file that could run a rule example if it were read: code, a shell script, CI
-    config, a Makefile, or an agent instruction file (CLAUDE.md, .cursorrules …)."""
+    config, a Makefile, a task-runner or hook config (``_RUNNER_CONFIG_NAMES``), a
+    hook-manager script (``.husky/*``), or an agent instruction file (CLAUDE.md,
+    .cursorrules …)."""
     from src.scanner.package_context import AGENT_INSTRUCTION_NAMES
 
     p = Path(path.replace("\\", "/"))
@@ -5053,6 +5209,7 @@ def _possible_runner_path(path: str) -> bool:
             or _is_source_file(path)
             or suf in _SHELL_EXT or suf in _JS_EXT or suf in (".py", ".pyw")
             or suf in _OTHER_CODE_EXT or name in _SHELL_NAMES
+            or name in _RUNNER_CONFIG_NAMES or suf == ".rake" or _hook_script_path(path)
             or bool(_CI_PATH_RE.search(p.as_posix())))
 
 

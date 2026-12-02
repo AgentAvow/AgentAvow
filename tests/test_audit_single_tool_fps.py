@@ -747,3 +747,82 @@ class TestExactShapesRound5:
         from src.scanner.scan import _command_names_rule_file
         assert not _command_names_rule_file(text, "rules/hooks.yaml", path)
         assert not _command_names_rule_file(text, "", path)
+
+
+class TestRunnerConfigFiles:
+    """Follow-up to #380 from review: task-runner and hook config files run their
+    command fields, so a command field naming the rules file runs the example. Data
+    fields (package data, include lists, descriptions) do not."""
+
+    @pytest.mark.parametrize("path,text", [
+        ("tox.ini", "[testenv]\ncommands = some-runner rules/hooks.yaml\n"),
+        ("tox.ini", "[testenv:lint]\ncommands_pre =\n    some-runner rules/hooks.yaml\n"),
+        ("setup.cfg", "[tox:testenv]\ncommands = some-runner rules/hooks.yaml\n"),
+        ("setup.cfg", "[testenv]\ncommands = some-runner rules/hooks.yaml\n"),
+        ("tox.ini", "[testenv\ncommands = some-runner rules/hooks.yaml\n"),  # unparsed
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: some-runner rules/hooks.yaml\n"),
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: some-runner\n"
+                                    "        args: [rules/hooks.yaml]\n"),
+        (".pre-commit-hooks.yaml", "- id: r\n  name: r\n  entry: some-runner rules/hooks.yaml\n"
+                                   "  language: system\n"),
+        ("lefthook.yml", "pre-commit:\n  commands:\n    r:\n"
+                         "      run: some-runner rules/hooks.yaml\n"),
+        ("Taskfile.yml", "version: '3'\ntasks:\n  r:\n    cmds:\n"
+                         "      - some-runner rules/hooks.yaml\n"),
+        ("Rakefile", "task :r do\n  sh 'some-runner rules/hooks.yaml'\nend\n"),
+        ("noxfile.py", "import nox\n\n\n@nox.session\ndef r(session):\n"
+                       "    session.run('some-runner', 'rules/hooks.yaml')\n"),
+        ("pyproject.toml", '[tool.poe.tasks]\nsetup = "some-runner rules/hooks.yaml"\n'),
+        ("pyproject.toml", '[tool.poe.tasks.setup]\ncmd = "some-runner rules/hooks.yaml"\n'),
+        ("pyproject.toml", '[tool.hatch.envs.default.scripts]\n'
+                           'r = ["some-runner rules/hooks.yaml"]\n'),
+        ("pyproject.toml", '[tool.pdm.scripts]\nr = {shell = "some-runner rules/hooks.yaml"}\n'),
+        ("pyproject.toml", '[project.scripts]\nr = "some-runner rules/hooks.yaml"\n'),
+        ("pyproject.toml", '[tool.poe.tasks\nsetup = "some-runner rules/hooks.yaml"\n'),
+        (".husky/pre-commit", "some-runner rules/hooks.yaml\n"),
+        (".githooks/pre-push", "some-runner rules/hooks.yaml\n"),
+    ])
+    def test_command_field_names_rules_file(self, path, text):
+        from src.scanner.scan import _command_names_rule_file
+        assert _command_names_rule_file(text, "rules/hooks.yaml", path)
+
+    @pytest.mark.parametrize("path,text", [
+        ("tox.ini", "[testenv]\ncommands = some-runner config/settings.yaml\n"),
+        ("tox.ini", "[testenv]\ndescription = checks rules/hooks.yaml\n"
+                    "commands = pytest\n"),
+        ("setup.cfg", "[options.package_data]\nx = rules/hooks.yaml\n"),
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: some-runner\n"
+                                    "        files: rules/hooks.yaml\n"),
+        ("lefthook.yml", "pre-commit:\n  commands:\n    r:\n      glob: rules/hooks.yaml\n"
+                         "      run: some-runner {staged_files}\n"),
+        ("Rakefile", "RULES = FileList['rules/hooks.yaml']\n"),
+        ("noxfile.py", "RULES = 'rules/hooks.yaml'\n\n\ndef r(session):\n"
+                       "    session.run('pytest')\n"),
+        ("pyproject.toml", '[tool.setuptools.package-data]\nx = ["rules/hooks.yaml"]\n'
+                           '[tool.hatch.build.targets.wheel]\ninclude = ["rules/hooks.yaml"]\n'
+                           '[tool.poe.tasks]\ntest = "pytest"\n'),
+        ("pyproject.toml", '[tool.poe.tasks.setup]\nhelp = "load rules/hooks.yaml"\n'
+                           'cmd = "pytest"\n'),
+    ])
+    def test_data_fields_do_not_count(self, path, text):
+        from src.scanner.scan import _command_names_rule_file
+        assert not _command_names_rule_file(text, "rules/hooks.yaml", path)
+
+    @pytest.mark.parametrize("path", [
+        ".husky/pre-commit", ".githooks/pre-push", "tox.ini", "setup.cfg",
+        ".pre-commit-config.yaml", ".pre-commit-hooks.yaml", "lefthook.yml",
+        "Taskfile.yml", "Rakefile", "noxfile.py", "pyproject.toml"])
+    def test_unread_config_restores(self, path):
+        from src.scanner.scan import _possible_runner_path, restore_unread_rule_examples
+        assert _possible_runner_path(path)
+        f = _scan(AGENT_AUDIT_RULE, RULE_PATH)
+        restore_unread_rule_examples(f, {RULE_PATH: AGENT_AUDIT_RULE}, [RULE_PATH, path])
+        assert _crit(f, "dynamic_remote_load")
+
+    def test_hook_scripts_are_read(self):
+        from src.scanner.scan import _select_scan_files
+        sel, _, _ = _select_scan_files([{"path": ".husky/pre-commit", "size": 40}], set())
+        assert [it["path"] for it in sel] == [".husky/pre-commit"]
