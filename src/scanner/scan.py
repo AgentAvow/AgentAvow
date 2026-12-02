@@ -4422,13 +4422,26 @@ def _scan_content(
         # an instruction to it; a security library documents the phrases there). In
         # markdown-like agent text (SKILL.md / AGENTS.md / a tool description) `#` and
         # `*` open headings and bullets, which ARE the text an agent reads: no skip.
-        # (Code rule groups stay off on those lines, as before.)
+        # Code rule groups stay off on those lines, except pipe-to-shell in markdown-like
+        # text: a heading or bullet there is an instruction the agent runs, so that one
+        # rule reads the line through the normal path (its exemptions apply) and every
+        # other group stays off.
         stripped = line.strip()
+        md_line_done = False
         if stripped.startswith(("#", "//", "*", "/*")):
             _check_unicode(line, idx, stripped, in_comment=not markdown_like)
             if markdown_like:
                 _check_injection(line, idx, stripped)
-            continue
+            pipe_rules = tuple(
+                rule for rule in remote_rules
+                if rule[0] == pipe_shell.PIPE_TO_SHELL and rule[1].search(line)
+            ) if markdown_like else ()
+            if not pipe_rules:
+                continue
+            secret_rules = exec_rules_here = deser_rules = fs_rules = ()
+            exfil_rules = obfuscation_rules = ()
+            remote_rules = pipe_rules
+            md_line_done = True
         # Only the code groups read is_prose, and a line none of their regexes matches
         # gives no finding either way: those lines skip the groups (and the
         # string-state pass is never needed for them).
@@ -5105,6 +5118,10 @@ def _scan_content(
                         npm_scripts.mark_maintainer(finding, owners)
                 findings.append(finding)
                 break
+
+        if md_line_done:
+            # Unicode and injection already read this line above.
+            continue
 
         # Check invisible / smuggled Unicode (dangerous anywhere — no downgrade)
         _check_unicode(line, idx, stripped, in_comment=False)
