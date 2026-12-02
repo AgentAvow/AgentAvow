@@ -43,6 +43,7 @@ output is unchanged (tests/test_agentavow_claude_pins.py).
 """
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import json
 import os
@@ -917,16 +918,31 @@ def _own_dir() -> pathlib.Path:
 
 
 # A second line of defence only: an allow line Claude writes does not count anyway (it
-# lacks the code the gate shows the person alone). Only exact matches count: AgentAvow's
-# cache folder as a path, or one of its files (or the allow-line command) by name. Words
-# alone (allowed, scanned, the name AgentAvow) never do; no string match can catch every
-# disguise.
+# lacks the code the gate shows the person alone). What counts: AgentAvow's cache folder
+# as a path; one of its files (or the allow-line command) by name; a glob that can match
+# one of its file names, a variable, or a name starting with "allow" in a path under
+# .cache; and the bare name AgentAvow next to a .cache path when the command changes into
+# a .cache folder or uses the name as a path or string piece (followed by `/`, or
+# quoted). Words in prose (allowed, scanned, the name AgentAvow in a status note) never
+# count on their own; no string match can catch every disguise.
 _NAMED_FILE = re.compile(r"allowed[-_]?servers|allow\.key|allow[-_]line|scanned\.json")
+_OWN_FILE_NAMES = ("allowed-servers.txt", "allow.key", "scanned.json")
+_STANDALONE = re.compile(r"(?<![\w.@-])agentavow(?![\w.-])")
+# The bare name used as a path piece (`agentavow/...`) once quotes are stripped, or as a
+# quoted string ('agentavow', "agentavow") in the command as written.
+_NAME_AS_PIECE = re.compile(r"(?<![\w.@-])agentavow/")
+_NAME_QUOTED = re.compile(r"(['\"])agentavow\1")
+# A `cd` or `pushd` whose target is a .cache path (or $XDG_CACHE_HOME).
+_CD_INTO_CACHE = re.compile(r"\b(?:cd|pushd)\b[\s(]+[^;&|\n]*(?:\.cache\b|xdg_cache_home)")
+# A name starting with "allow" anywhere in a path under .cache (~/.cache/x/allowed.json).
+_ALLOW_IN_CACHE_PATH = re.compile(r"\.cache/+(?:[^\s/;&|<>]+/+)*allow")
+_GLOB_TOKEN = re.compile(r"[^\s;&|<>()=]*[*?\[][^\s;&|<>()]*")
 # The GitHub org and repo (AgentAvow/AgentAvow, github.com/AgentAvow/...), not the folder.
 _REPO_SLUG = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)\.com/+agentavow")
 _PATH_PART = re.compile(r"/agentavow(?![\w.-])")
 _CACHE_DIR = re.compile(r"\.cache\b|xdg_cache_home")
-_GLOB_AFTER_CACHE = re.compile(r"\.cache/+[^\s/]*[*?\[]")
+# A glob, variable or substitution right under .cache: the folder it names is unknown.
+_GLOB_AFTER_CACHE = re.compile(r"\.cache/+[^\s/]*[*?\[$`]")
 # `cd` into a folder named agentavow (the whole name: a checkout at AgentAvow-wt-x is not).
 _CD_INTO = re.compile(r"\b(?:cd|pushd|chdir)\b[\s(]+[^;&|\n]*(?<![\w.@-])agentavow(?![\w.-])")
 # An `agentavow` path segment and the segment before it. The cache folder is reached
@@ -1048,9 +1064,26 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd).lower()
     if _PATH_PART.search(t):  # .../agentavow as a folder, however the rest is spelled
         return True
-    if _CACHE_DIR.search(s) and _GLOB_AFTER_CACHE.search(s):
-        return True
+    if _CACHE_DIR.search(s):
+        if _GLOB_AFTER_CACHE.search(s) or _ALLOW_IN_CACHE_PATH.search(s):
+            return True
+        if _glob_matches_own_file(s):
+            return True
+        if _STANDALONE.search(t) and (
+                _CD_INTO_CACHE.search(s) or _NAME_AS_PIECE.search(t)
+                or _NAME_QUOTED.search(_REPO_SLUG_ANY_CASE.sub("", command).lower())):
+            return True
     return bool(_CD_INTO.search(t)) and not _cd_cannot_reach_own_dir(s, cwd)
+
+
+def _glob_matches_own_file(s: str) -> bool:
+    """Whether a glob in the command (its last path part) can match one of the cache
+    folder's file names: `allow*`, `a*d-s*`, `sc*`."""
+    for m in _GLOB_TOKEN.finditer(s):
+        last = m.group(0).rstrip("/").rsplit("/", 1)[-1]
+        if last and any(fnmatch.fnmatchcase(n, last) for n in _OWN_FILE_NAMES):
+            return True
+    return False
 
 
 def _path_in_own_dir(raw: str, cwd: object) -> bool:

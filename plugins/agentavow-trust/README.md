@@ -117,14 +117,23 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   both a terminal). Run from Claude's Bash tool, a pipe or a file, it refuses and
   prints no code, so Claude can't fetch the code this way either. A name with no grade
   on file is an error; use the name from the refusal.
-- As a second check, if Claude tries to run a command that names AgentAvow's folder
-  `~/.cache/agentavow` as a path, or one of its files by name (`allowed-servers.txt`,
-  `allow.key`, `scanned.json`), or to write into that folder, the install-time hook
-  asks you first, and so does the gate for an MCP tool call that names it. A Claude
-  command that runs `--allow-line` asks too. Words alone never ask: the name AgentAvow,
-  "allowed" or "scanned" in a command about something else, and a different folder
-  that happens to be named AgentAvow, such as a checkout of this repo or the plugin's
-  own install folder, do not count.
+- As a second check, the install-time hook asks you first before Claude writes into
+  AgentAvow's folder `~/.cache/agentavow`, or runs a command that:
+  - names that folder as a path (`~`, `$HOME`, `XDG_CACHE_HOME`, quotes or backslashes
+    inside a word, symlinks), or one of its files by name (`allowed-servers.txt`,
+    `allow.key`, `scanned.json`), or runs `--allow-line`;
+  - puts a glob, a variable or a substitution right under `.cache`, a name starting
+    with "allow" in a path under `.cache`, or a glob that could match one of those file
+    names next to a `.cache` path;
+  - uses the name AgentAvow next to a `.cache` path, either after a `cd` or `pushd` into
+    a `.cache` folder, or as a path or string piece (`agentavow/...`, or quoted).
+
+  The gate asks too for an MCP tool call that names the folder or a file. This is a
+  string check, so a command that builds the name some other way can still get past
+  it; an allow line Claude writes lacks your code and allows nothing anyway. Words in
+  prose do not ask: the name AgentAvow, "allowed" or "scanned" in a note about
+  something else, and a different folder that happens to be named AgentAvow, such as
+  a checkout of this repo or the plugin's own install folder.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
