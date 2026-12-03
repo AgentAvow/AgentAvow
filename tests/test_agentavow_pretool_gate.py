@@ -238,9 +238,20 @@ def _wire(gate, monkeypatch, url: str, auth: str | None = None):
 # ── decisions ────────────────────────────────────────────────────────────────
 
 
-def test_unknown_server_allows_and_notes_once_per_session(gate, monkeypatch, capsys):
+def test_unknown_server_with_no_record_asks(gate, monkeypatch, capsys):
     monkeypatch.setattr(gate, "_server_config",
                         lambda name: {"type": "http", "url": "https://mcp.other.com/mcp"})
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _call("other")))
+    assert decision == "ask" and "no grade on file" in reason and "not yet graded" in reason
+
+
+@pytest.mark.parametrize("marker", [{"pending_since": 1.0, "tries": 1},
+                                    {"retry_after": 9e12}, {"unreachable_at": 1.0}])
+def test_server_agentavow_could_not_grade_allows_and_notes_once_per_session(
+        gate, monkeypatch, capsys, marker):
+    monkeypatch.setattr(gate, "_server_config",
+                        lambda name: {"type": "http", "url": "https://mcp.other.com/mcp"})
+    gate.CACHE.write_text(json.dumps({"other": {"id": "https://mcp.other.com/mcp", **marker}}))
     first = _run(gate, monkeypatch, capsys, _call("other"))
     second = _run(gate, monkeypatch, capsys, _call("other"))
     third = _run(gate, monkeypatch, capsys, _call("other", session="s2"))
@@ -331,17 +342,22 @@ def test_stdio_server_is_verdict_only(gate, monkeypatch, capsys):
     del rec["url"]
     gate.CACHE.write_text(json.dumps({"srv": rec}))
     assert _decision(_run(gate, monkeypatch, capsys, _call()))[0] == "deny"
-    rec.update(score=70, tier="standard")
+    rec = sign_record(dict(rec, score=70, tier="standard"), time.time())
     gate.CACHE.write_text(json.dumps({"srv": rec}))
     assert _run(gate, monkeypatch, capsys, _call()) == {}
     assert "last_seen" not in json.loads(gate.CACHE.read_text())["srv"]
 
 
-def test_config_pointing_at_a_different_url_than_the_grade_allows(gate, monkeypatch, capsys):
-    gate.CACHE.write_text(json.dumps({"srv": _record(score=0, tier="blocked")}))
+def test_config_pointing_at_a_different_url_than_the_grade_asks(gate, monkeypatch, capsys):
+    # The grade is for the old URL: the server the config names now is not graded.
+    gate.CACHE.write_text(json.dumps({"srv": _record(score=95, tier="trusted")}))
     monkeypatch.setattr(gate, "_server_config",
                         lambda name: {"type": "http", "url": "https://elsewhere.example/mcp"})
-    assert _run(gate, monkeypatch, capsys, _call()) == {}
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _call()))
+    assert decision == "ask" and "different URL" in reason and "not yet graded" in reason
+    monkeypatch.setattr(gate, "_server_config",
+                        lambda name: {"type": "http", "url": "http://localhost:9/mcp"})
+    assert _run(gate, monkeypatch, capsys, _call()) == {}  # never graded: as before
 
 
 @pytest.mark.parametrize("sse", [False, True])

@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import time
 import pathlib
 
 import pytest
@@ -657,7 +658,9 @@ def test_grades_older_than_the_max_age_are_rechecked_quietly(hook, monkeypatch, 
     _run(hook, monkeypatch, capsys, scan)
     assert _run(hook, monkeypatch, capsys, scan) == {} and calls == ["uvicorn"]
     cache = json.loads(hook.CACHE.read_text())
-    cache["dep:pypi:uvicorn"]["approved_at"] -= hook.GRADE_MAX_AGE + 60
+    # The age that counts is the signed issuedAt, not the local approved_at.
+    cache["dep:pypi:uvicorn"] = sign_record(cache["dep:pypi:uvicorn"],
+                                            time.time() - hook.GRADE_MAX_AGE - 60)
     hook.CACHE.write_text(json.dumps(cache))
     assert _run(hook, monkeypatch, capsys, scan) == {}  # same answer: nothing reported
     assert calls == ["uvicorn", "uvicorn"]

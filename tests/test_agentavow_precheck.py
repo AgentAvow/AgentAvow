@@ -298,7 +298,10 @@ def test_offline_failure_is_silent_and_not_cached(hook, monkeypatch, capsys):
     assert _run(hook, monkeypatch, capsys, targets, scan) == ""
     assert _run(hook, monkeypatch, capsys, targets, scan) == ""
     assert len(calls) == 2
-    assert "a" not in json.loads(hook.CACHE.read_text())
+    # Not a grade: only a marker that AgentAvow could not be reached, so the gate
+    # keeps the fail-open note for it instead of treating it as never checked.
+    entry = json.loads(hook.CACHE.read_text())["a"]
+    assert "approved_at" not in entry and "unreachable_at" in entry
 
 
 def test_same_coordinate_under_two_names_scans_once(hook, monkeypatch, capsys):
@@ -727,6 +730,7 @@ def test_slow_scan_is_still_being_checked_then_reported_next_session(
     gate = _load(GATE_COPY)
     monkeypatch.setattr(gate, "CACHE", hook.CACHE)  # never the real ~/.cache
     monkeypatch.setattr(gate, "_server_config", lambda name: None)
+    use_test_key(gate, monkeypatch)
     for var in ("AGENTAVOW_GATE", "AGENTAVOW_GATE_DENY_BELOW"):
         monkeypatch.delenv(var, raising=False)
     payload ={"tool_name": "mcp__mem__search", "tool_input": {}, "session_id": "s1"}

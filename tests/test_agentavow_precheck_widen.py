@@ -247,7 +247,7 @@ def _seed(hook, targets, decisions):
     for t, d in zip(targets, decisions):
         rec = _graded(hook, *d)
         rec["id"] = t["id"]
-        cache[t["name"]] = rec
+        cache[t["name"]] = sign_record(rec)
     cache[hook.META_KEY] = {"intro_shown": hook.__version__}
     _write(hook.CACHE, cache)
 
@@ -289,7 +289,7 @@ def test_no_tools_line_in_a_project_or_with_dependencies(hook, monkeypatch, caps
     _seed(hook, targets, [("safe",)])
     _write(pathlib.Path.cwd() / "requirements.txt", "requests\n")
     cache = json.loads(hook.CACHE.read_text())
-    cache["dep:pypi:requests"] = dict(_graded(hook), id="dep:pypi:requests@")
+    cache["dep:pypi:requests"] = sign_record(dict(_graded(hook), id="dep:pypi:requests@"))
     _write(hook.CACHE, cache)
     assert "systemMessage" not in _main(hook, monkeypatch, capsys, targets)
     one = hook._fine_message(json.loads(hook.CACHE.read_text()), targets)

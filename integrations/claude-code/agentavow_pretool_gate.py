@@ -1197,7 +1197,7 @@ def decide(payload: dict, cache: dict) -> tuple | None:
     if time.time() - view["signed_at"] > GATE_MAX_SIGNED_AGE:
         return "ask", not_graded_reason(name, tool, "has a grade on file that is too old to "
                                         "rely on")
-    record = view  # decision, score, tier and tool digests as signed
+    stored, record = record, view  # decision, score, tier and tool digests as signed
     if denies(record, _setting("AGENTAVOW_GATE_DENY_BELOW")):
         if not is_allowed(name, record):
             report = record.get("report_url") or "https://agentavow.com/check"
@@ -1212,8 +1212,13 @@ def decide(payload: dict, cache: dict) -> tuple | None:
         allowed = True  # the person's own line; a changed definition still asks
     else:
         allowed = False
-    result = drift_decision(name, record, cfg, tool, cache) if record.get("kind") == "mcp" \
-        else None
+    if record.get("kind") == "mcp":
+        # Drift compares against the signed digests; what the gate observes (last_seen)
+        # is written to the stored record, which the next session start reads.
+        stored["tool_digests"] = record.get("tool_digests") or {}
+        result = drift_decision(name, stored, cfg, tool, cache)
+    else:
+        result = None
     if allowed and result is None:
         _note_allowed_once(cache, payload.get("session_id"), name)
     return result
