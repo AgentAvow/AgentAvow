@@ -119,8 +119,9 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
       className="mt-4 rounded-2xl border border-primary/70 bg-primary/[0.08] px-4 py-4 sm:px-5">
       <span className="block font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-primary-light">Next step</span>
 
-      {/* Computer: paste the two lines. */}
-      <div className="hidden md:block">
+      {/* Computer: paste the two lines. On result pages, Codex sits beside it (Kenne, 12-03). */}
+      <div className={codexLink ? 'hidden md:grid md:gap-4 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]' : 'hidden md:block'}>
+        <div className="min-w-0">
         <h2 className="mt-1 text-[16.5px] font-bold tracking-tight">{HEADLINE[kind] ?? HEADLINE.repo}</h2>
         <p className="mt-1 text-[14px] text-text-muted max-w-[68ch]">
           The free plugin checks each new MCP server and package before Claude Code uses it. {ON_ANSWER[decision] ?? ON_ANSWER.review}
@@ -129,15 +130,21 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
         <p className="mt-2.5 text-[13px] text-text-muted">
           <b className="font-semibold text-text">Free · No account · MIT licensed.</b> Paste into Claude Code, then start a new session.
         </p>
-        {/* Codex users get their own quick way in, right here (Kenne, 12-03). */}
-        {codexLink ? <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-primary/25 pt-3 text-[14px]">
-          <span className="font-semibold text-text">Using Codex?</span>
-          <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)}
-            className={`${BTN_GHOST_CLASS} !text-[14px] !px-3.5 !py-[7px]`}>Add it from OpenAI&apos;s plugin directory ↗</a>
-          <a href={rp('/rebrand/codex')} className="font-semibold text-primary-light hover:text-primary whitespace-nowrap">Codex CLI setup →</a>
-          <span className="text-[13px] text-text-muted">Cursor or another tool? {other}</span>
-        </div> : (
+        {codexLink ? (
+          <p className="mt-1.5 text-[13px] text-text-muted">Cursor or another tool? {other}</p>
+        ) : (
           <p className="mt-1.5 text-[13px] text-text-muted">Use Cursor, Codex or ChatGPT? {other}</p>
+        )}
+        </div>
+        {/* Codex users get their own quick way in, beside the Claude Code lines. */}
+        {codexLink && (
+          <div className="min-w-0 rounded-xl border border-border/70 bg-background/40 px-4 py-3.5 flex flex-col">
+            <h2 className="text-[16.5px] font-bold tracking-tight">Using Codex?</h2>
+            <p className="mt-1 text-[14px] text-text-muted">Add the AgentAvow app in one click. It works in Codex and ChatGPT and answers when you ask about a tool.</p>
+            <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)}
+              className={`${BTN_GHOST_CLASS} mt-3 w-full !text-[14px] !px-3`}>Add it from OpenAI&apos;s directory ↗</a>
+            <a href={rp('/rebrand/codex')} className="mt-2.5 text-[13.5px] font-semibold text-primary-light hover:text-primary">Automatic checks in the Codex CLI →</a>
+          </div>
         )}
       </div>
 
