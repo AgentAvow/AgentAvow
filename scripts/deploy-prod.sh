@@ -398,6 +398,34 @@ else
   done
 fi
 
+# --- Step 9: Re-sign the AI catalog ---
+# The frontend build replaces web/dist, which drops the signed
+# /.well-known/ai-catalog.json that refresh_ai_catalog.sh installs there. Re-sign it
+# here, after the restarts, so a deploy never leaves the catalog unsigned. This
+# never fails the deploy: if it fails, it says so and prints the command to run.
+if $FRONTEND; then
+  step "Re-signing the AI catalog (/.well-known/ai-catalog.json)"
+  REFRESH_CMD="~/${PROJECT_DIR}/scripts/refresh_ai_catalog.sh"
+  if $DRY_RUN; then
+    echo "    Would run: ${REFRESH_CMD}"
+  else
+    REFRESH_LOG="$(mktemp -t ai-catalog-refresh.XXXXXX)"
+    if remote "$REFRESH_CMD" > "$REFRESH_LOG" 2>&1 && grep -q '^VERIFIED' "$REFRESH_LOG"; then
+      ok "Catalog re-signed and verified"
+      grep -E 'signed by|refreshed ' "$REFRESH_LOG" | while IFS= read -r line; do
+        echo "    $line"
+      done
+    else
+      tail -5 "$REFRESH_LOG" | while IFS= read -r line; do
+        echo "    $line"
+      done
+      warn "Catalog refresh failed; the catalog is unsigned until it runs. Run it by hand:"
+      echo "    ssh ${SSH_OPTS} ${EC2_USER}@${EC2_HOST} '${REFRESH_CMD}'"
+    fi
+    rm -f "$REFRESH_LOG"
+  fi
+fi
+
 # --- Done ---
 echo ""
 if $DRY_RUN; then
