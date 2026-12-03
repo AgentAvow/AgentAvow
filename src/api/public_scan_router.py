@@ -193,7 +193,8 @@ class PublicScanResponse(BaseModel):
     # safe ("Safe to connect") | review ("Review before you connect") | do_not_connect
     # ("Do not connect"), plus the one condition that triggered it. Derived from the
     # applied behavioral block; provisional (decision_final=false) while the sandbox is
-    # still running. UNSIGNED — rides beside `verdict`, not inside the JWS. Adoption is
+    # still running. Also signed as scan.decision / decisionLabel / decisionFinal /
+    # decisionReason (ADR 0008); this plaintext copy stays for old clients. Adoption is
     # never an input; Certified is a separate axis (`certified` = the signed gate,
     # `certified_mark` = the displayed mark, only ever beside Safe to connect).
     decision: str = "review"
@@ -1454,8 +1455,59 @@ def _subject_id(repo: str) -> str:
     return repo if repo.startswith(_SURFACED_COORDINATE_PREFIXES) else f"github:{repo}"
 
 
-def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None) -> dict:
+_PACKAGE_SURFACES = ("npm", "pypi", "crates", "huggingface", "docker")
+
+
+def _scan_target_id(repo: str) -> str:
+    """The id a client keys its stored grade on, signed as ``scan.targetId``.
+
+    A live MCP endpoint is its normalized URL (``mcp_endpoint_identity``: scheme,
+    lowercased host[:port] and path, no credentials, query or fragment), the same form
+    the plugin sends as ``endpoint``. A package is ``<surface>:<name>``, plus
+    ``==<version>`` when the request pinned a release (``npm:@scope/pkg==1.2.3``), so a
+    grade for one release never answers for another. Every other coordinate is its
+    ``subject.id``.
+    """
+    if repo.startswith("mcp:"):
+        return repo[len("mcp:"):]
+    surface, sep, rest = repo.partition(":")
+    if sep and surface in _PACKAGE_SURFACES:
+        at = rest.rfind("@")
+        if at > 0:  # index 0 is an npm scope ("@scope/pkg"), not a pin
+            return f"{surface}:{rest[:at]}=={rest[at + 1:]}"
+        return repo
+    return _subject_id(repo)
+
+
+def _signed_decision(result_data: dict, behavioral: dict | None, issued_at: str,
+                     repo: str) -> dict:
+    """The decision members of the signed ``scan`` block (attestation decision v1).
+
+    The same ``decide()`` call ``_package_response`` makes for the plaintext
+    ``decision`` / ``decision_final`` / ``decision_reason`` (same ``data``, same applied
+    behavioral block), so the signed answer and the plaintext answer cannot differ.
+    Signed so a client can verify the decision itself offline, not just the score.
+    """
+    dec = _decide({**result_data, "behavioral": behavioral})
+    return {
+        "decision": dec.decision,
+        "decisionLabel": _decision_for(dec.decision).phrase,
+        "decisionFinal": dec.final,
+        "decisionReason": dec.reason,
+        "verdict": _verdict_label(_is_safe(result_data)),
+        "targetId": _scan_target_id(repo),
+        "issuedAt": issued_at,
+    }
+
+
+def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None,
+                        *, behavioral: dict | None = None) -> dict:
     """Build the JWS attestation payload for a public scan.
+
+    ``behavioral`` is the sandbox block the response's ``decision`` is derived from
+    (pass the same block given to ``_package_response``); the signed ``scan`` block
+    carries that decision, its phrase, the verdict label, the client's ``targetId`` and
+    ``issuedAt`` (see ``_signed_decision``).
 
     Timestamps follow the insumer WG convention:
     - scannedAt: when the security analysis actually ran (evidence freshness)
@@ -1470,6 +1522,7 @@ def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None)
     code still scans clean. ``toolDrift`` records drift vs the previous scan.
     """
     now = datetime.now(timezone.utc)
+    issued_at = rfc3339_ms(now)
     _meta = result_data["metadata"]
     scan_block = {
         "trustScore": result_data["trust_score"],
@@ -1487,6 +1540,7 @@ def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None)
         "categoryScores": result_data.get("category_scores", {}),
         "toolManifestDigest": result_data.get("tool_manifest_digest"),
         "toolDigests": result_data.get("tool_digests", {}),
+        **_signed_decision(result_data, behavioral, issued_at, repo),
     }
     # Phase 0/1: pin the recompute-discipline coverage block (surface,
     # scan_depth, db_snapshots, evidence_anchors) into the SIGNED payload so the
@@ -1534,7 +1588,7 @@ def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None)
             "repo": repo,
         },
         "scannedAt": result_data.get("scanned_at", rfc3339_ms(now)),
-        "issuedAt": rfc3339_ms(now),
+        "issuedAt": issued_at,
         "expiresAt": rfc3339_ms(now + timedelta(hours=24)),
         "scan": scan_block,
         "recommendedLimits": result_data["recommended_limits"],
@@ -2263,7 +2317,7 @@ async def scan_package_endpoint(
         elif surface in ("npm", "pypi", "docker"):
             block = await _behavioral_block(shaped, force=behavioral)
         scored = _apply_behavioral_score(data, block)
-        jws = create_jws(canonicalize(_build_scan_payload(full, scored)))
+        jws = create_jws(canonicalize(_build_scan_payload(full, scored, behavioral=block)))
         resp = _package_response(full, scored, jws, cached=cached, behavioral=block)
         return resp
 
@@ -2403,7 +2457,7 @@ async def _skill_scan(
             {**data, "repo_full_name": full_name, "surface_kind": "skill"},
             force=behavioral)
         scored = _apply_behavioral_score(data, block)
-        jws = create_jws(canonicalize(_build_scan_payload(full, scored)))
+        jws = create_jws(canonicalize(_build_scan_payload(full, scored, behavioral=block)))
         resp = _package_response(full, scored, jws, cached=cached, behavioral=block)
         return resp
 
@@ -3042,7 +3096,7 @@ async def _public_scan_repo(
                 {**cached, "repo_full_name": full_name}, force=False)
             scored = _apply_behavioral_score(cached, block)
             # Re-sign (attestation expires, so sign fresh)
-            payload = _build_scan_payload(full_name, scored)
+            payload = _build_scan_payload(full_name, scored, behavioral=block)
             payload_bytes = canonicalize(payload)
             jws = create_jws(payload_bytes)
 
@@ -3164,7 +3218,7 @@ async def _public_scan_repo(
     scored = _apply_behavioral_score(data, block)
 
     # Sign (JCS-canonical payload for cross-implementation verification)
-    payload = _build_scan_payload(full_name, scored, drift)
+    payload = _build_scan_payload(full_name, scored, drift, behavioral=block)
     payload_bytes = canonicalize(payload)
     jws = create_jws(payload_bytes)
 

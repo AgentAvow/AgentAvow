@@ -16,6 +16,23 @@ The scan response includes a `jws` field: a compact JWS whose payload is the can
 (JCS) canonical form of that object, so a verifier can re-serialize and compare byte-for-byte. The header
 carries a `kid` (key id, e.g. `agentgraph-security-v1`) identifying the signing key.
 
+The decision is signed too, so a client can verify the decision itself, not just the score. The `scan`
+block of a public scan attestation carries:
+
+| Member | Meaning |
+|---|---|
+| `scan.decision` | `safe`, `review` or `do_not_connect`: the same value as the response's `decision` |
+| `scan.decisionLabel` | the phrase for it: "Safe to connect", "Review before you connect" or "Do not connect" |
+| `scan.decisionFinal` | `false` while the sandbox run is still pending (the response's `decision_final`) |
+| `scan.decisionReason` | the one condition behind the decision (the response's `decision_reason`) |
+| `scan.verdict` | `safe` or `needs_review` (the response's `verdict`) |
+| `scan.targetId` | what was scanned, in the form a client keys its stored result on: the normalized endpoint URL for a live MCP server (scheme, host[:port] and path), `<registry>:<name>` for a package, plus `==<version>` when a release was pinned, else `subject.id` |
+| `scan.issuedAt` | when the attestation was signed (equal to the top-level `issuedAt`) |
+
+The response's plaintext `decision`, `decision_final`, `decision_reason` and `verdict` fields stay as they
+were. Attestations signed before these members existed lack them; treat a missing `scan.decision` as
+unverified, not as safe.
+
 ## The public keys (JWKS)
 
 Fetch the JSON Web Key Set once and cache it:
