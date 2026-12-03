@@ -5,7 +5,7 @@ An interceptor for the [Docker MCP Gateway](https://github.com/docker/mcp-gatewa
 A blocked call comes back to the agent as a tool error like this:
 
 ```
-AgentAvow blocked 'bad-server__run' on bad-server (evil/bad-server): Do not connect (one critical finding) · 12/100. Not run. The person running this Docker MCP Gateway can review the report and allow this server. Report: https://agentavow.com/check/evil/bad-server
+AgentAvow blocked this call to 'bad-server': Do not connect · 12/100. Not run. The person running this Docker MCP Gateway can review the report and allow this server. Report: https://agentavow.com/check/pkg/docker/evil/bad-server
 ```
 
 It is one Python file with no dependencies (Python 3.9 or later).
@@ -40,7 +40,14 @@ The gateway fails a tool call when an interceptor crashes, so the script catches
 
 ## Which server it checks
 
-The interceptor reads your Docker MCP catalogs (`~/.docker/mcp/catalogs/*.yaml`) and finds the entries whose tools carry that prefix. It checks each one by the GitHub project in its `source:`, else the remote server's `url:`, else its Docker image. If an entry sets its own `prefix:`, both that entry and any server with the same name are checked, and the call is blocked if either would be.
+The interceptor reads your Docker MCP catalogs (`~/.docker/mcp/catalogs/*.yaml`) and finds every entry whose tools could carry the call's name: the gateway names them `<prefix>__<tool>`, where the prefix is the entry's `prefix:` or its name. It checks what the gateway runs for each of those entries: the remote server's `url:`, or else its Docker image. If `source:` names a whole GitHub repo, that is checked too. `source:` is never checked on its own, because the gateway doesn't read it. The call is blocked if any of these would be.
+
+The gateway's own tools that run other servers' tools are checked too:
+- `mcp-exec`: the tool it is asked to run.
+- `code-mode`: every server it names. The `code-mode-<name>` tool it creates is checked against those same servers.
+- `mcp-add`: the server it adds.
+
+`mcp-activate-profile` can't be checked, so it runs unless `AGENTAVOW_FAIL_CLOSED=1`.
 
 ## Settings
 
@@ -48,7 +55,7 @@ All are environment variables of the gateway process. Only the person who starts
 
 | Variable | Effect |
 |---|---|
-| `AGENTAVOW_DOCKER_ALLOW=a,b` | Servers you have reviewed and want to allow anyway. |
+| `AGENTAVOW_DOCKER_ALLOW=a,b` | Catalog entry names you have reviewed and want to allow anyway. Another entry that uses the same prefix is still checked. |
 | `AGENTAVOW_FAIL_ON=review` | Also block Review before you connect. |
 | `AGENTAVOW_DENY_BELOW=60` | Also block any server scoring below this. |
 | `AGENTAVOW_FAIL_CLOSED=1` | Block when there's no answer. |
@@ -58,10 +65,13 @@ All are environment variables of the gateway process. Only the person who starts
 
 ## What leaves your machine
 
-One request to `https://agentavow.com/api/v1/public/scan` per server per hour, naming the GitHub project, URL or image being checked. Tool names, arguments and results are never sent. The first check of a server that AgentAvow has not seen before can take a few seconds. If it takes longer than 8 seconds, that call runs unchecked and the answer is used from the next call on.
+One request to `https://agentavow.com/api/v1/public/scan` per image, URL or GitHub project per hour (5 minutes when there's no answer yet). Tool names, arguments and results are never sent. The first check of a server that AgentAvow hasn't seen before can take a few seconds. A call waits at most about 12 seconds for answers; after that it runs unchecked (or is blocked with `AGENTAVOW_FAIL_CLOSED=1`), and the answer is used from a later call on.
+
+The agent sees only the answer, the score and a link to the report, not the report's reasons, which quote the checked server's own text.
 
 ## Limits
 
-- It checks the server's code as published, not what the server does at run time.
+- It reads catalog YAML files. Newer gateway builds can also keep servers in profiles; servers that are only in a profile are not found (they run, or are blocked with `AGENTAVOW_FAIL_CLOSED=1`). Profile support is still being tested.
+- It checks the server's published code, not what the server does at run time.
 - The allow list is an environment variable. Anyone who can restart your gateway can change it, including an agent with shell access to the machine.
-- Servers in a catalog without a GitHub source, remote URL or image are not checked.
+- Catalog entries written in YAML flow style, or not indented by two spaces, are not read. The gateway log says so once a day.
