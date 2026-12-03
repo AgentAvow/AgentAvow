@@ -60,7 +60,7 @@ def test_package_response_reads_the_applied_behavioral_block():
 def test_decision_rides_inside_the_signed_payload():
     # The decision is signed with the score (ADR 0008) and equals the plaintext one.
     from src.api.public_scan_router import _build_scan_payload, _package_response
-    scan = _build_scan_payload("o/r", _data())["scan"]
+    scan = _build_scan_payload("o/r", _data(), behavioral=None)["scan"]
     resp = _package_response("o/r", _data(), "jws", False)
     assert (scan["decision"], scan["decisionLabel"]) == (resp.decision, "Safe to connect")
     assert scan["decisionReason"] == resp.decision_reason

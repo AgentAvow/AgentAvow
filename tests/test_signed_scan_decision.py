@@ -175,6 +175,9 @@ def test_plaintext_response_fields_are_unchanged():
     ("npm:@scope/pkg@1.2.3", "npm:@scope/pkg==1.2.3"),
     ("pypi:requests@2.32.5", "pypi:requests==2.32.5"),
     ("docker:library/nginx", "docker:library/nginx"),
+    # A digest pin keeps the client's image-reference form, never "==".
+    ("docker:library/nginx@sha256:" + "a" * 64, "docker:library/nginx@sha256:" + "a" * 64),
+    ("docker:ghcr.io/acme/img@sha256:" + "b" * 64, "docker:ghcr.io/acme/img@sha256:" + "b" * 64),
     ("skill:acme/my-skill", "skill:acme/my-skill"),
     ("a2a:https://agent.example.com", "a2a:https://agent.example.com"),
     ("owner/repo", "github:owner/repo"),
@@ -189,3 +192,67 @@ def test_preflight_signs_the_same_decision_it_answers():
     data = _data(45, behavioral=LEAK)
     scan = _verify(preflight_router._sign("npm:x", data))["scan"]
     assert scan["decision"] == decide(data).decision
+
+
+# ── Route level: every signing path signs the decision a normal GET answers ──────────
+#
+# The repo GET has three ways to answer from a held scan: the cache hit, the
+# graceful-degradation stale copy (GitHub budget low, ``_cached_scan_response``) and the
+# forced re-scan still in flight (the old result answers meanwhile). Each must attach the
+# sandbox block and sign from it, so the decoded ``scan.decision`` equals the response's
+# ``decision`` AND the normal GET's answer for the same target.
+
+
+def _route_patches(monkeypatch, *, cached, block, budget_low=False, in_flight=False):
+    from unittest.mock import AsyncMock
+
+    import src.api.public_scan_router as psr
+
+    monkeypatch.setattr(psr, "_get_cached", AsyncMock(return_value=cached))
+    monkeypatch.setattr(psr, "_get_stale_cached", AsyncMock(return_value=cached))
+    monkeypatch.setattr(psr, "_behavioral_block", AsyncMock(return_value=block))
+    monkeypatch.setattr(psr, "_get_entity_trust", AsyncMock(return_value=None))
+    monkeypatch.setattr(psr, "_build_scan_envelope", AsyncMock(return_value=None))
+    monkeypatch.setattr(psr, "_skill_collection_data", AsyncMock(return_value=None))
+    monkeypatch.setattr("src.jobs.scan_health.is_github_budget_low",
+                        AsyncMock(return_value=budget_low))
+    # A forced re-scan that has not finished: _fresh_scan answers "still running".
+    monkeypatch.setattr(psr, "_fresh_scan", AsyncMock(return_value=None) if in_flight
+                        else AsyncMock(side_effect=AssertionError("no fresh scan")))
+    return psr
+
+
+async def _get(psr, force=False):
+    return await psr.public_scan(owner="o", repo="r", request=None, force=force,
+                                 behavioral=False, wait=None, db=None)
+
+
+def _decoded_decision(resp) -> str:
+    return _verify(resp.jws)["scan"]["decision"]
+
+
+@pytest.mark.parametrize("block", [None, LEAK], ids=["no-sandbox", "sandbox-result"])
+async def test_stale_cache_route_signs_the_normal_get_decision(monkeypatch, block):
+    data = _data(45)
+    psr = _route_patches(monkeypatch, cached=data, block=block)
+    normal = await _get(psr)
+    psr = _route_patches(monkeypatch, cached=data, block=block, budget_low=True)
+    # force=True skips the cache hit, so the budget-low stale copy answers.
+    stale = await _get(psr, force=True)
+    assert _decoded_decision(stale) == stale.decision == normal.decision
+    if block is LEAK:
+        assert stale.decision == "do_not_connect"
+        assert stale.behavioral == LEAK
+
+
+@pytest.mark.parametrize("block", [None, LEAK], ids=["no-sandbox", "sandbox-result"])
+async def test_in_flight_rescan_route_signs_the_normal_get_decision(monkeypatch, block):
+    data = _data(45)
+    psr = _route_patches(monkeypatch, cached=data, block=block)
+    normal = await _get(psr)
+    psr = _route_patches(monkeypatch, cached=data, block=block, in_flight=True)
+    held = await _get(psr, force=True)
+    assert _decoded_decision(held) == held.decision == normal.decision
+    if block is LEAK:
+        assert held.decision == "do_not_connect"
+        assert held.behavioral == LEAK

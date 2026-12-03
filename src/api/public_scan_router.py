@@ -389,14 +389,28 @@ async def _cached_scan_response(
     Shared by the graceful-degradation path; the attestation is always minted
     fresh (it expires) even though the underlying scan evidence is cached.
     """
+    return await _signed_cached_repo_response(owner, repo, cached, db)
+
+
+async def _signed_cached_repo_response(
+    owner: str, repo: str, cached: dict, db: AsyncSession,
+) -> PublicScanResponse:
+    """Re-sign a held repo scan exactly as a normal cache-hit GET does.
+
+    Attaches the sandbox block (its own cache), folds a signed observation into the
+    score, then signs and answers from that same block, so every route that serves a
+    held scan signs the decision a normal GET for the same target would (ADR 0008).
+    """
     full_name = f"{owner}/{repo}"
-    payload = _build_scan_payload(full_name, cached)
-    jws = create_jws(canonicalize(payload))
+    block = await _behavioral_block({**cached, "repo_full_name": full_name}, force=False)
+    scored = _apply_behavioral_score(cached, block)
+    jws = create_jws(canonicalize(_build_scan_payload(full_name, scored, behavioral=block)))
     entity_trust = await _get_entity_trust(full_name, db)
-    trust_envelope = await _build_scan_envelope(owner, repo, cached, db)
+    trust_envelope = await _build_scan_envelope(owner, repo, scored, db)
     return _package_response(
-        full_name, cached, jws, cached=True,
+        full_name, scored, jws, cached=True,
         entity_trust=entity_trust, trust_envelope=trust_envelope,
+        behavioral=block,
     )
 
 
@@ -1461,7 +1475,10 @@ def _subject_id(repo: str) -> str:
     return repo if repo.startswith(_SURFACED_COORDINATE_PREFIXES) else f"github:{repo}"
 
 
-_PACKAGE_SURFACES = ("npm", "pypi", "crates", "huggingface", "docker")
+# Surfaces whose ``@<version>`` pin is signed as ``==<version>`` (the plugin's package
+# record id). Docker is not one: an image reference keeps its own form
+# (``docker:name@sha256:...``), see ``_scan_target_id``.
+_PACKAGE_SURFACES = ("npm", "pypi", "crates", "huggingface")
 
 
 def _scan_target_id(repo: str) -> str:
@@ -1471,7 +1488,10 @@ def _scan_target_id(repo: str) -> str:
     lowercased host[:port] and path, no credentials, query or fragment), the same form
     the plugin sends as ``endpoint``. A package is ``<surface>:<name>``, plus
     ``==<version>`` when the request pinned a release (``npm:@scope/pkg==1.2.3``), so a
-    grade for one release never answers for another. Every other coordinate is its
+    grade for one release never answers for another. A container image keeps the
+    reference form the client and the docker scanner use, ``docker:name@sha256:...``
+    (never ``==``): the plugin keys no container targets today, and its package matcher
+    would fail closed on a rewritten digest. Every other coordinate is its
     ``subject.id``.
     """
     if repo.startswith("mcp:"):
@@ -1507,11 +1527,12 @@ def _signed_decision(result_data: dict, behavioral: dict | None, issued_at: str,
 
 
 def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None,
-                        *, behavioral: dict | None = None) -> dict:
+                        *, behavioral: dict | None) -> dict:
     """Build the JWS attestation payload for a public scan.
 
-    ``behavioral`` is the sandbox block the response's ``decision`` is derived from
-    (pass the same block given to ``_package_response``); the signed ``scan`` block
+    ``behavioral`` (required keyword, ``None`` when the route has no sandbox block) is
+    the sandbox block the response's ``decision`` is derived from (pass the same block
+    given to ``_package_response``); the signed ``scan`` block
     carries that decision, its phrase, the verdict label, the client's ``targetId`` and
     ``issuedAt`` (see ``_signed_decision``).
 
@@ -2666,7 +2687,7 @@ async def scan_mcp_endpoint(
     if not force:
         cached = await _get_cached("mcp", key)
         if cached:
-            jws = create_jws(canonicalize(_build_scan_payload(full, cached)))
+            jws = create_jws(canonicalize(_build_scan_payload(full, cached, behavioral=None)))
             resp = _package_response(full, cached, jws, cached=True)
             # A probe is a fresh network action on a user-supplied URL: rate-limited
             # like a fresh scan even when the static grade came from cache.
@@ -2711,7 +2732,7 @@ async def scan_mcp_endpoint(
         _compute_tool_drift(old_cached, data)
         if (old_cached or {}).get("tool_manifest_digest") else None
     )
-    jws = create_jws(canonicalize(_build_scan_payload(full, data, drift)))
+    jws = create_jws(canonicalize(_build_scan_payload(full, data, drift, behavioral=None)))
     resp = _package_response(full, data, jws, cached=False, tool_drift=drift)
     resp.behavioral = await _mcp_live_probe_block(url, run=probe)
     return resp
@@ -2767,7 +2788,7 @@ async def scan_a2a_endpoint(
     if not force:
         cached = await _get_cached("a2a", key)
         if cached:
-            jws = create_jws(canonicalize(_build_scan_payload(full, cached)))
+            jws = create_jws(canonicalize(_build_scan_payload(full, cached, behavioral=None)))
             return _package_response(full, cached, jws, cached=True)
 
     if request is not None:
@@ -2797,7 +2818,7 @@ async def scan_a2a_endpoint(
         _compute_tool_drift(old_cached, data)
         if (old_cached or {}).get("tool_manifest_digest") else None
     )
-    jws = create_jws(canonicalize(_build_scan_payload(full, data, drift)))
+    jws = create_jws(canonicalize(_build_scan_payload(full, data, drift, behavioral=None)))
     return _package_response(full, data, jws, cached=False, tool_drift=drift)
 
 
@@ -3113,24 +3134,8 @@ async def _public_scan_repo(
             # The sandbox result lives in its own cache: attach it on cache hits too, so
             # a reload (or the score page's poll) picks up a run that finished since —
             # and fold a signed observation into the score before re-signing.
-            block = await _behavioral_block(
-                {**cached, "repo_full_name": full_name}, force=False)
-            scored = _apply_behavioral_score(cached, block)
-            # Re-sign (attestation expires, so sign fresh)
-            payload = _build_scan_payload(full_name, scored, behavioral=block)
-            payload_bytes = canonicalize(payload)
-            jws = create_jws(payload_bytes)
-
-            # Look up entity trust (full composite) if this repo is imported
-            entity_trust = await _get_entity_trust(full_name, db)
-            trust_envelope = await _build_scan_envelope(owner, repo, scored, db)
-
-            resp = _package_response(
-                full_name, scored, jws, cached=True,
-                entity_trust=entity_trust, trust_envelope=trust_envelope,
-                behavioral=block,
-            )
-            return resp
+            # Re-signed fresh (the attestation expires).
+            return await _signed_cached_repo_response(owner, repo, cached, db)
 
     # Fetch previous cached score before running a fresh scan (for change detection)
     old_cached = await _get_cached(owner, repo)
@@ -3218,14 +3223,7 @@ async def _public_scan_repo(
         # Still running. Prefer the existing result (a forced re-scan of a repo we
         # already hold) over "checking", as before; the new one lands in the cache.
         if old_cached:
-            payload = _build_scan_payload(full_name, old_cached)
-            jws = create_jws(canonicalize(payload))
-            entity_trust = await _get_entity_trust(full_name, db)
-            trust_envelope = await _build_scan_envelope(owner, repo, old_cached, db)
-            return _package_response(
-                full_name, old_cached, jws, cached=True,
-                entity_trust=entity_trust, trust_envelope=trust_envelope,
-            )
+            return await _signed_cached_repo_response(owner, repo, old_cached, db)
         return _still_checking(request, {"surface": "github", "repo": full_name})
 
     # #8 — detect tool-definition drift vs the previous scan (rug-pull signal)
@@ -3859,7 +3857,7 @@ async def scan_verdict(
     try:
         cached = await _get_cached(owner, repo) or await _get_stale_cached(owner, repo)
         if cached:
-            payload = _build_scan_payload(full_name, cached)
+            payload = _build_scan_payload(full_name, cached, behavioral=None)
             jws = create_jws(canonicalize(payload))
             score100 = int(cached.get("trust_score") or 0)
             from src.scanner.verdict import decide

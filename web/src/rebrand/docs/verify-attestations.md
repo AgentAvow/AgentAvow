@@ -26,7 +26,7 @@ block of a public scan attestation carries:
 | `scan.decisionFinal` | `false` while the sandbox run is still pending (the response's `decision_final`) |
 | `scan.decisionReason` | the one condition behind the decision (the response's `decision_reason`) |
 | `scan.verdict` | `safe` or `needs_review` (the response's `verdict`) |
-| `scan.targetId` | what was scanned, in the form a client keys its stored result on: the normalized endpoint URL for a live MCP server (scheme, host[:port] and path), `<registry>:<name>` for a package, plus `==<version>` when a release was pinned, else `subject.id` |
+| `scan.targetId` | what was scanned, in the form a client keys its stored result on: the normalized endpoint URL for a live MCP server (scheme, host[:port] and path), `<registry>:<name>` for a package, plus `==<version>` when a release was pinned; a container image keeps its reference form (`docker:<name>@sha256:<digest>`); else `subject.id` |
 | `scan.issuedAt` | when the attestation was signed (equal to the top-level `issuedAt`) |
 
 The response's plaintext `decision`, `decision_final`, `decision_reason` and `verdict` fields stay as they

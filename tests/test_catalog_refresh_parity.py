@@ -184,7 +184,7 @@ async def test_package_route_called_directly_uses_real_defaults(monkeypatch):
     monkeypatch.setattr(p, "_set_cached", _noop)
     monkeypatch.setattr(p, "_capture_community_scan", fake_capture)
     monkeypatch.setattr(p, "_behavioral_block", fake_block)
-    monkeypatch.setattr(p, "_build_scan_payload", lambda full, data, *a, **k: {"repo": full})
+    monkeypatch.setattr(p, "_build_scan_payload", lambda full, data, *a, behavioral, **k: {"repo": full})
     monkeypatch.setattr(p, "_package_response", lambda *a, **k: "response")
 
     out = await p.scan_package_endpoint(
@@ -229,7 +229,7 @@ async def test_mcp_route_called_directly_never_probes(monkeypatch):
     monkeypatch.setattr(p, "_record_scan_history", _none)
     monkeypatch.setattr(p, "_mcp_live_probe_block", fake_probe)
     monkeypatch.setattr(p, "_scan_result_to_dict", lambda r: {"trust_score": 90})
-    monkeypatch.setattr(p, "_build_scan_payload", lambda full, data, *a, **k: {"repo": full})
+    monkeypatch.setattr(p, "_build_scan_payload", lambda full, data, *a, behavioral, **k: {"repo": full})
     monkeypatch.setattr(p, "_package_response",
                         lambda *a, **k: SimpleNamespace(behavioral="unset"))
     await p.scan_mcp_endpoint(endpoint="https://mcp.example.com/mcp", request=None,

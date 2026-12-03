@@ -29,8 +29,18 @@ block, as the plaintext `decision`; callers pass `behavioral=` to keep them equa
   pin it, and new members do not break a v1 reader. A client detects the new shape by
   the presence of `scan.decision`. A breaking change to the payload needs a new context.
 - `targetId` uses the form clients key stored results on: the normalized MCP endpoint
-  URL (`src.ssrf.mcp_endpoint_identity`), `<surface>:<name>[==<version>]` for a package,
-  else `subject.id`. Change it only together with the clients that compare against it.
+  URL (`src.ssrf.mcp_endpoint_identity`), `<surface>:<name>[==<version>]` for an npm,
+  PyPI, crates or Hugging Face package, else `subject.id`. A container image is never
+  rewritten to `==`: it keeps its image-reference form (`docker:name@sha256:...`), the
+  form the client and the docker scanner use; the plugin keys no container targets
+  today, so when it does, it keys on that form. Change it only together with the
+  clients that compare against it.
+- Every route that signs a scan signs the decision that route answers with. A route
+  that serves a held (cached, stale or in-flight) scan of a target that can have a
+  sandbox block attaches that block and signs from it, exactly as a normal cache-hit
+  GET does (`_signed_cached_repo_response`). `_build_scan_payload` takes `behavioral`
+  as a required keyword, so a new call site must say which block (or `None`) its
+  plaintext decision used.
 - The entity attestation (`src/api/security_attestation_router.py`) is not covered: it
   signs a framework scan record that has no three-phrase decision.
 - Other signed payloads (gateway decisions, drift, history, behavioral observations,
