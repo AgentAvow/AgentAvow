@@ -154,3 +154,38 @@ def test_inline_check_counts_with_its_placement_and_keeps_certified():
     assert "useNavigate" not in check and "<Link " not in check
     assert "fetchTargetScan(" in check
     assert "'claude_code_hero'" in (ROOT / "web" / "src" / "lib" / "analytics.ts").read_text()
+
+
+def test_claude_code_page_sends_no_one_to_chatgpt():
+    """A Claude Code landing page doesn't push people to ChatGPT (Kenne, 2026-12-03):
+    the phone block had an "Add to ChatGPT" button beside "Share the link instead"."""
+    page = (REBRAND / "pages" / "ClaudeCode.tsx").read_text()
+    code = "\n".join(line for line in page.splitlines()
+                     if not line.lstrip().startswith(("*", "/*", "//")))
+    assert "ChatGptLink" not in code
+    assert "CHATGPT_LISTING" not in code
+    assert "Add to ChatGPT" not in code
+    hero = page[page.index("{/* HERO */}"):page.index("{/* REAL RESULTS")]
+    phone = hero[hero.index("{/* Phone: more to do right now"):]
+    assert "<ShareSetupLink search={search} />" in phone
+
+
+def test_inline_check_offer_does_not_repeat_the_hero_phone_buttons():
+    """/claude-code and /codex phones already show "Email me the setup" / "Share the link"
+    in the hero, so the offer under an inline answer leaves its own out (2026-12-03).
+    Result pages render InstallOffer with the default and keep theirs."""
+    check = (REBRAND / "components" / "InlineCheck.tsx").read_text()
+    assert "phoneSetup={false}" in check
+    offer = (REBRAND / "components" / "InstallOffer.tsx").read_text()
+    assert "phoneSetup = true" in offer
+    assert offer.count("{phoneSetup ? (") == 2
+    result = (REBRAND / "components" / "ResultPage.tsx").read_text()
+    tag = result[result.index("<InstallOffer "):]
+    tag = tag[:tag.index("/>")]
+    assert "phoneSetup" not in tag
+    # The buttons the offer points at are really in each hero's phone block.
+    cc = (REBRAND / "pages" / "ClaudeCode.tsx").read_text()
+    assert "<EmailSetup search={search} share={false} />" in cc
+    codex = (REBRAND / "pages" / "Codex.tsx").read_text()
+    hero = codex[codex.index("{/* HERO */}"):codex.index("{/* THE THREE ANSWERS")]
+    assert hero.index("<InlineCheck ") < hero.index("<ShareSetupLink search={search} target={CODEX_SETUP} />")

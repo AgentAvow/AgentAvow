@@ -50,7 +50,7 @@ const GROUPS: { title: string; sub: string; items: Item[] }[] = [
     items: [
       { name: 'Claude Code and Cowork plugin', tag: 'Start here · checks by itself', tone: 'rec', text: 'Two commands from our GitHub marketplace, always the current version. Checks new MCP servers and packages automatically, and warns you before your agent uses one.', actions: [{ kind: 'link', label: 'Install →', href: '/rebrand/claude-code' }] },
       { name: 'Claude and ChatGPT', tag: 'Checks when you ask', tone: 'apps', text: 'The connector in Claude and the app in ChatGPT. Ask before you connect anything, right in the chat.', actions: [{ kind: 'apps' }] },
-      { name: 'Codex', tag: 'Checks by itself (CLI)', actions: [{ kind: 'link', label: 'Setup →', href: '/rebrand/docs/codex' }], text: <>The plugin for the Codex CLI checks your MCP servers when a session starts, and stops a {code('codex mcp add')} or package install that reads Do not connect. Connector only, for the IDE extension (it doesn't run plugins): {code(codexCmd(MCP))}</>, snippet: CODEX_PLUGIN_COMMANDS.join('\n') },
+      { name: 'Codex', tag: 'Checks by itself (CLI)', actions: [{ kind: 'link', label: 'Setup →', href: '/rebrand/codex' }], text: <>The plugin for the Codex CLI checks your MCP servers when a session starts, and stops a {code('codex mcp add')} or package install that reads Do not connect. Connector only, for the IDE extension (it doesn't run plugins): {code(codexCmd(MCP))}</>, snippet: CODEX_PLUGIN_COMMANDS.join('\n') },
       { name: 'Cursor', tag: 'Checks when you ask', text: 'One-click install of the connector. Also listed on cursor.directory.', actions: [{ kind: 'link', label: 'Add to Cursor ↗', href: cursorInstall(MCP) }] },
       { name: 'VS Code', tag: 'Checks when you ask', text: 'One-click install of the connector.', actions: [{ kind: 'vscode' }] },
       { name: 'Gemini CLI', tag: 'Checks when you ask', text: <>Extension: {code('gemini extensions install https://github.com/AgentAvow/agentavow-gemini')}</>, actions: [{ kind: 'link', label: 'Open ↗', href: 'https://github.com/AgentAvow/agentavow-gemini' }] },
@@ -94,9 +94,9 @@ function track(item: Item, href: string): void {
 const LINK = 'text-[14px] font-semibold whitespace-nowrap text-primary-light hover:underline'
 
 function ActionLink({ item, label, href }: { item: Item; label: string; href: string }) {
-  // /claude-code has its own CSP, so it loads as a full page; other site pages route
-  // in place; a custom-scheme deeplink opens the app; everything else, a new tab.
-  if (href === '/rebrand/claude-code') return <a href={rp(href)} onClick={() => track(item, href)} className={LINK}>{label}</a>
+  // /claude-code and /codex load as full pages (/claude-code has its own CSP; /codex
+  // links the same way); other site pages route in place; everything else, a new tab.
+  if (href === '/rebrand/claude-code' || href === '/rebrand/codex') return <a href={rp(href)} onClick={() => track(item, href)} className={LINK}>{label}</a>
   if (href.startsWith('/rebrand/')) return <Link to={rp(href)} onClick={() => track(item, href)} className={LINK}>{label}</Link>
   return (
     <a href={href} target="_blank" rel="noopener noreferrer" onClick={() => track(item, href)} className={LINK}>

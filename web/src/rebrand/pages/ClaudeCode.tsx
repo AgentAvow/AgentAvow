@@ -4,7 +4,7 @@ import { useLocation } from 'react-router-dom'
 import SEOHead from '../../components/SEOHead'
 import { startMetaPixel, trackMetaInstallCopy } from '../../lib/metaPixel'
 import { rp } from '../basePath'
-import { ChatGptLink, EmailSetup, ShareSetupLink, WalletAdExamples } from '../components/AdLanding'
+import { EmailSetup, ShareSetupLink, WalletAdExamples } from '../components/AdLanding'
 import { PluginLines } from '../components/PluginLines'
 import { InlineCheck } from '../components/InlineCheck'
 import { DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
@@ -18,8 +18,9 @@ import { DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
  * section under the hero; session output and detail sit lower, under "How it works".
  *
  * Phones (below the md breakpoint, by CSS only): the plugin installs on a computer, so
- * the first screen offers "Email me the setup", then the same check box, then "Add to
- * ChatGPT" and the commands for later. The full site nav stays (Kenne, 11-11).
+ * the first screen offers "Email me the setup", then the same check box, then "Share
+ * the link" and the commands for later. No "Add to ChatGPT" here: a Claude Code page
+ * doesn't send people to ChatGPT (removed 2026-12-03). The full site nav stays (Kenne, 11-11).
  * The Meta Pixel loads here and nowhere else (lib/metaPixel.ts).
  */
 
@@ -149,7 +150,6 @@ export default function RebrandClaudeCode() {
           {/* Phone: more to do right now, then the commands for later. */}
           <div className="md:hidden mt-6 grid gap-2.5">
             <ShareSetupLink search={search} />
-            <ChatGptLink />
             <p className="mt-4 text-[14.5px] text-text-muted">On a computer? Paste these into Claude Code. Free · No account.</p>
             <Install id="plugin-lines-phone" />
             <p className="mt-2 text-[14px] text-text-muted">Using Codex? <a href={rp('/rebrand/codex')} className="text-primary-light hover:underline">Set it up here →</a></p>
