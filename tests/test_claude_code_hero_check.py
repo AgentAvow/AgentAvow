@@ -168,3 +168,24 @@ def test_claude_code_page_sends_no_one_to_chatgpt():
     hero = page[page.index("{/* HERO */}"):page.index("{/* REAL RESULTS")]
     phone = hero[hero.index("{/* Phone: more to do right now"):]
     assert "<ShareSetupLink search={search} />" in phone
+
+
+def test_inline_check_offer_does_not_repeat_the_hero_phone_buttons():
+    """/claude-code and /codex phones already show "Email me the setup" / "Share the link"
+    in the hero, so the offer under an inline answer leaves its own out (2026-12-03).
+    Result pages render InstallOffer with the default and keep theirs."""
+    check = (REBRAND / "components" / "InlineCheck.tsx").read_text()
+    assert "phoneSetup={false}" in check
+    offer = (REBRAND / "components" / "InstallOffer.tsx").read_text()
+    assert "phoneSetup = true" in offer
+    assert offer.count("{phoneSetup ? (") == 2
+    result = (REBRAND / "components" / "ResultPage.tsx").read_text()
+    tag = result[result.index("<InstallOffer "):]
+    tag = tag[:tag.index("/>")]
+    assert "phoneSetup" not in tag
+    # The buttons the offer points at are really in each hero's phone block.
+    cc = (REBRAND / "pages" / "ClaudeCode.tsx").read_text()
+    assert "<EmailSetup search={search} share={false} />" in cc
+    codex = (REBRAND / "pages" / "Codex.tsx").read_text()
+    hero = codex[codex.index("{/* HERO */}"):codex.index("{/* THE THREE ANSWERS")]
+    assert hero.index("<InlineCheck ") < hero.index("<ShareSetupLink search={search} target={CODEX_SETUP} />")

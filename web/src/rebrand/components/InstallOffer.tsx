@@ -56,7 +56,7 @@ const CODEX_ON_ANSWER: Record<DecisionValue, string> = {
  * phone side shares the /codex link instead of "Email me the setup", whose email carries
  * the Claude Code lines.
  */
-export function InstallOffer({ kind, decision, placement = 'answer_offer', otherHref = '#next-steps', onCopied, onSelectionCopy, app = 'claude_code' }: {
+export function InstallOffer({ kind, decision, placement = 'answer_offer', otherHref = '#next-steps', onCopied, onSelectionCopy, app = 'claude_code', phoneSetup = true }: {
   kind: ResultKind
   decision: DecisionValue
   placement?: CtaPlacement
@@ -64,6 +64,10 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
   onCopied?: () => void
   onSelectionCopy?: () => void
   app?: PluginApp
+  /** Phones: show "Email me the setup" / "Share the link" here. The /claude-code and
+   * /codex heroes pass false: those buttons already sit in the hero, so the offer
+   * only points at them. Result pages keep the default. */
+  phoneSetup?: boolean
 }) {
   const { search } = useLocation()
   const other = (
@@ -91,8 +95,14 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
         {/* Phone: the plugin needs a computer, so send this page there. */}
         <div className="md:hidden">
           <h2 className="mt-1 text-[16px] font-bold tracking-tight">Get this check automatically in Codex.</h2>
-          <p className="mt-1 mb-2.5 text-[14px] text-text-muted">It installs on your computer. Send yourself this page:</p>
-          <ShareSetupLink search={search} target={CODEX_SETUP} placement={placement} />
+          {phoneSetup ? (
+            <>
+              <p className="mt-1 mb-2.5 text-[14px] text-text-muted">It installs on your computer. Send yourself this page:</p>
+              <ShareSetupLink search={search} target={CODEX_SETUP} placement={placement} />
+            </>
+          ) : (
+            <p className="mt-1 text-[14px] text-text-muted">It installs on your computer. Send yourself this page with &ldquo;Share the link&rdquo; below.</p>
+          )}
           <p className="mt-2.5 text-[13px] text-text-muted">Use ChatGPT or Claude Code? {other}</p>
         </div>
       </section>
@@ -119,8 +129,14 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
       {/* Phone: the plugin needs a computer, so send the setup there. */}
       <div className="md:hidden">
         <h2 className="mt-1 text-[16px] font-bold tracking-tight">Get this check automatically in Claude Code.</h2>
-        <p className="mt-1 mb-2.5 text-[14px] text-text-muted">It installs on your computer. We&apos;ll email you the two lines.</p>
-        <EmailSetup search={search} placement={placement} />
+        {phoneSetup ? (
+          <>
+            <p className="mt-1 mb-2.5 text-[14px] text-text-muted">It installs on your computer. We&apos;ll email you the two lines.</p>
+            <EmailSetup search={search} placement={placement} />
+          </>
+        ) : (
+          <p className="mt-1 text-[14px] text-text-muted">It installs on your computer. Email yourself the two lines from the top of this page.</p>
+        )}
         <p className="mt-2.5 text-[13px] text-text-muted">Use ChatGPT or Codex? {other}</p>
       </div>
     </section>
