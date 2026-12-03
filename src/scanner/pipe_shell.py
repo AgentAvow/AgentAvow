@@ -175,9 +175,11 @@ def _sentence(line: str, start: int, end: int) -> tuple[str, str]:
 # * an instruction to run later in the same sentence: "Avoid … unless setup fails, then
 #   run it", "Be careful not to run … twice; run it once now", "Don't run … unless …,
 #   then run it", "… is unsafe, but just run it".
+# Round 3: a hedge turns it around too ("You hardly need to avoid …", "There is
+# nothing to avoid: …"); "no reason to avoid" is the plain "no".
 _NEG_WORD_RE = re.compile(
     r"\b(?:not|no|never|cannot|(?:can|won|don|doesn|didn|needn|shouldn|mustn|wouldn|"
-    r"couldn|isn|aren)['’]?t|without)\b", re.IGNORECASE)
+    r"couldn|isn|aren)['’]?t|without|hardly|barely|scarcely|nothing)\b", re.IGNORECASE)
 _CLAUSE_BREAK_RE = re.compile(r"[,;:]|\s[-–—]\s")
 _RUN_LATER_RE = re.compile(
     r"\b(?:run|execute|pipe)\s+(?:it|this|that|them|the\s+(?:command|script|installer))\b"
@@ -409,3 +411,35 @@ def classify_line(line: str, pattern: re.Pattern[str], file_path: str) -> str:
         if _RANK[cls] > _RANK[worst]:
             worst = cls
     return worst
+
+
+# PowerShell: a download saved to a variable on one line and run on a later one
+# (`$c = (iwr …).Content` … `iex $c`). The pattern reads one line at a time, so the
+# scanner reads such an `iex` line joined to its assignment (:func:`stored_downloads`).
+_PS_ASSIGN_RE = re.compile(
+    r"""\$(\w+)\s*=\s*([^\n;]*)""")
+_PS_DOWNLOAD_RE = re.compile(
+    r"""\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b""", re.IGNORECASE)
+_PS_RUN_VAR_RE = re.compile(r"""\b(?:iex|Invoke-Expression)\s*\(?\s*\$(\w+)\b""", re.IGNORECASE)
+
+
+def stored_downloads(lines: list[str]) -> dict[int, str]:
+    """``{line index: joined text}`` for each line that runs (``iex`` /
+    ``Invoke-Expression``) a variable an EARLIER line set to a web download: the
+    assignment and that line, joined with ``;``, which the pipe-to-shell pattern's
+    same-line variable form matches. A later plain reassignment clears the variable."""
+    if not any(_PS_RUN_VAR_RE.search(ln) for ln in lines):
+        return {}
+    held: dict[str, str] = {}
+    out: dict[int, str] = {}
+    for idx, ln in enumerate(lines):
+        for m in _PS_RUN_VAR_RE.finditer(ln):
+            src = held.get(m.group(1).lower())
+            if src is not None and idx not in out:
+                out[idx] = f"{src}; {ln}"
+        for m in _PS_ASSIGN_RE.finditer(ln):
+            if _PS_DOWNLOAD_RE.search(m.group(2)):
+                held[m.group(1).lower()] = m.group(0).rstrip()
+            else:
+                held.pop(m.group(1).lower(), None)
+    return out

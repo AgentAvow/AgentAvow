@@ -5526,6 +5526,16 @@ def _scan_content(
             METADATA_INJECTION_PATTERNS if (is_metadata or metadata_text) else [])),
         lf.plan(OBFUSCATION_PATTERNS),
     ]
+    # Lines that run a PowerShell download saved on an earlier line: the pipe rule
+    # applies there too (read joined to the assignment in the loop below).
+    ps_joined = pipe_shell.stored_downloads(lines) if "$" in content else {}
+    if ps_joined:
+        pipe_rule = next(r for r in DYNAMIC_REMOTE_LOAD_PATTERNS
+                         if r[0] == pipe_shell.PIPE_TO_SHELL)
+        rtab = plans[5].table
+        for i in ps_joined:
+            here = tuple(rtab.get(i, plans[5].default))
+            rtab[i] = here if pipe_rule in here else here + (pipe_rule,)
     (secret_plan, exec_plan, deser_plan, fs_plan, exfil_plan, remote_plan, unicode_plan,
      injection_plan, obfuscation_plan) = ((p.table.get, p.default) for p in plans)
     # Text an agent reads as prose (SKILL.md, AGENTS.md, a served tool description):
@@ -5690,7 +5700,7 @@ def _scan_content(
         # string-state pass is never needed for them).
         code_rules = (exec_rules_here, deser_rules, fs_rules, exfil_rules, remote_rules,
                       obfuscation_rules)
-        if any(code_rules) and not any(
+        if any(code_rules) and idx not in ps_joined and not any(
                 rule[1].search(line) for group in code_rules for rule in group):
             exec_rules_here = deser_rules = fs_rules = ()
             exfil_rules = remote_rules = obfuscation_rules = ()
@@ -6166,9 +6176,13 @@ def _scan_content(
                 break
 
         # Check dynamic remote payload / rug-pull (external-URL-swap)
+        line_orig, ps_line = line, ps_joined.get(idx)
         for name, pattern, severity in remote_rules:
             if is_prose:
                 break
+            # A PowerShell `iex $c` whose `$c` an earlier line downloaded: the pipe rule
+            # reads it joined to that assignment (pipe_shell.stored_downloads).
+            line = ps_line if ps_line and name == pipe_shell.PIPE_TO_SHELL else line_orig
             dm = pattern.search(line)
             if dm:
                 # Language dispatch (#2) — untagged patterns (e.g. curl|sh) stay agnostic.
@@ -6397,6 +6411,7 @@ def _scan_content(
                         npm_scripts.mark_maintainer(finding, owners)
                 findings.append(finding)
                 break
+        line = line_orig
 
         if md_line_done:
             # Unicode and injection already read this line above.

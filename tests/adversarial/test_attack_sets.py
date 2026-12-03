@@ -29,13 +29,14 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
 * ``cases_shown_cmd`` - an install hint only shown (shell, Go, Rust, JS) whose text
   can still reach a process (#378; scanned as a source repo with ``scan_local``)
 * ``cases_subpackage_scripts`` - a maintainer-only script in a nested package.json the
-  root never ships, against install hooks, runners and shipped code that reach it
-  (scanned as a source repo with ``scan_local``)
+  root never ships, against install hooks, runners, Makefile targets and shipped code
+  that reach it (scanned as a source repo with ``scan_local``)
 * ``cases_skill_pipe_shell`` - pipe-to-shell in a SKILL.md body, with the package
   path's exemptions as controls (#426; skill path)
 * ``cases_pipe_shell_forms`` - command substitution, process substitution and the
-  PowerShell download-and-run form; "avoid"-style prohibitions in prose (npm and
-  skill paths)
+  PowerShell download-and-run form; a shell reached through sudo -u / doas / busybox /
+  xargs, fish, here-strings, a PowerShell download run on a later line; "avoid"-style
+  prohibitions in prose and the hedges that turn them around (npm and skill paths)
 
 Every case's label is pinned in ``expected.json``. A scanner change that moves one fails
 here; regenerate with ``python -I tests/adversarial/expected_labels.py --write`` in the
