@@ -9904,6 +9904,18 @@ async def scan_skill(owner: str, repo: str, skill: str | None = None) -> ScanRes
 # A skill's SKILL.md plus at most this many referenced / in-directory files are read.
 _SKILL_MAX_FILES = 39
 
+# Extensionless files a skill keeps that are documents, not scripts: not fetched.
+_SKILL_DOC_NAMES = frozenset({
+    "license", "licence", "copying", "notice", "authors", "contributors", "changelog",
+    "readme", "codeowners", "version", "patents", "maintainers"})
+
+
+def _skill_extensionless(base: str) -> bool:
+    """A file with no extension in a skill's folder (``scripts/setup``, ``bin/run``):
+    fetched, and graded as a script when it starts with a shebang and as both prose and
+    script otherwise (``skill_scan.grading_keys``, the server-skill rule)."""
+    return bool(base) and "." not in base and base not in _SKILL_DOC_NAMES
+
 
 async def _grade_skill_at(
     owner: str, repo: str, token: str | None, ref: str | None, blobs: list[str],
@@ -9928,7 +9940,8 @@ async def _grade_skill_at(
             if skill_dir and not (p == skill_md_path or p.startswith(skill_dir + "/")):
                 return False
             base = p.rsplit("/", 1)[-1].lower()
-            return (p.lower().endswith((".md",) + script_ext)) or base in hook_names
+            return ((p.lower().endswith((".md",) + script_ext)) or base in hook_names
+                    or _skill_extensionless(base))
 
         # Fetch SKILL.md FIRST so we can follow its references (progressive
         # disclosure): a deep referenced file is exactly where injection hides.
