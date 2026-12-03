@@ -407,10 +407,11 @@ if $FRONTEND; then
   step "Re-signing the AI catalog (/.well-known/ai-catalog.json)"
   REFRESH_CMD="~/${PROJECT_DIR}/scripts/refresh_ai_catalog.sh"
   if $DRY_RUN; then
-    echo "    Would run: ${REFRESH_CMD}"
+    echo "    Would run: ${REFRESH_CMD} (on the host, up to 300 seconds)"
   else
     REFRESH_LOG="$(mktemp -t ai-catalog-refresh.XXXXXX)"
-    if remote "$REFRESH_CMD" > "$REFRESH_LOG" 2>&1 && grep -q '^VERIFIED' "$REFRESH_LOG"; then
+    # timeout runs on the host (Linux coreutils), so a slow self-scan can't hold the deploy.
+    if remote "timeout 300 $REFRESH_CMD" > "$REFRESH_LOG" 2>&1 && grep -q '^VERIFIED' "$REFRESH_LOG"; then
       ok "Catalog re-signed and verified"
       grep -E 'signed by|refreshed ' "$REFRESH_LOG" | while IFS= read -r line; do
         echo "    $line"
