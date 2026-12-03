@@ -178,7 +178,7 @@ def test_inline_check_offer_does_not_repeat_the_hero_phone_buttons():
     assert "phoneSetup={false}" in check
     offer = (REBRAND / "components" / "InstallOffer.tsx").read_text()
     assert "phoneSetup = true" in offer
-    assert offer.count("{phoneSetup ? (") == 2
+    assert offer.count("{phoneSetup ? (") == 3  # codex hero, result pages, claude-code hero
     result = (REBRAND / "components" / "ResultPage.tsx").read_text()
     tag = result[result.index("<InstallOffer "):]
     tag = tag[:tag.index("/>")]
