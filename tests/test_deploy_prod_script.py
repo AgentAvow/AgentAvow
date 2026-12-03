@@ -105,6 +105,8 @@ def test_one_deploy_at_a_time(tmp_path):
     assert "if mkdir ${DEPLOY_LOCK}" in block
     assert "BUSY*) fail" in block
     assert "-mmin +30" in block
-    assert "trap 'remote \"rm -rf ${DEPLOY_LOCK}\"" in block
+    # Only this run's token releases the lock; stale takeover renames first (atomic).
+    assert "DEPLOY_TOKEN=" in block and "= \\\"${DEPLOY_TOKEN}\\\" ] && rm -rf ${DEPLOY_LOCK}" in block
+    assert "mv ${DEPLOY_LOCK} ${DEPLOY_LOCK}.stale." in block
     out = _dry_run(tmp_path)
     assert "Would take the deploy lock" in out

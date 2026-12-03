@@ -181,20 +181,25 @@ fi
 # The lock is a directory on the host (mkdir is atomic), so it holds across machines.
 # A lock older than 30 minutes is treated as left over from a deploy that died.
 DEPLOY_LOCK="~/.agentavow-deploy.lock"
+# A per-run token, so this run only ever releases its own lock.
+DEPLOY_TOKEN="$(date -u +%Y%m%dT%H%M%SZ)-$(hostname -s 2>/dev/null || echo local)-$$"
 if $DRY_RUN; then
   echo "    Would take the deploy lock ${DEPLOY_LOCK} on the host (refuses if another deploy holds it)"
 else
-  LOCK_RESULT="$(remote "if mkdir ${DEPLOY_LOCK} 2>/dev/null; then echo \"\$(date -u +%FT%TZ) \$(hostname)\" > ${DEPLOY_LOCK}/owner; echo TAKEN; \
-elif [ -n \"\$(find ${DEPLOY_LOCK} -maxdepth 0 -mmin +30 2>/dev/null)\" ]; then rm -rf ${DEPLOY_LOCK} && mkdir ${DEPLOY_LOCK} && echo \"\$(date -u +%FT%TZ) \$(hostname)\" > ${DEPLOY_LOCK}/owner && echo STALE_TAKEN; \
+  # Stale takeover renames the old lock first (mv is atomic), so two deploys that both
+  # see a stale lock can't both take it: only one rename wins, the other then reads BUSY.
+  LOCK_RESULT="$(remote "if mkdir ${DEPLOY_LOCK} 2>/dev/null; then echo ${DEPLOY_TOKEN} > ${DEPLOY_LOCK}/owner; echo TAKEN; \
+elif [ -n \"\$(find ${DEPLOY_LOCK} -maxdepth 0 -mmin +30 2>/dev/null)\" ] && mv ${DEPLOY_LOCK} ${DEPLOY_LOCK}.stale.\$\$ 2>/dev/null && mkdir ${DEPLOY_LOCK} 2>/dev/null; then rm -rf ${DEPLOY_LOCK}.stale.\$\$; echo ${DEPLOY_TOKEN} > ${DEPLOY_LOCK}/owner; echo STALE_TAKEN; \
 else echo \"BUSY \$(cat ${DEPLOY_LOCK}/owner 2>/dev/null)\"; fi" 2>/dev/null || echo "ERROR")"
   case "$LOCK_RESULT" in
     TAKEN*) ok "Took the deploy lock" ;;
     STALE_TAKEN*) warn "Cleared a deploy lock older than 30 minutes and took it" ;;
-    BUSY*) fail "Another deploy is running (lock taken ${LOCK_RESULT#BUSY }). Wait for it to finish, then run this again." ;;
+    BUSY*) fail "Another deploy is running (lock: ${LOCK_RESULT#BUSY }). Wait for it to finish, then run this again." ;;
     *) fail "Couldn't take the deploy lock on the host (${LOCK_RESULT}). Nothing was changed." ;;
   esac
-  # Release it however this script ends: success, fail(), or Ctrl-C.
-  trap 'remote "rm -rf ${DEPLOY_LOCK}" >/dev/null 2>&1 || true' EXIT
+  # Release it however this script ends (success, fail(), Ctrl-C), but only if it's
+  # still ours: a newer deploy may have taken over a lock this run held too long.
+  trap 'remote "[ \"\$(cat ${DEPLOY_LOCK}/owner 2>/dev/null)\" = \"${DEPLOY_TOKEN}\" ] && rm -rf ${DEPLOY_LOCK}" >/dev/null 2>&1 || true' EXIT
 fi
 
 # --- Step 2: Git pull ---
