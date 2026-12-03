@@ -5388,6 +5388,9 @@ def restore_rule_examples(findings: list, texts: dict[str, str]) -> list:
     return findings
 
 
+_SKILL_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
+
+
 def _skill_md_unicode_severity(name: str, line: str, severity: str) -> str:
     """The severity of a hidden-Unicode hit on a SKILL.md line: at least high; critical
     for Tags-block text or a run of zero-width characters (hidden text)."""
@@ -6706,6 +6709,25 @@ def _scan_content(
         ))
     findings.extend(f for f in skill_directive_findings
                     if not _is_allowlisted(file_path, f.name, allowlist))
+    if is_skill_md:
+        # Hidden text the engine's per-character rules miss (skill_prose.hidden_text);
+        # one hidden-Unicode finding per line, the highest.
+        from src.scanner.skill_prose import hidden_text
+        for line_no, rule_name, sev in hidden_text(lines):
+            if not _is_allowlisted(file_path, rule_name, allowlist):
+                findings.append(Finding(
+                    category="hidden_unicode", name=rule_name, severity=sev,
+                    file_path=file_path, line_number=line_no,
+                    snippet=lines[line_no - 1].strip()[:120]))
+        top: dict[int, Finding] = {}
+        for f in findings:
+            if f.category == "hidden_unicode":
+                cur = top.get(f.line_number)
+                if cur is None or _SKILL_SEV_RANK.get(f.severity, 0) > _SKILL_SEV_RANK.get(
+                        cur.severity, 0):
+                    top[f.line_number] = f
+        findings = [f for f in findings
+                    if f.category != "hidden_unicode" or top.get(f.line_number) is f]
 
     # A suppressed line that fell through (it matched a critical/high PATTERN) but
     # classified as a capability or a low/medium is what the suppression was for.

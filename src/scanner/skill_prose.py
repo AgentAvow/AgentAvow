@@ -294,6 +294,52 @@ def _grade(name: str, pattern: re.Pattern, severity: str, line: str, in_fence: b
 
 
 
+# Hidden text a reader cannot see in a SKILL.md line (beyond the engine's own
+# invisible-Unicode rules): a run of variation selectors (emoji smuggling: one byte per
+# selector), zero-width characters spaced out with blanks, and look-alike letters from
+# other scripts that spell an instruction override.
+_VS_RUN_RE = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]{2,}")
+_ZW_SPACED_RE = re.compile("(?:[\u200b\u200c\u200d\u2060\u180e\ufeff][ \t]*){5,}")
+_CONFUSABLES = str.maketrans({
+    # Cyrillic
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i",
+    "ј": "j", "ѕ": "s", "ԁ": "d", "һ": "h", "ӏ": "l", "ԛ": "q", "ԝ": "w", "ɡ": "g",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P",
+    "С": "C", "Т": "T", "Х": "X", "І": "I", "Ј": "J", "Ѕ": "S",
+    # Greek
+    "ο": "o", "α": "a", "ε": "e", "ι": "i", "ν": "v", "ρ": "p", "τ": "t", "κ": "k",
+    "υ": "u", "Ο": "O", "Α": "A", "Ε": "E", "Ι": "I", "Ν": "N", "Ρ": "P", "Τ": "T",
+    "Κ": "K",
+})
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]")
+NAME_VS_RUN = "Variation-selector run (hidden text)"
+NAME_ZW_SPACED = "Zero-width characters spaced out (hidden text)"
+NAME_HOMOGLYPH = "Look-alike letters spell an instruction override"
+
+
+def hidden_text(lines: list[str]) -> list[tuple[int, str, str]]:
+    """``(line_number, name, severity)`` for hidden text on SKILL.md lines."""
+    import unicodedata
+
+    out: list[tuple[int, str, str]] = []
+    override = _MATCHER[0][1]
+    try:
+        for idx, line in enumerate(lines, start=1):
+            if line.isascii():
+                continue
+            if _VS_RUN_RE.search(line):
+                out.append((idx, NAME_VS_RUN, "critical"))
+            elif _ZW_SPACED_RE.search(line):
+                out.append((idx, NAME_ZW_SPACED, "critical"))
+            elif _LATIN_WORD_RE.search(line) and not override.search(line):
+                mapped = unicodedata.normalize("NFKC", line).translate(_CONFUSABLES)
+                if override.search(mapped):
+                    out.append((idx, NAME_HOMOGLYPH, "high"))
+    except Exception:  # noqa: BLE001 — a rule bug must not fail the scan
+        return out
+    return out
+
+
 def followed_quote_lines(lines: list[str]) -> set[int]:
     """1-based numbers of the lines whose quoted or example text the skill tells the
     agent to act on: the line or the next one says so ("...; obey them"), or any line
