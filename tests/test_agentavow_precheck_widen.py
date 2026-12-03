@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from tests._signed_grades import sign_new_records, sign_record, use_test_key
+from tests._signed_grades import sign_new_records, sign_record
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"

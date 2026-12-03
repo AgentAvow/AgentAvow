@@ -10,7 +10,7 @@ import pathlib
 
 import pytest
 
-from tests._signed_grades import sign_new_records, sign_record, use_test_key
+from tests._signed_grades import sign_new_records
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins" / "agentavow-trust" / "scripts" / "agentavow_pre_install.py"

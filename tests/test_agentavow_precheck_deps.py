@@ -8,12 +8,12 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import time
 import pathlib
+import time
 
 import pytest
 
-from tests._signed_grades import sign_new_records, sign_record, use_test_key
+from tests._signed_grades import sign_new_records, sign_record
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins" / "agentavow-trust" / "scripts" / "agentavow_precheck.py"
