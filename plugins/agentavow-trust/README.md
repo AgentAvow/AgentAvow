@@ -160,13 +160,34 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   both a terminal). Run from Claude's Bash tool, a pipe or a file, it refuses and
   prints no code, so Claude can't fetch the code this way either. A name with no grade
   on file is an error; use the name from the refusal.
-- As a second check, if Claude tries to run a command that names AgentAvow's folder
-  `~/.cache/agentavow` (or a file in it), or to write into that folder, the
-  install-time hook asks you first, and so does the gate for an MCP tool call that
-  names it. A Claude command that runs `--allow-line` asks too. A different folder that
-  happens to be named AgentAvow, such as a checkout of this repo or the plugin's own
-  install folder, does not count, and neither does a word that only contains "allow"
-  (such as "shallow") in a command about another cache folder.
+- As a second check, the install-time hook asks you first before Claude writes into
+  AgentAvow's folder `~/.cache/agentavow`, or runs a command that:
+  - names that folder as a path (`~`, `$HOME`, `XDG_CACHE_HOME`, quotes or backslashes
+    inside a word, symlinks), or one of its files by name (`allowed-servers.txt`,
+    `allow.key`, `scanned.json`, `gate-denied.json`), or runs `--allow-line`;
+  - puts a glob, a variable or a substitution right under `.cache`, a name starting
+    with "allow" in a path under `.cache`, or a glob that could match one of those file
+    names next to a `.cache` path;
+  - uses the name AgentAvow next to a `.cache` path, either after a `cd` or `pushd` into
+    a `.cache` folder, or as a path or string piece (`agentavow/...`, or quoted);
+  - runs with Claude's working directory inside that folder (any command), or in
+    `~/.cache` with a relative path that reaches it (`agentavow/...`, `agentavow`, or a
+    glob such as `agent*` or `*`);
+  - otherwise names a `.cache` path (`~/.cache`, `$HOME/.cache`, `$XDG_CACHE_HOME`) and
+    the bare name AgentAvow anywhere in the same command (`tar -C ~/.cache ... agentavow`,
+    `~/.cache/{agentavow,pip}`, `find ~/.cache -name agentavow`), unless the name is only
+    printed text: the body of a here-document fed to a command that is not a shell or
+    interpreter (`cat > note <<EOF`), or the words of `echo` / `printf`. A `$(...)` or
+    backtick substitution inside those words still runs, so it is checked, and so is a
+    here-document fed to `sh`, `bash`, `python3` and the like (`bash <<EOF`,
+    `cat <<EOF | sh`).
+
+  The gate asks too for an MCP tool call that names the folder or a file. This is a
+  string check, so a command that builds the name some other way can still get past
+  it; an allow line Claude writes lacks your code and allows nothing anyway. Words in
+  prose do not ask: the name AgentAvow in a status note or an `echo`, "allowed" or "scanned" in a note about
+  something else, and a different folder that happens to be named AgentAvow, such as
+  a checkout of this repo or the plugin's own install folder.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
