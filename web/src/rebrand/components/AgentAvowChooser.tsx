@@ -2,6 +2,7 @@ import { useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
 import { rp } from '../basePath'
 import { trackListing } from '../lib/listings'
+import { trackCta } from '../../lib/analytics'
 import { AGENTAVOW_PATHS, readPathPick, savePathPick, type PathLink } from '../lib/agentavowPaths'
 
 /**
@@ -35,6 +36,9 @@ function PathAction({ link }: { link: PathLink }) {
   )
 }
 
+/** The paths whose snippet installs an AgentAvow plugin (Claude Code, Codex). */
+const PLUGIN_PATHS = new Set(['claude-code', 'codex'])
+
 // The remembered pick, read as an external store: null on the server and in the
 // prerendered HTML, the saved key once the page runs in a browser.
 const PICK_EVENT = 'agentavow-path-pick'
@@ -57,7 +61,11 @@ export function AgentAvowChooser({ dnc = false }: { dnc?: boolean }) {
   const p = AGENTAVOW_PATHS.find((x) => x.key === pick) ?? AGENTAVOW_PATHS[0]
   const copy = () => {
     if (!p.snippet) return
-    try { void navigator.clipboard?.writeText(p.snippet) } catch { /* no clipboard */ }
+    // The plugin paths' commands count as copy_plugin_cmd, like /claude-code and /codex.
+    const counted = PLUGIN_PATHS.has(p.key)
+    try {
+      navigator.clipboard?.writeText(p.snippet).then(() => { if (counted) trackCta('copy_plugin_cmd', 'next_steps') }, () => { /* blocked */ })
+    } catch { /* no clipboard */ }
     setCopied(true); setTimeout(() => setCopied(false), 1400)
   }
   return (

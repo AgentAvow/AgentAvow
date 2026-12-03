@@ -217,7 +217,7 @@ async def test_scan_mcp_signs_the_observation(monkeypatch):
             "tool_digests": result.tool_digests,
             "tool_manifest_digest": result.tool_manifest_digest,
             "mcp_observation": result.mcp_observation, "recommended_limits": {}}
-    payload = _build_scan_payload("mcp:https://x.example/mcp", data)
+    payload = _build_scan_payload("mcp:https://x.example/mcp", data, behavioral=None)
     assert payload["scan"]["observation"]["observationId"] == obs["observationId"]
     assert payload["scan"]["observation"]["toolManifestDigest"] == \
         payload["scan"]["toolManifestDigest"]

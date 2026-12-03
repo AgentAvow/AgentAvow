@@ -16,6 +16,23 @@ The scan response includes a `jws` field: a compact JWS whose payload is the can
 (JCS) canonical form of that object, so a verifier can re-serialize and compare byte-for-byte. The header
 carries a `kid` (key id, e.g. `agentgraph-security-v1`) identifying the signing key.
 
+The decision is signed too, so a client can verify the decision itself, not just the score. The `scan`
+block of a public scan attestation carries:
+
+| Member | Meaning |
+|---|---|
+| `scan.decision` | `safe`, `review` or `do_not_connect`: the same value as the response's `decision` |
+| `scan.decisionLabel` | the phrase for it: "Safe to connect", "Review before you connect" or "Do not connect" |
+| `scan.decisionFinal` | `false` while the sandbox run is still pending (the response's `decision_final`) |
+| `scan.decisionReason` | the one condition behind the decision (the response's `decision_reason`) |
+| `scan.verdict` | `safe` or `needs_review` (the response's `verdict`) |
+| `scan.targetId` | what was scanned, in the form a client keys its stored result on: the normalized endpoint URL for a live MCP server (scheme, host[:port] and path), `<registry>:<name>` for a package, plus `==<version>` when a release was pinned; a container image keeps its reference form (`docker:<name>@sha256:<digest>`); else `subject.id` |
+| `scan.issuedAt` | when the attestation was signed (equal to the top-level `issuedAt`) |
+
+The response's plaintext `decision`, `decision_final`, `decision_reason` and `verdict` fields stay as they
+were. Attestations signed before these members existed lack them; treat a missing `scan.decision` as
+unverified, not as safe.
+
 ## The public keys (JWKS)
 
 Fetch the JSON Web Key Set once and cache it:
@@ -47,10 +64,13 @@ to the key that signed a scan.
 
 The keys are not rotated on a schedule. A key changes only when it is retired on purpose or compromised.
 
-- **Planned change.** We announce it at least 30 days ahead and publish the new key in the JWKS and both DID
-  documents, beside the old one, for that whole period. A retired key stays in the JWKS, so attestations it
-  signed still verify.
-- **Compromise.** We remove the key at once and post a notice on this page and in the repository.
+- **Planned change.** We announce it at least 30 days ahead on this page and in the repository, with the new
+  key's RFC 7638 thumbprint. Each role (scan attestations, trust-score envelopes, the catalog) has one key at
+  a time under a fixed `kid` (plus the scan key's thumbprint `kid`), so on the day of the change the new key
+  replaces the old one under the same `kid`; tell them apart by thumbprint. The retired key's public JWK and thumbprint stay on this page and in
+  the repository, so attestations it signed can still be checked.
+- **Compromise.** We add the key to the revocation list below, with the time the revocation takes effect,
+  remove it from the JWKS at once, and post a notice on this page and in the repository.
 
 The JWKS and the DID documents are served from our own domains, so a verifier that trusts only them also
 trusts whoever controls those domains. To check a key against a second source, compare its RFC 7638
@@ -63,6 +83,54 @@ on GitHub, a separate origin, and any change to the list shows in its history.
 | `agentgraph-security-v1` | Ed25519, scan attestations and behavioral observations | `6U8Zqv4KpmzaI_MMt0-72wwKx7p72zvQdULYhS3uUWQ` |
 | `trust-v2-2026` | Ed25519, trust-score envelopes | `xr4BogLMhNgo-RysVqQcjPCyfhXmtexql0Enihmi4e4` |
 | `catalog-es256-v1` | P-256, signed AI catalog | `dzj8bdIChCQ-S1i7jI81Kcjh3p0kJuFII1tO3e9FrwA` |
+
+### The revocation list
+
+A verifier that pins a key never needs the JWKS again, so removing a key from the JWKS does not reach it.
+The signed revocation list does:
+
+```
+GET https://agentavow.com/.well-known/key-revocations.json
+```
+
+It returns `jws`, a compact JWS (`EdDSA`) over the RFC 8785 bytes of the list, and `payload`, an unsigned
+copy for reading. The list gives:
+
+- `type` (`agentavow-key-revocations-v1`) and `issuer` (`did:web:agentgraph.co`).
+- `keysCovered`: every key in the JWKS, and every key ever revoked, by `kid` and RFC 7638 thumbprint.
+- `revocations`: each revoked key with its `kid`, `thumbprint`, `effectiveFrom`, `reason` and a link to the
+  public `notice`.
+- `issuedAt`, the time the list was served, and `nextUpdate`, one day later.
+
+To check it:
+
+1. Verify the JWS with a key you already trust, chosen by its RFC 7638 thumbprint, not by the header `kid`
+   alone. The list is signed under the `kid` `agentgraph-security-v1`, and a replacement scan key would
+   reuse that name with a different key.
+2. Read the list decoded from the JWS, not the unsigned copy. Accept it only if `type` and `issuer` are the
+   values above.
+3. Reject a list whose `issuedAt` is earlier than the last one you accepted. Once `nextUpdate` has passed,
+   treat the list you hold as stale and fetch it again before you rely on a pinned key.
+4. Entries are only ever added. Once you have seen a validly signed revocation, keep it, even if a later
+   list leaves it out.
+
+A covered key with no entry in `revocations` was not revoked in the record that was live when the list was
+served. A key missing from `keysCovered` is one the list says nothing about.
+
+If the scan key itself is compromised, we publish its revocation while that key is still the one signing,
+so lists carrying the revocation are signed by the key you pinned. We keep that list live for at least two
+days, so a verifier that fetches once a day sees it, and post the notice on this page and in the repository
+(`src/key_revocations.py`). Only then do we change the key. Attestations issued in those two days are still
+signed by the revoked key, so they count as revoked too. Later lists are signed by the new key under the same
+`kid`; its thumbprint is added to the table above and to the repository before the swap, so check the new
+thumbprint against both before you accept it.
+
+Limits. The list is signed with the scan key, so whoever stole that key could sign a list that leaves it out;
+they would still have to serve it to you in place of ours, and a revocation you have already seen stays
+revoked. The record behind the list is kept in the public repository (`src/key_revocations.py`), a second
+origin with its own history. Our attestations carry their own `issued_at`, not a timestamp from an outside
+authority, so `effectiveFrom` cannot show that a given signature was made before a compromise: treat every
+signature under a revoked key as revoked.
 
 ### The signed catalog
 
@@ -136,6 +204,23 @@ A consumer holding the server's `tools/list` recomputes the digest of the tool i
 to us, and compares it with the signed one. A mismatch means the definition changed after the check — the
 per-tool rug-pull — even if a fresh scan of the code would still come back clean. `annotations` is inside the
 digest on purpose: a flipped `readOnlyHint` or `destructiveHint` is the cheapest redefinition.
+
+### Skills a server ships
+
+When a live MCP server ships skills (the `io.modelcontextprotocol/skills` extension), the `scan` block also
+pins them, beside the tool digests and separate from them (`toolManifestDigest` never covers a skill):
+
+- `scan.skillDigests` — one digest per listed skill, keyed `skill:<uri>`. Each is `sha256:` over the RFC 8785
+  canonical bytes of `{"profile": "agentavow.mcp-skill-manifest.v1", "skill": {…}}`, where the skill is the
+  `skills/list` entry restricted to `uri`, `name`, `title`, `description`, `frontmatter` and its `resources`
+  manifest (each file's `uri`, `digest` and `size`, sorted by `uri`; `"dynamic"` kept as is).
+- `scan.skillManifestDigest` — one digest over `skillDigests`: every skill the server ships in one value.
+
+The digest is over the server's own manifest, the same URIs, sha256 digests and sizes an agent host binds its
+approval to, so a changed, added or removed file moves it. Both fields are absent when the server lists no
+skills, or when its skill list could not be read in full. The derivation and test cases, positive and negative,
+are published as
+[skill-manifest-digest-vectors-v0](https://github.com/AgentAvow/AgentAvow/tree/main/docs/standards/skill-manifest-digest-vectors-v0).
 
 The exact derivation, the key-encoding rules for unusual tool names, a pinned real attestation with the
 `tools/list` it was computed from, and six test cases (match, unknown tool, drift, wrong server, expiry,

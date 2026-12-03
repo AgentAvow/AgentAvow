@@ -27,7 +27,7 @@ def _result_data():
 
 
 def test_github_repo_keeps_its_subject_id():
-    subject = _build_scan_payload("github/github-mcp-server", _result_data())["subject"]
+    subject = _build_scan_payload("github/github-mcp-server", _result_data(), behavioral=None)["subject"]
     assert subject == {
         "id": "github:github/github-mcp-server", "repo": "github/github-mcp-server"}
 
@@ -43,7 +43,7 @@ def test_github_repo_keeps_its_subject_id():
     "mcp:https://mcp.example.com/mcp",
 ])
 def test_surfaced_coordinate_is_not_relabelled_as_github(coordinate):
-    subject = _build_scan_payload(coordinate, _result_data())["subject"]
+    subject = _build_scan_payload(coordinate, _result_data(), behavioral=None)["subject"]
     assert subject["id"] == coordinate
     assert subject["repo"] == coordinate
 

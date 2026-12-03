@@ -1044,6 +1044,32 @@ class McpSession:
         more.add(method)  # page cap reached
         return items
 
+    async def read_resource(self, uri: str, *, limit: int, timeout: float) -> tuple:
+        """One ``resources/read``, reading at most ``limit`` bytes of the response.
+        Returns ``(status, result)``: ``("read", result dict)``, ``("too_large", None)``,
+        ``("timeout", None)`` or ``("failed", None)``. Never raises."""
+        import asyncio
+        try:
+            resp = await asyncio.wait_for(
+                _post_capped(
+                    self._client, self._url, limit=limit, headers=self._headers,
+                    timeout=timeout,
+                    json=_rpc("resources/read", {"uri": uri}, rid=self._next_id())),
+                timeout=timeout)
+        except ResponseTooLargeError:
+            return "too_large", None
+        except asyncio.TimeoutError:
+            return "timeout", None
+        except Exception:  # noqa: BLE001 — a failed read is an observation
+            return "failed", None
+        if resp.status_code >= 400:
+            return "failed", None
+        doc = _parse_jsonrpc_body(resp.text)
+        result = doc.get("result") if isinstance(doc, dict) else None
+        if not isinstance(result, dict):
+            return "failed", None
+        return "read", result
+
     async def call_tool(self, name: str, arguments: dict, *, timeout: float) -> dict:
         """One ``tools/call``. Returns ``{ok, is_error, result, error, status}`` — ``ok``
         is "a JSON-RPC result arrived"; ``is_error`` is the MCP ``isError`` flag;
@@ -1182,8 +1208,19 @@ async def fetch_mcp_tools(endpoint_url: str) -> dict | McpFetchFailure | None:
             finished = now_ms()
             resources = await session.list("resources/list", "resources")
             prompts = await session.list("prompts/list", "prompts")
-            too_large = set(getattr(session, "list_too_large", set()))
-            if not tools and not resources and not prompts and not too_large:
+            # Skills the server ships (extension io.modelcontextprotocol/skills): only
+            # when initialize declared it, so other servers see the same calls as before.
+            from src.scanner.mcp_skills import fetch_server_skills, server_declares_skills
+            skills = None
+            if server_declares_skills(session.capabilities):
+                try:
+                    skills = await fetch_server_skills(session)
+                except Exception:  # noqa: BLE001 — fail-open, disclosed as unread
+                    skills = {"skills": [], "reads": {}, "list_unread": True}
+            # An oversized skills/list is reported by the skills gap, not as a list.
+            too_large = set(getattr(session, "list_too_large", set())) - {"skills/list"}
+            if (not tools and not resources and not prompts and not too_large
+                    and not (skills and skills.get("skills"))):
                 return None
             view = None
             if tools:
@@ -1195,6 +1232,8 @@ async def fetch_mcp_tools(endpoint_url: str) -> dict | McpFetchFailure | None:
                 "tools": tools, "resources": resources, "prompts": prompts,
                 "server_info": session.server_info, "client_view": view,
             }
+            if skills is not None:
+                out["skills"] = skills
             # Coverage disclosure: tools/list failed (graded on resources/prompts
             # only), or the server paged its tool list and only part of it was read (a
             # later page failed or was too large, a cursor repeated, or the page cap was

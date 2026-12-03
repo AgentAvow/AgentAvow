@@ -1,8 +1,7 @@
 import { useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { rp } from '../basePath'
-import { unsupportedRepoHost, unsupportedRepoHostMessage } from '../lib/unsupportedHost'
-import { parseErc8004 } from '../lib/erc8004'
+import { routeCheckInput } from '../lib/checkRoute'
 import { NoticeText } from '../components/NoticeText'
 import { motion, useReducedMotion } from 'framer-motion'
 import { useQuery } from '@tanstack/react-query'
@@ -79,20 +78,6 @@ function HeroSeal() {
       />
     </motion.svg>
   )
-}
-
-/**
- * A pasted link with no scheme ("npmjs.com/package/x", "mcp.example.com/mcp") gets
- * https:// so it routes like the full URL. GitHub user and org names can't contain a
- * dot, so a first segment with one is a host, not an owner/repo.
- */
-function withScheme(v: string): string {
-  if (/^[a-z][\w+.-]*:/i.test(v)) return v
-  const host = v.split('/')[0]
-  const dots = (host.match(/\./g) ?? []).length
-  if (!/^[\w-]+(\.[\w-]+)+(:\d+)?$/.test(host) || !/\.[a-z]{2,}(:\d+)?$/i.test(host)) return v
-  if (v.includes('/') || dots >= 2) return `https://${v}`
-  return v
 }
 
 const SEG_STYLE: Record<Tab, string> = {
@@ -222,59 +207,15 @@ export default function RebrandHome() {
   const walletAd = isWalletKeyAd(search)
   const hint = useRotatingPlaceholder(CHECK_HINTS)
   const runCheck = (input: string) => {
-    const v = withScheme(input.trim())
+    const v = input.trim()
     if (v) {
       trackEvent('guest_cta_click', currentPath(), 'check_a_tool')
       trackCheckSubmit()
     }
     setNotice(null)
-    // A repo host we know but can't read yet: say so instead of scanning the same-named GitHub repo.
-    const host = unsupportedRepoHost(v)
-    if (host) { setNotice(unsupportedRepoHostMessage(host)); return }
-    // ERC-8004 agent on chain: `erc8004:base:1234`.
-    const erc = parseErc8004(v)
-    if (erc) { navigate(rp(`/rebrand/check/erc8004/${erc.chain}/${erc.agentId}`)); return }
-    // Live MCP server: `mcp:https://…`.
-    const mcp = v.match(/^mcp\s*:\s*(https?:\/\/.+)$/i)
-    if (mcp) { navigate(rp('/rebrand/check/mcp') + '?endpoint=' + encodeURIComponent(mcp[1].trim())); return }
-    // A2A Agent Card: `a2a:https://…`, or a pasted URL to a well-known card path.
-    const a2a = v.match(/^a2a\s*:\s*(https?:\/\/.+)$/i)
-    if (a2a || /^https?:\/\/\S+\/\.well-known\/agent(?:-card)?\.json(?:[?#]\S*)?$/i.test(v)) {
-      navigate(rp('/rebrand/check/a2a') + '?card=' + encodeURIComponent(a2a ? a2a[1].trim() : v)); return
-    }
-    // Agent Skill: `skill:owner/repo`.
-    const sk = v.match(/^skill\s*:\s*(?:github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i)
-    if (sk) { navigate(rp(`/rebrand/check/skill/${sk[1]}/${sk[2]}`)); return }
-    // Package coordinate: `npm:chalk`, `pypi:requests`, `npm:@scope/pkg`.
-    const pkg = v.match(/^(npm|pypi|python|crates|cargo|rust|hf|huggingface|docker|container|oci)\s*:\s*(.+)$/i)
-    if (pkg) {
-      const k = pkg[1].toLowerCase()
-      const surface = k === 'python' ? 'pypi'
-        : (k === 'cargo' || k === 'rust') ? 'crates'
-        : k === 'hf' ? 'huggingface'
-        : (k === 'container' || k === 'oci') ? 'docker' : k
-      navigate(rp(`/rebrand/check/pkg/${surface}/${pkg[2].trim()}`))
-      return
-    }
-    // A pasted registry URL → the right package scan (before the bare-URL→MCP rule).
-    let ru
-    if ((ru = v.match(/^https?:\/\/(?:www\.)?crates\.io\/crates\/([\w-]+)/i))) { navigate(rp(`/rebrand/check/pkg/crates/${ru[1]}`)); return }
-    if ((ru = v.match(/^https?:\/\/huggingface\.co\/([\w.-]+\/[\w.-]+)(?:$|[/?#])/i)) &&
-        !/^(datasets|spaces|models|organizations|settings)\//i.test(ru[1])) {
-      navigate(rp(`/rebrand/check/pkg/huggingface/${ru[1]}`)); return
-    }
-    if ((ru = v.match(/^https?:\/\/hub\.docker\.com\/_\/([\w.-]+)/i))) { navigate(rp(`/rebrand/check/pkg/docker/${ru[1]}`)); return }
-    if ((ru = v.match(/^https?:\/\/hub\.docker\.com\/r\/([\w.-]+\/[\w.-]+)/i))) { navigate(rp(`/rebrand/check/pkg/docker/${ru[1]}`)); return }
-    if ((ru = v.match(/^https?:\/\/ghcr\.io\/([\w.-]+\/[\w.-]+)/i))) { navigate(rp(`/rebrand/check/pkg/docker/ghcr.io/${ru[1]}`)); return }
-    if ((ru = v.match(/^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[\w.-]+\/)?[\w.-]+)/i))) { navigate(rp(`/rebrand/check/pkg/npm/${ru[1]}`)); return }
-    if ((ru = v.match(/^https?:\/\/pypi\.org\/project\/([\w.-]+)/i))) { navigate(rp(`/rebrand/check/pkg/pypi/${ru[1]}`)); return }
-    // A bare URL (no prefix) that isn't a GitHub/GitLab repo link → a live MCP
-    // endpoint. Users paste the endpoint URL directly, without the `mcp:` prefix.
-    if (/^https?:\/\/\S+$/i.test(v) && !/^https?:\/\/(www\.)?(github|gitlab)\.com\//i.test(v)) {
-      navigate(rp('/rebrand/check/mcp') + '?endpoint=' + encodeURIComponent(v)); return
-    }
-    const m = v.match(/(?:github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/)
-    navigate(rp(m ? `/rebrand/check/${m[1]}/${m[2]}` : '/rebrand/check'))
+    const route = routeCheckInput(v)
+    if ('notice' in route) { setNotice(route.notice); return }
+    navigate(rp(route.path))
   }
 
   // The example rows, live from the catalog. Kept out of the prerender: static HTML
@@ -463,7 +404,7 @@ export default function RebrandHome() {
             <div className="grid md:grid-cols-3 gap-3.5 mt-[26px]">
               <Card3 title="Findings you can read"><p className="text-text-muted text-[14.5px]">Each finding has a severity and points at the exact file, line or manifest entry.</p></Card3>
               <Card3 title="Results you can verify"><p className="text-text-muted text-[14.5px]">Every result is signed with Ed25519. Anyone can check it offline against our public keys.</p></Card3>
-              <Card3 title="Limits we state"><p className="text-text-muted text-[14.5px]">A check reads code, dependencies, advisories and tool definitions. It can miss things, so the report says what it couldn't read.</p></Card3>
+              <Card3 title="Limits we state"><p className="text-text-muted text-[14.5px]">A check reads code, dependencies, advisories, and the tools and skills a server ships. It can miss things, so the report says what it couldn't read.</p></Card3>
             </div>
           </Reveal>
           <Reveal>

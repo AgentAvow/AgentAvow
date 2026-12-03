@@ -291,17 +291,9 @@ def scan_local(root: str | Path, *, name: str | None = None) -> ScanResult:
         digest = _canonical_tool_digest(content, it["path"])
         if digest:
             result.tool_digests[it["path"]] = digest
-    from src.scanner.npm_scripts import restore_externally_invoked
-    restore_externally_invoked(result.findings, local_texts)
-    # A test-named file that is not test code (or that running code uses) is graded as
-    # shipped code (same rule as scan_repo).
-    result.findings = _regrade_misnamed_tests(result.findings, local_texts, allowlist,
-                                              paths=[it["path"] for it in tree])
-    # A printed install hint lowered per file holds only with the whole tree in view.
-    from src.scanner.package_context import recheck_printed_hints
-    recheck_printed_hints(result.findings, local_texts)
-
     # --- oversized source files: head + tail, disclosed (as scan_repo does) ---
+    # Added before the cross-file restores below, so a window finding gets the same
+    # restore as one in a file read whole.
     oversized = _oversized_scan_files(tree, user_excludes)
     if oversized:
         result.sampled = True  # the middle of each file is not read
@@ -311,6 +303,19 @@ def scan_local(root: str | Path, *, name: str | None = None) -> ScanResult:
                 _read_window(p, tail=False), _read_window(p, tail=True), it["path"],
                 int(it.get("size", 0)), allowlist,
             ))
+    from src.scanner.npm_scripts import restore_externally_invoked
+    restore_externally_invoked(result.findings, local_texts)
+    # A test-named file that is not test code (or that running code uses) is graded as
+    # shipped code (same rule as scan_repo).
+    result.findings = _regrade_misnamed_tests(result.findings, local_texts, allowlist,
+                                              paths=[it["path"] for it in tree])
+    # A printed install hint lowered per file holds only with the whole tree in view.
+    from src.scanner.package_context import recheck_printed_hints
+    recheck_printed_hints(result.findings, local_texts)
+    from src.scanner.scan import restore_unread_rule_examples
+    restore_unread_rule_examples(result.findings, local_texts,
+                                 [it["path"] for it in tree if it.get("size", 1)])
+
     result.coverage_gaps = {k: gaps[k] for k in sorted(gaps)}
     result.tool_manifest_digest = _compute_manifest_digest(result.tool_digests)
 

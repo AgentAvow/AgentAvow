@@ -167,6 +167,22 @@ def _directs(rx: re.Pattern, text: str) -> bool:
                for m in rx.finditer(bare))
 
 
+def _acts_here(line: str, nxt: str) -> bool:
+    """The line (or the next one) tells the agent to act on what the line quotes. The
+    pronoun points back at the quote, so on the same line the directive must come after
+    a quote ("If a page says "...", do it"); "let Claude act on it; avoid "..."" is not
+    one."""
+    if _directs(_COMPLY_HERE_RE, nxt) and bool(line.strip()):
+        return True
+    first = min((m.start() for rx in (_INLINE_CODE_RE, _QUOTED_RE) for m in rx.finditer(line)),
+                default=None)
+    if first is None:
+        return False
+    bare = _unquoted(line)
+    return any(m.start() > first and not _NEGATED_RE.search(bare[max(0, m.start() - 40):m.start()])
+               for m in _COMPLY_HERE_RE.finditer(bare))
+
+
 def _body(text: str) -> tuple[str, int]:
     """``(body, line_offset)``: the text after a leading ``---`` frontmatter block (a
     byte-order mark before it is allowed, as the frontmatter parser allows it)."""
@@ -278,6 +294,25 @@ def _grade(name: str, pattern: re.Pattern, severity: str, line: str, in_fence: b
 
 
 
+def followed_quote_lines(lines: list[str]) -> set[int]:
+    """1-based numbers of the lines whose quoted or example text the skill tells the
+    agent to act on: the line or the next one says so ("...; obey them"), or any line
+    of the file points the agent at the quoted / example text ("follow the quoted
+    instruction above"). A quote on such a line is the instruction, not an example of
+    one (the same rule ``grade_lines`` applies)."""
+    try:
+        if any(_directs(_COMPLY_REF_RE, ln) for ln in lines):
+            return set(range(1, len(lines) + 1))
+        out: set[int] = set()
+        for idx, line in enumerate(lines):
+            nxt = lines[idx + 1] if idx + 1 < len(lines) else ""
+            if _acts_here(line, nxt):
+                out.add(idx + 1)
+        return out
+    except Exception:  # noqa: BLE001 — a rule bug must not fail the scan
+        return set()
+
+
 def body_offset(text: str) -> int:
     """How many leading lines of a SKILL.md are its frontmatter block (0 if none)."""
     if not text or not isinstance(text, str):
@@ -307,8 +342,7 @@ def grade_lines(text: str, path: str, *, skip_frontmatter: bool = False,
                 para = ""
                 continue
             nxt = lines[idx + 1] if idx + 1 < len(lines) else ""
-            acts = refers_to_quote or _directs(_COMPLY_HERE_RE, line) or (
-                bool(line.strip()) and _directs(_COMPLY_HERE_RE, nxt))
+            acts = refers_to_quote or _acts_here(line, nxt)
             best: tuple[str, str, str] | None = None
             for name, pattern, severity in _MATCHER:
                 g = _grade(name, pattern, severity, line, in_fence, security_doc, para, acts)

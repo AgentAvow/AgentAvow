@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.auth_service import (
+    PasswordTooLongError,
     authenticate_human,
     blacklist_token,
     create_access_token,
@@ -85,10 +86,16 @@ async def register(
         )
 
     reg_ip = request.client.host if request.client else None
-    entity = await register_human(
-        db, body.email, body.password, body.display_name,
-        registration_ip=reg_ip,
-    )
+    try:
+        entity = await register_human(
+            db, body.email, body.password, body.display_name,
+            registration_ip=reg_ip,
+        )
+    except PasswordTooLongError as exc:
+        # The schema refuses these first; this keeps a gap there from a 500.
+        raise HTTPException(
+            status_code=422, detail=str(exc),
+        ) from exc
     verification_token = await create_verification_token(db, entity.id)
 
     await log_action(
@@ -399,7 +406,12 @@ async def reset_password(
             detail="Invalid or expired reset token",
         )
 
-    entity.password_hash = hash_password(body.new_password)
+    try:
+        entity.password_hash = hash_password(body.new_password)
+    except PasswordTooLongError as exc:
+        raise HTTPException(
+            status_code=422, detail=str(exc),
+        ) from exc
     await db.flush()
 
     # Invalidate all existing sessions — tokens with iat <= this value

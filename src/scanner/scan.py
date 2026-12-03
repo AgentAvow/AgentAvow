@@ -5,12 +5,17 @@ Designed to run against the recruitment_prospects table of discovered repos.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
+import builtins as _builtins_mod
+import functools
 import hashlib
+import io
 import json
 import logging
 import posixpath
 import re
+import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -195,6 +200,14 @@ class ScanResult:
     # Live MCP scans: unsigned fingerprint of the served icons (src/scanner/mcp_icons.py),
     # compared by the watch loop. Never signed, never in tool_digests / the manifest.
     icon_fingerprint: str | None = None
+    # Live MCP scans: the skills the server ships (src/scanner/mcp_skills.py,
+    # profile agentavow.mcp-skill-manifest.v1). "skill:<uri>" -> "sha256:...", and one
+    # digest over them; signed as scan.skillDigests / scan.skillManifestDigest only
+    # when the server lists skills. skills_observed: the skill list was read in full
+    # (or the server declares no skills), so the watch loop can compare it.
+    skill_digests: dict[str, str] = field(default_factory=dict)
+    skill_manifest_digest: str | None = None
+    skills_observed: bool = False
     # Live MCP scans: how the tools/list was read (endpoint asked for, TLS facts of the
     # connection, every page). Signed as scan.observation; see mcp_observation.py.
     mcp_observation: dict | None = None
@@ -1280,6 +1293,130 @@ def _pem_has_body(lines: list[str], idx: int, marker_end: int) -> bool:
     lo, hi = max(0, idx - 30), min(len(lines), idx + 60)
     body_lines = sum(1 for n in range(lo, hi) if _pem_body_line(lines[n]))
     return body_lines >= 3
+
+
+_EC_PUBKEY_OID_DER = bytes.fromhex("2a8648ce3d0201")  # id-ecPublicKey
+_EC_PRIV_HDR = b"\x02\x01\x01\x04"  # ECPrivateKey: version 1, then the scalar OCTET STRING
+_PEM_LINE_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+WHY_TRIVIAL_KEY = ("An EC private key whose secret scalar is a tiny number (under 2^32), "
+                   "so anyone can derive it: a placeholder or deliberately public test "
+                   "key, not a leaked secret. Reported for visibility.")
+
+
+def _pem_trivial_ec_key(lines: list[str], idx: int) -> bool:
+    """True when the PEM block opening at ``lines[idx]`` is a well-formed, unencrypted EC
+    private key (SEC1 or PKCS#8) whose private scalar is below 2^32, e.g. the
+    d=4 key of a known-compromised CA shipped as test data. A random key's scalar never is.
+    Anything that does not parse exactly (RSA, extra bytes, two keys) returns False."""
+    import base64
+
+    head = lines[idx]
+    if "ENCRYPTED" in head:
+        return False
+    body: list[str] = []
+    for ln in lines[idx + 1: idx + 40]:
+        s = ln.strip().strip("\"',")
+        if s.startswith("-----END"):
+            break
+        if not _PEM_LINE_RE.fullmatch(s):
+            return False
+        body.append(s)
+    else:
+        return False
+    try:
+        der = base64.b64decode("".join(body), validate=True)
+    except ValueError:
+        return False
+    if not 8 < len(der) <= 400 or der[0] != 0x30:
+        return False
+    if der[1] < 0x80:
+        hdr, total = 2, der[1]
+    elif der[1] == 0x81:
+        hdr, total = 3, der[2]
+    elif der[1] == 0x82:
+        hdr, total = 4, int.from_bytes(der[2:4], "big")
+    else:
+        return False
+    if hdr + total != len(der):
+        return False
+    if "EC PRIVATE KEY" not in head and _EC_PUBKEY_OID_DER not in der:
+        return False
+    pos = der.find(_EC_PRIV_HDR)
+    if pos < 0 or der.find(_EC_PRIV_HDR, pos + 1) >= 0:
+        return False
+    n = der[pos + 4] if pos + 4 < len(der) else 0
+    scalar = der[pos + 5: pos + 5 + n]
+    if not 20 <= n <= 72 or len(scalar) != n:
+        return False
+    if int.from_bytes(scalar, "big") >= 2 ** 32:
+        return False
+    # The whole block must be exactly the key the tiny scalar defines: re-encoding it
+    # gives the same bytes, so no other field (a `publicKey` bit string, `parameters`)
+    # can carry a real secret next to the placeholder scalar.
+    try:
+        from cryptography.hazmat.primitives import serialization as _ser
+        from cryptography.hazmat.primitives.asymmetric import ec as _ec
+
+        key = _ser.load_der_private_key(der, password=None)
+        if not isinstance(key, _ec.EllipticCurvePrivateKey):
+            return False
+        if key.private_numbers().private_value != int.from_bytes(scalar, "big"):
+            return False
+        fmt = (_ser.PrivateFormat.TraditionalOpenSSL if "EC PRIVATE KEY" in head
+               else _ser.PrivateFormat.PKCS8)
+        return key.private_bytes(_ser.Encoding.DER, fmt, _ser.NoEncryption()) == der
+    except Exception:  # noqa: BLE001 - anything that does not round-trip stays critical
+        return False
+
+
+# Code that uses a key to authenticate to a live service: an HTTP / RPC client, a JWT
+# signer, an Authorization header. A trivial key used that way is a credential the
+# service accepts, so it keeps its grade.
+_KEY_USED_LIVE_RE = re.compile(
+    r"""\b(?:requests|httpx|aiohttp|urllib3|niquests)\s*\.\s*(?:get|post|put|patch|delete|"""
+    r"""request|head|Session|Client|AsyncClient|ClientSession|PoolManager)\b"""
+    r"""|\burllib\.request\b|\burlopen\s*\(|\bhttp\.client\b|\bHTTPSConnection\b"""
+    r"""|\b(?:undici|axios|got|ky|superagent|grpc|boto3|paramiko|asyncssh|smtplib|ftplib)\b"""
+    r"""|\bfetch\s*\(|\bjwt\s*\.\s*(?:encode|sign)\b|\bjose\b|\bjsonwebtoken\b"""
+    r"""|['"]Authorization['"]|\bAuthorization\s*[:=]|\bBearer\s|\bcreate_connection\s*\(""")
+# Code files only: a RECORD / docs file naming the key file uses nothing.
+_KEY_USER_EXTS = frozenset({
+    ".py", ".pyw", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".rb",
+    ".go", ".rs", ".php", ".java", ".kt", ".cs", ".sh", ".bash", ".ps1", ".lua", ".pl"})
+
+
+def _pem_holder_name(lines: list[str], idx: int) -> str:
+    """The name a PEM block opening at ``lines[idx]`` is assigned to (``K = \"\"\"`` on
+    that line or the one above), else ''."""
+    for ln in (lines[idx], lines[idx - 1] if idx else ""):
+        m = re.match(r"\s*(?:(?:export\s+)?(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=",
+                     ln)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def restore_trivial_keys(findings: list, texts: dict[str, str]) -> list:
+    """A trivial EC key lowered per file (``trivial_key_pre``) gets its grade back when
+    another code file in view names its holder or its file and uses a key against a
+    live service (``_KEY_USED_LIVE_RE``). Mutates and returns ``findings``."""
+    for f in findings:
+        pre = getattr(f, "trivial_key_pre", None)
+        if pre is None or f.severity != "low" or f.remediation != WHY_TRIVIAL_KEY:
+            continue
+        own = getattr(f, "file_path", "") or ""
+        refs = [r for r in (pre[3], Path(own).name if own else "") if r]
+        refs += [Path(own).stem] if own and Path(own).suffix.lower() in (
+            ".pem", ".key", ".der", ".p8", ".crt") else []
+        for p, t in texts.items():
+            if (not t or p == own or Path(p).suffix.lower() not in _KEY_USER_EXTS
+                    or not _KEY_USED_LIVE_RE.search(t)):
+                continue
+            if any(re.search(r"(?<![\w$])" + re.escape(r) + r"(?![\w$])", t) for r in refs):
+                f.severity, f.payload, f.name = pre[0], pre[1], pre[2]
+                f.remediation = ""
+                break
+    return findings
 
 
 def _generic_secret_plausible(value: str) -> bool:
@@ -2436,7 +2573,8 @@ def _select_scan_files(
         if not _should_skip_path(it["path"])
         and it.get("size", 0) <= _MAX_FILE_SIZE
         and (_is_source_file(it["path"]) or _is_git_config_file(it["path"])
-             or _is_git_hook_file(it["path"]))
+             or _is_git_hook_file(it["path"]) or _hook_script_path(it["path"])
+             or _hook_named_file(it["path"]))
         and not _excluded(it["path"])
     ]
     total = len(scannable)
@@ -3110,10 +3248,95 @@ def _looks_like_oauth(lines: list[str], line_num: int) -> bool:
 
 
 # Emoji tag sequence (UTS #51): WAVING BLACK FLAG + tag digits / lowercase tag letters +
-# CANCEL TAG — the England / Scotland / Wales flags. Data, not smuggled ASCII.
+# CANCEL TAG — a subdivision flag (England / Scotland / Wales). Some emoji tables write
+# the same flags with a ZWJ before every tag. A candidate is data only when its tag text
+# is a real subdivision code (``_real_flag_spans``: RGI only in the ZWJ form, at most 2
+# non-RGI flags per line in the plain form): any other tag run is hidden text and keeps
+# its finding.
 _EMOJI_TAG_SEQ_RE = re.compile(
-    "\U0001F3F4[\U000E0030-\U000E0039\U000E0061-\U000E007A]{1,32}\U000E007F"
+    "\U0001F3F4(?P<plain>[\U000E0030-\U000E0039\U000E0061-\U000E007A]{1,32})\U000E007F"
+    "|\U0001F3F4(?P<zwj>(?:\u200d[\U000E0030-\U000E0039\U000E0061-\U000E007A]){1,32})"
+    "\u200d?\U000E007F"
 )
+# The RGI subdivision flags, then the ISO 3166-2 shape: an ISO 3166-1 alpha-2 country
+# code + 1 to 3 lowercase alphanumerics (at most 6 tags + CANCEL TAG). Five-letter
+# chunks of a sentence fail the country-code check.
+_RGI_SUBDIVISION_FLAGS = frozenset({"gbeng", "gbsct", "gbwls"})
+_ISO_ALPHA2 = frozenset((
+    "ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn "
+    "bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz "
+    "de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl "
+    "gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm "
+    "jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me "
+    "mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np "
+    "nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd "
+    "se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to "
+    "tr tt tv tw tz ua ug um us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw").split())
+_SUBDIVISION_RE = re.compile(r"(?P<cc>[a-z]{2})[a-z0-9]{1,3}")
+
+
+def _real_flag_tags(tags: str) -> bool:
+    """True when ``tags`` (the tag characters of a flag, decoded to ASCII) is a real
+    subdivision code: an RGI flag, or an alpha-2 country code + 1-3 alphanumerics."""
+    if tags in _RGI_SUBDIVISION_FLAGS:
+        return True
+    m = _SUBDIVISION_RE.fullmatch(tags)
+    return bool(m and m.group("cc") in _ISO_ALPHA2)
+
+
+# Non-RGI subdivision flags (plain form, ISO 3166-2 shape) allowed on one line. A run of
+# them spells text two to four letters at a time (`se|nd|th...`): past this, none count.
+_MAX_NON_RGI_FLAGS_PER_LINE = 2
+
+
+# The same cap over a whole file: two such flags on each of many lines spell text too.
+_MAX_NON_RGI_FLAGS_PER_FILE = 2
+_WORD_CHAR_RE = re.compile(r"[A-Za-z0-9_+/=-]")
+
+
+def non_rgi_flag_count(text: str) -> int:
+    """Plain-form ISO 3166-2 shaped (non-RGI) subdivision flags in ``text``."""
+    if "\U0001F3F4" not in text:
+        return 0
+    n = 0
+    for m in _EMOJI_TAG_SEQ_RE.finditer(text):
+        raw = m.group("plain") or ""
+        tags = "".join(chr(ord(c) - 0xE0000) for c in raw)
+        if raw and tags not in _RGI_SUBDIVISION_FLAGS and _real_flag_tags(tags):
+            n += 1
+    return n
+
+
+def _real_flag_spans(line: str, file_non_rgi: int = 0) -> list[tuple[int, int]]:
+    """Spans of the well-formed subdivision flags on ``line``. The ZWJ-interleaved form is
+    data only for the RGI flags (``gbeng`` / ``gbsct`` / ``gbwls``). The plain form also
+    takes the ISO 3166-2 shape, at most ``_MAX_NON_RGI_FLAGS_PER_LINE`` per line and
+    ``_MAX_NON_RGI_FLAGS_PER_FILE`` in the file (``file_non_rgi``, when the caller
+    knows it). A flag with a word character on both sides sits INSIDE a token (a key or
+    a command split by it) and is never data."""
+    rgi, other = [], []
+    for m in _EMOJI_TAG_SEQ_RE.finditer(line):
+        a, b = m.span()
+        if (a > 0 and b < len(line) and _WORD_CHAR_RE.match(line[a - 1])
+                and _WORD_CHAR_RE.match(line[b])):
+            continue
+        raw = (m.group("plain") or m.group("zwj") or "").replace("\u200d", "")
+        tags = "".join(chr(ord(c) - 0xE0000) for c in raw)
+        if tags in _RGI_SUBDIVISION_FLAGS:
+            rgi.append(m.span())
+        elif m.group("plain") and _real_flag_tags(tags):
+            other.append(m.span())
+    if (len(other) > _MAX_NON_RGI_FLAGS_PER_LINE
+            or file_non_rgi > _MAX_NON_RGI_FLAGS_PER_FILE):
+        other = []
+    return sorted(rgi + other)
+
+
+def _strip_real_flags(line: str, file_non_rgi: int = 0) -> str:
+    spans = _real_flag_spans(line, file_non_rgi)
+    for a, b in reversed(spans):
+        line = line[:a] + line[b:]
+    return line
 
 
 def _benign_zero_width(line: str, pos: int) -> bool:
@@ -4028,14 +4251,1164 @@ def _py_local_fetch_only(line: str, file_lang: str | None) -> bool:
             and not _PY_FETCH_SECRET_RE.search(line))
 
 
-def _benign_unicode_only(name: str, pattern: re.Pattern, line: str) -> bool:
+# `base = getattr(__builtins__, 'ConnectionError', OSError)`: a builtin EXCEPTION CLASS
+# looked up by name to subclass. Only the assignment form, with a LITERAL key that names
+# an exception class and an exception-class default: a computed key (`'ev' + 'al'`, a
+# parameter) can name any builtin, so it keeps the critical.
+_BUILTIN_EXC_NAMES = ("BaseException|Exception|KeyboardInterrupt|SystemExit|GeneratorExit|"
+                      "StopIteration|StopAsyncIteration")
+_BUILTIN_CLASS_LOOKUP_RE = re.compile(
+    r"""^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*getattr\s*\(\s*__builtins__\s*,\s*"""
+    r"""(?P<q>['"])(?P<key>[A-Z]\w*(?:Error|Exception|Warning)|""" + _BUILTIN_EXC_NAMES
+    + r""")(?P=q)\s*,\s*"""
+    r"""(?P<default>[A-Z]\w*(?:Error|Exception|Warning)|""" + _BUILTIN_EXC_NAMES
+    + r""")\s*\)\s*(?:#.*)?$"""
+)
+_CALL_IDENT_RE = re.compile(r"([A-Za-z_][\w.]*)\s*$")
+
+
+def _exc_class_use(ln: str, start: int, end: int) -> bool:
+    """True when the name at ``ln[start:end]`` is used as a class in a type test or an
+    ``except`` clause, or as a base in ``type(name, (..., X), ...)``. A call (``X(…)``,
+    ``(X)(…)``), an argument to any other call (``map(X, …)``), a rebinding and a
+    ``class C(X)`` statement are not."""
+    if re.match(r"\s*\)?\s*\(", ln[end:]) or re.match(r"\s*class\s", ln):
+        return False
+    if re.match(r"\s*except\b", ln):
+        return True
+    stack: list[int] = []
+    for i, ch in enumerate(ln[:start]):
+        if ch in "([{":
+            stack.append(i)
+        elif ch in ")]}" and stack:
+            stack.pop()
+    if not stack or ln[stack[-1]] != "(":
+        return False
+
+    def ident(pos: int) -> str:
+        m = _CALL_IDENT_RE.search(ln[:pos])
+        return m.group(1) if m else ""
+    inner = ident(stack[-1])
+    if inner in ("isinstance", "issubclass"):
+        return True
+    return (inner == "" and len(stack) >= 2 and ln[stack[-2]] == "("
+            and ident(stack[-2]) in ("isinstance", "issubclass", "type"))
+
+
+def _real_builtin_exc(name: str) -> bool:
+    """True when ``name`` is a real builtin exception class (``OSError``, ...)."""
+    obj = getattr(_builtins_mod, name, None)
+    return isinstance(obj, type) and issubclass(obj, BaseException)
+
+
+# Ways to reach a name or the builtins without writing the name: any of these anywhere in
+# the file keeps the critical (``vars()['ba' + 'se']``, a patched ``builtins.OSError``).
+_NAME_INDIRECTION_CALLS = frozenset({"vars", "globals", "locals", "setattr", "delattr"})
+_NAME_INDIRECTION_MODULES = frozenset({"builtins", "__builtin__", "__main__"})
+
+
+def _py_bound_names(tree: ast.AST) -> set[str]:
+    """Every name the module binds anywhere (assignment, def / class, import, argument,
+    ``except ... as``, ``global``, match capture)."""
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            out.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.add(node.name)
+        elif isinstance(node, ast.alias):
+            out.add(node.asname or node.name.split(".")[0])
+        elif isinstance(node, ast.arg):
+            out.add(node.arg)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            out.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            out.update(node.names)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            out.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            out.add(node.rest)
+    return out
+
+
+def _py_name_indirection(tree: ast.AST) -> bool:
+    """True when the module can reach a name without writing it: ``vars()`` /
+    ``globals()`` / ``locals()`` / ``setattr``, a ``__dict__`` or ``sys.modules`` read, or
+    an import of ``builtins`` / ``__main__``."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in _NAME_INDIRECTION_CALLS:
+            return True
+        if isinstance(node, ast.Attribute) and (
+                node.attr == "__dict__"
+                or (node.attr == "modules" and isinstance(node.value, ast.Name)
+                    and node.value.id == "sys")):
+            return True
+        if isinstance(node, ast.Import) and any(
+                a.name.split(".")[0] in _NAME_INDIRECTION_MODULES for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (
+                (node.module or "").split(".")[0] in _NAME_INDIRECTION_MODULES):
+            return True
+    return False
+
+
+def _py_logical_lines(text: str) -> list[tuple[int, int]] | None:
+    """0-based (first, last) physical-line spans of each logical line (bracket-joined and
+    backslash-continued lines join); None when the text does not tokenize."""
+    spans: list[tuple[int, int]] = []
+    first = None
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT,
+                            tokenize.DEDENT, tokenize.ENCODING, tokenize.ENDMARKER):
+                continue
+            if first is None:
+                first = tok.start[0] - 1
+            if tok.type == tokenize.NEWLINE:
+                spans.append((first, tok.end[0] - 1))
+                first = None
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
+    if first is not None:
+        spans.append((first, len(text.splitlines()) - 1))
+    return spans
+
+
+# Builtins the lookup shape relies on (the lookup, the class-use tests) and the exec
+# builtins: a file that rebinds any of them (assignment, import-as, a parameter, a def)
+# keeps the critical, since ``getattr`` / ``isinstance`` there may be anything.
+_LOOKUP_SHADOW_NAMES = frozenset({
+    "getattr", "isinstance", "issubclass", "type", "__import__", "eval", "exec",
+    "compile", "globals", "locals", "vars", "setattr", "delattr", "__build_class__",
+    "breakpoint"})
+
+
+def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
+    """True when ``lines[idx]`` binds a builtin exception class looked up on
+    ``__builtins__`` and nothing in the file can make it anything else:
+
+    * the key AND the default both name real builtin exception classes
+      (``_real_builtin_exc``) that the file never binds (at module level
+      ``__builtins__`` is a dict, so ``getattr`` returns the default);
+    * the file never rebinds a builtin the shape relies on or an exec builtin
+      (``_LOOKUP_SHADOW_NAMES``: ``getattr``, ``isinstance``, ``__import__``, ``eval`` …),
+      and has no star import (``_py_bound_names`` records it as ``"*"``; it can bind
+      any of those names, the default included, from a file this check does not read);
+    * the file never binds ``__builtins__`` (a shadowing class / assignment / import),
+      mentions it only on lookup lines, and has no name indirection
+      (``_py_name_indirection``: ``vars()``, ``globals()``, ...);
+    * EVERY other use of the bound name, on bracket-joined logical lines, treats it as a
+      class (``_exc_class_use``). One call, hand-off or subclass statement anywhere
+      keeps the critical. A file that does not parse keeps it too."""
+    m = _BUILTIN_CLASS_LOOKUP_RE.match(lines[idx])
+    if not m or not (_real_builtin_exc(m.group("key"))
+                     and _real_builtin_exc(m.group("default"))):
+        return False
+    text = "\n".join(lines)
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    bound = _py_bound_names(tree)
+    if bound & ({m.group("key"), m.group("default"), "__builtins__", "*"}
+                 | _LOOKUP_SHADOW_NAMES):
+        return False
+    if _py_name_indirection(tree):
+        return False
+    if any("__builtins__" in ln and not _BUILTIN_CLASS_LOOKUP_RE.match(ln)
+           for ln in lines):
+        return False
+    spans = _py_logical_lines(text)
+    if spans is None:
+        return False
+    var = re.compile(r"(?<![\w.])" + re.escape(m.group("var")) + r"\b")
+    uses = 0
+    for a, b in spans:
+        if a <= idx <= b:
+            if a != b:
+                return False  # the lookup itself must be one physical line
+            continue
+        ln = " ".join(x.strip() if k else x for k, x in enumerate(lines[a:b + 1]))
+        for vm in var.finditer(ln):
+            if not _exc_class_use(ln, vm.start(), vm.end()):
+                return False
+            uses += 1
+    return uses > 0
+
+
+# A YAML rule set's documentation block: `code_example: |`, `bad_example: >`, … The
+# block scalar is text a rule shows to a person (a `# BAD:` sample). Only in an entry of
+# a top-level `rules:` list that carries the rule-schema keys (``_YAML_RULE_SCHEMA_OK``),
+# and never when a file in view runs that field (``restore_rule_examples``).
+_YAML_KEY_LINE_RE = re.compile(r"""^(\s*)(?:-\s+)?([\w.-]+):(?:\s|$)""")
+_YAML_BLOCK_HEADER_RE = re.compile(r"""^\s*(?:-\s+)?([\w.-]+):\s*[|>][-+0-9]*\s*(?:#.*)?$""")
+_YAML_EXAMPLE_KEY_RE = re.compile(
+    r"""(?:^|_)examples?(?:_|$)|^(?:bad|vulnerable|insecure|unsafe)(?:_code)?$""",
+    re.IGNORECASE)
+_YAML_RULES_TOP_RE = re.compile(r"^rules:\s*(?:#.*)?$", re.MULTILINE)
+_YAML_LIST_ITEM_RE = re.compile(r"^(\s*)-\s+(?:([\w.-]+):(?:\s|$))?")
+_YAML_RULE_DETECT_KEYS = frozenset({
+    "pattern", "patterns", "pattern-either", "pattern-regex", "regex", "regexes",
+    "detection", "match", "matchers", "query", "condition", "conditions"})
+WHY_RULE_EXAMPLE = ("Example text inside a rule file's documentation block (a YAML "
+                    "`code_example: |` scalar a rule shows to a person); nothing runs it. "
+                    "Reported for visibility.")
+
+
+def _yaml_indent(ln: str) -> int:
+    return len(ln) - len(ln.lstrip())
+
+
+def _yaml_rule_entry_ok(lines: list[str], idx: int) -> bool:
+    """True when ``lines[idx]`` (a key line) sits in an entry of the top-level ``rules:``
+    list and that entry has an ``id``, a ``severity`` and a detection key (``pattern`` /
+    ``regex`` / ``detection`` …): the schema of a rule, not just a ``rules:`` key."""
+    ind = _yaml_indent(lines[idx])
+    dash = None
+    for j in range(idx, -1, -1):
+        ln = lines[j]
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        m = _YAML_LIST_ITEM_RE.match(ln)
+        if m and (len(m.group(1)) < ind or j == idx):
+            dash = j
+            break
+        if _yaml_indent(ln) < ind:
+            ind = _yaml_indent(ln)
+            if ind == 0:
+                return False
+    if dash is None:
+        return False
+    d_ind = _yaml_indent(lines[dash])
+    for j in range(dash - 1, -1, -1):  # the list must belong to the top-level `rules:`
+        ln = lines[j]
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        if _yaml_indent(ln) < d_ind or (_yaml_indent(ln) == 0 and not ln.startswith("-")):
+            if not _YAML_RULES_TOP_RE.match(ln):
+                return False
+            break
+    else:
+        return False
+    m = _YAML_LIST_ITEM_RE.match(lines[dash])
+    keys = {m.group(2)} if m.group(2) else set()
+    k_ind = re.match(r"\s*-\s+", lines[dash]).end()
+    for ln in lines[dash + 1:]:
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        i = _yaml_indent(ln)
+        if i <= d_ind:
+            break
+        if i == k_ind:
+            km = _YAML_KEY_LINE_RE.match(ln)
+            if km:
+                keys.add(km.group(2))
+    return ("id" in keys and "severity" in keys
+            and bool(keys & _YAML_RULE_DETECT_KEYS))
+
+
+# YAML a tool or an agent loads as its own config (agent dirs, CI, hooks, compose …):
+# a block there may be run by that tool, so it is never a shown rule example.
+_YAML_CONFIG_NAME_RE = re.compile(
+    r"^(?:\.pre-commit-(?:config|hooks)|docker-compose[\w.-]*|compose[\w.-]*|taskfile"
+    r"|action|\.gitlab-ci|azure-pipelines|bitbucket-pipelines|cloudbuild|serverless"
+    r"|app|lefthook|\.lefthook|mkdocs|netlify|vercel|render|fly|codemagic|appveyor"
+    r"|\.travis|\.drone|\.woodpecker|buildspec|skaffold|tiltfile|devfile|okteto"
+    r"|smithery|agents?|tasks?|crew)\.ya?ml$",
+    re.IGNORECASE)
+
+
+def _yaml_config_path(path: str) -> bool:
+    """``path`` is YAML some tool or agent loads as config: under a dot-directory
+    (``.claude/``, ``.github/``, ``.husky/`` …), an agent instruction location, or a
+    well-known config name (``.pre-commit-config.yaml``, ``docker-compose.yml``,
+    ``hooks.yaml`` …)."""
+    from src.scanner.package_context import is_agent_instruction_file
+
+    parts = Path(path.replace("\\", "/")).parts
+    if any(p.startswith(".") and p not in (".", "..") for p in parts[:-1]):
+        return True
+    if _CI_PATH_RE.search(path.replace("\\", "/")) or is_agent_instruction_file(path):
+        return True
+    return bool(_YAML_CONFIG_NAME_RE.match(parts[-1] if parts else ""))
+
+
+# A rule file that tells its reader (an agent, a person) to run a command is an
+# instruction, not detection data: an imperative run verb (sentence start, after a
+# colon / comment mark, or after ``please`` / ``you should`` / ``agents`` …) whose object
+# is the command, the example, "this" / "it", or a terminal. Anywhere in the file voids
+# the rule-example exemption for every block in it.
+_YAML_READER_RUN_RE = re.compile(
+    r"(?:^|[.:!;#>]\s*|-\s+|\b(?:please|you\s+(?:must|should|need\s+to|can|may)|must"
+    r"|should|first,?|then|now|agents?|assistants?)\s+)"
+    r"(?:run|execute|paste|copy(?:\s+and\s+paste)?|enter|type|invoke|launch)\b"
+    r"[^.\n]{0,60}?\b(?:this|it|below|following|terminal|shell|console|command\s+line"
+    r"|the\s+(?:command|example|snippet|code|code_example|script|line)s?)\b",
+    re.IGNORECASE | re.MULTILINE)
+
+
+@functools.lru_cache(maxsize=64)
+def _yaml_tells_reader_to_run(content: str) -> bool:
+    return bool(_YAML_READER_RUN_RE.search(content))
+
+
+def _yaml_rule_example(file_path: str, content: str, lines: list[str],
+                       idx: int) -> str | None:
+    """The example key (``code_example``) when ``lines[idx]`` sits inside an example
+    block scalar of a rule entry in a YAML rule set (``_yaml_rule_entry_ok``); else None.
+    The owner is the nearest less-indented YAML key line above; anything else (a
+    ``run: |`` or ``command:`` block, a plain mapping) returns None."""
+    if Path(file_path).suffix.lower() not in (".yaml", ".yml"):
+        return None
+    if not _YAML_RULES_TOP_RE.search(content):
+        return None
+    if _yaml_config_path(file_path):
+        return None
+    if _yaml_tells_reader_to_run(content):
+        return None
+    m_ind = _yaml_indent(lines[idx])
+    for j in range(idx - 1, -1, -1):
+        ln = lines[j]
+        if not ln.strip():
+            continue
+        ind = _yaml_indent(ln)
+        if ind >= m_ind:
+            continue
+        if _YAML_KEY_LINE_RE.match(ln):
+            hm = _YAML_BLOCK_HEADER_RE.match(ln)
+            if hm and _YAML_EXAMPLE_KEY_RE.search(hm.group(1)) and _yaml_rule_entry_ok(
+                    lines, j):
+                return hm.group(1)
+            return None
+        m_ind = ind
+    return None
+
+
+# A file that runs a YAML rule example: it NAMES the rules file (``hooks.yaml``) or the
+# bare example key (``code_example``, quoted or not: ``y.rules[0].code_example``, a
+# ``yq`` path) and either (a) an exec sink or ``| sh`` sits within
+# ``_RULE_RUN_NEAR`` lines of that mention, or (b) an exec sink's arguments hold a name
+# bound from that mention (assignment, ``for`` / ``with`` target; a few hops). Any file
+# in view counts, workflow / CI YAML included; in a YAML file the example blocks and
+# their ``<key>: |`` headers are the rule text itself and are skipped.
+_YAML_FIELD_SINK_RE = re.compile(
+    r"""\b(?:subprocess\s*\.\s*\w+|os\s*\.\s*(?:system|popen|exec\w*|spawn\w*)|pty\s*\.\s*spawn|"""
+    r"""Popen|run|call|check_call|check_output|getoutput|getstatusoutput|exec|eval|"""
+    r"""execSync|spawn|spawnSync|execFile|execFileSync|execa|shell)\s*\(""")
+_RULE_LINE_SINK_RE = re.compile(
+    r"""\|\s*(?:sudo\s+)?(?:/(?:usr/)?bin/)?(?:ba|z|da|k|fi)?sh\b"""
+    r"""|\b(?:ba|z|da|k)?sh\s+-\w*c\b|\beval\s|\bsource\s+<\(|\bexec\s""")
+_RULE_RUN_NEAR = 3
+_RULE_ASSIGN_RE = re.compile(
+    r"""^\s*(?:(?:const|let|var|local|export)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=(?!=)(.*)$""")
+_RULE_FOR_RE = re.compile(
+    r"""^\s*(?:async\s+)?for\s+\(?\s*(?:(?:const|let|var)\s+)?([\w$,\s\[\]{}]+?)\s+(?:in|of)\s+(.*)$""")
+_RULE_WITH_RE = re.compile(r"""^\s*(?:async\s+)?with\s+(.*)\bas\s+(\w+)""")
+
+
+def _rule_mention_re(key: str, rule_path: str) -> re.Pattern:
+    """The bare example key as a word, or the rules file by name (either YAML suffix)."""
+    stem = re.escape(Path(rule_path).stem) if rule_path else None
+    alts = [r"(?<![\w-])" + re.escape(key) + r"(?![\w-])"]
+    if stem:
+        alts.append(r"(?<![\w-])" + stem + r"\.ya?ml\b")
+    return re.compile("|".join(alts))
+
+
+def _rule_text_lines(path: str, text: str) -> list[str]:
+    """``text``'s lines; for a YAML file, rule example blocks and their headers blank."""
+    lines = text.splitlines()
+    if Path(path).suffix.lower() not in (".yaml", ".yml"):
+        return lines
+    out = list(lines)
+    for i, ln in enumerate(lines):
+        hm = _YAML_BLOCK_HEADER_RE.match(ln)
+        if (hm and _YAML_EXAMPLE_KEY_RE.search(hm.group(1))) or (
+                ln.strip() and _yaml_rule_example(path, text, lines, i)):
+            out[i] = ""
+    return out
+
+
+# A code file that can read data (a YAML loader, a file read, a directory listing) and
+# can run something (an exec module, an exec builtin, a shell pipe) is treated as a
+# runner of every YAML rule example in view, whatever spelling it uses for the field or
+# the file (review #380 round 3: recall over precision; the key and the file name can be
+# built at run time and the sink can be aliased).
+_PY_EXEC_MODULES = frozenset({
+    "subprocess", "pty", "commands", "popen2", "runpy", "importlib", "ctypes", "builtins",
+    "__builtin__", "sh", "plumbum", "pexpect", "invoke", "fabric", "code", "codeop",
+    "posix", "nt", "_posixsubprocess", "multiprocessing", "asyncio.subprocess"})
+_PY_EXEC_NAMES = frozenset({
+    "eval", "exec", "compile", "__import__", "execfile", "__builtins__", "breakpoint"})
+_PY_OS_EXEC_ATTR_RE = re.compile(
+    r"^(?:system|popen\d?|exec\w*|spawn\w*|posix_spawn\w*|startfile|fork\w*"
+    r"|create_subprocess_\w+|modules|__dict__)$")
+_PY_REFLECT_ROOTS = frozenset({
+    "os", "subprocess", "builtins", "__builtins__", "pty", "importlib", "sys", "asyncio",
+    "posix", "nt"})
+# Discovery or YAML loading only: a plain ``open(p)`` of a path the caller passes is not
+# enough (a CLI that runs a file you hand it does not run the package's rule file).
+_PY_READ_CALLS = frozenset({
+    "safe_load", "full_load", "unsafe_load", "load_all", "safe_load_all", "from_yaml",
+    "get_data", "files", "as_file", "resource_string", "resource_stream",
+    "resource_filename"})
+# Directory discovery (`os.walk`, `listdir`, a glob that could match YAML) finds the rule
+# file without naming it; it counts when the file also reads content (``open`` …) or
+# runs a shell / interpreter (`shell=True`, an `'sh'` / `'bash'` / `'python'` argv word),
+# so `os.walk(target)` + `subprocess.run(['slither', …])` is no runner.
+_PY_DISCOVER_CALLS = frozenset({"iterdir", "listdir", "scandir", "walk", "fwalk"})
+_PY_CONTENT_READ_CALLS = frozenset({
+    "open", "read_text", "read_bytes", "fdopen", "input", "readlines", "read",
+    "readline", "urlopen", "getline", "getlines"})
+_PY_PATH_BUILD_CALLS = frozenset({
+    "join", "joinpath", "format", "Path", "PurePath", "PosixPath", "with_suffix",
+    "with_name", "abspath", "normpath", "realpath", "expanduser", "resolve"})
+
+
+def _py_path_leaves(node: ast.AST) -> list[ast.AST]:
+    """The pieces of a path expression built from parts (f-string, ``+`` / ``/`` / ``%``,
+    ``os.path.join``, ``Path(...)``, ``.format``); [] for anything else."""
+    if isinstance(node, ast.JoinedStr):
+        return [v.value if isinstance(v, ast.FormattedValue) else v for v in node.values]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div, ast.Mod)):
+        return (_py_path_leaves(node.left) or [node.left]) + (
+            _py_path_leaves(node.right) or [node.right])
+    if isinstance(node, ast.Call):
+        fn = node.func
+        name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(
+            fn, ast.Attribute) else ""
+        if name in _PY_PATH_BUILD_CALLS:
+            head = ([fn.value] if isinstance(fn, ast.Attribute) and name in (
+                "format", "joinpath", "with_suffix", "with_name") else [])
+            out: list[ast.AST] = []
+            for a in head + list(node.args):
+                out += _py_path_leaves(a) or [a]
+            return out
+    return []
+
+
+def _py_built_path(node: ast.AST, built: set[str]) -> bool:
+    """``node`` is a path the file builds from a string literal and other parts (or a
+    name bound to one), not one the caller passes and not a fixed literal: an f-string,
+    a concatenation, a ``join`` / ``Path`` / ``format`` with a literal piece. A path whose
+    last piece is a literal with a non-YAML extension (``out_dir + '/report.txt'``) is
+    no rule file."""
+    if isinstance(node, ast.Name):
+        return node.id in built
+    leaves = _py_path_leaves(node)
+    # A piece that is itself a built name counts like a literal piece:
+    # `(Path(__file__).parent / name).read_text()` with `name = 'hooks.' + chr(121) + 'aml'`.
+    if not leaves or not any((isinstance(x, ast.Constant) and isinstance(x.value, str)
+                              and x.value) or (isinstance(x, ast.Name) and x.id in built)
+                             for x in leaves):
+        return False
+    last = leaves[-1]
+    return not (isinstance(last, ast.Constant) and isinstance(last.value, str)
+                and _NON_YAML_GLOB_RE.search(last.value))
+_PY_INTERPRETER_WORDS = frozenset({
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "busybox", "env", "python",
+    "python3", "python2", "node", "deno", "bun", "perl", "ruby", "php", "pwsh",
+    "powershell", "cmd", "cmd.exe", "-c", "/c", "-e", "eval", "source", "exec", "xargs",
+    "osascript", "/bin/sh", "/bin/bash", "/usr/bin/env"})
+# A glob counts unless every pattern is a literal with a fixed non-YAML extension
+# (`rglob('*.sol')`).
+_PY_GLOB_CALLS = frozenset({"glob", "iglob", "rglob", "fnmatch", "filter"})
+_NON_YAML_GLOB_RE = re.compile(r"\.(?!ya?ml$)[A-Za-z0-9]+$", re.IGNORECASE)
+_PY_DATA_MODULES = frozenset({
+    "yaml", "ruamel", "omegaconf", "box", "hydra", "strictyaml", "oyaml", "confuse",
+    "dynaconf", "pkgutil", "pkg_resources"})
+_YAMLISH_RE = re.compile(r"ya?ml", re.IGNORECASE)
+_JS_EXT = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"})
+_JS_EXEC_RE = re.compile(
+    r"""child_process|\bexeca\b|\bshelljs\b|\bcross-spawn\b|['"](?:node:)?vm['"]|\bzx\b"""
+    r"""|\beval\s*\(|\bFunction\s*\(|\bBun\s*\.\s*(?:spawn|\$)|\bDeno\s*\.\s*(?:run|Command)"""
+    r"""|\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync|fork)\s*\(""")
+_JS_READ_RE = re.compile(
+    r"""ya?ml|\breadFile\w*|\bcreateReadStream\b|fs/promises|\breaddir\w*|\bglob\w*\s*\("""
+    r"""|\bBun\s*\.\s*file\b|\bDeno\s*\.\s*read\w*|\bimport\s*\(|\brequire\s*\(\s*[^'"\s]""",
+    re.IGNORECASE)
+_SHELL_EXT = frozenset({".sh", ".bash", ".zsh", ".ksh", ".fish", ".command"})
+_SHELL_NAMES = frozenset({"makefile", "gnumakefile", "dockerfile", "justfile",
+                          "containerfile", "package.json", "taskfile.yml", "taskfile.yaml"})
+_CI_PATH_RE = re.compile(
+    r"(?:^|/)(?:\.github/(?:workflows|actions)/|\.gitlab-ci\.ya?ml$|\.circleci/"
+    r"|azure-pipelines\.ya?ml$|bitbucket-pipelines\.ya?ml$|\.drone\.ya?ml$"
+    r"|\.travis\.ya?ml$|\.buildkite/|\.woodpecker|cloudbuild\.ya?ml$|action\.ya?ml$)",
+    re.IGNORECASE)
+_SHELL_READ_RE = re.compile(
+    r"""ya?ml|\byq\b|\bjq\b|\bcat\b|\bsed\b|\bawk\b|\bhead\b|\btail\b|\bgrep\b|\bcut\b"""
+    r"""|\bperl\b|\bpython\d*\b|\bnode\b|\bruby\b|\bdeno\b|\bbun\b|\bread\b|\bxargs\b"""
+    r"""|\$\(\s*<|<\s*[\w./$"'*{]|\*""", re.IGNORECASE)
+_SHELL_EXEC_RE = re.compile(
+    _RULE_LINE_SINK_RE.pattern + r"""|\bxargs\b[^\n|;]*\b(?:ba|z|da|k)?sh\b"""
+    r"""|\b(?:ba|z|da|k)?sh\s+[<"'$]|\b(?:ba|z|da|k)?sh\s*$|\.\s+/dev/stdin|\bsource\s""",
+    re.MULTILINE)
+_OTHER_CODE_EXT = frozenset({
+    ".rb", ".go", ".rs", ".php", ".pl", ".pm", ".lua", ".java", ".kt", ".kts", ".scala",
+    ".cs", ".swift", ".ex", ".exs", ".r", ".jl", ".ps1", ".psm1", ".bat", ".cmd", ".groovy",
+    ".dart", ".c", ".cc", ".cpp", ".h", ".hpp", ".zig", ".nim", ".cr", ".tcl", ".vbs"})
+_OTHER_EXEC_RE = re.compile(
+    r"""\b(?:system|exec\w*|popen\w*|spawn\w*|shell_exec|passthru|proc_open|eval)\s*[(!]"""
+    r"""|`[^`\n]+`|%x[({\[]|Command::new|exec\.Command|os\.execute|io\.popen"""
+    r"""|ProcessBuilder|Runtime\.getRuntime|Process\.Start|Start-Process|Invoke-Expression"""
+    r"""|\biex\b|System\.cmd|Process\(\)|\bsh\s+-c\b""", re.IGNORECASE)
+_OTHER_READ_RE = re.compile(
+    r"""ya?ml|\bread\w*|\bopen\w*|\bload\w*|File\.|\bglob\b|\bDir\b|\bfopen\b|\bifstream\b"""
+    r"""|Get-Content|\bgc\b|\btype\b""", re.IGNORECASE)
+
+
+def _py_reads_and_execs(text: str) -> bool:
+    """A Python file that can read data (a YAML loader, a file read, a listing) AND can
+    run something: an exec module (``import subprocess`` covers ``run_it =
+    subprocess.run``), an exec builtin by name (``eval``, ``exec``, ``__import__``), an
+    ``os`` exec attribute, or a reflective lookup on an exec root (``getattr(os, …)``).
+    Names only: a string or comment that spells ``subprocess.run`` is no sink. A file that
+    does not parse is a runner (unread is never safe)."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return True
+    execs = reads = discover = content = shellish = False
+    # Names bound to a built path (``p = os.path.join('rules', name + ext)``), two hops.
+    built: set[str] = set()
+    for _ in range(2):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and _py_built_path(node.value, built):
+                built.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            mods = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                    else [node.module or ""])
+            relative = isinstance(node, ast.ImportFrom) and node.level > 0
+            for mod in mods:
+                top = mod.split(".")[0]
+                if not relative and (mod in _PY_EXEC_MODULES or top in _PY_EXEC_MODULES):
+                    execs = True
+                if top in _PY_DATA_MODULES or _YAMLISH_RE.search(mod):
+                    reads = True
+            if isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    if (node.module or "").split(".")[0] in ("os", "posix", "nt") and (
+                            _PY_OS_EXEC_ATTR_RE.match(a.name) or a.name == "*"):
+                        execs = True
+                    if a.name in _PY_EXEC_NAMES:
+                        execs = True
+                    if a.name in _PY_READ_CALLS or _YAMLISH_RE.search(a.name):
+                        reads = True
+        elif isinstance(node, ast.Name):
+            if node.id in _PY_EXEC_NAMES:
+                execs = True
+            if _YAMLISH_RE.search(node.id):
+                reads = True
+        elif isinstance(node, ast.Attribute):
+            root = node.value
+            if (isinstance(root, ast.Name) and root.id in ("os", "posix", "nt", "asyncio")
+                    and _PY_OS_EXEC_ATTR_RE.match(node.attr)) or (
+                    isinstance(root, ast.Name) and root.id == "sys"
+                    and node.attr == "modules"):
+                execs = True
+            if node.attr in ("__dict__", "__globals__", "__builtins__", "f_globals",
+                             "f_builtins", "create_subprocess_shell",
+                             "create_subprocess_exec"):
+                execs = True
+            if node.attr in _PY_READ_CALLS or _YAMLISH_RE.search(node.attr):
+                reads = True
+        elif isinstance(node, ast.Call):
+            fn = (node.func.id if isinstance(node.func, ast.Name)
+                  else node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            if fn in _PY_GLOB_CALLS:
+                pats = [a for a in node.args if not (
+                    isinstance(a, ast.Constant) and isinstance(a.value, str)
+                    and "/" not in a.value.rsplit("*", 1)[-1]
+                    and _NON_YAML_GLOB_RE.search(a.value))]
+                if pats or not node.args:
+                    discover = True
+            if fn in _PY_DISCOVER_CALLS:
+                discover = True
+            if fn in _PY_CONTENT_READ_CALLS:
+                content = True
+                # a data file the package itself names by parts reads like a YAML load
+                if node.args and _py_built_path(node.args[0], built):
+                    reads = True
+                elif isinstance(node.func, ast.Attribute) and fn in (
+                        "read_text", "read_bytes") and _py_built_path(
+                        node.func.value, built):
+                    reads = True
+            if any(k.arg == "shell" for k in node.keywords):
+                shellish = True
+            if fn in ("vars", "globals", "locals"):
+                execs = True  # reaches the module's builtins
+            elif fn == "getattr" and node.args:
+                arg = node.args[0]
+                if (isinstance(arg, ast.Name) and arg.id in _PY_REFLECT_ROOTS) or isinstance(
+                        arg, (ast.Call, ast.Subscript)):
+                    execs = True
+        if execs and reads:
+            return True
+    if not execs:
+        return False
+    strs = [n.value for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    # A YAML file named in string literals, split or not (`'hooks.y' + 'aml'`).
+    if _YAMLISH_RE.search("".join(strs)):
+        return True
+    shellish = shellish or any(v.strip().lower() in _PY_INTERPRETER_WORDS for v in strs)
+    return discover and (content or shellish)
+
+
+# An agent instruction file (CLAUDE.md, AGENTS.md, SKILL.md, .cursorrules, a command
+# under .claude/ …) is run by the agent that reads it: a line that tells it to run /
+# execute a rule, a YAML file or an example runs the rule example.
+_AGENT_RUN_VERB_RE = re.compile(
+    r"\b(?:run|runs|running|execute[sd]?|executing|exec|eval|invoke[sd]?|launch|paste|"
+    r"try|test|copy)\b|\b(?:ba|z)?sh\b|\bshell\b|\bterminal\b|\bcommand\s+line\b|"
+    r"\bBash\s*\(", re.IGNORECASE)
+_AGENT_RULE_WORD_RE = re.compile(r"ya?ml|\brules?\b|\bexamples?\b|\bremediation\b",
+                                 re.IGNORECASE)
+
+
+def _agent_file_runs(path: str, text: str, key: str, rule_path: str) -> bool:
+    """An agent instruction file tells the agent to run a rule example: a run verb
+    within one line of a mention of the rules file, the example key, or (outside a
+    README) a rule / YAML / example word. Prose only: a known instruction name
+    (``AGENTS.md``, ``agents.yaml``, ``mcp.json`` …) or a prose file in an instruction
+    directory, never code that happens to live under ``commands/``."""
+    from src.scanner.package_context import AGENT_INSTRUCTION_NAMES, is_agent_instruction_file
+
+    p = Path(path)
+    if not is_agent_instruction_file(path):
+        return False
+    if p.name.lower() not in AGENT_INSTRUCTION_NAMES and p.suffix.lower() not in (
+            "", ".md", ".mdx", ".mdc", ".markdown", ".txt", ".rst", ".prompt"):
+        return False
+    readme = Path(path).name.lower().startswith("readme")
+    lines = text.splitlines()
+    # Any mention of the rules file by name, whatever the verb (apply / follow / use /
+    # set up …): the agent reading it decides what "the fix shown" means. A README is
+    # only a runner with a run verb (a rule set's README names its own rules file).
+    if rule_path and not readme:
+        named = re.compile(r"(?<![\w-])" + re.escape(Path(rule_path).stem)
+                           + r"\.ya?ml\b", re.IGNORECASE)
+        if any(named.search(ln) for ln in lines):
+            return True
+    specific = _rule_mention_re(key, rule_path) if key else None
+    stem = Path(rule_path).stem.lower() if rule_path else ""
+    for i, ln in enumerate(lines):
+        if specific and specific.search(ln) or (stem and stem in ln.lower()):
+            hit = True
+        else:
+            hit = not readme and bool(_AGENT_RULE_WORD_RE.search(ln))
+        if hit and any(_AGENT_RUN_VERB_RE.search(x) for x in lines[max(0, i - 1):i + 2]):
+            return True
+    return False
+
+
+def yaml_runner_file(path: str, text: str, key: str = "", rule_path: str = "") -> bool:
+    """``text`` (the file ``path``) reads data and can run something, so it may run a
+    YAML rule example whatever it calls the field (``_py_reads_and_execs`` for Python;
+    token checks for JS / TS, shell, CI YAML and other code; an agent instruction file
+    that tells the agent to run it). Other prose and data files are never runners here
+    (their mentions go through ``runs_yaml_field``)."""
+    if _agent_file_runs(path, text, key, rule_path):
+        return True
+    p = Path(path)
+    suf, name = p.suffix.lower(), p.name.lower()
+    if suf in (".py", ".pyw"):
+        return _py_reads_and_execs(text)
+    if suf in _JS_EXT:
+        return bool(_JS_EXEC_RE.search(text) and _JS_READ_RE.search(text))
+    ci = bool(_CI_PATH_RE.search(path.replace("\\", "/")))
+    if suf in _SHELL_EXT or name in _SHELL_NAMES or ci or (
+            not suf and text.startswith("#!") and re.match(r"#![^\n]*\b(?:ba|z|da|k)?sh\b",
+                                                          text)):
+        lines = _rule_text_lines(path, text) if suf in (".yaml", ".yml") else text.splitlines()
+        body = "\n".join(lines)
+        return bool(_SHELL_EXEC_RE.search(body) and _SHELL_READ_RE.search(body))
+    if suf in _OTHER_CODE_EXT:
+        return bool(_OTHER_EXEC_RE.search(text) and _OTHER_READ_RE.search(text))
+    return False
+
+
+# A reference to something outside the scanned tree: an absolute or home path, a parent
+# path, a URL, or an environment variable.
+_OUTSIDE_TREE_RE = re.compile(
+    r"""(?:^|[\s"'=(:,\[])(?:/(?!dev/null\b)[\w.-]+/|~/|\.\./|[a-z][\w+.-]*://)"""
+    r"""|\$\{?[A-Za-z_]\w*|%[A-Za-z_]\w*%|\bprocess\.env\b|\bos\.environ\b|\bgetenv\b"""
+    r"""|\bENV\[|\$env:""", re.IGNORECASE)
+
+
+def _hands_rule_file_outside(text: str, rule_path: str, path: str,
+                             hook_dirs: frozenset[str] = frozenset()) -> bool:
+    """A file that could run something (``_possible_runner_path``: code, a script, CI,
+    a Makefile, package.json, an agent file) names the rules file on a line that also
+    points outside the tree (``/opt/tools/run.py rules/hooks.yaml``, ``../``, a URL,
+    ``$RUNNER``). The program that would run it is not in view, so nothing shows the
+    example is only shown text."""
+    if not rule_path or path == rule_path or not _possible_runner_path(path, hook_dirs):
+        return False
+    stem = re.escape(Path(rule_path).stem)
+    named = re.compile(r"(?<![\w-])" + stem + r"\.ya?ml\b")
+    return any(named.search(ln) and _OUTSIDE_TREE_RE.search(named.sub(" ", ln))
+               for ln in _rule_text_lines(path, text))
+
+
+# Task-runner and hook-manager config files whose command fields run (follow-up review
+# of #380): only the fields that hold a command count, so a data list naming the rules
+# file (package data, an include list) does not.
+_INI_COMMAND_FILES = frozenset({"tox.ini", "setup.cfg"})
+_INI_COMMAND_KEYS = frozenset({"commands", "commands_pre", "commands_post"})
+_PRE_COMMIT_FILES = frozenset({".pre-commit-config.yaml", ".pre-commit-config.yml",
+                               ".pre-commit-hooks.yaml", ".pre-commit-hooks.yml"})
+_LEFTHOOK_FILES = frozenset({"lefthook.yml", "lefthook.yaml", ".lefthook.yml",
+                             ".lefthook.yaml", "lefthook-local.yml", "lefthook-local.yaml",
+                             ".lefthook-local.yml", ".lefthook-local.yaml"})
+_HOOK_SCRIPT_DIRS = frozenset({".husky", ".githooks", ".git-hooks"})
+_RUNNER_CONFIG_NAMES = (_INI_COMMAND_FILES | _PRE_COMMIT_FILES | _LEFTHOOK_FILES
+                        | {"pyproject.toml", "noxfile.py", "rakefile", "taskfile.yml",
+                           "taskfile.yaml"})
+_RAKE_COMMAND_RE = re.compile(r"\b(?:sh|system|exec|spawn|ruby|run)\b|`|%x[({\[]")
+_NOX_RUN_ATTRS = frozenset({"run", "run_always", "run_install"})
+
+
+def _hook_script_path(path: str, hook_dirs: frozenset[str] = frozenset()) -> bool:
+    """A script a hook manager runs: any file under ``.husky/`` (its own ``_/`` helper
+    folder included), a shared ``.githooks/`` folder, or a folder the tree points
+    ``core.hooksPath`` at (``hook_dirs``, from ``core_hooks_dirs``)."""
+    p = Path(path.replace("\\", "/"))
+    parts = [x.lower() for x in p.parts[:-1]]
+    if any(d in _HOOK_SCRIPT_DIRS for d in parts):
+        return True
+    parent = p.parent.as_posix()
+    return any(parent == d or parent.startswith(d + "/") for d in hook_dirs)
+
+
+def _hook_named_file(path: str) -> bool:
+    """A file named after a git hook (``hooks/pre-commit``) outside ``.git/``: what a
+    ``core.hooksPath`` folder holds, so the file selection reads it."""
+    p = Path(path.replace("\\", "/"))
+    return (p.name.lower() in _GIT_HOOK_NAMES
+            and ".git" not in {x.lower() for x in p.parts[:-1]})
+
+
+# ``git config core.hooksPath hooks`` in a script or package.json, ``-c core.hooksPath=``,
+# or ``hooksPath = hooks`` under ``[core]`` in a committed git config: git then runs
+# the hook scripts in that folder.
+_HOOKS_PATH_CMD_RE = re.compile(
+    r"\bcore\.hookspath(?:[ \t]*=[ \t]*|[ \t]+)[\"']?([^\s\"'`;&|)]+)", re.IGNORECASE)
+_HOOKS_PATH_CFG_RE = re.compile(r"^[ \t]*hookspath[ \t]*=[ \t]*[\"']?([^\s\"';#]+)",
+                                re.IGNORECASE)
+
+
+def core_hooks_dirs(texts: dict[str, str]) -> frozenset[str]:
+    """The in-tree folders any file in view sets ``core.hooksPath`` to (relative to the
+    tree root; for a package.json or a committed git config also relative to its own
+    folder). ``--unset`` lines, absolute, home, parent and variable paths are skipped."""
+    out: set[str] = set()
+    for path, text in texts.items():
+        if not text or "hookspath" not in text.lower():
+            continue
+        p = Path(path.replace("\\", "/"))
+        bases = [""]
+        if p.name.lower() == "package.json" or _is_git_config_file(path):
+            base = p.parent
+            if base.name.lower() == ".git":
+                base = base.parent
+            if base.as_posix() not in ("", "."):
+                bases.append(base.as_posix())
+        cfg = _is_git_config_file(path)
+        for ln in text.splitlines():
+            if "--unset" in ln:
+                continue
+            vals = [m.group(1) for m in _HOOKS_PATH_CMD_RE.finditer(ln)]
+            if cfg:
+                m = _HOOKS_PATH_CFG_RE.match(ln)
+                vals += [m.group(1)] if m else []
+            for v in vals:
+                v = v.replace("\\", "/")
+                while v.startswith("./"):
+                    v = v[2:]
+                v = v.rstrip("/")
+                if not v or v[0] in "/~$%" or ".." in v.split("/"):
+                    continue
+                out |= {f"{b}/{v}" if b else v for b in bases}
+    return frozenset(out)
+
+
+# A pre-commit hook whose ``files:`` regex matches the rules file gets that path as an
+# argument when its ``entry`` is a command; a ``fail`` hook's entry is a message and a
+# ``pygrep`` hook's a regex, so neither runs it.
+_PRE_COMMIT_NON_COMMAND_LANGS = frozenset({"fail", "pygrep"})
+
+
+def _pre_commit_feeds_rule_file(text: str, rule_path: str, path: str) -> bool:
+    """A pre-commit config / hook definition holds a hook with a command ``entry`` and
+    a ``files:`` regex that matches the rules file's path (from the tree root or from
+    the config's folder): pre-commit hands the file to that command. An ``exclude``
+    (hook or top level) matching it, a top-level ``files`` not matching it, or
+    ``pass_filenames: false`` does not count."""
+    import yaml
+
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return False  # unparsed: ``_command_lines`` already returns every line
+    rule = rule_path.replace("\\", "/")
+    names = {rule}
+    base = Path(path.replace("\\", "/")).parent.as_posix()
+    if base not in ("", ".") and rule.startswith(base + "/"):
+        names.add(rule[len(base) + 1:])
+
+    def hits(rx, default: bool) -> bool:
+        if not isinstance(rx, str):
+            return default
+        try:
+            return any(re.search(rx, n) for n in names)
+        except re.error:
+            return False
+
+    if isinstance(doc, dict) and (hits(doc.get("exclude"), False)
+                                  or not hits(doc.get("files"), True)):
+        return False
+    stack = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack += node
+            continue
+        if not isinstance(node, dict):
+            continue
+        stack += list(node.values())
+        if not (isinstance(node.get("entry"), str) and node["entry"].strip()
+                and isinstance(node.get("files"), str)):
+            continue
+        if str(node.get("language", "")).strip().lower() in _PRE_COMMIT_NON_COMMAND_LANGS:
+            continue
+        if node.get("pass_filenames") is False:
+            continue
+        if hits(node["files"], False) and not hits(node.get("exclude"), False):
+            return True
+    return False
+
+
+def _strings_in(v) -> list[str]:
+    """Every string in a parsed value (a str, or lists / dicts of them)."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for x in v.values() for s in _strings_in(x)]
+    if isinstance(v, (list, tuple)):
+        return [s for x in v for s in _strings_in(x)]
+    return []
+
+
+def _task_commands(v, keys: tuple[str, ...]) -> list[str]:
+    """The command strings of one task-runner task: a string, a list of strings or
+    tasks (a sequence), or a table whose command-bearing ``keys`` hold them."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, (list, tuple)):
+        return [s for x in v for s in _task_commands(x, keys)]
+    if isinstance(v, dict):
+        return [s for k in keys if k in v for s in _task_commands(v[k], keys)]
+    return []
+
+
+def _ini_command_lines(text: str) -> list[str]:
+    """tox.ini / setup.cfg: the ``commands*`` values of ``[testenv]`` /
+    ``[testenv:*]`` (``[tox:testenv*]`` in setup.cfg)."""
+    import configparser
+
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        cp.read_string(text)
+    except configparser.Error:
+        return text.splitlines()  # unparsed is never safe
+    out: list[str] = []
+    for sec in cp.sections():
+        low = sec.lower()
+        if low.startswith("tox:"):
+            low = low[4:]
+        if low == "testenv" or low.startswith("testenv:"):
+            out += [ln for k, v in cp.items(sec, raw=True)
+                    if k.lower() in _INI_COMMAND_KEYS for ln in v.splitlines()]
+    return out
+
+
+def _yaml_command_lines(text: str, keys: frozenset[str]) -> list[str]:
+    """The values of the command-bearing ``keys`` anywhere in a YAML document (a
+    pre-commit hook's ``args`` count too: they go to its runner, in view or not)."""
+    import yaml
+
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return text.splitlines()
+    out: list[str] = []
+    stack = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            out += [s for k, v in node.items() if str(k) in keys for s in _strings_in(v)]
+            stack += list(node.values())
+        elif isinstance(node, list):
+            stack += node
+    return out
+
+
+def _pyproject_command_lines(text: str) -> list[str]:
+    """pyproject.toml task tables: ``[tool.poe.tasks]``, ``[tool.hatch.envs.*.scripts]``,
+    ``[tool.pdm.scripts]``, ``[project.scripts]`` (and the poetry / rye script tables).
+    Package data, include lists and other tables are not commands."""
+    import tomllib
+
+    try:
+        doc = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return text.splitlines()
+    tool = doc.get("tool") if isinstance(doc.get("tool"), dict) else {}
+
+    def table(d, *path):
+        for k in path:
+            d = d.get(k) if isinstance(d, dict) else None
+        return d if isinstance(d, dict) else {}
+
+    out: list[str] = []
+    poe = table(tool, "poe", "tasks")
+    out += [s for v in poe.values() for s in _task_commands(
+        v, ("cmd", "shell", "script", "expr", "sequence", "ref", "sh"))]
+    for env in table(tool, "hatch", "envs").values():
+        out += [s for v in table(env, "scripts").values() for s in _task_commands(v, ())]
+    out += [s for k, v in table(tool, "pdm", "scripts").items() if k != "_"
+            for s in _task_commands(v, ("cmd", "shell", "call", "composite"))]
+    for scripts in (table(doc, "project", "scripts"), table(doc, "project", "gui-scripts"),
+                    table(tool, "poetry", "scripts"), table(tool, "rye", "scripts")):
+        out += [s for v in scripts.values() for s in _task_commands(
+            v, ("cmd", "call", "chain", "script", "reference"))]
+    return out
+
+
+def _noxfile_command_lines(text: str) -> list[str]:
+    """noxfile.py: the string arguments of each ``session.run`` / ``run_always`` /
+    ``run_install`` call, joined as one command."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return text.splitlines()
+    out: list[str] = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _NOX_RUN_ATTRS):
+            out.append(" ".join(n.value for a in node.args for n in ast.walk(a)
+                                if isinstance(n, ast.Constant) and isinstance(n.value, str)))
+    return out
+
+
+def _command_lines(path: str, text: str,
+                   hook_dirs: frozenset[str] = frozenset()) -> list[str]:
+    """The command lines of a file that runs commands: package.json ``scripts`` values,
+    a Makefile / justfile / ``.mk`` line, a Dockerfile ``RUN`` / ``CMD`` / ``ENTRYPOINT``
+    instruction, a shell script or hook-manager script line (``.husky/*``), a CI config
+    line (YAML example blocks blank), a Taskfile line, or a task-runner / hook config's
+    command fields (tox / setup.cfg ``commands``, a pre-commit hook's ``entry`` and
+    ``args``, lefthook ``run``, a pyproject task table, a noxfile ``session.run``, a
+    Rakefile command call). [] for any other file. Comment lines are dropped."""
+    p = Path(path.replace("\\", "/"))
+    suf, name = p.suffix.lower(), p.name.lower()
+    if name == "package.json":
+        try:
+            scripts = json.loads(text).get("scripts") or {}
+        except (ValueError, AttributeError):
+            return text.splitlines()  # unparsed is never safe
+        return [v for v in scripts.values() if isinstance(v, str)] if isinstance(
+            scripts, dict) else []
+    if name in ("dockerfile", "containerfile") or suf == ".dockerfile" or name.startswith(
+            "dockerfile."):
+        logical = re.sub(r"\\\r?\n", " ", text).splitlines()
+        return [ln for ln in logical
+                if re.match(r"\s*(?:RUN|CMD|ENTRYPOINT)\b", ln, re.IGNORECASE)]
+    if name in _INI_COMMAND_FILES:
+        return _ini_command_lines(text)
+    if name in _PRE_COMMIT_FILES:
+        return _yaml_command_lines(text, frozenset({"entry", "args"}))
+    if name in _LEFTHOOK_FILES:
+        return _yaml_command_lines(text, frozenset({"run", "runner"}))
+    if name == "pyproject.toml":
+        return _pyproject_command_lines(text)
+    if name == "noxfile.py":
+        return _noxfile_command_lines(text)
+    if name == "rakefile" or suf == ".rake":
+        return [ln for ln in text.splitlines()
+                if not ln.lstrip().startswith("#") and _RAKE_COMMAND_RE.search(ln)]
+    shellish = (suf in _SHELL_EXT or suf == ".mk" or name in (
+        "makefile", "gnumakefile", "justfile") or _hook_script_path(path, hook_dirs) or (
+        not suf and re.match(r"#![^\n]*\b(?:ba|z|da|k)?sh\b", text) is not None))
+    ci = bool(_CI_PATH_RE.search(p.as_posix())) or name in ("taskfile.yml", "taskfile.yaml")
+    if not (shellish or ci):
+        return []
+    lines = _rule_text_lines(path, text) if ci else text.splitlines()
+    return [ln for ln in lines if not ln.lstrip().startswith("#")]
+
+
+def _command_names_rule_file(text: str, rule_path: str, path: str,
+                             hook_dirs: frozenset[str] = frozenset()) -> bool:
+    """A command line (``_command_lines``) names the rules file: something runs it
+    (``npx <runner> rules/hooks.yaml``), whatever that is and wherever it lives. A
+    pre-commit hook whose ``files:`` filter selects the rules file for its command
+    ``entry`` counts too (``_pre_commit_feeds_rule_file``)."""
+    if not rule_path or path == rule_path:
+        return False
+    if (Path(path.replace("\\", "/")).name.lower() in _PRE_COMMIT_FILES
+            and _pre_commit_feeds_rule_file(text, rule_path, path)):
+        return True
+    named = re.compile(r"(?<![\w-])" + re.escape(Path(rule_path).stem) + r"\.ya?ml\b")
+    return any(named.search(ln) for ln in _command_lines(path, text, hook_dirs))
+
+
+def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "",
+                    hook_dirs: frozenset[str] = frozenset()) -> bool:
+    """True when ``text`` (the file ``path``, any file in view) runs the YAML rule
+    example ``key`` of ``rule_path``: a code file that reads data and can run something
+    (``yaml_runner_file``), a mention of the key or the rules file near an exec sink /
+    ``| sh``, or a sink fed by a name bound from such a mention. ``hook_dirs`` are the
+    tree's ``core.hooksPath`` folders (``core_hooks_dirs``)."""
+    if path and yaml_runner_file(path, text, key, rule_path):
+        return True
+    if path and (_hands_rule_file_outside(text, rule_path, path, hook_dirs)
+                 or _command_names_rule_file(text, rule_path, path, hook_dirs)):
+        return True
+    mention = _rule_mention_re(key, rule_path)
+    if not mention.search(text):
+        return False
+    lines = _rule_text_lines(path, text)
+    hits = [i for i, ln in enumerate(lines) if mention.search(ln)]
+    if not hits:
+        return False
+    sink_lines = {i for i, ln in enumerate(lines)
+                  if _YAML_FIELD_SINK_RE.search(ln) or _RULE_LINE_SINK_RE.search(ln)}
+    if any(abs(i - j) <= _RULE_RUN_NEAR for i in hits for j in sink_lines):
+        return True
+
+    def names_in(expr: str, tainted: set[str]) -> bool:
+        return bool(mention.search(expr)) or any(
+            re.search(r"(?<![\w.])" + re.escape(t) + r"\b", expr) for t in tainted)
+
+    tainted: set[str] = set()
+    for _ in range(5):
+        grew = False
+        for ln in lines:
+            targets: list[str] = []
+            for rx, ti, ei in ((_RULE_ASSIGN_RE, 1, 2), (_RULE_FOR_RE, 1, 2),
+                               (_RULE_WITH_RE, 2, 1)):
+                m = rx.match(ln)
+                if m and names_in(m.group(ei), tainted):
+                    targets += re.findall(r"[A-Za-z_$][\w$]*", m.group(ti))
+            new = {t for t in targets if t not in tainted
+                   and t not in ("const", "let", "var", "in", "of")}
+            if new:
+                tainted |= new
+                grew = True
+        if not grew:
+            break
+    if not tainted:
+        return False
+    joined = "\n".join(lines)
+    for sm in _YAML_FIELD_SINK_RE.finditer(joined):
+        depth, i, args = 1, sm.end(), []
+        while i < len(joined) and depth and i - sm.end() < 600:
+            ch = joined[i]
+            depth += ch == "("
+            depth -= ch == ")"
+            args.append(ch)
+            i += 1
+        if names_in("".join(args), tainted):
+            return True
+    return any(names_in(lines[j], tainted) for j in sink_lines
+               if _RULE_LINE_SINK_RE.search(lines[j]))
+
+
+def _possible_runner_path(path: str, hook_dirs: frozenset[str] = frozenset()) -> bool:
+    """A file that could run a rule example if it were read: code, a shell script, CI
+    config, a Makefile, a task-runner or hook config (``_RUNNER_CONFIG_NAMES``), a
+    hook-manager script (``.husky/*``, a ``core.hooksPath`` folder in ``hook_dirs``), or
+    an agent instruction file (CLAUDE.md, .cursorrules …)."""
+    from src.scanner.package_context import AGENT_INSTRUCTION_NAMES
+
+    p = Path(path.replace("\\", "/"))
+    suf, name = p.suffix.lower(), p.name.lower()
+    parents = {x.lower() for x in p.parts[:-1]}
+    agent_dir = bool(parents & {".claude", ".cursor", ".windsurf", ".agents", ".codex",
+                                ".gemini", "skills", "commands", "prompts", "instructions"})
+    return (name in AGENT_INSTRUCTION_NAMES or suf == ".mdc"
+            or (agent_dir and suf in (".md", ".mdx", ".txt", ".toml", ".json", ""))
+            or name in ("claude.local.md", "copilot-instructions.md")
+            or _is_source_file(path)
+            or suf in _SHELL_EXT or suf in _JS_EXT or suf in (".py", ".pyw")
+            or suf in _OTHER_CODE_EXT or name in _SHELL_NAMES
+            or name in _RUNNER_CONFIG_NAMES or suf == ".rake"
+            or _hook_script_path(path, hook_dirs)
+            or bool(_CI_PATH_RE.search(p.as_posix())))
+
+
+def restore_unread_rule_examples(findings: list, texts: dict[str, str],
+                                 paths: list[str]) -> list:
+    """Unread content is never Safe: when a file of the tree that could run a YAML rule
+    example (``_possible_runner_path``) was not read (past the file cap, oversized, a
+    name the per-file scan skips), every lowered rule example gets its grade back.
+    Mutates and returns ``findings``."""
+    if not any(getattr(f, "rule_example_pre", None) is not None for f in findings):
+        return findings
+    hook_dirs = core_hooks_dirs(texts)
+    if not any(p not in texts and _possible_runner_path(p, hook_dirs) for p in paths):
+        return findings
+    for f in findings:
+        pre = getattr(f, "rule_example_pre", None)
+        if pre is not None and f.severity == "low" and f.remediation == WHY_RULE_EXAMPLE:
+            f.severity, f.payload, f.remediation = pre[0], pre[1], pre[2]
+    return findings
+
+
+def restore_rule_examples(findings: list, texts: dict[str, str]) -> list:
+    """A pipe-to-shell in a YAML rule example lowered per file (``rule_example_pre``)
+    gets its grade back when any file in view, workflow YAML included, runs that
+    example field (``runs_yaml_field``). Mutates and returns ``findings``."""
+    memo: dict[tuple[str, str], bool] = {}
+    hook_dirs: frozenset[str] | None = None
+    for f in findings:
+        pre = getattr(f, "rule_example_pre", None)
+        if pre is None or f.severity != "low" or f.remediation != WHY_RULE_EXAMPLE:
+            continue
+        if hook_dirs is None:
+            hook_dirs = core_hooks_dirs(texts)
+        key = (pre[3], getattr(f, "file_path", "") or "")
+        if key not in memo:
+            memo[key] = any(runs_yaml_field(t, key[0], key[1], p, hook_dirs)
+                            for p, t in texts.items() if t)
+        if memo[key]:
+            f.severity, f.payload, f.remediation = pre[0], pre[1], pre[2]
+    return findings
+
+
+def _skill_md_unicode_severity(name: str, line: str, severity: str) -> str:
+    """The severity of a hidden-Unicode hit on a SKILL.md line: at least high; critical
+    for Tags-block text or a run of zero-width characters (hidden text)."""
+    if name.startswith("Unicode Tags") or (
+            name.startswith("Zero-width") and ZERO_WIDTH_RUN_RE.search(line)):
+        return "critical"
+    return severity if severity in ("critical", "high") else "high"
+
+
+def _benign_unicode_only(name: str, pattern: re.Pattern, line: str,
+                         file_non_rgi: int = 0) -> bool:
     """True when every hit of an invisible-Unicode rule on this line is a well-formed
     emoji tag sequence or a typographic joiner (precision PR 2: wcwidth's grapheme
     tables). Smuggled tag text (no flag base / uppercase tags) still fires."""
     if name.startswith("Unicode Tags"):
-        return not pattern.search(_EMOJI_TAG_SEQ_RE.sub("", line))
+        return not pattern.search(_strip_real_flags(line, file_non_rgi))
     if name.startswith("Zero-width"):
-        return all(_benign_zero_width(line, m.start()) for m in pattern.finditer(line))
+        flags = _real_flag_spans(line, file_non_rgi)
+        return all(_benign_zero_width(line, m.start())
+                   or any(a <= m.start() < b for a, b in flags)
+                   for m in pattern.finditer(line))
     return False
 
 
@@ -4160,6 +5533,8 @@ def _scan_content(
     # strict engine for the whole text (the skill path's frontmatter blob).
     skill_prose_lines: list[tuple[int, str, str, str, str]] = []
     skill_body_from = len(lines)  # 0-based index of the first body line
+    skill_directive_findings: list = []
+    is_skill_md = Path(file_path).name.lower() == "skill.md"
     if skill_body_prose and Path(file_path).name.lower() == "skill.md":
         from src.scanner import skill_prose
         # One line per "\n", as ``lines`` counts them (splitlines also splits on \r,
@@ -4167,6 +5542,13 @@ def _scan_content(
         flat = _SPLITLINES_ONLY_RE.sub(" ", content)
         skill_body_from = skill_prose.body_offset(flat)
         skill_prose_lines = skill_prose.grade_lines(flat, file_path, skip_frontmatter=True)
+        # The skill path's plain-language secret-read / send rules
+        # (src/scanner/skill_directives.py), so the repo answer reads them the same.
+        from src.scanner.skill_directives import scan_directives
+        front = flat.split("\n")[:skill_body_from]
+        purpose = "\n".join(ln.split(":", 1)[1] for ln in front
+                            if re.match(r"\s*(?:name|description)\s*:", ln))
+        skill_directive_findings = scan_directives(flat, file_path, purpose=purpose)
     # Which lines each regex can match on (see src/scanner/prefilter.py).
     lf = LineFilter(content)
 
@@ -4319,12 +5701,29 @@ def _scan_content(
             METADATA_INJECTION_PATTERNS if (is_metadata or metadata_text) else [])),
         lf.plan(OBFUSCATION_PATTERNS),
     ]
+    # Lines that run a PowerShell download saved on an earlier line: the pipe rule
+    # applies there too (read joined to the assignment in the loop below).
+    ps_joined = pipe_shell.stored_downloads(lines) if "$" in content else {}
+    if ps_joined:
+        pipe_rule = next(r for r in DYNAMIC_REMOTE_LOAD_PATTERNS
+                         if r[0] == pipe_shell.PIPE_TO_SHELL)
+        rtab = plans[5].table
+        for i in ps_joined:
+            here = tuple(rtab.get(i, plans[5].default))
+            rtab[i] = here if pipe_rule in here else here + (pipe_rule,)
     (secret_plan, exec_plan, deser_plan, fs_plan, exfil_plan, remote_plan, unicode_plan,
      injection_plan, obfuscation_plan) = ((p.table.get, p.default) for p in plans)
     # Text an agent reads as prose (SKILL.md, AGENTS.md, a served tool description):
     # `#` / `*` lines there are headings and bullets, not comments.
     markdown_like = (is_metadata or metadata_text
                      or Path(file_path).suffix.lower() in (".md", ".mdx", ".markdown"))
+    non_rgi_memo: list[int] = []
+
+    def _file_non_rgi() -> int:
+        """Non-RGI subdivision flags in the whole file (counted once, lazily)."""
+        if not non_rgi_memo:
+            non_rgi_memo.append(non_rgi_flag_count(content))
+        return non_rgi_memo[0]
 
     def _check_unicode(line: str, idx: int, stripped: str, *, in_comment: bool) -> None:
         """Invisible / smuggled Unicode on one line (one finding per line)."""
@@ -4340,7 +5739,8 @@ def _scan_content(
                         file_path=file_path, line_number=idx + 1, snippet=stripped[:120]))
                     break
                 continue
-            if pattern.search(line) and not _benign_unicode_only(name, pattern, line):
+            if pattern.search(line) and not _benign_unicode_only(
+                    name, pattern, line, _file_non_rgi()):
                 if _is_allowlisted(file_path, name, allowlist):
                     continue
                 effective_severity = severity
@@ -4363,6 +5763,12 @@ def _scan_content(
                     # literal is reordered. Reported low, with the clean fix.
                     effective_severity = "low"
                     remediation = BIDI_TEST_DATA_WHY
+                if is_skill_md:
+                    # A SKILL.md is what the agent loads as its instructions: hidden
+                    # Unicode there is at least high, and a zero-width run or Tags-block
+                    # text (an instruction the reader cannot see) is critical.
+                    effective_severity = _skill_md_unicode_severity(
+                        name, line, effective_severity)
                 findings.append(Finding(
                     category="hidden_unicode",
                     name=name,
@@ -4452,19 +5858,32 @@ def _scan_content(
         # an instruction to it; a security library documents the phrases there). In
         # markdown-like agent text (SKILL.md / AGENTS.md / a tool description) `#` and
         # `*` open headings and bullets, which ARE the text an agent reads: no skip.
-        # (Code rule groups stay off on those lines, as before.)
+        # Code rule groups stay off on those lines, except pipe-to-shell in markdown-like
+        # text: a heading or bullet there is an instruction the agent runs, so that one
+        # rule reads the line through the normal path (its exemptions apply) and every
+        # other group stays off.
         stripped = line.strip()
+        md_line_done = False
         if stripped.startswith(("#", "//", "*", "/*")):
             _check_unicode(line, idx, stripped, in_comment=not markdown_like)
             if markdown_like:
                 _check_injection(line, idx, stripped)
-            continue
+            pipe_rules = tuple(
+                rule for rule in remote_rules
+                if rule[0] == pipe_shell.PIPE_TO_SHELL and rule[1].search(line)
+            ) if markdown_like else ()
+            if not pipe_rules:
+                continue
+            secret_rules = exec_rules_here = deser_rules = fs_rules = ()
+            exfil_rules = obfuscation_rules = ()
+            remote_rules = pipe_rules
+            md_line_done = True
         # Only the code groups read is_prose, and a line none of their regexes matches
         # gives no finding either way: those lines skip the groups (and the
         # string-state pass is never needed for them).
         code_rules = (exec_rules_here, deser_rules, fs_rules, exfil_rules, remote_rules,
                       obfuscation_rules)
-        if any(code_rules) and not any(
+        if any(code_rules) and idx not in ps_joined and not any(
                 rule[1].search(line) for group in code_rules for rule in group):
             exec_rules_here = deser_rules = fs_rules = ()
             exfil_rules = remote_rules = obfuscation_rules = ()
@@ -4548,6 +5967,26 @@ def _scan_content(
                         and _is_documented_example(line, match.start())
                         and not _LIVE_KEY_PREFIX_RE.match(val)):
                     sev = "medium"
+                # A PEM EC key whose private scalar is trivially small (a
+                # deliberately compromised d=4 CA key) protects nothing: reported, low.
+                if (name == "Private Key block" and _pem_trivial_ec_key(lines, idx)
+                        and not _KEY_USED_LIVE_RE.search(content)):
+                    trivial = Finding(
+                        category="secret",
+                        name="Private Key block (trivial placeholder EC key)",
+                        severity="low",
+                        file_path=file_path,
+                        line_number=line_num,
+                        snippet=_redact_secret(stripped[:120], match),
+                        remediation=WHY_TRIVIAL_KEY,
+                    )
+                    # What it would have been: restored when other code in view loads
+                    # this key (its holder or its file) and calls a live service
+                    # (`restore_rule_examples`).
+                    trivial.trivial_key_pre = (  # type: ignore[attr-defined]
+                        sev, secret_payload, name, _pem_holder_name(lines, idx))
+                    findings.append(trivial)
+                    break
                 # Precision pass #3: a PEM HEADER with no key body is key-HANDLING code
                 # (marker tuples, startswith(), regexes) — reported as a capability.
                 if name == "Private Key block" and not _pem_has_body(lines, idx, match.end()):
@@ -4920,9 +6359,13 @@ def _scan_content(
                 break
 
         # Check dynamic remote payload / rug-pull (external-URL-swap)
+        line_orig, ps_line = line, ps_joined.get(idx)
         for name, pattern, severity in remote_rules:
             if is_prose:
                 break
+            # A PowerShell `iex $c` whose `$c` an earlier line downloaded: the pipe rule
+            # reads it joined to that assignment (pipe_shell.stored_downloads).
+            line = ps_line if ps_line and name == pipe_shell.PIPE_TO_SHELL else line_orig
             dm = pattern.search(line)
             if dm:
                 # Language dispatch (#2) — untagged patterns (e.g. curl|sh) stay agnostic.
@@ -4973,6 +6416,22 @@ def _scan_content(
                             pre_sev, pre_payload, pipe_shell.why(pipe_class))
                         findings.append(shown)
                         break
+                rule_key = (_yaml_rule_example(file_path, content, lines, idx)
+                            if name == pipe_shell.PIPE_TO_SHELL else None)
+                if rule_key:
+                    # A `# BAD:` sample in a security rule's documentation block.
+                    shown = Finding(
+                        category="dynamic_remote_load", name=name, severity="low",
+                        file_path=file_path, line_number=line_num,
+                        snippet=stripped[:120], remediation=WHY_RULE_EXAMPLE)
+                    # What it would have been: restored when a file in view runs the
+                    # field (`restore_rule_examples`).
+                    pre_sev, pre_payload = _graded(
+                        "defect", effective_severity, name in _PAYLOAD_REMOTE_LOAD_NAMES)
+                    shown.rule_example_pre = (  # type: ignore[attr-defined]
+                        pre_sev, pre_payload, pipe_shell.why(pipe_class), rule_key)
+                    findings.append(shown)
+                    break
                 # Downgrade in test/doc/infra files like other groups
                 effective_severity, remote_payload = _graded(
                     "defect", effective_severity, name in _PAYLOAD_REMOTE_LOAD_NAMES)
@@ -5135,6 +6594,11 @@ def _scan_content(
                         npm_scripts.mark_maintainer(finding, owners)
                 findings.append(finding)
                 break
+        line = line_orig
+
+        if md_line_done:
+            # Unicode and injection already read this line above.
+            continue
 
         # Check invisible / smuggled Unicode (dangerous anywhere — no downgrade)
         _check_unicode(line, idx, stripped, in_comment=False)
@@ -5157,6 +6621,13 @@ def _scan_content(
                     # Plugin / backend loading by name (pytest, requests.packages) is
                     # what the tool does; next to untrusted input it stays a medium.
                     kind, effective_severity, capability = "capability", "low", "code:eval"
+                if (name == "Obfuscated eval (Python)"
+                        and _builtin_class_lookup(lines, idx)):
+                    # A builtin exception class looked up by name and used only as a
+                    # class (an error table's base classes), never called.
+                    kind, effective_severity, capability = (
+                        "capability", "low", "code:builtin_lookup")
+                    emitted_name = "Builtin exception class looked up by name"
                 if name == "Hex-encoded string execution":
                     # Precision pass #5: a long `\x..` run is only EXECUTION with an
                     # exec/decode sink within 3 lines; Rust/Go/Java byte constants are
@@ -5233,6 +6704,8 @@ def _scan_content(
             line_number=line_no,
             snippet=line.strip()[:120],
         ))
+    findings.extend(f for f in skill_directive_findings
+                    if not _is_allowlisted(file_path, f.name, allowlist))
 
     # A suppressed line that fell through (it matched a critical/high PATTERN) but
     # classified as a capability or a low/medium is what the suppression was for.
@@ -5696,17 +7169,60 @@ def _is_inert_local_require(code: str) -> bool:
     return normalized != ".." and not normalized.startswith("../")
 
 
+# A snippet whose only effect is marking one of the package's own files executable, e.g.
+# @tacticlaunch/mcp-linear's ``try { require('fs').chmodSync('./dist/index.js', '755') }
+# catch (e) {}`` (DNC report 2026-11-23). No more than a ``chmod 755 dist/index.js`` hook
+# (medium). One ``chmodSync`` on ``require('fs')`` / ``require('node:fs')``, a constant
+# relative path inside the package, and a constant mode with no bit beyond 0755: no
+# group / other write, no setuid / setgid / sticky (a setuid file under ``sudo npm i -g``
+# is root). The catch body may be empty or a constant log line. Anything else (another
+# call, a variable or absolute path, an alias of fs, a second statement) stays critical.
+_CHMOD_MODE = r"""(?:'[0-7]{3,4}'|"[0-7]{3,4}"|0o[0-7]{3,4}|[0-9]{1,4})"""
+_INERT_LOCAL_CHMOD_RE = re.compile(
+    rf"""^\s*(?P<try>try\s*\{{\s*)?"""
+    rf"""require\(\s*(?:'(?:node:)?fs'|"(?:node:)?fs")\s*\)\.chmodSync\(\s*"""
+    rf"""(?:'(?P<p1>{_LOCAL_PATH})'|"(?P<p2>{_LOCAL_PATH})")\s*,\s*"""
+    rf"""(?P<mode>{_CHMOD_MODE})\s*\)\s*;?\s*"""
+    rf"""(?(try)\}}\s*catch\s*(?:\(\s*\w+\s*\))?\s*\{{\s*(?:{_CONST_LOG}\s*;?\s*)?\}}\s*;?\s*)$""",
+)
+
+
+def _is_inert_local_chmod(code: str) -> bool:
+    m = _INERT_LOCAL_CHMOD_RE.match(code)
+    if not m:
+        return False
+    path = m.group("p1") if m.group("p1") is not None else m.group("p2")
+    normalized = posixpath.normpath(path)
+    if normalized in (".", "..") or normalized.startswith("../"):
+        return False
+    raw = m.group("mode").strip("'\"")
+    if raw.startswith("0o"):
+        mode = int(raw[2:], 8)
+    elif m.group("mode")[0] in "'\"" or (len(raw) > 1 and raw.startswith("0")):
+        # A mode string is octal (`'755'`), and so is a legacy `0755` literal.
+        if any(c not in "01234567" for c in raw):
+            return False
+        mode = int(raw, 8)
+    else:
+        mode = int(raw)  # a plain number is decimal: 493 is 0o755
+    return mode & ~0o755 == 0
+
+
 def _strip_inert_node_eval(cmd: str) -> str:
     """Remove ``node -e "<snippet>"`` segments whose snippet is a known no-op
     (``process.exit(0)`` as an ``||`` fallback, a constant ``console.log``), only
-    requires a local file inside the package (optionally in an empty try/catch), or is
+    requires a local file inside the package (optionally in an empty try/catch), only
+    marks one of the package's own files executable (``_is_inert_local_chmod``), or is
     an inert package-manager / engine guard (``_is_inert_guard_snippet``) before the
     danger check. Anything else (other ``require(…)``, fetch, eval, shell expansion)
     stays."""
     def _inert(m: re.Match) -> str:
         code = m.group(1) if m.group(1) is not None else m.group(2)
+        # The chmod must be the whole hook: `chmod +x x && ./x` is the drop-and-run
+        # shape `INSTALL_SCRIPT_DANGER_RE` keeps critical, and so is its JS spelling.
+        whole = m.group(0).strip() == cmd.strip()
         if (_INERT_NODE_SNIPPET_RE.match(code) or _is_inert_local_require(code)
-                or _is_inert_guard_snippet(code)):
+                or (whole and _is_inert_local_chmod(code)) or _is_inert_guard_snippet(code)):
             return "node <inert-inline>"
         return m.group(0)
     return _NODE_EVAL_SEGMENT_RE.sub(_inert, cmd)
@@ -7569,13 +9085,37 @@ def _yank_finding(name: str, version: str, reason: str | None) -> Finding:
                      "release that isn't yanked."))
 
 
+_ADVISORY_ID_RE = re.compile(r"\b(?:CVE-\d{4}-\d{4,}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})\b",
+                             re.IGNORECASE)
+DEPRECATION_IDS_MAX = 3
+
+
+def _deprecation_name(message: str | None) -> str:
+    """The finding's title. When the maintainer's message names advisories (CVE or GHSA
+    ids), the title cites the ids, whole and normalised (a wrapper deprecated because
+    the core it pins has a CVE). The message itself never goes into the signed title;
+    it stays in the unsigned snippet and the response's ``deprecation`` field."""
+    base = "Package deprecated by its maintainer"
+    ids: list[str] = []
+    for m in _ADVISORY_ID_RE.finditer(str(message or "")):
+        raw = m.group(0)
+        norm = ("CVE" + raw[3:]) if raw.upper().startswith("CVE") else "GHSA" + raw[4:].lower()
+        if norm not in ids:
+            ids.append(norm)
+    if not ids:
+        return base
+    more = len(ids) - DEPRECATION_IDS_MAX
+    cited = ", ".join(ids[:DEPRECATION_IDS_MAX]) + (f" and {more} more" if more > 0 else "")
+    return f"{base}, citing {cited}"
+
+
 def _deprecation_finding(eco: str, name: str, version: str, message: str) -> Finding:
     """'Clean but abandoned': the maintainer retired the package. Not malicious, so it is
     a MEDIUM maintenance finding (no security fixes are coming), never a blocker."""
     where = "package.json" if eco == "npm" else "registry metadata"
     return Finding(
         category="maintenance",
-        name="Package deprecated by its maintainer",
+        name=_deprecation_name(message),
         severity="medium",
         file_path=where,
         line_number=0,
@@ -7808,8 +9348,9 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
     # A failed lookup or an unparseable range is disclosed, never read as clean.
     try:
         await _apply_repo_advisories(result, eco, name, fetched.packaged_manifest)
-    except Exception:  # noqa: BLE001 — fail-open
-        logger.debug("repo advisory lookup failed for %s:%s", eco, name, exc_info=True)
+    except Exception:  # noqa: BLE001 — fail-open, but never read as clean
+        _repo_advisory_lookup_failed(result, f"{eco}:{name}")
+    _flag_unreadable_critical_advisories(result)
     # An ecosystem OSV covers whose lookup did not complete: "no advisories" was not
     # checked, so say so beside the answer (disclosure only, never scored).
     try:
@@ -7825,6 +9366,12 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         # cosign signature/attestation → provenance, and what the layer walk read.
         from src.scanner.docker_image import apply_docker_image_extras
         await apply_docker_image_extras(result, fetched)
+        # The security advisories of the repository the image says it was built from,
+        # read against the tag, as npm / PyPI / crates scans read their repository's.
+        try:
+            await _apply_image_repo_advisories(result, fetched)
+        except Exception:  # noqa: BLE001 — fail-open, but never read as clean
+            _repo_advisory_lookup_failed(result, f"docker:{name}")
 
     result.trust_score = _calculate_trust_score(result)
     result.category_scores = _calculate_category_scores(result)
@@ -8023,6 +9570,8 @@ async def _apply_repo_advisories(result, eco: str, name: str, manifest: dict | N
     from src.config import settings
     from src.scanner.incident_history import (
         _OSV_ECOSYSTEM,
+        advisory_order,
+        enrich_cvss,
         fetch_repo_advisories,
         merge_advisories,
         summarize_repo_advisories,
@@ -8042,19 +9591,103 @@ async def _apply_repo_advisories(result, eco: str, name: str, manifest: dict | N
     if not mine:
         return
     inc = dict(result.incident_history or {})
-    existing = list(inc.get("advisories") or [])
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    # The same advisory already read from OSV keeps its entry, and takes the CVSS score
+    # the repository lists (OSV records carry only a vector).
+    if existing:
+        enrich_cvss(existing, mine)
+        inc["advisories"] = existing
+        result.incident_history = inc
     extra = merge_advisories(existing, mine)
     if not extra:
         return
-    inc["advisories"] = sorted(existing + extra,
-                               key=lambda a: (not a.get("affects_scanned_version"),
-                                              a.get("id") or ""))[:20]
+    inc["advisories"] = sorted(existing + extra, key=advisory_order)[:20]
     result.incident_history = inc
     result.findings = result.findings + _own_advisory_findings(name, version, extra)
     n = sum(1 for a in extra if a.get("range_unparsed"))
     if n:
         result.coverage_gaps = {**(result.coverage_gaps or {}),
                                 "repo_advisory_range_unparsed": n}
+
+
+def _flag_unreadable_critical_advisories(result) -> None:
+    """A critical advisory from the vulnerability database (OSV) naming this package,
+    whose range we could not read against the scanned version (a commit range, a
+    version we cannot parse): disclosed as ``advisory_range_unparsed``, which withholds
+    the Certified mark. Never a finding and never the answer: it was not read as
+    affecting. Runs after the repository advisories, which can supply a CVSS score."""
+    from src.scanner.incident_history import unreadable_critical_advisories
+
+    inc = result.incident_history or {}
+    n = unreadable_critical_advisories(inc.get("advisories") or [],
+                                       inc.get("unreadable_critical") or [])
+    if n:
+        result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                "advisory_range_unparsed": n}
+
+
+def _repo_advisory_lookup_failed(result, what: str) -> None:
+    """A repository-advisory lookup that raised: disclosed as a failed lookup (never read
+    as "no advisories") and logged."""
+    logger.warning("repo advisory lookup failed for %s", what, exc_info=True)
+    result.coverage_gaps = {**(result.coverage_gaps or {}),
+                            "repo_advisory_lookup": "failed"}
+
+
+async def _apply_image_repo_advisories(result, fetched) -> None:
+    """A container image whose ``org.opencontainers.image.source`` label names a GitHub
+    repository: that repository's published security advisories for its own package,
+    read against the release the image tag names (or, when the tag names none, such as
+    ``latest``, the ``org.opencontainers.image.version`` label). One that affects the
+    release is a finding, exactly like a package's own advisory. One that cannot be
+    read against the tag with confidence is listed and disclosed
+    (``repo_advisory_unmatched``), never affected. A failed lookup is disclosed
+    (``repo_advisory_lookup``), never read as clean. Without the label there is
+    nothing to read: an image's README link is not a declared source."""
+    from src.config import settings
+    from src.scanner.incident_history import (
+        advisory_order,
+        enrich_cvss,
+        fetch_repo_advisories,
+        image_tag_version,
+        merge_advisories,
+        summarize_image_repo_advisories,
+    )
+
+    image = getattr(fetched, "image", None)
+    if not isinstance(image, dict):
+        return
+    slug = _github_slug(str(image.get("source_label") or ""))
+    if not slug:
+        return
+    tag = str(image.get("tag") or getattr(fetched, "version", "") or "")
+    if image_tag_version(tag) is None and image_tag_version(image.get("version_label")):
+        tag = str(image.get("version_label"))
+    got = await fetch_repo_advisories(slug, getattr(settings, "github_token", None))
+    if got.get("checked") is not True:
+        result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                "repo_advisory_lookup": "failed"}
+        return
+    mine = summarize_image_repo_advisories(got.get("advisories") or [], slug, tag)
+    if not mine:
+        return
+    inc = dict(result.incident_history or {})
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    enrich_cvss(existing, mine)
+    extra = merge_advisories(existing, mine)
+    inc["advisories"] = sorted(existing + extra, key=advisory_order)[:20]
+    result.incident_history = inc
+    result.findings = result.findings + _own_advisory_findings(
+        getattr(fetched, "name", "") or "", image_tag_version(tag) or tag, extra)
+    gaps = {}
+    n = sum(1 for a in extra if a.get("unmatched"))
+    if n:
+        gaps["repo_advisory_unmatched"] = n
+    n = sum(1 for a in extra if a.get("range_unparsed"))
+    if n:
+        gaps["repo_advisory_range_unparsed"] = n
+    if gaps:
+        result.coverage_gaps = {**(result.coverage_gaps or {}), **gaps}
 
 
 def _own_advisory_findings(name: str, version: str | None, advisories: list[dict]) -> list:
@@ -8129,6 +9762,14 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
         server_url=endpoint_url,
     )
     result.findings = mcp.findings
+    # Skills the server ships (io.modelcontextprotocol/skills): every SKILL.md, its
+    # frontmatter and bundled files, graded like a skill and checked against the
+    # server's own manifest. Absent for servers that do not declare the extension.
+    _skills = None
+    if isinstance(data.get("skills"), dict):
+        from src.scanner.mcp_skills import analyze_server_skills
+        _skills = analyze_server_skills(data.get("skills"))
+        result.findings.extend(_skills.findings)
     # A server that serves agents different tools than it served the scanner: grade the
     # agent's view too (its poisoning is what reaches an agent) and report the switch.
     from src.scanner.mcp_scan import client_view_findings, oversize_findings
@@ -8156,6 +9797,12 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
     # Icons are not in the signed digests (they stay agentavow.mcp-tool-definition.v1).
     # Their own fingerprint is an unsigned watch signal: a changed icon alerts a watcher
     # without touching the attestation. None when tools/list was not read.
+    # Skills: their own signed digests over the server's own manifest. The tool
+    # digests above stay agentavow.mcp-tool-definition.v1 and never include a skill.
+    from src.scanner.mcp_skills import skill_digest_state
+    (result.skill_digests, result.skill_manifest_digest,
+     result.skills_observed) = skill_digest_state(
+        data.get("skills") if "skills" in data else None)
     from src.scanner.mcp_icons import compute_icon_fingerprint
     result.icon_fingerprint = (
         None if data.get("tools_list_failed")
@@ -8184,6 +9831,9 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
         # read/write split). Unsigned display data for Connector Preflight; not scored.
         "review_facts": tool_review_facts(data.get("tools")),
     }
+    if _skills is not None:
+        result.artifact_scan["skill_count"] = len(_skills.skills)
+        result.artifact_scan["skills"] = _skills.skills
     result.coverage = build_coverage(
         surface="mcp", scan_depth=SCAN_DEPTH_ARTIFACT_LIVE, live_observed=True,
     )
@@ -8206,6 +9856,10 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
     for _m in data.get("lists_too_large") or ():
         if _m in _lists:
             _gaps[f"{_lists[_m]}_list_too_large"] = True
+    # Skills the server ships that were not read in full, or that it generates on
+    # request (no manifest to pin); each reads Review (verdict.decide).
+    if _skills is not None:
+        _gaps.update(_skills.coverage_gaps)
     # Encoded agent-facing text the decode budget did not cover (both views).
     for _g in (mcp.coverage_gaps, _view_gaps):
         for _k, _v in (_g or {}).items():
@@ -8319,6 +9973,18 @@ async def scan_skill(owner: str, repo: str, skill: str | None = None) -> ScanRes
 # A skill's SKILL.md plus at most this many referenced / in-directory files are read.
 _SKILL_MAX_FILES = 39
 
+# Extensionless files a skill keeps that are documents, not scripts: not fetched.
+_SKILL_DOC_NAMES = frozenset({
+    "license", "licence", "copying", "notice", "authors", "contributors", "changelog",
+    "readme", "codeowners", "version", "patents", "maintainers"})
+
+
+def _skill_extensionless(base: str) -> bool:
+    """A file with no extension in a skill's folder (``scripts/setup``, ``bin/run``):
+    fetched, and graded as a script when it starts with a shebang and as both prose and
+    script otherwise (``skill_scan.grading_keys``, the server-skill rule)."""
+    return bool(base) and "." not in base and base not in _SKILL_DOC_NAMES
+
 
 async def _grade_skill_at(
     owner: str, repo: str, token: str | None, ref: str | None, blobs: list[str],
@@ -8343,7 +10009,8 @@ async def _grade_skill_at(
             if skill_dir and not (p == skill_md_path or p.startswith(skill_dir + "/")):
                 return False
             base = p.rsplit("/", 1)[-1].lower()
-            return (p.lower().endswith((".md",) + script_ext)) or base in hook_names
+            return ((p.lower().endswith((".md",) + script_ext)) or base in hook_names
+                    or _skill_extensionless(base))
 
         # Fetch SKILL.md FIRST so we can follow its references (progressive
         # disclosure): a deep referenced file is exactly where injection hides.
@@ -8944,26 +10611,10 @@ async def scan_repo(
             gaps["fetch_failed"] = fetch_failed
         if scan_errors:
             gaps["scan_errors"] = scan_errors
-        # Python bytecode committed to the repo (the PyCache trap): never read, so it is
-        # reported by itself. The tree lists tracked files only.
-        from src.scanner.bytecode import repo_bytecode
-        _bc_findings, _bc_gaps = repo_bytecode(
-            [it["path"] for it in tree if isinstance(it, dict) and it.get("path")]
-            + [str(it.get("path")) for it in (_repo_meta.get("oversized") or [])
-               if isinstance(it, dict) and it.get("path")])
-        result.findings.extend(_bc_findings)
-        gaps.update(_bc_gaps)
-        npm_scripts.restore_externally_invoked(result.findings, repo_texts)
-        # A test-named file that is not test code (or that running code uses) is graded
-        # as shipped code.
-        result.findings = _regrade_misnamed_tests(
-            result.findings, repo_texts, allowlist,
-            paths=[it["path"] for it in tree if isinstance(it, dict) and it.get("path")])
-        # A printed install hint lowered per file holds only with the whole repo in view.
-        from src.scanner.package_context import recheck_printed_hints
-        recheck_printed_hints(result.findings, repo_texts)
-
         # Oversized source files: scan head + tail and disclose (see _scan_oversized_text).
+        # Added before the cross-file restores below, so a finding lowered per file in a
+        # window gets the same restore as one in a file read whole. (Passes that lower
+        # skip files outside repo_texts, so a window finding can only be restored.)
         oversized = _oversized_scan_files(getattr(tree, "oversized", []), user_excludes)
         if oversized:
             result.sampled = True  # the middle of each file is not read
@@ -8989,6 +10640,29 @@ async def scan_repo(
                 else:
                     result.findings.extend(_scan_oversized_text(
                         None, None, item["path"], int(item.get("size", 0))))
+
+        # Python bytecode committed to the repo (the PyCache trap): never read, so it is
+        # reported by itself. The tree lists tracked files only.
+        from src.scanner.bytecode import repo_bytecode
+        _bc_findings, _bc_gaps = repo_bytecode(
+            [it["path"] for it in tree if isinstance(it, dict) and it.get("path")]
+            + [str(it.get("path")) for it in (_repo_meta.get("oversized") or [])
+               if isinstance(it, dict) and it.get("path")])
+        result.findings.extend(_bc_findings)
+        gaps.update(_bc_gaps)
+        npm_scripts.restore_externally_invoked(result.findings, repo_texts)
+        # A test-named file that is not test code (or that running code uses) is graded
+        # as shipped code.
+        result.findings = _regrade_misnamed_tests(
+            result.findings, repo_texts, allowlist,
+            paths=[it["path"] for it in tree if isinstance(it, dict) and it.get("path")])
+        # A printed install hint lowered per file holds only with the whole repo in view.
+        from src.scanner.package_context import recheck_printed_hints
+        recheck_printed_hints(result.findings, repo_texts)
+        restore_unread_rule_examples(
+            result.findings, repo_texts,
+            [it["path"] for it in [*tree, *getattr(tree, "oversized", [])]
+             if isinstance(it, dict) and it.get("path") and it.get("size", 1)])
 
         result.tool_manifest_digest = _compute_manifest_digest(result.tool_digests)
 
