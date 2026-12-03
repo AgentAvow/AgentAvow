@@ -133,7 +133,11 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   - otherwise names a `.cache` path (`~/.cache`, `$HOME/.cache`, `$XDG_CACHE_HOME`) and
     the bare name AgentAvow anywhere in the same command (`tar -C ~/.cache ... agentavow`,
     `~/.cache/{agentavow,pip}`, `find ~/.cache -name agentavow`), unless the name is only
-    printed text: a here-document body or the words of `echo` / `printf`.
+    printed text: the body of a here-document fed to a command that is not a shell or
+    interpreter (`cat > note <<EOF`), or the words of `echo` / `printf`. A `$(...)` or
+    backtick substitution inside those words still runs, so it is checked, and so is a
+    here-document fed to `sh`, `bash`, `python3` and the like (`bash <<EOF`,
+    `cat <<EOF | sh`).
 
   The gate asks too for an MCP tool call that names the folder or a file. This is a
   string check, so a command that builds the name some other way can still get past
