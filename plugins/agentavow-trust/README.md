@@ -72,12 +72,26 @@ that server and:
   digest the signed attestation carries. That is done offline, with no call to
   AgentAvow. A server whose definitions changed is re-graded at your next session
   start.
-- **allows** everything else: a server with no grade on file, a stdio server (there is
-  no served definition to re-fetch, so only its grade applies), any network error or
-  timeout, any definition the gate cannot canonicalize.
+- **asks** before a tool on a server the session-start hook grades when no verified
+  grade is on file for it (see below): it is treated as not yet graded.
+- **allows** everything else: a server AgentAvow could not grade at session start (the
+  service was unreachable or still scanning, or the server could not be read; a one-line
+  note says so), a stdio server (there is no served definition to re-fetch, so only its
+  grade applies), any network error or timeout, any definition the gate cannot
+  canonicalize.
 
-It fails open. It stops within 8 seconds, and if anything goes wrong it allows the
-call and says nothing.
+Since 0.1.46 each stored grade keeps the scan service's signed attestation (EdDSA,
+the key published at `https://agentgraph.co/.well-known/jwks.json`), and the hooks
+verify it offline, against a public key that ships with the plugin, before they use
+the grade. The answer, score, tier and tool digests are read from the signed payload,
+which also names the server or package it grades. A grade that cannot be verified
+(none stored, no signature, or signed for something else) is treated as not yet graded:
+the session start and the install check grade it again, and the gate asks. Grades stored
+by earlier versions carry no signature, so each is graded once more at the first session
+start after the update.
+
+It fails open when AgentAvow cannot be reached. It stops within 8 seconds, and if
+anything goes wrong it allows the call and says nothing.
 
 ### Allow a server you have reviewed
 
