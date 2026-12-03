@@ -50,6 +50,7 @@ For one `skills/list` entry with a string `uri`:
 5. **Manifest digest.** `"sha256:" + hex(SHA-256(JCS({"profile": "agentavow.mcp-skill-manifest.v1", "skills": skillDigests})))`.
 
 The result does not depend on the order of `skills/list`, of a manifest or of any object's keys.
+Equivalent forms hash the same: a manifest entry `"r"` equals `{"uri": "r"}`, and missing, null and `{}` `resources` are equal. Only the five listed entry fields (`uri`, `name`, `title`, `description`, `frontmatter`) and `resources` are covered.
 
 The issuer signs both fields only when the server lists at least one skill and the list was read
 in full. A list that was not read in full is disclosed as a coverage gap instead, because a digest
