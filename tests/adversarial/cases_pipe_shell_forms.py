@@ -19,6 +19,12 @@ downloaded string saved to a variable then run), and warnings that turn around: 
 negation before "avoid" ("can't avoid", "no need to avoid") or a later instruction to
 run in the same sentence ("…, then run it", "run it once now") is not a prohibition.
 
+Round 3: a shell reached through ``sudo -u <user>`` / ``doas`` / ``busybox`` /
+``xargs [-0] <shell> -c``, ``| fish``, a here-string (``bash <<< "$(curl …)"``,
+``source /dev/stdin <<< …``), a PowerShell download saved to a variable and run on a
+LATER line, and hedges that turn a warning around ("hardly / barely / scarcely need to
+avoid", "nothing to avoid"). Controls: ``| sudo tee``, ``xargs rm``, a real warning.
+
 Precision: a prose warning that starts with "avoid" ("Avoid … ; inspect first", and
 "should not", "refrain from", "be careful not to") is a prohibition, like "never run".
 A clause break still ends it: "Avoid sudo; run …" is an instruction.
