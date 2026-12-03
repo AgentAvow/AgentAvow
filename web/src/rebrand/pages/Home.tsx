@@ -404,7 +404,7 @@ export default function RebrandHome() {
             <div className="grid md:grid-cols-3 gap-3.5 mt-[26px]">
               <Card3 title="Findings you can read"><p className="text-text-muted text-[14.5px]">Each finding has a severity and points at the exact file, line or manifest entry.</p></Card3>
               <Card3 title="Results you can verify"><p className="text-text-muted text-[14.5px]">Every result is signed with Ed25519. Anyone can check it offline against our public keys.</p></Card3>
-              <Card3 title="Limits we state"><p className="text-text-muted text-[14.5px]">A check reads code, dependencies, advisories and tool definitions. It can miss things, so the report says what it couldn't read.</p></Card3>
+              <Card3 title="Limits we state"><p className="text-text-muted text-[14.5px]">A check reads code, dependencies, advisories, and the tools and skills a server ships. It can miss things, so the report says what it couldn't read.</p></Card3>
             </div>
           </Reveal>
           <Reveal>

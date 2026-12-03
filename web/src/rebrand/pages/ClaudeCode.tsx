@@ -189,7 +189,7 @@ export default function RebrandClaudeCode() {
             <div className="glass rounded-2xl border border-border/60 p-5">
               <h3 className="text-[16px] font-bold">What it checks</h3>
               <ul className="mt-2 pl-[17px] list-disc text-text-muted text-[14.5px] grid gap-1">
-                <li>MCP servers, at session start and on <code className="font-mono text-[13px]">claude mcp add</code></li>
+                <li>MCP servers and the skills they ship, at session start and on <code className="font-mono text-[13px]">claude mcp add</code></li>
                 <li>Packages Claude installs by name with npm, pnpm, yarn, bun, pip, uv, pipx or poetry</li>
                 <li>Your project&apos;s direct dependencies, up to 8 per session start</li>
               </ul>
@@ -212,7 +212,7 @@ export default function RebrandClaudeCode() {
           <p className="mt-2 text-[13px] text-text-muted">0 tokens per check · under 1,000 tokens a session. <a href={`${rp('/rebrand/faq')}#context-tokens`} className="text-primary-light hover:underline">How we measured →</a></p>
 
           <h3 className="mt-10 text-[21px] font-bold tracking-tight">A server you approved can change later.</h3>
-          <p className="mt-2 text-text-muted max-w-[60ch]">In a rug-pull, a tool passes review, then its definition changes to do something else. The plugin compares what a remote server serves now with the signed definition from the check. If they differ, Claude Code asks you before the call.</p>
+          <p className="mt-2 text-text-muted max-w-[60ch]">In a rug-pull, a tool passes review, then its definition changes to do something else. The plugin compares what a remote server serves now with the signed definition from the check. If they differ, Claude Code asks you before the call. A server&apos;s skills are checked the same way: if they changed since the check, Claude Code asks before the skill loads, and a server that reads Do not connect has its skills stopped too.</p>
           <div className="mt-4 glass rounded-2xl border border-border/60 font-mono text-[12.5px] leading-[1.7] px-4 py-3.5 overflow-x-auto whitespace-nowrap">
             <span className="text-primary-light">signed</span> {SIGNED_DIGEST}<br />
             <span className="text-danger">served</span> {SERVED_DIGEST}
