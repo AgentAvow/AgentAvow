@@ -86,7 +86,19 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     # can register in, and antigravity.google/cli/install.sh is the Antigravity CLI.
     ("cursor.com", "/install"),                           # Cursor CLI (cursor-agent)
     ("antigravity.google", "/cli/install.sh"),            # Google Antigravity CLI
+    # Round 5 (2026-12-02), catalog sample: skills that tell the agent to
+    # install a vendor CLI. cli.stripe.com/install.sh redirects to Stripe's own
+    # stripe/stripe-cli scripts/install.sh; get-helm-3 is the script Helm's install
+    # docs give (helm.sh/docs/intro/install).
+    ("cli.stripe.com", "/install.sh"),                    # Stripe CLI
+    ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),  # Helm 3
 )
+
+# Entries matched as the whole path, not a prefix.
+_EXACT_PATHS = frozenset({
+    ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),
+    ("cli.stripe.com", "/install.sh"),
+})
 
 # The fetch in a match: curl / wget, or a PowerShell web request (the rule's PowerShell
 # forms, see patterns.py). `DownloadString` is the WebClient method; its target is the
@@ -302,7 +314,13 @@ def _is_official(url: str) -> bool:
     if parts.scheme.lower() != "https" or not host or _is_ip(host):
         return False
     path = (parts.path or "/").lower()
-    return any(host == vhost and path.startswith(prefix)
+    # curl and wget resolve dot segments, and a server may decode %2e / %2f / %5c:
+    # `/<vendor prefix>/../../other/x.sh` fetches another repo's file.
+    if any(seg in (".", "..") for seg in path.split("/")) or re.search(
+            r"%2e|%2f|%5c|\\", path):
+        return False
+    return any(host == vhost and (path == prefix if (vhost, prefix) in _EXACT_PATHS
+                                  else path.startswith(prefix))
                for vhost, prefix in VENDOR_INSTALLERS)
 
 
