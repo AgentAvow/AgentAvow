@@ -4,7 +4,7 @@ import SEOHead from '../../components/SEOHead'
 import { rp } from '../basePath'
 import { CodexVersionExample, ShareSetupLink } from '../components/AdLanding'
 import { InlineCheck } from '../components/InlineCheck'
-import { DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
+import { BTN_CLASS, DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
 import { PluginLines } from '../components/PluginLines'
 import { AGENTAVOW_MCP } from '../lib/agentavowPaths'
 import { CODEX_SETUP } from '../lib/adLanding'
@@ -18,16 +18,19 @@ import { CHATGPT_LISTING, trackListing } from '../lib/listings'
  * `codex mcp add` or package install and says why. It makes no claim about calls to a
  * server that's already connected. No rug-pull block, no Meta Pixel, no machine count.
  *
- * Hero as on /claude-code (landing-conversion proposal 2026-11-30, Option 3, "copy, then
- * check"): the H1, a line of facts, the two `codex plugin` lines with one copy button,
- * then a check box that answers on this page (components/InlineCheck, tagged
+ * Hero on computers (md and up): the H1, then two ways to add it side by side (stacked
+ * below lg): the button to OpenAI's plugin directory (one click, works in ChatGPT and in
+ * Codex, answers when you ask) and the two `codex plugin` lines with one copy button
+ * (the hooks check every new server and package on their own). Then a line of facts and
+ * a check box that answers on this page (components/InlineCheck, tagged
  * `placement: codex_hero`, with the Codex lines in the offer under the answer). Nothing
  * red leads: the one-package-two-versions example sits under "How it works", read live.
  *
  * Phones (below md, by CSS only): the plugin installs on a computer, so the check box
- * comes right under the H1, then "Share the link" (to this page), then the lines for
- * later. "Email me the setup" stays on /claude-code: that email carries the Claude Code
- * lines.
+ * comes right under the H1, then the button to add the app from OpenAI's plugin
+ * directory (it works in ChatGPT and in Codex, so it's the one real step on a phone),
+ * then "Share the link" (to this page), then the lines for later. "Email me the setup"
+ * stays on /claude-code: that email carries the Claude Code lines.
  *
  * Links are full page loads, like /claude-code's.
  */
@@ -43,7 +46,7 @@ function Install({ id, side }: { id: string; side?: boolean }) {
   return <PluginLines app="codex" id={id} side={side} />
 }
 
-/** One line of facts under the install lines (computers). */
+/** One line of facts under the two ways to add it (computers). */
 function Facts() {
   const tick = <span className="text-primary-light font-bold mr-1.5" aria-hidden="true">✓</span>
   return (
@@ -128,18 +131,35 @@ export default function RebrandCodex() {
           <div className="max-w-[720px]">
             <Eyebrow className="hidden md:block">AgentAvow for Codex · free plugin</Eyebrow>
             <h1 className="md:mt-3 text-[clamp(24px,4.4vw,44px)] font-extrabold leading-[1.1] tracking-[-.025em] [text-wrap:balance]">{H1}</h1>
+          </div>
 
-            {/* Computer: paste the two lines, then try a check right here. */}
-            <div className="hidden md:block">
-              <p className="mt-3 text-[16px] text-text-muted max-w-[62ch]">Paste two lines into your terminal, start Codex, and choose Trust all and continue. From then on, each new server and package gets an answer before Codex adds or installs it.</p>
-              <div className="mt-4"><Install id="codex-lines-hero" side /></div>
-              <Facts />
+          {/* Computer: two ways to add it, side by side (stacked below lg), then the facts. */}
+          <div className="hidden md:block">
+            <div className="mt-5 grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="glass rounded-[14px] border border-border/60 p-4 flex flex-col justify-center">
+                <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)} className={`${BTN_CLASS} w-full`}>Add it from OpenAI&apos;s plugin directory ↗</a>
+                <p className="mt-2 text-[13.5px] text-text-muted">One click. Works in ChatGPT and in Codex. Answers when you ask about a tool.</p>
+              </div>
+              <div className="glass rounded-[14px] border border-border/60 p-4">
+                <p className="text-[15.5px] font-bold">Automatic checks in the Codex CLI</p>
+                <p className="mt-0.5 text-[13.5px] text-text-muted">Checks every new MCP server and package before Codex adds it.</p>
+                <div className="mt-2.5"><Install id="codex-lines-hero" side /></div>
+              </div>
             </div>
+            <Facts />
+          </div>
 
+          <div className="max-w-[720px]">
             {/* Phone: the plugin needs a computer, so the check comes first. */}
             <p className="md:hidden mt-2 text-[14.5px] leading-snug text-text-muted">A free plugin for the Codex CLI on your computer. Try a check here:</p>
 
             <div className="mt-2.5 md:mt-5"><InlineCheck placement="codex_hero" chips={CODEX_CHIPS} app="codex" /></div>
+
+            {/* Phone: the quickest real step is adding the app from OpenAI's directory. */}
+            <div className="md:hidden mt-4">
+              <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)} className={`${BTN_CLASS} w-full`}>Add it from OpenAI&apos;s plugin directory ↗</a>
+              <p className="mt-1.5 text-[13.5px] text-text-muted text-center">Works in ChatGPT and in Codex. Free.</p>
+            </div>
           </div>
 
           {/* Computer: what happens after you paste. */}
@@ -154,8 +174,8 @@ export default function RebrandCodex() {
           </div>
 
           {/* Phone: send this page to a computer, then the commands for later. */}
-          <div className="md:hidden mt-6 grid gap-2.5">
-            <p className="text-[14.5px] text-text-muted">The plugin installs on a computer. Send yourself this page:</p>
+          <div className="md:hidden mt-5 grid gap-2.5">
+            <p className="text-[14.5px] text-text-muted">Want the Codex CLI plugin? It installs on a computer. Send yourself this page:</p>
             <ShareSetupLink search={search} target={CODEX_SETUP} />
             <p className="mt-4 text-[14.5px] text-text-muted">On a computer? Paste these into your terminal, then start Codex. Free · No account.</p>
             <Install id="codex-lines-phone" />
@@ -227,7 +247,6 @@ export default function RebrandCodex() {
             <code className="block px-2.5 py-2 font-mono text-[14.5px] text-text [overflow-wrap:anywhere]">{codexCmd(AGENTAVOW_MCP)}</code>
           </div>
           <p className="mt-2.5 text-[14px] text-text-muted">The skill and the <code className={code}>config.toml</code> setup are in the <a href={rp('/rebrand/docs/codex')} className={textLink}>Codex setup guide →</a></p>
-          <p className="mt-1.5 text-[14px] text-text-muted"><a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)} className={textLink}>Or add the AgentAvow app from OpenAI&apos;s plugin directory. It works in ChatGPT and in Codex ↗</a></p>
 
           <h3 className="mt-10 text-[21px] font-bold tracking-tight">Why developers can trust the answer</h3>
           <div className="grid gap-[7px] mt-3 text-[14.5px] text-text-muted max-w-[68ch]">

@@ -107,13 +107,61 @@ HERO = PAGE[PAGE.index("{/* HERO */}"):PAGE.index("{/* THE THREE ANSWERS")]
 OFFER = (REBRAND / "components" / "InstallOffer.tsx").read_text()
 
 
-def test_hero_order_lines_then_check() -> None:
-    """Computers: H1, a line of facts, the two lines, then the check. Phones: the check
-    right under the H1, then Share the link, then the lines for later."""
-    assert HERO.index("{H1}") < HERO.index('id="codex-lines-hero"') < HERO.index("<Facts />") \
+LISTING_LINK = ('<a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" '
+                'onClick={() => trackListing(CHATGPT_LISTING)} className={`${BTN_CLASS} w-full`}>'
+                "Add it from OpenAI&apos;s plugin directory ↗</a>")
+
+
+def _desktop_options() -> str:
+    start = HERO.index("{/* Computer: two ways to add it")
+    return HERO[start:HERO.index("<Facts />", start)]
+
+
+def test_hero_order_options_then_check() -> None:
+    """Computers: H1, the two ways to add it (directory button, then the two lines), a
+    line of facts, then the check. Phones: the check right under the H1, then the button
+    to OpenAI's plugin directory, then Share the link, then the lines for later."""
+    assert HERO.index("{H1}") < HERO.index("{/* Computer: two ways to add it") \
+        < HERO.index('id="codex-lines-hero"') < HERO.index("<Facts />") \
         < HERO.index("<InlineCheck ")
-    assert HERO.index("<InlineCheck ") < HERO.index("<ShareSetupLink ") \
-        < HERO.index('id="codex-lines-phone"')
+    # Phone order, unchanged since #515.
+    phone_check = HERO.index("{/* Phone: the plugin needs a computer")
+    assert HERO.index("<Facts />") < phone_check < HERO.index("<InlineCheck ") \
+        < HERO.index("{/* Phone: the quickest real step") \
+        < HERO.index("<ShareSetupLink ") < HERO.index('id="codex-lines-phone"')
+
+
+def test_desktop_two_options() -> None:
+    """On computers, two options side by side (stacked below lg): A, the primary button to
+    OpenAI's plugin directory; B, the two Codex CLI lines for automatic checks."""
+    block = _desktop_options()
+    assert '<div className="hidden md:block">' in block
+    assert "lg:grid-cols-[minmax(0,1fr)_auto]" in block
+    # Option A first, a primary button counted with trackListing, then its muted line.
+    assert block.count(LISTING_LINK) == 1
+    assert "One click. Works in ChatGPT and in Codex. Answers when you ask about a tool." \
+        in block
+    # Option B: the label, its muted line, then the shared lines block.
+    assert block.index(LISTING_LINK) < block.index("Automatic checks in the Codex CLI") \
+        < block.index("Checks every new MCP server and package before Codex adds it.") \
+        < block.index('<Install id="codex-lines-hero" side />')
+
+
+def test_phone_directory_button() -> None:
+    """On phones, a primary button to the OpenAI listing sits right under the check:
+    phones only, a new tab with noopener, counted with trackListing."""
+    start = HERO.index("{/* Phone: the quickest real step")
+    block = HERO[start:HERO.index("<ShareSetupLink ")]
+    assert '<div className="md:hidden mt-4">' in block
+    assert LISTING_LINK in block
+    assert "Works in ChatGPT and in Codex. Free." in block
+    # One link for computers, one for phones; the lower section doesn't repeat it.
+    assert HERO.count("href={CHATGPT_LISTING}") == 2
+    assert PAGE.count("href={CHATGPT_LISTING}") == 2
+    low = PAGE.lower()
+    for banned in ("partner", "endorse", "official openai", "openai logo", "openai.svg",
+                   "openai.png"):
+        assert banned not in low, banned
     assert "STEPS.map(" in HERO
     # Positive tone: nothing red leads, and no link off the page in place of the check.
     assert "danger" not in HERO and "CodexVersionExample" not in HERO
@@ -131,8 +179,7 @@ def test_inline_check_is_tagged_for_codex() -> None:
 
 
 def test_install_offer_shows_the_codex_lines_on_codex() -> None:
-    codex = OFFER[OFFER.index("if (app === 'codex') {"):OFFER.index(
-        'aria-label="Next step: AgentAvow in Claude Code"')]
+    codex = OFFER[OFFER.index("if (app === 'codex') {"):OFFER.index("  if (codexLink) {")]
     assert '<PluginLines app="codex"' in codex
     assert "target={CODEX_SETUP}" in codex and "EmailSetup" not in codex
     assert "Codex" in codex and "Claude Code adds" not in codex

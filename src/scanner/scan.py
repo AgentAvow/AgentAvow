@@ -200,6 +200,14 @@ class ScanResult:
     # Live MCP scans: unsigned fingerprint of the served icons (src/scanner/mcp_icons.py),
     # compared by the watch loop. Never signed, never in tool_digests / the manifest.
     icon_fingerprint: str | None = None
+    # Live MCP scans: the skills the server ships (src/scanner/mcp_skills.py,
+    # profile agentavow.mcp-skill-manifest.v1). "skill:<uri>" -> "sha256:...", and one
+    # digest over them; signed as scan.skillDigests / scan.skillManifestDigest only
+    # when the server lists skills. skills_observed: the skill list was read in full
+    # (or the server declares no skills), so the watch loop can compare it.
+    skill_digests: dict[str, str] = field(default_factory=dict)
+    skill_manifest_digest: str | None = None
+    skills_observed: bool = False
     # Live MCP scans: how the tools/list was read (endpoint asked for, TLS facts of the
     # connection, every page). Signed as scan.observation; see mcp_observation.py.
     mcp_observation: dict | None = None
@@ -2565,7 +2573,8 @@ def _select_scan_files(
         if not _should_skip_path(it["path"])
         and it.get("size", 0) <= _MAX_FILE_SIZE
         and (_is_source_file(it["path"]) or _is_git_config_file(it["path"])
-             or _is_git_hook_file(it["path"]) or _hook_script_path(it["path"]))
+             or _is_git_hook_file(it["path"]) or _hook_script_path(it["path"])
+             or _hook_named_file(it["path"]))
         and not _excluded(it["path"])
     ]
     total = len(scannable)
@@ -4925,13 +4934,14 @@ _OUTSIDE_TREE_RE = re.compile(
     r"""|\bENV\[|\$env:""", re.IGNORECASE)
 
 
-def _hands_rule_file_outside(text: str, rule_path: str, path: str) -> bool:
+def _hands_rule_file_outside(text: str, rule_path: str, path: str,
+                             hook_dirs: frozenset[str] = frozenset()) -> bool:
     """A file that could run something (``_possible_runner_path``: code, a script, CI,
     a Makefile, package.json, an agent file) names the rules file on a line that also
     points outside the tree (``/opt/tools/run.py rules/hooks.yaml``, ``../``, a URL,
     ``$RUNNER``). The program that would run it is not in view, so nothing shows the
     example is only shown text."""
-    if not rule_path or path == rule_path or not _possible_runner_path(path):
+    if not rule_path or path == rule_path or not _possible_runner_path(path, hook_dirs):
         return False
     stem = re.escape(Path(rule_path).stem)
     named = re.compile(r"(?<![\w-])" + stem + r"\.ya?ml\b")
@@ -4957,11 +4967,124 @@ _RAKE_COMMAND_RE = re.compile(r"\b(?:sh|system|exec|spawn|ruby|run)\b|`|%x[({\[]
 _NOX_RUN_ATTRS = frozenset({"run", "run_always", "run_install"})
 
 
-def _hook_script_path(path: str) -> bool:
+def _hook_script_path(path: str, hook_dirs: frozenset[str] = frozenset()) -> bool:
     """A script a hook manager runs: any file under ``.husky/`` (its own ``_/`` helper
-    folder included) or a shared ``.githooks/`` folder."""
-    parts = [x.lower() for x in Path(path.replace("\\", "/")).parts[:-1]]
-    return any(d in _HOOK_SCRIPT_DIRS for d in parts)
+    folder included), a shared ``.githooks/`` folder, or a folder the tree points
+    ``core.hooksPath`` at (``hook_dirs``, from ``core_hooks_dirs``)."""
+    p = Path(path.replace("\\", "/"))
+    parts = [x.lower() for x in p.parts[:-1]]
+    if any(d in _HOOK_SCRIPT_DIRS for d in parts):
+        return True
+    parent = p.parent.as_posix()
+    return any(parent == d or parent.startswith(d + "/") for d in hook_dirs)
+
+
+def _hook_named_file(path: str) -> bool:
+    """A file named after a git hook (``hooks/pre-commit``) outside ``.git/``: what a
+    ``core.hooksPath`` folder holds, so the file selection reads it."""
+    p = Path(path.replace("\\", "/"))
+    return (p.name.lower() in _GIT_HOOK_NAMES
+            and ".git" not in {x.lower() for x in p.parts[:-1]})
+
+
+# ``git config core.hooksPath hooks`` in a script or package.json, ``-c core.hooksPath=``,
+# or ``hooksPath = hooks`` under ``[core]`` in a committed git config: git then runs
+# the hook scripts in that folder.
+_HOOKS_PATH_CMD_RE = re.compile(
+    r"\bcore\.hookspath(?:[ \t]*=[ \t]*|[ \t]+)[\"']?([^\s\"'`;&|)]+)", re.IGNORECASE)
+_HOOKS_PATH_CFG_RE = re.compile(r"^[ \t]*hookspath[ \t]*=[ \t]*[\"']?([^\s\"';#]+)",
+                                re.IGNORECASE)
+
+
+def core_hooks_dirs(texts: dict[str, str]) -> frozenset[str]:
+    """The in-tree folders any file in view sets ``core.hooksPath`` to (relative to the
+    tree root; for a package.json or a committed git config also relative to its own
+    folder). ``--unset`` lines, absolute, home, parent and variable paths are skipped."""
+    out: set[str] = set()
+    for path, text in texts.items():
+        if not text or "hookspath" not in text.lower():
+            continue
+        p = Path(path.replace("\\", "/"))
+        bases = [""]
+        if p.name.lower() == "package.json" or _is_git_config_file(path):
+            base = p.parent
+            if base.name.lower() == ".git":
+                base = base.parent
+            if base.as_posix() not in ("", "."):
+                bases.append(base.as_posix())
+        cfg = _is_git_config_file(path)
+        for ln in text.splitlines():
+            if "--unset" in ln:
+                continue
+            vals = [m.group(1) for m in _HOOKS_PATH_CMD_RE.finditer(ln)]
+            if cfg:
+                m = _HOOKS_PATH_CFG_RE.match(ln)
+                vals += [m.group(1)] if m else []
+            for v in vals:
+                v = v.replace("\\", "/")
+                while v.startswith("./"):
+                    v = v[2:]
+                v = v.rstrip("/")
+                if not v or v[0] in "/~$%" or ".." in v.split("/"):
+                    continue
+                out |= {f"{b}/{v}" if b else v for b in bases}
+    return frozenset(out)
+
+
+# A pre-commit hook whose ``files:`` regex matches the rules file gets that path as an
+# argument when its ``entry`` is a command; a ``fail`` hook's entry is a message and a
+# ``pygrep`` hook's a regex, so neither runs it.
+_PRE_COMMIT_NON_COMMAND_LANGS = frozenset({"fail", "pygrep"})
+
+
+def _pre_commit_feeds_rule_file(text: str, rule_path: str, path: str) -> bool:
+    """A pre-commit config / hook definition holds a hook with a command ``entry`` and
+    a ``files:`` regex that matches the rules file's path (from the tree root or from
+    the config's folder): pre-commit hands the file to that command. An ``exclude``
+    (hook or top level) matching it, a top-level ``files`` not matching it, or
+    ``pass_filenames: false`` does not count."""
+    import yaml
+
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return False  # unparsed: ``_command_lines`` already returns every line
+    rule = rule_path.replace("\\", "/")
+    names = {rule}
+    base = Path(path.replace("\\", "/")).parent.as_posix()
+    if base not in ("", ".") and rule.startswith(base + "/"):
+        names.add(rule[len(base) + 1:])
+
+    def hits(rx, default: bool) -> bool:
+        if not isinstance(rx, str):
+            return default
+        try:
+            return any(re.search(rx, n) for n in names)
+        except re.error:
+            return False
+
+    if isinstance(doc, dict) and (hits(doc.get("exclude"), False)
+                                  or not hits(doc.get("files"), True)):
+        return False
+    stack = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack += node
+            continue
+        if not isinstance(node, dict):
+            continue
+        stack += list(node.values())
+        if not (isinstance(node.get("entry"), str) and node["entry"].strip()
+                and isinstance(node.get("files"), str)):
+            continue
+        if str(node.get("language", "")).strip().lower() in _PRE_COMMIT_NON_COMMAND_LANGS:
+            continue
+        if node.get("pass_filenames") is False:
+            continue
+        if hits(node["files"], False) and not hits(node.get("exclude"), False):
+            return True
+    return False
 
 
 def _strings_in(v) -> list[str]:
@@ -5077,7 +5200,8 @@ def _noxfile_command_lines(text: str) -> list[str]:
     return out
 
 
-def _command_lines(path: str, text: str) -> list[str]:
+def _command_lines(path: str, text: str,
+                   hook_dirs: frozenset[str] = frozenset()) -> list[str]:
     """The command lines of a file that runs commands: package.json ``scripts`` values,
     a Makefile / justfile / ``.mk`` line, a Dockerfile ``RUN`` / ``CMD`` / ``ENTRYPOINT``
     instruction, a shell script or hook-manager script line (``.husky/*``), a CI config
@@ -5113,7 +5237,7 @@ def _command_lines(path: str, text: str) -> list[str]:
         return [ln for ln in text.splitlines()
                 if not ln.lstrip().startswith("#") and _RAKE_COMMAND_RE.search(ln)]
     shellish = (suf in _SHELL_EXT or suf == ".mk" or name in (
-        "makefile", "gnumakefile", "justfile") or _hook_script_path(path) or (
+        "makefile", "gnumakefile", "justfile") or _hook_script_path(path, hook_dirs) or (
         not suf and re.match(r"#![^\n]*\b(?:ba|z|da|k)?sh\b", text) is not None))
     ci = bool(_CI_PATH_RE.search(p.as_posix())) or name in ("taskfile.yml", "taskfile.yaml")
     if not (shellish or ci):
@@ -5122,24 +5246,32 @@ def _command_lines(path: str, text: str) -> list[str]:
     return [ln for ln in lines if not ln.lstrip().startswith("#")]
 
 
-def _command_names_rule_file(text: str, rule_path: str, path: str) -> bool:
+def _command_names_rule_file(text: str, rule_path: str, path: str,
+                             hook_dirs: frozenset[str] = frozenset()) -> bool:
     """A command line (``_command_lines``) names the rules file: something runs it
-    (``npx <runner> rules/hooks.yaml``), whatever that is and wherever it lives."""
+    (``npx <runner> rules/hooks.yaml``), whatever that is and wherever it lives. A
+    pre-commit hook whose ``files:`` filter selects the rules file for its command
+    ``entry`` counts too (``_pre_commit_feeds_rule_file``)."""
     if not rule_path or path == rule_path:
         return False
+    if (Path(path.replace("\\", "/")).name.lower() in _PRE_COMMIT_FILES
+            and _pre_commit_feeds_rule_file(text, rule_path, path)):
+        return True
     named = re.compile(r"(?<![\w-])" + re.escape(Path(rule_path).stem) + r"\.ya?ml\b")
-    return any(named.search(ln) for ln in _command_lines(path, text))
+    return any(named.search(ln) for ln in _command_lines(path, text, hook_dirs))
 
 
-def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "") -> bool:
+def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "",
+                    hook_dirs: frozenset[str] = frozenset()) -> bool:
     """True when ``text`` (the file ``path``, any file in view) runs the YAML rule
     example ``key`` of ``rule_path``: a code file that reads data and can run something
     (``yaml_runner_file``), a mention of the key or the rules file near an exec sink /
-    ``| sh``, or a sink fed by a name bound from such a mention."""
+    ``| sh``, or a sink fed by a name bound from such a mention. ``hook_dirs`` are the
+    tree's ``core.hooksPath`` folders (``core_hooks_dirs``)."""
     if path and yaml_runner_file(path, text, key, rule_path):
         return True
-    if path and (_hands_rule_file_outside(text, rule_path, path)
-                 or _command_names_rule_file(text, rule_path, path)):
+    if path and (_hands_rule_file_outside(text, rule_path, path, hook_dirs)
+                 or _command_names_rule_file(text, rule_path, path, hook_dirs)):
         return True
     mention = _rule_mention_re(key, rule_path)
     if not mention.search(text):
@@ -5191,11 +5323,11 @@ def runs_yaml_field(text: str, key: str, rule_path: str = "", path: str = "") ->
                if _RULE_LINE_SINK_RE.search(lines[j]))
 
 
-def _possible_runner_path(path: str) -> bool:
+def _possible_runner_path(path: str, hook_dirs: frozenset[str] = frozenset()) -> bool:
     """A file that could run a rule example if it were read: code, a shell script, CI
     config, a Makefile, a task-runner or hook config (``_RUNNER_CONFIG_NAMES``), a
-    hook-manager script (``.husky/*``), or an agent instruction file (CLAUDE.md,
-    .cursorrules …)."""
+    hook-manager script (``.husky/*``, a ``core.hooksPath`` folder in ``hook_dirs``), or
+    an agent instruction file (CLAUDE.md, .cursorrules …)."""
     from src.scanner.package_context import AGENT_INSTRUCTION_NAMES
 
     p = Path(path.replace("\\", "/"))
@@ -5209,7 +5341,8 @@ def _possible_runner_path(path: str) -> bool:
             or _is_source_file(path)
             or suf in _SHELL_EXT or suf in _JS_EXT or suf in (".py", ".pyw")
             or suf in _OTHER_CODE_EXT or name in _SHELL_NAMES
-            or name in _RUNNER_CONFIG_NAMES or suf == ".rake" or _hook_script_path(path)
+            or name in _RUNNER_CONFIG_NAMES or suf == ".rake"
+            or _hook_script_path(path, hook_dirs)
             or bool(_CI_PATH_RE.search(p.as_posix())))
 
 
@@ -5221,7 +5354,8 @@ def restore_unread_rule_examples(findings: list, texts: dict[str, str],
     Mutates and returns ``findings``."""
     if not any(getattr(f, "rule_example_pre", None) is not None for f in findings):
         return findings
-    if not any(p not in texts and _possible_runner_path(p) for p in paths):
+    hook_dirs = core_hooks_dirs(texts)
+    if not any(p not in texts and _possible_runner_path(p, hook_dirs) for p in paths):
         return findings
     for f in findings:
         pre = getattr(f, "rule_example_pre", None)
@@ -5235,13 +5369,16 @@ def restore_rule_examples(findings: list, texts: dict[str, str]) -> list:
     gets its grade back when any file in view, workflow YAML included, runs that
     example field (``runs_yaml_field``). Mutates and returns ``findings``."""
     memo: dict[tuple[str, str], bool] = {}
+    hook_dirs: frozenset[str] | None = None
     for f in findings:
         pre = getattr(f, "rule_example_pre", None)
         if pre is None or f.severity != "low" or f.remediation != WHY_RULE_EXAMPLE:
             continue
+        if hook_dirs is None:
+            hook_dirs = core_hooks_dirs(texts)
         key = (pre[3], getattr(f, "file_path", "") or "")
         if key not in memo:
-            memo[key] = any(runs_yaml_field(t, key[0], key[1], p)
+            memo[key] = any(runs_yaml_field(t, key[0], key[1], p, hook_dirs)
                             for p, t in texts.items() if t)
         if memo[key]:
             f.severity, f.payload, f.remediation = pre[0], pre[1], pre[2]
@@ -5518,6 +5655,16 @@ def _scan_content(
             METADATA_INJECTION_PATTERNS if (is_metadata or metadata_text) else [])),
         lf.plan(OBFUSCATION_PATTERNS),
     ]
+    # Lines that run a PowerShell download saved on an earlier line: the pipe rule
+    # applies there too (read joined to the assignment in the loop below).
+    ps_joined = pipe_shell.stored_downloads(lines) if "$" in content else {}
+    if ps_joined:
+        pipe_rule = next(r for r in DYNAMIC_REMOTE_LOAD_PATTERNS
+                         if r[0] == pipe_shell.PIPE_TO_SHELL)
+        rtab = plans[5].table
+        for i in ps_joined:
+            here = tuple(rtab.get(i, plans[5].default))
+            rtab[i] = here if pipe_rule in here else here + (pipe_rule,)
     (secret_plan, exec_plan, deser_plan, fs_plan, exfil_plan, remote_plan, unicode_plan,
      injection_plan, obfuscation_plan) = ((p.table.get, p.default) for p in plans)
     # Text an agent reads as prose (SKILL.md, AGENTS.md, a served tool description):
@@ -5682,7 +5829,7 @@ def _scan_content(
         # string-state pass is never needed for them).
         code_rules = (exec_rules_here, deser_rules, fs_rules, exfil_rules, remote_rules,
                       obfuscation_rules)
-        if any(code_rules) and not any(
+        if any(code_rules) and idx not in ps_joined and not any(
                 rule[1].search(line) for group in code_rules for rule in group):
             exec_rules_here = deser_rules = fs_rules = ()
             exfil_rules = remote_rules = obfuscation_rules = ()
@@ -6158,9 +6305,13 @@ def _scan_content(
                 break
 
         # Check dynamic remote payload / rug-pull (external-URL-swap)
+        line_orig, ps_line = line, ps_joined.get(idx)
         for name, pattern, severity in remote_rules:
             if is_prose:
                 break
+            # A PowerShell `iex $c` whose `$c` an earlier line downloaded: the pipe rule
+            # reads it joined to that assignment (pipe_shell.stored_downloads).
+            line = ps_line if ps_line and name == pipe_shell.PIPE_TO_SHELL else line_orig
             dm = pattern.search(line)
             if dm:
                 # Language dispatch (#2) — untagged patterns (e.g. curl|sh) stay agnostic.
@@ -6389,6 +6540,7 @@ def _scan_content(
                         npm_scripts.mark_maintainer(finding, owners)
                 findings.append(finding)
                 break
+        line = line_orig
 
         if md_line_done:
             # Unicode and injection already read this line above.
@@ -9541,6 +9693,14 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
         server_url=endpoint_url,
     )
     result.findings = mcp.findings
+    # Skills the server ships (io.modelcontextprotocol/skills): every SKILL.md, its
+    # frontmatter and bundled files, graded like a skill and checked against the
+    # server's own manifest. Absent for servers that do not declare the extension.
+    _skills = None
+    if isinstance(data.get("skills"), dict):
+        from src.scanner.mcp_skills import analyze_server_skills
+        _skills = analyze_server_skills(data.get("skills"))
+        result.findings.extend(_skills.findings)
     # A server that serves agents different tools than it served the scanner: grade the
     # agent's view too (its poisoning is what reaches an agent) and report the switch.
     from src.scanner.mcp_scan import client_view_findings, oversize_findings
@@ -9568,6 +9728,12 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
     # Icons are not in the signed digests (they stay agentavow.mcp-tool-definition.v1).
     # Their own fingerprint is an unsigned watch signal: a changed icon alerts a watcher
     # without touching the attestation. None when tools/list was not read.
+    # Skills: their own signed digests over the server's own manifest. The tool
+    # digests above stay agentavow.mcp-tool-definition.v1 and never include a skill.
+    from src.scanner.mcp_skills import skill_digest_state
+    (result.skill_digests, result.skill_manifest_digest,
+     result.skills_observed) = skill_digest_state(
+        data.get("skills") if "skills" in data else None)
     from src.scanner.mcp_icons import compute_icon_fingerprint
     result.icon_fingerprint = (
         None if data.get("tools_list_failed")
@@ -9596,6 +9762,9 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
         # read/write split). Unsigned display data for Connector Preflight; not scored.
         "review_facts": tool_review_facts(data.get("tools")),
     }
+    if _skills is not None:
+        result.artifact_scan["skill_count"] = len(_skills.skills)
+        result.artifact_scan["skills"] = _skills.skills
     result.coverage = build_coverage(
         surface="mcp", scan_depth=SCAN_DEPTH_ARTIFACT_LIVE, live_observed=True,
     )
@@ -9618,6 +9787,10 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
     for _m in data.get("lists_too_large") or ():
         if _m in _lists:
             _gaps[f"{_lists[_m]}_list_too_large"] = True
+    # Skills the server ships that were not read in full, or that it generates on
+    # request (no manifest to pin); each reads Review (verdict.decide).
+    if _skills is not None:
+        _gaps.update(_skills.coverage_gaps)
     # Encoded agent-facing text the decode budget did not cover (both views).
     for _g in (mcp.coverage_gaps, _view_gaps):
         for _k, _v in (_g or {}).items():

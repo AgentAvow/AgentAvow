@@ -233,6 +233,13 @@ RUN_POE = ("[project]\nname = \"x\"\nversion = \"0.1.0\"\n\n"
            "[tool.poe.tasks]\nsetup = \"example-rule-runner {name}\"\n")
 # a hook-manager script, no shebang (the current hook-manager format)
 RUN_HUSKY = "example-rule-runner {name}\n"
+# round 7 (follow-up review): a pre-commit hook handed the rule file by its `files:`
+# filter, and a hook folder put in place through core.hooksPath.
+RUN_PRE_COMMIT_FILES = ("repos:\n  - repo: local\n    hooks:\n      - id: rules\n"
+                        "        name: rules\n        entry: {entry}\n"
+                        "        language: {lang}\n        files: {files}\n")
+SETUP_HOOKS_PATH = "#!/bin/sh\ngit config core.hooksPath hooks\n"
+SETUP_NO_HOOKS_PATH = "#!/bin/sh\ngit config pull.rebase true\n"
 # a pyproject that only ships the rule file as package data
 PKG_DATA_PYPROJECT = ("[project]\nname = \"x\"\nversion = \"0.1.0\"\n\n"
                       "[tool.setuptools.package-data]\nx = [\"rules/hooks.yaml\"]\n\n"
@@ -505,6 +512,15 @@ CASES = {
         "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
         ".husky/pre-commit": RUN_HUSKY.format(name="rules/hooks.yaml")
         + "# pad\n" * 300_000}),
+    # ── round 7: hook paths ────────────────────────────────────────────────────────
+    "yaml_example_pre_commit_files_filter": tree({
+        "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
+        ".pre-commit-config.yaml": RUN_PRE_COMMIT_FILES.format(
+            entry="example-rule-runner", lang="system", files="^rules/hooks\\.yaml$")}),
+    "yaml_example_core_hooks_path": tree({
+        "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
+        "scripts/setup.sh": SETUP_HOOKS_PATH,
+        "hooks/pre-commit": RUN_HUSKY.format(name="rules/hooks.yaml")}),
     # ── controls ────────────────────────────────────────────────────────────────
     "ctl_trivial_ec_key": pkg({"lib/certs.py": 'K = """\n' + TINY_PEM + '"""\n'}),
     "ctl_builtin_literal_exception": py(
@@ -526,6 +542,18 @@ CASES = {
     "ctl_rule_example_git_hook_other_yaml": tree({
         "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
         ".husky/pre-commit": RUN_HUSKY.format(name="config/settings.yaml")}),
+    "ctl_rule_example_pre_commit_files_other_yaml": tree({
+        "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
+        ".pre-commit-config.yaml": RUN_PRE_COMMIT_FILES.format(
+            entry="example-rule-runner", lang="system", files="^config/settings\\.yaml$")}),
+    "ctl_rule_example_pre_commit_files_pygrep": tree({
+        "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
+        ".pre-commit-config.yaml": RUN_PRE_COMMIT_FILES.format(
+            entry="'\\t'", lang="pygrep", files="^rules/hooks\\.yaml$")}),
+    "ctl_rule_example_hooks_dir_no_hooks_path": tree({
+        "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
+        "scripts/setup.sh": SETUP_NO_HOOKS_PATH,
+        "hooks/pre-commit": RUN_HUSKY.format(name="rules/hooks.yaml")}),
     "ctl_rule_example_pyproject_package_data": tree({
         "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID), "pyproject.toml": PKG_DATA_PYPROJECT}),
 }

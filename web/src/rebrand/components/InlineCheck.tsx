@@ -22,7 +22,9 @@ import type { PluginApp } from './PluginLines'
  * as check_submit and the answer as result_view, both tagged with the page's
  * `placement` (`claude_code_hero` by default, `codex_hero` on /codex); the install offer
  * under the answer counts its copies, emails and shares with the same tag, and shows the
- * lines for `app` (Claude Code by default, Codex on /codex). Nothing runs or counts
+ * lines for `app` (Claude Code by default, Codex on /codex). On phones the offer leaves
+ * out its email and share buttons (`phoneSetup={false}`): both heroes already show them.
+ * Nothing runs or counts
  * until someone submits, so the prerendered page sends nothing.
  */
 
@@ -216,7 +218,8 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
                 </div>
               </div>
               <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement={placement} app={app}
-                otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy} />
+                otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy}
+                phoneSetup={false} />
             </>
           )}
         </div>

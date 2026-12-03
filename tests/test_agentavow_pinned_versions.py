@@ -22,6 +22,7 @@ import urllib.error
 import pytest
 
 import tests.test_agentavow_claude_pins as pins
+from tests._signed_grades import pin_test_key, signed_answer
 from tests.test_agentavow_claude_pins import SCRIPTS, _load, _Session
 from tests.test_agentavow_codex import _bash as _codex_bash
 from tests.test_agentavow_codex import _codex_accepts, _codex_session
@@ -51,13 +52,17 @@ def api(monkeypatch):
     """The scan API, answering per (path, version), with every request recorded."""
     calls: list[tuple[str, str | None]] = []
 
-    def factory(_answers):
+    def factory(_answers, pc=None):
+        if pc is not None:
+            pin_test_key(pc)
+
         def fetch(path: str, params: dict) -> dict:
             key = (path, params.get("version"))
             calls.append(key)
             if key not in ANSWERS:
                 raise urllib.error.URLError("offline in this test")
-            return json.loads(json.dumps(ANSWERS[key]))
+            data = json.loads(json.dumps(ANSWERS[key]))
+            return signed_answer(pc, path, params, data) if pc is not None else data
         return fetch
 
     monkeypatch.setattr(pins, "_fake_fetch", factory)

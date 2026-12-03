@@ -1,0 +1,46 @@
+{
+  "endpoint": "https://mcp.aitmpl.com/mcp",
+  "captured_at": "2026-12-02",
+  "method": "skills/list (one page, resultType complete), extension io.modelcontextprotocol/skills declared in the initialize result",
+  "note": "The skills array exactly as the server listed it. Not a signed attestation: the scan did not sign skill digests before this profile.",
+  "skills": [
+    {
+      "uri": "skill://component-review/SKILL.md",
+      "frontmatter": {
+        "name": "component-review",
+        "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+      },
+      "resources": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+          "size": 1137
+        },
+        {
+          "uri": "skill://component-review/references/checklist.md",
+          "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+          "size": 1177
+        }
+      ]
+    },
+    {
+      "uri": "skill://skill-over-mcp/SKILL.md",
+      "frontmatter": {
+        "name": "skill-over-mcp",
+        "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+      },
+      "resources": [
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+          "size": 1968
+        },
+        {
+          "uri": "skill://skill-over-mcp/references/server.md",
+          "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+          "size": 2045
+        }
+      ]
+    }
+  ]
+}

@@ -454,7 +454,7 @@ def test_api_dict_signed_payload_and_response_carry_gaps():
 
     data = _scan_result_to_dict(_result_with_gaps())
     assert data["coverage_gaps"] == {"oversized_files": 2}
-    payload = _build_scan_payload("o/r", data)
+    payload = _build_scan_payload("o/r", data, behavioral=None)
     assert payload["scan"]["coverageGaps"] == {"oversized_files": 2}
     resp = _package_response("o/r", data, "jws", False)
     assert resp.not_checked == ["2 files over 500 KB were not fully read"]
@@ -464,7 +464,7 @@ def test_api_dict_signed_payload_and_response_carry_gaps():
     # nothing missed: no signed key, empty note list
     data2 = _scan_result_to_dict(scanmod.ScanResult(repo="o/r", stars=0, description="",
                                                    framework=""))
-    assert "coverageGaps" not in _build_scan_payload("o/r", data2)["scan"]
+    assert "coverageGaps" not in _build_scan_payload("o/r", data2, behavioral=None)["scan"]
 
 
 @pytest.mark.parametrize("style,word", [("card", ">partial scan<"),
@@ -613,6 +613,10 @@ def test_ts_coverage_gap_notes_twin():
         {"image_layers_unread": 3, "image_layers_reason": ""},
         {"image_layers_unread": 1, "image_layers_reason": 5, "tree_unavailable": "yes"},
         {"oversized_files": 2, "oversized_agent_files": 2, "fetch_failed": 1},
+        {"skill_list_unread": True, "server_skills_unread": 1,
+         "server_skill_files_unread": 3, "dynamic_skills": 1},
+        {"skill_list_unread": "yes", "server_skills_unread": "2",
+         "server_skill_files_unread": 1, "dynamic_skills": 2},
         {"encoded_text_unread": 1}, {"encoded_text_unread": "3", "oversized_files": 1},
         {"bytecode_unread": 1}, {"bytecode_unread": "12", "oversized_files": 1},
         {"repo_advisory_lookup": "failed"}, {"repo_advisory_range_unparsed": 1},

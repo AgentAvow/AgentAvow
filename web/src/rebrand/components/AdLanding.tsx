@@ -13,8 +13,8 @@ import { BTN_CLASS, BTN_GHOST_CLASS } from './PageBits'
 
 /**
  * The pieces the ad landings share (approved 2026-11-16, "Landing page concept v2"):
- * the phone path on /claude-code (email me the setup, copy or share the link, add to
- * ChatGPT) and the X wallet-key ad's homepage hero (real example results).
+ * the phone path on /claude-code (email me the setup, copy or share the link) and the
+ * X wallet-key ad's homepage hero (real example results, and "Add to ChatGPT").
  */
 
 async function writeClipboard(text: string): Promise<boolean> {
@@ -141,7 +141,8 @@ export function EmailSetup({ search, label = 'Email me the setup', placement, sh
   )
 }
 
-/** Add to ChatGPT: the ChatGPT app works on a phone today. Counted as add_chatgpt. */
+/** Add to ChatGPT: the ChatGPT app works on a phone today. Counted as add_chatgpt.
+ * Used on the wallet-key ad's homepage only, never on /claude-code. */
 export function ChatGptLink({ className = '' }: { className?: string }) {
   return (
     <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)}

@@ -121,6 +121,48 @@ _SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".ps1"
 # Prose an agent reads when it loads the skill (SKILL.md, references, notes).
 _PROSE_EXT = (".md", ".markdown", ".mdx", ".txt")
 
+# A shebang names the interpreter of a file whatever its name; mapped to the
+# extension the script checks key on (first match wins; ``python3`` -> python).
+_SHEBANG_EXT = (("python", ".py"), ("node", ".js"), ("bun", ".js"), ("deno", ".ts"),
+                ("ts-node", ".ts"), ("ruby", ".rb"), ("perl", ".pl"), ("pwsh", ".ps1"),
+                ("powershell", ".ps1"), ("zsh", ".zsh"), ("bash", ".bash"), ("sh", ".sh"),
+                ("dash", ".sh"), ("ksh", ".sh"))
+
+
+def shebang_ext(text: str | None) -> str | None:
+    """The script extension a leading ``#!`` line names (``.sh`` for an interpreter
+    not on the list); None when the text has no shebang."""
+    if not text:
+        return None
+    first = text.lstrip("\ufeff").split("\n", 1)[0]
+    if not first.startswith("#!"):
+        return None
+    words = first[2:].split()
+    if words and words[0].rsplit("/", 1)[-1] == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    interp = words[0].rsplit("/", 1)[-1].lower() if words else ""
+    for prefix, ext in _SHEBANG_EXT:
+        if interp.startswith(prefix):
+            return ext
+    return ".sh"
+
+
+def grading_keys(path: str, text: str | None) -> list[str]:
+    """The keys ``analyze_skill`` should read a file under. It classifies by extension,
+    so: a known prose / script / hook name keeps its path; a file that starts with a
+    shebang is also read as a script in that language; a file of no known type gets
+    both the prose checks (``.txt``) and the script checks (its shebang's extension,
+    else ``.sh``). No file that was read goes ungraded."""
+    low = path.lower()
+    base = low.rsplit("/", 1)[-1]
+    known_script = low.endswith(_SCRIPT_EXT)
+    known = low.endswith(_PROSE_EXT) or known_script or base in _HOOK_FILES
+    keys = [path] if known else [path + ".txt"]
+    sb = shebang_ext(text)
+    if not known_script and (sb or not known):
+        keys.append(path + (sb or ".sh"))
+    return keys
+
 
 class SkillScanResult:
     def __init__(self):
