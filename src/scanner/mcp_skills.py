@@ -462,3 +462,155 @@ def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
     if dynamic:
         res.coverage_gaps["dynamic_skills"] = dynamic
     return res
+
+
+# ── signed skill digests (agentavow.mcp-skill-manifest.v1) ────────────────────
+#
+# The tool-manifest digest (agentavow.mcp-tool-definition.v1, scan.toolManifestDigest)
+# covers tools only and does not change here. Skills get their own additive signed
+# fields, scan.skillDigests and scan.skillManifestDigest, over the manifest the server
+# itself lists: the same URIs, sha256 digests and sizes a host binds its approval to.
+#
+# Per skill (one skills/list entry with a string ``uri``):
+#   body = the entry's ``uri``, ``name``, ``title``, ``description`` and
+#          ``frontmatter`` (a missing or null field is omitted), plus ``resources``:
+#          - a list: each entry an object with its ``uri``, ``digest`` and ``size``
+#            (missing or null omitted); a plain string entry becomes {"uri": s};
+#            an entry that is neither (or an object without a string uri) is dropped;
+#            sorted by uri, then by the entry's JCS text (UTF-16 code-unit order);
+#          - the string "dynamic": kept as "dynamic" (a skill generated per request,
+#            nothing to pin, so its digest only covers the listing);
+#          - anything else: omitted.
+#   digest = "sha256:" + hex(sha256(JCS({"profile": PROFILE, "skill": body})))
+#   key    = "skill:" + the uri, percent-encoded as tool keys are (printable ASCII
+#            except % and =; longer than 128 -> first 96 + "~" + 16 hex of its sha256)
+# Two entries with one key fold to sha256(PROFILE + ".duplicates\n" + sorted digests
+# joined by "\n"); past 500 keys the rest fold into "skills:overflow".
+# Manifest: "sha256:" + hex(sha256(JCS({"profile": PROFILE, "skills": {key: digest}}))).
+# A server that lists no skills gets neither field, so its attestation is unchanged.
+
+MCP_SKILL_DIGEST_PROFILE = "agentavow.mcp-skill-manifest.v1"
+_SKILL_DIGEST_FIELDS = ("uri", "name", "title", "description", "frontmatter")
+_SKILL_RESOURCE_FIELDS = ("uri", "digest", "size")
+_MAX_SKILL_DIGESTS = 500
+SKILL_DIGEST_OVERFLOW_KEY = "skills:overflow"
+# Watch baseline only (never signed): the scan read the server's skill list in full
+# and it lists no skills, or the server does not declare the extension. Lets a watch
+# alert when a server that shipped no skills starts shipping one.
+NO_SKILLS_WATCH_DIGEST = "skills:none"
+
+
+def _utf16_key(s: str) -> bytes:
+    """Sort key matching JavaScript's default string order (UTF-16 code units)."""
+    return s.encode("utf-16-be", "surrogatepass")
+
+
+def skill_digest_key(uri: str) -> str:
+    """``skill:<uri>`` key for the digest map, encoded like ``tool_digest_key``."""
+    from src.scanner.mcp_scan import _KEY_UNSAFE, _MAX_TOOL_KEY_NAME
+    enc = _KEY_UNSAFE.sub(
+        lambda m: "".join(f"%{b:02X}" for b in m.group().encode("utf-8", "surrogatepass")),
+        uri,
+    )
+    if len(enc) > _MAX_TOOL_KEY_NAME:
+        full = hashlib.sha256(uri.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        enc = enc[:96] + "~" + full
+    return "skill:" + enc
+
+
+def skill_manifest_body(entry: dict) -> dict:
+    """The part of one skills/list entry its digest covers (see the block above)."""
+    import rfc8785
+
+    from src.scanner.mcp_scan import _as_ijson
+    body: dict = {f: entry[f] for f in _SKILL_DIGEST_FIELDS if entry.get(f) is not None}
+    res = entry.get("resources")
+    if res == "dynamic":
+        body["resources"] = "dynamic"
+    elif isinstance(res, list):
+        items = []
+        for r in res:
+            if isinstance(r, str):
+                items.append({"uri": r})
+            elif isinstance(r, dict) and isinstance(r.get("uri"), str):
+                items.append({f: r[f] for f in _SKILL_RESOURCE_FIELDS
+                              if r.get(f) is not None})
+
+        def order(item: dict):
+            try:
+                text = rfc8785.dumps(_as_ijson(item)).decode("utf-8", "surrogatepass")
+            except Exception:  # noqa: BLE001 — still a total order
+                text = json.dumps(item, sort_keys=True, default=str)
+            return (_utf16_key(item["uri"]), _utf16_key(text))
+
+        body["resources"] = sorted(items, key=order)
+    return body
+
+
+def skill_definition_digest(entry: dict) -> str:
+    """SHA-256 over the RFC 8785 bytes of ``{"profile", "skill": body}``. Never
+    raises: a body JCS cannot represent (NaN, a lone surrogate) gets a digest under
+    ``<profile>.noncanonical``, stable for drift but not portable."""
+    import rfc8785
+
+    from src.scanner.mcp_scan import _as_ijson, _sha256
+    body = skill_manifest_body(entry)
+    try:
+        canon = rfc8785.dumps({"profile": MCP_SKILL_DIGEST_PROFILE, "skill": _as_ijson(body)})
+        return "sha256:" + hashlib.sha256(canon).hexdigest()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        text = MCP_SKILL_DIGEST_PROFILE + ".noncanonical\n" + json.dumps(
+            body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        return "sha256:" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    except Exception:  # noqa: BLE001
+        return _sha256(MCP_SKILL_DIGEST_PROFILE + ".unhashable")
+
+
+def compute_skill_digests(skills: list | None) -> dict[str, str]:
+    """``{"skill:<uri>": "sha256:…"}`` for a server's skills/list. Keyed by URI, so
+    list order is not drift. Entries without a string ``uri`` are skipped."""
+    from src.scanner.mcp_scan import _sha256
+    by_key: dict[str, list[str]] = {}
+    for e in skills or []:
+        if not isinstance(e, dict) or not isinstance(e.get("uri"), str):
+            continue
+        by_key.setdefault(skill_digest_key(e["uri"]), []).append(skill_definition_digest(e))
+    digests = {
+        k: ds[0] if len(ds) == 1 else _sha256(
+            MCP_SKILL_DIGEST_PROFILE + ".duplicates\n" + "\n".join(sorted(ds)))
+        for k, ds in by_key.items()
+    }
+    if len(digests) <= _MAX_SKILL_DIGESTS:
+        return digests
+    keys = sorted(digests, key=_utf16_key)
+    kept = {k: digests[k] for k in keys[:_MAX_SKILL_DIGESTS]}
+    kept[SKILL_DIGEST_OVERFLOW_KEY] = _sha256(
+        MCP_SKILL_DIGEST_PROFILE + ".overflow\n"
+        + "\n".join(f"{k}={digests[k]}" for k in keys[_MAX_SKILL_DIGESTS:]))
+    return kept
+
+
+def compute_skill_manifest_digest(skill_digests: dict[str, str]) -> str | None:
+    """One digest over every skill's digest; None when there are none."""
+    if not skill_digests:
+        return None
+    import rfc8785
+    canon = rfc8785.dumps({"profile": MCP_SKILL_DIGEST_PROFILE, "skills": skill_digests})
+    return "sha256:" + hashlib.sha256(canon).hexdigest()
+
+
+def skill_digest_state(data: dict | None) -> tuple[dict[str, str], str | None, bool]:
+    """(skill digests, manifest digest, skills observed) for a live scan's fetch.
+
+    ``data`` is ``fetch_server_skills``'s result, or None when the server does not
+    declare the extension (observed: it ships no skills). A list that was not read in
+    full is not observed and gets no digests: a partial list would sign a manifest the
+    server does not serve and alert a watcher on a read failure."""
+    if data is None:
+        return {}, None, True
+    if not isinstance(data, dict) or data.get("list_unread"):
+        return {}, None, False
+    digests = compute_skill_digests(data.get("skills"))
+    return digests, compute_skill_manifest_digest(digests), True

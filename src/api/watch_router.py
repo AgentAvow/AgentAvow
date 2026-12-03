@@ -88,6 +88,19 @@ class WatchScan:
     # icon findings of this scan, for the "icon changed" alert. None/[] elsewhere.
     icon_digest: str | None = None
     icon_findings: list = field(default_factory=list)
+    # Live MCP only: the signed skill manifest digest (scan.skillManifestDigest), or
+    # mcp_skills.NO_SKILLS_WATCH_DIGEST when the scan saw the server ship no skills.
+    # None when the skill list was not read (no observation: keep the baseline).
+    skill_digest: str | None = None
+
+
+def _skill_watch_digest(r) -> str | None:
+    """The skills baseline a watch compares: the signed skill manifest digest, the
+    "no skills" marker when the scan saw none, or None when it could not tell."""
+    from src.scanner.mcp_skills import NO_SKILLS_WATCH_DIGEST
+    if getattr(r, "skill_manifest_digest", None):
+        return r.skill_manifest_digest
+    return NO_SKILLS_WATCH_DIGEST if getattr(r, "skills_observed", False) else None
 
 
 def _full_scan_data(r) -> dict:
@@ -167,6 +180,7 @@ async def scan_watch_target_detail(
                     for f in (getattr(r, "findings", None) or [])
                     if str(getattr(f, "file_path", "") or "").endswith(":icons")
                 ],
+                skill_digest=None if r.error else _skill_watch_digest(r),
             )
         if surface == "openclaw":
             from src.scanner.scan import scan_skill
@@ -267,6 +281,7 @@ async def add_watch(
         last_score=last_score,
         last_manifest_digest=last_digest,
         last_icon_digest=baseline.icon_digest,
+        last_skill_digest=baseline.skill_digest,
     )
     db.add(watch)
     await db.commit()

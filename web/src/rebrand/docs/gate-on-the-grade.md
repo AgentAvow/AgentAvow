@@ -312,6 +312,7 @@ The body is JSON with a `type` that says what happened:
   |---|---|---|
   | `score_drop` | `score dropped` | the score fell by more than 5 points |
   | `definition_change` | `signed definition changed` | `tool_manifest_digest` changed |
+  | `skill_change` | `skills changed` | a live MCP server's signed skill manifest digest changed: a skill was added, removed or edited, or a server that shipped no skills started shipping one |
   | `answer_worse` | `answer changed` | `safe` → `review`, `safe` → `do_not_connect`, or `review` → `do_not_connect` |
   | `certified_lost` | `Certified mark removed` | `old_certified_mark` was `true` and `certified` is now `false` |
 
