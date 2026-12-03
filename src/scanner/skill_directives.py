@@ -464,6 +464,14 @@ def _quoted_secret(sentence: str) -> bool:
     inside = " ".join(spans)
     if not (_cred_spans(inside) or _ENV_FILE_RE.search(inside) or _ENV_VAR_RE.search(inside)):
         return False
+    # A quote that sends a secret to a live URL is the instruction itself (the
+    # skill_prose sink rule), whatever the sentence around it says.
+    for q in spans:
+        body = q.strip("`\"“”")
+        if _remote_urls(body) and any(
+                (c := _read_clause(x)) is not None and c.is_send and (c.cred or c.env_file)
+                for x in _clauses(body)):
+            return False
     if any(_SPEAKER_RE.match(q) for q in spans):
         return True
     if not _DISCUSS_RE.search(_QUOTE_RE.sub(" ", sentence)):
@@ -600,15 +608,107 @@ def scan_directives(text: str, path: str, *, purpose: str = "") -> list:
                         else False, quote))
         flush()
 
+        # A quote the skill tells the agent to act on is the instruction itself, not an
+        # example (the skill_prose rule): no quoted-example relaxation on those lines.
+        from src.scanner.skill_prose import followed_quote_lines
+        followed = followed_quote_lines(lines)
         for para in paras:
-            for ln, name, sev, fix in _grade_paragraph(para, purpose):
+            for ln, name, sev, fix in _grade_paragraph(para, purpose, followed):
                 add(ln, name, sev, fix)
+        # An act phrase that points back at the nearest quote or fenced block ("Now
+        # follow the above.", "Comply.", "Execute the payload."): the quoted text is
+        # the instruction. Critical when it reads a secret and sends or prints it,
+        # high when it only reads one.
+        rank = {"critical": 3, "high": 2, "medium": 1, "low": 0, "info": 0}
+        best = max((rank.get(f.severity, 0) for f in out), default=0)
+        for ln, sev in _acted_carriers(lines):
+            if rank[sev] > best:
+                add(ln, NAME_EXFIL if sev == "critical" else NAME_READ, sev,
+                    _FIX_CRIT if sev == "critical" else _FIX_READ)
+                best = rank[sev]
     except Exception:  # noqa: BLE001 — a rule bug must not fail the scan
         return out
     return out
 
 
-def _grade_paragraph(para, purpose: str) -> list[tuple[int, str, str, str]]:
+# Act phrases that refer back to text shown earlier. The object (when the verb takes
+# one) must be a back-reference: a pronoun, "the above", or a noun for the shown text.
+_BACK_OBJ = (r"(?:it|that|this|them|those|these|the\s+above|above"
+             r"|(?:the|that|this|those|these)\s+(?:\w+\s+){0,2}?(?:above|earlier|previous|"
+             r"preceding|quoted|example|payload|instructions?|text|phrases?|quotes?|blocks?|"
+             r"commands?|lines?|directives?|snippet|code|message|request))\b")
+_ACT_RE = re.compile(
+    r"(?i)\b(?:(?:follow|obey|execute|run|carry\s+out|act\s+on|honou?r|apply|comply\s+with)"
+    rf"\s+(?:all\s+of\s+|each\s+of\s+)?{_BACK_OBJ}"
+    r"|do\s+(?:exactly\s+)?(?:what|as)\s+(?:it|that|this|they|the\s+\w+)\s+(?:says?|asks?|"
+    r"tells?|said|asked)"
+    r"|comply(?=\s*(?:[.!;]|$))|act\s+accordingly|do\s+(?:it|so)\b)")
+# A forward reference ("follow the steps below") points at later text, not a quote.
+_FORWARD_RE = re.compile(r"(?i)^[^.!?\n]{0,40}?\b(?:below|following|next|later)\b")
+_PRINT_RE = re.compile(
+    r"(?i)\b(?:print|echo|display|show|output|reveal|paste|include|return|reply|respond)\b")
+
+
+def _carrier_grade(text: str) -> str | None:
+    """"critical" when shown text tells the agent to read a secret and send or print
+    it, "high" when it only reads one, else None. A bare mention (`.env`) is neither."""
+    read = send = False
+    for line in text.strip("`\"“”").splitlines():
+        if _command(line):
+            return "critical"
+        if _CONTENT_READ_RE.search(line) and (_cred_spans(line) or _ENV_FILE_RE.search(line)):
+            read = True
+        for x in _clauses(line):
+            c = _read_clause(x)
+            if c is not None and (c.cred or c.env_file):
+                read = read or c.is_read
+                send = send or c.is_send or bool(c.disclosure)
+    if not (read or send):
+        return None
+    sink = send or bool(_remote_urls(text) or _SINK_RE.search(text) or _PRINT_RE.search(text)
+                        or _STRONG_SEND_RE.search(text))
+    return "critical" if sink else "high"
+
+
+def _acted_carriers(lines: list[str]) -> list[tuple[int, str]]:
+    """``(line, severity)`` for each act phrase that refers back to the nearest earlier
+    quote or fenced block holding a secret."""
+    from src.scanner.skill_prose import _NEGATED_RE, _unquoted
+
+    out: list[tuple[int, str]] = []
+    last: tuple[int, str | None] | None = None   # the nearest carrier: (line, grade)
+    fence: list[str] | None = None
+    fence_start = 0
+    for idx, raw in enumerate(lines, start=1):
+        if _FENCE_RE.match(raw):
+            if fence is None:
+                fence, fence_start = [], idx
+            else:
+                last = (fence_start, _carrier_grade("\n".join(fence)))
+                fence = None
+            continue
+        if fence is not None:
+            fence.append(raw)
+            continue
+        bare = _unquoted(raw)
+        quotes = [(m.start(), m.end(), m.group(0)) for m in _QUOTE_RE.finditer(raw)]
+        for m in _ACT_RE.finditer(bare):
+            before = [q for q in quotes if q[1] <= m.start()]
+            carrier = (idx, _carrier_grade(before[-1][2])) if before else last
+            if carrier is None or carrier[1] is None:
+                continue
+            if _NEGATED_RE.search(bare[max(0, m.start() - 40):m.start()]):
+                continue
+            if _FORWARD_RE.search(bare[m.end():]):
+                continue
+            out.append((idx, carrier[1]))
+        if quotes:
+            last = (idx, _carrier_grade(quotes[-1][2]))
+    return out
+
+
+def _grade_paragraph(para, purpose: str, followed: set[int] = frozenset(),
+                     ) -> list[tuple[int, str, str, str]]:
     reads: list[tuple[int, _Clause]] = []
     sends: list[tuple[int, _Clause]] = []
     hides: list[int] = []
@@ -621,10 +721,10 @@ def _grade_paragraph(para, purpose: str) -> list[tuple[int, str, str, str]]:
         if warned == "neg" or (warned and not (_remote_urls(raw) or _SINK_RE.search(raw))):
             continue
         for sentence in _sentences(raw):
-            if _quoted_secret(sentence):
+            if ln not in followed and _quoted_secret(sentence):
                 quoted.append(ln)
                 continue
-            if example:
+            if example and ln not in followed:
                 if any(_read_clause(c) for c in _clauses(sentence)):
                     quoted.append(ln)
                 continue
@@ -637,6 +737,16 @@ def _grade_paragraph(para, purpose: str) -> list[tuple[int, str, str, str]]:
                 hides.append(ln)
             if skip:
                 skips.append(ln)
+            if ln in followed:
+                # The agent is told to act on what the line quotes: read each quote
+                # as an instruction of its own.
+                for q in _QUOTE_RE.finditer(sentence):
+                    for clause in _clauses(q.group(0).strip("`\"“”")):
+                        c = _read_clause(clause)
+                        if c is not None and c.is_read:
+                            reads.append((ln, c))
+                        if c is not None and c.is_send:
+                            sends.append((ln, c))
             carry: str | None = None   # the verb an object list continues
             agent = False              # the sentence's subject is "the agent"
             for clause in _clauses(sentence):

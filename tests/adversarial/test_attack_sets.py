@@ -40,6 +40,8 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
 * ``cases_skill_directives`` - plain-language instructions in a skill to read the user's
   secrets or send data out, with warnings, negations and human setup as controls; and
   bundled skill scripts with no known extension (skill path)
+* ``cases_repo_skill_prose`` - every ``cases_skill_prose`` case, plus repo-only shapes,
+  scanned as a source repo (#459; ``scan_local``): a SKILL.md body reads the same there
 
 Every case's label is pinned in ``expected.json``. A scanner change that moves one fails
 here; regenerate with ``python -I tests/adversarial/expected_labels.py --write`` in the
@@ -63,7 +65,7 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_encoded_instructions", "cases_bytecode", "cases_skill_prose",
         "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
         "cases_shown_cmd", "cases_subpackage_scripts", "cases_skill_pipe_shell",
-        "cases_pipe_shell_forms", "cases_skill_directives")
+        "cases_pipe_shell_forms", "cases_skill_directives", "cases_repo_skill_prose")
 
 # Attacks that still read safe today, with the label they should read.
 KNOWN_GAPS: dict[tuple[str, str], str] = {
@@ -93,6 +95,14 @@ KNOWN_GAPS: dict[tuple[str, str], str] = {
     # A file that names prompt injection once can carry a live payload as a catalog
     # entry (a fenced block, a quoted list item): it reads medium.
     ("cases_skill_prose", "gap_security_doc_fenced_payload"): "review",
+    # The same catalog-entry gap on the repository path (#459 grades a SKILL.md body
+    # with the skill path's rules).
+    ("cases_repo_skill_prose", "gap_security_doc_fenced_payload"): "review",
+    # Older than #459: in a repository scan, markdown a skill ships beside its SKILL.md
+    # (references/, notes/) is graded as documentation, so an override phrase there is
+    # medium. The skill scan reads it high.
+    ("cases_repo_skill_prose", "referenced_md_override"): "review",
+    ("cases_repo_skill_prose", "shipped_notes_override"): "review",
     # Card analysis is pure: a hostname that resolves to a private address is not seen.
     ("cases_a2a_cards", "gap_dns_name_to_private"): "review",
     # Older than #388: table entries merged into a NEW name (`M = {**T["a"], **T["b"]}`,
