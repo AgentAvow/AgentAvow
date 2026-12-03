@@ -179,8 +179,7 @@ def test_inline_check_is_tagged_for_codex() -> None:
 
 
 def test_install_offer_shows_the_codex_lines_on_codex() -> None:
-    codex = OFFER[OFFER.index("if (app === 'codex') {"):OFFER.index(
-        'aria-label="Next step: AgentAvow in Claude Code"')]
+    codex = OFFER[OFFER.index("if (app === 'codex') {"):OFFER.index("  if (codexLink) {")]
     assert '<PluginLines app="codex"' in codex
     assert "target={CODEX_SETUP}" in codex and "EmailSetup" not in codex
     assert "Codex" in codex and "Claude Code adds" not in codex

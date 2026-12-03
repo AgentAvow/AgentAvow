@@ -6,7 +6,7 @@ import type { ResultKind } from '../lib/resultPage'
 import { rp } from '../basePath'
 import { CODEX_SETUP } from '../lib/adLanding'
 import { CHATGPT_LISTING, trackListing } from '../lib/listings'
-import { BTN_GHOST_CLASS } from './PageBits'
+import { BTN_CLASS } from './PageBits'
 import { EmailSetup, ShareSetupLink } from './AdLanding'
 import { PluginLines, type PluginApp } from './PluginLines'
 
@@ -18,6 +18,16 @@ const HEADLINE: Record<ResultKind, string> = {
   repo: 'Get answers like this every time Claude Code adds a server or installs a package.',
   skill: 'Get answers like this every time Claude Code adds a server or installs a package.',
   a2a: 'Get answers like this every time Claude Code adds a server or installs a package.',
+}
+
+/** Result pages: one headline for every agent, then Claude Code and Codex as equals
+ * (Kenne, 12-03). */
+const AGENT_HEADLINE: Record<ResultKind, string> = {
+  mcp: 'Get this answer every time your AI agent adds a server.',
+  package: 'Get this answer every time your AI agent installs a package.',
+  repo: 'Get answers like this every time your AI agent adds a server or installs a package.',
+  skill: 'Get answers like this every time your AI agent adds a server or installs a package.',
+  a2a: 'Get answers like this every time your AI agent adds a server or installs a package.',
 }
 
 /** What the plugin does on this result's answer (the /claude-code legend's wording). */
@@ -114,14 +124,59 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
       </section>
     )
   }
+  if (codexLink) {
+    const card = 'min-w-0 rounded-xl border border-border/70 bg-background/40 px-4 py-4 flex flex-col'
+    return (
+      <section aria-label="Next step: get this answer automatically" data-testid="install-offer"
+        className="mt-4 rounded-2xl border border-primary/70 bg-primary/[0.08] px-4 py-4 sm:px-5">
+        <span className="block font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-primary-light">Next step</span>
+        <h2 className="mt-1 text-[16.5px] font-bold tracking-tight">{AGENT_HEADLINE[kind] ?? AGENT_HEADLINE.repo}</h2>
+        <p className="mt-1 text-[14px] text-text-muted">Free, no account. Pick the tool you use.</p>
+
+        <div className="mt-3 grid gap-3 lg:grid-cols-2">
+          <div className={card} data-testid="offer-claude-code">
+            <h3 className="text-[16px] font-bold tracking-tight">Claude Code</h3>
+            <p className="mt-1 text-[14px] text-text-muted">The free plugin checks each new MCP server and package before Claude Code uses it. {ON_ANSWER[decision] ?? ON_ANSWER.review}</p>
+            {/* Computer: paste the two lines. */}
+            <div className="hidden md:block">
+              <div className="mt-3"><PluginLines id={`plugin-lines-${placement}`} placement={placement} onCopied={onCopied} onSelectionCopy={onSelectionCopy} /></div>
+              <p className="mt-2 text-[13px] text-text-muted">Paste into Claude Code, then start a new session.</p>
+            </div>
+            {/* Phone: it installs on a computer, so email the two lines. */}
+            <div className="md:hidden mt-3">
+              {phoneSetup ? (
+                <>
+                  <p className="mb-2.5 text-[14px] text-text-muted">It installs on your computer. We&apos;ll email you the two lines.</p>
+                  <EmailSetup search={search} placement={placement} />
+                </>
+              ) : (
+                <p className="text-[14px] text-text-muted">It installs on your computer. Email yourself the two lines from the top of this page.</p>
+              )}
+            </div>
+          </div>
+
+          <div className={card} data-testid="offer-codex">
+            <h3 className="text-[16px] font-bold tracking-tight">Codex</h3>
+            <p className="mt-1 text-[14px] text-text-muted">Add the AgentAvow app from OpenAI&apos;s plugin directory in one click. It answers in Codex and ChatGPT when you ask about a tool.</p>
+            <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)}
+              className={`${BTN_CLASS} mt-3 w-full`}>Add it from OpenAI&apos;s directory ↗</a>
+            <a href={rp('/rebrand/codex')} className="mt-2.5 text-[13.5px] font-semibold text-primary-light hover:text-primary">Automatic checks in the Codex CLI →</a>
+          </div>
+        </div>
+
+        <p className="mt-3 text-[13px] text-text-muted">
+          <b className="font-semibold text-text">Free · No account · MIT licensed.</b> Cursor or another tool? {other}
+        </p>
+      </section>
+    )
+  }
   return (
     <section aria-label="Next step: AgentAvow in Claude Code" data-testid="install-offer"
       className="mt-4 rounded-2xl border border-primary/70 bg-primary/[0.08] px-4 py-4 sm:px-5">
       <span className="block font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-primary-light">Next step</span>
 
-      {/* Computer: paste the two lines. On result pages, Codex sits beside it (Kenne, 12-03). */}
-      <div className={codexLink ? 'hidden md:grid md:gap-4 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]' : 'hidden md:block'}>
-        <div className="min-w-0">
+      {/* Computer: paste the two lines. */}
+      <div className="hidden md:block">
         <h2 className="mt-1 text-[16.5px] font-bold tracking-tight">{HEADLINE[kind] ?? HEADLINE.repo}</h2>
         <p className="mt-1 text-[14px] text-text-muted max-w-[68ch]">
           The free plugin checks each new MCP server and package before Claude Code uses it. {ON_ANSWER[decision] ?? ON_ANSWER.review}
@@ -129,23 +184,8 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
         <div className="mt-3"><PluginLines id={`plugin-lines-${placement}`} placement={placement} onCopied={onCopied} onSelectionCopy={onSelectionCopy} /></div>
         <p className="mt-2.5 text-[13px] text-text-muted">
           <b className="font-semibold text-text">Free · No account · MIT licensed.</b> Paste into Claude Code, then start a new session.
+          Use Cursor, Codex or ChatGPT? {other}
         </p>
-        {codexLink ? (
-          <p className="mt-1.5 text-[13px] text-text-muted">Cursor or another tool? {other}</p>
-        ) : (
-          <p className="mt-1.5 text-[13px] text-text-muted">Use Cursor, Codex or ChatGPT? {other}</p>
-        )}
-        </div>
-        {/* Codex users get their own quick way in, beside the Claude Code lines. */}
-        {codexLink && (
-          <div className="min-w-0 rounded-xl border border-border/70 bg-background/40 px-4 py-3.5 flex flex-col">
-            <h2 className="text-[16.5px] font-bold tracking-tight">Using Codex?</h2>
-            <p className="mt-1 text-[14px] text-text-muted">Add the AgentAvow app in one click. It works in Codex and ChatGPT and answers when you ask about a tool.</p>
-            <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)}
-              className={`${BTN_GHOST_CLASS} mt-3 w-full !text-[14px] !px-3`}>Add it from OpenAI&apos;s directory ↗</a>
-            <a href={rp('/rebrand/codex')} className="mt-2.5 text-[13.5px] font-semibold text-primary-light hover:text-primary">Automatic checks in the Codex CLI →</a>
-          </div>
-        )}
       </div>
 
       {/* Phone: the plugin needs a computer, so send the setup there. */}
@@ -159,13 +199,7 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
         ) : (
           <p className="mt-1 text-[14px] text-text-muted">It installs on your computer. Email yourself the two lines from the top of this page.</p>
         )}
-        {/* Codex users: the OpenAI directory app works from a phone (Kenne, 12-03). */}
-        {codexLink && <div className="mt-3 border-t border-primary/25 pt-3">
-          <p className="mb-2 text-[14px] font-semibold text-text">Using Codex?</p>
-          <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)}
-            className={`${BTN_GHOST_CLASS} w-full`}>Add it from OpenAI&apos;s plugin directory ↗</a>
-        </div>}
-        <p className="mt-2.5 text-[13px] text-text-muted">{codexLink ? 'Other tools?' : 'Use Codex or another tool?'} {other}</p>
+        <p className="mt-2.5 text-[13px] text-text-muted">Use Codex or another tool? {other}</p>
       </div>
     </section>
   )
