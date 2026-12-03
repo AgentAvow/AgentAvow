@@ -210,7 +210,7 @@ export default function RebrandCodex() {
             <div className="glass rounded-2xl border border-border/60 p-5">
               <h3 className="text-[16px] font-bold">What it checks</h3>
               <ul className="mt-2 pl-[17px] list-disc text-text-muted text-[14.5px] grid gap-1">
-                <li>MCP servers in <code className={code}>~/.codex/config.toml</code> and a trusted project&apos;s <code className={code}>.codex/config.toml</code>, at session start</li>
+                <li>MCP servers in <code className={code}>~/.codex/config.toml</code> and a trusted project&apos;s <code className={code}>.codex/config.toml</code>, at session start. A live server&apos;s answer covers the tools and skills it ships</li>
                 <li><code className={code}>codex mcp add &lt;name&gt; --url …</code> and <code className={code}>codex mcp add &lt;name&gt; -- &lt;command&gt;</code></li>
                 <li>Packages installed by name with npm, pnpm, yarn, bun, pip, uv, pipx or poetry, at the exact version you typed</li>
                 <li>Your project&apos;s direct dependencies, a few at each session start. Those are already installed, so their answer is advice, never a stop</li>
