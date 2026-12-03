@@ -94,7 +94,7 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
           <div className="mt-3"><PluginLines app="codex" id={`plugin-lines-${placement}`} placement={placement} onCopied={onCopied} onSelectionCopy={onSelectionCopy} /></div>
           <p className="mt-2.5 text-[13px] text-text-muted">
             <b className="font-semibold text-text">Free · No account · MIT licensed.</b> Paste into your terminal, start Codex, then choose Trust all and continue.
-            Use Claude Code, Cursor or ChatGPT? {other}
+            Use Claude Code, Cursor or another tool? {other}
           </p>
         </div>
 
@@ -135,7 +135,7 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
           <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)}
             className={`${BTN_GHOST_CLASS} !text-[14px] !px-3.5 !py-[7px]`}>Add it from OpenAI&apos;s plugin directory ↗</a>
           <a href={rp('/rebrand/codex')} className="font-semibold text-primary-light hover:text-primary whitespace-nowrap">Codex CLI setup →</a>
-          <span className="text-[13px] text-text-muted">Cursor or ChatGPT? {other}</span>
+          <span className="text-[13px] text-text-muted">Cursor or another tool? {other}</span>
         </div> : (
           <p className="mt-1.5 text-[13px] text-text-muted">Use Cursor, Codex or ChatGPT? {other}</p>
         )}
