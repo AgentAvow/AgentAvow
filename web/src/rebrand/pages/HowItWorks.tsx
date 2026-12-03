@@ -117,7 +117,7 @@ export default function RebrandHowItWorks() {
       <RevealStagger className="grid sm:grid-cols-2 md:grid-cols-4 gap-3 mt-4" stagger={0.06}>
         {[
           ['01', 'You paste a URL', 'A repo, MCP server, npm/PyPI package, or skill. No signup, no install.'],
-          ['02', 'We read the actual code', 'Not metadata or self-claims — the real source, across the categories below.'],
+          ['02', 'We read the actual code', 'Not metadata or self-claims — the real source, across the categories below. For a live MCP server, the tools and skills it ships.'],
           ['03', 'We run it in a sandbox', 'Packages (including MCP servers published as packages) are installed and run in isolation, each tool (up to 25) called, with fake credentials planted.'],
           ['04', 'You get a signed score', 'A 0–100 trust score plus a cryptographic attestation you can verify offline. The sandbox run is signed separately.'],
         ].map(([n, h, p]) => (
@@ -252,7 +252,7 @@ agentavow scan . --fail-on do_not_connect`}</pre>
         <div className="mt-12">
           <Eyebrow>How we're different</Eyebrow>
           <h2 className="mt-2 text-xl font-bold">Everyone can give you a number. One row is ours alone.</h2>
-          <p className="mt-2 text-text-muted text-[14px] max-w-[64ch]">There are good MCP scanners and trust registries now — the ecosystem needs them. Here's the honest landscape and the one property none of them have.</p>
+          <p className="mt-2 text-text-muted text-[14px] max-w-[64ch]">There are good MCP scanners and trust registries now, and the ecosystem needs them. Here's how they compare, and the one property none of them have.</p>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-[13.5px] border-collapse min-w-[520px]">
               <thead>

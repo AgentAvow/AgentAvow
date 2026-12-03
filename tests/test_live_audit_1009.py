@@ -114,7 +114,7 @@ async def test_package_verdict_links_to_the_package_report(monkeypatch):
     monkeypatch.setattr(r, "_get_cached", _cached)
     monkeypatch.setattr(r, "_get_stale_cached", _stale)
     monkeypatch.setattr(r, "_badge_view", _view)
-    monkeypatch.setattr(r, "_build_scan_payload", lambda full, data: {"subject": full})
+    monkeypatch.setattr(r, "_build_scan_payload", lambda full, data, *a, behavioral, **k: {"subject": full})
     monkeypatch.setattr(r, "create_jws", lambda payload: "h.p.s")
     resp = await r.package_verdict(surface="npm", name="chalk", db=None)
     body = json.loads(resp.body)

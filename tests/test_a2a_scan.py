@@ -673,7 +673,7 @@ async def test_scan_signs_the_card_digest_and_recomputes(routes):
     data = _scan_result_to_dict(result)
     assert data["coverage"]["surface"] == "a2a"
     assert data["surface_detail"]["skill_count"] == 2
-    payload = _build_scan_payload(f"a2a:{CARD_URL}", data)
+    payload = _build_scan_payload(f"a2a:{CARD_URL}", data, behavioral=None)
     pinned = payload["scan"]["agentCard"]
     assert payload["subject"]["id"] == f"a2a:{CARD_URL}"
     assert pinned["digest"] == card_digest(card)

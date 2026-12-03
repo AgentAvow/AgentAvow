@@ -5,11 +5,19 @@ from datetime import datetime
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from src.api.auth_service import PASSWORD_TOO_LONG_MESSAGE, password_too_long
+
 # --- Shared validators ---
 
 
 def validate_password_strength(v: str) -> str:
-    """Enforce password strength: uppercase, lowercase, and digit required."""
+    """Enforce the byte limit, then strength: uppercase, lowercase and digit.
+
+    bcrypt cannot hash more than 72 bytes (UTF-8), so a longer new password
+    is refused here with a clear message rather than failing at hash time.
+    """
+    if password_too_long(v):
+        raise ValueError(PASSWORD_TOO_LONG_MESSAGE)
     if not any(c.isupper() for c in v):
         raise ValueError("Password must contain at least one uppercase letter")
     if not any(c.islower() for c in v):

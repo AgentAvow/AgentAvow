@@ -97,8 +97,11 @@ async def record_check(page_key: str, today: date | None = None) -> None:
         logger.debug("tool check not recorded", exc_info=False)
 
 
-async def week_counts(today: date | None = None, days: int = WINDOW_DAYS) -> dict[str, int]:
-    """{page_key: checks} over the last ``days`` UTC days, today included."""
+async def week_counts(today: date | None = None,
+                      days: int = WINDOW_DAYS) -> dict[str, int] | None:
+    """{page_key: checks} over the last ``days`` UTC days, today included. None when the
+    counts could not be read (a Redis error), so a caller can tell "no checks" from
+    "counts unavailable"."""
     out: dict[str, int] = {}
     try:
         from src.redis_client import get_redis
@@ -111,22 +114,41 @@ async def week_counts(today: date | None = None, days: int = WINDOW_DAYS) -> dic
                 k = member.decode() if isinstance(member, bytes) else str(member)
                 out[k] = out.get(k, 0) + int(score)
     except Exception:
-        logger.debug("tool check counts unavailable", exc_info=False)
+        logger.warning("tool check counts unavailable", exc_info=False)
+        return None
     return out
+
+
+# The site's example cards (the /claude-code and X-ad homepage results card) read a few
+# known packages on every page view. Those reads send ``example=1`` together with
+# ``stored=true``; they show an example, nobody asked to check that tool, so they are not
+# a check. Both are required, so a report page (which never reads stored=true) always counts.
+EXAMPLE_PARAM = "example"
+
+
+def is_example_read(request: Any) -> bool:
+    """True for a stored-result read by one of the site's example cards."""
+    try:
+        q = request.query_params
+        return q.get(EXAMPLE_PARAM) == "1" and q.get("stored") == "true"
+    except Exception:
+        return False
 
 
 def counted(key_of: Callable[[dict[str, Any]], str | None]):
     """Decorate a public scan route so a returned result counts as one check of the page
     ``key_of(kwargs)`` names. Internal callers call the same function with no request
-    (or a stand-in) and are never counted. ``functools.wraps`` keeps the signature, so
-    FastAPI injects the same parameters."""
+    (or a stand-in) and are never counted, and neither are the example cards' reads
+    (``is_example_read``). ``functools.wraps`` keeps the signature, so FastAPI injects
+    the same parameters."""
     def deco(fn: Callable[..., Awaitable[Any]]):
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             resp = await fn(*args, **kwargs)
             try:
                 status = getattr(resp, "status_code", 200)
-                if status == 200 and counts_for(kwargs.get("request")):
+                request = kwargs.get("request")
+                if status == 200 and counts_for(request) and not is_example_read(request):
                     key = key_of(kwargs)
                     if key:
                         await record_check(key)

@@ -9,6 +9,8 @@ import urllib.error
 
 import pytest
 
+from tests._signed_grades import sign_new_records, use_test_key
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
 PLUGIN_COPY = PLUGIN_DIR / "scripts" / "agentavow_precheck.py"
@@ -28,6 +30,7 @@ def _load(path: pathlib.Path):
 def hook(tmp_path, monkeypatch):
     mod = _load(PLUGIN_COPY)
     monkeypatch.setattr(mod, "CACHE", tmp_path / "scanned.json")
+    sign_new_records(mod, monkeypatch)
     monkeypatch.setattr(mod, "_start_active", lambda: None)  # no daily active request
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     # The repo root has a pyproject.toml; run from an empty folder so the dependency
@@ -91,6 +94,8 @@ def test_versions_agree():
     assert hook.__version__ == plugin["version"] == market["plugins"][0]["version"]
     assert gate.__version__ == plugin["version"]
     assert _load(PLUGIN_DIR / "scripts" / "agentavow_pre_install.py").__version__ == plugin["version"]
+    codex = json.loads((PLUGIN_DIR / ".codex-plugin" / "plugin.json").read_text())
+    assert codex["version"] == plugin["version"]
 
 
 def test_plugin_registers_both_hooks_with_short_timeouts():
@@ -282,6 +287,24 @@ def test_unscannable_target_is_retried_after_the_retry_window(hook, monkeypatch,
     assert "Safe to connect — nothing found · AgentAvow 88/100" in out
 
 
+def test_retry_after_beyond_the_retry_interval_is_graded_again(hook, monkeypatch, capsys):
+    url = "https://mcp.figma.com/mcp"
+    far = hook.time.time() + hook.RETRY_UNSCANNABLE + 3600
+    hook.CACHE.write_text(json.dumps({"figma": {"id": url, "retry_after": far}}))
+    out = _run(hook, monkeypatch, capsys, [_mcp("figma", url)],
+               lambda t, force=False: _ok(88, "safe", 0))
+    assert "Safe to connect" in out
+    assert "approved_at" in json.loads(hook.CACHE.read_text())["figma"]
+
+
+def test_pending_since_dated_ahead_starts_the_count_over(hook):
+    t = _mcp("a", "https://mcp.example.com/mcp")
+    now = hook.time.time()
+    cache = {"a": {"id": t["id"], "pending_since": now + 30 * 24 * 3600, "tries": 1}}
+    assert hook._pending(cache, t, cache["a"], now, asked=True, lines=[]) == "pending"
+    assert cache["a"]["pending_since"] == now and cache["a"]["tries"] == 1
+
+
 def test_offline_failure_is_silent_and_not_cached(hook, monkeypatch, capsys):
     calls = []
 
@@ -293,7 +316,10 @@ def test_offline_failure_is_silent_and_not_cached(hook, monkeypatch, capsys):
     assert _run(hook, monkeypatch, capsys, targets, scan) == ""
     assert _run(hook, monkeypatch, capsys, targets, scan) == ""
     assert len(calls) == 2
-    assert "a" not in json.loads(hook.CACHE.read_text())
+    # Not a grade: only a marker that AgentAvow could not be reached, so the gate
+    # keeps the fail-open note for it instead of treating it as never checked.
+    entry = json.loads(hook.CACHE.read_text())["a"]
+    assert "approved_at" not in entry and "unreachable_at" in entry
 
 
 def test_same_coordinate_under_two_names_scans_once(hook, monkeypatch, capsys):
@@ -617,6 +643,39 @@ def test_plugin_manifest_carries_every_directory_listing_field():
     assert (PLUGIN_DIR / plugin["icon"]).is_file()
 
 
+def test_codex_manifest_loads_the_same_plugin():
+    """Codex reads .codex-plugin/plugin.json before .claude-plugin/plugin.json
+    (DISCOVERABLE_PLUGIN_MANIFEST_PATHS in openai/codex, rust-v0.169.1), so this file is
+    what Codex loads. It has to name the same plugin and point at the same components
+    Codex otherwise finds by default (skills/, hooks/hooks.json, .mcp.json), with every
+    path written ./relative as Codex requires. The awesome-codex-plugins generator copies
+    only the paths named here (scripts/ included, which the hooks run), and its
+    validator needs interface.displayName, shortDescription and a composerIcon under
+    50 KB."""
+    claude = json.loads((PLUGIN_DIR / ".claude-plugin" / "plugin.json").read_text())
+    codex = json.loads((PLUGIN_DIR / ".codex-plugin" / "plugin.json").read_text())
+    assert codex["name"] == claude["name"]
+    assert codex["license"] == claude["license"] == "MIT"
+    assert codex["mcpServers"] == claude["mcpServers"] == "./.mcp.json"
+    assert codex["commands"] == claude["commands"]
+    assert codex["skills"] == "./skills/" and codex["hooks"] == "./hooks/hooks.json"
+    assert codex["scripts"] == "./scripts/"
+    for key in ("skills", "hooks", "mcpServers", "scripts"):
+        rel = codex[key]
+        assert rel.startswith("./") and ".." not in rel, key
+        assert (PLUGIN_DIR / rel).exists(), key
+    assert (PLUGIN_DIR / "scripts" / "run_hook.sh").is_file()
+    ui = codex["interface"]
+    assert ui["displayName"] == claude["displayName"]
+    assert 0 < len(ui["shortDescription"]) <= 30
+    for key in ("composerIcon", "logo"):
+        icon = PLUGIN_DIR / ui[key]
+        assert ui[key].startswith("./") and icon.is_file()
+        assert icon.stat().st_size <= 50 * 1024
+    assert codex["repository"].startswith("https://github.com/")
+    assert (PLUGIN_DIR / "SECURITY.md").is_file() and (PLUGIN_DIR / "LICENSE").is_file()
+
+
 def test_verdict_records_what_the_scan_could_not_read():
     mod = _load(PLUGIN_COPY)
     v = mod._verdict({"trust_score": 90, "findings": {"items": []}, "decision": "safe",
@@ -689,6 +748,7 @@ def test_slow_scan_is_still_being_checked_then_reported_next_session(
     gate = _load(GATE_COPY)
     monkeypatch.setattr(gate, "CACHE", hook.CACHE)  # never the real ~/.cache
     monkeypatch.setattr(gate, "_server_config", lambda name: None)
+    use_test_key(gate, monkeypatch)
     for var in ("AGENTAVOW_GATE", "AGENTAVOW_GATE_DENY_BELOW"):
         monkeypatch.delenv(var, raising=False)
     payload ={"tool_name": "mcp__mem__search", "tool_input": {}, "session_id": "s1"}

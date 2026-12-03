@@ -1237,15 +1237,19 @@ def _old_decision(w) -> dict:
             "certified": bool(getattr(w, "last_certified", None))}
 
 
-def alert_triggers(dropped: bool, drift: bool, answer: AnswerChange) -> list[tuple[str, str]]:
+def alert_triggers(dropped: bool, drift: bool, answer: AnswerChange,
+                   skills: bool = False) -> list[tuple[str, str]]:
     """Every reason one re-scan alerts for, most important first, as
     ``(trigger code, human reason)``. Shared by the watch loop and the GitHub App
-    private-repo re-scan (``src/jobs/app_scan.py``): one alert carries them all."""
+    private-repo re-scan (``src/jobs/app_scan.py``): one alert carries them all.
+    ``skills``: a live MCP server's signed skill manifest digest moved."""
     triggers: list[tuple[str, str]] = []
     if dropped:
         triggers.append(("score_drop", "score dropped"))
     if drift:
         triggers.append(("definition_change", "signed definition changed"))
+    if skills:
+        triggers.append(("skill_change", "skills changed"))
     if answer.worse:
         triggers.append(("answer_worse", "answer changed"))
     if answer.certified_lost:
@@ -1258,7 +1262,7 @@ def alert_triggers(dropped: bool, drift: bool, answer: AnswerChange) -> list[tup
 # the first re-scan cycle after the t28 reset (#292); earlier alerts are not counted.
 ALERT_TRIGGER_CODES = (
     "answer_worse", "certified_lost", "score_drop", "definition_change",
-    "sandbox_change", "icon_change", "good_news", "held",
+    "skill_change", "sandbox_change", "icon_change", "good_news", "held",
 )
 
 
@@ -1448,6 +1452,11 @@ async def _run_watch_rescan(limit: int = 200) -> None:
             # change and keeps the baseline; a first observation sets it silently.
             icon_changed, icon_baseline = _watch_digest_state(
                 getattr(w, "last_icon_digest", None), getattr(ws, "icon_digest", None))
+            # Skills (live MCP): the signed skill manifest digest, or the "no skills"
+            # marker. Same rules: no observation keeps the baseline, and a watch with
+            # no baseline (every watch from before the column) sets it silently.
+            skills_changed, skill_baseline = _watch_digest_state(
+                getattr(w, "last_skill_digest", None), getattr(ws, "skill_digest", None))
             improved = (
                 w.last_score is not None and new_score is not None
                 and new_score > w.last_score + 5
@@ -1467,7 +1476,7 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                 getattr(w, "last_decision", None), getattr(w, "last_certified", None))
             # Every reason this one re-scan alerts for, most important first. One
             # alert carries them all; ``reason`` stays the first, as before.
-            triggers = alert_triggers(dropped, drift, answer)
+            triggers = alert_triggers(dropped, drift, answer, skills=skills_changed)
             answer_alert = answer.worse or answer.certified_lost
             if triggers:
                 await count_watch_alert([c for c, _ in triggers], "public")
@@ -1494,7 +1503,8 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                         from src.email import render_watch_notification, send_email
 
                         subj, html = render_watch_notification(
-                            "drop" if dropped else "drift" if drift else "answer",
+                            "drop" if dropped else "drift" if drift
+                            else "skills" if skills_changed else "answer",
                             w.owner, w.repo, w.last_score, new_score,
                             decision=w_decision,
                             old_decision=_old_decision(w) if answer_alert else None,
@@ -1610,6 +1620,7 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                 fresh.last_manifest_digest = baseline_digest
                 fresh.last_behavioral_digest = b_baseline
                 fresh.last_icon_digest = icon_baseline
+                fresh.last_skill_digest = skill_baseline
                 fresh.last_decision = answer.decision_baseline
                 fresh.last_certified = answer.certified_baseline
                 fresh.last_checked_at = datetime.now(timezone.utc)

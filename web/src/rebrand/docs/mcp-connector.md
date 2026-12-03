@@ -1,6 +1,6 @@
 # AgentAvow MCP connector
 
-AgentAvow's remote MCP server lets Claude, ChatGPT (and any MCP client) check whether a tool is
+AgentAvow's remote MCP server lets Claude, ChatGPT, Codex (and any MCP client) check whether a tool is
 safe **before** an agent connects to it. This page is for users and IT admins evaluating
 the connector.
 
@@ -22,7 +22,7 @@ the connector.
   name scans the latest release; a range such as `^1` is ignored and resolves to latest.
   Advisories against the package are reported for the version scanned, with the fixed
   release named.
-- **scan_mcp_server** — scan a live MCP server's tool definitions for poisoning / injection, by URL or by name (matched against the catalog).
+- **scan_mcp_server** — scan a live MCP server's tool definitions, and the skills it ships, for poisoning / injection, by URL or by name (matched against the catalog).
 - **verify_trust**, **check_interaction_safety**, **lookup_identity**, **get_trust_badge**
   — resolve and check an agent's identity and trust before delegating to it.
 - **about_agentavow** — an overview of the service.
@@ -60,6 +60,9 @@ JWKS — you don't have to trust AgentAvow. See [Verify an attestation](/docs/ve
   or install the AgentAvow Trust plugin, which adds a scan command (`/agentavow-trust:scan`) and scans each
   new MCP server at session start. See
   [Auto-scan in Claude Code](/docs/auto-scan-claude-code).
+- **Codex:** `codex mcp add agentavow --url https://agentavow.com/mcp`, or install the
+  AgentAvow plugin in the Codex CLI, which checks your MCP servers at session start. See
+  [Use AgentAvow in Codex](/docs/codex).
 - **Cursor:** [Add to Cursor](https://cursor.com/install-mcp?name=agentavow&config=eyJ1cmwiOiJodHRwczovL2FnZW50YXZvdy5jb20vbWNwIn0%3D)
 - **VS Code:** [Install in VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=agentavow&config=%7B%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fagentavow.com%2Fmcp%22%7D)
 

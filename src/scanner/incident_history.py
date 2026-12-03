@@ -16,6 +16,7 @@ HARD RULES:
 from __future__ import annotations
 
 import re
+from collections import OrderedDict
 
 import httpx
 from packaging.version import InvalidVersion, Version
@@ -153,15 +154,25 @@ def _parse_version(eco: str, v: str):
             return Version(v)
         except InvalidVersion:
             return None
-    # npm / crates: semver. Pre-release sorts before the release.
-    core, _, pre = v.lstrip("v").partition("-")
-    core = core.split("+", 1)[0]
+    # npm / crates: semver. Pre-release sorts before the release; build metadata is
+    # ignored.
+    v = v.lstrip("v").split("+", 1)[0]
+    core, _, pre = v.partition("-")
     try:
         nums = tuple(int(x) for x in core.split("."))
     except ValueError:
         return None
     nums = (nums + (0, 0, 0))[:3]
-    return (nums, 0 if pre else 1, pre)
+    return (nums, 0 if pre else 1, _semver_pre_key(pre))
+
+
+def _semver_pre_key(pre: str) -> tuple:
+    """Semver pre-release precedence: identifiers compared left to right, a numeric one
+    as an integer and below any alphanumeric one (``rc.9`` < ``rc.10`` < ``rc.a``),
+    and a shorter list below a longer one it prefixes (``rc`` < ``rc.1``)."""
+    if not pre:
+        return ()
+    return tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
 
 
 def _range_affects(rng: dict, eco: str, version: str) -> bool:
@@ -275,8 +286,82 @@ def _last_affected(vuln: dict, eco: str | None = None, name: str | None = None) 
     return best[1] if best else None
 
 
+_SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def osv_numeric_cvss(v: dict) -> float | None:
+    """A numeric CVSS base score an OSV record's publisher states outright (a
+    ``severity[].score`` that is a plain number). A vector string is not scored here:
+    without a full calculator the advisory's own severity label stands in instead."""
+    best = None
+    for sev in v.get("severity") or [] if isinstance(v, dict) else []:
+        raw = sev.get("score") if isinstance(sev, dict) else None
+        try:
+            n = float(str(raw).strip())
+        except (TypeError, ValueError):
+            continue
+        if 0 < n <= 10 and (best is None or n > best):
+            best = n
+    return best
+
+
+def _highest_version(eco: str, versions: list) -> str | None:
+    """The highest of ``versions`` (None entries skipped); an unparseable one sorts
+    below any parseable one, then by text, so the pick never depends on order."""
+    vals = [str(x) for x in versions if x]
+    if not vals:
+        return None
+
+    def key(x: str):
+        k = _parse_version(eco or "", x)
+        return (k is not None, k if k is not None else (), x)
+    try:
+        return max(vals, key=key)
+    except TypeError:
+        return sorted(vals)[-1]
+
+
+def advisory_readable(vuln: dict, eco: str, version: str | None,
+                      name: str | None = None) -> bool:
+    """Could this OSV record be read against ``version`` at all? True when an entry for
+    the package lists explicit ``versions``, or carries a SEMVER / ECOSYSTEM range whose
+    every event version parses (``introduced: 0`` included) while ``version`` parses
+    too. A record with only GIT (commit) ranges, or with versions we cannot parse, is
+    not readable: its "not affected" is not an answer (``range_unparsed``).
+
+    An explicit ``versions`` list answers by exact match (as ``advisory_affects``
+    does), even when ``version`` itself does not parse. A scanned version that does
+    not parse against ranges alone is unreadable on purpose: no range can place it."""
+    if not version:
+        return False
+    cur_ok = _parse_version(eco, version) is not None
+    for aff in _affected_entries(vuln, eco, name):
+        if aff.get("versions"):
+            return True
+        if not cur_ok:
+            continue
+        for rng in aff.get("ranges") or []:
+            if not isinstance(rng, dict):
+                continue
+            if (rng.get("type") or "").upper() not in ("SEMVER", "ECOSYSTEM"):
+                continue
+            vals = [ev.get(k) for ev in (rng.get("events") or []) if isinstance(ev, dict)
+                    for k in ("introduced", "fixed", "last_affected") if k in ev]
+            if vals and all(x == "0" or _parse_version(eco, str(x)) is not None
+                            for x in vals):
+                return True
+    return False
+
+
+def advisory_order(a: dict) -> tuple:
+    """Sort key for an advisory list: affected first, then ones whose range could not
+    be read, then by id. Every list cut to 20 entries is sorted with it first."""
+    return (not a.get("affects_scanned_version"), not a.get("range_unparsed"),
+            str(a.get("id") or ""))
+
+
 def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
-                         name: str | None = None) -> list[dict]:
+                         name: str | None = None, limit: int | None = 20) -> list[dict]:
     """Non-MAL advisories for the package itself, with whether the scanned version is
     affected. Deduplicated by alias (GHSA and PYSEC records describe the same flaw).
 
@@ -288,29 +373,68 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
     ``fixed_in`` is the release that fixes it; when the record has no fix event,
     ``last_affected`` is the newest release it names as affected, so a reader is told
     why the scanned version is clear ("affected up to 1.40.12") instead of "fixed"."""
-    out: list[dict] = []
-    seen: set[str] = set()
+    # Records that share an id or alias describe one flaw. They are merged so the
+    # result does not depend on the order OSV returns them in: the highest severity
+    # label, the highest numeric CVSS, affected if any record says so.
+    groups: list[dict] = []
     for v in vulns:
         if _is_mal(v):
             continue
         ids = {str(v.get("id", ""))} | {str(a) for a in (v.get("aliases") or [])}
-        if ids & seen:
-            continue
-        seen |= ids
-        sev = _SEVERITY.get(str((v.get("database_specific") or {}).get("severity") or "")
-                            .upper(), "medium")
-        primary = next((i for i in sorted(ids) if i.startswith("GHSA-")), v.get("id"))
+        ids.discard("")
+        rec = {
+            "ids": ids,
+            "rid": str(v.get("id") or ""),
+            "summary": (v.get("summary") or "").strip()[:200],
+            # None when the record carries no label (PYSEC records often don't), so an
+            # unlabelled record never outranks a labelled one in the merge below.
+            "severity": _SEVERITY.get(str((v.get("database_specific") or {})
+                                          .get("severity") or "").upper()),
+            "cvss": osv_numeric_cvss(v),
+            "fixed_in": _fixed_in(v, eco, name, version),
+            "last_affected": _last_affected(v, eco, name),
+            "affects": advisory_affects(v, eco, version, name),
+            "readable": advisory_readable(v, eco, version, name),
+            # Only a live record that names this package can leave a flaw unanswered: a
+            # withdrawn one affects nothing, and one without an entry for this package
+            # has no range here to read.
+            "counts": not v.get("withdrawn") and bool(_affected_entries(v, eco, name)),
+        }
+        hits = [g for g in groups if g["ids"] & ids]
+        merged = {"ids": set(ids), "records": [rec]}
+        for g in hits:
+            merged["ids"] |= g["ids"]
+            merged["records"] += g["records"]
+            groups.remove(g)
+        groups.append(merged)
+    out: list[dict] = []
+    for g in groups:
+        recs = sorted(g["records"], key=lambda r: r["rid"])
+        ids = g["ids"]
+        primary = next((i for i in sorted(ids) if i.startswith("GHSA-")),
+                       min((r["rid"] for r in recs if r["rid"]), default=None))
+        affects = any(r["affects"] for r in recs)
+        pool = [r for r in recs if r["affects"]] if affects else recs
+        cvss = [r["cvss"] for r in recs if r["cvss"] is not None]
         out.append({
             "id": primary,
             "aliases": sorted(i for i in ids if i and i != primary)[:5],
-            "summary": (v.get("summary") or "").strip()[:200],
-            "severity": sev,
-            "fixed_in": _fixed_in(v, eco, name, version),
-            "last_affected": _last_affected(v, eco, name),
-            "affects_scanned_version": advisory_affects(v, eco, version, name),
+            "summary": next((r["summary"] for r in recs if r["summary"]), ""),
+            "severity": max((r["severity"] for r in recs if r["severity"]),
+                            key=lambda x: _SEVERITY_RANK.get(x, 0), default="medium"),
+            "cvss": max(cvss) if cvss else None,
+            "fixed_in": _highest_version(eco, [r["fixed_in"] for r in pool]),
+            "last_affected": _highest_version(eco, [r["last_affected"] for r in pool]),
+            "affects_scanned_version": affects,
         })
-    out.sort(key=lambda a: (not a["affects_scanned_version"], a["id"] or ""))
-    return out[:20]
+        # Not affected only because no record's range could be read: never "clean".
+        # Set only when true, so every other entry keeps its shape.
+        live = [r for r in recs if r["counts"]]
+        if version and not affects and live and not any(r["readable"] for r in live):
+            out[-1]["range_unparsed"] = True
+    # Affected first, then unreadable ones, so the 20-entry cut never drops either.
+    out.sort(key=advisory_order)
+    return out if limit is None else out[:limit]
 
 
 def summarize_incidents(vulns: list[dict], version: str | None = None,
@@ -421,7 +545,13 @@ async def fetch_incident_history(
     summary = summarize_incidents(vulns, version, eco, name)
     # The package's own (non-MAL) advisories ride along; scan.py turns the ones that
     # affect the scanned version into findings. Not part of the never-scored history.
-    summary["advisories"] = summarize_advisories(vulns, eco, version, name)
+    every = summarize_advisories(vulns, eco, version, name, limit=None)
+    summary["advisories"] = every[:20]
+    # Counted before the 20-entry cut, so a long list never hides one (scan.py reads
+    # it beside the kept entries; see ``unreadable_critical_advisories``).
+    hidden = unreadable_critical_ids(every)
+    if hidden:
+        summary["unreadable_critical"] = hidden
     return summary
 
 
@@ -440,9 +570,10 @@ REPO_ADVISORY_SOURCE = "repository security advisory"
 _GH_ECOSYSTEM = {"npm": "npm", "PyPI": "pip", "crates.io": "rust"}
 _REPO_ADV_TTL_S = 6 * 3600
 _REPO_ADV_MAX_PAGES = 3
-_repo_adv_cache: dict[str, tuple[float, list]] = {}
+_repo_adv_cache: OrderedDict[str, tuple[float, list]] = OrderedDict()
 _CONSTRAINT_RE = re.compile(r"^\s*(>=|<=|>|<|=)?\s*v?([0-9A-Za-z][0-9A-Za-z.+\-_]*)\s*$")
-_SLUG_OK_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
+_SLUG_OK_RE = re.compile(r"^(?!\.\.?/)[\w.-]+/(?!\.\.?$)[\w.-]+$")
+_REPO_ADV_CACHE_MAX = 512
 
 
 _RANGE_NOTE_RE = re.compile(r"\([^()]*\)")
@@ -685,6 +816,44 @@ def _patched(v: dict) -> str | None:
     return raw or None
 
 
+def gh_advisory_cvss(a: dict) -> float | None:
+    """The CVSS base score GitHub lists for an advisory: the higher of CVSS v4 and v3
+    when both are listed (the conservative read), else the legacy ``cvss`` block. None
+    when no score above 0 is listed (GitHub sends 0 or null for "not scored")."""
+    if not isinstance(a, dict):
+        return None
+
+    def score(block) -> float | None:
+        n = block.get("score") if isinstance(block, dict) else None
+        if isinstance(n, (int, float)) and not isinstance(n, bool) and 0 < n <= 10:
+            return float(n)
+        return None
+    sevs = a.get("cvss_severities") if isinstance(a.get("cvss_severities"), dict) else {}
+    listed = [n for n in (score(sevs.get("cvss_v4")), score(sevs.get("cvss_v3")))
+              if n is not None]
+    return max(listed) if listed else score(a.get("cvss"))
+
+
+def enrich_cvss(existing: list[dict], extra: list[dict]) -> None:
+    """Give an ``existing`` entry with no CVSS score the score of an ``extra`` entry for
+    the same advisory (same id or alias). An OSV record carries only a vector, so the
+    repository's own advisory is where the number comes from. In place."""
+    scored: dict[str, float] = {}
+    for a in extra or []:
+        c = a.get("cvss")
+        if isinstance(c, (int, float)) and not isinstance(c, bool):
+            for i in [a.get("id")] + list(a.get("aliases") or []):
+                if i:
+                    scored[str(i)] = float(c)
+    for a in existing or []:
+        if a.get("cvss") is not None:
+            continue
+        for i in [a.get("id")] + list(a.get("aliases") or []):
+            if i and str(i) in scored:
+                a["cvss"] = scored[str(i)]
+                break
+
+
 def summarize_repo_advisories(advisories: list, eco: str, name: str,
                               version: str | None) -> list[dict]:
     """Pure reducer: a repository's published security advisories -> entries in the same
@@ -697,6 +866,20 @@ def summarize_repo_advisories(advisories: list, eco: str, name: str,
     if not gh_eco or not name:
         return []
     want = _norm_pkg(eco, name)
+    def matches(pkg: dict) -> bool:
+        return (str(pkg.get("ecosystem") or "").lower() == gh_eco
+                and _norm_pkg(eco, str(pkg.get("name") or "")) == want)
+
+    return _summarize_matching(advisories, matches, eco, version)
+
+
+def _summarize_matching(advisories: list, matches, eco: str,
+                        version: str | None) -> list[dict]:
+    """The shared reducer behind ``summarize_repo_advisories`` and
+    ``summarize_image_repo_advisories``: each published, unwithdrawn advisory with a
+    ``vulnerabilities[]`` entry whose ``package`` ``matches``, read against ``version``
+    (semver unless ``eco`` is PyPI). ``version=None`` (an image tag that is not a
+    release number) lists the advisory as context, never affected and never unparsed."""
     out: list[dict] = []
     seen: set[str] = set()
     for a in advisories if isinstance(advisories, list) else []:
@@ -710,17 +893,13 @@ def summarize_repo_advisories(advisories: list, eco: str, name: str,
         mine = []
         for v in a.get("vulnerabilities") or []:
             pkg = v.get("package") if isinstance(v, dict) else None
-            if not isinstance(pkg, dict):
-                continue
-            if str(pkg.get("ecosystem") or "").lower() != gh_eco:
-                continue
-            if _norm_pkg(eco, str(pkg.get("name") or "")) == want:
+            if isinstance(pkg, dict) and matches(pkg):
                 mine.append(v)
         if not mine:
             continue
         seen.add(ghsa)
         affected, unparsed, fixed = False, False, None
-        if gh_patched_on_line(mine, eco, version):
+        if version is None or gh_patched_on_line(mine, eco, version):
             mine_checked = []  # patched on its own release line: not affected
         else:
             mine_checked = mine
@@ -741,6 +920,7 @@ def summarize_repo_advisories(advisories: list, eco: str, name: str,
             "aliases": [cve] if cve else [],
             "summary": str(a.get("summary") or "").strip()[:200],
             "severity": _SEVERITY.get(str(a.get("severity") or "").upper(), "medium"),
+            "cvss": gh_advisory_cvss(a),
             "fixed_in": fixed,
             "last_affected": None,
             "affects_scanned_version": affected,
@@ -748,6 +928,104 @@ def summarize_repo_advisories(advisories: list, eco: str, name: str,
             "source": REPO_ADVISORY_SOURCE,
             "url": str(a.get("html_url") or "")[:300] or None,
         })
+    out.sort(key=lambda x: (not x["affects_scanned_version"], x["id"]))
+    return out[:20]
+
+
+# An image tag that names one release: ``1.0.25``, ``v1.0.25``, or a pre-release of it
+# (``1.0.25-rc1``, ``-dev``, ``-SNAPSHOT``, ``-beta.2``), which sorts below 1.0.25.
+# Anything else is not mapped to a release: ``latest``, ``1`` and ``1.0`` move between
+# releases; a variant such as ``1.0.25-alpine`` may be rebuilt on its own schedule; a
+# calendar tag (``2024.01.05``) is a build date, not the package's version.
+_IMAGE_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z][0-9A-Za-z.\-]*))?$")
+_IMAGE_PRE_RE = re.compile(
+    r"^(?:alpha|beta|rc|pre|preview|dev|snapshot|nightly|canary)(?:[.\-]?\d+)*$",
+    re.IGNORECASE)
+
+
+def image_tag_version(tag: str | None) -> str | None:
+    """The release an image tag names (a pre-release kept as one), or None when the tag
+    cannot be mapped to a release with confidence."""
+    m = _IMAGE_TAG_RE.match(str(tag or "").strip())
+    if not m:
+        return None
+    parts = m.group(1, 2, 3)
+    if int(parts[0]) >= 1990 or any(len(p) > 1 and p.startswith("0") for p in parts):
+        return None  # a date (2024.01.05), not a release number
+    core = ".".join(parts)
+    pre = m.group(4)
+    if pre is None:
+        return core
+    return f"{core}-{pre}" if _IMAGE_PRE_RE.match(pre) else None
+
+
+# The ecosystems whose version ranges an image tag can be read against, and how.
+_IMAGE_RANGE_ECO = {"go": "semver", "npm": "semver", "rust": "semver", "pip": "PyPI"}
+
+
+def _image_pkg_matches(pkg: dict, slug: str) -> bool:
+    """A repository advisory's package that IS the repository an image was built from:
+    the Go module ``github.com/<owner>/<repo>`` or its major-version path ``/vN``
+    (N >= 2), or, in any other ecosystem, a package named like the repository
+    (``@scope/<repo>``, ``group:<repo>``, ``<repo>``). A nested Go module
+    (``github.com/o/r/api``) is versioned on its own and never matches; nor does a
+    sibling package in a monorepo."""
+    slug = slug.lower()
+    repo = slug.split("/", 1)[1]
+    name = str(pkg.get("name") or "").strip().lower()
+    if not name:
+        return False
+    if str(pkg.get("ecosystem") or "").lower() == "go":
+        if name == f"github.com/{slug}":
+            return True
+        m = re.fullmatch(re.escape(f"github.com/{slug}/") + r"v(\d+)", name)
+        return bool(m) and int(m.group(1)) >= 2
+    return (re.sub(r"[-_.]+", "-", re.split(r"[/:]", name)[-1])
+            == re.sub(r"[-_.]+", "-", repo))
+
+
+def summarize_image_repo_advisories(advisories: list, slug: str,
+                                    tag: str | None) -> list[dict]:
+    """Pure reducer: the published security advisories of the repository a container
+    image declares as its source (``org.opencontainers.image.source``) -> entries in the
+    ``summarize_advisories`` shape, read against the release the image tag names. Only
+    advisories for the repository's own package count (``_image_pkg_matches``).
+
+    An advisory is read against the tag only when that can be done with confidence:
+    the tag names one release (``image_tag_version``), the repository's package lives
+    in exactly one ecosystem across its advisories, and that ecosystem's ranges can be
+    read (semver for Go / npm / crates, PEP 440 for PyPI). Otherwise the advisory is
+    listed with ``unmatched = True``: disclosed, never affected."""
+    if not _SLUG_OK_RE.match(str(slug or "")):
+        return []
+    matched: list[tuple[dict, set]] = []
+    ecos: set[str] = set()
+    for a in advisories if isinstance(advisories, list) else []:
+        if not isinstance(a, dict):
+            continue
+        mine = {str(v["package"].get("ecosystem") or "").lower()
+                for v in a.get("vulnerabilities") or []
+                if isinstance(v, dict) and isinstance(v.get("package"), dict)
+                and _image_pkg_matches(v["package"], slug)}
+        if mine:
+            matched.append((a, mine))
+            ecos |= mine
+    version = image_tag_version(tag)
+    out: list[dict] = []
+    for a, mine in matched:
+        (eco_gh,) = mine if len(mine) == 1 else (None,)
+        eco = _IMAGE_RANGE_ECO.get(eco_gh or "")
+        readable = (len(ecos) == 1 and eco is not None and version is not None
+                    and _parse_version(eco, version) is not None)
+
+        def matches(pkg: dict, _eco=eco_gh) -> bool:
+            same_eco = _eco is None or str(pkg.get("ecosystem") or "").lower() == _eco
+            return same_eco and _image_pkg_matches(pkg, slug)
+        got = _summarize_matching([a], matches, eco or "semver",
+                                  version if readable else None)
+        for e in got:
+            e["unmatched"] = not readable
+        out += got
     out.sort(key=lambda x: (not x["affects_scanned_version"], x["id"]))
     return out[:20]
 
@@ -767,6 +1045,37 @@ def merge_advisories(existing: list[dict], extra: list[dict]) -> list[dict]:
             continue
         known |= ids
         out.append(a)
+    return out
+
+
+# A critical advisory (label, or a CVSS of 9.0 or more) whose range we could not read
+# against the scanned version withholds the Certified mark (Kenne, 2026-11-19).
+CRITICAL_CVSS = 9.0
+
+
+def unreadable_critical_advisories(advisories: list, more_ids=()) -> int:
+    """How many of a scan's own advisories from the vulnerability database (OSV) are
+    critical and have a range we could not read for the scanned version. A repository
+    advisory is counted apart, at any severity (``repo_advisory_range_unparsed``).
+    ``more_ids`` are ones counted before the list was cut to 20 entries; an id is
+    counted once."""
+    ids = set(unreadable_critical_ids(advisories))
+    ids |= {str(i) for i in (more_ids if isinstance(more_ids, list) else []) if i}
+    return len(ids)
+
+
+def unreadable_critical_ids(advisories: list) -> list[str]:
+    """The ids ``unreadable_critical_advisories`` counts, in list order."""
+    out: list[str] = []
+    for a in advisories if isinstance(advisories, list) else []:
+        if not isinstance(a, dict) or a.get("source") == REPO_ADVISORY_SOURCE:
+            continue
+        if a.get("range_unparsed") is not True or a.get("affects_scanned_version"):
+            continue
+        c = a.get("cvss")
+        hot = isinstance(c, (int, float)) and not isinstance(c, bool) and c >= CRITICAL_CVSS
+        if (a.get("severity") == "critical" or hot) and str(a.get("id") or "") not in out:
+            out.append(str(a.get("id") or ""))
     return out
 
 
@@ -807,6 +1116,7 @@ async def fetch_repo_advisories(slug: str, token: str | None = None) -> dict:
     hit = _repo_adv_cache.get(slug)
     now = time.monotonic()
     if hit and now - hit[0] < _REPO_ADV_TTL_S:
+        _repo_adv_cache.move_to_end(slug)
         return {"checked": True, "advisories": hit[1], "cached": True}
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     if token:
@@ -842,4 +1152,7 @@ async def fetch_repo_advisories(slug: str, token: str | None = None) -> dict:
     except (httpx.HTTPError, ValueError):
         return {"checked": False, "reason": "error"}
     _repo_adv_cache[slug] = (now, found)
+    _repo_adv_cache.move_to_end(slug)
+    while len(_repo_adv_cache) > _REPO_ADV_CACHE_MAX:
+        _repo_adv_cache.popitem(last=False)  # least recently used
     return {"checked": True, "advisories": found}

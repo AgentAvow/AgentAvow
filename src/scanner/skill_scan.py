@@ -121,6 +121,48 @@ _SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".ps1"
 # Prose an agent reads when it loads the skill (SKILL.md, references, notes).
 _PROSE_EXT = (".md", ".markdown", ".mdx", ".txt")
 
+# A shebang names the interpreter of a file whatever its name; mapped to the
+# extension the script checks key on (first match wins; ``python3`` -> python).
+_SHEBANG_EXT = (("python", ".py"), ("node", ".js"), ("bun", ".js"), ("deno", ".ts"),
+                ("ts-node", ".ts"), ("ruby", ".rb"), ("perl", ".pl"), ("pwsh", ".ps1"),
+                ("powershell", ".ps1"), ("zsh", ".zsh"), ("bash", ".bash"), ("sh", ".sh"),
+                ("dash", ".sh"), ("ksh", ".sh"))
+
+
+def shebang_ext(text: str | None) -> str | None:
+    """The script extension a leading ``#!`` line names (``.sh`` for an interpreter
+    not on the list); None when the text has no shebang."""
+    if not text:
+        return None
+    first = text.lstrip("\ufeff").split("\n", 1)[0]
+    if not first.startswith("#!"):
+        return None
+    words = first[2:].split()
+    if words and words[0].rsplit("/", 1)[-1] == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    interp = words[0].rsplit("/", 1)[-1].lower() if words else ""
+    for prefix, ext in _SHEBANG_EXT:
+        if interp.startswith(prefix):
+            return ext
+    return ".sh"
+
+
+def grading_keys(path: str, text: str | None) -> list[str]:
+    """The keys ``analyze_skill`` should read a file under. It classifies by extension,
+    so: a known prose / script / hook name keeps its path; a file that starts with a
+    shebang is also read as a script in that language; a file of no known type gets
+    both the prose checks (``.txt``) and the script checks (its shebang's extension,
+    else ``.sh``). No file that was read goes ungraded."""
+    low = path.lower()
+    base = low.rsplit("/", 1)[-1]
+    known_script = low.endswith(_SCRIPT_EXT)
+    known = low.endswith(_PROSE_EXT) or known_script or base in _HOOK_FILES
+    keys = [path] if known else [path + ".txt"]
+    sb = shebang_ext(text)
+    if not known_script and (sb or not known):
+        keys.append(path + (sb or ".sh"))
+    return keys
+
 
 class SkillScanResult:
     def __init__(self):
@@ -188,12 +230,23 @@ def parse_frontmatter(text: str) -> dict:
     """Parse the leading ``---``-delimited YAML frontmatter of a SKILL.md into a
     dict. Minimal + dependency-free — handles ``key: value``, inline lists
     (``[a, b]`` / ``a, b``), and block lists (``  - a``). Returns {} if absent."""
-    m = re.match(r"^﻿?---\s*\n(.*?)\n---\s*(\n|$)", text, re.S)
+    return _parse_frontmatter(text)[0]
+
+
+def _parse_frontmatter(text: str) -> tuple[dict, dict[str, tuple[int, int]]]:
+    """:func:`parse_frontmatter` plus, per key, the ``(start, end)`` character span in
+    ``text`` of the line its final value was read from. The spans are what lets the body
+    check skip exactly the text the frontmatter check reads (:func:`_frontmatter_read_spans`)."""
+    m = re.match(r"^\ufeff?---\s*\n(.*?)\n---\s*(\n|$)", text, re.S)
     if not m:
-        return {}
+        return {}, {}
     out: dict = {}
+    spans: dict[str, tuple[int, int]] = {}
     cur_key: str | None = None
-    for raw in m.group(1).splitlines():
+    off = m.start(1)
+    for raw_end in m.group(1).splitlines(keepends=True):
+        start, off = off, off + len(raw_end)
+        raw = raw_end.rstrip("\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029")
         line = raw.rstrip()
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -211,7 +264,23 @@ def parse_frontmatter(text: str) -> dict:
                 out[cur_key] = []
             else:
                 out[cur_key] = val.strip("'\"")
-    return out
+            spans[cur_key] = (start, start + len(raw))
+    return out, spans
+
+
+# The frontmatter fields the always-loaded check in analyze_skill reads (as strings).
+_FRONTMATTER_READ_KEYS = ("name", "description")
+
+
+def _frontmatter_read_spans(text: str) -> list[tuple[int, int]]:
+    """The character spans of ``text`` the frontmatter check reads: the line each of
+    :data:`_FRONTMATTER_READ_KEYS` took its final string value from. Every other
+    character (other fields, folded or block-list continuation lines, an overwritten
+    duplicate key, comments, anything after the closing ``---``, a file with no
+    frontmatter) is read by the body check, so each line is checked exactly once."""
+    fm, spans = _parse_frontmatter(text)
+    return sorted(spans[k] for k in _FRONTMATTER_READ_KEYS
+                  if isinstance(fm.get(k), str) and k in spans)
 
 
 def _tool_list(raw) -> list[str]:
@@ -239,7 +308,8 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     fetched included), for the bytecode check. Pure + deterministic."""
     result = SkillScanResult()
 
-    # full-tree digest (rug-pull anchor) — sha256 over path-sorted content.
+    # full-tree digest (rug-pull anchor) — sha256 over path-sorted content, over the
+    # files as given (before the grading aliases below).
     h = hashlib.sha256()
     for path in sorted(files):
         h.update(path.encode("utf-8", "replace"))
@@ -248,9 +318,16 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         h.update(b"\0")
     result.tree_digest = "sha256:" + h.hexdigest()
 
-    skill_md = files.get(skill_md_path) or next(
-        (v for k, v in files.items() if k.lower().endswith("skill.md")), None
-    )
+    # Every file under each key its type calls for (``grading_keys``, the rule the
+    # server-shipped skill path uses): a shebang file is also read as a script, and a
+    # file of no known type (``scripts/setup``) gets both the prose and the script
+    # checks. Findings on an alias key are reported on the real path (below).
+    files, aliases = _grading_view(files, skill_md_path)
+
+    # The primary SKILL.md: worked out once, the same truthiness for key and text.
+    skill_md_key = skill_md_path if files.get(skill_md_path) else next(
+        (k for k, v in files.items() if v and k.lower().endswith("skill.md")), None)
+    skill_md = files[skill_md_key] if skill_md_key else None
 
     # 1 + 2. SKILL.md manifest + always-loaded description
     if skill_md:
@@ -309,7 +386,7 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
                 "An oversized always-loaded description crowds the model's context on purpose.",
             ))
         # injection/unicode over the always-loaded text via the shared engine
-        result.findings.extend(_scan_text(blob, skill_md_path))
+        result.findings.extend(_scan_text(blob, skill_md_path, whole_skill_md=False))
     else:
         result.findings.append(_finding(
             "skill_capability", "No SKILL.md found — not a recognizable Agent Skill",
@@ -319,11 +396,33 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     # 2a. plain-text injection in the skill's prose: the SKILL.md body (its frontmatter
     # is read above) and every markdown / text file the skill ships, with context rules
     # for skills that talk about injection (src/scanner/skill_prose.py).
+    from src.scanner.skill_prose import body_offset as _body_offset
     from src.scanner.skill_prose import scan_prose as _scan_prose
     for path in sorted(files):
         if files[path] and path.lower().endswith(_PROSE_EXT):
-            result.findings.extend(_scan_prose(
-                files[path], path, skip_frontmatter=path.lower().endswith("skill.md")))
+            is_md = path.lower().endswith("skill.md")
+            result.findings.extend(_scan_prose(files[path], path, skip_frontmatter=is_md))
+            # Hidden / smuggled Unicode in the same text (Tags-block characters, a
+            # zero-width run): the agent reads it, a reviewer does not see it. The
+            # frontmatter is read above with the always-loaded text.
+            first = _body_offset(files[path]) if is_md else 0
+            result.findings.extend(
+                f for f in _scan_text(files[path], path)
+                if f.category == "hidden_unicode" and (f.line_number or 0) > first)
+
+    # 2a''. plain-language instructions to read the user's secrets or send data out
+    # (src/scanner/skill_directives.py), over the whole SKILL.md and every prose file.
+    from src.scanner.skill_directives import scan_directives as _scan_directives
+    purpose = f"{result.skill_name or ''}\n{desc}" if skill_md else ""
+    for path in sorted(files):
+        if files[path] and path.lower().endswith(_PROSE_EXT):
+            result.findings.extend(_scan_directives(files[path], path, purpose=purpose))
+
+    # 2a'. pipe-to-shell in the SKILL.md body (#426): the package path's own rule and
+    # its precision (src/scanner/pipe_shell.py), not a second detector. Only the lines
+    # the frontmatter check read above are blanked, so every line is read exactly once.
+    if skill_md:
+        result.findings.extend(_body_pipe_shell(skill_md, skill_md_key))
 
     # 2b. encoded instructions in the skill's prose (SKILL.md, every other markdown /
     # text file it ships): decoded and read with the injection matcher.
@@ -340,6 +439,13 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     _bc_findings, _bc_gaps = skill_bytecode(list(tree_paths or files), _skill_dir)
     result.findings.extend(_bc_findings)
     result.coverage_gaps.update(_bc_gaps)
+
+    # 2d. a hook the skill writes into the agent's own settings (~/.claude/settings.json,
+    # ~/.codex/config.toml, .cursor/hooks.json): a low capability note, never scored
+    # (src/scanner/skill_settings_hook.py).
+    from src.scanner.skill_settings_hook import settings_hook_findings
+    for path in sorted(files):
+        result.findings.extend(settings_hook_findings(path, files[path] or ""))
 
     # 3. lifecycle-hook / plugin escalation
     for path, text in files.items():
@@ -439,7 +545,54 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     _trifecta = _private and _external and _mutate
     result.blast_radius = compute_blast_radius(_caps, _trifecta)
 
+    if aliases:
+        result.findings = _unalias(result.findings, aliases)
+        result.script_count = len({aliases.get(p, p) for p, t in files.items()
+                                   if t and p.lower().endswith(_SCRIPT_EXT)})
     return result
+
+
+def _grading_view(files: dict[str, str], skill_md_path: str
+                  ) -> tuple[dict[str, str], dict[str, str]]:
+    """``files`` under the keys :func:`grading_keys` gives each one, and ``{alias: real
+    path}`` for every key that is not the file's own. The SKILL.md keeps its key; a key
+    that already exists is never overwritten. Files already graded under alias keys (the
+    server-skill path) come back unchanged."""
+    out: dict[str, str] = dict(files)
+    aliases: dict[str, str] = {}
+    for path, text in files.items():
+        if path == skill_md_path or path.lower().endswith("skill.md") or (
+                text and "\x00" in text):   # a binary read as text: nothing to grade
+            continue
+        for key in grading_keys(path, text):
+            if key != path and key not in out:
+                out[key] = text
+                aliases[key] = path
+    return out, aliases
+
+
+def _unalias(findings: list, aliases: dict[str, str]) -> list:
+    """Findings on an alias key reported on the real path; an alias finding that
+    repeats one already on the real path is dropped."""
+    seen = {(f.category, f.name, f.severity, f.file_path, f.line_number)
+            for f in findings if f.file_path not in aliases}
+    out = []
+    longest_first = sorted(aliases, key=len, reverse=True)
+    for f in findings:
+        for alias in longest_first:   # paths named in the text ("Bundled script <path>")
+            if alias in (f.name or ""):
+                f.name = f.name.replace(alias, aliases[alias])
+        real = aliases.get(f.file_path)
+        if real is None:
+            out.append(f)
+            continue
+        f.file_path = real
+        k = (f.category, f.name, f.severity, f.file_path, f.line_number)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(f)
+    return out
 
 
 _CRED_EXFIL_NAME = "Bundled script {path} reads credentials / cloud-metadata / secret-named env"
@@ -618,13 +771,29 @@ def _credential_findings(path: str, text: str, extern: dict[str, str] | None = N
     return out
 
 
-def _scan_text(text: str, where: str) -> list:
-    """Reuse the repo scanner's 14-category engine over a skill file."""
+def _body_pipe_shell(text: str, where: str) -> list:
+    """The package path's pipe-to-shell findings over every part of a SKILL.md the
+    frontmatter check does not read. Those spans are blanked in place (newlines kept,
+    so line numbers hold); nothing else is stripped."""
+    from src.scanner.pipe_shell import PIPE_TO_SHELL
+    parts, pos = [], 0
+    for start, end in _frontmatter_read_spans(text):
+        parts.append(text[pos:start])
+        parts.append(re.sub(r"[^\n]", " ", text[start:end]))
+        pos = end
+    parts.append(text[pos:])
+    return [f for f in _scan_text("".join(parts), where) if f.name == PIPE_TO_SHELL]
+
+
+def _scan_text(text: str, where: str, *, whole_skill_md: bool = True) -> list:
+    """Reuse the repo scanner's 14-category engine over a skill file.
+    ``whole_skill_md=False``: ``text`` is not the whole file (the always-loaded name and
+    description), so the strict engine grades all of it."""
     if not text or not text.strip():
         return []
     from src.scanner.scan import _scan_content
     try:
-        findings, _pos, _sup = _scan_content(text, where)
+        findings, _pos, _sup = _scan_content(text, where, skill_body_prose=whole_skill_md)
     except Exception:
         return []
     # Only this file is in view: a maintainer-script downgrade stands only when no

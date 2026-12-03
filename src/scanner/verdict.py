@@ -13,6 +13,8 @@ is code-analysis only, matching the signed trust_score.
 """
 from __future__ import annotations
 
+import math
+
 # The old binary rule's score bar, kept for ``is_safe_legacy`` and the MCP connector's
 # legacy fields; the answer itself is ``decide()`` (Safe can read from 51).
 SAFE_BAR = 81
@@ -108,6 +110,87 @@ def _highest_fix(advisories: list[dict]) -> str | None:
     return max(fixes, key=_version_key)
 
 
+# A published advisory against the scanned version with a CVSS base score of 9.0 or more
+# (critical) answers Do not connect (Kenne, 2026-11-18); below that it reads Review. When
+# the advisory carries no CVSS score, its own "critical" severity label stands in.
+CRITICAL_CVSS = 9.0
+_ADVISORY_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "moderate": 2, "low": 1}
+
+
+def _advisory_cvss(a: dict) -> float | None:
+    """The advisory's CVSS base score (0-10), or None when it carries none."""
+    v = a.get("cvss")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 10:
+        return None
+    return float(v)
+
+
+def _advisory_label(a: dict) -> str:
+    """The advisory's own severity label, lowercased; anything but a string is missing."""
+    v = a.get("severity")
+    return v.lower() if isinstance(v, str) else ""
+
+
+def advisory_is_critical(a: dict) -> bool:
+    """CVSS 9.0 or more; without a score, the advisory's own "critical" label."""
+    c = _advisory_cvss(a)
+    if c is not None:
+        return c >= CRITICAL_CVSS
+    return _advisory_label(a) == "critical"
+
+
+def _advisory_rank(a: dict) -> tuple:
+    c = _advisory_cvss(a)
+    return (advisory_is_critical(a),
+            _ADVISORY_SEV_RANK.get(_advisory_label(a), 0),
+            c if c is not None else -1.0)
+
+
+def _lead_advisory(advisories: list[dict]) -> dict | None:
+    """The most severe advisory (critical first, then the severity label, then CVSS);
+    the first one wins a tie."""
+    best = None
+    for a in advisories:
+        if best is None or _advisory_rank(a) > _advisory_rank(best):
+            best = a
+    return best
+
+
+def _advisory_name(a: dict) -> str:
+    """The id a reader looks up: the CVE when the advisory has one, else its own id."""
+    aliases = a.get("aliases")
+    ids = [a.get("id")] + (aliases if isinstance(aliases, list) else [])
+    ids = [str(i) for i in ids if isinstance(i, str) and i.strip()]
+    return next((i for i in ids if i.upper().startswith("CVE-")), ids[0] if ids else "")
+
+
+def known_vulnerability_phrase(advisories: list[dict], critical: bool = False) -> str:
+    """``known vulnerability CVE-2026-1 affects this version (fixed in 2.0.1)``: the
+    published advisories that affect the scanned version, by name, for the reason line.
+    ``critical`` leads with the critical one and its CVSS score."""
+    lead = _lead_advisory(advisories)
+    if lead is None:
+        return ""
+    name = _advisory_name(lead)
+    more = len(advisories) - 1
+    details = []
+    c = _advisory_cvss(lead)
+    if critical and c is not None:
+        details.append(f"CVSS {math.floor(c * 10 + 0.5) / 10:.1f}")
+    fix = _highest_fix(advisories)
+    if fix:
+        details.append(f"fixed in {fix}")
+    tail = f" ({'; '.join(details)})" if details else ""
+    noun = "critical known vulnerability" if critical else "known vulnerability"
+    if not name:
+        return ("a published advisory affects this version" if more <= 0
+                else f"{more + 1} published advisories affect this version") + tail
+    if more > 0:
+        return (f"{noun} {name} and {more} more "
+                f"{'advisory' if more == 1 else 'advisories'} affect this version{tail}")
+    return f"{noun} {name} affects this version{tail}"
+
+
 def is_advisory_block(b: dict) -> bool:
     """True for a ``behavioral`` block that is advisory only — the opt-in live probe of a
     remote MCP server (``plan == "live-probe"``). Its findings are reported, never a
@@ -164,12 +247,16 @@ def verdict_label(safe: bool) -> str:
 #                                               planted credential leaving the sandbox or
 #                                               any other critical sandbox finding, a
 #                                               known-malicious dependency / OpenSSF MAL
-#                                               advisory on this version
+#                                               advisory on this version, a published
+#                                               advisory on this version with CVSS 9.0 or
+#                                               more (or labelled critical when it has no
+#                                               score; Kenne, 2026-11-18)
 #   review          "Review before you connect" a blocking critical hardcoded
 #                                               credential (category ``secret``) alone, a
 #                                               blocking high defect (static or
-#                                               sandbox), a published advisory affecting
-#                                               the scanned version, deprecation, a score
+#                                               sandbox), any other published advisory
+#                                               affecting the scanned version (every
+#                                               reason names one by id), deprecation, a score
 #                                               under 51, or a scan that could not read
 #                                               what it exists to read (an MCP tool list,
 #                                               no code at all after a tree / fetch
@@ -221,6 +308,15 @@ TOOL_LIST_PAGED_REASON = "only part of the server's tool list could be read"
 RESOURCE_LIST_UNREAD_REASON = "the server's resource list could not be read"
 PROMPT_LIST_UNREAD_REASON = "the server's prompt list could not be read"
 RESOURCE_PROMPT_LISTS_UNREAD_REASON = "the server's resource and prompt lists could not be read"
+# Skills a live MCP server ships (io.modelcontextprotocol/skills, src/scanner/mcp_skills.py):
+# a skill is instructions an agent follows, so one not read in full reads Review, and so
+# does a skill with nothing to pin the checked version to (generated on request, or a
+# manifest file without a sha256 digest and size).
+SKILL_LIST_UNREAD_REASON = "the server's skill list could not be read"
+SERVER_SKILL_UNREAD_REASON = "a skill the server ships could not be read"
+SERVER_SKILL_FILE_UNREAD_REASON = "a file in a skill the server ships could not be read"
+DYNAMIC_SKILL_REASON = ("a skill the server ships has no digest to pin it, so an agent may get "
+                        "a different version than the one checked")
 # The same principle for the other things we exist to read (partial-coverage audit,
 # 2026-10-20). Each reads Review with its own reason; disclosure-only gaps stay Safe.
 # No file read because the tree or every fetch failed (an outage, not an empty
@@ -596,11 +692,21 @@ def coverage_gap_notes(data: dict) -> list[str]:
         notes.append("the vulnerability database lookup failed")
     if g.get("repo_advisory_lookup") == "failed":
         notes.append("the source repository's security advisories could not be read")
+    n = _int(g.get("advisory_range_unparsed"))
+    if n > 0:
+        notes.append(f"{n:,} critical security "
+                     f"{'advisory' if n == 1 else 'advisories'} had a version range "
+                     "that could not be read")
     n = _int(g.get("repo_advisory_range_unparsed"))
     if n > 0:
         notes.append(f"{n:,} repository security "
                      f"{'advisory' if n == 1 else 'advisories'} had a version range "
                      "that could not be read")
+    n = _int(g.get("repo_advisory_unmatched"))
+    if n > 0:
+        notes.append(f"{n:,} repository security "
+                     f"{'advisory' if n == 1 else 'advisories'} could not be matched "
+                     "to this image's version")
     if g.get("tool_list_unread") is True:
         notes.append("the server's tool list could not be read")
     if g.get("tool_list_paged") is True:
@@ -616,6 +722,18 @@ def coverage_gap_notes(data: dict) -> list[str]:
             notes.append(f"the server's {kind} list was too large to read")
         elif g.get(f"{kind}_list_unread") is True:
             notes.append(f"the server's {kind} list could not be read")
+    if g.get("skill_list_unread") is True:
+        notes.append("the server's skill list could not be read")
+    n = _int(g.get("server_skills_unread"))
+    if n > 0:
+        notes.append(f"{_files_phrase(n, 'skill')} the server ships {_was(n)} not read")
+    n = _int(g.get("server_skill_files_unread"))
+    if n > 0:
+        notes.append(f"{_files_phrase(n, 'file')} in the server's skills {_was(n)} not read")
+    n = _int(g.get("dynamic_skills"))
+    if n > 0:
+        notes.append(f"{_files_phrase(n, 'skill')} the server ships could not be pinned to a "
+                     "digest")
     if _int(g.get("card_signature_unverified")) > 0:
         notes.append("the agent card's signature could not be verified")
     n = _int(g.get("image_layers_unread"))
@@ -675,11 +793,26 @@ def decide(data: dict) -> Decision:
     b_findings = [f for f in ((b or {}).get("findings") or []) if isinstance(f, dict)] \
         if b_live else []
 
+    inc = data.get("incident_history") if isinstance(data.get("incident_history"), dict) \
+        else {}
     suffix = "" if not pending else (
         QUEUED_SUFFIX if b and b.get("state") == "queued" else PENDING_SUFFIX)
 
-    def done(decision: str, reason: str) -> Decision:
-        return Decision(decision, not pending, reason + suffix)
+    # Published advisories against the scanned version. Every reason names them: they
+    # lead when one decides, and are appended to any other reason.
+    raw_adv = data.get("advisories")
+    if not (isinstance(raw_adv, list) and raw_adv):
+        raw_adv = inc.get("advisories")
+    advisories = [a for a in (raw_adv if isinstance(raw_adv, list) else [])
+                  if isinstance(a, dict) and a.get("affects_scanned_version") is True]
+    affecting = data.get("advisories_affecting_version")
+    if isinstance(affecting, list):
+        advisories += [a for a in affecting if isinstance(a, dict)]
+    adv_note = ("; " + known_vulnerability_phrase(advisories)) if advisories else ""
+
+    def done(decision: str, reason: str, names_advisory: bool = False) -> Decision:
+        return Decision(decision, not pending,
+                        reason + ("" if names_advisory else adv_note) + suffix)
 
     # Dependency advisories are never decision inputs, but the totals beside the reason
     # count them; a reason that counts findings names them too, so the two never seem
@@ -699,11 +832,10 @@ def decide(data: dict) -> Decision:
         f.get("rule") == "credential_canary_exfiltrated" for f in b_findings))
     if canary:
         return done(DECISION_DO_NOT_CONNECT, "a planted credential left the sandbox")
-    inc = data.get("incident_history") if isinstance(data.get("incident_history"), dict) \
-        else {}
     if inc.get("current_version_affected") is True:
         return done(DECISION_DO_NOT_CONNECT,
-                    "this version is a known-malicious package (malware advisory)")
+                    "this version is a known-malicious package (malware advisory)",
+                    names_advisory=True)
     mal = _first(items, _is_malicious_item)
     sc = data.get("supply_chain") if isinstance(data.get("supply_chain"), dict) else {}
     sc_mal = sc.get("malicious")
@@ -758,6 +890,10 @@ def decide(data: dict) -> Decision:
         label = _BEHAVIORAL_LABELS.get(str(f.get("rule") or "")) or _label(f.get("name"))
         return done(DECISION_DO_NOT_CONNECT,
                     f"the sandbox caught a critical behavior: {label}" + plus_deps)
+    if any(advisory_is_critical(a) for a in advisories):
+        return done(DECISION_DO_NOT_CONNECT,
+                    known_vulnerability_phrase(advisories, critical=True) + plus_deps,
+                    names_advisory=True)
 
     # ── review ────────────────────────────────────────────────────────────────────
     if secrets:
@@ -777,20 +913,12 @@ def decide(data: dict) -> Decision:
         return done(DECISION_REVIEW,
                     _count_phrase(len(b_high), "high", label, in_sandbox) + plus_deps)
 
-    raw_adv = data.get("advisories")
-    if not (isinstance(raw_adv, list) and raw_adv):
-        raw_adv = inc.get("advisories")
-    advisories = [a for a in (raw_adv if isinstance(raw_adv, list) else [])
-                  if isinstance(a, dict) and a.get("affects_scanned_version") is True]
-    affecting = data.get("advisories_affecting_version")
-    if isinstance(affecting, list):
-        advisories += [a for a in affecting if isinstance(a, dict)]
     adv_item = _first(items, is_advisory)
-    if advisories or adv_item is not None:
-        aid = str((advisories[0].get("id") if advisories else "") or "")
-        fix = _highest_fix(advisories)
-        return done(DECISION_REVIEW, "a published advisory affects this version"
-                    + (f" ({aid})" if aid else "") + (f"; fixed in {fix}" if fix else ""))
+    if advisories:
+        return done(DECISION_REVIEW, known_vulnerability_phrase(advisories),
+                    names_advisory=True)
+    if adv_item is not None:
+        return done(DECISION_REVIEW, "a published advisory affects this version")
     dep = data.get("deprecation")
     if isinstance(dep, str) and dep.strip():
         return done(DECISION_REVIEW, "the maintainer has deprecated this package")
@@ -807,6 +935,14 @@ def decide(data: dict) -> Decision:
     if res_gap or pr_gap:
         return done(DECISION_REVIEW, RESOURCE_PROMPT_LISTS_UNREAD_REASON if res_gap and pr_gap
                     else RESOURCE_LIST_UNREAD_REASON if res_gap else PROMPT_LIST_UNREAD_REASON)
+    if gap.get("skill_list_unread") is True:
+        return done(DECISION_REVIEW, SKILL_LIST_UNREAD_REASON)
+    if _int(gap.get("server_skills_unread")) > 0:
+        return done(DECISION_REVIEW, SERVER_SKILL_UNREAD_REASON)
+    if _int(gap.get("server_skill_files_unread")) > 0:
+        return done(DECISION_REVIEW, SERVER_SKILL_FILE_UNREAD_REASON)
+    if _int(gap.get("dynamic_skills")) > 0:
+        return done(DECISION_REVIEW, DYNAMIC_SKILL_REASON)
     if files_known and files == 0 and (
             gap.get("tree_truncated") is True or gap.get("tree_unavailable") is True
             or _int(gap.get("fetch_failed")) > 0
@@ -943,12 +1079,24 @@ def cheap_coverage_gap(data: dict) -> bool:
         return True
     if _int(g.get("skills_ungraded")) > 0:
         return True
+    # A skill a live MCP server ships, not read in full or generated on request.
+    if (g.get("skill_list_unread") is True or _int(g.get("server_skills_unread")) > 0
+            or _int(g.get("server_skill_files_unread")) > 0
+            or _int(g.get("dynamic_skills")) > 0):
+        return True
     # An x402 endpoint: only its listing was read, never the code behind it.
     if g.get("x402_code_unread") is True:
         return True
     # A published advisory names this package and we could not tell if it covers
     # this version: never Certified on that.
     if _int(g.get("repo_advisory_range_unparsed")) > 0:
+        return True
+    # A critical advisory from the vulnerability database whose range we could not read
+    # against this version (Kenne, 2026-11-19).
+    if _int(g.get("advisory_range_unparsed")) > 0:
+        return True
+    # Same for an image tag we could not match to the advisory's version.
+    if _int(g.get("repo_advisory_unmatched")) > 0:
         return True
     if _surface_is(data, "openclaw") and (
             _int(g.get("oversized_files")) > 0 or _int(g.get("over_file_cap")) > 0

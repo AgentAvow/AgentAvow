@@ -192,6 +192,12 @@ export const TOOL_LIST_PAGED_REASON = "only part of the server's tool list could
 export const RESOURCE_LIST_UNREAD_REASON = "the server's resource list could not be read"
 export const PROMPT_LIST_UNREAD_REASON = "the server's prompt list could not be read"
 export const RESOURCE_PROMPT_LISTS_UNREAD_REASON = "the server's resource and prompt lists could not be read"
+// Skills a live MCP server ships, not read in full or generated on request, read Review;
+// twins of the verdict.py constants of the same names.
+export const SKILL_LIST_UNREAD_REASON = "the server's skill list could not be read"
+export const SERVER_SKILL_UNREAD_REASON = 'a skill the server ships could not be read'
+export const SERVER_SKILL_FILE_UNREAD_REASON = 'a file in a skill the server ships could not be read'
+export const DYNAMIC_SKILL_REASON = 'a skill the server ships has no digest to pin it, so an agent may get a different version than the one checked'
 // The other things we exist to read (partial-coverage audit, 10-20); twins of the
 // *_UNREAD_REASON constants in src/scanner/verdict.py.
 export const CODE_UNREAD_REASON = 'the scan could not read the code'
@@ -275,6 +281,78 @@ function highestFix(advisories: Obj[]): string | null {
     if (best === null || compareKeys(versionKey(f), versionKey(best)) > 0) best = f
   }
   return schemes.size > 1 ? null : best
+}
+
+// A published advisory against the scanned version with a CVSS base score of 9.0 or more
+// (critical) answers Do not connect (Kenne, 2026-11-18); below that it reads Review. When
+// the advisory carries no CVSS score, its own "critical" severity label stands in.
+// Twin of the same helpers in src/scanner/verdict.py.
+const CRITICAL_CVSS = 9.0
+const ADVISORY_SEV_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, moderate: 2, low: 1 }
+
+function advisoryCvss(a: Obj): number | null {
+  const v = a.cvss
+  if (typeof v !== 'number' || !Number.isFinite(v) || !(v > 0 && v <= 10)) return null
+  return v
+}
+
+// The advisory's own severity label, lowercased; anything but a string is missing.
+function advisoryLabel(a: Obj): string {
+  return typeof a.severity === 'string' ? a.severity.toLowerCase() : ''
+}
+
+export function advisoryIsCritical(a: Obj): boolean {
+  const c = advisoryCvss(a)
+  if (c !== null) return c >= CRITICAL_CVSS
+  return advisoryLabel(a) === 'critical'
+}
+
+function advisoryRank(a: Obj): [number, number, number] {
+  const c = advisoryCvss(a)
+  return [advisoryIsCritical(a) ? 1 : 0, ADVISORY_SEV_RANK[advisoryLabel(a)] ?? 0, c ?? -1]
+}
+
+function rankGreater(x: [number, number, number], y: [number, number, number]): boolean {
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]
+  return false
+}
+
+// The most severe advisory (critical first, then the severity label, then CVSS); the
+// first one wins a tie.
+function leadAdvisory(advisories: Obj[]): Obj | null {
+  let best: Obj | null = null
+  for (const a of advisories) if (best === null || rankGreater(advisoryRank(a), advisoryRank(best))) best = a
+  return best
+}
+
+// The id a reader looks up: the CVE when the advisory has one, else its own id.
+function advisoryName(a: Obj): string {
+  const ids = [a.id, ...(Array.isArray(a.aliases) ? a.aliases : [])]
+    .filter((i): i is string => typeof i === 'string' && i.trim() !== '')
+  return ids.find((i) => i.toUpperCase().startsWith('CVE-')) ?? ids[0] ?? ''
+}
+
+/** `known vulnerability CVE-2026-1 affects this version (fixed in 2.0.1)`: the published
+ * advisories that affect the scanned version, by name, for the reason line. `critical`
+ * leads with the critical one and its CVSS score. */
+export function knownVulnerabilityPhrase(advisories: Obj[], critical = false): string {
+  const lead = leadAdvisory(advisories)
+  if (lead === null) return ''
+  const name = advisoryName(lead)
+  const more = advisories.length - 1
+  const details: string[] = []
+  const c = advisoryCvss(lead)
+  if (critical && c !== null) details.push(`CVSS ${(Math.floor(c * 10 + 0.5) / 10).toFixed(1)}`)
+  const fix = highestFix(advisories)
+  if (fix) details.push(`fixed in ${fix}`)
+  const tail = details.length ? ` (${details.join('; ')})` : ''
+  const noun = critical ? 'critical known vulnerability' : 'known vulnerability'
+  if (!name) {
+    return (more <= 0 ? 'a published advisory affects this version'
+      : `${more + 1} published advisories affect this version`) + tail
+  }
+  if (more > 0) return `${noun} ${name} and ${more} more ${more === 1 ? 'advisory' : 'advisories'} affect this version${tail}`
+  return `${noun} ${name} affects this version${tail}`
 }
 
 function toInt(v: unknown): number {
@@ -453,8 +531,12 @@ export function coverageGapNotes(input: unknown): string[] {
   if (n > 0) notes.push(`${filesPhrase(n, 'dependency file')} could not be read`)
   if (g.advisory_lookup === 'failed') notes.push('the vulnerability database lookup failed')
   if (g.repo_advisory_lookup === 'failed') notes.push("the source repository's security advisories could not be read")
+  n = toInt(g.advisory_range_unparsed)
+  if (n > 0) notes.push(`${fmtInt(n)} critical security ${n === 1 ? 'advisory' : 'advisories'} had a version range that could not be read`)
   n = toInt(g.repo_advisory_range_unparsed)
   if (n > 0) notes.push(`${fmtInt(n)} repository security ${n === 1 ? 'advisory' : 'advisories'} had a version range that could not be read`)
+  n = toInt(g.repo_advisory_unmatched)
+  if (n > 0) notes.push(`${fmtInt(n)} repository security ${n === 1 ? 'advisory' : 'advisories'} could not be matched to this image's version`)
   if (g.tool_list_unread === true) notes.push("the server's tool list could not be read")
   if (g.tool_list_paged === true) {
     n = toInt(g.pages_read)
@@ -466,6 +548,13 @@ export function coverageGapNotes(input: unknown): string[] {
     if (g[`${kind}_list_too_large`] === true) notes.push(`the server's ${kind} list was too large to read`)
     else if (g[`${kind}_list_unread`] === true) notes.push(`the server's ${kind} list could not be read`)
   }
+  if (g.skill_list_unread === true) notes.push("the server's skill list could not be read")
+  n = toInt(g.server_skills_unread)
+  if (n > 0) notes.push(`${filesPhrase(n, 'skill')} the server ships ${was(n)} not read`)
+  n = toInt(g.server_skill_files_unread)
+  if (n > 0) notes.push(`${filesPhrase(n, 'file')} in the server's skills ${was(n)} not read`)
+  n = toInt(g.dynamic_skills)
+  if (n > 0) notes.push(`${filesPhrase(n, 'skill')} the server ships could not be pinned to a digest`)
   if (toInt(g.card_signature_unverified) > 0) notes.push("the agent card's signature could not be verified")
   n = toInt(g.image_layers_unread)
   if (n > 0) {
@@ -506,9 +595,16 @@ export function decide(input: unknown): Decision {
   const bLive = !!(b && b.ran && !b.pending && !(b.plan === 'live-probe' || b.advisory === true))
   const bFindings = bLive && b ? asList(b.findings) : []
 
+  const inc = asObj(data.incident_history)
   const suffix = !pending ? '' : (b && b.state === 'queued' ? QUEUED_SUFFIX : PENDING_SUFFIX)
-  const done = (decision: DecisionValue, reason: string): Decision =>
-    ({ decision, final: !pending, reason: reason + suffix })
+  // Published advisories against the scanned version. Every reason names them: they lead
+  // when one decides, and are appended to any other reason.
+  const rawAdv = Array.isArray(data.advisories) && data.advisories.length ? data.advisories : inc.advisories
+  const advisories = asList(rawAdv).filter((a) => a.affects_scanned_version === true)
+  if (Array.isArray(data.advisories_affecting_version)) advisories.push(...asList(data.advisories_affecting_version))
+  const advNote = advisories.length ? '; ' + knownVulnerabilityPhrase(advisories) : ''
+  const done = (decision: DecisionValue, reason: string, namesAdvisory = false): Decision =>
+    ({ decision, final: !pending, reason: reason + (namesAdvisory ? '' : advNote) + suffix })
   const sev = (i: Obj) => String(i.severity ?? '').toLowerCase()
 
   // Dependency advisories never decide, but the totals count them: a reason that counts
@@ -524,9 +620,8 @@ export function decide(input: unknown): Decision {
   const canary = bLive && ((Array.isArray(canaryList) ? canaryList.length > 0 : !!canaryList)
     || bFindings.some((f) => f.rule === 'credential_canary_exfiltrated'))
   if (canary) return done('do_not_connect', 'a planted credential left the sandbox')
-  const inc = asObj(data.incident_history)
   if (inc.current_version_affected === true) {
-    return done('do_not_connect', 'this version is a known-malicious package (malware advisory)')
+    return done('do_not_connect', 'this version is a known-malicious package (malware advisory)', true)
   }
   const mal = items.find(isMaliciousItem)
   const scMal = asObj(data.supply_chain).malicious
@@ -570,6 +665,9 @@ export function decide(input: unknown): Decision {
     const label = BEHAVIORAL_LABELS[String(f.rule ?? '')] || findingLabel(f.name)
     return done('do_not_connect', `the sandbox caught a critical behavior: ${label}` + plusDeps)
   }
+  if (advisories.some(advisoryIsCritical)) {
+    return done('do_not_connect', knownVulnerabilityPhrase(advisories, true) + plusDeps, true)
+  }
 
   // review
   if (secrets.length) return done('review', secretReason(secrets.length, findingWhere(secrets[0])) + plusDeps)
@@ -582,15 +680,8 @@ export function decide(input: unknown): Decision {
     return done('review', countPhrase(bHigh.length, 'high', label, inSandbox) + plusDeps)
   }
 
-  const rawAdv = Array.isArray(data.advisories) && data.advisories.length ? data.advisories : inc.advisories
-  const advisories = asList(rawAdv).filter((a) => a.affects_scanned_version === true)
-  if (Array.isArray(data.advisories_affecting_version)) advisories.push(...asList(data.advisories_affecting_version))
-  const advItem = items.find(isAdvisory)
-  if (advisories.length || advItem) {
-    const aid = String((advisories.length ? advisories[0].id : '') || '')
-    const fix = highestFix(advisories)
-    return done('review', 'a published advisory affects this version' + (aid ? ` (${aid})` : '') + (fix ? `; fixed in ${fix}` : ''))
-  }
+  if (advisories.length) return done('review', knownVulnerabilityPhrase(advisories), true)
+  if (items.find(isAdvisory)) return done('review', 'a published advisory affects this version')
   const dep = data.deprecation
   if (typeof dep === 'string' && dep.trim()) return done('review', 'the maintainer has deprecated this package')
   if (score < REVIEW_SCORE_FLOOR) return done('review', `trust score ${score}/100 is under ${REVIEW_SCORE_FLOOR}`)
@@ -603,6 +694,10 @@ export function decide(input: unknown): Decision {
     return done('review', resGap && prGap ? RESOURCE_PROMPT_LISTS_UNREAD_REASON
       : resGap ? RESOURCE_LIST_UNREAD_REASON : PROMPT_LIST_UNREAD_REASON)
   }
+  if (gap.skill_list_unread === true) return done('review', SKILL_LIST_UNREAD_REASON)
+  if (toInt(gap.server_skills_unread) > 0) return done('review', SERVER_SKILL_UNREAD_REASON)
+  if (toInt(gap.server_skill_files_unread) > 0) return done('review', SERVER_SKILL_FILE_UNREAD_REASON)
+  if (toInt(gap.dynamic_skills) > 0) return done('review', DYNAMIC_SKILL_REASON)
   if (isObj(gap)) {
     if (filesKnown && files === 0 && (gap.tree_truncated === true || gap.tree_unavailable === true
       || toInt(gap.fetch_failed) > 0 || toInt(gap.time_limit_unread) > 0)) {
@@ -725,9 +820,14 @@ export function cheapCoverageGap(input: unknown): boolean {
   if (toInt(g.encoded_text_unread) > 0) return true
   if (toInt(g.bytecode_unread) > 0) return true
   if (toInt(g.skills_ungraded) > 0) return true
+  // A skill a live MCP server ships, not read in full or generated on request.
+  if (g.skill_list_unread === true || toInt(g.server_skills_unread) > 0
+    || toInt(g.server_skill_files_unread) > 0 || toInt(g.dynamic_skills) > 0) return true
   // An x402 endpoint: only its listing was read, never the code behind it.
   if (g.x402_code_unread === true) return true
   if (toInt(g.repo_advisory_range_unparsed) > 0) return true
+  if (toInt(g.advisory_range_unparsed) > 0) return true
+  if (toInt(g.repo_advisory_unmatched) > 0) return true
   if (surfaceIs(data, 'openclaw') && (toInt(g.oversized_files) > 0 || toInt(g.over_file_cap) > 0
     || g.tree_truncated === true)) return true
   if (toInt(g.oversized_files) > 0) {

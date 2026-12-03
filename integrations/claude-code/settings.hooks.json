@@ -32,6 +32,16 @@
             "timeout": 20
           }
         ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/.claude/hooks/agentavow_pretool_gate.py",
+            "timeout": 8
+          }
+        ]
       }
     ]
   }

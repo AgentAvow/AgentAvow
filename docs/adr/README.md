@@ -25,3 +25,4 @@ new record that supersedes the old one and set the old one's status to
 | [0005](0005-errors-are-problem-json.md) | API errors are RFC 9457 problem+json from one code catalog; old `detail` and `request_id` kept | Accepted |
 | [0006](0006-api-contract.md) | The OpenAPI document is committed; CI fails when it is stale or breaks a client; routes stay under `/api/v1` | Accepted |
 | [0007](0007-idempotency-key.md) | An optional `Idempotency-Key` makes retried POST and PATCH writes safe; never required, fails closed only for keyed requests | Accepted |
+| [0008](0008-signed-scan-decision.md) | The scan decision, its phrase and the client's target id are signed inside the scan attestation | Proposed |
