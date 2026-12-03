@@ -1742,7 +1742,7 @@ def _stale(entry: dict, now: float) -> bool:
     """Due for a re-check: written under another epoch, older than GRADE_MAX_AGE, or
     not a verified grade at all. The age is the attestation's signed ``issuedAt``, not
     the local ``approved_at``, so it cannot be moved forward by editing the file. A
-    record without a signature (written by 0.1.45 or earlier), with one that does not
+    record without a signature (written by 0.1.48 or earlier), with one that does not
     verify, or signed for another target is graded again."""
     if entry.get("epoch") != GRADE_EPOCH:
         return True
@@ -2280,7 +2280,23 @@ def verified_view(record: object, now: float | None = None) -> dict | None:
     if record.get("kind") == "mcp":
         digests = scan.get("toolDigests")
         view["tool_digests"] = digests if isinstance(digests, dict) else {}
+        view["skills_state"] = signed_skills_state(scan)
     return view
+
+
+def signed_skills_state(scan: dict) -> str | None:
+    """The server's skills as the signed scan has them, in the pre-check's skills_state
+    form: scan.skillManifestDigest when the server ships skills (signed since the
+    server signs skill digests); None when the signed scan.coverageGaps says the skill
+    or tool list was not read (nothing to compare); "none" otherwise (the server signs
+    no skill digest when it lists no skills). Never the record's plain skills_state."""
+    digest = scan.get("skillManifestDigest")
+    if isinstance(digest, str) and digest.startswith("sha256:"):
+        return digest
+    gaps = scan.get("coverageGaps") if isinstance(scan.get("coverageGaps"), dict) else {}
+    if gaps.get("skill_list_unread") or gaps.get("tool_list_unread"):
+        return None
+    return "none"
 # ── signed grades (end) ─────────────────────────────────────────────────────
 
 

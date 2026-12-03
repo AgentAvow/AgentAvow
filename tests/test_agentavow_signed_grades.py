@@ -249,7 +249,7 @@ def test_an_unexpected_header_is_not_a_grade(gate, header):
 
 
 def test_a_missing_signature_is_not_a_grade(gate):
-    """Also every record written by 0.1.45 or earlier, until the next session start."""
+    """Also every record written by 0.1.48 or earlier, until the next session start."""
     rec = _rec("safe", 95, "trusted")
     assert _decide(gate, {"srv": rec})[0] == "ask"
 

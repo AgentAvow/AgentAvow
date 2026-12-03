@@ -76,6 +76,13 @@ def scan_block(record: dict, issued_at: float | None = None, **overrides) -> dic
             "targetId": target_of(str(record.get("id"))),
             "issuedAt": rfc3339(float(record.get("approved_at") or 0)
                                 if issued_at is None else issued_at)}
+    # Skills, as the server signs them: scan.skillManifestDigest only when the server
+    # ships skills; a list it could not read is a signed coverage gap.
+    skills = record.get("skills_state")
+    if isinstance(skills, str) and skills.startswith("sha256:"):
+        scan["skillManifestDigest"] = skills
+    elif "skills_state" in record and skills is None:
+        scan["coverageGaps"] = {"skill_list_unread": True}
     scan.update(overrides)
     return scan
 

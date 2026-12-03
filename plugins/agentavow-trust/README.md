@@ -41,7 +41,7 @@ Scanning is free and needs no account.
 | Package installs | When Claude runs `npm`/`pnpm`/`yarn`/`bun` add or install, `pip`/`python -m pip` install, `uv add`, `uv pip install`, `pipx install` or `poetry add` with named packages (up to 5 per command; with more, it asks first and names the ones it did not check), each is checked against its stored grade. Safe to connect: silent, unless part of the package could not be read (a file past the read cap or past the unpack budget), which gets one quiet note. Deprecated by its maintainer: a one-line note that it is deprecated (not a security finding). Review before you connect: a one-line note and the install proceeds. Do not connect: Claude Code asks you first. Lockfile installs (`npm install`, `npm ci`, `uv sync`), requirements files, local paths and repository or URL installs are left alone; a package AgentAvow could not grade (not found, not scannable, or the service is busy) gets a one-line "not checked" note; an offline or slow check stays silent. The next session start mentions once how many installs were checked. Turn it off with `AGENTAVOW_INSTALL_CHECKS=off`. | Claude Code, Cowork |
 | SessionStart hook | At the start of a session, grades each MCP server this session can use (user scope, this project, and the servers your installed plugins bring) that it has not seen before, and the project's direct dependencies: package.json `dependencies` (or `devDependencies` when there are none), requirements.txt, pyproject `[project].dependencies`, and Cargo.toml `[dependencies]` (Rust crates). In a workspace root with no manifest of its own, it reads the manifests one folder down (up to 5 sub-projects; never in your home folder). Up to 8 dependencies per start, re-graded only when the declared version changes; `AGENTAVOW_PRECHECK_DEPS=off` turns the dependency pass off. A server whose check has no answer within the start's time limit (a first scan can take a minute or more) is named as still being checked and asked about again at the next start until its answer shows (at most 5 starts or 24 hours; then it is reported once as "not checked: check timed out" and checked again in a week). Servers for other projects are counted and graded when you open them. Claude opens its first reply with a one-line summary (how many Safe / Review / Don't connect, the one needing attention), and keeps one line per server and dependency for when you ask. Dependencies are already installed: their answer is advice, never a stop. | Claude Code, Cowork |
 | PreToolUse gate | Before each MCP tool call, checks the answer on file for that server. Stops a call to a server whose answer is "Do not connect" (and, as before, one in the blocked tier), unless you allowed that one server; asks before a tool whose definition changed since it was scanned. "Review before you connect" never prompts. | Claude Code, Cowork |
-| Skills an MCP server ships | MCP servers can ship skills (Skills over MCP, named `<server>:<skill>`). The session-start line for a server that is not Safe, or whose skills have a finding, says how many skills it ships and the top finding in them. Before Claude loads one of those skills, the gate checks the server's answer on file, exactly as it does for the server's tools: a server that reads Do not connect is already connected, so its skills are stopped too (unless you allowed that server), and Safe to connect and Review before you connect load as usual. If the server's skills changed since AgentAvow checked them ("this server's skills changed since it was checked"), it asks before the skill loads: when the grade saw no skills and one is now called, or when AgentAvow's current signed scan of the server shows a different skill manifest than the one on file. The gate never connects to the server for this; it asks AgentAvow's scan API, and if that can't be reached the skill loads as usual. Your own skills, project skills and plugin skills are never gated. A skill you type yourself as `/<server>:<skill>` loads without a tool call, so the gate does not see it. | Claude Code |
+| Skills an MCP server ships | MCP servers can ship skills (Skills over MCP, named `<server>:<skill>`). The session-start line for a server that is not Safe, or whose skills have a finding, says how many skills it ships and the top finding in them. Before Claude loads one of those skills, the gate checks the server's signed answer on file, exactly as it does for the server's tools (no verified grade on file asks): a server that reads Do not connect is already connected, so its skills are stopped too (unless you allowed that server), and Safe to connect and Review before you connect load as usual. If the server's skills changed since AgentAvow checked them ("this server's skills changed since it was checked"), it asks before the skill loads: when the signed grade saw no skills and one is now called, or when AgentAvow's current signed scan of the server shows a different skill manifest than the one on file. The gate never connects to the server for this; it asks AgentAvow's scan API, and if that can't be reached the skill loads as usual. Your own skills, project skills and plugin skills are never gated. A skill you type yourself as `/<server>:<skill>` loads without a tool call, so the gate does not see it. | Claude Code |
 
 When a server, package or dependency is pinned to an exact version (`npx -y name@1.2.3`,
 `npm install name@1.2.3`, `pip install name==1.2.3`, `uvx name@1.2.3`, `uvx --from
@@ -82,11 +82,13 @@ that server and:
   grade applies), any network error or timeout, any definition the gate cannot
   canonicalize.
 
-Since 0.1.46 each stored grade keeps the scan service's signed attestation (EdDSA,
+Since 0.1.49 each stored grade keeps the scan service's signed attestation (EdDSA,
 the key published at `https://agentgraph.co/.well-known/jwks.json`), and the hooks
 verify it offline, against a public key that ships with the plugin, before they use
-the grade. The answer, score, tier and tool digests are read from the signed payload,
-which also names the server or package it grades. A grade that cannot be verified
+the grade. The answer, score, tier, tool digests and skill manifest digest are read from the
+signed payload, which also names the server or package it grades. The skill gate
+reads the same signed grade as the tool gate, so a server's skills never load while
+its tools are stopped. A grade that cannot be verified
 (none stored, no signature, or signed for something else) is treated as not yet graded:
 the session start and the install check grade it again, and the gate asks. Grades stored
 by earlier versions carry no signature, so each is graded once more at the first session
@@ -97,11 +99,13 @@ every call to that server until the next session start grades it again. That hol
 offline too; offline, the gate asks.
 
 When the session start cannot grade a server, it leaves an unsigned placeholder in
-place of a grade. The gate allows the server's tools (with the one-line note) only while
+place of a grade. The gate allows the server's tools and skills (with the one-line note) only while
 that placeholder looks like one the session start has just written: recent, not dated
 in the future, for the URL the config names, and never in place of a "Do not connect"
 answer the gate has already seen this session. Any other placeholder is treated as not
-yet graded: the gate asks and the next session start grades the server.
+yet graded: the gate asks and the next session start grades the server. A server
+the session start grades with no grade or placeholder on file at all asks too, for
+its tools and its skills alike.
 
 What the check protects against: edits to the grades file by the agent, and corruption.
 It does not protect against other software running on this machine as you, which can

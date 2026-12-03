@@ -13,8 +13,11 @@ import importlib.util
 import io
 import json
 import pathlib
+import time
 
 import pytest
+
+from tests._signed_grades import scan_block, sign_payload, sign_record, use_test_key
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
@@ -49,6 +52,7 @@ def gate(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "current_skills_state", no_network)
     monkeypatch.setattr(mod, "fetch_tools", no_network)
     monkeypatch.setattr(mod.urllib.request, "urlopen", no_network)
+    use_test_key(mod, monkeypatch)
     return mod
 
 
@@ -59,6 +63,12 @@ def _record(decision="safe", score=90, tier="trusted", **extra) -> dict:
            "tool_digests": {"tool:ask": "sha256:a"}}
     rec.update(extra)
     return rec
+
+
+def _skills(state: str = DIGEST_V1) -> dict:
+    """A signed skills state, with AgentAvow's current scan already asked this window
+    and agreeing, so the drift check makes no request."""
+    return {"skills_state": state, "last_api_skills": {"at": time.time(), "state": state}}
 
 
 def _dnc(**extra) -> dict:
@@ -102,7 +112,13 @@ def _decision(out: dict) -> tuple[str | None, str]:
     return h.get("permissionDecision"), h.get("permissionDecisionReason", "")
 
 
-def _cache(gate, entries: dict) -> None:
+def _cache(gate, entries: dict, sign: bool = True) -> None:
+    """Write the grades file. Every grade is signed (a fresh attestation saying what
+    its plain fields say), as the pre-check stores it; sign=False writes it as given."""
+    if sign:
+        entries = {k: (sign_record(v, time.time()) if isinstance(v, dict)
+                       and "approved_at" in v and "jws" not in v else v)
+                   for k, v in entries.items()}
     gate.CACHE.write_text(json.dumps(entries))
 
 
@@ -159,17 +175,17 @@ def test_blocked_tier_without_decision_is_denied_like_the_tool_gate(gate, monkey
 
 def test_gate_deny_below_off_never_denies_on_answer(gate, monkeypatch, capsys):
     monkeypatch.setenv("AGENTAVOW_GATE_DENY_BELOW", "off")
-    _cache(gate, {"docs": _dnc()})
+    _cache(gate, {"docs": _dnc(**_skills())})
     assert _run(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == {}
 
 
 def test_safe_server_skill_passes(gate, monkeypatch, capsys):
-    _cache(gate, {"docs": _record("safe")})
+    _cache(gate, {"docs": _record("safe", **_skills())})
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
 
 
 def test_review_server_skill_passes_like_the_tool_gate(gate, monkeypatch, capsys):
-    _cache(gate, {"docs": _record("review", 70, "standard")})
+    _cache(gate, {"docs": _record("review", 70, "standard", **_skills())})
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
     # The same server's tool call is silent too: Review never prompts in either gate.
     _cache(gate, {"docs": _record("review", 70, "standard", tool_digests={})})
@@ -183,7 +199,7 @@ def test_plugin_bundled_server_skill_is_found(gate, monkeypatch, capsys):
 
 
 def test_allowed_server_skill_loads_with_one_note(gate, monkeypatch, capsys):
-    _cache(gate, {"docs": _dnc()})
+    _cache(gate, {"docs": _dnc(**_skills())})
     monkeypatch.setattr(gate, "is_allowed", lambda name, record: name == "docs")
     out = _run(gate, monkeypatch, capsys, _skill_call("docs:pdf"))
     assert "hookSpecificOutput" not in out
@@ -191,11 +207,15 @@ def test_allowed_server_skill_loads_with_one_note(gate, monkeypatch, capsys):
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
 
 
-def test_config_pointing_elsewhere_is_not_gated(gate, monkeypatch, capsys):
-    _cache(gate, {"docs": _dnc()})
+def test_config_pointing_elsewhere_asks_like_the_tool_gate(gate, monkeypatch, capsys):
+    # The grade is for the old URL: not graded for this one, so both gates ask.
+    _cache(gate, {"docs": _record("safe", **_skills())})
     monkeypatch.setattr(gate, "_server_config",
                         lambda name: {"url": "https://other.example.com/mcp"})
-    assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
+    skill = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    tool = _decision(_run(gate, monkeypatch, capsys, _mcp_call("docs")))
+    assert skill[0] == tool[0] == "ask"
+    assert "different URL" in skill[1] and "docs:pdf" in skill[1]
 
 
 # ── never gated ──────────────────────────────────────────────────────────────
@@ -270,7 +290,9 @@ def test_no_record_and_not_gradable_is_silent_like_the_tool_gate(gate, monkeypat
 
 def test_unscannable_or_pending_entry_behaves_like_the_tool_gate(gate, monkeypatch, capsys):
     monkeypatch.setattr(gate, "_server_config", lambda name: {"url": URL})
-    for entry in ({"id": URL, "retry_after": 9e12}, {"id": URL, "pending_since": 1.0}):
+    now = time.time()
+    for entry in ({"id": URL, "retry_after": now + 3600}, {"id": URL, "pending_since": now},
+                  {"id": URL, "unreachable_at": now - 60}):
         for session in ("a", "b"):
             _cache(gate, {"docs": entry})
             skill = _run(gate, monkeypatch, capsys, _skill_call("docs:pdf", session))
@@ -335,8 +357,20 @@ def test_api_unreachable_allows_like_a_missing_scan(gate, monkeypatch, capsys):
     assert rec["last_api_skills"]["state"] is None and "skills_drift_seen" not in rec
 
 
-def test_no_skills_state_on_file_never_asks_the_api(gate, monkeypatch, capsys):
-    _cache(gate, {"docs": _record("safe")})  # graded before 0.1.48
+def test_signed_scan_without_a_skill_digest_reads_as_no_skills(gate, monkeypatch, capsys):
+    # The server signs scan.skillManifestDigest whenever it lists skills, so a signed
+    # scan without one says the server shipped none: a skill call is drift and asks,
+    # with no request to AgentAvow. The record's plain skills_state is not read.
+    _cache(gate, {"docs": _record("safe")})
+    monkeypatch.setattr(gate, "_server_config", lambda name: {"url": URL})
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:review")))
+    assert decision == "ask" and "shipped no skills" in reason
+
+
+def test_signed_skill_list_unread_compares_nothing(gate, monkeypatch, capsys):
+    # A signed coverage gap (the skill list was not read): nothing to compare, the
+    # skill loads like a Safe server's, and no request is made.
+    _cache(gate, {"docs": _record("safe", skills_state=None)})
     monkeypatch.setattr(gate, "_server_config", lambda name: {"url": URL})
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:review")) == ""
 
@@ -559,3 +593,130 @@ def test_skill_matcher_runs_the_gate():
         assert len(skill) == 1
         assert script in skill[0]["hooks"][0]["command"]
         assert skill[0]["hooks"][0]["timeout"] <= 10
+
+
+# ── the skill gate reads the signed view (plugin 0.1.49) ─────────────────────
+
+
+def _tampered(signed: dict, **plain) -> dict:
+    """A record signed as ``signed`` says, with its plain fields then hand-edited."""
+    return dict(sign_record(signed, time.time()), **plain)
+
+
+def test_tampered_decision_does_not_load_a_denied_servers_skills(gate, monkeypatch, capsys):
+    # Signed Do not connect; the plain decision, score and tier edited to read Safe.
+    rec = _tampered(_dnc(**_skills()), decision="safe", score=95, tier="verified",
+                    decision_reason="")
+    _cache(gate, {"docs": rec})
+    skill = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    _cache(gate, {"docs": rec})
+    tool = _decision(_run(gate, monkeypatch, capsys, _mcp_call("docs")))
+    assert skill[0] == tool[0] == "deny"
+    assert "its skill 'docs:pdf' was not loaded" in skill[1] and "20/100" in skill[1]
+
+
+def test_tampered_skills_state_does_not_hide_changed_skills(gate, monkeypatch, capsys):
+    # Signed: the server shipped no skills. The plain skills_state edited to a digest
+    # that "matches" AgentAvow's current answer: the signed state still asks.
+    rec = _tampered(_record("safe"), **_skills(DIGEST_V1))
+    _cache(gate, {"docs": rec})
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    assert decision == "ask" and "shipped no skills" in reason
+
+
+def test_tampered_skills_state_unread_does_not_skip_the_comparison(gate, monkeypatch, capsys):
+    # Signed digest V1; the plain skills_state edited to "unread" (None) while
+    # AgentAvow's current scan shows V2: the signed digest is compared, and asks.
+    rec = _tampered(_record("safe", skills_state=DIGEST_V1), skills_state=None,
+                    last_api_skills={"at": time.time(), "state": DIGEST_V2})
+    _cache(gate, {"docs": rec})
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    assert decision == "ask" and "differ from the ones on file" in reason
+
+
+def test_signed_do_not_connect_denies_skills(gate, monkeypatch, capsys):
+    _cache(gate, {"docs": _dnc(**_skills())})
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    assert decision == "deny" and "Do not connect" in reason
+
+
+def test_signed_safe_with_a_matching_digest_loads(gate, monkeypatch, capsys):
+    _cache(gate, {"docs": _record("safe", **_skills(DIGEST_V1))})
+    assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
+
+
+def test_signed_digest_mismatch_asks(gate, monkeypatch, capsys):
+    rec = _record("safe", skills_state=DIGEST_V1,
+                  last_api_skills={"at": time.time(), "state": DIGEST_V2})
+    _cache(gate, {"docs": rec})
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    assert decision == "ask" and "skills changed since it was checked" in reason
+
+
+def test_unsigned_grade_asks_in_both_gates(gate, monkeypatch, capsys):
+    _cache(gate, {"docs": _record("safe", **_skills())}, sign=False)
+    skill = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    tool = _decision(_run(gate, monkeypatch, capsys, _mcp_call("docs")))
+    assert skill[0] == tool[0] == "ask"
+    assert "could not be verified" in skill[1]
+
+
+def test_signature_for_another_payload_does_not_verify_a_skill_grade(gate, monkeypatch, capsys):
+    # A valid signature over a different scan block (another server's) does not verify.
+    rec = _record("safe", **_skills())
+    other = dict(scan_block(rec, time.time()), targetId="https://other.example.com/mcp")
+    rec["jws"] = sign_payload({"type": "SecurityPostureAttestation", "scan": other})
+    _cache(gate, {"docs": rec}, sign=False)
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    assert decision == "ask" and "could not be verified" in reason
+
+
+@pytest.mark.parametrize("prefix", ["docs", "plugin_my-plugin_docs", "claude_ai_docs"])
+def test_no_record_asks_in_both_gates(gate, monkeypatch, capsys, prefix):
+    monkeypatch.setattr(gate, "_server_config",
+                        lambda name: {"url": URL} if name == "docs" else None)
+    monkeypatch.setattr(gate, "_configured_server_names", lambda: {"docs"})
+    _cache(gate, {})
+    skill = _decision(_run(gate, monkeypatch, capsys, _skill_call(f"{prefix}:pdf")))
+    tool = _decision(_run(gate, monkeypatch, capsys, _mcp_call("docs")))
+    assert skill[0] == tool[0] == "ask"
+    assert "has no grade on file" in skill[1] and f"{prefix}:pdf" in skill[1]
+
+
+def test_no_record_for_an_ungradable_server_stays_silent(gate, monkeypatch, capsys):
+    # A stdio server (no URL) is never graded: neither gate asks about it.
+    monkeypatch.setattr(gate, "_server_config", lambda name: {"command": "x"})
+    monkeypatch.setattr(gate, "_configured_server_names", lambda: {"docs"})
+    _cache(gate, {})
+    assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
+
+
+@pytest.mark.parametrize("entry", [
+    {"id": URL, "retry_after": 9e12},              # too far out
+    {"id": URL, "pending_since": 1.0},             # out of date
+    {"id": URL, "unreachable_at": 9e12},           # dated in the future
+    {"id": "https://other.example.com/mcp", "pending_since": "now"},  # wrong id / type
+    {"id": URL, "pending_since": 1.0, "retry_after": 9e12},  # two markers
+])
+def test_marker_out_of_bounds_asks_in_both_gates(gate, monkeypatch, capsys, entry):
+    if entry.get("pending_since") == "now":
+        entry = dict(entry, pending_since=time.time())
+    monkeypatch.setattr(gate, "_server_config", lambda name: {"url": URL})
+    _cache(gate, {"docs": entry})
+    skill = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    _cache(gate, {"docs": entry})
+    tool = _decision(_run(gate, monkeypatch, capsys, _mcp_call("docs")))
+    assert skill[0] == tool[0] == "ask"
+    assert "placeholder" in skill[1]
+
+
+def test_marker_over_a_denied_grade_still_denies_skills(gate, monkeypatch, capsys):
+    # A skill denied on a verified grade this session; the grade then replaced by a
+    # fresh unsigned marker: the earlier verified answer stands for the skill too.
+    monkeypatch.setattr(gate, "_server_config", lambda name: {"url": URL})
+    monkeypatch.setattr(gate, "seen_file", lambda: gate.CACHE.with_name("seen.json"))
+    _cache(gate, {"docs": _dnc(**_skills())})
+    assert _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))[0] == "deny"
+    _cache(gate, {"docs": {"id": URL, "pending_since": time.time()}})
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
+    assert decision == "deny" and "unsigned marker" in reason
