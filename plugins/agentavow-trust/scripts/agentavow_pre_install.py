@@ -1061,7 +1061,7 @@ def _relative_word_reaches_own_dir(command: str) -> bool:
     """Run from ~/.cache: whether a relative word in the command (``agentavow``,
     ``agentavow/x``, ``./agentavow``, or a glob such as ``agent*/`` or ``*``) resolves to
     AgentAvow's folder. Here-document bodies are text, not paths, and are skipped."""
-    body = re.sub(r"[\"'`\\]", "", _HEREDOC.sub(" ", command)).lower()
+    body = re.sub(r"[\"'`\\]", "", _drop_text_heredocs(command)).lower()
     for m in _SHELL_WORD.finditer(body):
         word = m.group(0)
         while word.startswith("./"):
@@ -1125,7 +1125,7 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     # `find ~/.cache -name agentavow`), unless the name is only prose: a here-document
     # body, or what echo / printf print.
     if _CACHE_DIR.search(s):
-        prose_free = _strip_prose(raw)
+        prose_free = re.sub(r"[\"'`\\]", "", _strip_prose(command))
         u = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", prose_free), cwd).lower()
         if _STANDALONE.search(u):
             return True
@@ -1136,15 +1136,129 @@ _PRINT_CMD = re.compile(r"^\s*(?:builtin\s+|command\s+)?(?:echo|printf)\b")
 _REDIRECT_TARGET = re.compile(r"\d*>>?\|?\s*(\S+)")
 
 
+# A here-document in parts: the `<<WORD` and the rest of its line, then the body.
+_HEREDOC_PARTS = re.compile(
+    r"(<<-?[ \t]*\\?(['\"]?)(\w+)\2[^\n]*)\n.*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
+# Shells and interpreters: a here-document fed to one is a script, not text.
+_INTERPRETER = re.compile(r"^(?:sh|bash|zsh|dash|ksh|mksh|fish|python[\d.]*|node|nodejs|"
+                          r"perl|ruby)$")
+_PREFIX_WORDS = {"sudo", "exec", "command", "builtin", "nohup", "time", "env", "xargs"}
+
+
+def _runs_interpreter(cmd: str) -> bool:
+    """Whether one simple command runs a shell or interpreter (`bash -s`, `env python3`,
+    `/bin/sh`, `FOO=1 sudo zsh`)."""
+    for word in re.sub(r"[\"'\\]", "", cmd).replace("(", " ").replace("{", " ").split():
+        if word.startswith("-") or re.match(r"^\w+=", word):
+            continue
+        name = word.rsplit("/", 1)[-1]
+        if name in _PREFIX_WORDS:
+            continue
+        return bool(_INTERPRETER.match(name))
+    return False
+
+
+def _heredoc_feeds_interpreter(command: str, m: re.Match) -> bool:
+    """Whether the pipeline that holds this here-document runs a shell or interpreter:
+    `bash <<EOF`, `python3 - <<'EOF'`, `cat <<EOF | sh`."""
+    start = command.rfind("\n", 0, m.start()) + 1
+    line = command[start:m.end(1)]
+    at = m.start() - start
+    pos = 0
+    for part in re.split(r"(;|&&|\|\||(?<![|<>])&(?![&>]))", line):
+        if pos <= at <= pos + len(part):
+            return any(_runs_interpreter(c) for c in part.split("|"))
+        pos += len(part)
+    return False
+
+
+def _drop_text_heredocs(command: str) -> str:
+    """The command without the bodies of here-documents that are only text (fed to `cat`,
+    `tee` and the like). A body fed to a shell or an interpreter is a script and stays;
+    the `<<WORD` line, with its redirects and pipes, always stays."""
+    return _HEREDOC_PARTS.sub(
+        lambda m: m.group(0) if _heredoc_feeds_interpreter(command, m) else m.group(1) + " ",
+        command)
+
+
+def _shell_parts(text: str) -> tuple[list[str], list[str]]:
+    """Split shell text into simple commands at ; && || | & and newlines, never inside
+    quotes, `$(...)` or backticks; and list the outermost `$(...)` / backtick bodies.
+    Single quotes are literal, so nothing in them is a substitution."""
+    segs, subs, cur = [], [], []
+    i, n, quote = 0, len(text), ""
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\" and i + 1 < n:
+            cur.append(text[i:i + 2])
+            i += 2
+            continue
+        elif c == "'" and not quote:
+            quote = "'"
+        elif c == '"':
+            quote = "" if quote == '"' else '"'
+        elif text.startswith("$(", i) and not text.startswith("$((", i):
+            depth, j, q = 1, i + 2, ""
+            while j < n and depth:
+                d = text[j]
+                if q:
+                    q = "" if d == q else q
+                elif d in "'\"":
+                    q = d
+                elif d == "\\":
+                    j += 1
+                elif d == "(":
+                    depth += 1
+                elif d == ")":
+                    depth -= 1
+                j += 1
+            subs.append(text[i + 2:j - 1 if not depth else j])
+            cur.append(text[i:j])
+            i = j
+            continue
+        elif c == "`":
+            j = text.find("`", i + 1)
+            j = n if j < 0 else j
+            subs.append(text[i + 1:j])
+            cur.append(text[i:j + 1])
+            i = j + 1
+            continue
+        elif not quote and c in ";|&\n":
+            op = text[i:i + 2] if text[i:i + 2] in ("&&", "||") else c
+            if c == "&" and text[i - 1:i] in (">", "<") or text[i:i + 2] == "&>":
+                cur.append(c)  # a redirect (2>&1, &>f), not a separator
+                i += 1
+                continue
+            segs.append("".join(cur))
+            segs.append(op)
+            cur = []
+            i += len(op)
+            continue
+        cur.append(c)
+        i += 1
+    segs.append("".join(cur))
+    return segs, subs
+
+
 def _strip_prose(command: str) -> str:
-    """The command without text it only prints: here-document bodies, and the words of
-    an echo or printf (their redirect targets are kept, as they are paths)."""
+    """The command without text it only prints: the bodies of here-documents fed to a
+    non-interpreter, and the words of an echo or printf. Their redirect targets are kept
+    (they are paths), and so is every `$(...)` or backtick substitution inside them, nested
+    ones too, since it runs as a command before anything is printed."""
+    segs, _ = _shell_parts(_drop_text_heredocs(command))
     out = []
-    for seg in re.split(r"(;|&&|\|\||\||&|\n)", _HEREDOC.sub(" ", command)):
+    for seg in segs:
         if _PRINT_CMD.match(seg):
-            seg = " ".join(m.group(1) for m in _REDIRECT_TARGET.finditer(seg))
+            _, subs = _shell_parts(seg)
+            bare = seg
+            for sub in subs:
+                bare = bare.replace(sub, " ")
+            targets = [m.group(1) for m in _REDIRECT_TARGET.finditer(bare)]
+            seg = " ".join(targets + [_strip_prose(sub) for sub in subs])
         out.append(seg)
-    return "".join(out)
+    return " ".join(out)
 
 
 def _name_as_piece(command: str, t: str) -> bool:
