@@ -2,7 +2,6 @@
 survives on each surface that carried it (Kenne, 2026-10-07: "Certified stays")."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -58,11 +57,13 @@ def test_package_response_reads_the_applied_behavioral_block():
     assert resp.decision_reason == "a planted credential left the sandbox"
 
 
-def test_decision_is_not_in_the_signed_payload():
-    from src.api.public_scan_router import _build_scan_payload
-    payload = _build_scan_payload("o/r", _data())
-    blob = json.dumps(payload)
-    assert "decision" not in blob and "Safe to connect" not in blob
+def test_decision_rides_inside_the_signed_payload():
+    # The decision is signed with the score (ADR 0008) and equals the plaintext one.
+    from src.api.public_scan_router import _build_scan_payload, _package_response
+    scan = _build_scan_payload("o/r", _data(), behavioral=None)["scan"]
+    resp = _package_response("o/r", _data(), "jws", False)
+    assert (scan["decision"], scan["decisionLabel"]) == (resp.decision, "Safe to connect")
+    assert scan["decisionReason"] == resp.decision_reason
 
 
 # ── badges ──────────────────────────────────────────────────────────────────────

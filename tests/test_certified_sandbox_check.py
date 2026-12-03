@@ -94,5 +94,5 @@ def test_api_response_serves_the_sandbox_aware_check():
 def test_the_signed_payload_never_carries_certified():
     """The check is a response field computed from signed inputs, not a signed claim:
     old attestations are unaffected and no payload version changes."""
-    payload = psr._build_scan_payload("npm:x", _cached())
+    payload = psr._build_scan_payload("npm:x", _cached(), behavioral=None)
     assert "certified" not in payload and "certified" not in payload["scan"]

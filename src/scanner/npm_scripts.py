@@ -31,7 +31,10 @@ A maintainer script stops being maintainer-only when a consumer script reaches i
 :func:`restore_externally_invoked` then checks the rest of the tree: a local file a
 reachable script runs must be present, and if it is, no file in the tree may spawn a
 process (or reach one by a computed name); no code or config file may name the
-script, match it with a glob, or spawn a package manager with a built name.
+script, match it with a glob, or spawn a package manager with a built name. The last
+check is skipped for a nested package.json the root package's ``files`` list never
+ships (an editor extension's folder in a CLI repo): see
+:func:`unshipped_subpackage`.
 
 Unparseable input (invalid JSON, a duplicate key, a non-string script) answers
 ``None``: the caller keeps its finding as it was.
@@ -42,6 +45,7 @@ from __future__ import annotations
 import bisect
 import fnmatch
 import json
+import posixpath
 import re
 import shlex
 from collections.abc import Callable
@@ -1126,6 +1130,259 @@ def _restore_dev_tooling(findings: list, texts: dict[str, str],
         findings[:] = [f for f in findings if f.file_path != path] + fresh
 
 
+# Workspace / monorepo manifests: with one of these the root install can install a
+# nested package, so no sub-package counts as unshipped.
+_WORKSPACE_FILES = frozenset({"pnpm-workspace.yaml", "pnpm-workspace.yml", "lerna.json",
+                              "rush.json", "nx.json", "turbo.json"})
+_GLOB_CHARS = frozenset("*?[{!")
+# A namespace import / re-export (`import * as path from "node:path"`, `export * from`)
+# is module syntax, not a script glob, even on a line that names `node`.
+_STAR_IMPORT_RE = re.compile(r"\b(?:import|export)\s+(?:type\s+)?\*(?=\s*(?:as\b|from\b))")
+
+
+def _covers(entry: str, sub: str) -> bool:
+    """Whether a root ``files`` entry (or a ``main`` / ``bin`` path) can ship anything
+    under folder ``sub``. Over-approximate: a glob counts when its static prefix and
+    ``sub`` overlap at all."""
+    # A Windows separator or a case-insensitive filesystem can still match the folder
+    # (`ext\`, `EXT`): compare normalised, case-folded paths.
+    e = entry.strip().replace("\\", "/").strip("/").lower()
+    sub = sub.lower()
+    if not e:
+        return True
+    # npm resolves `lib/../ext` to `ext`: compare the normalised path.
+    e = posixpath.normpath(e)
+    if e in (".", "..") or e.startswith("../"):
+        return True
+    cut = next((i for i, c in enumerate(e) if c in _GLOB_CHARS), None)
+    if cut is not None:
+        e = e[:cut].rsplit("/", 1)[0] if "/" in e[:cut] else ""
+        if not e:
+            return True
+    return e == sub or sub.startswith(e + "/") or e.startswith(sub + "/")
+
+
+def unshipped_subpackage(pkg_path: str, texts: dict[str, str]) -> bool:
+    """Whether ``pkg_path`` is a nested package.json that the tree's root package
+    never ships or installs: the root package.json has a ``files`` list, no entry of
+    it (nor ``main`` / ``bin``, which npm always packs) reaches the folder, and the
+    tree declares no workspaces. npm packs only ``files`` for a registry install and
+    for a git dependency alike, so neither copy holds the folder, and nothing outside
+    it can run its scripts there. Any doubt (no root manifest, no ``files``,
+    unparseable JSON, a glob touching the folder) answers ``False``."""
+    norm = {p[2:] if p.startswith("./") else p: t for p, t in texts.items()}
+    path = pkg_path[2:] if pkg_path.startswith("./") else pkg_path
+    if "/" not in path or "package.json" not in norm:
+        return False
+    sub = path.rsplit("/", 1)[0]
+    # Only a folder above the sub-package can make it a workspace (a fixture repo
+    # elsewhere in the tree cannot).
+    parts = sub.split("/")
+    above = {"/".join(parts[:i]) for i in range(len(parts))}
+
+    def _dir(p: str) -> str:
+        return p.rsplit("/", 1)[0] if "/" in p else ""
+
+    for p, t in norm.items():
+        leaf = p.rsplit("/", 1)[-1].lower()
+        if _dir(p) not in above:
+            continue
+        if leaf in _WORKSPACE_FILES:
+            return False
+        if leaf == "package.json" and t:
+            # Parse, don't grep: a JSON escape (`"\u0077orkspaces"`) hides the key from
+            # a text test. Unparseable counts as a workspace (doubt keeps the finding).
+            try:
+                data = json.loads(t.lstrip("\ufeff"))
+            except ValueError:
+                return False
+            if not isinstance(data, dict) or "workspaces" in data:
+                return False
+    try:
+        root = json.loads((norm["package.json"] or "").lstrip("﻿"))
+    except ValueError:
+        return False
+    files = root.get("files") if isinstance(root, dict) else None
+    if not isinstance(files, list) or not all(isinstance(x, str) for x in files):
+        return False
+    shipped = [x for x in files if not x.strip().startswith("!")]
+    main, bin_ = root.get("main"), root.get("bin")
+    shipped += [main] if isinstance(main, str) else []
+    if isinstance(bin_, str):
+        shipped.append(bin_)
+    elif isinstance(bin_, dict):
+        shipped += [v for v in bin_.values() if isinstance(v, str)]
+    elif bin_ is not None:
+        return False
+    # npm also packs every file under `directories.bin`.
+    dirs = root.get("directories")
+    if isinstance(dirs, dict):
+        dbin = dirs.get("bin")
+        if isinstance(dbin, str):
+            shipped.append(dbin)
+        elif dbin is not None:
+            return False
+    elif dirs is not None:
+        return False
+    # npm packs the `browser` field's files too (a string, or a map of replacements).
+    browser = root.get("browser")
+    if isinstance(browser, str):
+        shipped.append(browser)
+    elif isinstance(browser, dict):
+        shipped += [x for kv in browser.items() for x in kv if isinstance(x, str)]
+    elif browser is not None:
+        return False
+    # A local dependency on the folder (`file:ext`, `link:ext`) installs it, and a
+    # bundled dependency naming it packs it.
+    try:
+        sub_name = json.loads((norm.get(path) or "{}").lstrip("﻿")).get("name")
+    except (ValueError, AttributeError):
+        sub_name = None
+    for key in ("dependencies", "devDependencies", "optionalDependencies",
+                "peerDependencies", "overrides", "resolutions"):
+        deps = root.get(key)
+        if deps is None:
+            continue
+        if not isinstance(deps, dict):
+            return False
+        for spec in deps.values():
+            if not isinstance(spec, str):
+                continue
+            m = re.match(r"\s*(?:file|link|portal|workspace):(.*)", spec)
+            if m and _covers(m.group(1), sub):
+                return False
+    for key in ("bundleDependencies", "bundledDependencies"):
+        bundle = root.get(key)
+        if bundle is None or bundle is False:
+            continue
+        if not isinstance(bundle, list):
+            return False
+        if any(isinstance(b, str) and (b == sub_name or _covers(b, sub)) for b in bundle):
+            return False
+    return not any(_covers(x, sub) for x in shipped)
+
+
+# A package-manager word in a command or a string (`npm`, `pnpm.cmd`, `"yarn"`).
+_PM_WORD_RE = re.compile(r"(?<![\w.\-/@])(?:npm|pnpm|yarn|bun|npx|corepack)(?:\.cmd)?(?![\w\-])")
+# A package-manager option that picks the folder it runs in.
+_PM_DIR_OPT_RE = re.compile(
+    r"(?<![\w\-])(?:--prefix|--workspace|-w|--dir|-C|--cwd|--filter|-F)(?:=|\s+)"
+    r"""['"]?([^\s'"`;&|)]+)""")
+# A shell change of folder (`cd ext &&`, `pushd ./ext`).
+_CD_RE = re.compile(r"""(?<![\w\-])(?:cd|pushd)\s+['"]?([^\s'"`;&|)]+)""")
+# A spawn option naming the working folder (`{ cwd: path.join(__dirname, 'ext') }`).
+_CWD_OPT_RE = re.compile(r"""\bcwd['"]?\s*[:=]\s*([^,}\n]{1,300})""")
+# A shell script a command or a string runs (`sh scripts/prep.sh`, `./prep.sh`).
+_SH_REF_RE = re.compile(
+    r"""(?<![\w.\-/])((?:\.{1,2}/)?[\w@.\-]+(?:/[\w@.\-]+)*\.(?:sh|bash|zsh))(?![\w\-])""")
+
+
+def _names_folder(value: str, subs: set[str], names: set[str]) -> bool:
+    """Whether a folder word (an option value, a ``cd`` target, a ``cwd`` piece) can
+    be one of ``subs`` (or a package named in ``names``). Over-approximate: the last
+    folder of the word matching the last folder of a sub-package counts."""
+    v = value.strip().strip("'\"`").replace("\\", "/").rstrip("/")
+    if not v:
+        return False
+    if v in names:
+        return True
+    leaf = v.rsplit("/", 1)[-1].lower()
+    return any(leaf == s.rsplit("/", 1)[-1].lower() or v.lower() == s.lower()
+               or v.lower().startswith(s.lower() + "/") for s in subs)
+
+
+def _pm_targets_subpackage(text: str, subs: set[str], names: set[str]) -> bool:
+    """Whether a hook command or a hook file runs a package manager in one of the
+    sub-package folders ``subs``: a ``--prefix`` / ``--workspace`` / ``-w`` / ``--dir``
+    / ``-C`` / ``--cwd`` / ``--filter`` option on a package-manager line naming it, a
+    ``cd <sub>`` before a package-manager word, or a spawn whose ``cwd`` names it.
+    A fixed command (``npm --prefix ext test``) runs that folder's scripts, its
+    ``pre`` / ``post`` hooks included. Over-approximate on purpose."""
+    if not subs or not _PM_WORD_RE.search(text):
+        return False
+    for line in text.split("\n"):
+        if _PM_WORD_RE.search(line) and any(
+                _names_folder(m.group(1), subs, names) for m in _PM_DIR_OPT_RE.finditer(line)):
+            return True
+    for m in _CD_RE.finditer(text):
+        if _names_folder(m.group(1), subs, names) and _PM_WORD_RE.search(text, m.end()):
+            return True
+    if _SPAWN_RE.search(text):
+        for m in _CWD_OPT_RE.finditer(text):
+            expr = m.group(1)
+            pieces = _STR_PIECE_RE.findall(expr) or re.findall(r"[\w@.\-/]+", expr)
+            if any(_names_folder(p, subs, names) for p in pieces):
+                return True
+    return False
+
+
+def _root_hooks_run_package_manager(texts: dict[str, str],
+                                    subs: frozenset[str] = frozenset()) -> bool:
+    """Whether the root package.json's consumer install hooks (``CONSUMER_ROOTS``:
+    the install trio plus ``prepare`` / pack, which npm runs in a git dependency's
+    full clone before packing, and which a user running ``npm install`` in a clone
+    runs too) can run a package manager: a hook command, or a local file it runs
+    (transitive local requires included, and shell scripts a command or a spawn
+    string runs: ``sh scripts/prep.sh``, ``execSync('./prep.sh')``), that builds a
+    script name at runtime, spawns a package manager, or runs a FIXED package-manager
+    command inside one of the sub-package folders ``subs``
+    (:func:`_pm_targets_subpackage`). Such a hook runs with the whole tree on disk,
+    so it can reach an unshipped sub-package's scripts. Any doubt (no or unparseable
+    root, a hook file the tree does not hold, a hook running package code, the
+    walk's budget exhausted) answers ``True``."""
+    norm = {p[2:] if p.startswith("./") else p: p for p in texts}
+    if "package.json" not in norm:
+        return True
+    info = parse_scripts(texts[norm["package.json"]] or "")
+    if info is None:
+        return True
+    names: set[str] = set()
+    for s in subs:
+        try:
+            n = json.loads((texts.get(norm.get(s + "/package.json", "")) or "{}")
+                           .lstrip("﻿")).get("name")
+        except (ValueError, AttributeError):
+            n = None
+        if isinstance(n, str) and n:
+            names.add(n)
+
+    def risky(t: str) -> bool:
+        return bool(_DYNAMIC_RUN_RE.search(t)
+                    or (_SPAWN_RE.search(t) and _PM_STRING_RE.search(t))
+                    or _pm_targets_subpackage(t, set(subs), names))
+
+    if any(risky(info.scripts[n]) for n in reachable_scripts(info.scripts, CONSUMER_ROOTS)):
+        return True
+    found, missing = _named_files(info, norm["package.json"], CONSUMER_ROOTS, texts)
+    if missing or RUNS_PACKAGE_CODE in found:
+        return True
+    todo, seen = list(found), set(found)
+    while todo:
+        path = todo.pop()
+        text = texts.get(path) or ""
+        if risky(text):
+            return True
+        base = path.rsplit("/", 1)[0] + "/" if "/" in path else ""
+        refs = [(base, rel) for rel in _local_refs(text)]
+        # Shell scripts it runs: a spawn string or a shell line resolves against the
+        # working folder (the package root under npm) or the file's own folder.
+        for rel in _SH_REF_RE.findall(text):
+            refs += [("", rel), (base, rel)]
+        if path.endswith(_SH_FILE_EXTS):
+            for ln in text.split("\n"):
+                for w in _script_file_refs(ln, ""):
+                    if w != RUNS_PACKAGE_CODE:
+                        refs += [("", w), (base, w)]
+        for b, rel in refs:
+            hit = _resolve(norm, b, rel)
+            if hit is not None and hit not in seen:
+                if len(seen) >= _MAX_HOOK_FILES:
+                    return True
+                seen.add(hit)
+                todo.append(hit)
+    return False
+
+
 def restore_externally_invoked(findings: list, texts: dict[str, str], *,
                                registry_artifact: bool = False) -> None:
     """Undo the maintainer-script downgrade of a pipe-to-shell finding when the
@@ -1137,6 +1394,18 @@ def restore_externally_invoked(findings: list, texts: dict[str, str], *,
 
     ``registry_artifact``: ``texts`` is a published tarball, where npm runs only the
     install trio; elsewhere (a repo / local tree) the git-dependency roots count too.
+
+    In a repo / local tree, a sub-package the root never ships
+    (:func:`unshipped_subpackage`) skips the tree-wide "some file builds a script name
+    at runtime" signal, unless the ROOT package's own install-hook closure
+    (:func:`_root_hooks_run_package_manager`) can run a package manager. A registry
+    install never has the folder. A git dependency does: npm runs ``prepare`` in the
+    full clone before it packs, and a user who clones and runs ``npm install`` has the
+    whole tree too, so a root hook that runs ``npm`` with a computed script name and
+    working directory can reach the folder's scripts. Without such a root hook, other
+    code that spawns ``npm`` runs only when someone runs it from a checkout. The
+    sub-package's own install hooks, a hook file of its own beside any spawner, and
+    any code naming the script still restore the finding.
     Every caller of ``_scan_content`` that can see a package.json must call this."""
     _restore_allowlist_hosts(findings, texts)
     restore_signature_hosts(findings, texts)
@@ -1155,12 +1424,24 @@ def restore_externally_invoked(findings: list, texts: dict[str, str], *,
     roots = REGISTRY_ROOTS if registry_artifact else CONSUMER_ROOTS
     missing: dict[str, bool] = {}
     named: set[str] = set()
-    for path in {f.file_path for f in marked}:
+    own_named: dict[str, set[str]] = {}
+    unshipped: dict[str, bool] = {}
+    marked_paths = {f.file_path for f in marked}
+    for path in marked_paths:
+        unshipped[path] = not registry_artifact and unshipped_subpackage(path, texts)
+    subs = frozenset(p[2:].rsplit("/", 1)[0] if p.startswith("./") else p.rsplit("/", 1)[0]
+                     for p in marked_paths if unshipped[p])
+    # The root's install hooks run with the folder on disk: no exemption.
+    root_runs_pm = bool(subs) and _root_hooks_run_package_manager(texts, subs)
+    for path in marked_paths:
+        if unshipped[path]:
+            unshipped[path] = not root_runs_pm
         info = parse_scripts(texts[path]) if texts.get(path) else None
         if info is None:
             missing[path] = True
             continue
         found, missing[path] = _named_files(info, path, roots, texts)
+        own_named[path] = found
         named |= found
     code: list[str] = []
     for p, t in texts.items():
@@ -1185,7 +1466,10 @@ def restore_externally_invoked(findings: list, texts: dict[str, str], *,
                or any(_PM_STRING_RE.search(t) for t in spawners))
     if spawners and named:
         for path in missing:
-            missing[path] = True
+            # An unshipped sub-package answers only for the files its OWN install
+            # hooks run (another package's hook files never reach its scripts).
+            if not unshipped[path] or own_named.get(path):
+                missing[path] = True
     # Glob words (`run-p "build:*"`) count anywhere; a bare `*` / `**` (match every
     # script) only on a line that names a script runner, since elsewhere it is a
     # doc-comment margin or a multiplication.
@@ -1194,11 +1478,11 @@ def restore_externally_invoked(findings: list, texts: dict[str, str], *,
     globs |= {_RUNNER_PREFIX_RE.sub("", g) for t in code for ln in t.split("\n")
               if _RUNNER_LINE_RE.search(ln)
               and not ln.lstrip().startswith(("*", "/*", "//", "#"))
-              for g in _GLOB_WORD_RE.findall(f" {ln} ")}
+              for g in _GLOB_WORD_RE.findall(f" {_STAR_IMPORT_RE.sub(' ', ln)} ")}
     for f in marked:
         sev, payload, owners = f._maintainer_restore
         path = f.file_path
-        if (missing[path] or dynamic or any(
+        if (missing[path] or (dynamic and not unshipped[path]) or any(
                 any(script_word_re(n).search(t) for t in code)
                 or any(fnmatch.fnmatchcase(n, g) for g in globs) for n in owners)):
             f.severity, f.payload, f.remediation = sev, payload, ""
