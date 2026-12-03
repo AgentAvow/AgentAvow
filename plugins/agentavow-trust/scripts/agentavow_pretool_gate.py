@@ -31,9 +31,13 @@ server in ~/.cache/agentavow/scanned.json and decides:
             outputSchema, annotations, numbers read as JSON.parse reads them;
             SHA-256). No call to AgentAvow is made. A definition holding text the
             digest cannot carry also asks: its digest proves nothing.
-  • allow — everything else: an unknown server, no grade on file, a stdio server
-            (verdict-only; it serves no definition to re-fetch), any network error
-            or timeout, any definition the gate cannot hash.
+  • ask   — a server the pre-check grades with no VERIFIED grade on file: none,
+            no signature, or one that does not verify for this server (see "signed
+            grades" below). It is treated as not yet graded.
+  • allow — everything else: a server the pre-check could not grade (AgentAvow
+            unreachable or still scanning; a note says so), a server it never grades,
+            a stdio server (verdict-only; it serves no definition to re-fetch), any
+            network error or timeout, any definition the gate cannot hash.
 
 Settings (environment, all OPTIONAL, read only, never sent anywhere):
   AGENTAVOW_GATE=off                   turn the gate off entirely (default: on)
