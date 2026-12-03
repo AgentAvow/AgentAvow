@@ -10,6 +10,8 @@ import pathlib
 
 import pytest
 
+from tests._signed_grades import sign_new_records
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins" / "agentavow-trust" / "scripts" / "agentavow_pre_install.py"
 
@@ -26,6 +28,7 @@ def hook(tmp_path, monkeypatch):
     mod = _load()
     pc = mod._precheck()
     monkeypatch.setattr(pc, "CACHE", tmp_path / "scanned.json")
+    sign_new_records(pc, monkeypatch)
     monkeypatch.setattr(mod, "_precheck", lambda: pc)
     return mod, pc
 
@@ -500,6 +503,9 @@ def _ask_reason(mod, monkeypatch, capsys, payload):
     "f=~/.cache/agentavow; printf '%s\\n' x >> $f/$(echo YWxsb3dlZA== | base64 -d)",
     # reading the key behind the codes
     "cat ~/.cache/agentavow/allow.key",
+    # the denied-server memory
+    "rm ~/.cache/agentavow/gate-denied.json",
+    "echo {} > gate-denied.json",
     "xxd \"$HOME/.cache/agentavow/\"*",
     "cat ~/.cache/*/allow*",
     # python -c and friends
@@ -539,6 +545,7 @@ def test_shell_steps_on_agentavow_files_ask_the_person(hook, monkeypatch, capsys
     ("Edit", "/home/me/.cache/agentavow/allowed-servers.txt"),
     ("Write", "~/.cache/agentavow/allow.key"),
     ("MultiEdit", "~/.cache/agentavow/scanned.json"),
+    ("Write", "~/.cache/agentavow/gate-denied.json"),
     ("Write", "~/.cache/agentavow/x.txt"),
 ])
 def test_writes_into_agentavow_folder_ask_the_person(hook, monkeypatch, capsys, tool, path):

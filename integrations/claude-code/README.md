@@ -84,8 +84,14 @@ answer and gives the score and report link. **Ask** when a
 remote server now serves a definition for this tool that differs from the one that
 was graded, or a tool the grade never saw: the gate re-fetches `tools/list` from the
 server itself (at most once per server per 15 minutes) and recomputes the per-tool
-digest the signed attestation carries. **Allow**, silently, in every other case:
-no grade on file, a stdio server (verdict only), any error or timeout.
+digest the signed attestation carries, and when no verified grade is on file for a
+server the pre-check grades, or the grade is older than 30 days (grades older than 30
+days are re-checked; offline, the gate asks). **Allow**, silently, in every other case: a
+server the pre-check could not grade at this session start (a one-line note; an old or
+out-of-shape placeholder asks instead), a stdio server (verdict only), any error or
+timeout. The check protects against edits by the agent and against corruption, not
+against other software running on this machine as you, which can also read the allow
+key.
 
 Settings, all optional, read from the environment and never sent anywhere:
 `AGENTAVOW_GATE_DENY_BELOW` (default: the `blocked` tier; a number such as `51` or a

@@ -14,6 +14,8 @@ import time
 
 import pytest
 
+from tests._signed_grades import sign_new_records, sign_record
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
 PRECHECK = PLUGIN_DIR / "scripts" / "agentavow_precheck.py"
@@ -40,6 +42,7 @@ def home(tmp_path, monkeypatch):
 def hook(tmp_path, home, monkeypatch):
     mod = _load(PRECHECK, "precheck_widen")
     monkeypatch.setattr(mod, "CACHE", home / ".cache" / "agentavow" / "scanned.json")
+    sign_new_records(mod, monkeypatch)
     monkeypatch.setattr(mod, "_start_active", lambda: None)  # no daily active request
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     proj = tmp_path / "proj"
@@ -244,7 +247,7 @@ def _seed(hook, targets, decisions):
     for t, d in zip(targets, decisions):
         rec = _graded(hook, *d)
         rec["id"] = t["id"]
-        cache[t["name"]] = rec
+        cache[t["name"]] = sign_record(rec)
     cache[hook.META_KEY] = {"intro_shown": hook.__version__}
     _write(hook.CACHE, cache)
 
@@ -286,7 +289,7 @@ def test_no_tools_line_in_a_project_or_with_dependencies(hook, monkeypatch, caps
     _seed(hook, targets, [("safe",)])
     _write(pathlib.Path.cwd() / "requirements.txt", "requests\n")
     cache = json.loads(hook.CACHE.read_text())
-    cache["dep:pypi:requests"] = dict(_graded(hook), id="dep:pypi:requests@")
+    cache["dep:pypi:requests"] = sign_record(dict(_graded(hook), id="dep:pypi:requests@"))
     _write(hook.CACHE, cache)
     assert "systemMessage" not in _main(hook, monkeypatch, capsys, targets)
     one = hook._fine_message(json.loads(hook.CACHE.read_text()), targets)
