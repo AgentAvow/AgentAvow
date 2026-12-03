@@ -16,6 +16,23 @@ The scan response includes a `jws` field: a compact JWS whose payload is the can
 (JCS) canonical form of that object, so a verifier can re-serialize and compare byte-for-byte. The header
 carries a `kid` (key id, e.g. `agentgraph-security-v1`) identifying the signing key.
 
+The decision is signed too, so a client can verify the decision itself, not just the score. The `scan`
+block of a public scan attestation carries:
+
+| Member | Meaning |
+|---|---|
+| `scan.decision` | `safe`, `review` or `do_not_connect`: the same value as the response's `decision` |
+| `scan.decisionLabel` | the phrase for it: "Safe to connect", "Review before you connect" or "Do not connect" |
+| `scan.decisionFinal` | `false` while the sandbox run is still pending (the response's `decision_final`) |
+| `scan.decisionReason` | the one condition behind the decision (the response's `decision_reason`) |
+| `scan.verdict` | `safe` or `needs_review` (the response's `verdict`) |
+| `scan.targetId` | what was scanned, in the form a client keys its stored result on: the normalized endpoint URL for a live MCP server (scheme, host[:port] and path), `<registry>:<name>` for a package, plus `==<version>` when a release was pinned; a container image keeps its reference form (`docker:<name>@sha256:<digest>`); else `subject.id` |
+| `scan.issuedAt` | when the attestation was signed (equal to the top-level `issuedAt`) |
+
+The response's plaintext `decision`, `decision_final`, `decision_reason` and `verdict` fields stay as they
+were. Attestations signed before these members existed lack them; treat a missing `scan.decision` as
+unverified, not as safe.
+
 ## The public keys (JWKS)
 
 Fetch the JSON Web Key Set once and cache it:
@@ -187,6 +204,23 @@ A consumer holding the server's `tools/list` recomputes the digest of the tool i
 to us, and compares it with the signed one. A mismatch means the definition changed after the check — the
 per-tool rug-pull — even if a fresh scan of the code would still come back clean. `annotations` is inside the
 digest on purpose: a flipped `readOnlyHint` or `destructiveHint` is the cheapest redefinition.
+
+### Skills a server ships
+
+When a live MCP server ships skills (the `io.modelcontextprotocol/skills` extension), the `scan` block also
+pins them, beside the tool digests and separate from them (`toolManifestDigest` never covers a skill):
+
+- `scan.skillDigests` — one digest per listed skill, keyed `skill:<uri>`. Each is `sha256:` over the RFC 8785
+  canonical bytes of `{"profile": "agentavow.mcp-skill-manifest.v1", "skill": {…}}`, where the skill is the
+  `skills/list` entry restricted to `uri`, `name`, `title`, `description`, `frontmatter` and its `resources`
+  manifest (each file's `uri`, `digest` and `size`, sorted by `uri`; `"dynamic"` kept as is).
+- `scan.skillManifestDigest` — one digest over `skillDigests`: every skill the server ships in one value.
+
+The digest is over the server's own manifest, the same URIs, sha256 digests and sizes an agent host binds its
+approval to, so a changed, added or removed file moves it. Both fields are absent when the server lists no
+skills, or when its skill list could not be read in full. The derivation and test cases, positive and negative,
+are published as
+[skill-manifest-digest-vectors-v0](https://github.com/AgentAvow/AgentAvow/tree/main/docs/standards/skill-manifest-digest-vectors-v0).
 
 The exact derivation, the key-encoding rules for unusual tool names, a pinned real attestation with the
 `tools/list` it was computed from, and six test cases (match, unknown tool, drift, wrong server, expiry,

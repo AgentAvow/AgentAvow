@@ -132,17 +132,17 @@ def _result_data():
 
 
 def test_payload_pins_tool_digests_in_signed_scan_block():
-    payload = _build_scan_payload("o/r", _result_data())
+    payload = _build_scan_payload("o/r", _result_data(), behavioral=None)
     assert payload["scan"]["toolManifestDigest"] == "sha256:abc"
     assert payload["scan"]["toolDigests"] == {"mcp.json": "sha256:11"}
 
 
 def test_payload_omits_drift_when_none():
-    payload = _build_scan_payload("o/r", _result_data(), None)
+    payload = _build_scan_payload("o/r", _result_data(), None, behavioral=None)
     assert "toolDrift" not in payload
 
 
 def test_payload_includes_drift_when_present():
     drift = {"drift_detected": True, "changed": ["mcp.json"]}
-    payload = _build_scan_payload("o/r", _result_data(), drift)
+    payload = _build_scan_payload("o/r", _result_data(), drift, behavioral=None)
     assert payload["toolDrift"] == drift

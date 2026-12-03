@@ -102,7 +102,10 @@ def _sign(subject_full: str, data: dict) -> str:
     from src.signing import canonicalize_jcs_strict as canonicalize
     from src.signing import create_jws
 
-    return create_jws(canonicalize(_build_scan_payload(subject_full, data)))
+    # The signed decision is decide(data), the same call that fills the response's
+    # plaintext ``decision`` (see ``preflight`` below).
+    return create_jws(canonicalize(
+        _build_scan_payload(subject_full, data, behavioral=data.get("behavioral"))))
 
 
 def _report_url(surface: str, target: str) -> str:
