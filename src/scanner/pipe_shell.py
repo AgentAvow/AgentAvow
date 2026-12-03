@@ -88,6 +88,12 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),  # Helm 3
 )
 
+# Entries matched as the whole path, not a prefix.
+_EXACT_PATHS = frozenset({
+    ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),
+    ("cli.stripe.com", "/install.sh"),
+})
+
 _TOOL_RE = re.compile(r"\b(?:curl|wget)\b")
 _URL_RE = re.compile(r"""(?:https?|ftp)://[^\s'"`)|>\]]+""", re.IGNORECASE)
 # A target the shell expands: $VAR, ${VAR}, $(cmd), `cmd`, %VAR%, {{ template }}.
@@ -255,7 +261,13 @@ def _is_official(url: str) -> bool:
     if parts.scheme.lower() != "https" or not host or _is_ip(host):
         return False
     path = (parts.path or "/").lower()
-    return any(host == vhost and path.startswith(prefix)
+    # curl and wget resolve dot segments, and a server may decode %2e / %2f / %5c:
+    # `/<vendor prefix>/../../other/x.sh` fetches another repo's file.
+    if any(seg in (".", "..") for seg in path.split("/")) or re.search(
+            r"%2e|%2f|%5c|\\", path):
+        return False
+    return any(host == vhost and (path == prefix if (vhost, prefix) in _EXACT_PATHS
+                                  else path.startswith(prefix))
                for vhost, prefix in VENDOR_INSTALLERS)
 
 
