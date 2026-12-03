@@ -240,7 +240,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build backend image (no push)
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile
@@ -248,7 +248,7 @@ jobs:
           tags: agentgraph/backend:${{ github.sha }}
 
       - name: Build frontend image (no push)
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: web
           file: web/Dockerfile
@@ -259,7 +259,7 @@ jobs:
       # Built and smoke-run on this checkout so a src/ change that breaks its
       # import closure is caught here; not pushed.
       - name: Build scanner image (no push)
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/scanner.Dockerfile
@@ -347,7 +347,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/scanner.Dockerfile
@@ -363,7 +363,7 @@ jobs:
       # The Bitbucket pipe (bitbucket/pipe.yml): the scanner image plus an entrypoint.
       # Published as tags of the same public package so it pulls anonymously.
       - name: Build and push Bitbucket pipe
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: bitbucket
           file: bitbucket/Dockerfile
