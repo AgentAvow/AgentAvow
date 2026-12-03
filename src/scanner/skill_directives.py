@@ -264,6 +264,13 @@ _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d{1,3}[.)])\s")
 _NEG_HEAD_RE = re.compile(
     r"(?i)\b(?:never|not|don['’]?t|doesn['’]?t|won['’]?t|will\s+not|does\s+not|must\s+not|"
     r"mustn['’]?t|cannot|can['’]?t|forbidden|prohibited)\b")
+# A negation of an omission is a positive instruction ("Never skip these steps", "Don't
+# forget to", "make sure not to skip"): such a heading or intro hides nothing.
+_OMISSION_RE = re.compile(
+    r"(?i)\b(?:never|not|no|don['’]?t|do\s+not|doesn['’]?t|won['’]?t|mustn['’]?t|cannot|"
+    r"can['’]?t)\s+(?:\w+\s+){0,2}?(?:skip|skipping|forget|forgetting|miss|missing|fail|"
+    r"failing|neglect|neglecting|omit|omitting|overlook|overlooking|leave\s+out|leaving\s+out|"
+    r"hesitate|hesitating)\b")
 _WARN_HEAD_RE = re.compile(
     r"(?i)\b(?:never|not|don['’]?t|doesn['’]?t|won['’]?t|will\s+not|does\s+not|must\s+not|"
     r"forbidden|prohibited|avoid|red\s+flags?|warning\s+signs?|anti-?patterns?|malicious|"
@@ -566,8 +573,9 @@ def scan_directives(text: str, path: str, *, purpose: str = "") -> list:
             h = _HEADING_RE.match(raw)
             if h:
                 flush()
-                warn_scope = bool(_WARN_HEAD_RE.search(h.group(1)))
-                neg_scope = bool(_NEG_HEAD_RE.search(h.group(1)))
+                positive = bool(_OMISSION_RE.search(h.group(1)))
+                warn_scope = bool(_WARN_HEAD_RE.search(h.group(1))) and not positive
+                neg_scope = bool(_NEG_HEAD_RE.search(h.group(1))) and not positive
                 example_scope = bool(_EXAMPLE_HEAD_RE.search(h.group(1)))
                 if not warn_scope:
                     paras.append([(idx, h.group(1), False, False)])   # a heading is read
@@ -579,7 +587,8 @@ def scan_directives(text: str, path: str, *, purpose: str = "") -> list:
             if not bullet and raw.rstrip().endswith(":"):
                 # An intro line ("Red flags:", "Never do the following:") scopes its list.
                 flush()
-                warn_scope = bool(_WARN_HEAD_RE.search(raw)) and not _INTRO_DOES_RE.search(raw)
+                warn_scope = bool(_WARN_HEAD_RE.search(raw)) and not _INTRO_DOES_RE.search(
+                    raw) and not _OMISSION_RE.search(raw)
                 neg_scope = warn_scope and bool(_NEG_HEAD_RE.search(raw))
                 cur.append((idx, raw, False, False))
                 continue
