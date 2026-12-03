@@ -80,6 +80,12 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     # can register in, and antigravity.google/cli/install.sh is the Antigravity CLI.
     ("cursor.com", "/install"),                           # Cursor CLI (cursor-agent)
     ("antigravity.google", "/cli/install.sh"),            # Google Antigravity CLI
+    # Round 5 (2026-12-02), catalog sample: skills that tell the agent to
+    # install a vendor CLI. cli.stripe.com/install.sh redirects to Stripe's own
+    # stripe/stripe-cli scripts/install.sh; get-helm-3 is the script Helm's install
+    # docs give (helm.sh/docs/intro/install).
+    ("cli.stripe.com", "/install.sh"),                    # Stripe CLI
+    ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),  # Helm 3
 )
 
 _TOOL_RE = re.compile(r"\b(?:curl|wget)\b")
