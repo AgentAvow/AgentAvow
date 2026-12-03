@@ -105,6 +105,7 @@ import re
 import secrets
 import shlex
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -936,9 +937,9 @@ NO_SKILLS = "none"  # the grade read the server's skills and it shipped none
 
 
 def parse_skill_name(tool_input: object) -> tuple[str, str] | None:
-    """`<server>:<skill>` from the Skill tool's input -> (server, skill), or None for
-    a skill that cannot be a server's: no `:`, a nested local skill (`apps/web:deploy`),
-    or AgentAvow's own plugin skills."""
+    """`<prefix>:<skill>` from the Skill tool's input -> (prefix, skill), or None for a
+    skill that cannot be a server's: no `:`, or a nested local skill (`apps/web:deploy`).
+    Whether the prefix is a plugin's or an MCP server's is decided in decide_skill."""
     if not isinstance(tool_input, dict):
         return None
     name = tool_input.get("skill")
@@ -946,18 +947,91 @@ def parse_skill_name(tool_input: object) -> tuple[str, str] | None:
         return None
     name = name.strip().lstrip("/")
     server, sep, skill = name.partition(":")
-    if not sep or not server or not skill or "/" in server or server == OWN_PLUGIN:
+    if not sep or not server or not skill or "/" in server:
         return None
-    return server, skill
+    return server, skill.split()[0] if skill.split() else skill
 
 
 def _installed_plugin_names() -> set[str]:
-    """Names of the plugins installed for this session (the pre-check's own list). A
-    plugin's skills are `<plugin>:<skill>`, so a name here is never a server's."""
+    """Names of the plugins installed for this session (the pre-check's own list), plus
+    AgentAvow's own. A plugin's skills are `<plugin>:<skill>`."""
+    names = {OWN_PLUGIN}
     try:
-        return {n for n, _ in _precheck_module()._plugin_dirs() if n}
+        names |= {n for n, _ in _precheck_module()._plugin_dirs() if n}
     except Exception:
-        return set()
+        pass
+    return names
+
+
+def _skill_prefix_form(name: str) -> str:
+    """A server name as Claude Code spells it in a skill name: spaces and punctuation
+    other than `-` become `_`."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", name)
+
+
+def _configured_server_names() -> set[str]:
+    """Every `mcpServers` entry name in the config files _server_config reads (Codex:
+    its config.toml servers)."""
+    if _in_codex():
+        try:
+            pc = _precheck_module()
+            if _PAYLOAD_CWD:
+                pc._set_session_cwd({"cwd": _PAYLOAD_CWD})
+            return set(pc.codex_servers())
+        except Exception:
+            return set()
+    names: set[str] = set()
+    for path in (pathlib.Path.home() / ".claude.json", pathlib.Path.cwd() / ".mcp.json",
+                 pathlib.Path.cwd() / ".claude" / "settings.json"):
+        try:
+            data = json.loads(path.read_text())
+        except Exception:
+            continue
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                servers = node.get("mcpServers")
+                if isinstance(servers, dict):
+                    names.update(k for k, v in servers.items()
+                                 if isinstance(k, str) and isinstance(v, dict))
+                stack.extend(v for v in node.values() if isinstance(v, (dict, list)))
+            elif isinstance(node, list):
+                stack.extend(v for v in node if isinstance(v, (dict, list)))
+    return names
+
+
+def _prefix_names(prefix: str) -> list[str]:
+    """Server names a skill prefix can stand for: itself, every cut of
+    `plugin_<plugin>_<server>`, and `<name>` for a connector's `claude_ai_<name>`."""
+    names = server_candidates(prefix)
+    if prefix.startswith("claude_ai_") and len(prefix) > len("claude_ai_"):
+        names.append(prefix[len("claude_ai_"):])
+    return names
+
+
+def is_mcp_server_prefix(prefix: str) -> bool:
+    """Whether some configured MCP server goes by this skill prefix, in any form Claude
+    Code writes it (raw, `plugin_<plugin>_<server>`, `claude_ai_<name>`, punctuation
+    turned into `_`)."""
+    wanted = set(_prefix_names(prefix))
+    return any(n in wanted or _skill_prefix_form(n) in wanted
+               for n in _configured_server_names())
+
+
+def find_skill_record(cache: dict, prefix: str) -> tuple[str, dict] | None:
+    """The graded server a skill prefix stands for (see _prefix_names), matching a
+    cache name as written or as Claude Code spells it in a skill name."""
+    for cand in _prefix_names(prefix):
+        found = find_record(cache, cand)
+        if found:
+            return found
+    wanted = set(_prefix_names(prefix))
+    for key, entry in cache.items():
+        if (key != META_KEY and isinstance(entry, dict) and "approved_at" in entry
+                and isinstance(entry.get("id"), str) and _skill_prefix_form(key) in wanted):
+            return key, entry
+    return None
 
 
 def current_skills_state(server_id: str) -> str | None:
@@ -965,13 +1039,25 @@ def current_skills_state(server_id: str) -> str | None:
     scan.skillManifestDigest, NO_SKILLS, or None when unknown (no answer yet, an error,
     a timeout, a list the scan could not read). One GET to AgentAvow with the server's
     URL, the same URL the pre-check sends; no install ID. Never raises."""
+    box: list = []
+
+    def ask() -> None:
+        try:
+            url = f"{API}/mcp?" + urllib.parse.urlencode({"endpoint": server_id, "wait": "0"})
+            req = urllib.request.Request(url, headers={"User-Agent": _user_agent()})
+            with urllib.request.urlopen(req, timeout=SKILL_API_TIMEOUT) as resp:  # noqa: S310
+                if resp.status == 200:
+                    box.append(json.loads(resp.read(4_000_000).decode("utf-8", "replace")))
+        except Exception:
+            pass
+
+    # A daemon thread joined for SKILL_API_TIMEOUT bounds the whole request, DNS
+    # included (urlopen's timeout does not cover name resolution).
     try:
-        url = f"{API}/mcp?" + urllib.parse.urlencode({"endpoint": server_id, "wait": "0"})
-        req = urllib.request.Request(url, headers={"User-Agent": _user_agent()})
-        with urllib.request.urlopen(req, timeout=SKILL_API_TIMEOUT) as resp:  # noqa: S310
-            if resp.status != 200:
-                return None
-            data = json.loads(resp.read(4_000_000).decode("utf-8", "replace"))
+        worker = threading.Thread(target=ask, daemon=True)
+        worker.start()
+        worker.join(SKILL_API_TIMEOUT)
+        data = box[0] if box and not worker.is_alive() else None
         return _precheck_module()._skills_state(data) if isinstance(data, dict) else None
     except Exception:
         return None
@@ -1010,6 +1096,9 @@ def skill_drift_decision(name: str, record: dict, full: str,
     except (TypeError, ValueError):
         last_at = 0.0
     if now - last_at >= _recheck_seconds():
+        # Back off first: if the hook is stopped mid-request, the next call does not ask.
+        record["last_api_skills"] = {"at": now, "state": seen.get("state")}
+        _save_cache(cache)
         state = current_skills_state(str(record.get("id") or ""))
         # Keep the last answer when there is none now; back off for the window either way.
         record["last_api_skills"] = seen = {"at": now, "state": state or seen.get("state")}
@@ -1028,14 +1117,21 @@ def decide_skill(payload: dict, cache: dict) -> tuple | None:
     """The gate's decision for one Skill tool call, or None to stay silent. Only a
     `<server>:<skill>` whose server has a grade on file is acted on, exactly as the
     server's own tool calls are."""
-    parsed = parse_skill_name(payload.get("tool_input"))
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, dict) and names_own_files(tool_input.get("args")):
+        return "ask", ("AgentAvow: this skill call names AgentAvow's own files "
+                       "(~/.cache/agentavow: the grades, your allow list, its key). Only "
+                       "approve it if you asked for this yourself.")
+    parsed = parse_skill_name(tool_input)
     if not parsed:
         return None
     server, skill = parsed
     full = f"{server}:{skill}"
-    found = find_record(cache, server)
+    if not is_mcp_server_prefix(server) and server in _installed_plugin_names():
+        return None  # `<plugin>:<skill>` and no MCP server goes by that name
+    found = find_skill_record(cache, server)
     if not found:
-        if server not in _installed_plugin_names() and _gradable(_server_config(server)):
+        if _gradable(_server_config(server)):
             entry = cache.get(server)
             checking = isinstance(entry, dict) and "pending_since" in entry
             _note_once_per_session(cache, payload.get("session_id"), (
@@ -1045,8 +1141,6 @@ def decide_skill(payload: dict, cache: dict) -> tuple | None:
                 "session start."))
         return None
     name, record = found
-    if server == name and server in _installed_plugin_names():
-        return None  # `<plugin>:<skill>`: a plugin's own skill, never a server's
     cfg = _server_config(name)
     if cfg is not None:
         url = _config_url(cfg)

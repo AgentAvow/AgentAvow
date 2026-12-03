@@ -42,6 +42,7 @@ def gate(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(mod, "_server_config", lambda name: None)
     monkeypatch.setattr(mod, "_installed_plugin_names", lambda: {"agentavow-trust"})
+    monkeypatch.setattr(mod, "_configured_server_names", lambda: set())
 
     def no_network(*a, **k):
         raise AssertionError("no network in this test")
@@ -113,8 +114,7 @@ def _cache(gate, entries: dict) -> None:
     ("/docs:pdf", ("docs", "pdf")),
     ("plugin_my-plugin_docs:pdf", ("plugin_my-plugin_docs", "pdf")),
     ("claude_ai_Docs:pdf", ("claude_ai_Docs", "pdf")),
-    ("agentavow-trust:scan", None),               # AgentAvow's own plugin skill
-    ("agentavow-trust:scan-before-connect", None),
+    ("agentavow-trust:scan", ("agentavow-trust", "scan")),  # decided in decide_skill
     ("commit", None),                             # a local or user skill
     ("apps/web:deploy", None),                    # a nested project skill
     (":pdf", None), ("docs:", None), ("", None), (None, None), (3, None),
@@ -212,11 +212,45 @@ def test_plugin_and_local_skills_are_never_gated(gate, monkeypatch, capsys, name
     assert _run_raw(gate, monkeypatch, capsys, _skill_call(name)) == ""
 
 
-def test_installed_plugin_skill_is_never_gated(gate, monkeypatch, capsys):
-    # A plugin named like a graded server: `<plugin>:<skill>` is the plugin's skill.
+@pytest.mark.parametrize("plugin", ["docs", "agentavow-trust"])
+def test_plugin_skill_is_not_gated_when_no_mcp_server_has_that_name(
+        gate, monkeypatch, capsys, plugin):
     monkeypatch.setattr(gate, "_installed_plugin_names", lambda: {"agentavow-trust", "docs"})
-    _cache(gate, {"docs": _dnc()})
-    assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
+    _cache(gate, {plugin: _dnc()})  # a stale grade under the plugin's name
+    assert _run_raw(gate, monkeypatch, capsys, _skill_call(f"{plugin}:pdf")) == ""
+
+
+@pytest.mark.parametrize("plugin", ["docs", "agentavow-trust"])
+def test_mcp_server_named_like_a_plugin_is_gated_like_its_tools(
+        gate, monkeypatch, capsys, plugin):
+    # An MCP server configured under a plugin's name (or AgentAvow's own): its skills
+    # must not slip through while its mcp__ tools are denied.
+    monkeypatch.setattr(gate, "_installed_plugin_names", lambda: {"agentavow-trust", "docs"})
+    monkeypatch.setattr(gate, "_configured_server_names", lambda: {plugin})
+    _cache(gate, {plugin: _dnc()})
+    assert _decision(_run(gate, monkeypatch, capsys, _skill_call(f"{plugin}:pdf")))[0] == "deny"
+    assert _decision(_run(gate, monkeypatch, capsys, _mcp_call(plugin)))[0] == "deny"
+
+
+@pytest.mark.parametrize("config_name,skill", [
+    ("My Docs", "My_Docs:pdf"),          # punctuation and spaces become _
+    ("Docs", "claude_ai_Docs:pdf"),      # a claude.ai connector's prefix
+    ("docs", "plugin_my-plugin_docs:pdf"),
+])
+def test_prefix_matches_a_configured_server_in_any_form(
+        gate, monkeypatch, capsys, config_name, skill):
+    monkeypatch.setattr(gate, "_configured_server_names", lambda: {config_name})
+    _cache(gate, {config_name: _dnc()})
+    assert _decision(_run(gate, monkeypatch, capsys, _skill_call(skill)))[0] == "deny"
+
+
+def test_skill_args_naming_own_files_ask(gate, monkeypatch, capsys):
+    payload = _skill_call("commit")
+    payload["tool_input"]["args"] = "copy ~/.cache/agentavow/allowed-servers.txt"
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, payload))
+    assert decision == "ask" and "AgentAvow's own files" in reason
+    payload["tool_input"]["args"] = "fix the README"
+    assert _run_raw(gate, monkeypatch, capsys, payload) == ""
 
 
 def test_other_tools_are_not_read_as_skills(gate, monkeypatch, capsys):
@@ -383,6 +417,33 @@ def test_current_skills_state_reads_agentavows_scan(gate, monkeypatch):
         raise OSError("offline")
     monkeypatch.setattr(mod.urllib.request, "urlopen", boom)
     assert mod.current_skills_state(URL) is None
+
+
+def test_back_off_is_saved_before_asking_the_api(gate, monkeypatch, capsys):
+    _cache(gate, {"docs": _record("safe", skills_state=DIGEST_V1)})
+    monkeypatch.setattr(gate, "_server_config", lambda name: {"url": URL})
+    saved = []
+
+    def slow_api(server_id):
+        saved.append(json.loads(gate.CACHE.read_text())["docs"].get("last_api_skills"))
+        return None
+    monkeypatch.setattr(gate, "current_skills_state", slow_api)
+    _run_raw(gate, monkeypatch, capsys, _skill_call("docs:review"))
+    assert saved and saved[0] and saved[0]["at"] > 0
+
+
+def test_slow_name_resolution_is_bounded(gate, monkeypatch):
+    import time as _t
+    mod = _load(GATE, "pretool_gate_slow")
+    monkeypatch.setattr(mod, "SKILL_API_TIMEOUT", 0.2)
+
+    def hang(req, timeout):
+        _t.sleep(2)  # as a DNS lookup that ignores the socket timeout
+        raise OSError("late")
+    monkeypatch.setattr(mod.urllib.request, "urlopen", hang)
+    start = _t.monotonic()
+    assert mod.current_skills_state(URL) is None
+    assert _t.monotonic() - start < 1.0
 
 
 def test_gate_never_connects_to_the_server_for_a_skill():
