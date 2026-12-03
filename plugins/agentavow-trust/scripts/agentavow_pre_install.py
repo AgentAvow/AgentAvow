@@ -933,7 +933,8 @@ def _own_dir() -> pathlib.Path:
 # relative word (`agentavow/`, `agentavow`, a glob like `*`) reaches the folder. Words in
 # prose (allowed, scanned, the name AgentAvow in a status note) never count on their
 # own; no string match can catch every disguise.
-_NAMED_FILE = re.compile(r"allowed[-_]?servers|allow\.key|allow[-_]line|scanned\.json|gate[-_]denied")
+_NAMED_FILE = re.compile(
+    r"allowed[-_]?servers|allow\.key|allow[-_]line|scanned\.json|gate[-_]denied")
 _OWN_FILE_NAMES = ("allowed-servers.txt", "allow.key", "scanned.json", "gate-denied.json")
 _STANDALONE = re.compile(r"(?<![\w.@-])agentavow(?![\w.-])")
 # The bare name used as a path piece (`agentavow/...`) once quotes are stripped, or as a
