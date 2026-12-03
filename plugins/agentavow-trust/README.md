@@ -1,6 +1,7 @@
 # AgentAvow Trust
 
-Automatically checks your MCP servers and packages before Claude uses them.
+Automatically checks MCP servers and the skills they ship, and your packages, before Claude
+uses them.
 
 **What you'll see.** Install the plugin and start a session. Claude's first reply opens with
 one line, for example: "AgentAvow pre-check: checked 8 MCP servers — 5 Safe, 2 Review, 1
@@ -40,6 +41,7 @@ Scanning is free and needs no account.
 | Package installs | When Claude runs `npm`/`pnpm`/`yarn`/`bun` add or install, `pip`/`python -m pip` install, `uv add`, `uv pip install`, `pipx install` or `poetry add` with named packages (up to 5 per command; with more, it asks first and names the ones it did not check), each is checked against its stored grade. Safe to connect: silent, unless part of the package could not be read (a file past the read cap or past the unpack budget), which gets one quiet note. Deprecated by its maintainer: a one-line note that it is deprecated (not a security finding). Review before you connect: a one-line note and the install proceeds. Do not connect: Claude Code asks you first. Lockfile installs (`npm install`, `npm ci`, `uv sync`), requirements files, local paths and repository or URL installs are left alone; a package AgentAvow could not grade (not found, not scannable, or the service is busy) gets a one-line "not checked" note; an offline or slow check stays silent. The next session start mentions once how many installs were checked. Turn it off with `AGENTAVOW_INSTALL_CHECKS=off`. | Claude Code, Cowork |
 | SessionStart hook | At the start of a session, grades each MCP server this session can use (user scope, this project, and the servers your installed plugins bring) that it has not seen before, and the project's direct dependencies: package.json `dependencies` (or `devDependencies` when there are none), requirements.txt, pyproject `[project].dependencies`, and Cargo.toml `[dependencies]` (Rust crates). In a workspace root with no manifest of its own, it reads the manifests one folder down (up to 5 sub-projects; never in your home folder). Up to 8 dependencies per start, re-graded only when the declared version changes; `AGENTAVOW_PRECHECK_DEPS=off` turns the dependency pass off. A server whose check has no answer within the start's time limit (a first scan can take a minute or more) is named as still being checked and asked about again at the next start until its answer shows (at most 5 starts or 24 hours; then it is reported once as "not checked: check timed out" and checked again in a week). Servers for other projects are counted and graded when you open them. Claude opens its first reply with a one-line summary (how many Safe / Review / Don't connect, the one needing attention), and keeps one line per server and dependency for when you ask. Dependencies are already installed: their answer is advice, never a stop. | Claude Code, Cowork |
 | PreToolUse gate | Before each MCP tool call, checks the answer on file for that server. Stops a call to a server whose answer is "Do not connect" (and, as before, one in the blocked tier), unless you allowed that one server; asks before a tool whose definition changed since it was scanned. "Review before you connect" never prompts. | Claude Code, Cowork |
+| Skills an MCP server ships | MCP servers can ship skills (Skills over MCP, named `<server>:<skill>`). The session-start line for a server that is not Safe, or whose skills have a finding, says how many skills it ships and the top finding in them. Before Claude loads one of those skills, the gate checks the server's answer on file, exactly as it does for the server's tools: a server that reads Do not connect is already connected, so its skills are stopped too (unless you allowed that server), and Safe to connect and Review before you connect load as usual. If the server's skills changed since AgentAvow checked them ("this server's skills changed since it was checked"), it asks before the skill loads: when the grade saw no skills and one is now called, or when AgentAvow's current signed scan of the server shows a different skill manifest than the one on file. The gate never connects to the server for this; it asks AgentAvow's scan API, and if that can't be reached the skill loads as usual. Your own skills, project skills and plugin skills are never gated. A skill you type yourself as `/<server>:<skill>` loads without a tool call, so the gate does not see it. | Claude Code |
 
 When a server, package or dependency is pinned to an exact version (`npx -y name@1.2.3`,
 `npm install name@1.2.3`, `pip install name==1.2.3`, `uvx name@1.2.3`, `uvx --from
@@ -162,7 +164,8 @@ Settings, all optional, read from the environment and never sent anywhere:
   below that tier's floor. `off` never denies, not even on "Do not connect"; a changed
   definition still asks.
 - `AGENTAVOW_GATE_RECHECK_SECONDS` (default `900`). How often a remote server's
-  `tools/list` is re-fetched to check for a changed definition.
+  `tools/list` is re-fetched to check for a changed definition, and how often
+  AgentAvow's current scan is asked about a server's skills.
 - `AGENTAVOW_GATE=off` turns the gate off. Uninstalling the plugin removes it.
 
 ## Try it
@@ -267,7 +270,7 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.46", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.49", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
@@ -303,8 +306,11 @@ environment. **It sends** one short `initialize` + `tools/list` exchange to that
 server, over the URL in your config (`user:password@` and `#fragment` removed), with
 the configured `Authorization` header if there is one, as Claude Code itself does when
 it connects. A header that still holds a `${...}` placeholder is not expanded and not
-sent. Nothing goes to AgentAvow, and the header is never written to the cache or
-printed. The gate writes the digests it last saw to the same cache file; the graded
+sent. The header is never written to the cache or printed, and never goes to
+AgentAvow. Before a skill from a graded server loads, at most once per recheck window,
+the gate sends AgentAvow one GET to its public scan API with that server's URL (the URL
+the session-start check already sends) and no install ID, to read AgentAvow's current
+signed scan of the server's skills. The gate writes the digests it last saw to the same cache file; the graded
 digests are never overwritten by it. It never writes the allow list. The first time it
 stops a server it creates `~/.cache/agentavow/allow.key`, a random key readable only by
 you that the confirmation codes come from; the key never leaves your machine. Run by

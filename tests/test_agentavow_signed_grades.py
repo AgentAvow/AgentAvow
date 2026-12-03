@@ -1,4 +1,4 @@
-"""Plugin 0.1.46: a stored grade is trusted only when its signed attestation verifies.
+"""Plugin 0.1.49: a stored grade is trusted only when its signed attestation verifies.
 
 The hooks keep the scan service's compact JWS beside each grade and verify it offline
 (vendored verify-only Ed25519, RFC 8032) against a pinned key before they act on it.

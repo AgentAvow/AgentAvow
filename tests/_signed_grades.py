@@ -1,4 +1,4 @@
-"""Test-only signing for the plugin's signed grades (plugin 0.1.46).
+"""Test-only signing for the plugin's signed grades (plugin 0.1.49).
 
 The hooks trust a stored grade only when its ``jws`` verifies against a pinned public
 key (``_SIGNING_KEYS`` in agentavow_precheck.py / agentavow_pretool_gate.py). Tests sign
