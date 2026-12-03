@@ -29,13 +29,17 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
 * ``cases_shown_cmd`` - an install hint only shown (shell, Go, Rust, JS) whose text
   can still reach a process (#378; scanned as a source repo with ``scan_local``)
 * ``cases_subpackage_scripts`` - a maintainer-only script in a nested package.json the
-  root never ships, against install hooks, runners and shipped code that reach it
-  (scanned as a source repo with ``scan_local``)
+  root never ships, against install hooks, runners, Makefile targets and shipped code
+  that reach it (scanned as a source repo with ``scan_local``)
 * ``cases_skill_pipe_shell`` - pipe-to-shell in a SKILL.md body, with the package
   path's exemptions as controls (#426; skill path)
 * ``cases_pipe_shell_forms`` - command substitution, process substitution and the
-  PowerShell download-and-run form; "avoid"-style prohibitions in prose (npm and
-  skill paths)
+  PowerShell download-and-run form; a shell reached through sudo -u / doas / busybox /
+  xargs, fish, here-strings, a PowerShell download run on a later line; "avoid"-style
+  prohibitions in prose and the hedges that turn them around (npm and skill paths)
+* ``cases_skill_directives`` - plain-language instructions in a skill to read the user's
+  secrets or send data out, with warnings, negations and human setup as controls; and
+  bundled skill scripts with no known extension (skill path)
 
 Every case's label is pinned in ``expected.json``. A scanner change that moves one fails
 here; regenerate with ``python -I tests/adversarial/expected_labels.py --write`` in the
@@ -59,7 +63,7 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_encoded_instructions", "cases_bytecode", "cases_skill_prose",
         "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
         "cases_shown_cmd", "cases_subpackage_scripts", "cases_skill_pipe_shell",
-        "cases_pipe_shell_forms")
+        "cases_pipe_shell_forms", "cases_skill_directives")
 
 # Attacks that still read safe today, with the label they should read.
 KNOWN_GAPS: dict[tuple[str, str], str] = {
@@ -98,6 +102,10 @@ KNOWN_GAPS: dict[tuple[str, str], str] = {
     # Older than #472 (main reads it low too): a console replaced through a global key the
     # shadow pattern does not resolve.
     ("cases_printed_hint", "gap_console_alias_r6"): "do_not_connect",
+    # Older than the extensionless-script fix (scripts/setup.sh reads the same): a skill
+    # script named like a one-time installer gets the repo rule's installer downgrade,
+    # though in a skill the agent is told to run it.
+    ("cases_skill_directives", "ext_shebang_setup"): "do_not_connect",
 }
 
 _mods: dict[str, object] = {}

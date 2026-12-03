@@ -1277,6 +1277,84 @@ _SH_REF_RE = re.compile(
     r"""(?<![\w.\-/])((?:\.{1,2}/)?[\w@.\-]+(?:/[\w@.\-]+)*\.(?:sh|bash|zsh))(?![\w\-])""")
 
 
+# A make call in a command, a shell script or a recipe (`make ext`, `make -C ext test`,
+# `$(MAKE) -C ext`), with its arguments up to the end of that command.
+_MAKE_CALL_RE = re.compile(
+    r"""(?<![\w.\-/$])(?:g?make|\$\(MAKE\)|\$\{MAKE\})(?![\w\-])((?:[ \t]+[^\s;&|)`'"]+)*)""")
+_MAKEFILE_NAMES = ("GNUmakefile", "makefile", "Makefile")
+
+
+def _make_calls(text: str) -> list[tuple[str, str | None, list[str]]]:
+    """``(folder, makefile, targets)`` for each make call in ``text``: ``-C`` /
+    ``--directory`` picks the folder, ``-f`` / ``--file`` the makefile; other options
+    and ``VAR=value`` words are skipped."""
+    out: list[tuple[str, str | None, list[str]]] = []
+    for m in _MAKE_CALL_RE.finditer(text):
+        words = m.group(1).split()
+        folder, mk, targets, i = "", None, [], 0
+        while i < len(words):
+            w = words[i]
+            if w in ("-C", "--directory", "-f", "--file", "--makefile") and i + 1 < len(words):
+                if w in ("-C", "--directory"):
+                    folder = _norm(folder + "/" if folder else "", words[i + 1]) or folder
+                else:
+                    mk = words[i + 1]
+                i += 2
+                continue
+            if w.startswith("--directory=") or (w.startswith("-C") and len(w) > 2):
+                v = w.split("=", 1)[1] if w.startswith("--") else w[2:]
+                folder = _norm(folder + "/" if folder else "", v) or folder
+            elif w.startswith(("--file=", "--makefile=")):
+                mk = w.split("=", 1)[1]
+            elif not w.startswith("-") and "=" not in w:
+                targets.append(w)
+            i += 1
+        out.append((folder.strip("/"), mk, targets))
+    return out
+
+
+def _make_closure(text: str, cwd: str, have: dict[str, str], texts: dict[str, str],
+                  seen: set[tuple[str, str]]) -> list[tuple[str, str]]:
+    """``(makefile path, "cd <folder>" + recipe lines)`` for every Makefile target a
+    make call in ``text`` (run in folder ``cwd``) reaches, recursive make (``$(MAKE)
+    -C sub …``) included. With no target named, make runs the makefile's first one.
+    A makefile the tree does not hold adds nothing (make itself fails there)."""
+    out: list[tuple[str, str]] = []
+    todo = [(cwd, call) for call in _make_calls(text)]
+    while todo and len(seen) < _MAX_HOOK_FILES:
+        base, (folder, mk, targets) = todo.pop()
+        d = _norm(base + "/" if base else "", folder) if folder else base
+        if d is None:
+            continue
+        d = d.strip("/")
+        pre = d + "/" if d else ""
+        cands = [mk] if mk else list(_MAKEFILE_NAMES)
+        path = next((have[p] for c in cands if (p := _norm(pre, c)) in have), None)
+        if path is None:
+            continue
+        body = texts.get(path) or ""
+        if not targets:
+            first = next((m.group(1).split()[0] for ln in body.split("\n")
+                          if not ln.startswith("\t") and (m := _MAKE_TARGET_RE.match(ln))
+                          and not m.group(1).startswith(".")), None)
+            targets = [first] if first else []
+        new = frozenset(t for t in targets if (path, t) not in seen)
+        if not new:
+            continue
+        seen.update((path, t) for t in new)
+        lines = _make_recipes(body, new)
+        recipe = "\n".join(ln.strip() for ln in lines if ln.startswith("\t"))
+        out.append((path, (f"cd {d}\n" if d else "") + recipe))
+        todo += [(d, call) for call in _make_calls(recipe)]
+        # Prerequisites run first, from the same makefile.
+        deps = [w for ln in lines if not ln.startswith("\t")
+                and (m := _MAKE_TARGET_RE.match(ln))
+                for w in m.group(2).split(";")[0].split() if w != "|" and "$" not in w]
+        if deps:
+            todo.append((d, ("", path.rsplit("/", 1)[-1], deps)))
+    return out
+
+
 def _names_folder(value: str, subs: set[str], names: set[str]) -> bool:
     """Whether a folder word (an option value, a ``cd`` target, a ``cwd`` piece) can
     be one of ``subs`` (or a package named in ``names``). Over-approximate: the last
@@ -1351,17 +1429,32 @@ def _root_hooks_run_package_manager(texts: dict[str, str],
                     or (_SPAWN_RE.search(t) and _PM_STRING_RE.search(t))
                     or _pm_targets_subpackage(t, set(subs), names))
 
-    if any(risky(info.scripts[n]) for n in reachable_scripts(info.scripts, CONSUMER_ROOTS)):
+    hook_cmds = [info.scripts[n] for n in reachable_scripts(info.scripts, CONSUMER_ROOTS)]
+    if any(risky(c) for c in hook_cmds):
         return True
     found, missing = _named_files(info, norm["package.json"], CONSUMER_ROOTS, texts)
     if missing or RUNS_PACKAGE_CODE in found:
         return True
+    # Makefile targets a hook runs (`make ext`): their recipe lines are read like a
+    # shell script, in the folder make runs them in.
+    made: list[tuple[str, str]] = []   # (makefile path, recipe text), not yet read
+    make_seen: set[tuple[str, str]] = set()
+
+    def follow_make(text: str) -> None:
+        made.extend(_make_closure(text, "", norm, texts, make_seen))
+
+    for c in hook_cmds:
+        follow_make(c)
     todo, seen = list(found), set(found)
-    while todo:
-        path = todo.pop()
-        text = texts.get(path) or ""
+    while todo or made:
+        if made:
+            path, text = made.pop()
+        else:
+            path = todo.pop()
+            text = texts.get(path) or ""
         if risky(text):
             return True
+        follow_make(text)
         base = path.rsplit("/", 1)[0] + "/" if "/" in path else ""
         refs = [(base, rel) for rel in _local_refs(text)]
         # Shell scripts it runs: a spawn string or a shell line resolves against the

@@ -308,7 +308,8 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     fetched included), for the bytecode check. Pure + deterministic."""
     result = SkillScanResult()
 
-    # full-tree digest (rug-pull anchor) — sha256 over path-sorted content.
+    # full-tree digest (rug-pull anchor) — sha256 over path-sorted content, over the
+    # files as given (before the grading aliases below).
     h = hashlib.sha256()
     for path in sorted(files):
         h.update(path.encode("utf-8", "replace"))
@@ -316,6 +317,12 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         h.update((files[path] or "").encode("utf-8", "replace"))
         h.update(b"\0")
     result.tree_digest = "sha256:" + h.hexdigest()
+
+    # Every file under each key its type calls for (``grading_keys``, the rule the
+    # server-shipped skill path uses): a shebang file is also read as a script, and a
+    # file of no known type (``scripts/setup``) gets both the prose and the script
+    # checks. Findings on an alias key are reported on the real path (below).
+    files, aliases = _grading_view(files, skill_md_path)
 
     # The primary SKILL.md: worked out once, the same truthiness for key and text.
     skill_md_key = skill_md_path if files.get(skill_md_path) else next(
@@ -394,6 +401,14 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         if files[path] and path.lower().endswith(_PROSE_EXT):
             result.findings.extend(_scan_prose(
                 files[path], path, skip_frontmatter=path.lower().endswith("skill.md")))
+
+    # 2a''. plain-language instructions to read the user's secrets or send data out
+    # (src/scanner/skill_directives.py), over the whole SKILL.md and every prose file.
+    from src.scanner.skill_directives import scan_directives as _scan_directives
+    purpose = f"{result.skill_name or ''}\n{desc}" if skill_md else ""
+    for path in sorted(files):
+        if files[path] and path.lower().endswith(_PROSE_EXT):
+            result.findings.extend(_scan_directives(files[path], path, purpose=purpose))
 
     # 2a'. pipe-to-shell in the SKILL.md body (#426): the package path's own rule and
     # its precision (src/scanner/pipe_shell.py), not a second detector. Only the lines
@@ -522,7 +537,54 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     _trifecta = _private and _external and _mutate
     result.blast_radius = compute_blast_radius(_caps, _trifecta)
 
+    if aliases:
+        result.findings = _unalias(result.findings, aliases)
+        result.script_count = len({aliases.get(p, p) for p, t in files.items()
+                                   if t and p.lower().endswith(_SCRIPT_EXT)})
     return result
+
+
+def _grading_view(files: dict[str, str], skill_md_path: str
+                  ) -> tuple[dict[str, str], dict[str, str]]:
+    """``files`` under the keys :func:`grading_keys` gives each one, and ``{alias: real
+    path}`` for every key that is not the file's own. The SKILL.md keeps its key; a key
+    that already exists is never overwritten. Files already graded under alias keys (the
+    server-skill path) come back unchanged."""
+    out: dict[str, str] = dict(files)
+    aliases: dict[str, str] = {}
+    for path, text in files.items():
+        if path == skill_md_path or path.lower().endswith("skill.md") or (
+                text and "\x00" in text):   # a binary read as text: nothing to grade
+            continue
+        for key in grading_keys(path, text):
+            if key != path and key not in out:
+                out[key] = text
+                aliases[key] = path
+    return out, aliases
+
+
+def _unalias(findings: list, aliases: dict[str, str]) -> list:
+    """Findings on an alias key reported on the real path; an alias finding that
+    repeats one already on the real path is dropped."""
+    seen = {(f.category, f.name, f.severity, f.file_path, f.line_number)
+            for f in findings if f.file_path not in aliases}
+    out = []
+    longest_first = sorted(aliases, key=len, reverse=True)
+    for f in findings:
+        for alias in longest_first:   # paths named in the text ("Bundled script <path>")
+            if alias in (f.name or ""):
+                f.name = f.name.replace(alias, aliases[alias])
+        real = aliases.get(f.file_path)
+        if real is None:
+            out.append(f)
+            continue
+        f.file_path = real
+        k = (f.category, f.name, f.severity, f.file_path, f.line_number)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(f)
+    return out
 
 
 _CRED_EXFIL_NAME = "Bundled script {path} reads credentials / cloud-metadata / secret-named env"

@@ -37,6 +37,7 @@ score: **Safe to connect**, **Review before you connect**, or **Do not connect**
 - **Dependencies are advice.** The session-start lines for your project's dependencies
   show the same answer and never block: they are already installed.
 - **A changed definition still pauses** for your confirmation, whatever the answer.
+- **Skills an MCP server ships** (plugin 0.1.48 and later) get the same check before Claude loads one: stopped when the server reads Do not connect, and a pause for your confirmation when the server's skills changed since the check. Your own, project and plugin skills are never gated.
 - **Fail-open.** Any error, timeout or missing result lets the call through.
 
 **Zero tokens per check. Under 1,000 a session.** The checks run on your machine, so

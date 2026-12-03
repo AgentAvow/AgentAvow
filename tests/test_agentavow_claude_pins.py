@@ -27,6 +27,8 @@ import sys
 import tempfile
 import urllib.error
 
+from tests._signed_grades import pin_test_key, signed_answer
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "plugins" / "agentavow-trust" / "scripts"
 FIXTURE = ROOT / "tests" / "fixtures" / "agentavow_claude_pins.json"
@@ -80,12 +82,18 @@ def _answers(digest_v1: str) -> dict:
     }
 
 
-def _fake_fetch(answers: dict):
+def _fake_fetch(answers: dict, pc=None):
+    """Canned answers; with ``pc`` each graded answer carries a TEST-key attestation and
+    ``pc`` pins that key, as the live service signs every answer."""
+    if pc is not None:
+        pin_test_key(pc)
+
     def fetch(path: str, params: dict) -> dict:
         key = f"mcp:{params.get('endpoint')}" if path == "/mcp" else path
         if key not in answers:
             raise urllib.error.URLError("offline in this test")
-        return json.loads(json.dumps(answers[key]))
+        data = json.loads(json.dumps(answers[key]))
+        return signed_answer(pc, path, params, data) if pc is not None else data
     return fetch
 
 
@@ -137,7 +145,7 @@ class _Session:
 
     def _precheck(self):
         pc = _load("pins_precheck", SCRIPTS / "agentavow_precheck.py")
-        pc._fetch = _fake_fetch(self.answers)
+        pc._fetch = _fake_fetch(self.answers, pc)
         pc._start_active = lambda: None
         return pc
 
@@ -155,6 +163,7 @@ class _Session:
         with _env(self.home, self.env):
             gate = _load("pins_gate", SCRIPTS / "agentavow_pretool_gate.py")
             gate.fetch_tools = lambda url, auth, deadline: json.loads(json.dumps(self.served))
+            pin_test_key(gate)
             cwd = os.getcwd()
             os.chdir(self.project)
             try:
@@ -169,7 +178,7 @@ class _Session:
 
             def patched():
                 pc = real()
-                pc._fetch = _fake_fetch(self.answers)
+                pc._fetch = _fake_fetch(self.answers, pc)
                 return pc
             mod._precheck = patched
             return _call(mod.main, payload)

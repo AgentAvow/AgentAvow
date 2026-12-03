@@ -71,10 +71,15 @@ def test_codex_doc_is_wired() -> None:
     assert "{ slug: 'codex'," in docs
     router = (ROOT / "src" / "api" / "docs_content_router.py").read_text()
     assert '("codex", "Use AgentAvow in Codex")' in router
-    for f in ("pages/Get.tsx", "lib/agentavowPaths.ts"):
-        src = (WEB / f).read_text()
-        codex_row = src[src.index("'Codex'"):][:400]
-        assert "/rebrand/docs/codex'" in codex_row, f
+    src = (WEB / "lib" / "agentavowPaths.ts").read_text()
+    codex_row = src[src.index("'Codex'"):][:400]
+    assert "/rebrand/docs/codex'" in codex_row
+    # /get's Codex row leads to the /codex landing page (which links the setup guide),
+    # as a full page load like its Claude Code row (2026-12-03).
+    get = (WEB / "pages" / "Get.tsx").read_text()
+    codex_row = get[get.index("{ name: 'Codex'"):][:400]
+    assert "href: '/rebrand/codex' }" in codex_row
+    assert "href === '/rebrand/claude-code' || href === '/rebrand/codex') return <a href={rp(href)}" in get
 
 
 def test_codex_doc_skill_paths_exist() -> None:
