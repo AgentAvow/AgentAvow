@@ -454,7 +454,7 @@ def test_api_dict_signed_payload_and_response_carry_gaps():
 
     data = _scan_result_to_dict(_result_with_gaps())
     assert data["coverage_gaps"] == {"oversized_files": 2}
-    payload = _build_scan_payload("o/r", data)
+    payload = _build_scan_payload("o/r", data, behavioral=None)
     assert payload["scan"]["coverageGaps"] == {"oversized_files": 2}
     resp = _package_response("o/r", data, "jws", False)
     assert resp.not_checked == ["2 files over 500 KB were not fully read"]
@@ -464,7 +464,7 @@ def test_api_dict_signed_payload_and_response_carry_gaps():
     # nothing missed: no signed key, empty note list
     data2 = _scan_result_to_dict(scanmod.ScanResult(repo="o/r", stars=0, description="",
                                                    framework=""))
-    assert "coverageGaps" not in _build_scan_payload("o/r", data2)["scan"]
+    assert "coverageGaps" not in _build_scan_payload("o/r", data2, behavioral=None)["scan"]
 
 
 @pytest.mark.parametrize("style,word", [("card", ">partial scan<"),
