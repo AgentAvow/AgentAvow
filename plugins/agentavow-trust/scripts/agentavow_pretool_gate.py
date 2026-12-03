@@ -32,13 +32,14 @@ server in ~/.cache/agentavow/scanned.json and decides:
             outputSchema, annotations, numbers read as JSON.parse reads them;
             SHA-256). No call to AgentAvow is made. A definition holding text the
             digest cannot carry also asks: its digest proves nothing.
-  • ask   — a skill the server ships (the Skill tool, `<server>:<skill>`): when the
-            server reads Do not connect (unless the person allowed that server), and
-            when the server's skills changed since AgentAvow checked them (the served
-            skills/list re-hashed into the signed scan.skillManifestDigest,
-            agentavow.mcp-skill-manifest.v1, compared with the one on file). Safe and
-            Review pass. Local, user, project and plugin skills (AgentAvow's own
-            included) are never gated.
+  • deny / ask for a skill the server ships (the Skill tool, `<server>:<skill>`): the
+            server's answer applies as it does to its tools (Do not connect or the
+            blocked tier denies, unless the person allowed that server; Safe and
+            Review pass). It asks when the server's skills changed since AgentAvow
+            checked them: the grade saw no skills and one is now called, or
+            AgentAvow's current signed scan.skillManifestDigest differs from the one
+            on file. Local, user, project and plugin skills (AgentAvow's own included)
+            are never gated.
   • allow — everything else: an unknown server, no grade on file, a stdio server
             (verdict-only; it serves no definition to re-fetch), any network error
             or timeout, any definition the gate cannot hash.
@@ -59,8 +60,12 @@ What leaves your machine: for a remote server with a grade on file, one short
 `initialize` + `tools/list` exchange with THAT server, over the URL in your config
 (user:password@ and #fragment removed). If the config has an Authorization header
 for that server, it is sent to that server only, as Claude Code itself would; it is
-never written to the cache or printed. Nothing is sent to AgentAvow, so the
-install ID the other two hooks send (see agentavow_precheck.py) is never sent from here.
+never written to the cache or printed. Before a skill from a server whose grade has a
+skill manifest digest loads, at most once per recheck window, one GET to AgentAvow's
+public scan API with that server's URL (the URL the pre-check already sends) asks for
+AgentAvow's current signed scan of it; the gate never connects to the server for a
+skill. The install ID the other two hooks send (see agentavow_precheck.py) is never
+sent from here.
 
 Design guarantees (deliberate):
   • FAIL-OPEN — any error, timeout, or unexpected shape means allow, silently.
@@ -913,23 +918,21 @@ def drift_decision(name: str, record: dict, cfg: dict | None, tool: str,
 # `<server>:<skill>` (`<server>` spelled as in `mcp__<server>__<tool>`, so a
 # plugin-bundled server is `plugin_<plugin>_<server>`). PreToolUse fires for the Skill
 # tool when Claude calls it (a skill the person types as /<server>:<skill> loads
-# without a tool call). The gate applies the server's answer on file: Do not connect
-# asks before the skill loads (unless the person allowed that server), Safe and Review
-# pass, and a server whose skills changed since AgentAvow checked them asks. Skills
-# that are not a known MCP server's (local, user, project, plugin skills, AgentAvow's
-# own) are never gated.
+# without a tool call). A skill comes from a server that is already connected, so the
+# server's answer on file applies exactly as it does to the server's tools: Do not
+# connect (or the blocked tier) stops the skill unless the person allowed that server;
+# Safe and Review pass. A server whose skills changed since AgentAvow checked them
+# asks. Skills that are not a known MCP server's (local, user, project, plugin skills,
+# AgentAvow's own) are never gated. The gate never connects to the MCP server for this.
 
 SKILL_TOOL = "Skill"
 OWN_PLUGIN = "agentavow-trust"
-SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
-# The signed skill digests, exactly as the attestation signs them
-# (src/scanner/mcp_skills.py: scan.skillDigests / scan.skillManifestDigest).
-SKILL_PROFILE = "agentavow.mcp-skill-manifest.v1"
-_SKILL_DIGEST_FIELDS = ("uri", "name", "title", "description", "frontmatter")
-_SKILL_RESOURCE_FIELDS = ("uri", "digest", "size")
-_MAX_SKILL_DIGESTS = 500
-_SKILL_OVERFLOW_KEY = "skills:overflow"
-_MAX_SKILL_PAGES = 20  # the issuer's page cap; a longer list is not compared
+# AgentAvow's public scan API (the one the session-start pre-check uses). The skill
+# drift check asks it for its current, signed scan of the server: `wait=0` answers at
+# once from AgentAvow's cache, or 202 while a fresh scan runs (then nothing is compared).
+API = "https://agentavow.com/api/v1/public/scan"
+SKILL_API_TIMEOUT = 3.0
+NO_SKILLS = "none"  # the grade read the server's skills and it shipped none
 
 
 def parse_skill_name(tool_input: object) -> tuple[str, str] | None:
@@ -957,189 +960,74 @@ def _installed_plugin_names() -> set[str]:
         return set()
 
 
-def _skill_key(uri: str) -> str:
-    """`skill:<uri>`, encoded exactly as tool keys are."""
-    return "skill:" + tool_key(uri)[len("tool:"):]
-
-
-def _utf16(s: str) -> bytes:
-    return s.encode("utf-16-be", "surrogatepass")
-
-
-def skill_digest(entry: dict) -> str:
-    """`sha256:<hex>` over JCS({"profile": SKILL_PROFILE, "skill": body}) for one
-    skills/list entry, as src.scanner.mcp_skills.skill_definition_digest signs it."""
-    body: dict = {f: entry[f] for f in _SKILL_DIGEST_FIELDS if entry.get(f) is not None}
-    res = entry.get("resources")
-    if res == "dynamic":
-        body["resources"] = "dynamic"
-    elif isinstance(res, list):
-        items = []
-        for r in res:
-            if isinstance(r, str):
-                items.append({"uri": r})
-            elif isinstance(r, dict) and isinstance(r.get("uri"), str):
-                items.append({f: r[f] for f in _SKILL_RESOURCE_FIELDS if r.get(f) is not None})
-
-        def order(item: dict) -> tuple[bytes, bytes]:
-            try:
-                text = jcs(_ijson(item))
-            except Exception:
-                text = json.dumps(item, sort_keys=True, default=str)
-            return _utf16(item["uri"]), _utf16(text)
-
-        body["resources"] = sorted(items, key=order)
+def current_skills_state(server_id: str) -> str | None:
+    """The server's skills as AgentAvow's current signed scan of it has them: the
+    scan.skillManifestDigest, NO_SKILLS, or None when unknown (no answer yet, an error,
+    a timeout, a list the scan could not read). One GET to AgentAvow with the server's
+    URL, the same URL the pre-check sends; no install ID. Never raises."""
     try:
-        return _sha256(jcs({"profile": SKILL_PROFILE, "skill": _ijson(body)}))
-    except Exception:
-        pass
-    try:
-        text = SKILL_PROFILE + ".noncanonical\n" + json.dumps(
-            body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
-        return "sha256:" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
-    except Exception:
-        return _sha256(SKILL_PROFILE + ".unhashable")
-
-
-def skill_manifest_digest(skills: list) -> str | None:
-    """The signed scan.skillManifestDigest for a served skills/list; None when the
-    server lists no skills."""
-    by_key: dict[str, list[str]] = {}
-    for e in skills:
-        if isinstance(e, dict) and isinstance(e.get("uri"), str):
-            by_key.setdefault(_skill_key(e["uri"]), []).append(skill_digest(e))
-    digests = {k: ds[0] if len(ds) == 1 else _sha256(
-        SKILL_PROFILE + ".duplicates\n" + "\n".join(sorted(ds))) for k, ds in by_key.items()}
-    if not digests:
-        return None
-    if len(digests) > _MAX_SKILL_DIGESTS:
-        keys = sorted(digests, key=_utf16)
-        kept = {k: digests[k] for k in keys[:_MAX_SKILL_DIGESTS]}
-        kept[_SKILL_OVERFLOW_KEY] = _sha256(
-            SKILL_PROFILE + ".overflow\n"
-            + "\n".join(f"{k}={digests[k]}" for k in keys[_MAX_SKILL_DIGESTS:]))
-        digests = kept
-    return _sha256(jcs({"profile": SKILL_PROFILE, "skills": digests}))
-
-
-def _declares_skills(capabilities: object) -> bool:
-    if not isinstance(capabilities, dict):
-        return False
-    for key in ("extensions", "experimental"):
-        ext = capabilities.get(key)
-        if isinstance(ext, dict) and (isinstance(ext.get(SKILLS_EXTENSION), dict)
-                                      or ext.get(SKILLS_EXTENSION) is True):
-            return True
-    return False
-
-
-def fetch_skills(url: str, auth: str | None, deadline: float) -> list | None:
-    """initialize -> notifications/initialized -> skills/list (every page) against the
-    server, with the same handshake the issuer's scan uses. [] when the server does not
-    declare the skills extension; None on any failure or a list longer than the
-    issuer reads. Never raises."""
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "User-Agent": _user_agent(),
-    }
-    if auth:
-        headers["Authorization"] = auth
-
-    def post(body: dict, want_id: int | None) -> tuple[dict | None, dict]:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.2:
-            raise TimeoutError
-        req = urllib.request.Request(
-            url, data=json.dumps(body).encode(), headers=headers, method="POST")
-        with urllib.request.urlopen(  # noqa: S310 (https only, user-configured server)
-                req, timeout=min(REQUEST_TIMEOUT, remaining)) as resp:
-            if want_id is None:
-                return None, dict(resp.headers)
-            return _read_rpc(resp, want_id), dict(resp.headers)
-
-    try:
-        init, resp_headers = post({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-                       "clientInfo": {"name": "agentavow-gate", "version": __version__}},
-        }, 1)
-        result = (init or {}).get("result")
-        if not isinstance(result, dict):
-            return None
-        if not _declares_skills(result.get("capabilities")):
-            return []
-        session = next((v for k, v in resp_headers.items()
-                        if k.lower() == "mcp-session-id"), None)
-        if session:
-            headers["Mcp-Session-Id"] = session
-        headers["MCP-Protocol-Version"] = "2025-06-18"
-        try:
-            post({"jsonrpc": "2.0", "method": "notifications/initialized"}, None)
-        except Exception:
-            pass
-        skills: list = []
-        cursor = None
-        for page in range(_MAX_SKILL_PAGES):
-            rid = 2 + page
-            listing, _ = post({"jsonrpc": "2.0", "id": rid, "method": "skills/list",
-                               "params": {"cursor": cursor} if cursor else {}}, rid)
-            res = (listing or {}).get("result")
-            if not isinstance(res, dict) or not isinstance(res.get("skills"), list):
+        url = f"{API}/mcp?" + urllib.parse.urlencode({"endpoint": server_id, "wait": "0"})
+        req = urllib.request.Request(url, headers={"User-Agent": _user_agent()})
+        with urllib.request.urlopen(req, timeout=SKILL_API_TIMEOUT) as resp:  # noqa: S310
+            if resp.status != 200:
                 return None
-            skills.extend(res["skills"])
-            nxt = res.get("nextCursor")
-            if not isinstance(nxt, str) or not nxt:
-                return skills
-            if nxt == cursor:
-                return None
-            cursor = nxt
-        return None  # more pages than the issuer reads: not comparable
+            data = json.loads(resp.read(4_000_000).decode("utf-8", "replace"))
+        return _precheck_module()._skills_state(data) if isinstance(data, dict) else None
     except Exception:
         return None
 
 
-def skill_drift_decision(name: str, record: dict, cfg: dict | None, full: str,
+def _mark_skills_drift(record: dict, cache: dict) -> None:
+    """Tell the next session start to re-grade this server (agentavow_precheck._drifted)."""
+    if record.get("skills_drift_seen") is not True:
+        record["skills_drift_seen"] = True
+        _save_cache(cache)
+
+
+def skill_drift_decision(name: str, record: dict, full: str,
                          cache: dict) -> tuple[str, str] | None:
-    """("ask", reason) when the server now serves skills whose signed manifest digest
-    differs from the one its grade signed (scan.skillManifestDigest); None to allow.
-    Refreshes `last_seen_skills` on the record (never the graded digest) at most once
-    per recheck window. A server the grade saw ship no skills has no digest to compare."""
-    approved = record.get("skill_manifest_digest")
-    if not isinstance(approved, str) or not approved:
+    """("ask", reason) when the server's skills changed since its grade; None to allow.
+    A grade that saw no skills (NO_SKILLS) is drift as soon as one of its skills is
+    called. A grade with a skill manifest digest is compared with AgentAvow's current
+    signed scan of the server, asked at most once per recheck window; no answer means
+    nothing to compare. A grade from before 0.1.48 has no skills state: nothing to do."""
+    approved = record.get("skills_state")
+    score = record.get("score")
+    report = record.get("report_url") or "https://agentavow.com/check"
+    if approved == NO_SKILLS:
+        _mark_skills_drift(record, cache)
+        return "ask", (f"AgentAvow: this server's skills changed since it was checked. "
+                       f"When AgentAvow checked MCP '{name}' ({score}/100) it shipped no "
+                       f"skills, so '{full}' asks before it loads. It is re-checked at your "
+                       f"next session start. Report: {report}")
+    if not isinstance(approved, str) or not approved.startswith("sha256:"):
         return None
     now = time.time()
-    seen = (record.get("last_seen_skills")
-            if isinstance(record.get("last_seen_skills"), dict) else {})
+    seen = record.get("last_api_skills") if isinstance(record.get("last_api_skills"), dict) \
+        else {}
     try:
         last_at = float(seen.get("at") or 0)
     except (TypeError, ValueError):
         last_at = 0.0
-    url = _call_url(_config_url(cfg) or "") if cfg else None
-    if url and now - last_at >= _recheck_seconds():
-        skills = fetch_skills(url, _authorization(cfg), time.monotonic() + BUDGET)
-        fresh: dict = {"at": now, "ok": skills is not None}
-        # Keep the last good observation when the fetch failed; back off either way.
-        fresh["manifest_digest"] = (skill_manifest_digest(skills) if skills is not None
-                                    else seen.get("manifest_digest"))
-        record["last_seen_skills"] = seen = fresh
+    if now - last_at >= _recheck_seconds():
+        state = current_skills_state(str(record.get("id") or ""))
+        # Keep the last answer when there is none now; back off for the window either way.
+        record["last_api_skills"] = seen = {"at": now, "state": state or seen.get("state")}
         _save_cache(cache)
-    live = seen.get("manifest_digest")
-    if not isinstance(live, str) or not live or live == approved:
+    live = seen.get("state")
+    if not isinstance(live, str) or live == approved:
         return None
-    score = record.get("score")
-    report = record.get("report_url") or "https://agentavow.com/check"
-    return "ask", (f"AgentAvow: this server's skills changed since it was checked. MCP "
-                   f"'{name}' ({score}/100) now serves skills that differ from the ones "
-                   f"AgentAvow checked, so '{full}' asks before it loads. It is re-checked "
-                   f"at your next session start. Report: {report}")
+    _mark_skills_drift(record, cache)
+    return "ask", (f"AgentAvow: this server's skills changed since it was checked. "
+                   f"AgentAvow's current check of MCP '{name}' ({score}/100) shows skills "
+                   f"that differ from the ones on file, so '{full}' asks before it loads. "
+                   f"It is re-checked at your next session start. Report: {report}")
 
 
 def decide_skill(payload: dict, cache: dict) -> tuple | None:
     """The gate's decision for one Skill tool call, or None to stay silent. Only a
     `<server>:<skill>` whose server has a grade on file is acted on, exactly as the
-    server's own tool calls are, except that Do not connect asks (the skill is
-    instructions for Claude, not a call to the server) rather than stops."""
+    server's own tool calls are."""
     parsed = parse_skill_name(payload.get("tool_input"))
     if not parsed:
         return None
@@ -1164,18 +1052,25 @@ def decide_skill(payload: dict, cache: dict) -> tuple | None:
         url = _config_url(cfg)
         if url is not None and _sanitize_url(url) != record.get("id"):
             return None  # the config points somewhere else now; the grade is for the old URL
-    if denies(record, _setting("AGENTAVOW_GATE_DENY_BELOW")) and not is_allowed(name, record):
-        report = record.get("report_url") or "https://agentavow.com/check"
-        tier = record.get("tier") or "blocked"
-        why = f" — {record['decision_reason']}" if record.get("decision_reason") else ""
-        return "ask", (f"AgentAvow: {DECISION_PHRASES['do_not_connect']}{why}. The skill "
-                       f"'{full}' comes from MCP '{name}', which scored "
-                       f"{record.get('score')}/100 (tier {tier}). AgentAvow asks before "
-                       "this skill loads, and stops calls to that server's tools unless "
-                       f"you allow that server. Report: {report}")
-    if record.get("kind") != "mcp":
-        return None
-    return skill_drift_decision(name, record, cfg, full, cache)
+    if denies(record, _setting("AGENTAVOW_GATE_DENY_BELOW")):
+        if not is_allowed(name, record):
+            report = record.get("report_url") or "https://agentavow.com/check"
+            tier = record.get("tier") or "blocked"
+            why = f" — {record['decision_reason']}" if record.get("decision_reason") else ""
+            # Never " · Certified" here: the mark only ever sits beside Safe to connect.
+            return ("deny", (f"AgentAvow: {DECISION_PHRASES['do_not_connect']}{why}. "
+                             f"MCP '{name}' scored {record.get('score')}/100 (tier {tier}); "
+                             f"its skill '{full}' was not loaded. Report: {report}\n"
+                             + allow_instructions(name)),
+                    allow_message(name, record))
+        allowed = True  # the person's own line; changed skills still ask
+    else:
+        allowed = False
+    result = skill_drift_decision(name, record, full, cache) \
+        if record.get("kind") == "mcp" else None
+    if allowed and result is None:
+        _note_allowed_once(cache, payload.get("session_id"), name)
+    return result
 
 
 def decide(payload: dict, cache: dict) -> tuple | None:

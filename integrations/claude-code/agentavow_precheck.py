@@ -1568,7 +1568,22 @@ def _skills_summary(data: dict) -> dict:
         "skill_findings": len(found),
         "skill_top_finding": top[:200],
         "skill_manifest_digest": digest if isinstance(digest, str) and digest else None,
+        "skills_state": _skills_state(data),
     }
+
+
+def _skills_state(data: dict) -> str | None:
+    """What a live MCP scan says about the server's skills, for drift: its signed
+    scan.skillManifestDigest; "none" when the scan read the server and it ships no
+    skills; None when the scan could not read the skill list (nothing to compare).
+    The gate reads AgentAvow's current scan through this same function."""
+    digest = data.get("skill_manifest_digest")
+    if isinstance(digest, str) and digest.startswith("sha256:"):
+        return digest
+    gaps = data.get("coverage_gaps") if isinstance(data.get("coverage_gaps"), dict) else {}
+    if gaps.get("skill_list_unread") or gaps.get("tool_list_unread"):
+        return None
+    return "none"
 
 
 def _skills_clause(r: dict) -> str:
@@ -1735,7 +1750,7 @@ def _record(target: dict, result: dict, now: float) -> dict:
         if target.get("version"):
             rec["version"] = target["version"]
         result = dict(result, tool_digests={}, tool_manifest_digest=None,  # not live-served
-                      skill_manifest_digest=None)
+                      skill_manifest_digest=None, skills_state=None)
     rec.update(result)
     return rec
 
@@ -1767,14 +1782,10 @@ def _drifted(entry: dict) -> bool:
 
 
 def _skills_drifted(entry: dict) -> bool:
-    """True when the gate saw this server serve skills whose signed manifest digest
-    differs from the one its grade signed."""
-    approved = entry.get("skill_manifest_digest")
-    seen = entry.get("last_seen_skills")
-    if not isinstance(approved, str) or not approved or not isinstance(seen, dict):
-        return False
-    live = seen.get("manifest_digest")
-    return isinstance(live, str) and bool(live) and live != approved
+    """True when the gate found this server's skills changed since its grade (a skill
+    called from a server graded with none, or AgentAvow's current signed skill manifest
+    digest differing from the one on file)."""
+    return entry.get("skills_drift_seen") is True
 
 
 def _install_source() -> str:

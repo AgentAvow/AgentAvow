@@ -3,7 +3,9 @@
 The session-start pre-check says how many skills a server ships and the top finding in
 them (only when the server is not Safe or its skills have a finding), and the PreToolUse
 gate checks a `<server>:<skill>` load through the Skill tool against the server's answer
-on file and its signed skill manifest digest (scan.skillManifestDigest).
+on file (exactly as the tool gate does) and against AgentAvow's current signed skill
+manifest digest (scan.skillManifestDigest). The gate never connects to the MCP server
+for a skill.
 """
 from __future__ import annotations
 
@@ -18,16 +20,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
 GATE = PLUGIN_DIR / "scripts" / "agentavow_pretool_gate.py"
 PRECHECK = PLUGIN_DIR / "scripts" / "agentavow_precheck.py"
-VECTORS = (ROOT / "docs" / "standards" / "skill-manifest-digest-vectors-v0"
-           / "skill-manifest-digest-v0-vectors.json")
 
 URL = "https://mcp.example.com/mcp"
 REPORT = "https://agentavow.com/check/mcp?endpoint=https%3A%2F%2Fmcp.example.com%2Fmcp"
-SKILLS_V1 = [{"uri": "skill://review/SKILL.md", "frontmatter": {"name": "review"},
-              "resources": [{"uri": "skill://review/SKILL.md",
-                             "digest": "sha256:" + "a" * 64, "size": 10}]}]
-SKILLS_V2 = [dict(SKILLS_V1[0], resources=[{"uri": "skill://review/SKILL.md",
-                                            "digest": "sha256:" + "b" * 64, "size": 12}])]
+DIGEST_V1 = "sha256:" + "a" * 64
+DIGEST_V2 = "sha256:" + "b" * 64
 
 
 def _load(path: pathlib.Path, name: str):
@@ -48,8 +45,9 @@ def gate(tmp_path, monkeypatch):
 
     def no_network(*a, **k):
         raise AssertionError("no network in this test")
-    monkeypatch.setattr(mod, "fetch_skills", no_network)
+    monkeypatch.setattr(mod, "current_skills_state", no_network)
     monkeypatch.setattr(mod, "fetch_tools", no_network)
+    monkeypatch.setattr(mod.urllib.request, "urlopen", no_network)
     return mod
 
 
@@ -133,28 +131,33 @@ def test_parse_skill_name_needs_an_object(gate):
 # ── the server's answer ──────────────────────────────────────────────────────
 
 
-def test_do_not_connect_server_skill_asks(gate, monkeypatch, capsys):
+def test_do_not_connect_server_skill_is_denied_like_its_tools(gate, monkeypatch, capsys):
     _cache(gate, {"docs": _dnc()})
-    out = _run(gate, monkeypatch, capsys, _skill_call("docs:pdf"))
-    decision, reason = _decision(out)
-    assert decision == "ask"
+    skill = _run(gate, monkeypatch, capsys, _skill_call("docs:pdf"))
+    decision, reason = _decision(skill)
+    assert decision == "deny"
     assert reason.startswith("AgentAvow: Do not connect — one critical finding")
-    assert "'docs:pdf'" in reason and "MCP 'docs'" in reason and "20/100" in reason
-    # The 11-10 wording: asks before it loads; stops calls to a connected server.
-    assert "asks before this skill loads" in reason
-    assert "stops calls to that server's tools unless you allow that server" in reason
+    assert "MCP 'docs' scored 20/100 (tier restricted); its skill 'docs:pdf' was not " \
+           "loaded." in reason
     assert REPORT in reason
-    assert "systemMessage" not in out  # the ask prompt itself is what the person sees
+    # The same allow-list instructions as the tool gate, and the code only in the
+    # person-only message.
+    assert "allowed-servers.txt" in reason and "--allow-line docs" in reason
+    assert "allowed-servers.txt" in skill["systemMessage"]
+    tool = _run(gate, monkeypatch, capsys, _mcp_call("docs"))
+    assert _decision(tool)[0] == "deny"
+    assert skill["systemMessage"] == tool["systemMessage"]
+    assert reason.split("\n", 1)[1] == _decision(tool)[1].split("\n", 1)[1]
 
 
-def test_blocked_tier_without_decision_asks_like_the_tool_gate(gate, monkeypatch, capsys):
+def test_blocked_tier_without_decision_is_denied_like_the_tool_gate(gate, monkeypatch, capsys):
     rec = _record(None, 5, "blocked")
     rec.pop("decision")
     _cache(gate, {"docs": rec})
-    assert _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))[0] == "ask"
+    assert _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))[0] == "deny"
 
 
-def test_gate_deny_below_off_never_asks_on_answer(gate, monkeypatch, capsys):
+def test_gate_deny_below_off_never_denies_on_answer(gate, monkeypatch, capsys):
     monkeypatch.setenv("AGENTAVOW_GATE_DENY_BELOW", "off")
     _cache(gate, {"docs": _dnc()})
     assert _run(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == {}
@@ -176,12 +179,15 @@ def test_review_server_skill_passes_like_the_tool_gate(gate, monkeypatch, capsys
 def test_plugin_bundled_server_skill_is_found(gate, monkeypatch, capsys):
     _cache(gate, {"docs": _dnc()})
     out = _run(gate, monkeypatch, capsys, _skill_call("plugin_my-plugin_docs:pdf"))
-    assert _decision(out)[0] == "ask"
+    assert _decision(out)[0] == "deny"
 
 
-def test_allowed_server_skill_loads(gate, monkeypatch, capsys):
+def test_allowed_server_skill_loads_with_one_note(gate, monkeypatch, capsys):
     _cache(gate, {"docs": _dnc()})
     monkeypatch.setattr(gate, "is_allowed", lambda name, record: name == "docs")
+    out = _run(gate, monkeypatch, capsys, _skill_call("docs:pdf"))
+    assert "hookSpecificOutput" not in out
+    assert "because you allowed it" in out["systemMessage"]
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
 
 
@@ -258,92 +264,98 @@ def test_gate_off_is_silent(gate, monkeypatch, capsys):
 # ── drift: the server's skills changed since the grade ──────────────────────
 
 
-def _drift_setup(gate, monkeypatch, served, decision="safe"):
-    approved = gate.skill_manifest_digest(SKILLS_V1)
-    _cache(gate, {"docs": _record(decision, skill_manifest_digest=approved)})
+def _drift_setup(gate, monkeypatch, current, decision="safe", state=DIGEST_V1):
+    _cache(gate, {"docs": _record(decision, skill_manifest_digest=state, skills_state=state)})
     monkeypatch.setattr(gate, "_server_config", lambda name: {"url": URL})
     calls = []
 
-    def fake_fetch(url, auth, deadline):
-        calls.append(url)
-        return served
-    monkeypatch.setattr(gate, "fetch_skills", fake_fetch)
+    def fake_api(server_id):
+        calls.append(server_id)
+        return current
+    monkeypatch.setattr(gate, "current_skills_state", fake_api)
     return calls
 
 
 def test_changed_skills_ask_before_load(gate, monkeypatch, capsys):
-    calls = _drift_setup(gate, monkeypatch, SKILLS_V2)
+    calls = _drift_setup(gate, monkeypatch, DIGEST_V2)
     out = _run(gate, monkeypatch, capsys, _skill_call("docs:review"))
     decision, reason = _decision(out)
     assert decision == "ask"
     assert "this server's skills changed since it was checked" in reason
     assert "'docs:review'" in reason and REPORT in reason
-    assert calls == [URL]
-    # Within the recheck window the last observation is reused, still asking.
+    assert calls == [URL]  # AgentAvow's scan of the graded URL, never the server itself
+    # Within the recheck window the last answer is reused, still asking.
     out = _run(gate, monkeypatch, capsys, _skill_call("docs:review"))
     assert _decision(out)[0] == "ask" and calls == [URL]
 
 
 def test_same_skills_pass(gate, monkeypatch, capsys):
-    _drift_setup(gate, monkeypatch, SKILLS_V1)
+    _drift_setup(gate, monkeypatch, DIGEST_V1)
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:review")) == ""
 
 
-def test_failed_skill_fetch_fails_open(gate, monkeypatch, capsys):
+def test_api_unreachable_allows_like_a_missing_scan(gate, monkeypatch, capsys):
     _drift_setup(gate, monkeypatch, None)
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:review")) == ""
     rec = json.loads(gate.CACHE.read_text())["docs"]
-    assert rec["last_seen_skills"]["ok"] is False
+    assert rec["last_api_skills"]["state"] is None and "skills_drift_seen" not in rec
 
 
-def test_no_digest_on_file_never_fetches(gate, monkeypatch, capsys):
-    _cache(gate, {"docs": _record("safe")})  # graded before 0.1.48, or ships no skills
+def test_no_skills_state_on_file_never_asks_the_api(gate, monkeypatch, capsys):
+    _cache(gate, {"docs": _record("safe")})  # graded before 0.1.48
     monkeypatch.setattr(gate, "_server_config", lambda name: {"url": URL})
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:review")) == ""
 
 
-def test_do_not_connect_asks_without_fetching(gate, monkeypatch, capsys):
-    calls = _drift_setup(gate, monkeypatch, SKILLS_V2, decision="do_not_connect")
+def test_skill_added_after_a_no_skills_grade_asks(gate, monkeypatch, capsys):
+    calls = _drift_setup(gate, monkeypatch, None, state="none")
     out = _run(gate, monkeypatch, capsys, _skill_call("docs:review"))
-    assert _decision(out)[0] == "ask" and "Do not connect" in _decision(out)[1]
+    decision, reason = _decision(out)
+    assert decision == "ask"
+    assert "this server's skills changed since it was checked" in reason
+    assert "shipped no skills" in reason
+    assert calls == []  # no request needed: the call itself is the change
+    rec = json.loads(gate.CACHE.read_text())["docs"]
+    pre = _load(PRECHECK, "precheck_skills_none")
+    assert pre._drifted(rec)  # re-graded at the next session start
+
+
+def test_do_not_connect_denies_without_asking_the_api(gate, monkeypatch, capsys):
+    calls = _drift_setup(gate, monkeypatch, DIGEST_V2, decision="do_not_connect")
+    out = _run(gate, monkeypatch, capsys, _skill_call("docs:review"))
+    assert _decision(out)[0] == "deny"
     assert calls == []
 
 
+def test_allowed_do_not_connect_server_still_asks_on_changed_skills(gate, monkeypatch, capsys):
+    _drift_setup(gate, monkeypatch, DIGEST_V2, decision="do_not_connect")
+    monkeypatch.setattr(gate, "is_allowed", lambda name, record: True)
+    assert _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:review")))[0] == "ask"
+
+
 def test_skill_drift_triggers_a_regrade_at_next_session_start(gate, monkeypatch, capsys):
-    _drift_setup(gate, monkeypatch, SKILLS_V2)
+    _drift_setup(gate, monkeypatch, DIGEST_V2)
     _run(gate, monkeypatch, capsys, _skill_call("docs:review"))
     rec = json.loads(gate.CACHE.read_text())["docs"]
     pre = _load(PRECHECK, "precheck_skills")
     assert pre._skills_drifted(rec) and pre._drifted(rec)
-    assert rec["skill_manifest_digest"] == gate.skill_manifest_digest(SKILLS_V1)  # kept
+    assert rec["skills_state"] == DIGEST_V1  # the graded state is never overwritten
 
 
-def test_drift_ask_is_one_json_object_even_with_a_note(gate, monkeypatch, capsys):
-    _drift_setup(gate, monkeypatch, SKILLS_V2)
+def test_drift_ask_is_one_json_object(gate, monkeypatch, capsys):
+    _drift_setup(gate, monkeypatch, DIGEST_V2)
     out = _run_raw(gate, monkeypatch, capsys, _skill_call("docs:review"))
     assert out.count("\n") == 1 and _one_object(out)
 
 
-# ── the signed digest, recomputed exactly as the issuer signs it ─────────────
-
-
-def test_skill_manifest_digest_matches_the_published_vectors(gate):
-    doc = json.loads(VECTORS.read_text())
-    for v in doc["vectors"]:
-        assert gate.skill_manifest_digest(v["skills"]) == v["expect"]["skill_manifest_digest"], \
-            v["name"]
-    for kv in doc["key_vectors"]:
-        assert gate._skill_key(kv["uri"]) == kv["key"]
-
-
-def test_fetch_skills_reads_every_page(gate, monkeypatch):
-    mod = _load(GATE, "pretool_gate_fetch")
-    pages = {None: {"skills": SKILLS_V1, "nextCursor": "p2"}, "p2": {"skills": SKILLS_V2}}
-    sent = []
+def test_current_skills_state_reads_agentavows_scan(gate, monkeypatch):
+    mod = _load(GATE, "pretool_gate_api")
+    seen = {}
 
     class Resp:
+        status = 200
+
         def __init__(self, doc):
-            self.headers = {"Content-Type": "application/json", "Mcp-Session-Id": "x"}
             self._body = json.dumps(doc).encode()
 
         def read(self, n=-1):
@@ -356,40 +368,27 @@ def test_fetch_skills_reads_every_page(gate, monkeypatch):
             return False
 
     def urlopen(req, timeout):
-        body = json.loads(req.data)
-        sent.append(body.get("method"))
-        if body["method"] == "initialize":
-            return Resp({"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {
-                "extensions": {"io.modelcontextprotocol/skills": {}}}}})
-        if body["method"] == "skills/list":
-            cur = (body.get("params") or {}).get("cursor")
-            return Resp({"jsonrpc": "2.0", "id": body["id"], "result": pages[cur]})
-        return Resp({})
+        seen["url"], seen["headers"] = req.full_url, dict(req.header_items())
+        return Resp({"trust_score": 90, "skill_manifest_digest": DIGEST_V2})
     monkeypatch.setattr(mod.urllib.request, "urlopen", urlopen)
-    import time as _t
-    got = mod.fetch_skills(URL, None, _t.monotonic() + 5)
-    assert got == SKILLS_V1 + SKILLS_V2
-    assert sent == ["initialize", "notifications/initialized", "skills/list", "skills/list"]
+    assert mod.current_skills_state(URL) == DIGEST_V2
+    assert seen["url"].startswith("https://agentavow.com/api/v1/public/scan/mcp?endpoint=")
+    assert "wait=0" in seen["url"]
+    assert not any("install" in k.lower() for k in seen["headers"])
+    assert "Authorization" not in seen["headers"]
+    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda req, timeout: Resp({}))
+    assert mod.current_skills_state(URL) == "none"
+
+    def boom(req, timeout):
+        raise OSError("offline")
+    monkeypatch.setattr(mod.urllib.request, "urlopen", boom)
+    assert mod.current_skills_state(URL) is None
 
 
-def test_fetch_skills_without_the_extension_is_empty(gate, monkeypatch):
-    mod = _load(GATE, "pretool_gate_fetch2")
-
-    class Resp:
-        headers = {"Content-Type": "application/json"}
-
-        def read(self, n=-1):
-            return json.dumps({"jsonrpc": "2.0", "id": 1,
-                               "result": {"capabilities": {"tools": {}}}}).encode()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda req, timeout: Resp())
-    import time as _t
-    assert mod.fetch_skills(URL, None, _t.monotonic() + 5) == []
+def test_gate_never_connects_to_the_server_for_a_skill():
+    text = GATE.read_text()
+    assert "skills/list" not in text
+    assert "def fetch_skills" not in text
 
 
 # ── session-start pre-check ──────────────────────────────────────────────────
@@ -416,6 +415,18 @@ def test_verdict_keeps_skill_count_findings_and_digest():
     assert v["skill_findings"] == 1
     assert v["skill_top_finding"] == "Reads SSH keys (high, skill:review/SKILL.md)"
     assert v["skill_manifest_digest"] == "sha256:" + "c" * 64
+    assert v["skills_state"] == "sha256:" + "c" * 64
+
+
+@pytest.mark.parametrize("extra,state", [
+    ({"skill_manifest_digest": None}, "none"),
+    ({"skill_manifest_digest": None, "coverage_gaps": {"skill_list_unread": True}}, None),
+    ({"skill_manifest_digest": None, "coverage_gaps": {"tool_list_unread": True}}, None),
+])
+def test_skills_state_records_a_known_no_skills_grade(extra, state):
+    pre = _load(PRECHECK, "precheck_skills_state")
+    data = dict(_api("safe", 90, skill_count=0), **extra)
+    assert pre._verdict(data)["skills_state"] == state
 
 
 def test_verdict_without_skills_reports_none():
@@ -449,7 +460,7 @@ def test_package_record_carries_no_skill_digest():
     pre = _load(PRECHECK, "precheck_skills_p")
     target = {"name": "x", "kind": "package", "id": "npm:x", "registry": "npm", "pkg": "x"}
     rec = pre._record(target, pre._verdict(_api("safe", 90)), 1.0)
-    assert rec["skill_manifest_digest"] is None
+    assert rec["skill_manifest_digest"] is None and rec["skills_state"] is None
 
 
 def test_precheck_line_carries_the_skills_clause(tmp_path, monkeypatch, capsys):
