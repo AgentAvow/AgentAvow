@@ -164,27 +164,16 @@ def _contents_bytes(result: Any, uri: str) -> tuple[bytes | None, bytes | None]:
 
 def _clean_path(path: str) -> str:
     """A served path as a file name: no query, fragment or trailing slash, and
-    percent-decoded (twice at most), so ``ref%2Emd?v=1`` reads as ``ref.md``."""
+    percent-decoded until it stops changing (at most 8 rounds), so ``ref%2Emd?v=1``
+    and ``ref%252Emd`` read as ``ref.md``."""
     from urllib.parse import unquote
     p = path.split("#", 1)[0].split("?", 1)[0].rstrip("/")
-    for _ in range(2):
+    for _ in range(8):
         q = unquote(p)
         if q == p:
             break
         p = q.split("#", 1)[0].split("?", 1)[0].rstrip("/")
     return p or "file"
-
-
-def _grade_key(path: str) -> str:
-    """The key ``analyze_skill`` grades a served file under. It classifies by
-    extension, so a file with none it knows is keyed as text (``.txt``) and gets the
-    prose checks: every file that was read is graded."""
-    from src.scanner.skill_scan import _HOOK_FILES, _PROSE_EXT, _SCRIPT_EXT
-    p = _clean_path(path)
-    base = p.rsplit("/", 1)[-1].lower()
-    if p.lower().endswith(_PROSE_EXT + _SCRIPT_EXT) or base in _HOOK_FILES:
-        return p
-    return p + ".txt"
 
 
 # ── live read (fail-open) ──────────────────────────────────────────────────────
@@ -328,7 +317,7 @@ def _finding(category: str, name: str, severity: str, where: str, remediation: s
 
 def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
     """Findings and coverage gaps for the skills ``fetch_server_skills`` read. Pure."""
-    from src.scanner.skill_scan import analyze_skill, parse_frontmatter
+    from src.scanner.skill_scan import analyze_skill, grading_keys, parse_frontmatter
 
     res = ServerSkillsResult()
     if not isinstance(data, dict):
@@ -369,7 +358,7 @@ def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
             if f.get("status") != READ:
                 continue
             served = "SKILL.md" if uri == skill_uri else _rel_path(uri, prefix)
-            rel = "SKILL.md" if uri == skill_uri else _grade_key(served)
+            rel = "SKILL.md" if uri == skill_uri else _clean_path(served)
             if uri != skill_uri and rel in files:
                 if collisions < _MAX_FINDINGS_PER_KIND:
                     res.findings.append(_finding(
@@ -416,6 +405,19 @@ def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
                     "One read returned two versions of the file, so different clients "
                     "can load different content. Both were read; serve one version.",
                 ))
+
+        # Each file under every key its type calls for (``grading_keys``: a shebang
+        # file is also a script, a file of no known type gets prose and script checks).
+        graded: dict[str, str] = {}
+        for k, text in files.items():
+            for gk in ([k] if k == "SKILL.md" else grading_keys(k, text)):
+                key, n = gk, 1
+                while key in graded:
+                    n += 1
+                    key = f"dup{n}/{gk}"
+                graded[key] = text
+                shown[key] = shown.get(k, k)
+        files = graded
 
         listed_fm = entry.get("frontmatter") if isinstance(entry.get("frontmatter"), dict) \
             else {}
