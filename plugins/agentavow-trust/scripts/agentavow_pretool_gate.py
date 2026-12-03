@@ -113,6 +113,9 @@ ALLOW_FILE_NAME = "allowed-servers.txt"
 # machine and is never printed.
 ALLOW_KEY_NAME = "allow.key"
 ALLOW_CODE_LABEL = b"agentavow-allow-v1"
+# The servers this session's gate denied on a verified grade, so a placeholder written
+# over such a grade later in the session still denies (see marker_usable).
+SEEN_FILE_NAME = "gate-session.json"
 
 # The per-tool digest, exactly as the attestation signs it
 # (docs/standards/tool-manifest-digest-vectors-v1).
@@ -1148,6 +1151,95 @@ def drift_decision(name: str, record: dict, cfg: dict | None, tool: str,
 GATE_MAX_SIGNED_AGE = 30 * 24 * 3600
 
 
+# The pre-check marks a server it could not grade with one unsigned marker:
+# {"id", "retry_after"} (AgentAvow refused it, or its check timed out),
+# {"id", "pending_since", "tries"} (still being checked) or {"id", "unreachable_at"}
+# (AgentAvow could not be reached). A marker carries no signature, so the gate honours
+# one only in the shape the pre-check writes: a retry_after no further out than the
+# pre-check's own retry interval (RETRY_UNSCANNABLE), a pending_since or unreachable_at
+# from the last PENDING_MAX_AGE and not dated in the future, and the id the server's
+# config names. Any other marker is "not graded": asked, and the pre-check grades it
+# at the next session start.
+MARKER_RETRY_MAX = 7 * 24 * 3600  # agentavow_precheck.RETRY_UNSCANNABLE
+MARKER_RECENT = 24 * 3600  # agentavow_precheck.PENDING_MAX_AGE
+MARKER_SKEW = 300  # seconds of clock skew allowed on a marker's time
+_MARKER_KEYS = ("pending_since", "retry_after", "unreachable_at")
+
+
+def marker_usable(entry: object, server_id: str | None, now: float) -> bool:
+    """Whether a cache entry is a marker the pre-check could have written just now."""
+    if not isinstance(entry, dict) or "approved_at" in entry:
+        return False
+    keys = [k for k in _MARKER_KEYS if k in entry]
+    if len(keys) != 1:
+        return False
+    if server_id is not None and entry.get("id") != server_id:
+        return False
+    raw = entry[keys[0]]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return False
+    at = float(raw)
+    if at != at:  # NaN
+        return False
+    if keys[0] == "retry_after":
+        return now < at <= now + MARKER_RETRY_MAX + MARKER_SKEW
+    return now - MARKER_RECENT <= at <= now + MARKER_SKEW
+
+
+def seen_file() -> pathlib.Path:
+    return CACHE.with_name(SEEN_FILE_NAME)
+
+
+def _seen_denied(session_id: object) -> dict:
+    """The servers this session's gate denied on a verified grade: {id: details}."""
+    if not isinstance(session_id, str) or not session_id:
+        return {}
+    try:
+        data = json.loads(seen_file().read_text())
+    except Exception:
+        return {}
+    if not isinstance(data, dict) or data.get("session") != session_id:
+        return {}
+    ids = data.get("denied")
+    return ids if isinstance(ids, dict) else {}
+
+
+def _remember_denied(session_id: object, record: dict) -> None:
+    """Remember, for the rest of this session, that a verified grade for this id was
+    a deny, so an unsigned marker written over it later never lets the server through.
+    Kept beside the grades, not in them, so rewriting the grades file does not drop it."""
+    if not isinstance(session_id, str) or not session_id:
+        return
+    rid = record.get("id")
+    if not isinstance(rid, str):
+        return
+    denied = _seen_denied(session_id)
+    if rid in denied:
+        return
+    denied[rid] = {k: record.get(k) for k in ("score", "tier", "report_url",
+                                              "decision_reason")}
+    try:
+        path = seen_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"session": session_id, "denied": denied}))
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _deny_reason(name: str, tool: str, record: dict, extra: str = "") -> tuple:
+    report = record.get("report_url") or "https://agentavow.com/check"
+    tier = record.get("tier") or "blocked"
+    why = f" — {record['decision_reason']}" if record.get("decision_reason") else ""
+    # Never " · Certified" here: the mark only ever sits beside Safe to connect.
+    return ("deny", (f"AgentAvow: {DECISION_PHRASES['do_not_connect']}{why}. "
+                     f"MCP '{name}' scored {record.get('score')}/100 (tier {tier}); "
+                     f"'{tool}' was not run.{extra} Report: {report}\n"
+                     + allow_instructions(name)),
+            allow_message(name, record))
+
+
 def not_graded_reason(name: str, tool: str, why: str) -> str:
     """The ask for a server with no usable grade: treated as not yet graded."""
     return (f"AgentAvow: MCP '{name}' {why}, so it is treated as not yet graded and "
@@ -1171,8 +1263,27 @@ def decide(payload: dict, cache: dict) -> tuple | None:
         if not _gradable(_server_config(server)):
             return None
         entry = cache.get(server)
-        if isinstance(entry, dict) and any(
-                k in entry for k in ("pending_since", "retry_after", "unreachable_at")):
+        cfg_url = _config_url(_server_config(server) or {})
+        server_id = _sanitize_url(cfg_url) if cfg_url is not None else None
+        session = payload.get("session_id")
+        if isinstance(entry, dict) and any(k in entry for k in _MARKER_KEYS):
+            # A marker never stands in for a deny: not when the entry still carries a
+            # verified grade that denies, nor when this session already denied this id.
+            carried = verified_view(entry)
+            setting = _setting("AGENTAVOW_GATE_DENY_BELOW")
+            if carried is not None and denies(carried, setting):
+                if not is_allowed(server, carried):
+                    return _deny_reason(server, tool, carried)
+                return None
+            for rid in {entry.get("id"), server_id} - {None}:
+                seen = _seen_denied(session).get(rid)
+                if isinstance(seen, dict) and setting not in ("off", "none", "never"):
+                    if is_allowed(server, {"id": rid}):
+                        return None
+                    return _deny_reason(server, tool, seen, (
+                        " Its grade was replaced by an unsigned marker during this "
+                        "session; the earlier verified answer stands."))
+        if marker_usable(entry, server_id, time.time()):
             # The pre-check could not get an answer (AgentAvow unreachable or still
             # scanning, or the server could not be read): fail-open, said once.
             checking = "pending_since" in entry
@@ -1181,6 +1292,12 @@ def decide(payload: dict, cache: dict) -> tuple | None:
                 + (" yet (AgentAvow is still checking it)" if checking else "")
                 + ", so its tools run unchecked. It is checked at your next session start."))
             return None
+        if isinstance(entry, dict) and any(k in entry for k in _MARKER_KEYS):
+            # Out of date, dated in the future, too far out or for another URL: not a
+            # shape the pre-check writes, so not relied on.
+            return "ask", not_graded_reason(server, tool, "has a placeholder on file in "
+                                            "place of a grade that is out of date or "
+                                            "not one AgentAvow wrote")
         # A server the pre-check grades, with no record at all: not graded yet. Asked,
         # never a silent allow, so removing a record does not let a server through.
         return "ask", not_graded_reason(server, tool, "has no grade on file")
@@ -1203,16 +1320,9 @@ def decide(payload: dict, cache: dict) -> tuple | None:
                                         "rely on")
     stored, record = record, view  # decision, score, tier and tool digests as signed
     if denies(record, _setting("AGENTAVOW_GATE_DENY_BELOW")):
+        _remember_denied(payload.get("session_id"), record)
         if not is_allowed(name, record):
-            report = record.get("report_url") or "https://agentavow.com/check"
-            tier = record.get("tier") or "blocked"
-            why = f" — {record['decision_reason']}" if record.get("decision_reason") else ""
-            # Never " · Certified" here: the mark only ever sits beside Safe to connect.
-            return ("deny", (f"AgentAvow: {DECISION_PHRASES['do_not_connect']}{why}. "
-                             f"MCP '{name}' scored {record.get('score')}/100 (tier {tier}); "
-                             f"'{tool}' was not run. Report: {report}\n"
-                             + allow_instructions(name)),
-                    allow_message(name, record))
+            return _deny_reason(name, tool, record)
         allowed = True  # the person's own line; a changed definition still asks
     else:
         allowed = False

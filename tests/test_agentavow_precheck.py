@@ -287,6 +287,24 @@ def test_unscannable_target_is_retried_after_the_retry_window(hook, monkeypatch,
     assert "Safe to connect — nothing found · AgentAvow 88/100" in out
 
 
+def test_retry_after_beyond_the_retry_interval_is_graded_again(hook, monkeypatch, capsys):
+    url = "https://mcp.figma.com/mcp"
+    far = hook.time.time() + hook.RETRY_UNSCANNABLE + 3600
+    hook.CACHE.write_text(json.dumps({"figma": {"id": url, "retry_after": far}}))
+    out = _run(hook, monkeypatch, capsys, [_mcp("figma", url)],
+               lambda t, force=False: _ok(88, "safe", 0))
+    assert "Safe to connect" in out
+    assert "approved_at" in json.loads(hook.CACHE.read_text())["figma"]
+
+
+def test_pending_since_dated_ahead_starts_the_count_over(hook):
+    t = _mcp("a", "https://mcp.example.com/mcp")
+    now = hook.time.time()
+    cache = {"a": {"id": t["id"], "pending_since": now + 30 * 24 * 3600, "tries": 1}}
+    assert hook._pending(cache, t, cache["a"], now, asked=True, lines=[]) == "pending"
+    assert cache["a"]["pending_since"] == now and cache["a"]["tries"] == 1
+
+
 def test_offline_failure_is_silent_and_not_cached(hook, monkeypatch, capsys):
     calls = []
 

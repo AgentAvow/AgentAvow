@@ -87,6 +87,7 @@ CACHE = pathlib.Path.home() / ".cache" / "agentavow" / "scanned.json"
 TIMEOUT = 8  # seconds per scan; short so startup is never held up
 BUDGET = 20  # seconds for the whole run; stays inside the hook's 30s timeout
 RETRY_UNSCANNABLE = 7 * 24 * 3600  # re-try a server the API refused after a week
+MARKER_SKEW = 300  # seconds of clock skew allowed on a marker's time (gate: the same)
 META_KEY = "_agentavow"  # cache entry holding hook state; never treated as a server name
 # Direct dependencies graded per session start; the rest follow next time. The public
 # scan routes allow 20 requests/min per IP, and the server pass runs first, so 8 keeps
@@ -2408,7 +2409,9 @@ def _is_cached(entry: object, target_id: str, now: float) -> bool:
     """A graded target is cached as a record ({"id", "approved_at", "jws", verdict, ...})
     and stays cached while its signed grade verifies, is fresh, and the gate has not
     reported its definitions drifted. An unscannable
-    one is cached as {"id", "retry_after"} until that time passes. A withheld URL is
+    one is cached as {"id", "retry_after"} until that time passes; a retry_after further
+    out than RETRY_UNSCANNABLE was not written by this hook and is graded again. A
+    withheld URL is
     cached as its id string. A bare id string for a graded target was written by a
     version before the gate existed and carries no verdict, so it is graded once more."""
     if isinstance(entry, str):
@@ -2418,9 +2421,10 @@ def _is_cached(entry: object, target_id: str, now: float) -> bool:
     if "approved_at" in entry:
         return not _drifted(entry) and not _stale(entry, now)
     try:
-        return now < float(entry.get("retry_after") or 0)
+        until = float(entry.get("retry_after") or 0)
     except (TypeError, ValueError):
         return False
+    return now < until <= now + RETRY_UNSCANNABLE + MARKER_SKEW
 
 
 def _stored_fallback(t: dict, e: BaseException, started: float) -> dict | None:
@@ -2455,6 +2459,8 @@ def _pending(cache: dict, t: dict, entry: object, now: float, asked: bool,
         since = float(prior.get("pending_since") or now)
         tries = int(prior.get("tries") or 0)
     except (TypeError, ValueError):
+        since, tries = now, 0
+    if not since <= now + MARKER_SKEW:  # dated in the future (or NaN): start over
         since, tries = now, 0
     tries += 1 if asked else 0
     if tries >= PENDING_MAX_TRIES or now - since >= PENDING_MAX_AGE:

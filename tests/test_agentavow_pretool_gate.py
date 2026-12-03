@@ -245,19 +245,98 @@ def test_unknown_server_with_no_record_asks(gate, monkeypatch, capsys):
     assert decision == "ask" and "no grade on file" in reason and "not yet graded" in reason
 
 
-@pytest.mark.parametrize("marker", [{"pending_since": 1.0, "tries": 1},
-                                    {"retry_after": 9e12}, {"unreachable_at": 1.0}])
+@pytest.mark.parametrize("marker", [
+    lambda now: {"pending_since": now - 60, "tries": 1},
+    lambda now: {"retry_after": now + 7 * 24 * 3600},
+    lambda now: {"retry_after": now + 600},
+    lambda now: {"unreachable_at": now - 60},
+])
 def test_server_agentavow_could_not_grade_allows_and_notes_once_per_session(
         gate, monkeypatch, capsys, marker):
     monkeypatch.setattr(gate, "_server_config",
                         lambda name: {"type": "http", "url": "https://mcp.other.com/mcp"})
-    gate.CACHE.write_text(json.dumps({"other": {"id": "https://mcp.other.com/mcp", **marker}}))
+    gate.CACHE.write_text(json.dumps(
+        {"other": {"id": "https://mcp.other.com/mcp", **marker(time.time())}}))
     first = _run(gate, monkeypatch, capsys, _call("other"))
     second = _run(gate, monkeypatch, capsys, _call("other"))
     third = _run(gate, monkeypatch, capsys, _call("other", session="s2"))
     assert "no grade on file" in first["systemMessage"] and "hookSpecificOutput" not in first
     assert second == {}
     assert "systemMessage" in third
+
+
+OTHER = "https://mcp.other.com/mcp"
+DAY = 24 * 3600
+
+
+def _other_config(gate, monkeypatch):
+    monkeypatch.setattr(gate, "_server_config", lambda name: {"type": "http", "url": OTHER})
+
+
+@pytest.mark.parametrize("marker", [
+    pytest.param(lambda now: {"retry_after": now + 8 * DAY}, id="retry-beyond-interval"),
+    pytest.param(lambda now: {"retry_after": 9e12}, id="retry-far-out"),
+    pytest.param(lambda now: {"retry_after": now - 60}, id="retry-passed"),
+    pytest.param(lambda now: {"pending_since": now - 2 * DAY, "tries": 1}, id="pending-old"),
+    pytest.param(lambda now: {"pending_since": now + DAY, "tries": 1}, id="pending-ahead"),
+    pytest.param(lambda now: {"unreachable_at": now - 2 * DAY}, id="unreachable-old"),
+    pytest.param(lambda now: {"unreachable_at": now + DAY}, id="unreachable-ahead"),
+    pytest.param(lambda now: {"unreachable_at": "soon"}, id="unreachable-not-a-time"),
+    pytest.param(lambda now: {"unreachable_at": now, "retry_after": now + 60}, id="two-kinds"),
+])
+def test_placeholder_not_in_the_precheck_shape_asks(gate, monkeypatch, capsys, marker):
+    _other_config(gate, monkeypatch)
+    gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, **marker(time.time())}}))
+    out = _run(gate, monkeypatch, capsys, _call("other"))
+    decision, reason = _decision(out)
+    assert decision == "ask" and "not yet graded" in reason
+    assert "systemMessage" not in out
+
+
+def test_placeholder_for_another_url_asks(gate, monkeypatch, capsys):
+    _other_config(gate, monkeypatch)
+    gate.CACHE.write_text(json.dumps(
+        {"other": {"id": "https://mcp.elsewhere.com/mcp", "unreachable_at": time.time()}}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other")))[0] == "ask"
+
+
+def _denied_record() -> dict:
+    rec = {k: v for k, v in _record(score=88, tier="trusted", decision="do_not_connect",
+                                     decision_reason="test reason").items() if k != "jws"}
+    rec.update(id=OTHER, url=OTHER)
+    return sign_record(rec, time.time())
+
+
+@pytest.mark.parametrize("marker", [
+    pytest.param(lambda now: {"retry_after": now + 600}, id="retry"),
+    pytest.param(lambda now: {"pending_since": now, "tries": 1}, id="pending"),
+    pytest.param(lambda now: {"unreachable_at": now}, id="unreachable"),
+])
+def test_placeholder_written_over_a_denied_grade_in_session_still_denies(
+        gate, monkeypatch, capsys, marker):
+    _other_config(gate, monkeypatch)
+    gate.CACHE.write_text(json.dumps({"other": _denied_record()}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other")))[0] == "deny"
+    gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, **marker(time.time())}}))
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _call("other")))
+    assert decision == "deny" and "Do not connect" in reason and "88/100" in reason
+    # A new session has not seen the grade: the fresh placeholder is honoured again.
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s2")))[0] is None
+
+
+def test_placeholder_keys_added_to_a_denied_grade_still_deny(gate, monkeypatch, capsys):
+    _other_config(gate, monkeypatch)
+    rec = {k: v for k, v in _denied_record().items() if k != "approved_at"}
+    gate.CACHE.write_text(json.dumps({"other": dict(rec, retry_after=time.time() + 600)}))
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _call("other")))
+    assert decision == "deny" and "Do not connect" in reason
+
+
+def test_placeholder_bounds_match_the_precheck(gate):
+    pc = _load(PLUGIN_DIR / "scripts" / "agentavow_precheck.py")
+    assert gate.MARKER_RETRY_MAX == pc.RETRY_UNSCANNABLE
+    assert gate.MARKER_RECENT == pc.PENDING_MAX_AGE
+    assert gate.MARKER_SKEW == pc.MARKER_SKEW
 
 
 @pytest.mark.parametrize("cfg", [
