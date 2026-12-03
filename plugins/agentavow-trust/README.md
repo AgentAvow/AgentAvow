@@ -74,9 +74,9 @@ that server and:
   start.
 - **asks** before a tool on a server the session-start hook grades when no verified
   grade is on file for it (see below): it is treated as not yet graded.
-- **allows** everything else: a server AgentAvow could not grade at session start (the
-  service was unreachable or still scanning, or the server could not be read; a one-line
-  note says so), a stdio server (there is no served definition to re-fetch, so only its
+- **allows** everything else: a server AgentAvow could not grade at this session start
+  (the service was unreachable or still scanning, or the server could not be read; a
+  one-line note says so), a stdio server (there is no served definition to re-fetch, so only its
   grade applies), any network error or timeout, any definition the gate cannot
   canonicalize.
 
@@ -89,6 +89,21 @@ which also names the server or package it grades. A grade that cannot be verifie
 the session start and the install check grade it again, and the gate asks. Grades stored
 by earlier versions carry no signature, so each is graded once more at the first session
 start after the update.
+
+Grades older than 30 days are re-checked: the gate does not rely on them and asks on
+every call to that server until the next session start grades it again. That holds
+offline too; offline, the gate asks.
+
+When the session start cannot grade a server, it leaves an unsigned placeholder in
+place of a grade. The gate allows the server's tools (with the one-line note) only while
+that placeholder looks like one the session start has just written: recent, not dated
+in the future, for the URL the config names, and never in place of a "Do not connect"
+answer the gate has already seen this session. Any other placeholder is treated as not
+yet graded: the gate asks and the next session start grades the server.
+
+What the check protects against: edits to the grades file by the agent, and corruption.
+It does not protect against other software running on this machine as you, which can
+also read the allow key.
 
 It fails open when AgentAvow cannot be reached. It stops within 8 seconds, and if
 anything goes wrong it allows the call and says nothing.
