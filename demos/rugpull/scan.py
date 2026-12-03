@@ -87,7 +87,7 @@ async def scan_endpoint(endpoint: str, out: Path | None) -> dict:
 
     full = f"mcp:{endpoint}"
     data = api._scan_result_to_dict(result)
-    payload = api._build_scan_payload(full, data)
+    payload = api._build_scan_payload(full, data, behavioral=None)
     payload["issuer"] = DEMO_ISSUER
 
     jws = None
