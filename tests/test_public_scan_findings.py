@@ -43,7 +43,7 @@ def test_items_capped_at_100():
 def test_items_signed_into_attestation():
     r = _result_with([Finding("toxic_flow", "trifecta", "high", "tool.py", 5, "")])
     d = _scan_result_to_dict(r)
-    payload = _build_scan_payload("o/r", d)
+    payload = _build_scan_payload("o/r", d, behavioral=None)
     signed_items = payload["scan"]["findings"]["items"]
     assert signed_items and signed_items[0]["name"] == "trifecta"
 

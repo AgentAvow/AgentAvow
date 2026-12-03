@@ -59,3 +59,35 @@ def test_nginx_config_is_tested_before_anything_restarts():
     assert src.index("git pull --ff-only origin") < gate
     assert gate < src.index("# --- Step 3: Build backend ---")
     assert gate < src.index("docker-compose -f ${COMPOSE_FILE} up -d\"")
+
+
+def _dry_run(tmp_path, *flags):
+    key = tmp_path / "key.pem"
+    key.write_text("x")
+    return subprocess.run(
+        [str(SCRIPT), "--dry-run", *flags],
+        env={"AG_EC2_HOST": "203.0.113.1", "AG_SSH_KEY": str(key), "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, check=True,
+    ).stdout
+
+
+def test_deploy_re_signs_the_catalog_last(tmp_path):
+    """The frontend build replaces web/dist and drops the signed ai-catalog.json, so
+    the deploy re-signs it after the restarts and the health checks."""
+    out = _dry_run(tmp_path)
+    assert "Would run: ~/agentgraph/scripts/refresh_ai_catalog.sh" in out
+    assert out.index("Container status") < out.index("Re-signing the AI catalog") \
+        < out.index("Dry run complete")
+
+
+def test_backend_only_deploy_leaves_the_catalog_alone(tmp_path):
+    out = _dry_run(tmp_path, "--backend-only")
+    assert "Re-signing the AI catalog" not in out
+
+
+def test_catalog_refresh_never_fails_the_deploy():
+    """A failed refresh warns and prints the manual command; it never calls fail."""
+    text = SCRIPT.read_text()
+    block = text[text.index("# --- Step 9: Re-sign the AI catalog ---"):text.index("# --- Done ---")]
+    assert "fail " not in block
+    assert "warn " in block and "grep -q '^VERIFIED'" in block

@@ -163,7 +163,7 @@ async def _scan(serve, handler):
 def _payload(res) -> dict:
     from src.api.public_scan_router import _build_scan_payload, _scan_result_to_dict
     data = _scan_result_to_dict(res)
-    return _build_scan_payload(f"mcp:{URL}", data), data
+    return _build_scan_payload(f"mcp:{URL}", data, behavioral=None), data
 
 
 async def test_scan_signs_skill_digests_beside_the_unchanged_tool_digest(serve):
@@ -204,8 +204,9 @@ async def test_no_skills_signs_the_same_payload_as_before(serve, kw):
     from src.api.public_scan_router import _build_scan_payload
     from src.signing import canonicalize
     old = {k: v for k, v in data.items() if k not in ("skill_digests", "skill_manifest_digest")}
-    assert canonicalize(_build_scan_payload(f"mcp:{URL}", old)["scan"]) == canonicalize(
-        payload["scan"])
+    again = _build_scan_payload(f"mcp:{URL}", old, behavioral=None)["scan"]
+    assert canonicalize({**again, "issuedAt": None}) == canonicalize(
+        {**payload["scan"], "issuedAt": None})
 
 
 async def test_unread_skill_list_signs_no_skill_digest(serve):

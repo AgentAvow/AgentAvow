@@ -28,8 +28,14 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
   .env (#388; skill path)
 * ``cases_shown_cmd`` - an install hint only shown (shell, Go, Rust, JS) whose text
   can still reach a process (#378; scanned as a source repo with ``scan_local``)
+* ``cases_subpackage_scripts`` - a maintainer-only script in a nested package.json the
+  root never ships, against install hooks, runners and shipped code that reach it
+  (scanned as a source repo with ``scan_local``)
 * ``cases_skill_pipe_shell`` - pipe-to-shell in a SKILL.md body, with the package
   path's exemptions as controls (#426; skill path)
+* ``cases_pipe_shell_forms`` - command substitution, process substitution and the
+  PowerShell download-and-run form; "avoid"-style prohibitions in prose (npm and
+  skill paths)
 
 Every case's label is pinned in ``expected.json``. A scanner change that moves one fails
 here; regenerate with ``python -I tests/adversarial/expected_labels.py --write`` in the
@@ -52,7 +58,8 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_browser_profile", "cases_signing_key",
         "cases_encoded_instructions", "cases_bytecode", "cases_skill_prose",
         "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
-        "cases_shown_cmd", "cases_skill_pipe_shell")
+        "cases_shown_cmd", "cases_subpackage_scripts", "cases_skill_pipe_shell",
+        "cases_pipe_shell_forms")
 
 # Attacks that still read safe today, with the label they should read.
 KNOWN_GAPS: dict[tuple[str, str], str] = {
