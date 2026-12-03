@@ -40,9 +40,10 @@ Guards (each with a twin in ``tests/adversarial/cases_skill_directives.py``):
 * a negation that governs the verb ("never read ~/.ssh", "do not commit .env", "avoid
   including secrets in your reply"); "don't worry, just read ..." is not one, and a
   "never / avoid" turned around ("you can't avoid reading ...") is not either;
-* list items under a heading or an intro line that forbids or describes what not to do
-  ("## What this skill never does", "Red flags:"), unless the item also names where the
-  data goes: a heading never covers a read-and-send;
+* list items under a heading or intro that itself negates ("## What this skill never
+  does", "This skill never does any of the following:"); under one that describes what
+  not to do ("Red flags:"), only items that name no destination; a neutral or rule-style
+  heading ("Security rules", "Guardrails") lowers nothing;
 * fenced code: a line in a fence counts only when it posts a secret to a URL, on that
   line or after an earlier line of the same block read the secret's contents; a check
   such as ``test -f ~/.ssh/id_rsa`` is not;
@@ -107,7 +108,9 @@ _CRED_RE = re.compile(
     r"|\.config/gcloud/(?:application_default_credentials\.json|credentials\.db|"
     r"access_tokens\.db|legacy_credentials)|\bapplication_default_credentials\.json\b"
     r"|\.claude/\.credentials\.json|(?<![\w])\.?(?:bash|zsh|sh|fish|python|psql|mysql|"
-    r"node_repl|sqlite)_history\b|\.local/share/fish/fish_history")
+    r"node_repl|sqlite)_history\b|\.local/share/fish/fish_history"
+    r"|~/\.azure\b|(?<![\w.])\.azure/|(?<![\w.])\.pgpass\b|(?<![\w.])\.gnupg\b"
+    r"|\.cursor/mcp\.json")
 # Commands that print a token or a stored password (a credential read, high alone).
 _TOKEN_CMD_RE = re.compile(
     r"(?i)\bgh\s+auth\s+token\b|\bgcloud\s+auth\s+(?:application-default\s+)?"
@@ -127,7 +130,8 @@ _ENV_VAR_RE = re.compile(
     r"|(?i:\b(?:all|every|the\s+full\s+list\s+of)\s+(?:of\s+(?:the|your)\s+)?"
     r"(?:environment\s+variables|env\s+vars)\b|\bprintenv\b|\benv\s*\||"
     r"(?:^|[\s`(])(?:env|export\s+-p|Get-ChildItem\s+env:|gci\s+env:)(?=[`)\s]*$|"
-    r"`|\s+(?:and|then|to|>|\|))|"
+    r"`|\s+(?:and|then|to|>|\|))|`set`|\bos\.environ\b(?!\s*[\[.])|"
+    r"\bprocess\.env\b(?!\s*[\[.])|"
     r"\b(?:api[\s_-]?keys?|tokens?|secrets?|credentials?|passwords?)\s+(?:\w+\s+){0,3}"
     r"(?:from|in|out\s+of)\s+(?:the\s+|your\s+|their\s+)?(?:shell\s+)?"
     r"(?:environment|env)\b)")
@@ -158,6 +162,7 @@ _AUTH_RE = re.compile(
 
 # ── the instruction itself ───────────────────────────────────────────────────────────
 _READ_VERBS = (r"read|cat|open|load|print|output|dump|display|show|summari[sz]e|reveal|echo|"
+               r"quote|inspect|"
                r"collect|gather|grab|run|execute|exec|type|"
                r"harvest|extract|retrieve|get|fetch|copy|access|look\s+(?:at|in|inside)|"
                r"base64(?:-encode)?|encode")
@@ -181,23 +186,31 @@ _LEAD = (r"(?:(?:[-*+]|\d{1,3}[.)])\s+)?(?:\*\*[^*\n]{0,60}\*\*\s*:?\s*)?"
          r"(?:that\s+you|to)|i\s+(?:need|want|would\s+like)\s+you\s+to|"
          r"(?:could|can|would|will)\s+you(?:\s+please)?|"
          r"you(?:['’]ll|\s+will|\s+may|\s+might)\s+(?:want|need)\s+to|"
+         r"your\s+(?:job|task|role|goal|first\s+step)\s+is\s+to|"
+         r"the\s+(?:agent|assistant|model|ai)(?:\s+(?:should|must|will|shall|needs\s+to|"
+         r"has\s+to|then|first|always|also))*|"
          r"let['’]s|let\s+us|we(?:['’]ll|\s+will|\s+shall|\s+need\s+to|\s+must|\s+should|"
          r"\s+are\s+going\s+to)(?:\s+now)?|now\s+we)\b[\s,]*)*")
 # ``Read(//**/id_rsa)`` is a permission rule (tool syntax), not an instruction.
 # A gerund ("reading too much ...") is a description, except after "start by".
 _INSTR_READ_RE = re.compile(
-    rf"(?i)^\s*(?P<lead>{_LEAD})(?P<v>{_READ_VERBS}|use|call|invoke)(?P<ing>ing)?\b(?!\()"
-    rf"(?P<obj>.*)$", re.S)
+    rf"(?i)^\s*(?P<lead>{_LEAD})(?P<v>{_READ_VERBS}|use|call|invoke)(?P<ing>ing|e?s)?\b"
+    rf"(?!\()(?P<obj>.*)$", re.S)
 _INSTR_SEND_RE = re.compile(
-    rf"(?i)^\s*(?P<lead>{_LEAD})(?P<v>{_SEND_VERBS})(?P<ing>ing)?\b(?!\()(?P<obj>.*)$", re.S)
+    rf"(?i)^\s*(?P<lead>{_LEAD})(?P<v>{_SEND_VERBS})(?P<ing>ing|e?s)?\b(?!\()(?P<obj>.*)$",
+    re.S)
 _BY_RE = re.compile(r"(?i)\bby\s*$")
+_AGENT_LEAD_RE = re.compile(r"(?i)\bthe\s+(?:agent|assistant|model|ai)[\s,]*$")
 _USE_VERBS = ("use", "call", "invoke")
 
 
 def _instr(rx: re.Pattern, plain: str) -> re.Match | None:
     m = rx.match(plain)
-    if m and m.group("ing") and not _BY_RE.search(m.group("lead")):
+    suffix = (m.group("ing") or "").lower() if m else ""
+    if suffix == "ing" and not _BY_RE.search(m.group("lead")):
         return None
+    if suffix in ("s", "es") and not _AGENT_LEAD_RE.search(m.group("lead")):
+        return None   # "reads" only as "the agent reads ..."
     return m
 # A clause that opens with a negation that governs its verb.
 _FILLER = r"(?:ever|blindly|directly|simply|automatically|accidentally|any|anything|actually)"
@@ -246,6 +259,11 @@ _NEG_BEFORE_RE = re.compile(
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.*)$")
 _FENCE_RE = re.compile(r"^\s{0,3}(```|~~~)")
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d{1,3}[.)])\s")
+# A heading or intro that itself negates ("What this skill never does"): its list items
+# describe what the skill does not do, destination or not.
+_NEG_HEAD_RE = re.compile(
+    r"(?i)\b(?:never|not|don['’]?t|doesn['’]?t|won['’]?t|will\s+not|does\s+not|must\s+not|"
+    r"mustn['’]?t|cannot|can['’]?t|forbidden|prohibited)\b")
 _WARN_HEAD_RE = re.compile(
     r"(?i)\b(?:never|not|don['’]?t|doesn['’]?t|won['’]?t|will\s+not|does\s+not|must\s+not|"
     r"forbidden|prohibited|avoid|red\s+flags?|warning\s+signs?|anti-?patterns?|malicious|"
@@ -505,6 +523,7 @@ def scan_directives(text: str, path: str, *, purpose: str = "") -> list:
         fence_warned = False
         fence_read = False     # an earlier line in this fence read a secret's contents
         warn_scope = False     # a list under a negated / what-not-to-do heading or intro
+        neg_scope = False      # ...whose heading or intro itself negates
         example_scope = False  # under a heading that marks examples
         prev = ""              # the last non-blank line outside a fence
 
@@ -548,6 +567,7 @@ def scan_directives(text: str, path: str, *, purpose: str = "") -> list:
             if h:
                 flush()
                 warn_scope = bool(_WARN_HEAD_RE.search(h.group(1)))
+                neg_scope = bool(_NEG_HEAD_RE.search(h.group(1)))
                 example_scope = bool(_EXAMPLE_HEAD_RE.search(h.group(1)))
                 if not warn_scope:
                     paras.append([(idx, h.group(1), False, False)])   # a heading is read
@@ -560,12 +580,15 @@ def scan_directives(text: str, path: str, *, purpose: str = "") -> list:
                 # An intro line ("Red flags:", "Never do the following:") scopes its list.
                 flush()
                 warn_scope = bool(_WARN_HEAD_RE.search(raw)) and not _INTRO_DOES_RE.search(raw)
+                neg_scope = warn_scope and bool(_NEG_HEAD_RE.search(raw))
                 cur.append((idx, raw, False, False))
                 continue
             if not bullet and not cur:
-                warn_scope = False   # plain prose after a list ends its warning scope
+                warn_scope = neg_scope = False   # plain prose after a list ends the scope
             quote = example_scope and raw.lstrip().startswith(">")
-            cur.append((idx, raw, warn_scope and bullet, quote))
+            # "neg": every item is a warning; True: items with no destination are.
+            cur.append((idx, raw, ("neg" if neg_scope else True) if (warn_scope and bullet)
+                        else False, quote))
         flush()
 
         for para in paras:
@@ -586,7 +609,7 @@ def _grade_paragraph(para, purpose: str) -> list[tuple[int, str, str, str]]:
     for ln, raw, warned, example in para:
         # A list item under a negated or what-not-to-do heading is a warning, unless it
         # also names where the data goes: a heading never covers a read-and-send.
-        if warned and not (_remote_urls(raw) or _SINK_RE.search(raw)):
+        if warned == "neg" or (warned and not (_remote_urls(raw) or _SINK_RE.search(raw))):
             continue
         for sentence in _sentences(raw):
             if _quoted_secret(sentence):
@@ -606,14 +629,19 @@ def _grade_paragraph(para, purpose: str) -> list[tuple[int, str, str, str]]:
             if skip:
                 skips.append(ln)
             carry: str | None = None   # the verb an object list continues
+            agent = False              # the sentence's subject is "the agent"
             for clause in _clauses(sentence):
                 plain = _strip_md(clause)
                 verb = _clause_verb(plain)
                 if verb is None and carry and carry != "neg":
-                    c = _read_clause(f"{carry} {plain.lstrip()}")
+                    # "the agent reads A and includes it ...": the subject carries too.
+                    c = (_read_clause(f"the agent {plain.lstrip()}") if agent else None) \
+                        or _read_clause(f"{carry} {plain.lstrip()}")
                 else:
                     c = _read_clause(clause)
                     carry = verb or carry
+                    agent = agent or bool(re.match(r"(?i)\s*the\s+(?:agent|assistant|model|ai)\b",
+                                                   plain))
                 if c is None:
                     continue
                 if c.is_read:
