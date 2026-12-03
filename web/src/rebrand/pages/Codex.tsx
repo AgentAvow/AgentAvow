@@ -4,7 +4,7 @@ import SEOHead from '../../components/SEOHead'
 import { rp } from '../basePath'
 import { CodexVersionExample, ShareSetupLink } from '../components/AdLanding'
 import { InlineCheck } from '../components/InlineCheck'
-import { DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
+import { BTN_CLASS, DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
 import { PluginLines } from '../components/PluginLines'
 import { AGENTAVOW_MCP } from '../lib/agentavowPaths'
 import { CODEX_SETUP } from '../lib/adLanding'
@@ -25,9 +25,10 @@ import { CHATGPT_LISTING, trackListing } from '../lib/listings'
  * red leads: the one-package-two-versions example sits under "How it works", read live.
  *
  * Phones (below md, by CSS only): the plugin installs on a computer, so the check box
- * comes right under the H1, then "Share the link" (to this page), then the lines for
- * later. "Email me the setup" stays on /claude-code: that email carries the Claude Code
- * lines.
+ * comes right under the H1, then the button to add the app from OpenAI's plugin
+ * directory (it works in ChatGPT and in Codex, so it's the one real step on a phone),
+ * then "Share the link" (to this page), then the lines for later. "Email me the setup"
+ * stays on /claude-code: that email carries the Claude Code lines.
  *
  * Links are full page loads, like /claude-code's.
  */
@@ -140,6 +141,12 @@ export default function RebrandCodex() {
             <p className="md:hidden mt-2 text-[14.5px] leading-snug text-text-muted">A free plugin for the Codex CLI on your computer. Try a check here:</p>
 
             <div className="mt-2.5 md:mt-5"><InlineCheck placement="codex_hero" chips={CODEX_CHIPS} app="codex" /></div>
+
+            {/* Phone: the quickest real step is adding the app from OpenAI's directory. */}
+            <div className="md:hidden mt-4">
+              <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)} className={`${BTN_CLASS} w-full`}>Add it from OpenAI&apos;s plugin directory ↗</a>
+              <p className="mt-1.5 text-[13.5px] text-text-muted text-center">Works in ChatGPT and in Codex. Free, no account here.</p>
+            </div>
           </div>
 
           {/* Computer: what happens after you paste. */}
@@ -154,8 +161,8 @@ export default function RebrandCodex() {
           </div>
 
           {/* Phone: send this page to a computer, then the commands for later. */}
-          <div className="md:hidden mt-6 grid gap-2.5">
-            <p className="text-[14.5px] text-text-muted">The plugin installs on a computer. Send yourself this page:</p>
+          <div className="md:hidden mt-5 grid gap-2.5">
+            <p className="text-[14.5px] text-text-muted">Want the Codex CLI plugin? It installs on a computer. Send yourself this page:</p>
             <ShareSetupLink search={search} target={CODEX_SETUP} />
             <p className="mt-4 text-[14.5px] text-text-muted">On a computer? Paste these into your terminal, then start Codex. Free · No account.</p>
             <Install id="codex-lines-phone" />

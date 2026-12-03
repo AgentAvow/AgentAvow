@@ -109,11 +109,29 @@ OFFER = (REBRAND / "components" / "InstallOffer.tsx").read_text()
 
 def test_hero_order_lines_then_check() -> None:
     """Computers: H1, a line of facts, the two lines, then the check. Phones: the check
-    right under the H1, then Share the link, then the lines for later."""
+    right under the H1, then the button to OpenAI's plugin directory, then Share the
+    link, then the lines for later."""
     assert HERO.index("{H1}") < HERO.index('id="codex-lines-hero"') < HERO.index("<Facts />") \
         < HERO.index("<InlineCheck ")
-    assert HERO.index("<InlineCheck ") < HERO.index("<ShareSetupLink ") \
-        < HERO.index('id="codex-lines-phone"')
+    assert HERO.index("<InlineCheck ") < HERO.index("href={CHATGPT_LISTING}") \
+        < HERO.index("<ShareSetupLink ") < HERO.index('id="codex-lines-phone"')
+
+
+def test_phone_directory_button() -> None:
+    """On phones, a primary button to the OpenAI listing sits right under the check:
+    phones only, a new tab with noopener, counted with trackListing."""
+    start = HERO.index("{/* Phone: the quickest real step")
+    block = HERO[start:HERO.index("<ShareSetupLink ")]
+    assert '<div className="md:hidden mt-4">' in block
+    assert ('<a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" '
+            'onClick={() => trackListing(CHATGPT_LISTING)} className={`${BTN_CLASS} w-full`}>'
+            "Add it from OpenAI&apos;s plugin directory ↗</a>") in block
+    assert "Works in ChatGPT and in Codex. Free, no account here." in block
+    # The computer hero doesn't get it, and nothing claims a partnership.
+    assert HERO.count("href={CHATGPT_LISTING}") == 1
+    low = PAGE.lower()
+    for banned in ("partner", "endorse", "official openai", "openai logo"):
+        assert banned not in low, banned
     assert "STEPS.map(" in HERO
     # Positive tone: nothing red leads, and no link off the page in place of the check.
     assert "danger" not in HERO and "CodexVersionExample" not in HERO
