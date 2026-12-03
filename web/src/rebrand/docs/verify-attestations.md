@@ -205,6 +205,23 @@ to us, and compares it with the signed one. A mismatch means the definition chan
 per-tool rug-pull — even if a fresh scan of the code would still come back clean. `annotations` is inside the
 digest on purpose: a flipped `readOnlyHint` or `destructiveHint` is the cheapest redefinition.
 
+### Skills a server ships
+
+When a live MCP server ships skills (the `io.modelcontextprotocol/skills` extension), the `scan` block also
+pins them, beside the tool digests and separate from them (`toolManifestDigest` never covers a skill):
+
+- `scan.skillDigests` — one digest per listed skill, keyed `skill:<uri>`. Each is `sha256:` over the RFC 8785
+  canonical bytes of `{"profile": "agentavow.mcp-skill-manifest.v1", "skill": {…}}`, where the skill is the
+  `skills/list` entry restricted to `uri`, `name`, `title`, `description`, `frontmatter` and its `resources`
+  manifest (each file's `uri`, `digest` and `size`, sorted by `uri`; `"dynamic"` kept as is).
+- `scan.skillManifestDigest` — one digest over `skillDigests`: every skill the server ships in one value.
+
+The digest is over the server's own manifest, the same URIs, sha256 digests and sizes an agent host binds its
+approval to, so a changed, added or removed file moves it. Both fields are absent when the server lists no
+skills, or when its skill list could not be read in full. The derivation and test cases, positive and negative,
+are published as
+[skill-manifest-digest-vectors-v0](https://github.com/AgentAvow/AgentAvow/tree/main/docs/standards/skill-manifest-digest-vectors-v0).
+
 The exact derivation, the key-encoding rules for unusual tool names, a pinned real attestation with the
 `tools/list` it was computed from, and six test cases (match, unknown tool, drift, wrong server, expiry,
 tampered payload) are published as

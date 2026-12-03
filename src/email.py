@@ -38,7 +38,8 @@ def render_watch_notification(
     old_decision: dict | None = None,
 ) -> tuple[str, str]:
     """Build (subject, html) for a watch email. ``kind`` is drop | improve | drift |
-    answer (the answer got worse or the Certified mark came off) | answer_improve.
+    skills (a live MCP server's skills changed) | answer (the answer got worse or the
+    Certified mark came off) | answer_improve.
 
     ``old_decision`` ({decision, certified}) is the answer at the last re-scan, given
     when the answer or mark moved: the message then names the old answer too.
@@ -108,6 +109,19 @@ def render_watch_notification(
         cta_label, subject = (
             "Review the change",
             f"AgentAvow alert · {repo} definition changed · now {phrase}")
+    elif kind == "skills":
+        accent, tag = "#f59e0b", "Skills changed"
+        title = f"{_esc(repo)}'s skills changed"
+        score_line = "skills changed"
+        message = (
+            f"The skills <b style=\"color:#f1f5f9;\">{_esc(full)}</b> ships to agents"
+            f" changed since your last check: a skill was added, removed or edited. A"
+            f" skill tells an agent what to do, so review what moved before your agents"
+            f" keep using it."
+        ) + answer_note
+        cta_label, subject = (
+            "Review the change",
+            f"AgentAvow alert · {repo} skills changed · now {phrase}")
     elif kind in ("answer", "answer_improve"):
         good = kind == "answer_improve"
         lost_mark = (not good and bool(_od.get("certified"))

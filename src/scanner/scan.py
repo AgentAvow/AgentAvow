@@ -200,6 +200,14 @@ class ScanResult:
     # Live MCP scans: unsigned fingerprint of the served icons (src/scanner/mcp_icons.py),
     # compared by the watch loop. Never signed, never in tool_digests / the manifest.
     icon_fingerprint: str | None = None
+    # Live MCP scans: the skills the server ships (src/scanner/mcp_skills.py,
+    # profile agentavow.mcp-skill-manifest.v1). "skill:<uri>" -> "sha256:...", and one
+    # digest over them; signed as scan.skillDigests / scan.skillManifestDigest only
+    # when the server lists skills. skills_observed: the skill list was read in full
+    # (or the server declares no skills), so the watch loop can compare it.
+    skill_digests: dict[str, str] = field(default_factory=dict)
+    skill_manifest_digest: str | None = None
+    skills_observed: bool = False
     # Live MCP scans: how the tools/list was read (endpoint asked for, TLS facts of the
     # connection, every page). Signed as scan.observation; see mcp_observation.py.
     mcp_observation: dict | None = None
@@ -9541,6 +9549,14 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
         server_url=endpoint_url,
     )
     result.findings = mcp.findings
+    # Skills the server ships (io.modelcontextprotocol/skills): every SKILL.md, its
+    # frontmatter and bundled files, graded like a skill and checked against the
+    # server's own manifest. Absent for servers that do not declare the extension.
+    _skills = None
+    if isinstance(data.get("skills"), dict):
+        from src.scanner.mcp_skills import analyze_server_skills
+        _skills = analyze_server_skills(data.get("skills"))
+        result.findings.extend(_skills.findings)
     # A server that serves agents different tools than it served the scanner: grade the
     # agent's view too (its poisoning is what reaches an agent) and report the switch.
     from src.scanner.mcp_scan import client_view_findings, oversize_findings
@@ -9568,6 +9584,12 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
     # Icons are not in the signed digests (they stay agentavow.mcp-tool-definition.v1).
     # Their own fingerprint is an unsigned watch signal: a changed icon alerts a watcher
     # without touching the attestation. None when tools/list was not read.
+    # Skills: their own signed digests over the server's own manifest. The tool
+    # digests above stay agentavow.mcp-tool-definition.v1 and never include a skill.
+    from src.scanner.mcp_skills import skill_digest_state
+    (result.skill_digests, result.skill_manifest_digest,
+     result.skills_observed) = skill_digest_state(
+        data.get("skills") if "skills" in data else None)
     from src.scanner.mcp_icons import compute_icon_fingerprint
     result.icon_fingerprint = (
         None if data.get("tools_list_failed")
@@ -9596,6 +9618,9 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
         # read/write split). Unsigned display data for Connector Preflight; not scored.
         "review_facts": tool_review_facts(data.get("tools")),
     }
+    if _skills is not None:
+        result.artifact_scan["skill_count"] = len(_skills.skills)
+        result.artifact_scan["skills"] = _skills.skills
     result.coverage = build_coverage(
         surface="mcp", scan_depth=SCAN_DEPTH_ARTIFACT_LIVE, live_observed=True,
     )
@@ -9618,6 +9643,10 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
     for _m in data.get("lists_too_large") or ():
         if _m in _lists:
             _gaps[f"{_lists[_m]}_list_too_large"] = True
+    # Skills the server ships that were not read in full, or that it generates on
+    # request (no manifest to pin); each reads Review (verdict.decide).
+    if _skills is not None:
+        _gaps.update(_skills.coverage_gaps)
     # Encoded agent-facing text the decode budget did not cover (both views).
     for _g in (mcp.coverage_gaps, _view_gaps):
         for _k, _v in (_g or {}).items():

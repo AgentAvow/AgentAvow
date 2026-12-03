@@ -251,6 +251,12 @@ class PublicScanResponse(BaseModel):
     # #8 tool-definition pinning — signed into the JWS `scan` block
     tool_manifest_digest: str | None = None
     tool_digests: dict[str, str] = {}
+    # Live MCP servers that ship skills: one digest per skill over the server's own
+    # manifest ("skill:<uri>" keys) and one over them all (profile
+    # agentavow.mcp-skill-manifest.v1), signed as scan.skillDigests /
+    # scan.skillManifestDigest. Null when the server lists no skills.
+    skill_manifest_digest: str | None = None
+    skill_digests: dict[str, str] | None = None
     # Display list of the served tools (name, declared annotations, digest, source).
     # Unsigned — the signed per-tool digests are tool_digests above.
     tool_list: list[dict] = []
@@ -1575,6 +1581,15 @@ def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None,
     _card = result_data.get("a2a_card")
     if _card:
         scan_block["agentCard"] = _card
+    # Live MCP servers that ship skills: per-skill digests over the server's own
+    # manifest and one digest over them all (profile agentavow.mcp-skill-manifest.v1,
+    # docs/standards/skill-manifest-digest-vectors-v0). Separate from
+    # toolManifestDigest, which covers tools only. Additive; omitted when the server
+    # lists no skills, so those attestations are byte-for-byte what they were.
+    _skill_md = result_data.get("skill_manifest_digest")
+    if _skill_md:
+        scan_block["skillManifestDigest"] = _skill_md
+        scan_block["skillDigests"] = result_data.get("skill_digests") or {}
     payload = {
         "@context": "https://schema.agentgraph.co/attestation/security/v1",
         "type": "SecurityPostureAttestation",
@@ -1733,6 +1748,9 @@ def _scan_result_to_dict(result: object) -> dict:
         "mcp_observation": getattr(result, "mcp_observation", None),
         # A2A card scans: card URL, pinned digest, signature result (scan.agentCard).
         "a2a_card": getattr(result, "a2a_card", None),
+        # Live MCP skills (signed as scan.skillDigests / scan.skillManifestDigest).
+        "skill_digests": getattr(result, "skill_digests", {}) or {},
+        "skill_manifest_digest": getattr(result, "skill_manifest_digest", None),
         # Phase 0/1: recompute-discipline coverage block (surface, scan_depth,
         # db_snapshots, evidence_anchors) + the OSV/deps.dev supply-chain summary.
         "coverage": getattr(result, "coverage", {}) or {},
@@ -1858,6 +1876,9 @@ def _package_response(
         jws=jws,
         tool_manifest_digest=data.get("tool_manifest_digest"),
         tool_digests=data.get("tool_digests", {}),
+        skill_manifest_digest=data.get("skill_manifest_digest") or None,
+        skill_digests=(data.get("skill_digests") or None
+                       if data.get("skill_manifest_digest") else None),
         tool_list=data.get("tool_list", []) or [],
     )
 
