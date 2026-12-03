@@ -91,6 +91,14 @@ TIMEOUT = 8  # seconds per scan; short so startup is never held up
 BUDGET = 20  # seconds for the whole run; stays inside the hook's 30s timeout
 RETRY_UNSCANNABLE = 7 * 24 * 3600  # re-try a server the API refused after a week
 MARKER_SKEW = 300  # seconds of clock skew allowed on a marker's time (gate: the same)
+# The servers AgentAvow denied on a verified grade, kept across sessions beside the
+# grades (the gate's agentavow_pretool_gate.DENIED_FILE_NAME, same format). A marker over
+# a remembered id is not cached, so it is graded again; a newer verified grade that is
+# not Do not connect clears the id. Entries with no verified deny seen for
+# DENIED_MEMORY_MAX_AGE are dropped.
+DENIED_FILE_NAME = "gate-denied.json"
+DENIED_MEMORY_MAX_AGE = 30 * 24 * 3600
+DENIED_MEMORY_MAX_IDS = 500
 META_KEY = "_agentavow"  # cache entry holding hook state; never treated as a server name
 # Direct dependencies graded per session start; the rest follow next time. The public
 # scan routes allow 20 requests/min per IP, and the server pass runs first, so 8 keeps
@@ -2036,6 +2044,10 @@ def _save_cache(cache: dict) -> bool:
     """Write the whole file at once (temp file + rename) so a gate call running at
     the same moment never reads a half-written file."""
     try:
+        _sync_denied_memory(cache, time.time())
+    except Exception:
+        pass
+    try:
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         tmp = CACHE.with_name(f"{CACHE.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(cache))
@@ -2509,11 +2521,86 @@ def _is_cached(entry: object, target_id: str, now: float) -> bool:
         return False
     if "approved_at" in entry:
         return not _drifted(entry) and not _stale(entry, now)
+    if target_id in _denied_memory(now):
+        # A marker over a server AgentAvow denied on a verified grade (this session or
+        # an earlier one) never stands in for a grade: graded again.
+        return False
     try:
         until = float(entry.get("retry_after") or 0)
     except (TypeError, ValueError):
         return False
     return now < until <= now + RETRY_UNSCANNABLE + MARKER_SKEW
+
+
+def _denied_file() -> pathlib.Path:
+    return CACHE.with_name(DENIED_FILE_NAME)
+
+
+def _denied_memory(now: float) -> dict:
+    """{id: details} for the ids denied on a verified grade, seen within
+    DENIED_MEMORY_MAX_AGE (and not dated in the future)."""
+    try:
+        data = json.loads(_denied_file().read_text())
+    except Exception:
+        return {}
+    ids = data.get("denied") if isinstance(data, dict) else None
+    if not isinstance(ids, dict):
+        return {}
+    kept = {}
+    for rid, entry in ids.items():
+        seen = entry.get("seen_at") if isinstance(entry, dict) else None
+        if isinstance(seen, bool) or not isinstance(seen, (int, float)):
+            continue
+        if isinstance(rid, str) and now - DENIED_MEMORY_MAX_AGE <= seen <= now + MARKER_SKEW:
+            kept[rid] = entry
+    return kept
+
+
+def _sync_denied_memory(cache: dict, now: float) -> None:
+    """Bring the denied-server memory up to date with the grades about to be saved: a
+    verified Do not connect is remembered; a verified grade signed after the remembered
+    deny that is not Do not connect clears it. Only records that claim Do not connect or
+    whose id is remembered are verified, so a save stays cheap."""
+    memory = _denied_memory(now)
+    changed = False
+    for entry in cache.values():
+        if not isinstance(entry, dict) or "approved_at" not in entry:
+            continue
+        rid = entry.get("id")
+        if not isinstance(rid, str):
+            continue
+        if entry.get("decision") != "do_not_connect" and rid not in memory:
+            continue
+        view = verified_view(entry, now)
+        if view is None:
+            continue
+        old = memory.get(rid)
+        if view["decision"] == "do_not_connect":
+            if (isinstance(old, dict) and old.get("signed_at") == view["signed_at"]
+                    and now - old.get("seen_at", 0) < 24 * 3600):
+                continue
+            memory[rid] = {k: view.get(k) for k in ("score", "tier", "report_url",
+                                                    "decision_reason")}
+            memory[rid].update(signed_at=view["signed_at"], seen_at=now)
+            changed = True
+        elif isinstance(old, dict):
+            remembered = old.get("signed_at")
+            if not isinstance(remembered, (int, float)) or view["signed_at"] > remembered:
+                del memory[rid]
+                changed = True
+    if not changed:
+        return
+    if len(memory) > DENIED_MEMORY_MAX_IDS:
+        newest = sorted(memory, key=lambda k: memory[k].get("seen_at", 0), reverse=True)
+        memory = {k: memory[k] for k in newest[:DENIED_MEMORY_MAX_IDS]}
+    try:
+        path = _denied_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"v": 1, "denied": memory}))
+        os.replace(tmp, path)
+    except Exception:
+        pass
 
 
 def _stored_fallback(t: dict, e: BaseException, started: float) -> dict | None:

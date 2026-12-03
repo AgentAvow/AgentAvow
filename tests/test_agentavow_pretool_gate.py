@@ -312,7 +312,7 @@ def _denied_record() -> dict:
     pytest.param(lambda now: {"pending_since": now, "tries": 1}, id="pending"),
     pytest.param(lambda now: {"unreachable_at": now}, id="unreachable"),
 ])
-def test_placeholder_written_over_a_denied_grade_in_session_still_denies(
+def test_placeholder_written_over_a_denied_grade_still_denies_in_every_session(
         gate, monkeypatch, capsys, marker):
     _other_config(gate, monkeypatch)
     gate.CACHE.write_text(json.dumps({"other": _denied_record()}))
@@ -320,8 +320,96 @@ def test_placeholder_written_over_a_denied_grade_in_session_still_denies(
     gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, **marker(time.time())}}))
     decision, reason = _decision(_run(gate, monkeypatch, capsys, _call("other")))
     assert decision == "deny" and "Do not connect" in reason and "88/100" in reason
-    # A new session has not seen the grade: the fresh placeholder is honoured again.
+    # A new session denies too: the verified deny is remembered across sessions, so a
+    # marker over it never lets the server load later.
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _call("other", session="s2")))
+    assert decision == "deny" and "88/100" in reason and "earlier verified answer" in reason
+
+
+def _gate_again(gate, monkeypatch):
+    """A fresh gate process (a new session) over the same cache folder."""
+    fresh = _load(GATE)
+    monkeypatch.setattr(fresh, "CACHE", gate.CACHE)
+    use_test_key(fresh, monkeypatch)
+    monkeypatch.setattr(fresh, "_server_config", gate._server_config)
+    return fresh
+
+
+def test_marker_over_a_denied_grade_in_a_new_session_denies(gate, monkeypatch, capsys):
+    _other_config(gate, monkeypatch)
+    gate.CACHE.write_text(json.dumps({"other": _denied_record()}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s1")))[0] == "deny"
+    assert OTHER in json.loads(gate.denied_file().read_text())["denied"]
+    # Next session, new process: the session start wrote a bounded retry marker over it.
+    gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, "retry_after": time.time() + 6 * DAY}}))
+    later = _gate_again(gate, monkeypatch)
+    decision, reason = _decision(_run(later, monkeypatch, capsys, _call("other", session="s9")))
+    assert decision == "deny" and "Do not connect" in reason and "88/100" in reason
+
+
+def test_a_newer_verified_safe_grade_clears_the_memory(gate, monkeypatch, capsys):
+    _other_config(gate, monkeypatch)
+    gate.CACHE.write_text(json.dumps({"other": _denied_record()}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other")))[0] == "deny"
+    # An OLDER safe grade does not undo the remembered deny.
+    older = {k: v for k, v in _record(score=95, tier="trusted", decision="safe").items()
+             if k != "jws"}
+    older.update(id=OTHER, url=OTHER)
+    gate.CACHE.write_text(json.dumps({"other": sign_record(older, time.time() - 3600)}))
+    _run(gate, monkeypatch, capsys, _call("other"))
+    assert OTHER in gate._denied_memory()
+    # A newer one does: the server passes, and a marker later is honoured again.
+    gate.CACHE.write_text(json.dumps({"other": sign_record(older, time.time() + 60)}))
     assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s2")))[0] is None
+    assert OTHER not in gate._denied_memory()
+    gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, "retry_after": time.time() + 600}}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s3")))[0] is None
+
+
+def test_deleting_the_grade_keeps_denying_and_deleting_both_asks(gate, monkeypatch, capsys):
+    _other_config(gate, monkeypatch)
+    gate.CACHE.write_text(json.dumps({"other": _denied_record()}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other")))[0] == "deny"
+    gate.CACHE.write_text(json.dumps({}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s2")))[0] == "deny"
+    gate.denied_file().unlink()
+    decision, reason = _decision(_run(gate, monkeypatch, capsys, _call("other", session="s3")))
+    assert decision == "ask" and "not yet graded" in reason  # never a silent allow
+
+
+def test_the_allow_line_still_allows_a_remembered_deny(gate, monkeypatch, capsys):
+    _other_config(gate, monkeypatch)
+    gate.CACHE.write_text(json.dumps({"other": _denied_record()}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other")))[0] == "deny"
+    gate.allow_file().write_text(f"other {OTHER} {_code(gate, 'other', OTHER)}\n")
+    gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, "retry_after": time.time() + 600}}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s2")))[0] is None
+
+
+def test_the_memory_is_bounded_in_time(gate, monkeypatch, capsys):
+    _other_config(gate, monkeypatch)
+    now = time.time()
+    gate.denied_file().write_text(json.dumps({"v": 1, "denied": {
+        OTHER: {"score": 88, "tier": "trusted", "signed_at": now - 40 * DAY,
+                "seen_at": now - 31 * DAY}}}))
+    assert gate._denied_memory() == {}
+    gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, "retry_after": now + 600}}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other")))[0] is None
+
+
+def test_the_session_start_remembers_a_verified_deny_the_gate_never_saw(
+        gate, monkeypatch, capsys):
+    _other_config(gate, monkeypatch)
+    spec = importlib.util.spec_from_file_location("pc_512", GATE.with_name("agentavow_precheck.py"))
+    pc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pc)
+    monkeypatch.setattr(pc, "CACHE", gate.CACHE)
+    use_test_key(pc, monkeypatch)
+    assert pc._save_cache({"other": _denied_record()})
+    marker = {"id": OTHER, "retry_after": time.time() + 6 * DAY}
+    assert not pc._is_cached(marker, OTHER, time.time())  # graded again, not cached
+    gate.CACHE.write_text(json.dumps({"other": marker}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s2")))[0] == "deny"
 
 
 def test_placeholder_keys_added_to_a_denied_grade_still_deny(gate, monkeypatch, capsys):
@@ -816,6 +904,8 @@ def test_no_key_and_no_way_to_make_one_means_no_line_and_still_deny(
     {"path": "C:\\Users\\me\\.cache\\agentavow\\allowed-servers.txt"},
     {"content": "srv x", "path": "/home/me/.cache/'agentavow'/x"},
     {"paths": ["/tmp/a", "/home/me/.cache/agentavow/allowed-servers.txt"]},
+    {"path": "/home/me/.cache/agentavow/gate-denied.json"},
+    {"path": "gate-denied.json", "content": "{}"},
 ])
 def test_an_mcp_call_naming_agentavow_files_asks(gate, monkeypatch, capsys, tool_input):
     call = dict(_call("filesystem", "read_file"), tool_input=tool_input)

@@ -714,9 +714,9 @@ def test_marker_over_a_denied_grade_still_denies_skills(gate, monkeypatch, capsy
     # A skill denied on a verified grade this session; the grade then replaced by a
     # fresh unsigned marker: the earlier verified answer stands for the skill too.
     monkeypatch.setattr(gate, "_server_config", lambda name: {"url": URL})
-    monkeypatch.setattr(gate, "seen_file", lambda: gate.CACHE.with_name("seen.json"))
+    monkeypatch.setattr(gate, "denied_file", lambda: gate.CACHE.with_name("seen.json"))
     _cache(gate, {"docs": _dnc(**_skills())})
     assert _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))[0] == "deny"
     _cache(gate, {"docs": {"id": URL, "pending_since": time.time()}})
     decision, reason = _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))
-    assert decision == "deny" and "unsigned marker" in reason
+    assert decision == "deny" and "earlier verified answer stands" in reason

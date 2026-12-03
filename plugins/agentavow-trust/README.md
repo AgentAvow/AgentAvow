@@ -102,8 +102,16 @@ When the session start cannot grade a server, it leaves an unsigned placeholder 
 place of a grade. The gate allows the server's tools and skills (with the one-line note) only while
 that placeholder looks like one the session start has just written: recent, not dated
 in the future, for the URL the config names, and never in place of a "Do not connect"
-answer the gate has already seen this session. Any other placeholder is treated as not
-yet graded: the gate asks and the next session start grades the server. A server
+answer. Any other placeholder is treated as not yet graded: the gate asks and the next
+session start grades the server.
+
+A verified "Do not connect" is remembered across sessions, in
+`~/.cache/agentavow/gate-denied.json` beside the grades. A server on that list keeps
+being refused, whatever later replaces its grade (a placeholder, or nothing), until a
+newer verified grade for the same server says otherwise; the session start grades it
+again rather than trusting a placeholder. Your own allow line still allows it. Entries
+fall away after 30 days with no verified "Do not connect" seen. Deleting both that file
+and the grade makes the gate ask, never allow silently. A server
 the session start grades with no grade or placeholder on file at all asks too, for
 its tools and its skills alike.
 

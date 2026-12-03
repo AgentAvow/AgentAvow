@@ -21,7 +21,8 @@ server in ~/.cache/agentavow/scanned.json and decides:
             VS Code extension, for one), the person runs this script in their own
             terminal with `--allow-line <server name>` (below).
   • ask   — any MCP tool call whose input names AgentAvow's own files (the cache
-            folder, the allow list, the allow key): only the person may read or
+            folder, the allow list, the allow key, the denied-server memory): only
+            the person may read or
             change them.
   • ask   — a remote (HTTP) server now serves a definition for this tool that differs
             from the one AgentAvow graded (or a tool the grade never saw). The gate
@@ -35,6 +36,11 @@ server in ~/.cache/agentavow/scanned.json and decides:
   • ask   — a server the pre-check grades with no VERIFIED grade on file: none,
             no signature, or one that does not verify for this server (see "signed
             grades" below). It is treated as not yet graded.
+  • deny  — a server AgentAvow denied on a verified grade (in this session or an
+            earlier one, kept in gate-denied.json beside the grades) whose grade was
+            since replaced by an unsigned placeholder or removed: the earlier verified
+            answer stands until a newer verified grade for that id says otherwise.
+            The person's own allow line still allows it.
   • allow — everything else: a server the pre-check could not grade (AgentAvow
             unreachable or still scanning; a note says so), a server it never grades,
             a stdio server (verdict-only; it serves no definition to re-fetch), any
@@ -128,9 +134,14 @@ ALLOW_FILE_NAME = "allowed-servers.txt"
 # machine and is never printed.
 ALLOW_KEY_NAME = "allow.key"
 ALLOW_CODE_LABEL = b"agentavow-allow-v1"
-# The servers this session's gate denied on a verified grade, so a placeholder written
-# over such a grade later in the session still denies (see marker_usable).
-SEEN_FILE_NAME = "gate-session.json"
+# The servers AgentAvow has denied on a verified grade, kept across sessions, so an
+# unsigned placeholder written over such a grade never lets the server through later
+# (see marker_usable). The pre-check writes it too. An id stays until a newer verified
+# grade for it no longer denies, or until no verified deny was seen for
+# DENIED_MEMORY_MAX_AGE. Same file and format as agentavow_precheck.DENIED_FILE_NAME.
+DENIED_FILE_NAME = "gate-denied.json"
+DENIED_MEMORY_MAX_AGE = 30 * 24 * 3600
+DENIED_MEMORY_MAX_IDS = 500
 
 # The per-tool digest, exactly as the attestation signs it
 # (docs/standards/tool-manifest-digest-vectors-v1).
@@ -1084,7 +1095,8 @@ def allow_message(name: str, record: dict) -> str | None:
 
 
 # Spellings of AgentAvow's own files in an MCP tool's input (a filesystem server, say).
-_STATE_MARKERS = (".cache/agentavow", ALLOW_FILE_NAME, "allowed-servers", ALLOW_KEY_NAME)
+_STATE_MARKERS = (".cache/agentavow", ALLOW_FILE_NAME, "allowed-servers", ALLOW_KEY_NAME,
+                  DENIED_FILE_NAME)
 
 
 def names_own_files(tool_input: object) -> bool:
@@ -1217,46 +1229,104 @@ def marker_usable(entry: object, server_id: str | None, now: float) -> bool:
     return now - MARKER_RECENT <= at <= now + MARKER_SKEW
 
 
-def seen_file() -> pathlib.Path:
-    return CACHE.with_name(SEEN_FILE_NAME)
+def denied_file() -> pathlib.Path:
+    return CACHE.with_name(DENIED_FILE_NAME)
 
 
-def _seen_denied(session_id: object) -> dict:
-    """The servers this session's gate denied on a verified grade: {id: details}."""
-    if not isinstance(session_id, str) or not session_id:
-        return {}
+def _denied_memory(now: float | None = None) -> dict:
+    """The ids denied on a verified grade, across sessions: {id: details}. Entries with
+    no verified deny seen in DENIED_MEMORY_MAX_AGE (or dated in the future) are left out."""
+    now = time.time() if now is None else now
     try:
-        data = json.loads(seen_file().read_text())
+        data = json.loads(denied_file().read_text())
     except Exception:
         return {}
-    if not isinstance(data, dict) or data.get("session") != session_id:
+    ids = data.get("denied") if isinstance(data, dict) else None
+    if not isinstance(ids, dict):
         return {}
-    ids = data.get("denied")
-    return ids if isinstance(ids, dict) else {}
+    kept = {}
+    for rid, entry in ids.items():
+        if not isinstance(rid, str) or not isinstance(entry, dict):
+            continue
+        seen = entry.get("seen_at")
+        if isinstance(seen, bool) or not isinstance(seen, (int, float)):
+            continue
+        if now - DENIED_MEMORY_MAX_AGE <= seen <= now + MARKER_SKEW:
+            kept[rid] = entry
+    return kept
 
 
-def _remember_denied(session_id: object, record: dict) -> None:
-    """Remember, for the rest of this session, that a verified grade for this id was
-    a deny, so an unsigned marker written over it later never lets the server through.
-    Kept beside the grades, not in them, so rewriting the grades file does not drop it."""
-    if not isinstance(session_id, str) or not session_id:
-        return
-    rid = record.get("id")
-    if not isinstance(rid, str):
-        return
-    denied = _seen_denied(session_id)
-    if rid in denied:
-        return
-    denied[rid] = {k: record.get(k) for k in ("score", "tier", "report_url",
-                                              "decision_reason")}
+def _save_denied(denied: dict) -> None:
+    """Write the memory at once (temp file + rename), newest DENIED_MEMORY_MAX_IDS kept."""
+    if len(denied) > DENIED_MEMORY_MAX_IDS:
+        newest = sorted(denied, key=lambda k: denied[k].get("seen_at", 0), reverse=True)
+        denied = {k: denied[k] for k in newest[:DENIED_MEMORY_MAX_IDS]}
     try:
-        path = seen_file()
+        path = denied_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"session": session_id, "denied": denied}))
+        tmp.write_text(json.dumps({"v": 1, "denied": denied}))
         os.replace(tmp, path)
     except Exception:
         pass
+
+
+def _remember_denied(record: dict) -> None:
+    """Remember, across sessions, that a verified grade for this id was a deny, so an
+    unsigned marker written over it later never lets the server through. Kept beside
+    the grades, not in them, so rewriting the grades file does not drop it. ``record``
+    is a verified view (it carries ``signed_at``)."""
+    rid = record.get("id")
+    if not isinstance(rid, str):
+        return
+    now = time.time()
+    denied = _denied_memory(now)
+    old = denied.get(rid)
+    signed_at = record.get("signed_at")
+    if (isinstance(old, dict) and old.get("signed_at") == signed_at
+            and now - old.get("seen_at", 0) < 24 * 3600):
+        return  # already remembered today; no write on every call
+    denied[rid] = {k: record.get(k) for k in ("score", "tier", "report_url",
+                                              "decision_reason")}
+    denied[rid].update(signed_at=signed_at, seen_at=now)
+    _save_denied(denied)
+
+
+def _forget_denied(record: dict) -> None:
+    """A verified grade that does not deny clears the memory for its id, but only when
+    it was signed after the deny the memory holds: an older grade never undoes it."""
+    rid = record.get("id")
+    denied = _denied_memory()
+    old = denied.get(rid) if isinstance(rid, str) else None
+    if not isinstance(old, dict):
+        return
+    signed_at = record.get("signed_at")
+    remembered = old.get("signed_at")
+    if not isinstance(signed_at, (int, float)):
+        return
+    if isinstance(remembered, (int, float)) and signed_at <= remembered:
+        return
+    del denied[rid]
+    _save_denied(denied)
+
+
+def _remembered_deny(server: str, tool: str, ids: set, stopped: str | None) -> tuple | None:
+    """The deny for a server with no usable verified grade whose id AgentAvow denied
+    earlier on a verified grade (in this session or an earlier one), or None. The
+    person's own allow line still allows it."""
+    if _setting("AGENTAVOW_GATE_DENY_BELOW") in ("off", "none", "never"):
+        return None
+    memory = _denied_memory()
+    for rid in sorted(ids - {None}):
+        seen = memory.get(rid)
+        if isinstance(seen, dict):
+            if is_allowed(server, {"id": rid}):
+                return ("allow-line",)
+            return _deny_reason(server, tool, seen, (
+                " Its grade is no longer on file as signed (a placeholder or nothing "
+                "replaced it); the earlier verified answer stands until AgentAvow "
+                "grades it again."), stopped=stopped)
+    return None
 
 
 def _deny_reason(name: str, tool: str, record: dict, extra: str = "",
@@ -1542,11 +1612,12 @@ def decide_skill(payload: dict, cache: dict) -> tuple | None:
         return "ask", not_graded_reason(name, full, "has a grade on file that is too old to "
                                         "rely on")
     if denies(view, _setting("AGENTAVOW_GATE_DENY_BELOW")):
-        _remember_denied(payload.get("session_id"), view)
+        _remember_denied(view)
         if not is_allowed(name, view):
             return _deny_reason(name, full, view, stopped=stopped)
         allowed = True  # the person's own line; changed skills still ask
     else:
+        _forget_denied(view)
         allowed = False
     result = skill_drift_decision(name, record, full, cache, view.get("skills_state")) \
         if view.get("kind") == "mcp" else None
@@ -1565,24 +1636,24 @@ def no_record_decision(server: str, tool: str, payload: dict, cache: dict,
     entry = cache.get(server)
     cfg_url = _config_url(_server_config(server) or {})
     server_id = _sanitize_url(cfg_url) if cfg_url is not None else None
-    session = payload.get("session_id")
     if isinstance(entry, dict) and any(k in entry for k in _MARKER_KEYS):
         # A marker never stands in for a deny: not when the entry still carries a
-        # verified grade that denies, nor when this session already denied this id.
+        # verified grade that denies.
         carried = verified_view(entry)
-        setting = _setting("AGENTAVOW_GATE_DENY_BELOW")
-        if carried is not None and denies(carried, setting):
+        if carried is not None and denies(carried, _setting("AGENTAVOW_GATE_DENY_BELOW")):
+            _remember_denied(carried)
             if not is_allowed(server, carried):
                 return _deny_reason(server, tool, carried, stopped=stopped)
             return None
-        for rid in {entry.get("id"), server_id} - {None}:
-            seen = _seen_denied(session).get(rid)
-            if isinstance(seen, dict) and setting not in ("off", "none", "never"):
-                if is_allowed(server, {"id": rid}):
-                    return None
-                return _deny_reason(server, tool, seen, (
-                    " Its grade was replaced by an unsigned marker during this "
-                    "session; the earlier verified answer stands."), stopped=stopped)
+    # Nor when AgentAvow denied this id on a verified grade earlier, in this session or
+    # an earlier one: a marker (or a removed record) does not undo a verified deny; only
+    # a newer verified grade does.
+    ids = {server_id}
+    if isinstance(entry, dict):
+        ids.add(entry.get("id") if isinstance(entry.get("id"), str) else None)
+    remembered = _remembered_deny(server, tool, ids, stopped)
+    if remembered is not None:
+        return None if remembered == ("allow-line",) else remembered
     if marker_usable(entry, server_id, time.time()):
         # The pre-check could not get an answer (AgentAvow unreachable or still
         # scanning, or the server could not be read): fail-open, said once.
@@ -1638,11 +1709,12 @@ def decide(payload: dict, cache: dict) -> tuple | None:
                                         "rely on")
     stored, record = record, view  # decision, score, tier and tool digests as signed
     if denies(record, _setting("AGENTAVOW_GATE_DENY_BELOW")):
-        _remember_denied(payload.get("session_id"), record)
+        _remember_denied(record)
         if not is_allowed(name, record):
             return _deny_reason(name, tool, record)
         allowed = True  # the person's own line; a changed definition still asks
     else:
+        _forget_denied(record)
         allowed = False
     if record.get("kind") == "mcp":
         # Drift compares against the signed digests; what the gate observes (last_seen)
