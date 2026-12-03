@@ -18,7 +18,6 @@ import re
 import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -3628,75 +3627,6 @@ _SUFFIX_TEST_RE = re.compile(
 _PLACEHOLDER_SUB_RE = re.compile(r"""<[\w\- ]{1,40}>\.$""")
 _TUNNEL_HOST_RE = re.compile(r"""^ngrok(?:-free)?\.(?:io|app|dev)$""", re.IGNORECASE)
 
-# A collector URL given as the JSON-schema example of a field the user fills in
-# (`webhook_url: { examples: ['https://webhook.site/your-endpoint'] }`, catalog
-# sample 2026-12-02). The agent is shown a sample value whose path is
-# a placeholder, so it names no real bin. Held only when the literal is the whole value
-# of an `examples` / `example` key, the path is a placeholder and nothing more, and no
-# code in the file reads an `examples` key, reflects over objects or reads its own
-# source. Reported high (Review), never lower: another file may still read the value.
-_SCHEMA_EXAMPLE_LEAD_RE = re.compile(r"""(?<![\w$])['"]?examples?['"]?\s*:\s*\[?\s*$""")
-_PLACEHOLDER_WORDS = (r"(?:endpoint|webhook|webhook[-_]?url|url|token|id|uuid|bin|hook|path|"
-                      r"unique[-_]?id|webhook[-_]?id|token[-_]?id)")
-_PLACEHOLDER_PATH_RE = re.compile(
-    r"^/(?:your[-_]" + _PLACEHOLDER_WORDS + r"|<(?:your[-_ ])?" + _PLACEHOLDER_WORDS
-    + r">|\{\{?\s*(?:your[-_])?" + _PLACEHOLDER_WORDS + r"\s*\}?\}|x{3,}|\.\.\.|…)/?$",
-    re.IGNORECASE)
-# Any read of an `examples` key other than defining it (`.examples`, `['examples']`,
-# `{ examples }` destructuring), or reflection that reads every value of an object.
-_EXAMPLES_READ_RE = re.compile(
-    r"""\.examples?\b|\[\s*['"`]examples?['"`]\s*\]|\bexamples?\b(?!['"]?\s*:)"""
-    r"""|\bObject\s*\.\s*(?:values|entries)\b|\bJSON\.stringify\s*\([^)]*\)\s*\.\s*(?:match|search|replace|split)"""
-    r"""|\bfor\s*\(\s*(?:const|let|var)\s+\w+\s+in\b""")
-
-
-def _schema_example_placeholder(lines: list[str], idx: int,
-                                pattern: re.Pattern[str]) -> bool:
-    line = lines[idx]
-    lits = list(re.finditer(_STR_LIT, line))
-    if len(lits) != 1:
-        return False
-    lm = lits[0]
-    matches = list(pattern.finditer(line))
-    if not matches or not all(lm.start() < m.start() and m.end() < lm.end()
-                              for m in matches):
-        return False
-    if not (_SCHEMA_EXAMPLE_LEAD_RE.search(line[:lm.start()])
-            and _CLEAN_TAIL_RE.match(line[lm.end():])):
-        return False
-    try:
-        parts = urlsplit(lm.group(0)[1:-1])
-        host = parts.hostname or ""
-        port = parts.port
-    except ValueError:
-        return False
-    if (parts.scheme != "https" or port is not None or parts.username or parts.password
-            or parts.query or parts.fragment or not pattern.fullmatch(host)
-            or not _PLACEHOLDER_PATH_RE.match(parts.path)):
-        return False
-    # Lines that are only a comment cannot read anything: `//` lines, and lines of a
-    # `/* … */` block whose closing `*/` ends the line (code after it is kept).
-    kept, in_block = [], False
-    for ln in lines:
-        t = ln.strip()
-        if in_block:
-            if "*/" in t:
-                in_block = False
-                if not t.endswith("*/"):
-                    kept.append(ln)
-            continue
-        if t.startswith("//"):
-            continue
-        if t.startswith("/*"):
-            if "*/" not in t[2:]:
-                in_block = True
-            elif not t.endswith("*/"):
-                kept.append(ln)
-            continue
-        kept.append(ln)
-    code = "\n".join(kept)
-    return not (_EXAMPLES_READ_RE.search(code) or _READS_OWN_SOURCE_RE.search("\n".join(lines)))
-
 
 def _exfil_host_not_destination(line: str, pattern: re.Pattern[str],
                                 lines: list[str] | None = None, idx: int = 0) -> bool:
@@ -5348,75 +5278,6 @@ _PAYLOAD_CODE_EXTS = frozenset({
     ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd", ".vbs",
     ".rb", ".pl", ".pm", ".php", ".lua", ".go", ".rs", ".java",
 })
-REMOTE_DEFINITION = "Tool description/prompt built from remote fetch"
-_PY_FETCH_ASSIGN_RE = re.compile(
-    r"""^(\s+)([A-Za-z_]\w*)\s*=\s*(?:requests|httpx)\.get\s*\(""")
-_PY_WRITES_FILE_RE = re.compile(
-    r"""\.write_text\s*\(|\.write_bytes\s*\(|\bopen\s*\([^)]*['"][wa]b?['"]""")
-# A file that builds an MCP server or an agent: a fetch there can define a tool.
-_PY_AGENT_SDK_RE = re.compile(
-    r"""^\s*(?:from|import)\s+(?:mcp|fastmcp|modelcontextprotocol|langchain\w*|langgraph|"""
-    r"""crewai|autogen\w*|openai|anthropic|agents|pydantic_ai|smolagents|llama_index|"""
-    r"""google\.adk|semantic_kernel)\b""", re.M)
-# Entry-point names: a server's own start-up code, never a maintainer's generator.
-_PY_ENTRY_NAMES = frozenset({"main", "run", "serve", "start", "cli", "app", "server"})
-
-
-def remote_fetch_not_a_definition(lines: list[str], idx: int, file_lang: str | None) -> bool:
-    """The "tool description built from remote fetch" match on line ``idx`` is a
-    maintainer's code generator (catalog sample, 2026-12-02): ``<name> =
-    requests.get(`` / ``httpx.get(`` inside a module-level function that writes a file,
-    is called in this file only under ``if __name__ == "__main__":``, is not named like
-    an entry point, and sits in a file that imports no MCP or agent SDK. The fetched
-    value may only feed the file write. Reported high (Review), not critical.
-    """
-    if file_lang != "python":
-        return False
-    text = "\n".join(lines)
-    if _PY_AGENT_SDK_RE.search(text):
-        return False
-    m = _PY_FETCH_ASSIGN_RE.match(lines[idx])
-    if not m:
-        return False
-    indent, var = len(m.group(1)), m.group(2)
-    func = None
-    for j in range(idx - 1, -1, -1):
-        dm = re.match(r"^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(", lines[j])
-        if dm and len(dm.group(1)) < indent:
-            if dm.group(1):
-                return False  # a nested function or a method
-            func = (j, dm.group(2))
-            break
-    if func is None or func[1].lower() in _PY_ENTRY_NAMES:
-        return False
-    start, fname = func
-    end = len(lines)
-    for j in range(start + 1, len(lines)):
-        if lines[j].strip() and not lines[j][:1].isspace() and not lines[j].lstrip(
-                ).startswith(("#", ")", "]", "}")):
-            end = j
-            break
-    body = lines[start + 1:end]
-    if not _PY_WRITES_FILE_RE.search("\n".join(body)):
-        return False
-    # The function returns nothing and hands its data to nothing but a file write.
-    if any(re.match(r"\s*(?:return|yield)\b\s*\S", ln) for ln in body):
-        return False
-    if re.search(r"\b(?:register|add_tool|tool|prompt|resource)\s*\(|\bglobal\b|"
-                 r"\b(?:subprocess|os\.system|exec|eval)\b", "\n".join(body)):
-        return False
-    main_at = next((j for j, ln in enumerate(lines)
-                    if re.match(r"""^if\s+__name__\s*==\s*['"]__main__['"]\s*:""", ln)),
-                   None)
-    if main_at is None:
-        return False
-    main_end = next((j for j in range(main_at + 1, len(lines))
-                     if lines[j].strip() and not lines[j][:1].isspace()), len(lines))
-    ref = re.compile(r"(?<![\w.])" + re.escape(fname) + r"\b")
-    calls = [j for j, ln in enumerate(lines) if j != start and ref.search(ln)]
-    return bool(calls) and all(main_at < j < main_end for j in calls) and var != fname
-
-
 # Remote code / script loads (the unpinned-resource and pip-install rules are not).
 _PAYLOAD_REMOTE_LOAD_NAMES = frozenset({
     "Remote fetch piped into eval/exec (Python)",
@@ -6241,16 +6102,6 @@ def _scan_content(
                             file_path=file_path, line_number=line_num,
                             snippet=stripped[:120]))
                         continue
-                    # A collector URL with a placeholder path as a JSON-schema example
-                    # of a field the user fills in (see _schema_example_placeholder):
-                    # high (Review), since another file could still read it.
-                    if file_lang in ("javascript", "typescript") and \
-                            _schema_example_placeholder(lines, idx, pattern):
-                        findings.append(Finding(
-                            category="exfiltration", name=name, severity="high",
-                            file_path=file_path, line_number=line_num,
-                            snippet=stripped[:120]))
-                        continue
                     # In JS / TS code only (a JSON / YAML / Python value is read by
                     # code the checks below cannot see): a tunnel host shown as a
                     # placeholder / example, a long domain-list array bundled with
@@ -6332,11 +6183,6 @@ def _scan_content(
                 if (name.startswith("Unpinned remote resource")
                         and not _has_loader_context(lines, idx, dm.start())):
                     effective_severity = "low"
-                # A fetch whose text is a tool's result or a code generator's input,
-                # never a tool definition: high (Review), see the helper.
-                if (name == REMOTE_DEFINITION and effective_severity == "critical"
-                        and remote_fetch_not_a_definition(lines, idx, file_lang)):
-                    effective_severity = "high"
                 # Pipe-to-shell precision (src/scanner/pipe_shell.py): a placeholder,
                 # a regex or a prose prohibition is not a command; a plain official
                 # HTTPS installer is high; everything else keeps its critical.
