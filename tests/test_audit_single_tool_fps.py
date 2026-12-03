@@ -783,6 +783,15 @@ class TestRunnerConfigFiles:
         ("pyproject.toml", '[tool.poe.tasks\nsetup = "some-runner rules/hooks.yaml"\n'),
         (".husky/pre-commit", "some-runner rules/hooks.yaml\n"),
         (".githooks/pre-push", "some-runner rules/hooks.yaml\n"),
+        # a pre-commit files filter that selects the rules file for a command entry
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: some-runner\n"
+                                    "        files: rules/hooks.yaml\n"),
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: some-runner\n        language: system\n"
+                                    "        files: ^rules/hooks\\.yaml$\n"),
+        ("tools/.pre-commit-hooks.yaml", "- id: r\n  entry: some-runner\n"
+                                         "  language: python\n  files: ^rules/\n"),
     ])
     def test_command_field_names_rules_file(self, path, text):
         from src.scanner.scan import _command_names_rule_file
@@ -793,9 +802,30 @@ class TestRunnerConfigFiles:
         ("tox.ini", "[testenv]\ndescription = checks rules/hooks.yaml\n"
                     "commands = pytest\n"),
         ("setup.cfg", "[options.package_data]\nx = rules/hooks.yaml\n"),
+        # a files filter that selects some other file, a regex / message hook, the file
+        # excluded, or filenames not passed
         (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
                                     "        entry: some-runner\n"
-                                    "        files: rules/hooks.yaml\n"),
+                                    "        files: ^config/settings\\.yaml$\n"),
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: '\\t'\n        language: pygrep\n"
+                                    "        files: ^rules/hooks\\.yaml$\n"),
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: do not edit\n        language: fail\n"
+                                    "        files: ^rules/\n"),
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: some-runner\n        files: ^rules/\n"
+                                    "        exclude: hooks\\.yaml$\n"),
+        (".pre-commit-config.yaml", "exclude: ^rules/\nrepos:\n  - repo: local\n"
+                                    "    hooks:\n      - id: r\n"
+                                    "        entry: some-runner\n        files: ^rules/\n"),
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: some-runner\n        files: ^rules/\n"
+                                    "        pass_filenames: false\n"),
+        (".pre-commit-config.yaml", "repos:\n  - repo: local\n    hooks:\n      - id: r\n"
+                                    "        entry: some-runner\n        files: '[unclosed'\n"),
+        # a hook folder with no core.hooksPath pointing at it
+        ("hooks/pre-commit", "some-runner rules/hooks.yaml\n"),
         ("lefthook.yml", "pre-commit:\n  commands:\n    r:\n      glob: rules/hooks.yaml\n"
                          "      run: some-runner {staged_files}\n"),
         ("Rakefile", "RULES = FileList['rules/hooks.yaml']\n"),
@@ -820,6 +850,47 @@ class TestRunnerConfigFiles:
         assert _possible_runner_path(path)
         f = _scan(AGENT_AUDIT_RULE, RULE_PATH)
         restore_unread_rule_examples(f, {RULE_PATH: AGENT_AUDIT_RULE}, [RULE_PATH, path])
+        assert _crit(f, "dynamic_remote_load")
+
+    @pytest.mark.parametrize("path,text,dirs", [
+        ("scripts/setup.sh", "#!/bin/sh\ngit config core.hooksPath hooks\n", {"hooks"}),
+        ("setup.sh", "git config --local core.hooksPath ./tools/git-hooks/\n",
+         {"tools/git-hooks"}),
+        ("package.json", '{"scripts": {"prepare": "git config core.hooksPath hooks"}}',
+         {"hooks"}),
+        ("web/package.json", '{"scripts": {"prepare": "git config core.hooksPath hooks"}}',
+         {"hooks", "web/hooks"}),
+        ("Makefile", "setup:\n\tgit -c core.hooksPath=hooks commit\n", {"hooks"}),
+        (".gitconfig", "[core]\n\thooksPath = hooks\n", {"hooks"}),
+        ("setup.sh", "git config --unset core.hooksPath\n", set()),
+        ("setup.sh", "git config core.hooksPath /etc/hooks\n", set()),
+        ("setup.sh", "git config core.hooksPath ../hooks\n", set()),
+        ("setup.sh", "git config core.hooksPath $HOOKS\n", set()),
+    ])
+    def test_core_hooks_dirs(self, path, text, dirs):
+        from src.scanner.scan import core_hooks_dirs
+        assert core_hooks_dirs({path: text}) == dirs
+
+    def test_core_hooks_path_folder_counts(self):
+        from src.scanner.scan import (
+            _command_names_rule_file,
+            _hook_named_file,
+            _possible_runner_path,
+            restore_unread_rule_examples,
+        )
+        dirs = frozenset({"hooks"})
+        text = "some-runner rules/hooks.yaml\n"
+        assert _command_names_rule_file(text, "rules/hooks.yaml", "hooks/pre-commit", dirs)
+        assert not _command_names_rule_file(text, "rules/hooks.yaml", "hooks/pre-commit")
+        assert not _command_names_rule_file(text, "rules/hooks.yaml", "src/hooks/x", dirs)
+        assert _possible_runner_path("hooks/pre-commit", dirs)
+        assert not _possible_runner_path("hooks/pre-commit")
+        assert _hook_named_file("hooks/pre-commit")
+        assert not _hook_named_file(".git/hooks/pre-commit")
+        setup = {"scripts/setup.sh": "git config core.hooksPath hooks\n"}
+        f = _scan(AGENT_AUDIT_RULE, RULE_PATH)
+        restore_unread_rule_examples(f, {RULE_PATH: AGENT_AUDIT_RULE, **setup},
+                                     [RULE_PATH, "scripts/setup.sh", "hooks/pre-commit"])
         assert _crit(f, "dynamic_remote_load")
 
     def test_hook_scripts_are_read(self):
