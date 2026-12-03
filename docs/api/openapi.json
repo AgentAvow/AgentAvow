@@ -12279,6 +12279,31 @@
             ],
             "title": "Skill Collection"
           },
+          "skill_digests": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill Digests"
+          },
+          "skill_manifest_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill Manifest Digest"
+          },
           "stale": {
             "default": false,
             "title": "Stale",
