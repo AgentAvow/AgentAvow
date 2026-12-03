@@ -145,7 +145,7 @@ export default function RebrandCodex() {
             {/* Phone: the quickest real step is adding the app from OpenAI's directory. */}
             <div className="md:hidden mt-4">
               <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)} className={`${BTN_CLASS} w-full`}>Add it from OpenAI&apos;s plugin directory ↗</a>
-              <p className="mt-1.5 text-[13.5px] text-text-muted text-center">Works in ChatGPT and in Codex. Free, no account here.</p>
+              <p className="mt-1.5 text-[13.5px] text-text-muted text-center">Works in ChatGPT and in Codex. Free.</p>
             </div>
           </div>
 

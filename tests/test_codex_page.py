@@ -126,7 +126,7 @@ def test_phone_directory_button() -> None:
     assert ('<a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" '
             'onClick={() => trackListing(CHATGPT_LISTING)} className={`${BTN_CLASS} w-full`}>'
             "Add it from OpenAI&apos;s plugin directory ↗</a>") in block
-    assert "Works in ChatGPT and in Codex. Free, no account here." in block
+    assert "Works in ChatGPT and in Codex. Free." in block
     # The computer hero doesn't get it, and nothing claims a partnership.
     assert HERO.count("href={CHATGPT_LISTING}") == 1
     low = PAGE.lower()
