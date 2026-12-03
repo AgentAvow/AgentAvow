@@ -14,6 +14,8 @@ import time
 
 import pytest
 
+from tests._signed_grades import sign_new_records, sign_record, use_test_key
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
 PRECHECK = PLUGIN_DIR / "scripts" / "agentavow_precheck.py"
@@ -40,6 +42,7 @@ def home(tmp_path, monkeypatch):
 def hook(tmp_path, home, monkeypatch):
     mod = _load(PRECHECK, "precheck_widen")
     monkeypatch.setattr(mod, "CACHE", home / ".cache" / "agentavow" / "scanned.json")
+    sign_new_records(mod, monkeypatch)
     monkeypatch.setattr(mod, "_start_active", lambda: None)  # no daily active request
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     proj = tmp_path / "proj"

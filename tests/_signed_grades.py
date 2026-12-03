@@ -12,6 +12,7 @@ import base64
 import datetime
 import hashlib
 import json
+import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -100,3 +101,29 @@ def sign_new_records(mod, monkeypatch) -> None:
         return rec if rec.get("jws") else sign_record(rec)
 
     monkeypatch.setattr(mod, "_record", _signed)
+
+
+def pin_test_key(mod) -> None:
+    """``use_test_key`` for a module loaded fresh per call (no monkeypatch to undo)."""
+    mod._SIGNING_KEYS = {TEST_KID: public_x()}
+    mod._VERIFIED = {}
+
+
+def signed_answer(pc, path: str, params: dict, data):
+    """A faked scan response with the attestation the server would add: signed by the
+    TEST key, for the target the request names, with the decision the plugin derives."""
+    if not isinstance(data, dict) or "trust_score" not in data or data.get("jws"):
+        return data
+    if path == "/mcp":
+        target = str(params.get("endpoint"))
+    else:
+        _, _, registry, pkg = path.split("/", 3)
+        target = f"{registry}:{pkg}" + (f"=={params['version']}" if params.get("version")
+                                        else "")
+    v = pc._verdict(data)
+    payload = {"type": "SecurityPostureAttestation", "scan": {
+        "decision": v["decision"], "decisionFinal": v["decision_final"],
+        "decisionReason": v["decision_reason"], "trustScore": v["score"],
+        "trustTier": v["tier"], "toolDigests": v["tool_digests"], "targetId": target,
+        "issuedAt": rfc3339(time.time())}}
+    return dict(data, jws=sign_payload(payload))

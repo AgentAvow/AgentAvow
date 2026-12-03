@@ -10,6 +10,8 @@ import pathlib
 
 import pytest
 
+from tests._signed_grades import sign_new_records, sign_record, use_test_key
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins" / "agentavow-trust" / "scripts" / "agentavow_pre_install.py"
 
@@ -26,6 +28,7 @@ def hook(tmp_path, monkeypatch):
     mod = _load()
     pc = mod._precheck()
     monkeypatch.setattr(pc, "CACHE", tmp_path / "scanned.json")
+    sign_new_records(pc, monkeypatch)
     monkeypatch.setattr(mod, "_precheck", lambda: pc)
     return mod, pc
 

@@ -9,6 +9,8 @@ import urllib.error
 
 import pytest
 
+from tests._signed_grades import sign_new_records, sign_record, use_test_key
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
 PLUGIN_COPY = PLUGIN_DIR / "scripts" / "agentavow_precheck.py"
@@ -28,6 +30,7 @@ def _load(path: pathlib.Path):
 def hook(tmp_path, monkeypatch):
     mod = _load(PLUGIN_COPY)
     monkeypatch.setattr(mod, "CACHE", tmp_path / "scanned.json")
+    sign_new_records(mod, monkeypatch)
     monkeypatch.setattr(mod, "_start_active", lambda: None)  # no daily active request
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     # The repo root has a pyproject.toml; run from an empty folder so the dependency

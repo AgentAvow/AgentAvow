@@ -1552,7 +1552,7 @@ def _with_signed_decision(verdict: dict, target: dict) -> dict:
     signed decision. One that does not verify is reported as served; it is stored
     without a usable signature, so the gate treats it as not yet graded and the next
     session start grades it again."""
-    scan = signed_scan({"id": target["id"], "jws": verdict.get("jws")})
+    scan = signed_scan({"id": target.get("id"), "jws": verdict.get("jws")})
     if scan is None:
         return verdict
     decision = scan["decision"]
@@ -2550,6 +2550,11 @@ def _main() -> None:
                         state = _pending(cache, t, entry, now, asked=True, lines=lines)
                         pending += state == "pending"
                         timed_out += state == "timed_out"
+                    elif not (isinstance(entry, dict) and entry.get("id") == t["id"]
+                              and "approved_at" in entry):
+                        # AgentAvow unreachable: marked, so the gate knows it could not be
+                        # graded (fail-open with a note) rather than never configured.
+                        cache[t["name"]] = {"id": t["id"], "unreachable_at": now}
                     continue  # fail-open; no answer, so never cached as graded
                 results[t["id"]] = answer
         result = results[t["id"]]

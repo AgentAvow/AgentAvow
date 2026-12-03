@@ -12,6 +12,8 @@ import pathlib
 
 import pytest
 
+from tests._signed_grades import sign_new_records, sign_record, use_test_key
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins" / "agentavow-trust" / "scripts" / "agentavow_precheck.py"
 
@@ -27,6 +29,7 @@ def _load():
 def hook(tmp_path, monkeypatch):
     mod = _load()
     monkeypatch.setattr(mod, "CACHE", tmp_path / "cache" / "scanned.json")
+    sign_new_records(mod, monkeypatch)
     monkeypatch.setattr(mod, "_start_active", lambda: None)  # no daily active request
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     monkeypatch.chdir(tmp_path)

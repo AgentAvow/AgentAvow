@@ -1167,7 +1167,8 @@ def decide(payload: dict, cache: dict) -> tuple | None:
         if not _gradable(_server_config(server)):
             return None
         entry = cache.get(server)
-        if isinstance(entry, dict) and ("pending_since" in entry or "retry_after" in entry):
+        if isinstance(entry, dict) and any(
+                k in entry for k in ("pending_since", "retry_after", "unreachable_at")):
             # The pre-check could not get an answer (AgentAvow unreachable or still
             # scanning, or the server could not be read): fail-open, said once.
             checking = "pending_since" in entry

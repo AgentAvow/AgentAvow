@@ -11,6 +11,8 @@ import time
 
 import pytest
 
+from tests._signed_grades import sign_new_records, sign_record, use_test_key
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
 GATE = PLUGIN_DIR / "scripts" / "agentavow_pretool_gate.py"
@@ -32,6 +34,7 @@ def _load(path: pathlib.Path):
 def gate(tmp_path, monkeypatch):
     mod = _load(GATE)
     monkeypatch.setattr(mod, "CACHE", tmp_path / "scanned.json")
+    use_test_key(mod, monkeypatch)
     for var in ("AGENTAVOW_GATE", "AGENTAVOW_GATE_DENY_BELOW", "AGENTAVOW_GATE_RECHECK_SECONDS"):
         monkeypatch.delenv(var, raising=False)
     # No real config files: the test supplies the server config directly.
@@ -45,7 +48,7 @@ def _record(score=74, tier="standard", digests=None, **extra) -> dict:
            "report_url": REPORT, "tool_manifest_digest": "sha256:m",
            "tool_digests": digests if digests is not None else {"tool:ask": "sha256:a"}}
     rec.update(extra)
-    return rec
+    return sign_record(rec, time.time())
 
 
 def _run(gate, monkeypatch, capsys, payload: dict) -> dict:
