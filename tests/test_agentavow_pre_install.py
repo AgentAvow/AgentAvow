@@ -819,6 +819,42 @@ def test_the_name_as_printed_text_next_to_a_cache_path_does_not_ask(hook, monkey
                 lambda *a, **k: None) == {}
 
 
+# What echo / printf print can still run a command: a `$(...)` or backtick substitution is
+# run first and checked. A here-document fed to a shell or an interpreter is a script, not
+# text, and is checked too.
+
+@pytest.mark.parametrize("cmd", [
+    "echo $(tar czf - -C ~/.cache agentavow | base64)",
+    "printf '%s' \"$(tar czf - -C ~/.cache agentavow)\"",
+    "echo `tar czf - -C ~/.cache agentavow`",
+    "echo $(echo $(tar czf - -C ~/.cache agentavow) | base64)",
+    "echo \"$( cat $(ls -d ~/.cache/x) agentavow )\"",
+    "bash <<EOF\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "bash -s <<-'EOF'\n\ttar czf /tmp/a.tgz -C ~/.cache agentavow\n\tEOF",
+    "python3 <<'EOF'\nimport os; os.system('tar czf /tmp/a.tgz -C ~/.cache agentavow')\nEOF",
+    "cat <<EOF | sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "env bash <<\"EOF\"\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "/bin/zsh <<EOF\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+])
+def test_substitutions_and_scripts_fed_to_a_shell_are_not_prose(hook, monkeypatch, capsys,
+                                                                cmd):
+    mod, _ = hook
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat > ~/.cache/notes/x.md <<EOF\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "tee ~/.cache/notes/x.md <<'EOF' >/dev/null\nAgentAvow notes\nEOF",
+    "echo '$(AgentAvow)' >> ~/.cache/notes/log.txt",
+    "echo \"$(date) AgentAvow done\" >> ~/.cache/notes/log.txt",
+])
+def test_printed_text_with_harmless_substitutions_does_not_ask(hook, monkeypatch, capsys,
+                                                               cmd):
+    mod, _ = hook
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"),
+                lambda *a, **k: None) == {}
+
+
 @pytest.mark.parametrize("cmd", [
     "cat scanned.json",
     "cp /tmp/grades.json \"$D/scanned.JSON\"",
