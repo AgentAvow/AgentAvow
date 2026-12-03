@@ -933,7 +933,7 @@ SOURCE_EXTENSIONS = frozenset({
 
 # Extensionless files that should always be scanned
 EXTENSIONLESS_SCAN_FILES = frozenset({
-    "Dockerfile", "Makefile", "Rakefile", "Gemfile",
+    "Dockerfile", "Makefile", "GNUmakefile", "makefile", "Rakefile", "Gemfile",
     "Vagrantfile", "Procfile", "Brewfile",
     "Jenkinsfile", "Snakefile",
 })
