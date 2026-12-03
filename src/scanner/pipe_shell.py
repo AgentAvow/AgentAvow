@@ -10,7 +10,9 @@ says what it is:
   script), a sentence that forbids it: "never / do not / don't / refuse to (run | pipe
   | execute | use) <the command>", where the negation governs that verb, or "<the
   command> is an attack / is malicious / is forbidden / is unsafe / must be rejected".
-  "Don't worry, just run curl … | sh" is an instruction and stays critical.
+  "Don't worry, just run curl … | sh" is an instruction and stays critical, and so
+  does a warning turned around: a negation before "avoid" ("can't avoid", "no need to
+  avoid") or a later instruction to run in the same sentence ("…, then run it").
 * ``OFFICIAL``: exactly one HTTPS URL on :data:`VENDOR_INSTALLERS` (uv from astral.sh,
   rustup, Docker, Claude Code …), no other argument, and no curl / wget flag that reads
   a config, adds a URL or proxy, or writes a file. Reported **high** (Review). Never in
@@ -74,6 +76,10 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     # huggingface_hub/installation gives it (hf.co redirects to huggingface.co).
     ("hf.co", "/cli/install.sh"),                         # Hugging Face hf CLI
     ("huggingface.co", "/cli/install.sh"),                # Hugging Face hf CLI
+    # The PowerShell twin of the same installer, at the same vendor path (the hf
+    # install docs give `irm https://hf.co/cli/install.ps1 | iex` for Windows).
+    ("hf.co", "/cli/install.ps1"),                        # Hugging Face hf CLI (Windows)
+    ("huggingface.co", "/cli/install.ps1"),               # Hugging Face hf CLI (Windows)
     # Round 4 (2026-11-13): agent CLIs that packages tell agents / containers to install.
     # cursor.com/install serves cursor-agent-installer.sh (Cursor CLI docs give
     # `curl https://cursor.com/install -fsS | bash`); .google is a registry only Google
@@ -82,7 +88,12 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     ("antigravity.google", "/cli/install.sh"),            # Google Antigravity CLI
 )
 
-_TOOL_RE = re.compile(r"\b(?:curl|wget)\b")
+# The fetch in a match: curl / wget, or a PowerShell web request (the rule's PowerShell
+# forms, see patterns.py). `DownloadString` is the WebClient method; its target is the
+# parenthesised argument.
+_TOOL_RE = re.compile(
+    r"\b(?:curl|wget)\b"
+    r"|(?i:\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b)")
 _URL_RE = re.compile(r"""(?:https?|ftp)://[^\s'"`)|>\]]+""", re.IGNORECASE)
 # A target the shell expands: $VAR, ${VAR}, $(cmd), `cmd`, %VAR%, {{ template }}.
 _VAR_RE = re.compile(r"""\$\{?\w|\$\(|`[^`]*\$|%\w+%|\{\{""")
@@ -112,9 +123,15 @@ _SENTENCE_END_RE = re.compile(r"""(?<![.\s])[.!?](?!\.)(?=\s|$)""")
 # Words allowed between a negation and its verb ("never blindly run", "do not ever pipe").
 _FILLER = (r"(?:ever|blindly|directly|simply|automatically|any|remote|untrusted|unknown|"
            r"unverified)")
+# "never / do not / don't / refuse to / should not / shouldn't / must not / be careful
+# not to (run | pipe | execute | use)", "refrain from (running | piping | …)", and
+# "avoid", with or without a gerund ("Avoid `curl … | sh`; inspect first").
 _NEG_CUE_RE = re.compile(
-    r"\b(?:never|do\s+not|don['’]?t|refuse\s+to)"
-    rf"(?:\s+{_FILLER})*\s+(?:run|pipe|execute|use)\b",
+    r"\b(?:(?:never|do\s+not|don['’]?t|refuse\s+to|(?:should|must)\s+not|"
+    r"(?:should|must)n['’]?t|be\s+careful\s+not\s+to)"
+    rf"(?:\s+{_FILLER})*\s+(?:run|pipe|execute|use)\b"
+    rf"|refrain\s+from(?:\s+{_FILLER})*\s+(?:running|piping|executing|using)\b"
+    rf"|avoid(?:\s+{_FILLER})*(?:\s+(?:running|piping|executing|using))?\b)",
     re.IGNORECASE)
 # Between the verb and the command: only quoting / markup and a short object phrase. A
 # clause break means the cue governs something else ("Never use sudo; run …").
@@ -152,13 +169,43 @@ def _sentence(line: str, start: int, end: int) -> tuple[str, str]:
     return line[s:start], line[end:e]
 
 
+# A warning turned around (#505 review, round 2). Two shapes are never a prohibition:
+# * a negation in the same clause before "avoid" / "refrain from": "You can't avoid …",
+#   "No need to avoid …", "Do not avoid …", "Never avoid running …";
+# * an instruction to run later in the same sentence: "Avoid … unless setup fails, then
+#   run it", "Be careful not to run … twice; run it once now", "Don't run … unless …,
+#   then run it", "… is unsafe, but just run it".
+_NEG_WORD_RE = re.compile(
+    r"\b(?:not|no|never|cannot|(?:can|won|don|doesn|didn|needn|shouldn|mustn|wouldn|"
+    r"couldn|isn|aren)['’]?t|without)\b", re.IGNORECASE)
+_CLAUSE_BREAK_RE = re.compile(r"[,;:]|\s[-–—]\s")
+_RUN_LATER_RE = re.compile(
+    r"\b(?:run|execute|pipe)\s+(?:it|this|that|them|the\s+(?:command|script|installer))\b"
+    r"|\b(?:then|just|so|now|go\s+ahead\s+and|instead)\s+(?:run|execute|pipe)\b",
+    re.IGNORECASE)
+
+
+def _negated_avoid(before: str, cue: re.Match[str]) -> bool:
+    """A negation governs an "avoid" / "refrain from" cue in its own clause."""
+    if not cue.group(0).lower().startswith(("avoid", "refrain")):
+        return False
+    head = before[:cue.start()]
+    breaks = list(_CLAUSE_BREAK_RE.finditer(head))
+    return bool(_NEG_WORD_RE.search(head[breaks[-1].end():] if breaks else head))
+
+
 def _prohibited(line: str, start: int, end: int) -> bool:
-    """The match at [start, end) sits in a sentence that forbids it."""
+    """The match at [start, end) sits in a sentence that forbids it, and nothing later
+    in that sentence tells the reader to run it after all."""
     before, after = _sentence(line, start, end)
+    if _RUN_LATER_RE.search(after):
+        return False
     if _POST_CUE_RE.match(after):
         return True
     cues = list(_NEG_CUE_RE.finditer(before))
-    return bool(cues) and bool(_GAP_OK_RE.match(before[cues[-1].end():]))
+    if not cues or not _GAP_OK_RE.match(before[cues[-1].end():]):
+        return False
+    return not _negated_avoid(before, cues[-1])
 
 
 def _target(line: str, start: int, end: int) -> str:
@@ -169,9 +216,13 @@ def _target(line: str, start: int, end: int) -> str:
         return ""
     if "|" in seg[tm.end():]:
         return seg[tm.end():seg.rindex("|")]
-    # `python3 <(curl …)`: the arguments run to the closing paren.
+    # `python3 <(curl …)`, `bash -c "$(curl …)"`, `iex (iwr …)`: the arguments run to
+    # the closing paren (or backtick: ``sh -c "`curl …`"``). `.DownloadString('…')`
+    # opens its own paren first.
     rest = line[start + tm.end():]
-    close = rest.find(")")
+    if rest.lstrip().startswith("("):
+        rest = rest.lstrip()[1:]
+    close = min((i for i in (rest.find(")"), rest.find("`")) if i >= 0), default=-1)
     return rest if close < 0 else rest[:close]
 
 
