@@ -2459,6 +2459,12 @@ class ToolWatch(Base):
     # tool-definition digest, so the re-scan loop compares this to alert "icon changed".
     # NULL until observed (non-MCP watches stay NULL).
     last_icon_digest = Column(String(128), nullable=True)
+    # Live MCP watches: the signed skill manifest digest the server last served
+    # (scan.skillManifestDigest, profile agentavow.mcp-skill-manifest.v1), or
+    # "skills:none" when it shipped no skills. The re-scan loop alerts "skills
+    # changed" when it moves. NULL until observed: the first re-scan after the column
+    # lands sets the baseline silently (non-MCP watches stay NULL).
+    last_skill_digest = Column(String(128), nullable=True)
     # The answer (src/scanner/verdict.py decide(): safe / review / do_not_connect) and
     # the Certified mark at the last re-scan, so the loop can alert when the answer
     # gets worse or the mark comes off. NULL until observed: the first re-scan after
