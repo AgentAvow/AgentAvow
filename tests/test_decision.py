@@ -559,8 +559,8 @@ CASES = [
      "review", True, "a file in a skill the server ships could not be read"),
     ("gap_mcp_dynamic_skill", _scan(92, 12, coverage={"surface": "mcp"},
                                     coverage_gaps={"dynamic_skills": 1}),
-     "review", True, "the server generates a skill on request, so the version checked may "
-     "not be the one an agent gets"),
+     "review", True, "a skill the server ships has no digest to pin it, so an agent may get a "
+     "different version than the one checked"),
     ("gap_mcp_skill_high_wins", _scan(70, 12, [_f("high", "X")], high=1,
                                       coverage={"surface": "mcp"},
                                       coverage_gaps={"dynamic_skills": 1}),

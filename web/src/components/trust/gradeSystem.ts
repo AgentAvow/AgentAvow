@@ -197,7 +197,7 @@ export const RESOURCE_PROMPT_LISTS_UNREAD_REASON = "the server's resource and pr
 export const SKILL_LIST_UNREAD_REASON = "the server's skill list could not be read"
 export const SERVER_SKILL_UNREAD_REASON = 'a skill the server ships could not be read'
 export const SERVER_SKILL_FILE_UNREAD_REASON = 'a file in a skill the server ships could not be read'
-export const DYNAMIC_SKILL_REASON = 'the server generates a skill on request, so the version checked may not be the one an agent gets'
+export const DYNAMIC_SKILL_REASON = 'a skill the server ships has no digest to pin it, so an agent may get a different version than the one checked'
 // The other things we exist to read (partial-coverage audit, 10-20); twins of the
 // *_UNREAD_REASON constants in src/scanner/verdict.py.
 export const CODE_UNREAD_REASON = 'the scan could not read the code'
@@ -554,7 +554,7 @@ export function coverageGapNotes(input: unknown): string[] {
   n = toInt(g.server_skill_files_unread)
   if (n > 0) notes.push(`${filesPhrase(n, 'file')} in the server's skills ${was(n)} not read`)
   n = toInt(g.dynamic_skills)
-  if (n > 0) notes.push(`${filesPhrase(n, 'skill')} the server generates on request could not be pinned`)
+  if (n > 0) notes.push(`${filesPhrase(n, 'skill')} the server ships could not be pinned to a digest`)
   if (toInt(g.card_signature_unverified) > 0) notes.push("the agent card's signature could not be verified")
   n = toInt(g.image_layers_unread)
   if (n > 0) {

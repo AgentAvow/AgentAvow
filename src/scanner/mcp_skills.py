@@ -23,7 +23,9 @@ Coverage gaps (read Review in ``verdict.decide``):
   ``server_skills_unread``       skills whose SKILL.md was not read (cap, size, time,
                                  failure);
   ``server_skill_files_unread``  other files of a read skill that were not read;
-  ``dynamic_skills``             skills generated on request (no manifest to pin).
+  ``dynamic_skills``             skills with nothing to pin them to: generated on
+                                 request, or a manifest file without a valid sha256
+                                 digest and size.
 """
 from __future__ import annotations
 
@@ -47,8 +49,9 @@ SKILL_MAX_SKILL_BYTES = 400 * 1024
 SKILL_MAX_SKILLS = 100
 SKILL_MAX_FILES = 40              # files read per skill, SKILL.md included
 SKILL_MAX_TOTAL_BYTES = 8 * 1024 * 1024
-# Wall-clock budget for every resources/read of one scan, and parallel reads.
-SKILL_TIME_BUDGET = 20.0
+# Wall-clock budget for the whole skills phase (skills/list pages and every
+# resources/read), well under the badge and preflight timeouts; and parallel reads.
+SKILL_TIME_BUDGET = 15.0
 SKILL_READ_CONCURRENCY = 4
 SKILL_READ_TIMEOUT = 10.0
 # A response may carry base64 (4/3) and JSON escaping; past this it is refused.
@@ -67,11 +70,17 @@ _MAX_FINDINGS_PER_KIND = 20
 
 
 def server_declares_skills(capabilities: Any) -> bool:
-    """The server's ``initialize`` capabilities declare the skills extension."""
+    """The server's ``initialize`` capabilities declare the skills extension, under
+    ``extensions`` or ``experimental``, as an object or ``true``."""
     if not isinstance(capabilities, dict):
         return False
-    ext = capabilities.get("extensions")
-    return isinstance(ext, dict) and isinstance(ext.get(SKILLS_EXTENSION), dict)
+    for key in ("extensions", "experimental"):
+        ext = capabilities.get(key)
+        if isinstance(ext, dict):
+            val = ext.get(SKILLS_EXTENSION)
+            if isinstance(val, dict) or val is True:
+                return True
+    return False
 
 
 def _skill_prefix(skill_uri: str) -> str:
@@ -94,12 +103,33 @@ def _skill_name(entry: dict) -> str:
 
 
 def _manifest(entry: dict) -> list[dict] | None:
-    """The manifest entries that are objects with a string ``uri`` (None = dynamic)."""
+    """The manifest's files as ``{"uri", "digest"?, "size"?}`` (None = dynamic). An
+    entry given as a plain URI string is kept, without a digest or size."""
     res = entry.get("resources")
     if not isinstance(res, list):
         return None
-    return [r for r in res if isinstance(r, dict) and isinstance(r.get("uri"), str)
-            and r.get("uri")]
+    out = []
+    for r in res:
+        if isinstance(r, str) and r:
+            out.append({"uri": r})
+        elif isinstance(r, dict) and isinstance(r.get("uri"), str) and r.get("uri"):
+            out.append(r)
+    return out
+
+
+def _unpinned(entry: dict) -> bool:
+    """The skill cannot be pinned to what was read: generated on request
+    (``"dynamic"``), or a manifest entry without a valid sha256 digest and byte size
+    (a plain URI string, a malformed entry). Counted in ``dynamic_skills``."""
+    res = entry.get("resources")
+    if not isinstance(res, list):
+        return True
+    for r in res:
+        if not (isinstance(r, dict) and isinstance(r.get("uri"), str) and r.get("uri")
+                and isinstance(r.get("digest"), str) and _DIGEST_RE.match(r["digest"])
+                and _declared_size(r) is not None):
+            return True
+    return False
 
 
 def _declared_size(r: dict) -> int | None:
@@ -129,21 +159,22 @@ def _contents_bytes(result: Any, uri: str) -> bytes | None:
 # ── live read (fail-open) ──────────────────────────────────────────────────────
 
 
-def _plan(skills: list) -> tuple[list[dict], list[tuple[str, str]]]:
-    """Per skill, the files to request and the files left out by a cap. Decided from
-    the manifest alone, in list order, so the same listing always plans the same
-    reads. Returns (records, [(skill index, uri) to read])."""
+def _plan(skills: list) -> tuple[list[dict], list[tuple[int, str]]]:
+    """Per skill (by list position, so two entries with one URI stay apart), the files
+    to request and the files left out by a cap. Decided from the manifest alone, in
+    list order, so the same listing always plans the same reads. Returns
+    (one ``{file uri: record}`` per skill entry, [(skill index, uri) to read])."""
     records: list[dict] = []
-    reads: list[tuple[str, str]] = []
+    reads: list[tuple[int, str]] = []
     total = 0
     for i, entry in enumerate(skills):
+        files: dict = {}
+        records.append(files)
         if not isinstance(entry, dict) or not isinstance(entry.get("uri"), str):
             continue
         skill_uri = entry["uri"]
-        rec: dict = {"index": i, "uri": skill_uri, "files": {}}
-        records.append(rec)
-        if len(records) > SKILL_MAX_SKILLS:
-            rec["files"][skill_uri] = {"status": OVER_CAP}
+        if i >= SKILL_MAX_SKILLS:
+            files[skill_uri] = {"status": OVER_CAP}
             continue
         manifest = _manifest(entry)
         if manifest is None:
@@ -159,73 +190,71 @@ def _plan(skills: list) -> tuple[list[dict], list[tuple[str, str]]]:
             if (n >= SKILL_MAX_FILES or budget > SKILL_MAX_FILE_BYTES
                     or used + budget > SKILL_MAX_SKILL_BYTES
                     or total + budget > SKILL_MAX_TOTAL_BYTES):
-                rec["files"][uri] = {"status": OVER_CAP}
+                files[uri] = {"status": OVER_CAP}
                 continue
             used += budget
             total += budget
-            rec["files"][uri] = {"status": TIME_LIMIT, "limit": budget}
-            reads.append((str(i), uri))
+            files[uri] = {"status": TIME_LIMIT, "limit": budget}
+            reads.append((i, uri))
     return records, reads
 
 
 async def fetch_server_skills(session) -> dict:
     """Page ``skills/list`` and read every planned file over ``resources/read`` on
-    ``session`` (an ``mcp_scan.McpSession``). Never raises. Returns
-    ``{"skills": [...], "reads": {skill_uri: {file_uri: {...}}}, "list_unread": bool}``
-    where each file record has ``status`` and, when read, ``sha256``, ``size`` and
-    ``text`` (None for bytes that are not UTF-8)."""
-    out: dict = {"skills": [], "reads": {}, "list_unread": False}
+    ``session`` (an ``mcp_scan.McpSession``), all within ``SKILL_TIME_BUDGET``. Never
+    raises. Returns ``{"skills": [...], "reads": [...], "list_unread": bool}``:
+    ``reads[i]`` maps each file URI of ``skills[i]`` to a record with ``status`` and,
+    when read, ``sha256``, ``size`` and ``text`` (bytes that are not UTF-8 are decoded
+    with replacement characters, so they are still read)."""
+    out: dict = {"skills": [], "reads": [], "list_unread": False}
+    deadline = time.monotonic() + SKILL_TIME_BUDGET
+    method = "skills/list"
     try:
-        skills = await session.list("skills/list", "skills")
-    except Exception:  # noqa: BLE001 — fail-open
+        skills = await asyncio.wait_for(session.list(method, "skills"),
+                                        timeout=SKILL_TIME_BUDGET)
+    except Exception:  # noqa: BLE001 — fail-open (a timeout included), disclosed
         out["list_unread"] = True
         return out
-    method = "skills/list"
     if method in (getattr(session, "list_failed", set())
                   | getattr(session, "list_more_pages", set())
                   | getattr(session, "list_too_large", set())):
         out["list_unread"] = True
-    skills = [s for s in skills if isinstance(s, dict)]
-    out["skills"] = skills
+    out["skills"] = skills = list(skills or [])
     records, reads = _plan(skills)
-    by_index = {str(r["index"]): r for r in records}
-    deadline = time.monotonic() + SKILL_TIME_BUDGET
     sem = asyncio.Semaphore(SKILL_READ_CONCURRENCY)
 
-    async def one(idx: str, uri: str) -> None:
-        rec = by_index[idx]["files"][uri]
-        async with sem:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return  # stays TIME_LIMIT
-            status, body = await session.read_resource(
-                uri, limit=4 * rec["limit"] + _RESPONSE_OVERHEAD,
-                timeout=min(SKILL_READ_TIMEOUT, left))
-        rec.pop("limit", None)
-        if status == "timeout":
-            return
-        if status != READ or body is None:
-            rec["status"] = TOO_LARGE if status == TOO_LARGE else FAILED
-            return
-        raw = _contents_bytes(body, uri)
-        if raw is None:
-            rec["status"] = FAILED
-            return
+    async def one(idx: int, uri: str) -> None:
+        rec = records[idx][uri]
         try:
-            text: str | None = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            text = None
-        rec.update(status=READ, sha256="sha256:" + hashlib.sha256(raw).hexdigest(),
-                   size=len(raw), text=text)
+            async with sem:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return  # stays TIME_LIMIT
+                status, body = await session.read_resource(
+                    uri, limit=4 * rec["limit"] + _RESPONSE_OVERHEAD,
+                    timeout=min(SKILL_READ_TIMEOUT, left))
+            if status == "timeout":
+                return  # stays TIME_LIMIT
+            if status != READ or body is None:
+                rec["status"] = TOO_LARGE if status == TOO_LARGE else FAILED
+                return
+            raw = _contents_bytes(body, uri)
+            if raw is None:
+                rec["status"] = FAILED
+                return
+            rec.update(status=READ, sha256="sha256:" + hashlib.sha256(raw).hexdigest(),
+                       size=len(raw), text=raw.decode("utf-8", "replace"))
+        except Exception:  # noqa: BLE001 — a read that raised is a read that failed
+            rec["status"] = FAILED
 
-    try:
-        await asyncio.gather(*(one(i, u) for i, u in reads))
-    except Exception:  # noqa: BLE001 — what was read stands; the rest stays unread
-        pass
-    for rec in records:
-        for f in rec["files"].values():
+    results = await asyncio.gather(*(one(i, u) for i, u in reads), return_exceptions=True)
+    for (i, u), r in zip(reads, results):
+        if isinstance(r, BaseException) and records[i][u].get("status") != READ:
+            records[i][u]["status"] = FAILED
+    for files in records:
+        for f in files.values():
             f.pop("limit", None)
-        out["reads"][rec["uri"]] = rec["files"]
+    out["reads"] = records
     return out
 
 
@@ -270,44 +299,61 @@ def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
         return res
     if data.get("list_unread"):
         res.coverage_gaps["skill_list_unread"] = True
-    reads = data.get("reads") if isinstance(data.get("reads"), dict) else {}
-    seen: set = set()
-    skills_unread = files_unread = dynamic = mismatches = 0
+    reads = data.get("reads") if isinstance(data.get("reads"), list) else []
+    skills_unread = files_unread = dynamic = mismatches = collisions = 0
 
-    for entry in data.get("skills") or []:
+    for i, entry in enumerate(data.get("skills") or []):
         if not isinstance(entry, dict) or not isinstance(entry.get("uri"), str):
+            skills_unread += 1  # an entry with no SKILL.md URI cannot be read
             continue
         skill_uri = entry["uri"]
-        if skill_uri in seen:
-            continue
-        seen.add(skill_uri)
         name = _skill_name(entry)
         prefix = _skill_prefix(skill_uri)
         manifest = _manifest(entry)
-        frecs = reads.get(skill_uri) if isinstance(reads.get(skill_uri), dict) else {}
+        frecs = reads[i] if i < len(reads) and isinstance(reads[i], dict) else {}
         md = frecs.get(skill_uri) or {}
         if md.get("status") != READ:
             skills_unread += 1
         else:
             files_unread += sum(1 for u, f in frecs.items()
                                 if u != skill_uri and f.get("status") != READ)
-        if manifest is None:
+        if _unpinned(entry):
             dynamic += 1
         by_uri = {r["uri"]: r for r in manifest or []}
 
+        # The skill's own URI always owns the SKILL.md key; every other file is keyed
+        # by its path in the skill, and a path that is already taken keeps the file
+        # under its full URI (still read and graded) and is reported.
         files: dict[str, str] = {}
-        for uri, f in sorted(frecs.items()):
+        order = ([skill_uri] if skill_uri in frecs else []) + sorted(
+            u for u in frecs if u != skill_uri)
+        for uri in order:
+            f = frecs[uri]
             if f.get("status") != READ:
                 continue
-            rel = _rel_path(uri, prefix)
-            if uri == skill_uri:
-                rel = "SKILL.md"
+            rel = "SKILL.md" if uri == skill_uri else _rel_path(uri, prefix)
+            if uri != skill_uri and rel in files:
+                if collisions < _MAX_FINDINGS_PER_KIND:
+                    res.findings.append(_finding(
+                        "obfuscation",
+                        f"Skill '{name}' lists more than one file at the path '{rel[:80]}'",
+                        "medium", f"skill:{name}/{rel}",
+                        "Two files in one skill share a path, so which one an agent loads "
+                        "depends on the client. Both were read; give each file its own "
+                        "path.",
+                    ))
+                collisions += 1
+                key, n = uri, 1
+                while key in files:
+                    n += 1
+                    key = f"{uri}#{n}"
+                rel = key
             want = by_uri.get(uri)
             if want is not None:
-                d, s = want.get("digest"), _declared_size(want)
-                bad_digest = (isinstance(d, str) and _DIGEST_RE.match(d)
-                              and d.lower() != f.get("sha256"))
-                bad_size = s is not None and s != f.get("size")
+                d, sz = want.get("digest"), _declared_size(want)
+                bad_digest = bool(isinstance(d, str) and _DIGEST_RE.match(d)
+                                  and d.lower() != f.get("sha256"))
+                bad_size = sz is not None and sz != f.get("size")
                 if (bad_digest or bad_size) and mismatches < _MAX_FINDINGS_PER_KIND:
                     mismatches += 1
                     res.findings.append(_finding(
@@ -319,8 +365,7 @@ def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
                         "bytes. An agent that approved the listed version gets other "
                         "content. Review the served file before connecting.",
                     ))
-            if isinstance(f.get("text"), str):
-                files[rel] = f["text"]
+            files[rel] = f.get("text") if isinstance(f.get("text"), str) else ""
 
         listed_fm = entry.get("frontmatter") if isinstance(entry.get("frontmatter"), dict) \
             else {}
@@ -354,7 +399,7 @@ def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
                 continue
             keys.add(k)
             res.findings.append(f)
-        res.skills.append({"name": name, "uri": skill_uri, "dynamic": manifest is None,
+        res.skills.append({"name": name, "uri": skill_uri, "dynamic": _unpinned(entry),
                            "files_read": sum(1 for f in frecs.values()
                                              if f.get("status") == READ)})
 
