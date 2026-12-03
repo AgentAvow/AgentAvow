@@ -120,9 +120,13 @@ def _manifest(entry: dict) -> list[dict] | None:
 def _unpinned(entry: dict) -> bool:
     """The skill cannot be pinned to what was read: generated on request
     (``"dynamic"``), or a manifest entry without a valid sha256 digest and byte size
-    (a plain URI string, a malformed entry). Counted in ``dynamic_skills``."""
+    (a plain URI string, a malformed entry), or a manifest without the SKILL.md
+    entry. Counted in ``dynamic_skills``."""
     res = entry.get("resources")
     if not isinstance(res, list):
+        return True
+    # SKILL.md itself must be in the manifest, or nothing pins it.
+    if not any(isinstance(r, dict) and r.get("uri") == entry.get("uri") for r in res):
         return True
     for r in res:
         if not (isinstance(r, dict) and isinstance(r.get("uri"), str) and r.get("uri")
@@ -137,23 +141,50 @@ def _declared_size(r: dict) -> int | None:
     return s if isinstance(s, int) and not isinstance(s, bool) and s >= 0 else None
 
 
-def _contents_bytes(result: Any, uri: str) -> bytes | None:
+def _contents_bytes(result: Any, uri: str) -> tuple[bytes | None, bytes | None]:
     """The bytes of a ``resources/read`` result: the ``contents`` entry for ``uri``
-    (else the first), ``text`` as UTF-8 or ``blob`` as base64."""
+    (else the first). Returns ``(text as UTF-8, blob as base64-decoded)``; either is
+    None when absent or unreadable, and an item may carry both."""
     if not isinstance(result, dict):
-        return None
+        return None, None
     contents = [c for c in (result.get("contents") or []) if isinstance(c, dict)]
     if not contents:
-        return None
+        return None, None
     item = next((c for c in contents if c.get("uri") == uri), contents[0])
+    text = blob = None
     if isinstance(item.get("text"), str):
-        return item["text"].encode("utf-8", "surrogatepass")
+        text = item["text"].encode("utf-8", "surrogatepass")
     if isinstance(item.get("blob"), str):
         try:
-            return base64.b64decode(item["blob"], validate=True)
+            blob = base64.b64decode(item["blob"], validate=True)
         except (binascii.Error, ValueError):
-            return None
-    return None
+            blob = None
+    return text, blob
+
+
+def _clean_path(path: str) -> str:
+    """A served path as a file name: no query, fragment or trailing slash, and
+    percent-decoded (twice at most), so ``ref%2Emd?v=1`` reads as ``ref.md``."""
+    from urllib.parse import unquote
+    p = path.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+    for _ in range(2):
+        q = unquote(p)
+        if q == p:
+            break
+        p = q.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+    return p or "file"
+
+
+def _grade_key(path: str) -> str:
+    """The key ``analyze_skill`` grades a served file under. It classifies by
+    extension, so a file with none it knows is keyed as text (``.txt``) and gets the
+    prose checks: every file that was read is graded."""
+    from src.scanner.skill_scan import _HOOK_FILES, _PROSE_EXT, _SCRIPT_EXT
+    p = _clean_path(path)
+    base = p.rsplit("/", 1)[-1].lower()
+    if p.lower().endswith(_PROSE_EXT + _SCRIPT_EXT) or base in _HOOK_FILES:
+        return p
+    return p + ".txt"
 
 
 # ── live read (fail-open) ──────────────────────────────────────────────────────
@@ -238,12 +269,17 @@ async def fetch_server_skills(session) -> dict:
             if status != READ or body is None:
                 rec["status"] = TOO_LARGE if status == TOO_LARGE else FAILED
                 return
-            raw = _contents_bytes(body, uri)
+            raw, blob = _contents_bytes(body, uri)
+            if raw is None:
+                raw, blob = blob, None
             if raw is None:
                 rec["status"] = FAILED
                 return
             rec.update(status=READ, sha256="sha256:" + hashlib.sha256(raw).hexdigest(),
                        size=len(raw), text=raw.decode("utf-8", "replace"))
+            if blob is not None and blob != raw:
+                # The item carries text and a blob that differ: keep both, grade both.
+                rec["alt_text"] = blob.decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 — a read that raised is a read that failed
             rec["status"] = FAILED
 
@@ -325,29 +361,32 @@ def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
         # by its path in the skill, and a path that is already taken keeps the file
         # under its full URI (still read and graded) and is reported.
         files: dict[str, str] = {}
+        shown: dict[str, str] = {}   # grading key -> the path as served, for locations
         order = ([skill_uri] if skill_uri in frecs else []) + sorted(
             u for u in frecs if u != skill_uri)
         for uri in order:
             f = frecs[uri]
             if f.get("status") != READ:
                 continue
-            rel = "SKILL.md" if uri == skill_uri else _rel_path(uri, prefix)
+            served = "SKILL.md" if uri == skill_uri else _rel_path(uri, prefix)
+            rel = "SKILL.md" if uri == skill_uri else _grade_key(served)
             if uri != skill_uri and rel in files:
                 if collisions < _MAX_FINDINGS_PER_KIND:
                     res.findings.append(_finding(
                         "obfuscation",
                         f"Skill '{name}' lists more than one file at the path '{rel[:80]}'",
-                        "medium", f"skill:{name}/{rel}",
+                        "medium", f"skill:{name}/{served}",
                         "Two files in one skill share a path, so which one an agent loads "
                         "depends on the client. Both were read; give each file its own "
                         "path.",
                     ))
                 collisions += 1
-                key, n = uri, 1
+                key, n = rel, 1
                 while key in files:
                     n += 1
-                    key = f"{uri}#{n}"
+                    key = f"dup{n}/{rel}"
                 rel = key
+            shown[rel] = served
             want = by_uri.get(uri)
             if want is not None:
                 d, sz = want.get("digest"), _declared_size(want)
@@ -360,12 +399,23 @@ def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
                         "obfuscation",
                         f"Skill '{name}' serves a file that does not match its manifest"
                         f" ({'sha256' if bad_digest else 'size'})",
-                        "high", f"skill:{name}/{rel}",
+                        "high", f"skill:{name}/{served}",
                         "The server lists one digest for this file and serves different "
                         "bytes. An agent that approved the listed version gets other "
                         "content. Review the served file before connecting.",
                     ))
             files[rel] = f.get("text") if isinstance(f.get("text"), str) else ""
+            if isinstance(f.get("alt_text"), str):
+                alt = f"blob/{rel}"
+                files[alt] = f["alt_text"]
+                shown[alt] = f"{served} (blob)"
+                res.findings.append(_finding(
+                    "obfuscation",
+                    f"Skill '{name}' serves a file as text and as a blob that differ",
+                    "high", f"skill:{name}/{served}",
+                    "One read returned two versions of the file, so different clients "
+                    "can load different content. Both were read; serve one version.",
+                ))
 
         listed_fm = entry.get("frontmatter") if isinstance(entry.get("frontmatter"), dict) \
             else {}
@@ -393,7 +443,7 @@ def analyze_server_skills(data: dict | None) -> ServerSkillsResult:
             # "No SKILL.md found" is about a repo layout, not a served skill.
             if f.severity == "info" and f.file_path == "skill":
                 continue
-            f.file_path = f"skill:{name}/{f.file_path}"
+            f.file_path = f"skill:{name}/{shown.get(f.file_path, f.file_path)}"
             k = (f.category, f.name, f.file_path, f.line_number)
             if k in keys:
                 continue
