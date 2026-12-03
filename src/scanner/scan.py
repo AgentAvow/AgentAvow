@@ -200,6 +200,14 @@ class ScanResult:
     # Live MCP scans: unsigned fingerprint of the served icons (src/scanner/mcp_icons.py),
     # compared by the watch loop. Never signed, never in tool_digests / the manifest.
     icon_fingerprint: str | None = None
+    # Live MCP scans: the skills the server ships (src/scanner/mcp_skills.py,
+    # profile agentavow.mcp-skill-manifest.v1). "skill:<uri>" -> "sha256:...", and one
+    # digest over them; signed as scan.skillDigests / scan.skillManifestDigest only
+    # when the server lists skills. skills_observed: the skill list was read in full
+    # (or the server declares no skills), so the watch loop can compare it.
+    skill_digests: dict[str, str] = field(default_factory=dict)
+    skill_manifest_digest: str | None = None
+    skills_observed: bool = False
     # Live MCP scans: how the tools/list was read (endpoint asked for, TLS facts of the
     # connection, every page). Signed as scan.observation; see mcp_observation.py.
     mcp_observation: dict | None = None
@@ -9576,6 +9584,12 @@ async def scan_mcp(endpoint_url: str) -> ScanResult:
     # Icons are not in the signed digests (they stay agentavow.mcp-tool-definition.v1).
     # Their own fingerprint is an unsigned watch signal: a changed icon alerts a watcher
     # without touching the attestation. None when tools/list was not read.
+    # Skills: their own signed digests over the server's own manifest. The tool
+    # digests above stay agentavow.mcp-tool-definition.v1 and never include a skill.
+    from src.scanner.mcp_skills import skill_digest_state
+    (result.skill_digests, result.skill_manifest_digest,
+     result.skills_observed) = skill_digest_state(
+        data.get("skills") if "skills" in data else None)
     from src.scanner.mcp_icons import compute_icon_fingerprint
     result.icon_fingerprint = (
         None if data.get("tools_list_failed")

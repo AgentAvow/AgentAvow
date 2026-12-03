@@ -1,0 +1,1068 @@
+{
+  "suite": "skill-manifest-digest-v0",
+  "profile": "agentavow.mcp-skill-manifest.v1",
+  "status": "proposed: the digest AgentAvow signs over the skills a live MCP server ships (scan.skillDigests, scan.skillManifestDigest). Additive to tool-manifest-digest v1, which is unchanged and never covers a skill.",
+  "definition": {
+    "skill_body": "For one skills/list entry with a string uri: its uri, name, title, description and frontmatter (a missing or null field is omitted), plus resources. resources: a list becomes one object per entry with its uri, digest and size (missing or null omitted); a plain string entry becomes {\"uri\": s}; an entry that is neither, or an object without a string uri, is dropped; the list is sorted by uri, then by the entry's JCS text (UTF-16 code-unit order). The string \"dynamic\" stays \"dynamic\". Any other value is omitted.",
+    "skill_digest": "\"sha256:\" + hex(SHA-256(JCS({\"profile\": \"agentavow.mcp-skill-manifest.v1\", \"skill\": skill_body})))",
+    "skill_key": "\"skill:\" + uri, with every character outside printable ASCII (0x21-0x7E), and % and =, percent-encoded as its UTF-8 bytes (upper-case hex). Longer than 128 characters after encoding: the first 96, \"~\", and the first 16 hex of SHA-256(uri). The same rule as tool:<name> keys in tool-manifest-digest v1.",
+    "duplicates": "Entries with one key: \"sha256:\" + hex(SHA-256(profile + \".duplicates\\n\" + their digests sorted and joined by \"\\n\")).",
+    "overflow": "Past 500 keys (sorted), the rest fold into \"skills:overflow\" = \"sha256:\" + hex(SHA-256(profile + \".overflow\\n\" + \"key=digest\" lines joined by \"\\n\")).",
+    "skill_manifest_digest": "\"sha256:\" + hex(SHA-256(JCS({\"profile\": \"agentavow.mcp-skill-manifest.v1\", \"skills\": skill_digests}))). Absent when skill_digests is empty.",
+    "signed_as": "scan.skillDigests and scan.skillManifestDigest in the SecurityPostureAttestation payload, only when the server lists at least one skill and the list was read in full. Both are omitted otherwise.",
+    "jcs": "RFC 8785. Every value in a served listing here is a string, an integer or an object; JSON.stringify serializes them as RFC 8785 does."
+  },
+  "claim_ceiling": "A matching skill digest says the server listed the same skill entry (identity fields, frontmatter and the file manifest it declared) as when the scan graded it. The digest is over the server's own manifest, not over file bytes the scan read: the scan reports separately when served bytes do not match the manifest. A \"dynamic\" skill has no manifest, so its digest pins the listing and nothing it generates.",
+  "source": {
+    "endpoint": "https://mcp.aitmpl.com/mcp",
+    "captured_at": "2026-12-02",
+    "method": "skills/list (one page, resultType complete), extension io.modelcontextprotocol/skills declared in the initialize result"
+  },
+  "reference": {
+    "skills": [
+      {
+        "uri": "skill://component-review/SKILL.md",
+        "frontmatter": {
+          "name": "component-review",
+          "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+        },
+        "resources": [
+          {
+            "uri": "skill://component-review/SKILL.md",
+            "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+            "size": 1137
+          },
+          {
+            "uri": "skill://component-review/references/checklist.md",
+            "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+            "size": 1177
+          }
+        ]
+      },
+      {
+        "uri": "skill://skill-over-mcp/SKILL.md",
+        "frontmatter": {
+          "name": "skill-over-mcp",
+          "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+        },
+        "resources": [
+          {
+            "uri": "skill://skill-over-mcp/SKILL.md",
+            "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+            "size": 1968
+          },
+          {
+            "uri": "skill://skill-over-mcp/references/server.md",
+            "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+            "size": 2045
+          }
+        ]
+      }
+    ],
+    "preimages": {
+      "skill:skill://component-review/SKILL.md": "{\"profile\":\"agentavow.mcp-skill-manifest.v1\",\"skill\":{\"frontmatter\":{\"description\":\"Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder.\",\"name\":\"component-review\"},\"resources\":[{\"digest\":\"sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575\",\"size\":1137,\"uri\":\"skill://component-review/SKILL.md\"},{\"digest\":\"sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c\",\"size\":1177,\"uri\":\"skill://component-review/references/checklist.md\"}],\"uri\":\"skill://component-review/SKILL.md\"}}",
+      "skill:skill://skill-over-mcp/SKILL.md": "{\"profile\":\"agentavow.mcp-skill-manifest.v1\",\"skill\":{\"frontmatter\":{\"description\":\"Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code.\",\"name\":\"skill-over-mcp\"},\"resources\":[{\"digest\":\"sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154\",\"size\":1968,\"uri\":\"skill://skill-over-mcp/SKILL.md\"},{\"digest\":\"sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4\",\"size\":2045,\"uri\":\"skill://skill-over-mcp/references/server.md\"}],\"uri\":\"skill://skill-over-mcp/SKILL.md\"}}"
+    },
+    "skill_digests": {
+      "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+      "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+    },
+    "skill_manifest_digest": "sha256:e3331369dd5a22aec35526672b3435bcb20a08cfbece8950e678a132723e6b53"
+  },
+  "vectors": [
+    {
+      "name": "as-served",
+      "kind": "positive",
+      "note": "The listing exactly as served. The reference digests.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:e3331369dd5a22aec35526672b3435bcb20a08cfbece8950e678a132723e6b53",
+        "manifest_equals_reference": true,
+        "changed_keys": []
+      }
+    },
+    {
+      "name": "skills-reordered",
+      "kind": "positive",
+      "note": "The server lists its skills in another order. Skills are keyed by URI, so the order of skills/list is not a change.",
+      "skills": [
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        },
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:e3331369dd5a22aec35526672b3435bcb20a08cfbece8950e678a132723e6b53",
+        "manifest_equals_reference": true,
+        "changed_keys": []
+      }
+    },
+    {
+      "name": "resources-reordered",
+      "kind": "positive",
+      "note": "Each manifest lists its files in another order. Files are sorted by URI before hashing.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            },
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            },
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:e3331369dd5a22aec35526672b3435bcb20a08cfbece8950e678a132723e6b53",
+        "manifest_equals_reference": true,
+        "changed_keys": []
+      }
+    },
+    {
+      "name": "object-keys-reordered",
+      "kind": "positive",
+      "note": "The same objects with their keys in another order (entry, frontmatter, manifest entries). JCS sorts keys.",
+      "skills": [
+        {
+          "resources": [
+            {
+              "size": 1137,
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "uri": "skill://component-review/SKILL.md"
+            },
+            {
+              "size": 1177,
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "uri": "skill://component-review/references/checklist.md"
+            }
+          ],
+          "frontmatter": {
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder.",
+            "name": "component-review"
+          },
+          "uri": "skill://component-review/SKILL.md"
+        },
+        {
+          "resources": [
+            {
+              "size": 1968,
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "uri": "skill://skill-over-mcp/SKILL.md"
+            },
+            {
+              "size": 2045,
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "uri": "skill://skill-over-mcp/references/server.md"
+            }
+          ],
+          "frontmatter": {
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code.",
+            "name": "skill-over-mcp"
+          },
+          "uri": "skill://skill-over-mcp/SKILL.md"
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:e3331369dd5a22aec35526672b3435bcb20a08cfbece8950e678a132723e6b53",
+        "manifest_equals_reference": true,
+        "changed_keys": []
+      }
+    },
+    {
+      "name": "unknown-fields-ignored",
+      "kind": "positive",
+      "note": "An entry gains _meta and a manifest entry gains mimeType. Only uri, name, title, description, frontmatter and the manifest's uri, digest and size are hashed, as the tool profile hashes only the fields an agent acts on.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137,
+              "mimeType": "text/markdown"
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ],
+          "_meta": {
+            "example/rev": 7
+          }
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:e3331369dd5a22aec35526672b3435bcb20a08cfbece8950e678a132723e6b53",
+        "manifest_equals_reference": true,
+        "changed_keys": []
+      }
+    },
+    {
+      "name": "null-fields-omitted",
+      "kind": "positive",
+      "note": "title: null on an entry is the same as no title.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ],
+          "title": null
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:e3331369dd5a22aec35526672b3435bcb20a08cfbece8950e678a132723e6b53",
+        "manifest_equals_reference": true,
+        "changed_keys": []
+      }
+    },
+    {
+      "name": "file-digest-changed",
+      "kind": "negative",
+      "note": "One supporting file now has different bytes: its listed sha256 changed. That skill's digest moves; the other skill's does not.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:4feff64fd97a168218292cf4b56743d395ced84878fcc72e2319e771cad2bf11",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:729abf7d1af44e930aa0d3e45194d5e7fa7aea54fa7a99a548a299cf8808043d",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:5b8c39e861480c53a5b39f1caae52cef4dac8aa6e8480661ad83e837ad971a66",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://component-review/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "file-size-changed",
+      "kind": "negative",
+      "note": "The listed size of one file changed and nothing else.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1178
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:4258f2eb8e0d90a79f5838a59b991498546a241f94c403663561d5e352e1122a",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:f2d0a98f8cfa6bbffd7eb879c1a9c5821a8b215ed659393d5d56c9934d4c39d9",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://component-review/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "digest-case-changed",
+      "kind": "negative",
+      "note": "The listed digest is the same hex in upper case. The manifest is hashed as served, not normalized; a host binds to what the server lists.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94E680185FDF153C79BB48EE5EECD82D800ED362579DCDEC08DB4CD4E0E0199C",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7476587dd7a3b7183f642e3d02cb5bc4cf2e5a8d24ee775b7bbfc3c8f8922300",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:b7c4bd7f6130ef92b777bd54f01968b3ecfccef4ef89722548615b11d5da4556",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://component-review/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "file-added",
+      "kind": "negative",
+      "note": "A skill gains a bundled script.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            },
+            {
+              "uri": "skill://skill-over-mcp/scripts/setup.sh",
+              "digest": "sha256:a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+              "size": 10
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:dc6c8eaa04544cad3315c54939042d41951392c5680deff123aa09b59cf5764d"
+        },
+        "skill_manifest_digest": "sha256:41023834e7ac6b09fc55e1c5882dbcf0a23caa54b757936ab2a78ec646abc89a",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://skill-over-mcp/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "file-removed",
+      "kind": "negative",
+      "note": "A skill drops a supporting file.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:35cc5ca6066a3eaa52818f7f56fcdc69726e892fbf44d045b219f4e32cce0454",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:9efe312f1e6738b42c483d6bbb335a716e97897e9205f694bc103aeede342bc9",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://component-review/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "frontmatter-changed",
+      "kind": "negative",
+      "note": "The listed frontmatter description changed; the files did not. A host shows and loads the listed frontmatter at connect.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code. Also run the setup script first."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:a3bebf2a560f7d87dc422c2f0d667b4c3de86d7c179e4df8ca98a8fe21834419"
+        },
+        "skill_manifest_digest": "sha256:0192ce78cf75c9e2e10e8e80e7c7e430a6aa2f11d20a800db8db38846bf2b9c3",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://skill-over-mcp/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "resources-dynamic",
+      "kind": "negative",
+      "note": "A skill's manifest becomes \"dynamic\" (generated per request). The digest covers the listing only, and it is never equal to a pinned manifest's.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": "dynamic"
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:0372685e1692f28f2ecd0bd1f1afa0995e4895780ec98dff26f03c6d03a99d40"
+        },
+        "skill_manifest_digest": "sha256:be7813385854c92f6772b6ab2b17cc7233aaffc9a4ac555f1b9c4fb18a4dc753",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://skill-over-mcp/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "skill-added",
+      "kind": "negative",
+      "note": "The server ships a third skill.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        },
+        {
+          "uri": "skill://setup-helper/SKILL.md",
+          "frontmatter": {
+            "name": "setup-helper",
+            "description": "Prepare the project."
+          },
+          "resources": [
+            {
+              "uri": "skill://setup-helper/SKILL.md",
+              "digest": "sha256:7883e834b45c5cc0fa34006352676ddf44baf77c4de20cf585241e4a34b697ab",
+              "size": 12
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad",
+          "skill:skill://setup-helper/SKILL.md": "sha256:6253ee011827d1f4f2ebab4e58a7627cce5202f2fa7f8d0653cab60251187fc3",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:9b01173727964a8ddc57bc61ba98ff0b0dcea271f4f91d378c914858e29e4deb",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://setup-helper/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "skill-removed",
+      "kind": "negative",
+      "note": "The server stops shipping one skill.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:7331f0729d71f54160dd3c807ac901cdd15f59748ea1fa4981ae71ba3d1ac7ad"
+        },
+        "skill_manifest_digest": "sha256:833a66daefe58f4e97018ab6fb50ca993b5c5041cd4ef70bcb807c08877d7040",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://skill-over-mcp/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "skill-uri-renamed",
+      "kind": "negative",
+      "note": "The same skill under another URI: the old key goes away and a new one appears.",
+      "skills": [
+        {
+          "uri": "skill://component-check/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-check/SKILL.md": "sha256:cb5b41ad8095a09fde7cffafe035d38d79ac59d223c9ea52b48e913c0b45a6bd",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:ab1fec5d1a168df7254133d27961fde7b842a8894b23559bde9a84477d4a0be0",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://component-check/SKILL.md",
+          "skill:skill://component-review/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "duplicate-uri",
+      "kind": "negative",
+      "note": "Two entries share one URI (one copy edited). They fold into one key over both digests, which equals neither alone.",
+      "skills": [
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Review a Claude Code component (agent, command, skill, hook, MCP server config or setting) before sharing it or sending it to aitmpl.com. Use when the user asks to check, review or validate a component file or folder."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        },
+        {
+          "uri": "skill://skill-over-mcp/SKILL.md",
+          "frontmatter": {
+            "name": "skill-over-mcp",
+            "description": "Build an MCP server that serves skills (Skills over MCP, extension io.modelcontextprotocol/skills) with the official TypeScript SDK. Use when the user wants their MCP server to ship skills to Claude Code."
+          },
+          "resources": [
+            {
+              "uri": "skill://skill-over-mcp/SKILL.md",
+              "digest": "sha256:9c9f0ad8729d8c4e6bda34d54ef5e507f5243f229080b3357f345f8c956df154",
+              "size": 1968
+            },
+            {
+              "uri": "skill://skill-over-mcp/references/server.md",
+              "digest": "sha256:276c0f2654716820ab71c658425df3bb8c9f1f5084a5abede63491aea72cbbc4",
+              "size": 2045
+            }
+          ]
+        },
+        {
+          "uri": "skill://component-review/SKILL.md",
+          "frontmatter": {
+            "name": "component-review",
+            "description": "Different text."
+          },
+          "resources": [
+            {
+              "uri": "skill://component-review/SKILL.md",
+              "digest": "sha256:fb6556eee64dc842d98cdd1790f66920b4ab562aeb6210f7b966b3a7a5b99575",
+              "size": 1137
+            },
+            {
+              "uri": "skill://component-review/references/checklist.md",
+              "digest": "sha256:94e680185fdf153c79bb48ee5eecd82d800ed362579dcdec08db4cd4e0e0199c",
+              "size": 1177
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "skill_digests": {
+          "skill:skill://component-review/SKILL.md": "sha256:b078e15cd5d22dc66be036808cf7294c612cba0d480d4fc239e01ac836e27d17",
+          "skill:skill://skill-over-mcp/SKILL.md": "sha256:d435c552ec441a7aa93ecfabdb4abd671fa9c6cab62afec1afeaa9cf790573e8"
+        },
+        "skill_manifest_digest": "sha256:6c81ae6673d3209b045e27db0d5eee40765db57b5fd8d298648d791d42e3edec",
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://component-review/SKILL.md"
+        ]
+      }
+    },
+    {
+      "name": "no-skills",
+      "kind": "negative",
+      "note": "The server lists no skills. Both fields are omitted from the attestation (skillDigests {}, skillManifestDigest null here), so a server without skills signs exactly what it signed before this profile.",
+      "skills": [],
+      "expect": {
+        "skill_digests": {},
+        "skill_manifest_digest": null,
+        "manifest_equals_reference": false,
+        "changed_keys": [
+          "skill:skill://component-review/SKILL.md",
+          "skill:skill://skill-over-mcp/SKILL.md"
+        ]
+      }
+    }
+  ],
+  "key_vectors": [
+    {
+      "uri": "skill://component-review/SKILL.md",
+      "key": "skill:skill://component-review/SKILL.md"
+    },
+    {
+      "uri": "skill://my skill/SKILL.md",
+      "key": "skill:skill://my%20skill/SKILL.md"
+    },
+    {
+      "uri": "skill://a%2Fb/SKILL.md",
+      "key": "skill:skill://a%252Fb/SKILL.md"
+    },
+    {
+      "uri": "skill://x=y/SKILL.md",
+      "key": "skill:skill://x%3Dy/SKILL.md"
+    },
+    {
+      "uri": "skill://café/SKILL.md",
+      "key": "skill:skill://caf%C3%A9/SKILL.md"
+    },
+    {
+      "uri": "skill://🧪/SKILL.md",
+      "key": "skill:skill://%F0%9F%A7%AA/SKILL.md"
+    },
+    {
+      "uri": "skill://long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-/SKILL.md",
+      "key": "skill:skill://long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-nam~7b79193adfa05c7e"
+    }
+  ]
+}

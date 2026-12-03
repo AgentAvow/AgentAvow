@@ -433,11 +433,11 @@ function ScanKindsPanel({ data }: { data?: Metrics }) {
 // ── Watch alerts by trigger (GET /admin/metrics → watch_alerts) ─────────────
 const ALERT_LABEL: Record<string, string> = {
   answer_worse: 'Answer got worse', certified_lost: 'Certified lost', score_drop: 'Score dropped', definition_change: 'Signed definition changed',
-  sandbox_change: 'Sandbox behavior changed', icon_change: 'Icons changed', good_news: 'Good news', held: 'Held (alerts paused for a planned re-score)',
+  skill_change: 'Skills changed', sandbox_change: 'Sandbox behavior changed', icon_change: 'Icons changed', good_news: 'Good news', held: 'Held (alerts paused for a planned re-score)',
 }
 const ALERT_COLOR: Record<string, string> = {
   answer_worse: '#f87171', certified_lost: '#fb923c', score_drop: '#fbbf24', definition_change: '#e879f9',
-  sandbox_change: '#818cf8', icon_change: '#94a3b8', good_news: '#22c55e', held: '#64748b',
+  skill_change: '#c084fc', sandbox_change: '#818cf8', icon_change: '#94a3b8', good_news: '#22c55e', held: '#64748b',
 }
 
 function WatchAlertsPanel({ data, today }: { data?: Metrics; today?: Metrics }) {
