@@ -176,6 +176,27 @@ else
   fi
 fi
 
+# --- One deploy at a time ---
+# Two deploys at once rebuild and restart the same containers under each other (12-03).
+# The lock is a directory on the host (mkdir is atomic), so it holds across machines.
+# A lock older than 30 minutes is treated as left over from a deploy that died.
+DEPLOY_LOCK="~/.agentavow-deploy.lock"
+if $DRY_RUN; then
+  echo "    Would take the deploy lock ${DEPLOY_LOCK} on the host (refuses if another deploy holds it)"
+else
+  LOCK_RESULT="$(remote "if mkdir ${DEPLOY_LOCK} 2>/dev/null; then echo \"\$(date -u +%FT%TZ) \$(hostname)\" > ${DEPLOY_LOCK}/owner; echo TAKEN; \
+elif [ -n \"\$(find ${DEPLOY_LOCK} -maxdepth 0 -mmin +30 2>/dev/null)\" ]; then rm -rf ${DEPLOY_LOCK} && mkdir ${DEPLOY_LOCK} && echo \"\$(date -u +%FT%TZ) \$(hostname)\" > ${DEPLOY_LOCK}/owner && echo STALE_TAKEN; \
+else echo \"BUSY \$(cat ${DEPLOY_LOCK}/owner 2>/dev/null)\"; fi" 2>/dev/null || echo "ERROR")"
+  case "$LOCK_RESULT" in
+    TAKEN*) ok "Took the deploy lock" ;;
+    STALE_TAKEN*) warn "Cleared a deploy lock older than 30 minutes and took it" ;;
+    BUSY*) fail "Another deploy is running (lock taken ${LOCK_RESULT#BUSY }). Wait for it to finish, then run this again." ;;
+    *) fail "Couldn't take the deploy lock on the host (${LOCK_RESULT}). Nothing was changed." ;;
+  esac
+  # Release it however this script ends: success, fail(), or Ctrl-C.
+  trap 'remote "rm -rf ${DEPLOY_LOCK}" >/dev/null 2>&1 || true' EXIT
+fi
+
 # --- Step 2: Git pull ---
 step "Pulling latest code"
 if $DRY_RUN; then

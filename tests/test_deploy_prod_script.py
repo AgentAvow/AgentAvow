@@ -91,3 +91,20 @@ def test_catalog_refresh_never_fails_the_deploy():
     block = text[text.index("# --- Step 9: Re-sign the AI catalog ---"):text.index("# --- Done ---")]
     assert "fail " not in block
     assert "warn " in block and "grep -q '^VERIFIED'" in block
+
+
+def test_one_deploy_at_a_time(tmp_path):
+    """A second deploy refuses while the first holds the host-side lock (12-03: two
+    deploys ran at once). The lock is taken after the SSH check and before the pull,
+    and released on any exit."""
+    text = SCRIPT.read_text()
+    assert 'DEPLOY_LOCK="~/.agentavow-deploy.lock"' in text
+    assert text.index("Testing SSH connectivity") < text.index("# --- One deploy at a time ---") \
+        < text.index('step "Pulling latest code"')
+    block = text[text.index("# --- One deploy at a time ---"):text.index('step "Pulling latest code"')]
+    assert "if mkdir ${DEPLOY_LOCK}" in block
+    assert "BUSY*) fail" in block
+    assert "-mmin +30" in block
+    assert "trap 'remote \"rm -rf ${DEPLOY_LOCK}\"" in block
+    out = _dry_run(tmp_path)
+    assert "Would take the deploy lock" in out
