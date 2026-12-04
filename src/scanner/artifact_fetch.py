@@ -1394,12 +1394,15 @@ def parse_docker_coordinate(name: str, tag: str | None) -> tuple[str, str, str, 
     Docker Hub official ``nginx`` → repo ``library/nginx``; ``bitnami/redis`` stays;
     ``ghcr.io/owner/app`` routes to GHCR. A pinned digest (``name@sha256:…``, or a
     ``sha256:…`` ``tag`` arg) wins over any tag, as Docker runs the digest and ignores a
-    tag beside it. Otherwise an embedded ``:tag`` in ``name`` wins over the ``tag`` arg;
-    default ``latest``."""
+    tag beside it; anything after ``@`` that isn't a sha256 digest raises
+    ArtifactFetchError. Otherwise an embedded ``:tag`` in ``name`` wins over the ``tag``
+    arg; default ``latest``."""
     name = name.strip().strip("/")
     name, at, embedded_digest = name.partition("@")
     digest = None
-    if at and _IMAGE_DIGEST_RE.match(embedded_digest.strip()):
+    if at:
+        if not _IMAGE_DIGEST_RE.match(embedded_digest.strip()):
+            raise ArtifactFetchError(f"image reference has a digest that can't be read: {name}")
         digest = embedded_digest.strip()
     elif tag and _IMAGE_DIGEST_RE.match(tag.strip()):
         digest = tag.strip()
