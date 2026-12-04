@@ -1493,7 +1493,7 @@ async def growth_metrics(
             "are excluded, as on the site.",
             "catalog_now and catalog_daily rows that carry all_rows count the rows the "
             "public Browse list holds (one row per page, community scans merged in, a "
-            "skill collection's plain GitHub row dropped), so safe + review + "
+            "skill collection's skill row dropped), so safe + review + "
             "do_not_connect equals the site's total. total adds the listed rows with no "
             "answer yet; flagged is the answered rows with a high or critical finding. "
             "all_rows is the older, larger count: corpus rows plus every community scan "

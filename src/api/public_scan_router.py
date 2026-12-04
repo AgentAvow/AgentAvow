@@ -260,8 +260,8 @@ class PublicScanResponse(BaseModel):
     # Display list of the served tools (name, declared annotations, digest, source).
     # Unsigned — the signed per-tool digests are tool_digests above.
     tool_list: list[dict] = []
-    # A repo that is a collection of agent skills leads with the collection result
-    # (its worst skill). The repo's own code scan stays in the fields above.
+    # A repo that is a collection of agent skills: the collection's own answer (its
+    # worst skill), shown as a linked second line. The repo's answer above leads.
     skill_collection: dict | None = None
     tool_drift: dict | None = None  # digest diff vs the previous scan (rug-pull signal)
     jws: str  # Signed attestation (EdDSA, RFC 7515)
@@ -3117,7 +3117,8 @@ async def public_scan(
     """Scan a GitHub repo and return the three-phrase answer, trust score, tier and
     findings, with a signed JWS attestation (see ``_public_scan_repo``). A repo that is
     a collection of agent skills also carries ``skill_collection``: the collection's
-    answer (its worst skill), which the result page, badge and card lead with."""
+    answer (its worst skill). The repo's own answer leads on the result page, badge and
+    card; the collection's answer is a linked second line."""
     resp = await _public_scan_repo(owner, repo, request, force, behavioral, db, wait=wait)
     if isinstance(resp, JSONResponse):
         return resp  # 202: still checking
@@ -3727,15 +3728,10 @@ async def scan_badge(
         score = scan_data.get("trust_score") if scan_data else None
         score_type = "Scan"
     else:
-        # No entity — a skill collection leads with its worst skill; else the
-        # security scan score.
-        coll = await _skill_collection_data(owner, repo)
+        # No entity — the repo's own security scan (a skill collection's answer
+        # is on its skill page; the repo's answer leads here, owner 2026-12-04).
         cached = await _get_cached(owner, repo)
-        if coll is not None:
-            score = coll.get("trust_score")
-            score_type = "Scan"
-            scan_data = coll
-        elif cached:
+        if cached:
             score = cached["trust_score"]
             score_type = "Scan"
             scan_data = cached
@@ -3828,13 +3824,10 @@ async def scan_card(
     else:
         entity_trust = await _get_entity_trust(full_name, db)
         cached = await _get_cached(owner, repo)
-        coll = await _skill_collection_data(owner, repo)
-        scan_data = coll if coll is not None else cached
+        scan_data = cached  # the repo's own scan, also for a skill collection
         if entity_trust and entity_trust.get("composite_score") is not None:
             score = entity_trust["composite_score"]
             composite = True
-        elif coll is not None:
-            score = coll.get("trust_score")
         elif cached:
             score = cached["trust_score"]
         else:
@@ -4243,11 +4236,10 @@ async def _github_stars(owner: str, repo: str) -> int | None:
 
 @router.get("/{owner}/{repo}/collection", dependencies=[Depends(rate_limit_reads)])
 async def scan_skill_collection(owner: str, repo: str) -> dict:
-    """The skill-collection lead for a GitHub repo, from cache only.
-
-    The Check page asks this before requesting the repo scan, so a known skill
-    collection redirects to its collection page at once instead of waiting on a
-    full repo code scan. 404 when the repo isn't a graded collection (yet)."""
+    """The skill-collection answer for a GitHub repo, from cache only: the
+    collection's own answer (its worst skill) and a link to its skill page. The
+    repo's own answer leads everywhere; this is its linked second line. 404 when the
+    repo isn't a graded collection (yet)."""
     if not all(c.isalnum() or c in "-_." for c in owner + repo) or not owner or not repo:
         raise HTTPException(status_code=404, detail="Not a skill collection")
     coll = await _skill_collection_data(owner, repo)
@@ -4815,8 +4807,8 @@ async def scan_og_image(
         score = entity_trust["composite_score"]
         grade = entity_trust["grade"]
     else:
-        # A skill collection leads with its worst skill (same as page/badge/card).
-        cached = await _skill_collection_data(owner, repo) or await _get_cached(owner, repo)
+        # The repo's own scan, also for a skill collection (same as page/badge/card).
+        cached = await _get_cached(owner, repo)
         if cached:
             score = cached["trust_score"]
             grade = cached.get("grade") or _display_grade(

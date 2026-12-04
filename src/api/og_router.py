@@ -113,25 +113,13 @@ async def og_check(
     image_url = f"{BASE_URL}/api/v1/public/scan/{owner}/{repo}/og-image"
 
     # Try to get cached scan data for rich tags
-    from src.api.public_scan_router import (
-        _get_cached,
-        _get_entity_trust,
-        _skill_collection_data,
-    )
+    from src.api.public_scan_router import _get_cached, _get_entity_trust
 
-    # Check for entity trust (composite score) first
+    # Check for entity trust (composite score) first. A repo that is a collection of
+    # agent skills leads with its own answer too, as its page, badge and card do.
     entity_trust = await _get_entity_trust(full_name, db)
-    # A repo that is a collection of agent skills leads with its worst skill, the
-    # same number its result page, badge and card show.
-    collection = await _skill_collection_data(owner, repo)
 
-    if collection is not None and not (
-        entity_trust and entity_trust.get("imported")
-        and entity_trust.get("composite_score") is not None
-    ):
-        score = collection.get("trust_score")
-        scan_data = collection
-    elif (
+    if (
         entity_trust
         and entity_trust.get("imported")
         and entity_trust.get("composite_score") is not None
@@ -173,7 +161,7 @@ async def og_check(
         and entity_trust.get("imported")
         and entity_trust.get("composite_score") is not None
     ):
-        cached = collection if collection is not None else await _get_cached(owner, repo)
+        cached = await _get_cached(owner, repo)
         if cached:
             findings = cached.get("findings", {})
             critical = findings.get("critical", 0)

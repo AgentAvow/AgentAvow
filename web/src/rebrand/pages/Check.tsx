@@ -8,7 +8,7 @@ import { NoticeText } from '../components/NoticeText'
 import ImageScanDepth from '../components/ImageScanDepth'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'framer-motion'
-import { fetchPublicScan, fetchSkillCollectionLead, fetchBehavioralScan, fetchPackageScan, fetchPackageBehavioral, fetchMcpScan, fetchA2aScan, fetchMcpProbe, fetchSkillScan, fetchSkillBehavioral, publicApi, ScanStillCheckingError } from '../../lib/scanApi'
+import { fetchPublicScan, fetchBehavioralScan, fetchPackageScan, fetchPackageBehavioral, fetchMcpScan, fetchA2aScan, fetchMcpProbe, fetchSkillScan, fetchSkillBehavioral, publicApi, ScanStillCheckingError } from '../../lib/scanApi'
 import type { PublicScanResponse } from '../../types/scan'
 import { getTrustTier, decisionOf, decisionPhrase, headline as decisionHeadline, coverageGapNotes } from '../../components/trust/gradeSystem'
 import { TrustPill } from '../components/TrustMark'
@@ -1812,8 +1812,8 @@ function SkillCollection({ owner, repo, scan }: { owner: string; repo: string; s
 const ORIGIN = () => (typeof window !== 'undefined' ? window.location.origin : 'https://agentavow.com')
 const encPath = (name: string) => name.split('/').map(encodeURIComponent).join('/')
 
-/** The repo-level badge, card and widget (a GitHub repo, or a skill collection whose
- * repo badge leads with the collection's answer). */
+/** The repo-level badge, card and widget. They show the repository's own answer, also
+ * for a repo that is a skill collection (owner decision 2026-12-04). */
 function repoBadgeAssets(owner: string, repo: string): BadgeAssets {
   const origin = ORIGIN()
   return {
@@ -1863,14 +1863,13 @@ function SkillResult({ owner, repo, skill }: { owner: string; repo: string; skil
   const skillName = sd?.skill_name || (skill ? skill.split('/').pop() : '')
   const label = `${owner}/${repo}${skill ? `/${skill}` : ''}`
   const tools = sd?.allowed_tools ?? []
-  const badge = collection && !skill ? repoBadgeAssets(owner, repo) : undefined
   return (
     <>
       <SEOHead
         title={`Is ${skill ? `the ${skill.split('/').pop()} skill (${owner}/${repo})` : `the ${owner}/${repo} skill`} safe? ${decisionHeadline(scan)} · trust score ${scan.trust_score}/100`}
         description={`${verdict}. AgentAvow's signed capability score for the ${owner}/${repo} Agent Skill: ${scan.trust_score}/100 (${t.name}), verifiable offline.`}
         path={`/check/skill/${owner}/${repo}${skill ? `/${skill}` : ''}`}
-        image={`https://agentavow.com/api/v1/public/scan/${owner}/${repo}/og-image`}
+        image={skillOgImage(`${owner}/${repo}`, scan.trust_score, decisionHeadline(scan), scan)}
         jsonLd={scanAppJsonLd(`${owner}/${repo}`)}
       />
       <ResultPage
@@ -1888,7 +1887,7 @@ function SkillResult({ owner, repo, skill }: { owner: string; repo: string; skil
         </>}
         intro={<>
           {skill && <Link to={rp(`/rebrand/check/skill/${owner}/${repo}`)} className="mt-2 inline-block text-[12.5px] text-primary-light hover:text-primary">← All skills in {owner}/{repo}</Link>}
-          {!skill && collection && <p className="mt-2 text-[12.5px] text-text-muted max-w-[62ch]">This repo is a collection of agent skills, so its answer is its worst skill&apos;s. <Link to={`${rp(`/rebrand/check/${owner}/${repo}`)}?code=1`} className="text-primary-light hover:text-primary">See the repository code scan →</Link></p>}
+          {!skill && collection && <p className="mt-2 text-[12.5px] text-text-muted max-w-[62ch]">This repo is a collection of agent skills, so this skill answer is its worst skill&apos;s. The repository has its own answer. <Link to={rp(`/rebrand/check/${owner}/${repo}`)} className="text-primary-light hover:text-primary">See the repository&apos;s answer →</Link></p>}
           {(scan as { tool_description?: string }).tool_description && <div className="mt-2 text-[13.5px] text-text-muted max-w-[62ch]">{skillDescription((scan as { tool_description?: string }).tool_description)}</div>}
           {(scan as { long_description?: string }).long_description && <div className="mt-1 text-[12.5px] leading-snug text-text-muted/75 max-w-[62ch]">{(scan as { long_description?: string }).long_description}</div>}
         </>}
@@ -1896,7 +1895,6 @@ function SkillResult({ owner, repo, skill }: { owner: string; repo: string; skil
         allFindings={<CategoryFindings categoryScores={null} findings={scan.findings} maxFindings={15} emptyMessage={coverageGapNotes(scan).length ? '✓ No capability-surface risks found in what was read; see what we couldn’t check above.' : '✓ No capability-surface risks found: clean skill.'} />}
         install={!collection ? <AddToAgent kind="skill" owner={owner} repo={repo} skillName={sd?.skill_name} /> : undefined}
         watch={<WatchCTA surface="openclaw" owner={owner} repo={repo} />}
-        badgeMarkdown={badge ? badgeMarkdownOf(badge) : undefined}
         ownerStep={{
           text: "Claim this skill's repo to get alerts first, add a declared scope, and show a claimed badge. Proof is a GitHub topic on the repo.",
           actions: <ClaimLink href={`/rebrand/tools?coord=${encodeURIComponent(`skill:${owner}/${repo}`)}`} />,
@@ -1927,7 +1925,7 @@ function SkillResult({ owner, repo, skill }: { owner: string; repo: string; skil
           </Reveal>
           <InsideCommon scan={scan} kind="skill" what="skill" />
         </>}
-        badges={<BadgeTabs assets={badge} unavailable="A badge for a single skill isn't available yet. The repo's own badge shows its code scan, which can read differently from this skill's answer." />}
+        badges={<BadgeTabs unavailable="A badge for a skill isn't available yet. The repo's own badge shows the repository's answer, which can read differently from this skill's." />}
         sharePanel={<SharePanel label={label} score={scan.trust_score} />}
         proof={<VerifyPanel scan={scan} />}
         whatWeChecked={
@@ -2481,6 +2479,25 @@ function PackageResult({ surface, name, version }: { surface: string; name: stri
   )
 }
 
+/** The skill page's share image: the skill's own answer (the repo's og-image shows the
+ * repository's answer), the same query-driven card the server's skill tool page uses. */
+function skillOgImage(title: string, score: number, subtitle: string, scan: unknown): string {
+  const q = new URLSearchParams({ title: title.slice(0, 180), score: String(score), subtitle: subtitle.slice(0, 180) })
+  const d = (scan as { decision?: string | null }).decision
+  if (d) q.set('decision', d)
+  return `https://agentavow.com/api/v1/public/scan/og.png?${q.toString()}`
+}
+
+/** A skill collection's answer under the repo's own: "Its skill: Do not connect →". */
+function SkillAnswerLine({ owner, repo, collection }: { owner: string; repo: string; collection: SkillCollectionLead }) {
+  return (
+    <div className="mt-2 text-[13px] text-text-muted">
+      Its skill: <Link to={rp(`/rebrand/check/skill/${owner}/${repo}`)} className="font-semibold text-primary-light hover:text-primary">{decisionPhrase(collection.decision).phrase} · trust score {collection.trust_score}/100 →</Link>
+      <span className="block text-[12px] text-text-muted/80">This repo is a collection of agent skills. The answer above is the repository&apos;s; the skills&apos; answer is its worst skill&apos;s.</span>
+    </div>
+  )
+}
+
 interface SkillCollectionLead {
   trust_score: number
   decision: string
@@ -2541,40 +2558,27 @@ export default function RebrandCheck() {
     return <PackageResult surface={params.owner.toLowerCase()} name={params.repo} version={pinnedVersion} />
   }
   const { owner, repo } = params
-  // ?code=1 keeps the repository code scan in view for a repo that is a skill
-  // collection (otherwise it leads with the collection result, see Result).
-  const showCode = sp.get('code') === '1'
   // A one-time private scan hands its result here so the owner gets the full report
   // on the real score page (a private repo can't be re-fetched publicly). Router state
   // carries only an id; the result stays in memory (lib/oneTimeScan) and the GitHub
   // token never leaves the My Tools form.
   const privateResult = oneTimeScanFor<PublicScanResponse>(location.state)
   if (!owner || !repo) return <Hero />
-  return <Result owner={owner} repo={repo} privateResult={privateResult} showCode={showCode} />
+  return <Result owner={owner} repo={repo} privateResult={privateResult} />
 }
 
-function Result({ owner, repo, privateResult, showCode = false }: {
-  owner: string; repo: string; privateResult?: PublicScanResponse; showCode?: boolean
+function Result({ owner, repo, privateResult }: {
+  owner: string; repo: string; privateResult?: PublicScanResponse
 }) {
   const { user } = useAuth()
   // A one-time private scan arrives via router state — ephemeral, nothing is stored.
   const oneTimePrivate = !!privateResult
-  // Ask the cache first whether this repo is a known skill collection: if it is,
-  // redirect straight to its collection page instead of waiting on a full repo
-  // code scan (~25 s). Unknown repos fall through to the normal scan.
-  const checkCollection = !oneTimePrivate && !showCode
-  const { data: collectionLead, isFetched: collectionChecked } = useQuery({
-    queryKey: ['rebrand-skill-collection', owner, repo],
-    queryFn: () => fetchSkillCollectionLead(owner, repo),
-    retry: 0,
-    enabled: checkCollection,
-  })
   const scanKey = ['rebrand-scan', owner, repo]
   const { data: fetched, isLoading, error: fetchError } = useQuery({
     queryKey: scanKey,
     queryFn: () => fetchPublicScan(owner, repo),
     retry: 0,
-    enabled: !oneTimePrivate && (!checkCollection || (collectionChecked && !collectionLead)),
+    enabled: !oneTimePrivate,
   })
   const recheck = useRecheck(scanKey, () => fetchPublicScan(owner, repo, true))
   // When the public scan finds nothing and the viewer is signed in, fall back to the
@@ -2609,20 +2613,14 @@ function Result({ owner, repo, privateResult, showCode = false }: {
     retry: 0,
     enabled: !!scan && !isPrivate,
   })
-  const collection = (scan as { skill_collection?: SkillCollectionLead | null } | null)?.skill_collection
-  // Private results are not reported, and a skill collection reports from the page it redirects to.
-  useResultView(!!scan && !isPrivate && !(checkCollection && collectionLead) && (!collection || showCode))
+  // A repo that is a collection of agent skills leads with its OWN answer, as its
+  // badge, card, preview and Browse row do; the collection's answer (its worst skill)
+  // is a linked second line in the intro (owner decision 2026-12-04).
+  const collection = isPrivate ? null : (scan as { skill_collection?: SkillCollectionLead | null } | null)?.skill_collection
+  // Private results are not reported.
+  useResultView(!!scan && !isPrivate)
 
-  if (checkCollection && collectionLead) {
-    return <Navigate replace to={rp(`/rebrand/check/skill/${owner}/${repo}`)} />
-  }
-  if (checkCollection && !collectionChecked) return <ScanningLoader owner={owner} repo={repo} />
   if (!oneTimePrivate && isLoading) return <ScanningLoader owner={owner} repo={repo} />
-  // A repo that is a collection of agent skills leads with the collection's answer
-  // (its worst skill), the same number its badge, card, preview and Browse row show.
-  if (collection && !isPrivate && !showCode) {
-    return <Navigate replace to={rp(`/rebrand/check/skill/${owner}/${repo}`)} />
-  }
   // Public scan came back empty — we may still be checking the owner's private report.
   if (publicMissing && !!user && prLoading) return <ScanningLoader owner={owner} repo={repo} />
 
@@ -2721,7 +2719,7 @@ function Result({ owner, repo, privateResult, showCode = false }: {
         intro={<>
           {(scan as { tool_description?: string }).tool_description && <div className="mt-2.5 text-[13.5px] text-text-muted max-w-[64ch]">{(scan as { tool_description?: string }).tool_description}</div>}
           {(scan as { long_description?: string }).long_description && <div className="mt-1 text-[12.5px] leading-snug text-text-muted/70 max-w-[64ch]">{(scan as { long_description?: string }).long_description}</div>}
-          {collection && <div className="mt-2 text-[13px] text-text-muted">Repository code scan. This repo is a collection of agent skills; its answer is <Link to={rp(`/rebrand/check/skill/${owner}/${repo}`)} className="font-semibold text-primary-light hover:text-primary">{decisionPhrase(collection.decision).phrase} · {collection.trust_score}/100</Link> (its worst skill).</div>}
+          {collection && <SkillAnswerLine owner={owner} repo={repo} collection={collection} />}
         </>}
         adoption={adoption}
         findingsIntro={

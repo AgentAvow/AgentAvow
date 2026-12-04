@@ -2938,6 +2938,16 @@
             ],
             "title": "Scan Source"
           },
+          "skill_answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CatalogSkillAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "skipped": {
             "anyOf": [
               {
@@ -3035,6 +3045,42 @@
           "ran"
         ],
         "title": "CatalogSandbox",
+        "type": "object"
+      },
+      "CatalogSkillAnswer": {
+        "description": "The second answer a GitHub repo row carries when the repo is a graded collection\nof agent skills: the collection's own answer (its worst skill) and the skill page it\nlinks to. The repo's own answer leads the row (owner decision 2026-12-04).",
+        "properties": {
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "page_path": {
+            "title": "Page Path",
+            "type": "string"
+          },
+          "trust_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trust Score"
+          }
+        },
+        "required": [
+          "page_path"
+        ],
+        "title": "CatalogSkillAnswer",
         "type": "object"
       },
       "CatalogSummary": {
@@ -56130,7 +56176,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}": {
       "get": {
-        "description": "Scan a GitHub repo and return the three-phrase answer, trust score, tier and\nfindings, with a signed JWS attestation (see ``_public_scan_repo``). A repo that is\na collection of agent skills also carries ``skill_collection``: the collection's\nanswer (its worst skill), which the result page, badge and card lead with.",
+        "description": "Scan a GitHub repo and return the three-phrase answer, trust score, tier and\nfindings, with a signed JWS attestation (see ``_public_scan_repo``). A repo that is\na collection of agent skills also carries ``skill_collection``: the collection's\nanswer (its worst skill). The repo's own answer leads on the result page, badge and\ncard; the collection's answer is a linked second line.",
         "operationId": "public_scan_api_v1_public_scan__owner___repo__get",
         "parameters": [
           {
@@ -56479,7 +56525,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/collection": {
       "get": {
-        "description": "The skill-collection lead for a GitHub repo, from cache only.\n\nThe Check page asks this before requesting the repo scan, so a known skill\ncollection redirects to its collection page at once instead of waiting on a\nfull repo code scan. 404 when the repo isn't a graded collection (yet).",
+        "description": "The skill-collection answer for a GitHub repo, from cache only: the\ncollection's own answer (its worst skill) and a link to its skill page. The\nrepo's own answer leads everywhere; this is its linked second line. 404 when the\nrepo isn't a graded collection (yet).",
         "operationId": "scan_skill_collection_api_v1_public_scan__owner___repo__collection_get",
         "parameters": [
           {

@@ -64,6 +64,9 @@ export interface CatalogRow {
   last_scanned_at?: string | null
   /** 'live': a scan kept fresh by the re-scan loop; 'launch': the one-time launch corpus. */
   scan_source?: 'live' | 'launch' | null
+  /** A GitHub repo that is a collection of agent skills: the collection's own answer
+   * (its worst skill) and its skill page. The repo's answer leads; this is the second line. */
+  skill_answer?: { decision?: 'safe' | 'review' | 'do_not_connect' | null; trust_score?: number | null; page_path: string } | null
 }
 
 export interface CatalogSandbox {

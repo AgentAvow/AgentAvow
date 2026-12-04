@@ -230,6 +230,16 @@ function ToolCard({ row }: { row: CatalogRow }) {
           </span>
         )}
       </div>
+      {/* A skill collection's repo row: the repo's answer leads (the chip above); the
+          skills' answer is a linked second line above the card's overlay link. */}
+      {row.skill_answer?.decision && (
+        <div className="mt-1.5 text-[12px] text-text-muted">
+          Its skill:{' '}
+          <Link to={rp(`/rebrand${row.skill_answer.page_path}`)} className="relative z-10 font-semibold text-primary-light hover:text-primary">
+            {decisionPhrase(row.skill_answer.decision).phrase}{row.skill_answer.trust_score != null ? ` · ${row.skill_answer.trust_score}/100` : ''} →
+          </Link>
+        </div>
+      )}
       {/* An x402 card is its whole result (no report page): its findings, mediums and
           lows included, and the coverage note show on the card face, never collapsed. */}
       {x402Scored ? (
