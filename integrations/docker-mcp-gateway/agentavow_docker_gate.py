@@ -3,55 +3,61 @@
 
 The Docker MCP Gateway (`docker mcp gateway run`) can run an interceptor before
 every `tools/call`. This script is one. The gateway hands it the tool-call request
-as JSON on stdin. The script finds which server the tool belongs to, looks up that
-server's AgentAvow answer, and either lets the call through (prints nothing) or
-blocks it (prints an MCP tool result with `isError: true`, which the gateway
-returns to the agent instead of running the tool).
+as JSON on stdin. The script works out which servers could own the tool, looks up
+their AgentAvow answers, and either lets the call through (prints nothing) or blocks
+it (prints an MCP tool result with `isError: true`, which the gateway returns to the
+agent instead of running the tool).
 
-    docker mcp feature enable tool-name-prefix
     docker mcp gateway run \\
       --interceptor 'before:exec:python3 /path/to/agentavow_docker_gate.py'
 
-Why the prefix feature: the request carries only the tool name. With
-`tool-name-prefix` on, the gateway names tools `<server>__<tool>`, which is how this
-script knows the server. Without it, every call is let through and one note per day
-goes to the gateway log.
+Where the servers come from:
+  • Profile mode (the gateway's default since profiles): the servers of the profile
+    the gateway runs, read from ~/.docker/mcp/mcp-toolkit.db, read-only. Only the
+    profile's server list is read, never its secrets. The profile is the gateway's
+    `--profile`, found on the gateway's command line; without one it is `default`, as
+    in the gateway.
+  • Catalog mode (the gateway was started with --servers, --catalog or another
+    legacy flag): the catalog YAML files in ~/.docker/mcp/catalogs, read strictly.
+
+Which servers a call is checked against: with `tool-name-prefix` on, or for a server
+with its own `prefix`, tools are named `<prefix>__<tool>`, and the call is checked
+against the servers whose prefix starts the name. A server without a prefix can
+expose any name, so it is checked on every call. Turn on `tool-name-prefix`
+(`docker mcp feature enable tool-name-prefix`) to check each call against its own
+server only.
+
+The gateway's own tools that run or add servers past this check (`mcp-exec`,
+`code-mode` and the `code-mode-*` tools it makes, `mcp-add`, `mcp-remove`,
+`mcp-config-set`, `mcp-activate-profile`, `mcp-create-profile`,
+`mcp-registry-import`) are blocked, and the agent is told to call the server's own
+tool. `mcp-find` and `find-tools` only search, and run.
 
 What it decides:
-  • block — the server's answer is "Do not connect" (by default), or the setting
-            below asks for more.
+  • block — a server's answer is "Do not connect" (by default), or the settings
+            below ask for more; a gateway tool listed above; a request or profile
+            entry it cannot read exactly.
   • allow — everything else: Safe to connect, Review before you connect (unless
-            you set AGENTAVOW_FAIL_ON=review), a server not in your Docker catalogs,
-            no answer yet, and any error or timeout (unless AGENTAVOW_FAIL_CLOSED=1).
+            AGENTAVOW_FAIL_ON=review), and no answer yet or an error (unless
+            AGENTAVOW_FAIL_CLOSED=1).
 
 The gateway fails a tool call when an interceptor crashes, so this script catches
 every error and, by default, prints nothing (the call runs).
 
-Which server it grades: every entry in your Docker MCP catalogs
-(~/.docker/mcp/catalogs/*.yaml) whose tools could carry the call's name
-(`<prefix>__<tool>`, the prefix being the entry's `prefix:` or its name). For each,
-what the gateway runs (the remote `url:`, else the Docker image) and, when `source:`
-names a whole GitHub repo, that repo too. The call is blocked when any would be.
-The gateway's own `mcp-exec`, `code-mode` / `code-mode-*` and `mcp-add` are checked
-against the servers they reach.
-
 Settings (environment of the gateway process, all optional):
-  AGENTAVOW_GATE=off               turn the check off.
-  AGENTAVOW_FAIL_ON=review         also block "Review before you connect".
-                                   Default: do_not_connect.
-  AGENTAVOW_DENY_BELOW=<0-100>     also block a score below this number.
-  AGENTAVOW_DOCKER_ALLOW=a,b       catalog entry names you have reviewed and allow.
-                                   Only the person who starts the gateway can set
-                                   this; the agent never sees it.
-  AGENTAVOW_FAIL_CLOSED=1          block when no answer can be had (API down,
-                                   unknown server). Default: let it through.
-  AGENTAVOW_DOCKER_CATALOGS=p1:p2  catalog files to read instead of the default.
-  AGENTAVOW_CACHE_DIR=<dir>        where answers are cached (default
-                                   ~/.cache/agentavow). Answers are kept an hour.
+  AGENTAVOW_GATE=off                     turn the check off.
+  AGENTAVOW_FAIL_ON=review               also block "Review before you connect".
+  AGENTAVOW_DENY_BELOW=<0-100>           also block a score below this number.
+  AGENTAVOW_DOCKER_ALLOW=a,b             server names you have reviewed and allow.
+  AGENTAVOW_FAIL_CLOSED=1                block when no answer can be had.
+  AGENTAVOW_DOCKER_PROFILE=<id>          the profile to read when the gateway's
+                                         command line can't be read.
+  AGENTAVOW_DOCKER_GATEWAY_TOOLS=allow   let the gateway tools above run, unchecked.
+  AGENTAVOW_CACHE_DIR=<dir>              where answers are cached (default
+                                         ~/.cache/agentavow); kept an hour.
 
 What leaves your machine: one request to https://agentavow.com/api/v1/public/scan
-per server per hour, naming the GitHub project, URL or image being graded. Tool
-names, arguments and results are never sent.
+per server image or URL per hour. Tool names, arguments and results are never sent.
 
 Standard library only; Python 3.9 or later.
 """
@@ -60,6 +66,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -68,12 +76,14 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 API = "https://agentavow.com/api/v1"
 WEB = "https://agentavow.com"
 CACHE_TTL = 3600.0
+NO_ANSWER_TTL = 30.0    # an explicit "still checking" answer: ask again after 30 s
 TIMEOUT = 8.0
+TOTAL_BUDGET = 12.0     # seconds for all lookups of one call
 MAX_STDIN = 4 * 1024 * 1024
 PHRASES = {
     "safe": "Safe to connect",
@@ -81,8 +91,23 @@ PHRASES = {
     "do_not_connect": "Do not connect",
 }
 _RANK = {"safe": 0, "review": 1, "do_not_connect": 2}
-_REPO_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
-_SAFE_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
+_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?$")
+
+# The gateway's own tools (docker/mcp-gateway pkg/gateway/tool_names.go and
+# dynamic_mcps.go). These run other servers' tools from inside the gateway, past every
+# interceptor, or change which servers run. Blocked while the gate is on.
+BLOCKED_GATEWAY_TOOLS = frozenset({
+    "code-mode", "mcp-activate-profile", "mcp-add", "mcp-config-set",
+    "mcp-create-profile", "mcp-exec", "mcp-registry-import", "mcp-remove",
+})
+SEARCH_GATEWAY_TOOLS = frozenset({"mcp-find", "find-tools"})
+# Flags that put `docker mcp gateway run` in its legacy catalog mode (gateway.go).
+_LEGACY_FLAGS = (
+    "--servers", "--enable-all-servers", "--catalog", "--additional-catalog",
+    "--registry", "--additional-registry", "--config", "--additional-config",
+    "--tools-config", "--additional-tools-config", "--oci-ref", "--mcp-registry",
+)
 
 
 def _log(msg: str) -> None:
@@ -98,212 +123,334 @@ def _cache_dir() -> Path:
     return Path(os.environ.get("AGENTAVOW_CACHE_DIR") or Path.home() / ".cache" / "agentavow")
 
 
-# ── which server is this tool from ─────────────────────────────────────────────
-
-def tool_name_of(request: Any) -> str | None:
-    """The tool name in the gateway's JSON for a tools/call request."""
-    if not isinstance(request, dict):
-        return None
-    params = request.get("params")
-    if params is None:
-        params = request.get("Params")
-    if not isinstance(params, dict):
-        return None
-    name = params.get("name")
-    if name is None:
-        name = params.get("Name")
-    return name if isinstance(name, str) and name else None
-
-
-def server_of(tool_name: str) -> str | None:
-    """`<server>__<tool>` → server, split at the first `__`. Only a hint for log text:
-    which entries a tool belongs to is decided by :func:`entries_for_tool`."""
-    server, sep, tool = tool_name.partition("__")
-    if not sep or not server or not tool:
-        return None
-    return server
-
-
-# The gateway's own tools (docker/mcp-gateway pkg/gateway/tool_names.go). Two of them
-# run other servers' tools from inside the gateway, past every interceptor: `mcp-exec`
-# (by tool name) and the `code-mode-<name>` tools that `code-mode` creates.
-GATEWAY_TOOLS = frozenset({
-    "code-mode", "find-tools", "mcp-activate-profile", "mcp-add", "mcp-config-set",
-    "mcp-create-profile", "mcp-exec", "mcp-find", "mcp-registry-import", "mcp-remove",
-})
-_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
-
-
-def _catalog_paths() -> list[Path]:
-    env = os.environ.get("AGENTAVOW_DOCKER_CATALOGS")
-    if env:
-        return [Path(p) for p in env.split(os.pathsep) if p]
-    folder = Path.home() / ".docker" / "mcp" / "catalogs"
+def _note_once_a_day(name: str, msg: str) -> None:
+    marker = _cache_dir() / f".docker-gate-note-{name}"
     try:
-        return sorted(folder.glob("*.yaml")) + sorted(folder.glob("*.yml"))
+        if marker.exists() and time.time() - marker.stat().st_mtime < 86400:
+            return
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(str(int(time.time())), encoding="utf-8")
     except Exception:  # noqa: BLE001
-        return []
+        pass
+    _log(msg)
 
 
-def _unquote(value: str) -> str:
+# ── JSON, read the way Go reads it ────────────────────────────────────────────
+# Go's encoding/json matches object keys to struct fields case-insensitively, and the
+# last matching key wins. The gateway never writes an object with two keys that differ
+# only by case, so such an object is treated as unreadable.
+
+class _Obj(dict):
+    dup = False
+
+
+def _pairs(pairs: list) -> _Obj:
+    out = _Obj()
+    seen: set = set()
+    for k, v in pairs:
+        f = k.casefold()
+        if f in seen:
+            out.dup = True
+        seen.add(f)
+        out[k] = v
+    return out
+
+
+def strict_loads(text: str) -> Any:
+    return json.loads(text, object_pairs_hook=_pairs, parse_int=str,
+                      parse_float=str, parse_constant=str)
+
+
+def fget(obj: Any, key: str) -> Any:
+    """`obj[key]` the way Go reads it: the key compared case-insensitively."""
+    if not isinstance(obj, dict):
+        return None
+    f = key.casefold()
+    hits = [v for k, v in obj.items() if k.casefold() == f]
+    return hits[-1] if hits else None
+
+
+def _dup(*objs: Any) -> bool:
+    return any(isinstance(o, _Obj) and o.dup for o in objs)
+
+
+# ── the gateway's settings ─────────────────────────────────────────────────────
+
+def _gateway_argv() -> list[str] | None:
+    """The arguments after `gateway run` of the gateway process this script runs
+    under, found by walking up the parent processes. None when they can't be read."""
+    pid = os.getppid()
+    for _ in range(8):
+        if pid <= 1:
+            return None
+        try:
+            out = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
+                                 capture_output=True, text=True, timeout=2).stdout.strip()
+        except Exception:  # noqa: BLE001
+            return None
+        if not out:
+            return None
+        ppid, _, command = out.partition(" ")
+        tokens = command.split()
+        for i, tok in enumerate(tokens[:-1]):
+            if tok == "gateway" and tokens[i + 1] == "run":
+                return tokens[i + 2:]
+        try:
+            pid = int(ppid)
+        except ValueError:
+            return None
+    return None
+
+
+def _flag(argv: list[str], name: str) -> str | None:
+    for i, tok in enumerate(argv):
+        if tok == name and i + 1 < len(argv):
+            return argv[i + 1]
+        if tok.startswith(name + "="):
+            return tok[len(name) + 1:]
+    return None
+
+
+def gateway_mode() -> tuple[str, str]:
+    """("profile", <profile id>) or ("catalog", "")."""
+    env_profile = (os.environ.get("AGENTAVOW_DOCKER_PROFILE") or "").strip()
+    argv = _gateway_argv()
+    if argv is None:
+        _note_once_a_day("argv", "could not read the gateway's command line; reading profile "
+                         f"'{env_profile or 'default'}' (AGENTAVOW_DOCKER_PROFILE sets it).")
+        return "profile", env_profile or "default"
+    # `ps` shows the interceptor's command split at spaces; only its first token starts
+    # with --interceptor, and the rest are not gateway flags.
+    if any(t == f or t.startswith(f + "=") for t in argv for f in _LEGACY_FLAGS):
+        return "catalog", ""
+    profile = _flag(argv, "--profile")
+    if profile and env_profile and profile != env_profile:
+        _log(f"AGENTAVOW_DOCKER_PROFILE={env_profile} differs from the gateway's --profile "
+             f"{profile}; reading {profile}.")
+    return "profile", profile or env_profile or "default"
+
+
+def prefix_feature_on() -> bool:
+    """Whether `tool-name-prefix` is enabled in the Docker CLI config. When the config
+    can't be read: off, which checks more servers per call, never fewer."""
+    folder = os.environ.get("DOCKER_CONFIG") or str(Path.home() / ".docker")
+    try:
+        data = json.loads((Path(folder) / "config.json").read_text(encoding="utf-8"))
+        return fget(fget(data, "features"), "tool-name-prefix") == "enabled"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# ── the servers ────────────────────────────────────────────────────────────────
+# A server here: {"name": str | None, "prefix": str, "coords": [(kind, target)] | None,
+# "unreadable": bool}. coords None: nothing it runs can be checked.
+
+def _image(value: Any) -> Any:
+    """A Docker image to grade; None for none; False for one that can't be graded."""
+    if not isinstance(value, str) or not value.strip():
+        return None
     v = value.strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
-        v = v[1:-1]
-    return v.strip()
+    if v.startswith("docker://"):
+        v = v[len("docker://"):]
+    v = v.split("@", 1)[0]
+    if _IMAGE_RE.match(v) and all(p not in ("", ".", "..") for p in v.split(":", 1)[0].split("/")):
+        return v
+    return False
 
 
-def catalog_entries(text: str) -> dict[str, dict[str, str]]:
-    """Every entry of a Docker MCP catalog file: name → its `image`, `source`,
-    `type`, `prefix` and remote `url`. A small line reader for the catalog's fixed
-    layout (two-space entry names under `registry:`), so no YAML library is needed."""
+def _url(value: Any) -> Any:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    v = value.strip()
+    return v if v.startswith("https://") and not re.search(r"\s", v) else False
+
+
+def coords_of(images: list, urls: list) -> list[tuple[str, str]] | None:
+    """What the gateway runs, as (kind, target) pairs: remote URLs and Docker images.
+    None when there is nothing, or something that can't be graded."""
+    coords: list[tuple[str, str]] = []
+    for kind, values, check in (("mcp", urls, _url), ("docker", images, _image)):
+        for value in values:
+            got = check(value)
+            if got is False:
+                return None
+            if got and (kind, got) not in coords:
+                coords.append((kind, got))
+    return coords or None
+
+
+def server_from_profile(item: Any) -> dict[str, Any]:
+    """One entry of a profile's server list (db.Server in the gateway: its type, image,
+    endpoint, and the catalog snapshot `snapshot.server`, which is what the gateway runs:
+    its name, prefix, image and remote URL)."""
+    snapshot = fget(item, "snapshot")
+    spec = fget(snapshot, "server")
+    remote = fget(spec, "remote")
+    name = fget(spec, "name")
+    prefix = fget(spec, "prefix")
+    unreadable = (not isinstance(item, dict) or _dup(item, snapshot, spec, remote)
+                  or any(x is not None and not isinstance(x, dict)
+                         for x in (snapshot, spec, remote))
+                  or any(x is not None and not isinstance(x, str) for x in (name, prefix)))
+    return {
+        "name": name.strip() if isinstance(name, str) and name.strip() else None,
+        "prefix": prefix.strip() if isinstance(prefix, str) else "",
+        "coords": None if unreadable else coords_of(
+            [fget(item, "image"), fget(spec, "image")],
+            [fget(item, "endpoint"), fget(remote, "url"), fget(spec, "sseEndpoint")]),
+        "unreadable": unreadable,
+    }
+
+
+def _db_path() -> Path:
+    return Path(os.environ.get("AGENTAVOW_DOCKER_DB")
+                or Path.home() / ".docker" / "mcp" / "mcp-toolkit.db")
+
+
+def profile_servers(profile: str) -> tuple[list[dict[str, Any]] | None, str, bool]:
+    """(servers, why, hard). servers None when they can't be read; hard when that
+    should block whatever the settings. Only the `servers` column is read; the
+    profile's `secrets` column is never selected."""
+    path = _db_path()
+    if not path.is_file():
+        return None, "no Docker MCP database", False
+    try:
+        con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)
+        try:
+            row = con.execute("SELECT servers FROM working_set WHERE id = ?",
+                              (profile,)).fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return None, f"the Docker MCP database could not be read ({type(exc).__name__})", False
+    if row is None:
+        return [], "", False   # the gateway runs no servers for a missing default profile
+    try:
+        items = strict_loads(row[0]) if isinstance(row[0], str) else None
+    except (ValueError, RecursionError):
+        items = None
+    if not isinstance(items, list):
+        return None, "profile could not be read", True
+    return [server_from_profile(i) for i in items], "", False
+
+
+# Catalog mode: a strict line reader for the catalog YAML layout. A file with a line it
+# can't read exactly is unreadable as a whole.
+
+_PLAIN = r"[A-Za-z0-9][A-Za-z0-9_./:@+-]*"
+_VALUE_RE = re.compile(rf"^(?:({_PLAIN})|'({_PLAIN})'|\"({_PLAIN})\")$")
+_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _value(raw: str) -> str | None:
+    m = _VALUE_RE.match(raw.strip())
+    return next((g for g in m.groups() if g), None) if m else None
+
+
+def catalog_entries(text: str) -> dict[str, dict[str, str]] | None:
+    """Every entry of a catalog file (name → image, type, prefix, url), or None when
+    any line under `registry:` is not in the plain layout the gateway writes."""
     entries: dict[str, dict[str, str]] = {}
     in_registry = False
     current: dict[str, str] | None = None
     in_remote = False
+    skip_deeper: int | None = None
     for raw in text.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
+        if not raw.strip():
             continue
-        indent = len(raw) - len(raw.lstrip(" "))
+        lead = raw[:len(raw) - len(raw.lstrip())]
+        if "\t" in lead:
+            return None
+        indent = len(lead)
+        if skip_deeper is not None:
+            if indent > skip_deeper:
+                continue
+            skip_deeper = None
         line = raw.strip()
+        if line.startswith("#"):
+            continue
         if indent == 0:
             in_registry = line == "registry:"
             current = None
             continue
-        if not in_registry:
+        if not in_registry or line.startswith("- ") or line == "-":
             continue
+        key, colon, value = line.partition(":")
+        if not colon or not _KEY_RE.match(key):
+            return None
+        value = value.strip()
+        if value[:1] in ("|", ">"):
+            skip_deeper = indent
+            continue
+        if value[:1] in ("&", "*", "!", "{", "["):
+            return None
         if indent == 2:
-            current = None
+            if value:
+                return None
+            current = entries.setdefault(key, {})
             in_remote = False
-            if line.endswith(":"):
-                name = _unquote(line[:-1])
-                if name:
-                    current = entries.setdefault(name, {})
             continue
         if current is None:
             continue
-        key, _, value = line.partition(":")
-        key = key.strip()
         if indent == 4:
             in_remote = key == "remote"
-            if key in ("image", "source", "type", "prefix") and value.strip():
-                current[key] = _unquote(value)
-        elif indent == 6 and in_remote and key == "url" and value.strip():
-            current["url"] = _unquote(value)
+        if (indent == 4 and key in ("image", "type", "prefix")) or \
+                (indent == 6 and in_remote and key == "url"):
+            got = _value(value)
+            if got is None:
+                return None
+            current[key] = got
     return entries
 
 
-def exposed_prefix(name: str, entry: dict[str, str]) -> str:
-    """The prefix the gateway puts on this entry's tools: its `prefix:`, else its name."""
-    return entry.get("prefix") or name
+def catalog_servers() -> tuple[list[dict[str, Any]] | None, str, bool]:
+    folder = Path.home() / ".docker" / "mcp" / "catalogs"
+    try:
+        paths = sorted(folder.glob("*.yaml")) + sorted(folder.glob("*.yml"))
+    except Exception:  # noqa: BLE001
+        paths = []
+    if not paths:
+        return None, "no Docker MCP catalog files", False
+    servers = []
+    for path in paths:
+        entries = catalog_entries(path.read_text(encoding="utf-8", errors="replace"))
+        if entries is None:
+            return None, "catalog file could not be read exactly", True
+        for name, e in entries.items():
+            servers.append({"name": name, "prefix": e.get("prefix", ""),
+                            "coords": coords_of([e.get("image")], [e.get("url")]),
+                            "unreadable": False})
+    return servers, "", False
 
 
-def entries_for_tool(entries: dict[str, dict[str, str]], tool: str) -> list[tuple[str, dict]]:
-    """Every catalog entry whose tools could be named `tool`: the gateway names them
-    `<prefix>__<tool>`, with the prefix taken verbatim (it may itself contain `__`), so
-    every entry whose exposed prefix plus `__` starts the name counts, not a split at
-    the first `__`."""
-    return [(name, entry) for name, entry in entries.items()
-            if tool.startswith(exposed_prefix(name, entry) + "__")
-            and len(tool) > len(exposed_prefix(name, entry)) + 2]
+def candidates(tool: str, servers: list[dict[str, Any]], prefixes_on: bool) -> list[dict]:
+    """The servers that could expose `tool`. The gateway names a server's tools
+    `<prefix>__<tool>`: the prefix is the server's own `prefix`, else its name when
+    tool-name-prefix is on, else none. A server without a prefix can expose any name.
+    When no server matches, all of them count."""
+    t = tool.strip().casefold()
+    out = []
+    for s in servers:
+        eff = s["prefix"] or (s["name"] if prefixes_on and s["name"] else "")
+        if s["unreadable"] or not eff or (t.startswith(eff.casefold() + "__")
+                                          and len(t) > len(eff) + 2):
+            out.append(s)
+    return out or list(servers)
 
 
-def entries_for_prefix(entries: dict[str, dict[str, str]], prefix: str) -> list[dict[str, str]]:
-    """Entries whose exposed prefix is exactly `prefix` (kept for callers and tests)."""
-    return [e for n, e in entries.items() if exposed_prefix(n, e) == prefix]
-
-
-def _no_dot_segments(value: str) -> bool:
-    return all(part not in ("", ".", "..") for part in value.split("/"))
-
-
-def coordinates_for(entry: dict[str, str]) -> list[tuple[str, str]]:
-    """What to grade for one entry, as (kind, target) pairs: what the gateway RUNS (the
-    remote `url:` of a remote server, else the Docker image), plus the GitHub project
-    in `source:` when it names a whole repo. `source:` is metadata the gateway never
-    reads, so it is never graded alone: an entry with only a source has nothing to
-    check. The call is blocked when any pair would be."""
-    coords: list[tuple[str, str]] = []
-    url = entry.get("url", "")
-    if url:
-        if url.startswith("https://") and " " not in url:
-            coords.append(("mcp", url))
-        else:
-            return []  # http:// or odd: cannot be checked
-    image = entry.get("image", "").split("@", 1)[0]
-    if not url and image:
-        if not (re.match(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?$", image)
-                and _no_dot_segments(image.split(":", 1)[0])):
-            return []
-        coords.append(("docker", image))
-    if not coords:
-        return []
-    m = _REPO_RE.match(entry.get("source", ""))
-    if m:
-        owner, repo = m.group(1), m.group(2)
-        rest = entry["source"][m.end():]
-        if repo.endswith(".git"):
-            repo = repo[:-4]
-        # A subfolder of a monorepo (`/tree/<sha>/src/x`) is not graded as the whole repo.
-        whole = not re.match(r"^/tree/[^/]+/.", rest)
-        if whole and _SAFE_PART.match(owner) and _SAFE_PART.match(repo) \
-                and owner not in (".", "..") and repo not in (".", ".."):
-            coords.append(("github", f"{owner}/{repo}"))
-    return coords
-
-
-def coordinate_for(entry: dict[str, str]) -> tuple[str, str] | None:
-    """The first thing :func:`coordinates_for` grades (kept for callers and tests)."""
-    coords = coordinates_for(entry)
-    return coords[0] if coords else None
-
-
-def load_entries() -> dict[str, list[dict[str, str]]]:
-    """Every catalog entry across all catalog files, by name (one name can appear in
-    several catalogs; all copies count)."""
-    out: dict[str, list[dict[str, str]]] = {}
-    for path in _catalog_paths():
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except Exception:  # noqa: BLE001
-            continue
-        found = catalog_entries(text)
-        if not found and "registry:" in text:
-            _note_once_a_day("parse", f"read no entries from {path.name}; its layout is not "
-                             "the one this script reads, so its servers are not checked.")
-        for name, entry in found.items():
-            out.setdefault(name, []).append(entry)
-    return out
-
-
-def find_coordinates(server: str) -> list[tuple[str, str]]:
-    """Every distinct thing to grade for tools prefixed exactly `server`."""
-    coords: list[tuple[str, str]] = []
-    for name, copies in load_entries().items():
-        for entry in copies:
-            if exposed_prefix(name, entry) == server:
-                for c in coordinates_for(entry):
-                    if c not in coords:
-                        coords.append(c)
-    return coords
-
+# ── the answer, cached ─────────────────────────────────────────────────────────
 
 def grade_url(kind: str, target: str) -> str:
-    if kind == "github":
-        return f"{API}/public/scan/{target}"
     if kind == "mcp":
         return f"{API}/public/scan/mcp?endpoint={urllib.parse.quote(target, safe='')}"
     return f"{API}/public/scan/package/{kind}/{urllib.parse.quote(target, safe='/@')}"
 
 
 def report_url(kind: str, target: str) -> str:
-    if kind == "github":
-        return f"{WEB}/check/{target}"
     if kind == "mcp":
         return f"{WEB}/check/mcp?endpoint={urllib.parse.quote(target, safe='')}"
     return f"{WEB}/check/pkg/{kind}/{target}"
 
-
-# ── the answer, cached ─────────────────────────────────────────────────────────
 
 def _cache_file() -> Path:
     return _cache_dir() / "docker-gate-answers.json"
@@ -330,34 +477,20 @@ def _write_cache(cache: dict[str, Any]) -> None:
 
 
 def fetch_answer(kind: str, target: str) -> dict[str, Any] | None:
-    """{"decision", "reason", "score"} from the public scan API, or None when there
-    is no answer yet (still checking, an error, a timeout)."""
-    req = urllib.request.Request(
-        grade_url(kind, target),
-        headers={
-            "User-Agent": f"agentavow-docker-gate/{__version__}",
-            "Accept": "application/json",
-        },
-    )
+    """{"decision", "reason", "score"} from the public scan API, or None for an
+    explicit "no answer yet". Network errors and timeouts raise."""
+    req = urllib.request.Request(grade_url(kind, target), headers={
+        "User-Agent": f"agentavow-docker-gate/{__version__}", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 — fixed https host
         if resp.status != 200:
             return None
         data = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
-    if not isinstance(data, dict):
-        return None
-    decision = data.get("decision")
-    if decision not in PHRASES:
+    if not isinstance(data, dict) or data.get("decision") not in PHRASES:
         return None
     score = data.get("trust_score")
-    return {
-        "decision": decision,
-        "reason": str(data.get("decision_reason") or "")[:300],
-        "score": score if isinstance(score, int) and not isinstance(score, bool) else None,
-    }
-
-
-NO_ANSWER_TTL = 300.0   # "still checking" / errors: ask again after five minutes
-TOTAL_BUDGET = 12.0     # seconds for all lookups of one call
+    return {"decision": data["decision"],
+            "reason": str(data.get("decision_reason") or "")[:300],
+            "score": score if isinstance(score, int) and not isinstance(score, bool) else None}
 
 
 def _valid_answer(a: Any) -> bool:
@@ -367,9 +500,11 @@ def _valid_answer(a: Any) -> bool:
 
 
 def answer_for(kind: str, target: str, deadline: float | None = None) -> dict[str, Any] | None:
+    """The cached or fetched answer; None when there is none. Only an explicit "no
+    answer yet" is remembered (for NO_ANSWER_TTL); an error or timeout is not, so the
+    next call asks again."""
     key = f"{kind}:{target}"
-    cache = _read_cache()
-    hit = cache.get(key)
+    hit = _read_cache().get(key)
     now = time.time()
     if isinstance(hit, dict) and isinstance(hit.get("at"), (int, float)) and hit["at"] <= now:
         ans = hit.get("answer")
@@ -379,29 +514,20 @@ def answer_for(kind: str, target: str, deadline: float | None = None) -> dict[st
             return ans
     if deadline is not None and time.time() >= deadline:
         return None
-    try:
-        answer = fetch_answer(kind, target)
-    except Exception:
+    answer = fetch_answer(kind, target)   # errors raise here, and nothing is cached
+    if not _valid_answer(answer):
         answer = None
-        raise
-    finally:
-        if not _valid_answer(answer):
-            answer = None
-        cache = {
-            k: v for k, v in _read_cache().items()
-            if isinstance(v, dict) and isinstance(v.get("at"), (int, float))
-            and 0 <= now - v["at"] < CACHE_TTL
-        }
-        cache[key] = {"at": now, "answer": answer}
-        _write_cache(cache)
+    cache = {k: v for k, v in _read_cache().items()
+             if isinstance(v, dict) and isinstance(v.get("at"), (int, float))
+             and 0 <= now - v["at"] < CACHE_TTL}
+    cache[key] = {"at": now, "answer": answer}
+    _write_cache(cache)
     return answer
 
 
 # ── the decision ───────────────────────────────────────────────────────────────
 
-def _allowed_entries() -> set:
-    """Catalog ENTRY names the person running the gateway has allowed (not prefixes:
-    another entry can claim the same prefix)."""
+def _allowed() -> set:
     raw = os.environ.get("AGENTAVOW_DOCKER_ALLOW", "")
     return {s.strip() for s in raw.split(",") if s.strip()}
 
@@ -413,9 +539,7 @@ def _fail_on() -> str:
 
 def _deny_below() -> int | None:
     v = (os.environ.get("AGENTAVOW_DENY_BELOW") or "").strip()
-    if v.isdigit() and 0 <= int(v) <= 100:
-        return int(v)
-    return None
+    return int(v) if v.isdigit() and 0 <= int(v) <= 100 else None
 
 
 def _fail_closed() -> bool:
@@ -437,50 +561,42 @@ def block_result(text: str) -> str:
     return json.dumps({"content": [{"type": "text", "text": text}], "isError": True})
 
 
-def _note_once_a_day(name: str, msg: str) -> None:
-    marker = _cache_dir() / f".docker-gate-note-{name}"
-    try:
-        if marker.exists() and time.time() - marker.stat().st_mtime < 86400:
-            return
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(str(int(time.time())), encoding="utf-8")
-    except Exception:  # noqa: BLE001
-        pass
-    _log(msg)
-
-
-def _shown(name: str) -> str:
-    """A catalog name safe to show the agent."""
-    return name if _NAME_RE.match(name) else "a server"
+def _shown(name: Any) -> str:
+    """A name safe to show the agent."""
+    return name if isinstance(name, str) and _NAME_RE.match(name) else "a server"
 
 
 def _cannot_check(what: str) -> str | None:
     if _fail_closed():
-        return block_result(
-            f"AgentAvow could not check {what}, and this gateway blocks tools it cannot "
-            "check. Not run.")
+        return block_result(f"AgentAvow could not check {what}, and this gateway blocks "
+                            "tools it cannot check. Not run.")
     return None
 
 
-def check_entries(label: str, matched: list[tuple[str, dict]], deadline: float) -> str | None:
-    """Block (the result JSON) when any matched entry would be blocked; None to run."""
-    allowed = _allowed_entries()
-    todo = [(n, e) for n, e in matched if n not in allowed]
-    for name, entry in todo:
-        coords = coordinates_for(entry)
-        if not coords:
-            out = _cannot_check(f"'{_shown(name)}' (nothing in its catalog entry to check)")
+def check_servers(label: str, servers: list[dict[str, Any]], deadline: float) -> str | None:
+    """Block (the result JSON) when any of `servers` would be blocked; None to run."""
+    allowed = _allowed()
+    for s in servers:
+        if s["unreadable"]:
+            return block_result(
+                "AgentAvow could not read a server entry in this gateway's profile exactly, "
+                "so it blocks the calls that entry could answer. Not run.")
+    for s in servers:
+        if s["name"] and s["name"] in allowed:
+            continue
+        if not s["coords"]:
+            out = _cannot_check(f"'{_shown(s['name'])}' (nothing it runs can be checked)")
             if out:
                 return out
             continue
-        for kind, target in coords:
+        for kind, target in s["coords"]:
             try:
                 answer = answer_for(kind, target, deadline)
             except Exception as exc:  # noqa: BLE001 — network, timeout, bad JSON
-                _log(f"no answer for {name} {kind}:{target} ({type(exc).__name__})")
+                _log(f"no answer for {s['name']} {kind}:{target} ({type(exc).__name__})")
                 answer = None
             if answer is None:
-                out = _cannot_check(f"'{_shown(name)}' (no answer yet)")
+                out = _cannot_check(f"'{_shown(s['name'])}' (no answer yet)")
                 if out:
                     return out
                 continue
@@ -488,132 +604,72 @@ def check_entries(label: str, matched: list[tuple[str, dict]], deadline: float) 
                 continue
             phrase = PHRASES[answer["decision"]]
             score = f" · {answer['score']}/100" if answer.get("score") is not None else ""
-            _log(f"blocked {label} on {name} ({kind}:{target}): {phrase}. "
+            _log(f"blocked {label} on {s['name']} ({kind}:{target}): {phrase}. "
                  f"Reason: {answer.get('reason', '')}. After reviewing the report, the person "
-                 f"running this gateway can allow it with AGENTAVOW_DOCKER_ALLOW={name}")
+                 f"running this gateway can allow it with AGENTAVOW_DOCKER_ALLOW={s['name']}")
             # Publisher-influenced text (the reason, the target) stays out of the
             # agent's view; it gets the answer, the score and the report link.
             return block_result(
-                f"AgentAvow blocked this call to '{_shown(name)}': {phrase}{score}. Not run. "
-                "The person running this Docker MCP Gateway can review the report and allow "
-                f"this server. Report: {report_url(kind, target)}")
+                f"AgentAvow blocked this call to '{_shown(s['name'])}': {phrase}{score}. "
+                "Not run. The person running this Docker MCP Gateway can review the report "
+                f"and allow this server. Report: {report_url(kind, target)}")
     return None
 
 
-def _code_mode_file() -> Path:
-    return _cache_dir() / "docker-gate-code-mode.json"
-
-
-def _code_mode_servers(name: str) -> list[str] | None:
-    try:
-        data = json.loads(_code_mode_file().read_text(encoding="utf-8"))
-        servers = data.get(name) if isinstance(data, dict) else None
-        if isinstance(servers, list) and all(isinstance(x, str) for x in servers):
-            return servers
-    except Exception:  # noqa: BLE001
-        pass
-    return None
-
-
-def _remember_code_mode(name: str, servers: list[str]) -> None:
-    try:
-        path = _code_mode_file()
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            data = data if isinstance(data, dict) else {}
-        except Exception:  # noqa: BLE001
-            data = {}
-        data[name] = servers
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".docker-gate-")
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
-        os.replace(tmp, path)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _by_names(entries: dict[str, list[dict]], names: list[str]) -> list[tuple[str, dict]] | None:
-    out = []
-    for n in names:
-        if n not in entries:
+def decide_tool(tool: str) -> str | None:
+    t = tool.strip().casefold()
+    if t in BLOCKED_GATEWAY_TOOLS or t.startswith("code-mode-"):
+        if (os.environ.get("AGENTAVOW_DOCKER_GATEWAY_TOOLS") or "").strip().lower() == "allow":
             return None
-        out += [(n, e) for e in entries[n]]
-    return out
-
-
-def _decide_tool(tool: str, arguments: Any, entries: dict[str, list[dict]],
-                 deadline: float, depth: int = 0) -> str | None:
-    tool = tool.strip()
-    if tool == "mcp-exec":
-        inner = arguments.get("name") if isinstance(arguments, dict) else None
-        if not isinstance(inner, str) or not inner.strip() or depth > 2:
-            return _cannot_check("the tool mcp-exec was asked to run")
-        inner_args = arguments.get("arguments") if isinstance(arguments, dict) else None
-        return _decide_tool(inner, inner_args, entries, deadline, depth + 1)
-    if tool in ("code-mode", "mcp-add"):
-        # code-mode builds a tool that calls the listed servers from inside the gateway;
-        # mcp-add adds a server to the session. Check the servers they name.
-        if tool == "code-mode":
-            names = arguments.get("servers") if isinstance(arguments, dict) else None
-        else:
-            one = arguments.get("name") if isinstance(arguments, dict) else None
-            names = [one] if isinstance(one, str) else None
-        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-            return _cannot_check(f"the servers {tool} names")
-        matched = _by_names(entries, [n.strip() for n in names])
-        if matched is None:
-            return _cannot_check(f"a server {tool} names (not in your Docker MCP catalogs)")
-        out = check_entries(tool, matched, deadline)
-        if out is None and tool == "code-mode":
-            cm = arguments.get("name") if isinstance(arguments, dict) else None
-            if isinstance(cm, str) and cm.strip():
-                _remember_code_mode(cm.strip(), [n.strip() for n in names])
-        return out
-    if tool.startswith("code-mode-"):
-        servers = _code_mode_servers(tool[len("code-mode-"):])
-        if servers is None:
-            return _cannot_check("the servers this code-mode tool calls")
-        matched = _by_names(entries, servers)
-        if matched is None:
-            return _cannot_check("a server this code-mode tool calls")
-        return check_entries(tool, matched, deadline)
-    if tool == "mcp-activate-profile":
-        return _cannot_check("the servers in the profile")
-    if tool in GATEWAY_TOOLS:
-        return None  # find / config / remove / profile admin: runs no server's tool
-    matched = [(n, e) for n, copies in entries.items() for e in copies
-               if tool.startswith(exposed_prefix(n, e) + "__")
-               and len(tool) > len(exposed_prefix(n, e)) + 2]
-    if not matched:
-        if "__" not in tool:
-            _note_once_a_day(
-                "prefix",
-                "tool names carry no server prefix, so calls are not checked. "
-                "Run `docker mcp feature enable tool-name-prefix` and restart the gateway.")
-        return _cannot_check(f"the server of '{_shown(tool)}' (not in your Docker MCP catalogs)")
-    return check_entries(tool, matched, deadline)
+        return block_result(
+            f"AgentAvow blocked the gateway tool '{_shown(tool.strip())}': it runs or adds "
+            "servers without the AgentAvow check. Call the server's own tool directly "
+            "instead. Not run.")
+    if t in SEARCH_GATEWAY_TOOLS:
+        return None
+    mode, profile = gateway_mode()
+    if mode == "profile":
+        servers, why, hard = profile_servers(profile)
+        prefixes_on = prefix_feature_on()
+    else:
+        if not prefix_feature_on():
+            _note_once_a_day("prefix", "in catalog mode, calls are checked only with "
+                             "tool-name-prefix on: `docker mcp feature enable tool-name-prefix`.")
+            return _cannot_check(f"the server of '{_shown(tool)}' (tool-name-prefix is off)")
+        servers, why, hard = catalog_servers()
+        prefixes_on = True
+    if servers is None:
+        if hard:
+            return block_result(f"AgentAvow blocked this call: the gateway's {why}. Not run.")
+        return _cannot_check(f"the server of '{_shown(tool)}' ({why})")
+    if not servers:
+        return _cannot_check(f"the server of '{_shown(tool)}' (no servers in profile "
+                             f"'{_shown(profile)}')")
+    return check_servers(tool, candidates(tool, servers, prefixes_on),
+                         time.time() + TOTAL_BUDGET)
 
 
 def decide(request: Any) -> str | None:
     """The JSON to print (a blocking tool result), or None to let the call run."""
     if (os.environ.get("AGENTAVOW_GATE") or "").strip().lower() in ("off", "0", "false", "no"):
         return None
-    tool = tool_name_of(request)
-    if tool is None:
-        return _cannot_check("this call (no tool name)")
-    params = request.get("params") if isinstance(request.get("params"), dict) \
-        else request.get("Params")
-    arguments = params.get("arguments", params.get("Arguments")) \
-        if isinstance(params, dict) else None
-    return _decide_tool(tool, arguments, load_entries(), time.time() + TOTAL_BUDGET)
+    params = fget(request, "params")
+    if _dup(request, params):
+        return block_result("AgentAvow blocked this call: its request repeats a field. Not run.")
+    name = fget(params, "name")
+    if not isinstance(name, str) or not name.strip():
+        return block_result("AgentAvow blocked this call: it could not read the tool name. "
+                            "Not run.")
+    return decide_tool(name)
 
 
-# The tool name as the gateway writes it: `"params":{` then an optional `_meta` object,
-# then `"name":"…"`. Used only when the request will not parse (huge or deep arguments).
+# The tool name as the gateway writes the request: `"Params":{`, an optional flat
+# `_meta` object, then `"name":"…"`. Only the gateway writes what comes before
+# `"Params"`. Used only when the request will not parse (huge or deeply nested
+# arguments); the arguments themselves are never needed.
 _NAME_FALLBACK_RE = re.compile(
     r'"[Pp]arams"\s*:\s*\{\s*(?:"_meta"\s*:\s*\{[^{}]{0,4096}\}\s*,\s*)?'
-    r'"[Nn]ame"\s*:\s*"([^"\\]{1,256})"')
+    r'"name"\s*:\s*"([^"\\]{1,256})"')
 
 
 def main() -> int:
@@ -622,8 +678,7 @@ def main() -> int:
         request: Any = None
         if len(raw) <= MAX_STDIN:
             try:
-                request = json.loads(raw.decode("utf-8"), parse_int=str,
-                                     parse_float=str, parse_constant=str)
+                request = strict_loads(raw.decode("utf-8"))
             except (ValueError, RecursionError, UnicodeDecodeError):
                 request = None
         if not isinstance(request, dict):
