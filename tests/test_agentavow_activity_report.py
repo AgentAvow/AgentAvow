@@ -184,6 +184,8 @@ def test_report_holds_no_secret(act):
 
 
 def test_main_report_prints_and_never_reads_stdin(act, monkeypatch, capsys):
+    # main() filters by the real clock, so seed relative to it (a fixed NOW goes stale).
+    monkeypatch.setitem(globals(), "NOW", datetime.now(timezone.utc))
     _seed()
 
     class Boom(io.StringIO):
