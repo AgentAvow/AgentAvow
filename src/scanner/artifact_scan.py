@@ -1461,7 +1461,6 @@ def compute_drift(
         dirs = {d for d in dirs if not any(k.startswith(d + "/") for k in tag_paths)}
     declared = tuple(d + "/" for d in sorted(dirs))
     is_npm = (getattr(fetched, "ecosystem", "") or "").lower() == "npm"
-    is_wheel_kind = (getattr(fetched, "kind", "") or "") == "wheel"
 
     def _is_expected_build_output(path: str) -> bool:
         """The fixed list or a repo-declared folder, and only for a file the content
@@ -1469,7 +1468,12 @@ def compute_drift(
         if not (_is_fixed_build_output(path)
                 or (declared and path.lower().startswith(declared))):
             return False
-        return not _dir_skipped_by_content_scan(path, is_npm=is_npm, is_wheel=is_wheel_kind)
+        # npm only for now: there the content scan reads dist/ and build/, so a folder
+        # it still skips (target/, .next/, vendor/ …) must not be exempt as well. Other
+        # ecosystems keep their old behaviour until a corpus run measures the change.
+        if is_npm:
+            return not _dir_skipped_by_content_scan(path, is_npm=True, is_wheel=False)
+        return True
 
     repo_paths = repo_paths or set()
     repo_text_hashes = repo_text_hashes or {}

@@ -282,3 +282,18 @@ def test_declared_folder_committed_at_the_release_tag_is_not_exempt():
     _, findings = compute_drift(fetched, set(), {}, has_install_hook=False,
                                 release_blob_shas=tag, build_dirs=frozenset({"compiled"}))
     assert any("modif" in n.lower() for n in _drift_names(findings)), _drift_names(findings)
+
+
+@pytest.mark.parametrize("kind,path", [
+    ("sdist", "panel/dist/bundled/x.js"),   # a Python package bundling a JS frontend
+    ("sdist", "build/lib/pkg/x.py"),        # leftover build tree in an sdist
+    ("wheel", "pkg/dist/x.js"),
+])
+def test_python_artifacts_keep_their_build_output_exemption(kind, path):
+    # Unchanged for PyPI by this PR (npm-only rule); see the private follow-up.
+    fetched = ArtifactFetchResult(ecosystem="pypi", name="pkg", version="1.0.0",
+                                  kind=kind, ok=True,
+                                  files={path: _af(path), "README.md": _af("README.md")})
+    _, findings = compute_drift(fetched, {"README.md", "src/pkg/__init__.py"}, {},
+                                has_install_hook=False)
+    assert not _drift_names(findings), path
