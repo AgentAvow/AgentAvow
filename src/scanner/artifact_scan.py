@@ -94,8 +94,10 @@ _DRIFT_IGNORE_DIR_MARKERS = ("dist-info", "egg-info")
 _BUILD_OUTPUT_DIR_SEGMENTS = frozenset({
     "dist", "build", "_build", "es", "esm", "cjs", "umd", "out",
     "target", "bundle", "bundles", ".next", "__generated__", "generated",
-    "distribution",  # sindresorhus/* and others compile TypeScript into distribution/
 })
+# Build-output folder names that count only at the top of the package (sindresorhus/*
+# and others compile TypeScript into ./distribution/).
+_BUILD_OUTPUT_TOP_DIRS = frozenset({"distribution"})
 _BUILD_OUTPUT_SUFFIXES = (
     ".min.js", ".min.css", ".map", ".js.map", ".css.map",
     ".d.ts", ".d.mts", ".d.cts",
@@ -108,10 +110,27 @@ def _is_fixed_build_output(path: str) -> bool:
     low = path.lower()
     if low.endswith(_BUILD_OUTPUT_SUFFIXES):
         return True
-    return any(seg in _BUILD_OUTPUT_DIR_SEGMENTS for seg in Path(low).parts)
+    parts = Path(low).parts
+    if len(parts) > 1 and parts[0] in _BUILD_OUTPUT_TOP_DIRS:
+        return True
+    return any(seg in _BUILD_OUTPUT_DIR_SEGMENTS for seg in parts)
 
 
-_is_expected_build_output = _is_fixed_build_output
+def _dir_skipped_by_content_scan(path: str, *, is_npm: bool, is_wheel: bool) -> bool:
+    """True when :func:`scan_artifact_files` skips this file because of a folder in its
+    path (mirrors the folder rules of its ``_skip``). A path exempted from drift as
+    build output MUST still be content-scanned, so such a file is never exempt: a file
+    neither check reads would be invisible."""
+    from src.scanner.scan import SKIP_DIRS, _is_git_config_file, _is_git_hook_file
+
+    if _is_git_config_file(path) or _is_git_hook_file(path):
+        return False
+    parts = list(Path(path).parts[:-1])
+    if is_wheel and parts and parts[0] in SKIP_DIRS and not parts[0].startswith("."):
+        parts = parts[1:]
+    if is_npm:
+        parts = [p for p in parts if p not in ("dist", "build")]
+    return any(p in SKIP_DIRS for p in parts)
 
 
 # The repo's own committed tsconfig names where its TypeScript compiles to
@@ -122,9 +141,26 @@ TSCONFIG_NAMES = ("tsconfig.json", "tsconfig.build.json")
 _OUTDIR_REFUSED = frozenset({"", ".", "src", "source", "lib", "node_modules", "test", "tests"})
 
 
+def _skip_ws_and_comments(text: str, i: int) -> int:
+    """Index of the next character after whitespace and // or /* */ comments."""
+    n = len(text)
+    while i < n:
+        if text[i] in " \t\r\n":
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            break
+    return i
+
+
 def _strip_jsonc(text: str) -> str:
     """tsconfig is JSON with comments and trailing commas. Drop // and /* */ comments
-    outside strings, then trailing commas before } or ]."""
+    and trailing commas before } or ], never inside strings."""
     out: list[str] = []
     i, n, in_str = 0, len(text), False
     while i < n:
@@ -148,10 +184,17 @@ def _strip_jsonc(text: str) -> str:
         elif text.startswith("/*", i):
             j = text.find("*/", i + 2)
             i = n if j < 0 else j + 2
+        elif c == ",":
+            j = _skip_ws_and_comments(text, i + 1)
+            if j < n and text[j] in "}]":  # trailing comma: drop it
+                i += 1
+                continue
+            out.append(c)
+            i += 1
         else:
             out.append(c)
             i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    return "".join(out)
 
 
 def tsconfig_out_dir(text: str | None) -> str | None:
@@ -161,7 +204,7 @@ def tsconfig_out_dir(text: str | None) -> str | None:
     if not text:
         return None
     try:
-        doc = json.loads(_strip_jsonc(text))
+        doc = json.loads(_strip_jsonc(text.lstrip("\ufeff")))
     except (ValueError, RecursionError):
         return None
     opts = doc.get("compilerOptions") if isinstance(doc, dict) else None
@@ -171,10 +214,16 @@ def tsconfig_out_dir(text: str | None) -> str | None:
     d = raw.strip().replace("\\", "/")
     if d.startswith("/") or ":" in d:  # absolute or a drive letter: not a repo folder
         return None
-    while d.startswith("./"):
-        d = d[2:]
-    d = d.strip("/").lower()
-    if ".." in d.split("/") or d in _OUTDIR_REFUSED:
+    segs = [x for x in d.lower().split("/") if x not in ("", ".")]
+    if not segs or ".." in segs:
+        return None
+    d = "/".join(segs)
+    if d in _OUTDIR_REFUSED:
+        return None
+    from src.scanner.scan import SKIP_DIRS
+
+    # a folder the content scan skips would be checked by neither scan
+    if any(x in SKIP_DIRS and x not in ("dist", "build") for x in segs):
         return None
     return d
 
@@ -1405,11 +1454,22 @@ def compute_drift(
     """
     from src.scanner.scan import Finding
 
-    declared = tuple(d + "/" for d in (build_dirs or ()))
+    dirs = set(build_dirs or ())
+    if dirs and release_blob_shas:
+        # A folder the release tag COMMITS files under is not pure build output there.
+        tag_paths = [k.lower() for k in release_blob_shas]
+        dirs = {d for d in dirs if not any(k.startswith(d + "/") for k in tag_paths)}
+    declared = tuple(d + "/" for d in sorted(dirs))
+    is_npm = (getattr(fetched, "ecosystem", "") or "").lower() == "npm"
+    is_wheel_kind = (getattr(fetched, "kind", "") or "") == "wheel"
 
-    def _is_expected_build_output(path: str) -> bool:  # the fixed list + repo-declared dirs
-        return _is_fixed_build_output(path) or (
-            bool(declared) and path.lower().startswith(declared))
+    def _is_expected_build_output(path: str) -> bool:
+        """The fixed list or a repo-declared folder, and only for a file the content
+        scan still reads (so an exempt path is never unchecked)."""
+        if not (_is_fixed_build_output(path)
+                or (declared and path.lower().startswith(declared))):
+            return False
+        return not _dir_skipped_by_content_scan(path, is_npm=is_npm, is_wheel=is_wheel_kind)
 
     repo_paths = repo_paths or set()
     repo_text_hashes = repo_text_hashes or {}
