@@ -17,10 +17,13 @@ Rules:
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 LIST_PATH = Path(__file__).with_name("known_malicious.json")
 ID_PREFIX = "MAL-AGENTAVOW-"
@@ -30,6 +33,9 @@ SOURCE_LABEL = "AgentAvow known-malicious list"
 _ECOSYSTEMS = {"PyPI": "PyPI", "pypi": "PyPI", "npm": "npm",
                "crates.io": "crates.io", "crates": "crates.io"}
 _ID_RE = re.compile(r"^\d{4}-\d{4}$")
+# An exact version: no spaces, no range operators, no wildcard.
+_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+\-_]*$")
+_NAME_RE = re.compile(r"^(@[a-z0-9][\w.\-~]*/)?[A-Za-z0-9][\w.\-~]*$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _REQUIRED = ("id", "ecosystem", "name", "versions", "source", "added", "reason")
 _ALLOWED = set(_REQUIRED) | {"expires"}
@@ -73,15 +79,20 @@ def validate(entries: object) -> list[dict]:
             raise ValueError(f"{where}: ecosystem must be one of PyPI, npm, crates.io")
         if not isinstance(e["name"], str) or not e["name"].strip():
             raise ValueError(f"{where}: name must be a non-empty string")
+        if not _NAME_RE.match(str(e["name"])):
+            raise ValueError(f"{where}: name has characters no registry allows")
         v = e["versions"]
         if v != "*" and not (isinstance(v, list) and v
-                             and all(isinstance(x, str) and x.strip() for x in v)):
-            raise ValueError(f"{where}: versions must be \"*\" or a non-empty list of strings")
+                             and all(isinstance(x, str) and _VERSION_RE.match(x) for x in v)):
+            raise ValueError(f"{where}: versions must be \"*\" or a list of exact versions "
+                             "(no spaces, ranges or \"*\" inside the list)")
         if not str(e["source"]).startswith("https://"):
             raise ValueError(f"{where}: source must be an https URL")
         for k in ("added", "expires"):
             if k in e and not _DATE_RE.match(str(e[k])):
                 raise ValueError(f"{where}: {k} must be YYYY-MM-DD")
+        if "expires" in e and str(e["expires"]) < str(e["added"]):
+            raise ValueError(f"{where}: expires is before added")
         if not isinstance(e["reason"], str) or not e["reason"].strip():
             raise ValueError(f"{where}: reason must be a non-empty string")
     return entries  # type: ignore[return-value]
@@ -93,8 +104,21 @@ def _load(path: str = str(LIST_PATH)) -> tuple:
         return tuple(validate(json.load(f)))
 
 
+@lru_cache(maxsize=1)
+def _load_safe() -> tuple:
+    """The list, or () when the file is missing or malformed: logged once, never raised,
+    so a bad list can never switch off OSV's own MAL- answers. CI keeps the file honest
+    (tests/test_known_malicious.py loads it strictly)."""
+    try:
+        return _load()
+    except Exception:  # noqa: BLE001 — the list must never break a scan
+        logger.error("known_malicious.json could not be loaded; the list is off",
+                     exc_info=True)
+        return ()
+
+
 def load_entries() -> list[dict]:
-    return list(_load())
+    return list(_load_safe())
 
 
 def _active(entry: dict, today: date | None) -> bool:
@@ -192,6 +216,13 @@ def records_for(eco: str | None, name: str, version: str | None = None, *,
     return out
 
 
+class PartialVulns(list):
+    """Our list's records alone, returned when OSV couldn't be read: ``osv_failed`` keeps
+    that failure visible (a coverage gap) and keeps the answer out of any cache."""
+
+    osv_failed = True
+
+
 def merge_package_vulns(eco: str | None, name: str, osv_vulns: list[dict] | None, *,
                         today: date | None = None,
                         entries: list[dict] | None = None) -> list[dict] | None:
@@ -200,7 +231,7 @@ def merge_package_vulns(eco: str | None, name: str, osv_vulns: list[dict] | None
     still known-malicious when OSV can't be read."""
     ours = records_for(eco, name, osv_vulns=osv_vulns, today=today, entries=entries)
     if osv_vulns is None:
-        return ours or None
+        return PartialVulns(ours) if ours else None
     return list(osv_vulns) + ours
 
 

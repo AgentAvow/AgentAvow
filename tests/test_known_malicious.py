@@ -53,6 +53,12 @@ def test_shipped_list_loads_and_validates():
     [_entry(expires="soon")],
     [_entry(reason="")],
     [_entry(extra=1)],
+    [_entry(versions=["*"])],
+    [_entry(versions=[" 1.0.0"])],
+    [_entry(versions=[">=1.0"])],
+    [_entry(versions=["1.0 || 2.0"])],
+    [_entry(expires="2026-12-01")],
+    [_entry(name="evil pkg")],
 ])
 def test_bad_list_fails_loudly(bad):
     with pytest.raises(ValueError):
@@ -277,7 +283,16 @@ def test_image_list_helper_ignores_unlisted(monkeypatch):
 
 # ── a package the registry removed entirely ──
 
-def _gone_scan(monkeypatch, *, gone=True, vulns=None, version=None):
+EVERY = [_entry(versions="*")]
+
+
+def _osv_all(name="evilpkg", vid="MAL-2026-2", events=({"introduced": "0"},)):
+    return {"id": vid, "affected": [{"package": {"ecosystem": "PyPI", "name": name},
+                                     "ranges": [{"type": "ECOSYSTEM",
+                                                 "events": list(events)}]}]}
+
+
+def _gone_scan(monkeypatch, *, gone=True, vulns=None, version=None, eco="pypi"):
     from src.config import settings
     from src.scanner import artifact_fetch as af
     from src.scanner import scan as scan_mod
@@ -285,45 +300,276 @@ def _gone_scan(monkeypatch, *, gone=True, vulns=None, version=None):
     monkeypatch.setattr(settings, "scanner_scan_artifact", True, raising=False)
 
     async def not_found(name, version=None):
-        raise af.ArtifactFetchError(f"not found: https://pypi.org/pypi/{name}/json")
+        url = (f"https://pypi.org/pypi/{name}/json" if eco == "pypi"
+               else f"https://registry.npmjs.org/{name}")
+        raise af.ArtifactFetchError(f"not found: {url}")
 
-    async def is_gone(eco, name, **k):
+    async def is_gone(e, name, **k):
         return gone
 
     async def osv(surface, name):
         return vulns
 
     monkeypatch.setattr(af, "fetch_pypi_artifact", not_found)
+    monkeypatch.setattr(af, "fetch_npm_artifact", not_found)
     monkeypatch.setattr(af, "package_gone", is_gone)
     monkeypatch.setattr(ih, "fetch_osv_vulns", osv)
-    return asyncio.run(scan_mod.scan_package("pypi", "evilpkg", version))
+    return asyncio.run(scan_mod.scan_package(eco, "evilpkg", version))
 
 
-def test_removed_malicious_package_reads_do_not_connect(monkeypatch):
-    res = _gone_scan(monkeypatch, vulns=_merged())
+def _decision(res):
+    return decide({"findings": [f.__dict__ for f in res.findings],
+                   "incident_history": res.incident_history}).decision
+
+
+def test_removed_package_every_version_entry_reads_do_not_connect(monkeypatch):
+    vulns = km.merge_package_vulns("PyPI", "evilpkg", [], today=TODAY, entries=EVERY)
+    res = _gone_scan(monkeypatch, vulns=vulns)
     assert not res.error
-    assert res.findings[0].severity == "critical"
-    assert "MAL-AGENTAVOW-2026-0001" in res.findings[0].name
-    data = {"findings": [f.__dict__ for f in res.findings],
-            "incident_history": res.incident_history}
-    assert decide(data).decision == "do_not_connect"
+    f = res.findings[0]
+    assert f.severity == "critical" and "MAL-AGENTAVOW-2026-0001" in f.name
+    assert f.name.startswith("Removed from the registry, and a malware record covers every")
+    assert "after" not in f.name  # no causal claim
+    assert _decision(res) == "do_not_connect"
 
 
-def test_removed_package_osv_mal_reads_do_not_connect(monkeypatch):
-    res = _gone_scan(monkeypatch, vulns=[_osv_mal()], version="1.0.0")
-    assert not res.error and "MAL-2026-1" in res.findings[0].name
+def test_removed_package_open_osv_mal_reads_do_not_connect(monkeypatch):
+    res = _gone_scan(monkeypatch, vulns=[_osv_all()])
+    assert not res.error and _decision(res) == "do_not_connect"
 
 
-def test_removed_package_without_record_stays_not_found(monkeypatch):
-    res = _gone_scan(monkeypatch, vulns=[])
+def test_removed_package_no_version_needs_every_version_record(monkeypatch):
+    # a record listing only some versions doesn't answer for the whole package
+    res = _gone_scan(monkeypatch, vulns=_merged())
     assert res.error and res.error.startswith("not found: ")
 
 
+def test_removed_package_fixed_range_record_stays_not_found(monkeypatch):
+    ghsa = {"id": "GHSA-aaaa", "database_specific": {"cwe_ids": ["CWE-506"]},
+            "affected": [{"package": {"ecosystem": "PyPI", "name": "evilpkg"},
+                          "ranges": [{"type": "ECOSYSTEM", "events": [
+                              {"introduced": "1.0.0"}, {"fixed": "1.0.1"}]}]}]}
+    fixed_mal = _osv_all(events=({"introduced": "0"}, {"fixed": "2.0"}))
+    assert _gone_scan(monkeypatch, vulns=[ghsa, fixed_mal]).error
+
+
+def test_removed_package_pinned_version_reads_do_not_connect(monkeypatch):
+    res = _gone_scan(monkeypatch, vulns=[_osv_mal()], version="1.0.0")
+    assert not res.error and "MAL-2026-1" in res.findings[0].name
+    assert res.findings[0].name.startswith("Removed from the registry, and a malware record "
+                                           "covers this version")
+    assert _decision(res) == "do_not_connect"
+
+
+def test_removed_package_pinned_version_honours_every_version(monkeypatch):
+    res = _gone_scan(monkeypatch, vulns=[_osv_all()], version="3.1.4")
+    assert not res.error and _decision(res) == "do_not_connect"
+
+
 def test_removed_package_other_version_stays_not_found(monkeypatch):
-    res = _gone_scan(monkeypatch, vulns=[_osv_mal()], version="2.0.0")
-    assert res.error
+    assert _gone_scan(monkeypatch, vulns=[_osv_mal()], version="2.0.0").error
+
+
+def test_removed_package_without_record_stays_not_found(monkeypatch):
+    assert _gone_scan(monkeypatch, vulns=[]).error
 
 
 def test_package_still_on_registry_stays_not_found(monkeypatch):
-    res = _gone_scan(monkeypatch, gone=False, vulns=[_osv_mal()])
-    assert res.error
+    assert _gone_scan(monkeypatch, gone=False, vulns=[_osv_all()]).error
+
+
+def test_npm_removed_package_reads_do_not_connect(monkeypatch):
+    npm_all = {"id": "MAL-2026-3", "affected": [{
+        "package": {"ecosystem": "npm", "name": "evilpkg"},
+        "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}]}]}]}
+    res = _gone_scan(monkeypatch, vulns=[npm_all], eco="npm")
+    assert not res.error and _decision(res) == "do_not_connect"
+
+
+def test_removed_version_of_live_package_honours_every_version(monkeypatch):
+    from src.scanner import artifact_fetch as af
+    from src.scanner import scan as scan_mod
+    from src.scanner.scan import ScanResult
+
+    async def probe(eco, name, version, **k):
+        return {"published_before": False}
+
+    async def osv(surface, name):
+        return [_osv_all()]
+
+    monkeypatch.setattr(af, "probe_removed_version", probe)
+    monkeypatch.setattr(ih, "fetch_osv_vulns", osv)
+    r = ScanResult(repo="pypi:evilpkg", stars=0, description="", framework="")
+    assert asyncio.run(scan_mod._removed_version_answer(r, "pypi", "pypi", "evilpkg", "9.9"))
+    assert r.findings[0].severity == "critical"
+
+
+@pytest.mark.parametrize(("status", "gone"), [(404, True), (429, False), (500, False),
+                                              (503, False), (200, False), (301, False)])
+def test_package_gone_only_on_404(status, gone):
+    import httpx
+
+    from src.scanner import artifact_fetch as af
+
+    seen = []
+
+    def handler(req):
+        seen.append(str(req.url))
+        return httpx.Response(status, json={} if status == 200 else None,
+                              headers={"location": "https://x"} if status == 301 else {})
+
+    async def run(eco, name):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await af.package_gone(eco, name, client=c)
+
+    assert asyncio.run(run("pypi", "evilpkg")) is gone
+    assert asyncio.run(run("npm", "@scope/pkg")) is gone
+    assert seen[0] == "https://pypi.org/pypi/evilpkg/json"
+    assert seen[1] == "https://registry.npmjs.org/@scope/pkg"
+    assert asyncio.run(run("crates", "x")) is False
+
+
+# ── a broken list never switches off OSV's own MAL- answers ──
+
+@pytest.fixture
+def broken_list(monkeypatch):
+    def boom(*a, **k):
+        raise ValueError("bad list")
+
+    km._load_safe.cache_clear()
+    monkeypatch.setattr(km, "_load", boom)
+    yield
+    km._load_safe.cache_clear()
+
+
+def test_broken_list_is_off_not_raised(broken_list):
+    assert km.load_entries() == []
+
+
+def test_broken_list_keeps_osv_mal_for_the_package(broken_list, monkeypatch):
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, *a, **k):
+            return ih.httpx.Response(200, json={"vulns": [_osv_mal()]},
+                                     request=ih.httpx.Request("POST", "https://x"))
+
+    monkeypatch.setattr(ih.httpx, "AsyncClient", Client)
+    got = asyncio.run(ih.fetch_osv_vulns("pypi", "evilpkg"))
+    assert [v["id"] for v in got] == ["MAL-2026-1"]
+    inc = ih.summarize_incidents(got, "1.0.0", "PyPI", "evilpkg")
+    assert inc["current_version_affected"] is True
+
+
+def _sc_run(monkeypatch, batch, details):
+    from src.scanner import lockfiles
+    from src.scanner import supply_chain as sc
+
+    monkeypatch.setattr(lockfiles, "parse_all", lambda *a, **k: [
+        Dep("PyPI", "evilpkg", "1.0.0"), Dep("PyPI", "requests", "2.32.0")])
+
+    async def qb(deps, client):
+        return batch
+
+    async def hy(ids, client):
+        return details
+
+    monkeypatch.setattr(sc, "_osv_querybatch", qb)
+    monkeypatch.setattr(sc, "_osv_hydrate", hy)
+    return asyncio.run(sc.analyze_supply_chain({"requirements.txt": "x"}, use_depsdev=False,
+                                               use_scorecard=False))
+
+
+def test_broken_list_keeps_osv_mal_for_lockfile_deps(broken_list, monkeypatch):
+    res = _sc_run(monkeypatch, [{"vulns": [{"id": "MAL-2026-1"}]}, {}],
+                  {"MAL-2026-1": _osv_mal()})
+    assert res.ok is True and res.malicious == ["MAL-2026-1"]
+
+
+class _FakeClient:
+    def __init__(self, batch, details):
+        self.batch, self.details = batch, details
+
+    async def post(self, url, json=None, timeout=None):
+        import httpx
+        return httpx.Response(200, json={"results": self.batch},
+                              request=httpx.Request("POST", url))
+
+    async def get(self, url, timeout=None):
+        import httpx
+        vid = url.rsplit("/", 1)[-1]
+        if vid in self.details:
+            return httpx.Response(200, json=self.details[vid], request=httpx.Request("GET", url))
+        return httpx.Response(404, request=httpx.Request("GET", url))
+
+
+def _image_run(batch, details):
+    from src.scanner.docker_image import check_image_vulnerabilities
+    from src.scanner.docker_layers import ImagePackage
+
+    pkgs = [ImagePackage("PyPI", "evilpkg", "1.0.0", kind="lang"),
+            ImagePackage("PyPI", "requests", "2.32.0", kind="lang")]
+    return asyncio.run(check_image_vulnerabilities(pkgs, {}, client=_FakeClient(batch, details)))
+
+
+def test_broken_list_keeps_osv_mal_for_image_packages(broken_list):
+    findings, summary = _image_run([{"vulns": [{"id": "MAL-2026-1"}]}, {}],
+                                   {"MAL-2026-1": _osv_mal()})
+    assert summary["ok"] is True and summary["malicious"] == ["MAL-2026-1"]
+
+
+# ── success paths end to end (OSV answered, the list adds its record) ──
+
+def test_lockfile_success_path_adds_listed_dep(monkeypatch):
+    monkeypatch.setattr(km, "load_entries", lambda: [_entry(expires="2999-01-01")])
+    res = _sc_run(monkeypatch, [{}, {}], {})
+    assert res.ok is True and res.malicious == ["MAL-AGENTAVOW-2026-0001"]
+
+
+def test_image_success_path_adds_listed_package(monkeypatch):
+    monkeypatch.setattr(km, "load_entries", lambda: [_entry(expires="2999-01-01")])
+    findings, summary = _image_run([{}, {}], {})
+    assert summary["ok"] is True and summary["malicious"] == ["MAL-AGENTAVOW-2026-0001"]
+    assert findings and findings[0]["severity"] == "critical"
+
+
+# ── OSV down: the failure stays disclosed, and a partial answer isn't cached ──
+
+def test_osv_down_list_answer_is_marked_partial(monkeypatch):
+    class Boom:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            raise ih.httpx.ConnectError("down")
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(ih.httpx, "AsyncClient", Boom)
+    monkeypatch.setattr(km, "load_entries", lambda: [_entry(expires="2999-01-01")])
+    inc = asyncio.run(ih.fetch_incident_history("pypi", "evilpkg", "1.0.0"))
+    assert inc["current_version_affected"] is True and inc["osv_failed"] is True
+
+
+def test_partial_answer_is_not_cached_for_images(monkeypatch):
+    from src.scanner import docker_image as di
+
+    calls = []
+
+    async def fake(surface, name):
+        calls.append(name)
+        return km.PartialVulns([km.to_osv_record(_entry())])
+
+    monkeypatch.setattr(ih, "fetch_osv_vulns", fake)
+    di._cache_clear() if hasattr(di, "_cache_clear") else None
+    asyncio.run(di._osv_vulns("pypi", "evilpkg-nocache"))
+    asyncio.run(di._osv_vulns("pypi", "evilpkg-nocache"))
+    assert len(calls) == 2

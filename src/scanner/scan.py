@@ -9212,6 +9212,7 @@ async def _removed_version_answer(result: ScanResult, eco: str, surface: str, na
     vulns = await ih.fetch_osv_vulns(surface, name) or []
     osv_eco = ih._OSV_ECOSYSTEM.get(eco)
     exact = ih.exact_version_incidents(vulns, version, osv_eco, name)
+    exact += [i for i in ih.all_version_incidents(vulns, osv_eco, name) if i not in exact]
     existed = (bool(probe.get("published_before"))
                or ih.any_record_lists_version(vulns, version, osv_eco, name))
     inc = ih.summarize_incidents(vulns, version, osv_eco, name)
@@ -9247,15 +9248,19 @@ async def _removed_version_answer(result: ScanResult, eco: str, surface: str, na
     return True
 
 
-REMOVED_PACKAGE_NAME = "This package was removed from the registry after a reported compromise"
+REMOVED_PACKAGE_NAME = ("Removed from the registry, and a malware record covers every "
+                        "version of it")
+REMOVED_PACKAGE_VERSION_NAME = ("Removed from the registry, and a malware record covers "
+                                "this version")
 
 
 async def _removed_package_answer(result: ScanResult, eco: str, surface: str, name: str,
                                   version: str | None) -> bool:
     """Fill ``result`` for a package the registry no longer serves at all (a malware
     takedown) when a compromise record (an OSV MAL- / CWE-506 GHSA, or our own
-    known-malicious list) names it: a critical finding citing it, so the answer is Do not
-    connect instead of "not found". With a version, the record must list that version.
+    known-malicious list) covers it: a critical finding citing it, so the answer is Do not
+    connect instead of "not found". With a version, the record must list that version or
+    cover every version; without one, only a record covering every version counts.
     True when it answered; otherwise the caller keeps the not-found error."""
     from src.scanner import incident_history as ih
     from src.scanner.artifact_fetch import package_gone
@@ -9264,23 +9269,23 @@ async def _removed_package_answer(result: ScanResult, eco: str, surface: str, na
         return False
     vulns = await ih.fetch_osv_vulns(surface, name) or []
     osv_eco = ih._OSV_ECOSYSTEM.get(eco)
+    every = ih.all_version_incidents(vulns, osv_eco, name)
     if version:
         ids = ih.exact_version_incidents(vulns, version, osv_eco, name)
+        ids += [i for i in every if i not in ids]
+        what = REMOVED_PACKAGE_VERSION_NAME
     else:
-        ids = []
-        for v in vulns:
-            if isinstance(v, dict) and ih._is_incident(v) and not v.get("withdrawn") \
-                    and ih._own_entries(v, osv_eco or "", name):
-                vid = str(v.get("id") or "")
-                if vid and vid not in ids:
-                    ids.append(vid)
+        # No version asked: only a record that covers every version answers, never one
+        # a fixed release closes.
+        ids = every
+        what = REMOVED_PACKAGE_NAME
     if not ids:
         return False
     shown = ", ".join(ids[:3])
     coord = f"{name}@{version}" if version else name
     result.findings = [Finding(
         category="known_vulnerability",
-        name=f"{REMOVED_PACKAGE_NAME} ({shown})",
+        name=f"{what} ({shown})",
         severity="critical", file_path="registry metadata", line_number=0,
         snippet=f"{coord}: no longer served by the registry; listed in {shown}"[:300],
         remediation=("Remove this package from your dependencies and lockfiles. Rotate any "
@@ -9461,7 +9466,8 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         from src.scanner.incident_history import fetch_incident_history
         _ver = (result.artifact_scan or {}).get("version") or version
         result.incident_history = await fetch_incident_history(surface, name, _ver)
-        _osv_checked = (result.incident_history or {}).get("checked") is True
+        _osv_checked = ((result.incident_history or {}).get("checked") is True
+                        and not (result.incident_history or {}).get("osv_failed"))
         result.findings = result.findings + _own_advisory_findings(
             name, _ver, (result.incident_history or {}).get("advisories") or [])
     except Exception:

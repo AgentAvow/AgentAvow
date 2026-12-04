@@ -988,7 +988,9 @@ async def _osv_vulns(surface: str, name: str) -> list | None:
     if got is not None:
         return got
     vulns = await fetch_osv_vulns(surface, name)
-    return _cache_put(key, vulns) if vulns is not None else None
+    if vulns is None or getattr(vulns, "osv_failed", False):
+        return vulns  # a partial answer (OSV down, our list only) is never cached
+    return _cache_put(key, vulns)
 
 
 async def _registry_doc(surface: str, name: str, client: httpx.AsyncClient) -> dict | None:
