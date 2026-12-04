@@ -176,3 +176,19 @@ async def test_aggregate_tool_rows_add_up_and_answers_are_three_way(db, redis):
     assert mcp["checks_window"] == 1
     assert mcp["by_surface"]["codex"]["answer_review"] == 1
     assert mcp["by_surface"]["codex"]["checks"] == 1
+
+
+@pytest.mark.asyncio
+async def test_mcp_errors_split_by_reason(db, redis):
+    from src.bridges.mcp_streamable import ERROR_REASONS
+
+    for reason in ("not_found", "not_found", "crashed"):
+        await md.bump_metric("mcp:result:error")
+        await md.bump_metric(f"mcp:result:error_reason:{reason}")
+    await md.bump_metric("mcp:result:error")  # an older error with no reason
+    out = await md._aggregate(db, "7d")
+    mcp = out["mcp"]
+    assert set(mcp["errors_by_reason"]) == set(ERROR_REASONS)
+    assert mcp["errors_by_reason"]["not_found"] == 2
+    assert mcp["errors_by_reason"]["crashed"] == 1
+    assert mcp["errors_window"] == 4  # the reasons can sum to less than the total

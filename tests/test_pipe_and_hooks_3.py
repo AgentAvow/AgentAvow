@@ -74,7 +74,8 @@ def test_little_reason_to_avoid_is_no_prohibition():
     (f'bash -c "$(curl {U})$(curl https://dl.example-mirror.net/b.sh)"', False),
     (f'bash -c "$(curl {U})$(curl https://other.example.com/b.sh)"', True),
     (f'bash -c "$(curl {U})$(curl $MIRROR/b.sh)"', False),
-    (f'bash -c "$(curl {U})"; curl --version', True),
+    # #387 is stricter: any extra curl on the line, even a target-less one, refuses.
+    (f'bash -c "$(curl {U})"; curl --version', False),
 ])
 def test_reserved_exemption_needs_every_fetch_reserved(line, lowered):
     assert pipe_shell.reserved_hosts_only(line, PIPE, "test/test_x.py") is lowered

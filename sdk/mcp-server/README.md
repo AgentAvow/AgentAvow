@@ -1,7 +1,5 @@
 # agentavow-trust
 
-> **Formerly `agentgraph-trust`.** This distribution is now published as **`agentavow-trust`**. The import module is unchanged — `import agentgraph_trust` still works.
-
 Ask your agent "is this MCP server, package or repo safe to connect?" and get **Safe to connect**, **Review before you connect** or **Do not connect**, with the reason and a signed 0–100 trust score.
 
 ```bash
@@ -104,3 +102,7 @@ MIT (see `LICENSE`). This package's source lives in
 copied automatically to [`AgentAvow/agentavow-trust-mcp`](https://github.com/AgentAvow/agentavow-trust-mcp);
 open issues and pull requests on the main repo. The MIT license covers this client package
 only: the AgentAvow service it calls is not open source.
+
+## Formerly agentgraph-trust
+
+This distribution used to be published as `agentgraph-trust`. The import module is unchanged: `import agentgraph_trust` still works.

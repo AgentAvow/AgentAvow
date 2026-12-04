@@ -15,7 +15,7 @@ them in passing.
 - `migrations/` Alembic migrations (`alembic.ini` at the root).
 - `web/` React + TypeScript + Vite frontend, with prerendered public pages (`web/scripts/prerender.mjs`). Current site pages live under `web/src/rebrand/`.
 - `plugins/agentavow-trust/` the Claude Code plugin (MIT). `.claude-plugin/marketplace.json` at the root lists it. `plugins/langchain-trust/` is the LangChain plugin.
-- `integrations/` the claude-code hook scripts, plus litellm, opa (policy tested in CI) and openai-plugin.
+- `integrations/` the claude-code hook scripts, plus docker-mcp-gateway (an interceptor for the Docker MCP Gateway), litellm, opa (policy tested in CI) and openai-plugin.
 - `sdk/` SDKs and packages: `js/` (npm gate, tested in CI), `python/`, `mcp-server/`, `bridges/`, and others. See `sdk/PUBLISHING.md`.
 - `docs/standards/` open specs and conformance vectors (Apache-2.0 / CC BY 4.0; see `CONTRIBUTING.md`). Each vector folder has `generate.mjs` and `verify.mjs`.
 - `docs/adr/` architecture decision records: decisions already made. Read the index before proposing to change a core layer.

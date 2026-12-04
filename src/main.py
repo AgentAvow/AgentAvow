@@ -93,6 +93,8 @@ from src.api.sso_router import router as sso_router
 from src.api.submolt_router import router as submolt_router
 from src.api.subscription_router import router as subscription_router
 from src.api.token_router import router as token_router
+from src.api.tool_pages_router import list_router as tool_pages_list_router
+from src.api.tool_pages_router import router as tool_pages_router
 from src.api.trust_aggregate_router import router as trust_aggregate_router
 from src.api.trust_explainer_router import router as trust_explainer_router
 from src.api.trust_gateway_router import router as trust_gateway_router
@@ -800,6 +802,9 @@ app.include_router(trust_index_admin_router, prefix=settings.api_v1_prefix)
 
 # OG meta tags for social crawler previews (no auth required)
 app.include_router(og_router, prefix=settings.api_v1_prefix)
+# Server-rendered tool pages for crawlers + /sitemap-tools.xml + Browse's links to them
+app.include_router(tool_pages_router, prefix=settings.api_v1_prefix)
+app.include_router(tool_pages_list_router, prefix=settings.api_v1_prefix)
 
 # Trust gateway proxy — enforcement layer for agent tool execution
 app.include_router(trust_gateway_router, prefix=settings.api_v1_prefix)

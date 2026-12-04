@@ -8,6 +8,11 @@ detects a social crawler user agent on /check/* or /profile/* URLs.
 Endpoints:
     GET /og/check/{owner}/{repo}    — OG tags for scan result pages
     GET /og/profile/{entity_id}     — OG tags for profile pages
+
+Since 2026-12-04 nginx sends every non-browser client on /check/<owner>/<repo>,
+/check/pkg/*, /check/skill/<owner>/<repo> and /check/mcp to the full server-rendered
+tool page (src/api/tool_pages_router.py), which carries the same OG tags. Only
+/check/skill/<owner>/<repo>/<skill> and /profile/* still come here.
 """
 from __future__ import annotations
 

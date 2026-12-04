@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.8 (unreleased; prepared 2026-12-04)
+
+- Listing metadata only, no code change. The PyPI summary says what it answers (Safe to connect, Review before you connect or Do not connect, with a signed 0-100 trust score) and covers agent skills; the PyPI page gets Homepage, Documentation, Repository and Changelog links and keywords. `server.json` for the MCP registry gets `websiteUrl`, `repository` (this MIT mirror) and a shorter description.
+
 ## 0.6.7 (2026-11-30)
 
 - Tool definitions now match the hosted server at https://agentavow.com/mcp exactly: the same names, titles, descriptions, annotations, input schemas and output schemas (#494). Before this, the two served different definitions for the same eight tools, so a client that pinned one saw the other as drift. The only field the package leaves out is the remote's `_meta` for its hosted trust-card view.

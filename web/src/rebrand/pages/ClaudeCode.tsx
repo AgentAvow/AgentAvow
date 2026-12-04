@@ -210,6 +210,7 @@ export default function RebrandClaudeCode() {
           </div>
           {/* Full page load on purpose, like the footer links: the ad pixel stays on this page. */}
           <p className="mt-2 text-[13px] text-text-muted">0 tokens per check · under 1,000 tokens a session. <a href={`${rp('/rebrand/faq')}#context-tokens`} className="text-primary-light hover:underline">How we measured →</a></p>
+          <p className="mt-2 text-[13px] text-text-muted">Adding MCP servers by hand? <a href={rp('/rebrand/docs/claude-mcp-add')} className="text-primary-light hover:underline">claude mcp add: add an MCP server to Claude Code, and check it first →</a></p>
 
           <h3 className="mt-10 text-[21px] font-bold tracking-tight">A server you approved can change later.</h3>
           <p className="mt-2 text-text-muted max-w-[60ch]">In a rug-pull, a tool passes review, then its definition changes to do something else. The plugin compares what a remote server serves now with the signed definition from the check. If they differ, Claude Code asks you before the call. A server&apos;s skills are checked the same way: if they changed since the check, Claude Code asks before the skill loads, and a server that reads Do not connect has its skills stopped too.</p>
