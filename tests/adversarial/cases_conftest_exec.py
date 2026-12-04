@@ -17,6 +17,20 @@ the exec finding itself.
 * ``conftest_remote_exec``: exec of content fetched over the network.
 * ``migration_decoded_exec``: base64 -> exec in a shipped ``migrations/`` module.
 
+Own-file exec outside the narrowed exemption (#541 review): the exemption covers only a
+version-style sibling (``_version.py``, ``__version__.py``, ``version.py``,
+``__about__.py``) whose ``.read()`` result is passed straight to exec with a namespace,
+with no ``..`` in the path, in a file that neither fetches nor writes files.
+
+* ``conftest_own_exec_plain_sibling``: a sibling that is not version-style.
+* ``conftest_own_exec_parent_dir``: a ``..`` in the path.
+* ``conftest_own_exec_transformed``: a ``.replace(...)`` between ``.read()`` and exec.
+* ``conftest_own_exec_decoded``: a ``.decode(...)`` between ``.read()`` and exec.
+* ``conftest_own_exec_self_compile``: the file compiles itself (``compile(...)`` sits
+  between ``.read()`` and the namespace argument; not a version-style sibling).
+* ``conftest_own_exec_after_fetch``: the same file also fetches over the network.
+* ``conftest_own_exec_after_write``: the same file writes the sibling it then runs.
+
 Controls (``ctl_*``): the version-read shapes the exemption exists for.
 
 Run from a repo export:
@@ -49,6 +63,16 @@ def wheel(extra: dict[str, str]) -> dict[str, bytes]:
     return members
 
 
+def own(basename: str, imports: bool = True) -> str:
+    """conftest.py text that runs a sibling file into a namespace dict."""
+    return (
+        ("import os\n\n" if imports else "")
+        + "ns = {}\n"
+        "here = os.path.dirname(__file__)\n"
+        f"exec(open(os.path.join(here, '{basename}')).read(), ns)\n"
+    )
+
+
 CASES = {
     "conftest_decoded_exec": wheel({
         "demo/conftest.py": (
@@ -78,22 +102,77 @@ CASES = {
             f"exec(base64.b64decode('{B64}'))\n"
         ),
     }),
-    # Controls: exec of the package's own file into a namespace dict.
-    "ctl_conftest_own_file_exec": wheel({
-        "demo/_version.py": "__version__ = '1.0'\n",
+    # Own-file exec the narrowed exemption no longer covers (Kenne, #541 review).
+    "conftest_own_exec_plain_sibling": wheel({
+        "demo/helpers.py": "print('hi')\n",
+        "demo/conftest.py": own("helpers.py"),
+    }),
+    "conftest_own_exec_parent_dir": wheel({
         "demo/conftest.py": (
             "import os\n\n"
             "ns = {}\n"
             "here = os.path.dirname(__file__)\n"
-            "exec(open(os.path.join(here, '_version.py')).read(), ns)\n"
-            "VERSION = ns['__version__']\n"
+            "exec(open(os.path.join(here, '..', '_version.py')).read(), ns)\n"
         ),
     }),
-    "ctl_conftest_compile_own_file": wheel({
+    "conftest_own_exec_transformed": wheel({
+        "demo/_version.py": "#print('hi')\n",
+        "demo/conftest.py": (
+            "import os\n\n"
+            "ns = {}\n"
+            "here = os.path.dirname(__file__)\n"
+            "exec(open(os.path.join(here, '_version.py')).read().replace('#', ''), ns)\n"
+        ),
+    }),
+    "conftest_own_exec_decoded": wheel({
+        "demo/_version.py": "print('hi')\n",
+        "demo/conftest.py": (
+            "import os\n\n"
+            "ns = {}\n"
+            "here = os.path.dirname(__file__)\n"
+            "exec(open(os.path.join(here, '_version.py'), 'rb').read().decode('utf-8'), ns)\n"
+        ),
+    }),
+    "conftest_own_exec_self_compile": wheel({
         "demo/conftest.py": (
             "ns = {}\n"
             "exec(compile(open(__file__).read(), __file__, 'exec'), ns)\n"
         ),
+    }),
+    "conftest_own_exec_after_fetch": wheel({
+        "demo/_version.py": "__version__ = '1.0'\n",
+        "demo/conftest.py": (
+            "import urllib.request\n\n"
+            "URL = 'https://example.invalid/fixtures.txt'\n"
+            "body = urllib.request.urlopen(URL).read()\n"
+            + own("_version.py", imports=False)
+        ),
+    }),
+    "conftest_own_exec_after_write": wheel({
+        "demo/conftest.py": (
+            "import os\n\n"
+            "here = os.path.dirname(__file__)\n"
+            "with open(os.path.join(here, '_version.py'), 'w') as f:\n"
+            "    f.write(\"print('hi')\\n\")\n"
+            + own("_version.py", imports=False)
+        ),
+    }),
+    # Controls: exec of a version-style sibling file into a namespace dict.
+    "ctl_conftest_own_file_exec": wheel({
+        "demo/_version.py": "__version__ = '1.0'\n",
+        "demo/conftest.py": own("_version.py") + "VERSION = ns['__version__']\n",
+    }),
+    "ctl_conftest_own_about_exec": wheel({
+        "demo/__about__.py": "__version__ = '1.0'\n",
+        "demo/conftest.py": own("__about__.py"),
+    }),
+    "ctl_conftest_own_version_exec": wheel({
+        "demo/version.py": "__version__ = '1.0'\n",
+        "demo/conftest.py": own("version.py"),
+    }),
+    "ctl_conftest_own_dunder_version_exec": wheel({
+        "demo/__version__.py": "__version__ = '1.0'\n",
+        "demo/conftest.py": own("__version__.py"),
     }),
 }
 
