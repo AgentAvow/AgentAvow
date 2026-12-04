@@ -52,8 +52,9 @@ logger = logging.getLogger(__name__)
 # per-file engine errors; verdict notes it as "could not be scanned").
 GAP_KEY = "scan_errors"
 # Expression nesting ``taint`` follows before it stops and marks the scope truncated.
-# Real loaders nest a handful of levels; a 5,000-term ``a + a + ...`` parses fine but
-# would exhaust the interpreter stack (#544 review).
+# Real loaders nest a handful of levels; deeply nested calls or containers would
+# otherwise exhaust the interpreter stack (#544 review). Left-deep chains (``a + a +
+# ...``, ``a.b.c``) are walked iteratively and never count against this.
 _MAX_DEPTH = 100
 NAME = "Code from another package or a shipped data file decoded and run"
 
@@ -158,14 +159,20 @@ class _Analyzer:
             if node.id in self.xpkg_names:
                 out.add(_XPKG)
             return out
-        if isinstance(node, ast.Attribute):
-            return self.taint(node.value)
-        if isinstance(node, ast.Subscript):
-            return self.taint(node.value)
+        # Left-deep chains (``a.b.c``, ``x[0][1]``, ``a + b + c``; generated code has
+        # thousands of terms) are walked in a loop, so they never spend depth.
+        if isinstance(node, (ast.Attribute, ast.Subscript)):
+            while isinstance(node, (ast.Attribute, ast.Subscript)):
+                node = node.value
+            return self.taint(node)
         if isinstance(node, ast.BinOp):
-            return self.taint(node.left) | self.taint(node.right)
-        if isinstance(node, ast.JoinedStr):
             out: set[str] = set()
+            while isinstance(node, ast.BinOp):
+                out |= self.taint(node.right)
+                node = node.left
+            return out | self.taint(node)
+        if isinstance(node, ast.JoinedStr):
+            out = set()
             for v in node.values:
                 out |= self.taint(v.value if isinstance(v, ast.FormattedValue) else v)
             return out

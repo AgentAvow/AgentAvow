@@ -79,8 +79,8 @@ def test_scan_files_maps_to_findings():
 
 _ATTACK = ("import base64\nimport demo_data\n\ndef go():\n"
            "    exec(base64.b64decode(demo_data.BLOB))\n")
-# Parses fine (left-deep BinOp), but is deeper than Python's default recursion limit.
-_DEEP = "y = x" + " + x" * 5000 + "\n"
+# Nested calls past the taint depth bound (the tokenizer stops parens near 200).
+_DEEP = "y = " + "f(" * 150 + "x" + ")" * 150 + "\n"
 
 
 def _files(**extra: str) -> dict[str, str]:
@@ -95,11 +95,22 @@ def test_deeply_nested_file_records_gap_and_sibling_still_flagged():
     assert gaps == {"scan_errors": 1}
 
 
-def test_deep_tainted_chain_does_not_raise():
-    # The tainted name sits past the depth bound: no exception, and the file is
-    # disclosed as not fully scanned rather than read clean.
+def test_long_left_deep_chain_keeps_taint_without_recursion():
+    # 5,000 terms parse fine and would pass Python's recursion limit if followed
+    # recursively; the chain is walked in a loop, so the taint still reaches the sink.
     src = ("import base64\nimport demo_data\n\ndef go():\n"
            "    s = demo_data.BLOB" + " + x" * 5000 + "\n"
+           "    t = s" + ".a" * 3000 + "\n"
+           "    exec(base64.b64decode(s))\n")
+    gaps: dict = {}
+    assert [h["severity"] for h in
+            detect_split_loader_exec(src, "demo/core.py", SHIPPED, gaps=gaps)] == ["high"]
+    assert gaps == {}
+
+
+def test_deeply_nested_call_marks_gap_not_exception():
+    src = ("import base64\nimport demo_data\n\ndef go():\n"
+           "    s = " + "f(" * 150 + "demo_data.BLOB" + ")" * 150 + "\n"
            "    exec(base64.b64decode(s))\n")
     gaps: dict = {}
     detect_split_loader_exec(src, "demo/core.py", SHIPPED, gaps=gaps)
