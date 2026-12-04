@@ -15,6 +15,7 @@ import trustBadges from '../docs/trust-badges.md?raw'
 import verifyAttestations from '../docs/verify-attestations.md?raw'
 import autoScanClaudeCode from '../docs/auto-scan-claude-code.md?raw'
 import codexDoc from '../docs/codex.md?raw'
+import claudeMcpAdd from '../docs/claude-mcp-add.md?raw'
 import codexMcpAdd from '../docs/codex-mcp-add.md?raw'
 import mcpConnector from '../docs/mcp-connector.md?raw'
 import behavioralSandbox from '../docs/behavioral-sandbox.md?raw'
@@ -48,6 +49,8 @@ const DOCS = [
     blurb: 'Connect the AgentAvow MCP server to Claude, ChatGPT, Cursor, or VS Code and check any tool’s trust score before your agent connects to it.' },
   { slug: 'auto-scan-claude-code', title: 'Auto-scan in Claude Code', body: autoScanClaudeCode,
     blurb: 'Have Claude Code check every new tool’s trust score automatically — via the plugin, a CLAUDE.md rule, or a SessionStart hook.' },
+  { slug: 'claude-mcp-add', title: 'claude mcp add: add an MCP server to Claude Code, and check it first', body: claudeMcpAdd,
+    blurb: 'Add an MCP server to Claude Code with claude mcp add, pick a scope, list and remove servers, and check a server is safe to connect first.' },
   { slug: 'codex', title: 'Use AgentAvow in Codex', body: codexDoc,
     blurb: 'Add the AgentAvow connector and the scan-before-connect skill to Codex, then ask whether an MCP server, package or repo is safe to connect.' },
   { slug: 'codex-mcp-add', title: 'Codex MCP setup: codex mcp add, config.toml, and checking a server first', body: codexMcpAdd,

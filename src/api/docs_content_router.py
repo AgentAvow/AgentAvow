@@ -37,6 +37,7 @@ DOCS: list[tuple[str, str]] = [
     ("verify-attestations", "Verify an attestation"),
     ("mcp-connector", "MCP connector"),
     ("auto-scan-claude-code", "Auto-scan in Claude Code"),
+    ("claude-mcp-add", "claude mcp add: add an MCP server to Claude Code, and check it first"),
     ("codex", "Use AgentAvow in Codex"),
     ("codex-mcp-add", "Codex MCP setup: codex mcp add, config.toml, and checking a server first"),
     ("x402", "How we check x402"),
