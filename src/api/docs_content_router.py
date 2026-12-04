@@ -38,6 +38,7 @@ DOCS: list[tuple[str, str]] = [
     ("mcp-connector", "MCP connector"),
     ("auto-scan-claude-code", "Auto-scan in Claude Code"),
     ("codex", "Use AgentAvow in Codex"),
+    ("codex-mcp-add", "Codex MCP setup: codex mcp add, config.toml, and checking a server first"),
     ("x402", "How we check x402"),
     ("erc8004-agents", "ERC-8004 agents"),
 ]
