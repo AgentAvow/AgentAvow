@@ -9388,6 +9388,15 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         # cosign signature/attestation → provenance, and what the layer walk read.
         from src.scanner.docker_image import apply_docker_image_extras
         await apply_docker_image_extras(result, fetched)
+        # The server package the image runs (its own npm / PyPI package): its published
+        # advisories count like that package's own, not like a dependency's.
+        try:
+            await _apply_image_own_package_advisories(result, fetched)
+        except Exception:  # noqa: BLE001 — fail-open, but never read as clean
+            logger.warning("image own-package advisory lookup failed for docker:%s",
+                           name, exc_info=True)
+            result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                    "advisory_lookup": "failed"}
         # The security advisories of the repository the image says it was built from,
         # read against the tag, as npm / PyPI / crates scans read their repository's.
         try:
@@ -9710,6 +9719,49 @@ async def _apply_image_repo_advisories(result, fetched) -> None:
         gaps["repo_advisory_range_unparsed"] = n
     if gaps:
         result.coverage_gaps = {**(result.coverage_gaps or {}), **gaps}
+
+
+async def _apply_image_own_package_advisories(result, fetched) -> None:
+    """The npm / PyPI package a container image runs (found from its entrypoint and
+    contents by :func:`src.scanner.docker_image.own_packages`): that package's own
+    published advisories, read against the version installed in the image. One that
+    affects it is a finding exactly like a package scan's own advisory. A lookup that
+    doesn't complete is disclosed (``advisory_lookup``), never read as clean. No
+    package found: nothing changes."""
+    from src.scanner.docker_image import own_packages
+    from src.scanner.incident_history import (
+        advisory_order,
+        fetch_incident_history,
+        merge_advisories,
+    )
+
+    owned = own_packages(fetched)
+    if not owned:
+        return
+    inc = dict(result.incident_history or {})
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    failed = False
+    added: list[dict] = []
+    for surface, pkg, ver in owned:
+        got = await fetch_incident_history(surface, pkg, ver)
+        if got.get("checked") is not True:
+            failed = True
+            continue
+        mine = [{**a, "package": f"{pkg}@{ver}"} for a in (got.get("advisories") or [])
+                if isinstance(a, dict)]
+        extra = merge_advisories(existing + added, mine)
+        added.extend(extra)
+        result.findings = result.findings + _own_advisory_findings(pkg, ver, extra)
+    if added:
+        inc["advisories"] = sorted(existing + added, key=advisory_order)[:20]
+        result.incident_history = inc
+    if isinstance(result.artifact_scan, dict) and isinstance(
+            result.artifact_scan.get("image"), dict):
+        result.artifact_scan["image"]["server_packages"] = [
+            {"ecosystem": s, "name": n, "version": v} for s, n, v in owned]
+    if failed:
+        result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                "advisory_lookup": "failed"}
 
 
 def _own_advisory_findings(name: str, version: str | None, advisories: list[dict]) -> list:

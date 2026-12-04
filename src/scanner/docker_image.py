@@ -29,6 +29,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import posixpath
+import re
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -547,6 +549,174 @@ async def analyze_image_provenance(image: dict, *, display: str, client: httpx.A
 # ---------------------------------------------------------------------------------------
 # Orchestration (called from scan_package)
 # ---------------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------------------
+# The image's own server package
+# ---------------------------------------------------------------------------------------
+# The package the image RUNS is the server itself, not a dependency of it: a published
+# advisory on it reads like an npm / PyPI package's own advisory (Review, or Do not
+# connect at CVSS 9.0+), where the inventory's OSV check above only ever adds
+# dependency-class findings. It is found from what the image contains and runs (the
+# OCI config's Entrypoint + Cmd, the app's package.json, the installed inventory), never
+# from labels. Finding nothing leaves the scan exactly as it was.
+
+_MAX_OWN = 3
+_NODE_BINS = frozenset({"node", "nodejs", "bun", "deno"})
+_PY_BINS_RE = re.compile(r"^python(?:\d+(?:\.\d+)?)?$")
+_ENTRY_WRAPPERS = frozenset({"docker-entrypoint.sh", "tini", "dumb-init", "--"})
+_CONSOLE_IMPORT_RE = re.compile(r"^\s*from\s+([A-Za-z_][\w.]*)\s+import\b", re.MULTILINE)
+
+
+def _norm_py(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _argv(config: dict) -> list[str]:
+    out: list[str] = []
+    for key in ("Entrypoint", "Cmd"):
+        v = config.get(key)
+        if isinstance(v, list):
+            out.extend(str(x) for x in v if isinstance(x, str))
+    while out and posixpath.basename(out[0]) in _ENTRY_WRAPPERS:
+        out = out[1:]
+    return out
+
+
+def _first_operand(args: list[str]) -> str | None:
+    for a in args:
+        if a and not a.startswith("-"):
+            return a
+    return None
+
+
+def _image_path(path: str, workdir: str) -> str:
+    p = path if path.startswith("/") else posixpath.join(workdir or "/", path)
+    return posixpath.normpath(p).lstrip("/")
+
+
+def _file_text(files: dict, path: str) -> str | None:
+    f = files.get(path)
+    if f is None:
+        return None
+    text = getattr(f, "text", None)
+    return text if isinstance(text, str) else None
+
+
+def _npm_manifest_above(files: dict, script: str) -> tuple[str, str] | None:
+    """name + version of the nearest package.json above ``script`` (outside
+    node_modules), as the image holds it."""
+    d = posixpath.dirname(script)
+    while True:
+        pj = posixpath.join(d, "package.json") if d else "package.json"
+        if "node_modules/" not in pj:
+            text = _file_text(files, pj)
+            if text is not None:
+                try:
+                    doc = json.loads(text)
+                except ValueError:
+                    return None
+                name, ver = (doc.get("name"), doc.get("version")) if isinstance(doc, dict) \
+                    else (None, None)
+                if isinstance(name, str) and isinstance(ver, str) and name and ver:
+                    return name, ver
+                return None
+        if not d:
+            return None
+        d = posixpath.dirname(d)
+
+
+def _npm_spec(spec: str) -> tuple[str, str | None]:
+    at = spec.rfind("@")
+    if at > 0:
+        return spec[:at], spec[at + 1:] or None
+    return spec, None
+
+
+def own_packages(fetched) -> list[tuple[str, str, str]]:
+    """``(surface, name, version)`` of the server package(s) the image runs: ``npm`` or
+    ``pypi``. Empty when the entrypoint can't be tied to an installed package."""
+    image = getattr(fetched, "image", None)
+    manifest = (getattr(fetched, "packaged_manifest", None) or {}).get("docker") or {}
+    config = manifest.get("config") or {}
+    if not isinstance(image, dict) or not isinstance(config, dict):
+        return []
+    files = getattr(fetched, "files", None) or {}
+    workdir = str(config.get("WorkingDir") or "/")
+    pkgs = [p for p in (image.get("packages") or [])
+            if isinstance(p, ImagePackage) and p.kind == "lang"]
+    npm = [p for p in pkgs if p.ecosystem == "npm"]
+    pypi = {_norm_py(p.name): p for p in pkgs if p.ecosystem == "PyPI"}
+    argv = _argv(config)
+    if not argv:
+        return []
+    exe, rest = posixpath.basename(argv[0]), argv[1:]
+    out: list[tuple[str, str, str]] = []
+
+    def add(surface: str, name: str, version: str | None) -> None:
+        if name and version and (surface, name, version) not in out:
+            out.append((surface, name, version))
+
+    def by_npm_name(name: str, version: str | None = None) -> None:
+        for p in npm:
+            if p.name == name and (version is None or p.version == version):
+                add("npm", p.name, p.version)
+
+    def by_bin(binname: str) -> None:
+        # A console script / npm bin named like its package (mcp-server-git).
+        hit = pypi.get(_norm_py(binname))
+        if hit is not None:
+            add("pypi", hit.name, hit.version)
+        for p in npm:
+            if p.name.rsplit("/", 1)[-1] == binname:
+                add("npm", p.name, p.version)
+        # A Python console script: the module it imports names the distribution.
+        for d in ("usr/local/bin", "usr/bin", "bin", posixpath.join(workdir.lstrip("/"),
+                  ".venv/bin")):
+            text = _file_text(files, posixpath.join(d, binname))
+            if text:
+                for mod in _CONSOLE_IMPORT_RE.findall(text):
+                    hit = pypi.get(_norm_py(mod.split(".", 1)[0]))
+                    if hit is not None:
+                        add("pypi", hit.name, hit.version)
+                break
+
+    if exe in _NODE_BINS:
+        script = _first_operand(rest)
+        if script:
+            path = _image_path(script, workdir)
+            if "node_modules/" in path:
+                # A globally installed package: the path names it; the inventory read
+                # its installed package.json.
+                tail = path.rsplit("node_modules/", 1)[1].split("/")
+                by_npm_name("/".join(tail[:2]) if tail[0].startswith("@") else tail[0])
+            else:
+                got = _npm_manifest_above(files, path)
+                if got:
+                    add("npm", got[0], got[1])
+    elif exe == "npx":
+        spec = _first_operand(rest)
+        if spec:
+            name, ver = _npm_spec(spec)
+            by_npm_name(name, ver)
+            if ver and not any(o[1] == name for o in out):
+                add("npm", name, ver)
+    elif _PY_BINS_RE.match(exe):
+        if "-m" in rest and rest.index("-m") + 1 < len(rest):
+            mod = rest[rest.index("-m") + 1]
+            hit = pypi.get(_norm_py(mod.split(".", 1)[0]))
+            if hit is not None:
+                add("pypi", hit.name, hit.version)
+    elif exe in ("uv", "uvx"):
+        args = rest[1:] if exe == "uv" and rest[:1] == ["run"] else rest
+        if exe == "uv" and rest[:1] != ["run"]:
+            args = []
+        tok = _first_operand(args)
+        if tok:
+            by_bin(tok.split("==", 1)[0].split("@", 1)[0])
+    else:
+        by_bin(exe)
+    return out[:_MAX_OWN]
+
+
 def image_summary(image: dict, vulns: dict | None) -> dict:
     """The ``artifact_scan["image"]`` block the Check page reads."""
     layers = dict(image.get("layers") or {})
