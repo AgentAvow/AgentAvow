@@ -73,3 +73,93 @@ def test_scan_files_maps_to_findings():
     out = scan_files(files)
     assert [(f.category, f.severity, f.line_number) for f in out] == [
         ("unsafe_exec", "high", 5)]
+
+
+# -- fail-open per file (#544 review): one unusual file never stops the artifact scan --
+
+_ATTACK = ("import base64\nimport demo_data\n\ndef go():\n"
+           "    exec(base64.b64decode(demo_data.BLOB))\n")
+# Parses fine (left-deep BinOp), but is deeper than Python's default recursion limit.
+_DEEP = "y = x" + " + x" * 5000 + "\n"
+
+
+def _files(**extra: str) -> dict[str, str]:
+    return {"demo/__init__.py": "", "demo_data/__init__.py": "",
+            "demo/core.py": _ATTACK, **extra}
+
+
+def test_deeply_nested_file_records_gap_and_sibling_still_flagged():
+    gaps: dict = {}
+    out = scan_files(_files(**{"demo/deep.py": _DEEP}), gaps=gaps)
+    assert [(f.file_path, f.severity) for f in out] == [("demo/core.py", "high")]
+    assert gaps == {"scan_errors": 1}
+
+
+def test_deep_tainted_chain_does_not_raise():
+    # The tainted name sits past the depth bound: no exception, and the file is
+    # disclosed as not fully scanned rather than read clean.
+    src = ("import base64\nimport demo_data\n\ndef go():\n"
+           "    s = demo_data.BLOB" + " + x" * 5000 + "\n"
+           "    exec(base64.b64decode(s))\n")
+    gaps: dict = {}
+    detect_split_loader_exec(src, "demo/core.py", SHIPPED, gaps=gaps)
+    assert gaps == {"scan_errors": 1}
+
+
+def test_moderately_long_chain_keeps_taint():
+    src = ("import base64\nimport demo_data\n\ndef go():\n"
+           "    s = demo_data.BLOB" + " + x" * 50 + "\n"
+           "    exec(base64.b64decode(s))\n")
+    gaps: dict = {}
+    assert [h["severity"] for h in
+            detect_split_loader_exec(src, "demo/core.py", SHIPPED, gaps=gaps)] == ["high"]
+    assert gaps == {}
+
+
+def test_file_that_raises_records_gap_and_sibling_still_flagged(monkeypatch):
+    import src.scanner.split_payload as sp
+
+    real = sp.detect_split_loader_exec
+
+    def boom(source, file_path, shipped=None, gaps=None):
+        if file_path == "demo/odd.py":
+            raise ValueError("unexpected shape")
+        return real(source, file_path, shipped, gaps=gaps)
+
+    monkeypatch.setattr(sp, "detect_split_loader_exec", boom)
+    gaps: dict = {}
+    out = sp.scan_files(_files(**{"demo/odd.py": "x = 1\n"}), gaps=gaps)
+    assert [(f.file_path, f.severity) for f in out] == [("demo/core.py", "high")]
+    assert gaps == {"scan_errors": 1}
+
+
+def test_recursion_error_in_one_file_records_gap(monkeypatch):
+    import src.scanner.split_payload as sp
+
+    real = sp.detect_split_loader_exec
+
+    def deep(source, file_path, shipped=None, gaps=None):
+        if file_path == "demo/odd.py":
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(source, file_path, shipped, gaps=gaps)
+
+    monkeypatch.setattr(sp, "detect_split_loader_exec", deep)
+    gaps: dict = {"scan_errors": 2}
+    out = sp.scan_files(_files(**{"demo/odd.py": "x = 1\n"}), gaps=gaps)
+    assert [f.file_path for f in out] == ["demo/core.py"]
+    assert gaps == {"scan_errors": 3}
+
+
+def test_artifact_scan_folds_split_loader_gap():
+    from src.scanner.artifact_fetch import ArtifactFetchResult, _make_file
+    from src.scanner.scan import ScanResult, apply_artifact_scan
+
+    fetched = ArtifactFetchResult(ecosystem="pypi", name="demo", version="1",
+                                  kind="sdist", ok=True)
+    for p, body in _files(**{"demo/deep.py": _DEEP}).items():
+        fetched.files[p] = _make_file(p, body.encode())
+    result = ScanResult(repo="pypi:demo", stars=0, description="", framework="")
+    apply_artifact_scan(result, "pypi", fetched)
+    assert int(result.coverage_gaps.get("scan_errors") or 0) >= 1
+    assert any(f.file_path == "demo/core.py" and f.name for f in result.findings
+               if f.category == "unsafe_exec")
