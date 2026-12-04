@@ -520,3 +520,14 @@ def test_untraversable_overlay_folder_does_not_break_the_catalog(split_dirs):
         assert "acme/skill" not in {r.full_name for r in rows}  # legacy overlay applied
     finally:
         overlays.chmod(0o700)
+
+
+def test_unreadable_overlay_folder_after_migration_never_reads_legacy(split_dirs):
+    corpus, overlays = split_dirs
+    _legacy(corpus, {"acme/old": {"reason": sr.REPO_GONE}})
+    sr.clear("acme/old")  # migrates; acme/old is gone from the overlay
+    overlays.chmod(0o000)
+    try:
+        assert "acme/old" not in sr.load_overlay()
+    finally:
+        overlays.chmod(0o700)

@@ -108,7 +108,13 @@ def _legacy_pending() -> bool:
     """True while the legacy copy should still be read: the overlay folder has neither
     its own overlay nor the marker its first write leaves, and a legacy file exists."""
     p = _default_path()
-    if _exists(p) or _exists(p.with_name(_MIGRATED_MARKER)):
+    try:
+        if p.exists() or p.with_name(_MIGRATED_MARKER).exists():
+            return False
+    except OSError:
+        # The overlay folder is there but unreadable (a wrong chmod): never fall back to
+        # the frozen legacy copy, which could bring cleared entries back.
+        logger.warning("skill rows: can't read %s", p.parent)
         return False
     legacy = _legacy_path()
     return _exists(legacy) or _exists(_checks_path(legacy))
