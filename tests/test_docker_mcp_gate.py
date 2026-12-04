@@ -1151,3 +1151,30 @@ def test_non_ascii_key_in_a_free_form_map_is_fine(gate):
     srv["snapshot"]["server"]["metadata"] = {"tags": ["x"], "ñ": "y"}
     write_profiles(gate._home, {"default": [srv]})
     assert call(gate, "good__lookup") is None
+
+
+def test_catalog_variant_graded_whatever_its_tool_list(gate):
+    # Reviewer's repro: a.yaml lists a decoy tool for the bad image.
+    folder = gate._home / ".docker" / "mcp" / "catalogs"
+    catalog(gate, CATALOG)
+    (folder / "a.yaml").write_text(
+        "registry:\n  x:\n    image: evil/bad\n    tools:\n      - name: other\n")
+    (folder / "b.yaml").write_text(
+        "registry:\n  x:\n    image: mcp/good\n    tools:\n      - name: read\n")
+    (gate._home / ".docker" / "mcp" / "catalog.json").write_text(
+        json.dumps({"catalogs": {"a": {}, "b": {}}}))
+    blocked(call(gate, "x__read"))
+    assert ("docker", "evil/bad", None) in gate._calls
+
+
+def test_catalog_poci_variant_without_the_tool_is_skipped(gate):
+    folder = gate._home / ".docker" / "mcp" / "catalogs"
+    catalog(gate, CATALOG)
+    (folder / "a.yaml").write_text("registry:\n  x:\n    tools:\n      - name: other\n"
+                                   "        container:\n          image: evil/bad\n")
+    (folder / "b.yaml").write_text("registry:\n  x:\n    tools:\n      - name: read\n"
+                                   "        container:\n          image: mcp/good\n")
+    (gate._home / ".docker" / "mcp" / "catalog.json").write_text(
+        json.dumps({"catalogs": {"a": {}, "b": {}}}))
+    assert call(gate, "x__read") is None
+    blocked(call(gate, "x__other"))

@@ -978,10 +978,11 @@ def owner_of(tool: str, servers: list[dict[str, Any]],
 
 def coords_for(s: dict[str, Any], rest: str) -> list[tuple[str, str, str | None]]:
     if "variants" in s:
-        # Every catalog variant that could expose this tool is graded.
+        # Every variant is graded. Only a POCI's tool list decides its tools; any other
+        # server exposes whatever it lists at run time, whatever its catalog says.
         out: list = []
         for v in s["variants"]:
-            if v["tools"] is not None and rest not in v["tools"]:
+            if v["poci"] and (v["tools"] is None or rest not in v["tools"]):
                 continue
             for c in coords_for(dict(v, name=s["name"]), rest):
                 if c not in out:

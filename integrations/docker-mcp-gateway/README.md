@@ -34,6 +34,7 @@ A call runs only when the interceptor can tie the tool to exactly one server it 
 - The tool's prefix belongs to exactly one known server.
 - The tool is in that server's tool list, when the catalog gives one. A server that has added a tool since the catalog was made is blocked for that tool until the catalog and profile are updated; the message says so.
 - What the server runs is an image or URL AgentAvow can check: a Docker Hub or ghcr.io image, or a public https URL.
+- Every server name and own prefix uses only `A-Z a-z 0-9 _ . -`. A name with any other character (a `/`, `@` or a space, for example) blocks every call in that profile.
 - Every entry the interceptor reads is plain: server names and prefixes made of letters, digits, `_`, `.` and `-`; tool names, images, URLs and the JSON keys it reads in ASCII; catalog files with one YAML document in the plain layout Docker writes. Anything else could be read differently by the gateway, so it blocks.
 
 Anything else is blocked, and the gateway log says why. The person running the gateway can allow a server they have reviewed with `AGENTAVOW_DOCKER_ALLOW`.
@@ -101,7 +102,7 @@ The agent sees only the answer, the score and a link to the report, not the repo
 
 These are limits of an interceptor; it can't fix them.
 
-- **Changes after the gateway started.** The gateway reads its profile and its features (such as `tool-name-prefix`) once, at startup; `profiles.json` each time Claude Code connects; and, in legacy mode, its catalogs at startup and again when its registry, config or tools files change. The interceptor reads all of them on every call. If they change while the gateway runs, the interceptor may grade the new settings while the gateway runs the old ones. A Docker config changed after the gateway started blocks every call until the gateway is restarted. For anything else, restart the gateway after a change.
+- **Changes after the gateway started.** The gateway reads its profile and its features (such as `tool-name-prefix`) once, at startup; `profiles.json` each time Claude Code connects; and, in legacy mode, its catalogs at startup and again when its registry, config or tools files change. The interceptor reads all of them on every call. If they change while the gateway runs, the interceptor may grade the new settings while the gateway runs the old ones. Any change to Docker's `config.json` after the gateway started (a `docker login`, a context switch, Docker Desktop updating it) blocks every call until the gateway is restarted. For anything else, restart the gateway after a change.
 - **Local images under the same tag.** If an image with the same name and tag already exists on your machine (built locally, retagged, or pulled long ago), Docker runs that one, not the one AgentAvow graded. Pin images by digest to avoid this.
 - **`--static` mode.** The gateway connects to containers started outside it, which the interceptor can't see. Every call is blocked in this mode.
 - **No answer yet.** When AgentAvow hasn't finished checking a server, or can't be reached, the call runs. Set `AGENTAVOW_FAIL_CLOSED=1` to block instead.
