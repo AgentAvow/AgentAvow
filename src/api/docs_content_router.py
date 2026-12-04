@@ -24,6 +24,8 @@ from pathlib import Path
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
+from src.api import page_meta
+
 router = APIRouter(prefix="/docpages", tags=["docs"])
 
 # slug -> human title, in the same order as Docs.tsx's DOCS array.
@@ -381,7 +383,7 @@ _STYLE = """
 """
 
 
-def _page(title: str, description: str, canonical: str, body: str) -> str:
+def _page(title: str, description: str, canonical: str, body: str, head_extra: str = "") -> str:
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -390,6 +392,7 @@ def _page(title: str, description: str, canonical: str, body: str) -> str:
 <title>{html.escape(title)}</title>
 <meta name="description" content="{html.escape(description, quote=True)}">
 <link rel="canonical" href="{html.escape(canonical, quote=True)}">
+{head_extra}
 <style>{_STYLE}</style>
 </head>
 <body>
@@ -432,13 +435,20 @@ async def docs_hub() -> HTMLResponse:
         '<p class="sub">Guides for checking, verifying, gating, and badging AI-agent tools.</p>\n'
         f'<ul class="index">{"".join(items)}</ul>'
     )
-    return HTMLResponse(_page(
-        "Docs · AgentAvow",
+    title = "Docs · AgentAvow"
+    description = (
         "AgentAvow documentation — how scoring works, gating on the score, verifying "
-        "attestations, trust badges, and running locally.",
-        "https://agentavow.com/docs",
-        body,
-    ))
+        "attestations, trust badges, and running locally."
+    )
+    url = f"{page_meta.SITE}/docs"
+    head = "\n".join([
+        page_meta.social_meta(title, description, url, og_type="website"),
+        page_meta.json_ld_script(page_meta.graph(
+            page_meta.web_page(title, description, url, kind="CollectionPage"),
+            page_meta.breadcrumbs([("AgentAvow", f"{page_meta.SITE}/"), ("Docs", url)]),
+        )),
+    ])
+    return HTMLResponse(_page(title, description, url, body, head))
 
 
 @router.get("/{slug}", include_in_schema=False)
@@ -464,10 +474,19 @@ async def docs_page(slug: str) -> HTMLResponse:
         '<p class="sub">AgentAvow Docs · agentavow.com</p>\n'
         f"{_render_body(md)}"
     )
-    return HTMLResponse(_page(
-        # Same title as the SPA's SEOHead ("<Doc> · Docs" + " · AgentAvow").
-        f"{title} · Docs · AgentAvow",
-        _meta_description(_first_paragraph(md)) or f"AgentAvow documentation — {title}.",
-        f"https://agentavow.com/docs/{slug}",
-        body,
-    ))
+    # Same title as the SPA's SEOHead ("<Doc> · Docs" + " · AgentAvow").
+    page_title = f"{title} · Docs · AgentAvow"
+    description = _meta_description(_first_paragraph(md)) or f"AgentAvow documentation — {title}."
+    url = f"{page_meta.SITE}/docs/{slug}"
+    head = "\n".join([
+        page_meta.social_meta(page_title, description, url, og_type="article"),
+        page_meta.json_ld_script(page_meta.graph(
+            page_meta.tech_article(title, description, url),
+            page_meta.breadcrumbs([
+                ("AgentAvow", f"{page_meta.SITE}/"),
+                ("Docs", f"{page_meta.SITE}/docs"),
+                (title, url),
+            ]),
+        )),
+    ])
+    return HTMLResponse(_page(page_title, description, url, body, head))
