@@ -947,6 +947,7 @@ SOURCE_EXTENSIONS = frozenset({
     ".py", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs",
     ".go", ".rs", ".rb", ".java", ".kt", ".cs",
     ".sh", ".bash", ".zsh",
+    ".mk",  # included makefiles (`make -f build.mk`, `include common.mk`)
     ".yaml", ".yml", ".toml", ".json", ".env",
     ".cfg", ".ini", ".conf",
     # Additional languages and formats with executable content
