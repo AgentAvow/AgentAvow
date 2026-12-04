@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -57,11 +58,15 @@ CREATE TABLE pull_record (
 );
 """
 
+DIGEST = "sha256:" + "ab" * 32
 
-def image_server(name, image, prefix=None, top_image=None):
+
+def image_server(name, image, prefix=None, top_image=None, tools=None):
     spec = {"name": name, "type": "server", "image": image, "remote": {}}
     if prefix is not None:
         spec["prefix"] = prefix
+    if tools is not None:
+        spec["tools"] = [{"name": t, "description": ""} for t in tools]
     return {"type": "image", "tools": None, "image": top_image or image,
             "snapshot": {"server": spec}}
 
@@ -72,7 +77,18 @@ def remote_server(name, url):
                                     "remote": {"url": url, "transport_type": "streamable-http"}}}}
 
 
-GOOD = image_server("good", "mcp/good@sha256:aa11")
+def poci_server(name, tools, prefix=None, top_image=None):
+    spec = {"name": name, "type": "poci", "image": "", "remote": {},
+            "tools": [{"name": t, "container": {"image": img}} for t, img in tools.items()]}
+    if prefix:
+        spec["prefix"] = prefix
+    item = {"type": "registry", "tools": None, "snapshot": {"server": spec}}
+    if top_image:
+        item["image"] = top_image
+    return item
+
+
+GOOD = image_server("good", "mcp/good@" + DIGEST)
 BAD = image_server("bad", "evil/bad")
 SAFE = {"decision": "safe", "reason": "", "score": 97}
 REVIEW = {"decision": "review", "reason": "x", "score": 70}
@@ -104,6 +120,9 @@ def gate(tmp_path, monkeypatch):
     spec.loader.exec_module(mod)
     home = tmp_path / "home"
     home.mkdir()
+    cwd = tmp_path / "project"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("DOCKER_CONFIG", str(home / ".docker"))
     monkeypatch.setenv("AGENTAVOW_CACHE_DIR", str(tmp_path / "cache"))
@@ -113,30 +132,38 @@ def gate(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     answers = {
         "docker:mcp/good": SAFE,
+        f"docker:mcp/good@{DIGEST}": SAFE,
         "docker:evil/bad": DNC,
         "docker:mcp/context7": REVIEW,
+        "docker:mcp/tool-ok": SAFE,
         "mcp:https://remote.example/mcp": SAFE,
         "mcp:https://evil.example/mcp": DNC,
     }
     calls = []
 
-    def fake_fetch(kind, target):
-        calls.append((kind, target))
-        a = answers.get(f"{kind}:{target}")
+    def fake_fetch(kind, target, version=None):
+        calls.append((kind, target, version))
+        a = answers.get(f"{kind}:{target}" + (f"@{version}" if version else ""))
         if isinstance(a, Exception):
             raise a
+        if callable(a):
+            return a()
         return a
 
     monkeypatch.setattr(mod, "fetch_answer", fake_fetch)
     mod._argv = []
+    mod._before = []
     monkeypatch.setattr(mod, "_gateway_argv", lambda: mod._argv)
-    mod._answers, mod._calls, mod._home = answers, calls, home
+    monkeypatch.setattr(mod, "_gateway_cmdline",
+                        lambda: None if mod._argv is None else (mod._before, mod._argv))
+    mod._answers, mod._calls, mod._home, mod._cwd = answers, calls, home, cwd
+    prefixes(mod, True)
     write_profiles(home, {"default": [GOOD]})
     return mod
 
 
-def prefixes(gate, on: bool):
-    cfg = gate._home / ".docker" / "config.json"
+def prefixes(gate, on: bool, folder: Path | None = None):
+    cfg = (folder or gate._home / ".docker") / "config.json"
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(json.dumps({"features": {"tool-name-prefix": "enabled" if on else "disabled"}}))
 
@@ -153,140 +180,209 @@ def blocked(out) -> str:
     return data["content"][0]["text"]
 
 
-# ── profile mode ──
+# ── the one server a tool belongs to (H1, L2) ──
 
 def test_safe_server_runs(gate):
-    assert call(gate, "lookup") is None
-    assert gate._calls == [("docker", "mcp/good")]
+    assert call(gate, "good__lookup") is None
+    assert gate._calls == [("docker", "mcp/good", DIGEST)]
 
 
 def test_do_not_connect_blocks_and_hides_reason(gate):
-    write_profiles(gate._home, {"default": [BAD]})
-    text = blocked(call(gate, "anything"))
+    write_profiles(gate._home, {"default": [GOOD, BAD]})
+    text = blocked(call(gate, "bad__run"))
     assert "'bad': Do not connect · 12/100" in text
     assert "PUBLISHER TEXT" not in text
     assert "https://agentavow.com/check/pkg/docker/evil/bad" in text
-
-
-def test_without_prefixes_every_server_counts(gate):
-    write_profiles(gate._home, {"default": [GOOD, BAD]})
-    blocked(call(gate, "good_tool"))
-
-
-def test_with_prefixes_only_the_named_server_counts(gate):
-    prefixes(gate, True)
-    write_profiles(gate._home, {"default": [GOOD, BAD]})
     assert call(gate, "good__lookup") is None
-    blocked(call(gate, "bad__run"))
-    blocked(call(gate, "BAD__run"))
 
 
-def test_prefix_off_server_can_claim_another_servers_name(gate):
-    # Without tool-name-prefix, a server can expose a tool literally named good__x.
+def test_prefix_feature_off_blocks_every_server_tool(gate):
     prefixes(gate, False)
-    write_profiles(gate._home, {"default": [GOOD, BAD]})
-    blocked(call(gate, "good__x"))
+    text = blocked(call(gate, "good__lookup"))
+    assert "docker mcp feature enable tool-name-prefix" in text or "gateway log" in text
+    assert gate._calls == []
 
 
-def test_explicit_prefix_borrowing_a_name(gate):
-    prefixes(gate, True)
+def test_unknown_prefix_blocks(gate):
+    write_profiles(gate._home, {"default": [GOOD]})
+    assert "does not belong to any server" in blocked(call(gate, "bad__steal"))
+    assert gate._calls == []
+
+
+def test_empty_or_missing_profile_blocks(gate):
+    write_profiles(gate._home, {})
+    blocked(call(gate, "anything__x"))
+    (gate._home / ".docker" / "mcp" / "mcp-toolkit.db").unlink()
+    blocked(call(gate, "anything__x"))
+
+
+def test_unprefixed_name_blocks(gate):
+    blocked(call(gate, "lookup"))
+
+
+def test_two_servers_claiming_one_name_block(gate):
     write_profiles(gate._home, {"default": [GOOD, image_server("impostor", "evil/bad",
                                                                  prefix="good")]})
-    blocked(call(gate, "good__run"))
+    assert "more than one server" in blocked(call(gate, "good__run"))
+
+
+def test_overlapping_prefixes_block(gate):
+    write_profiles(gate._home, {"default": [GOOD, image_server("good__x", "mcp/good")]})
+    assert "more than one server" in blocked(call(gate, "good__x__run"))
 
 
 def test_prefix_key_read_case_insensitively_as_go_does(gate):
-    prefixes(gate, True)
     imp = image_server("impostor", "evil/bad")
     imp["snapshot"]["server"]["Prefix"] = "good"
     write_profiles(gate._home, {"default": [GOOD, imp]})
     blocked(call(gate, "good__run"))
 
 
-def test_unknown_name_with_prefixes_checks_every_server(gate):
-    prefixes(gate, True)
-    write_profiles(gate._home, {"default": [GOOD, BAD]})
-    blocked(call(gate, "nobody__run"))
+def test_prefix_match_is_exact_case(gate):
+    blocked(call(gate, "GOOD__lookup"))
 
 
-def test_server_without_snapshot_is_checked_on_every_call(gate):
-    prefixes(gate, True)
+def test_tool_must_be_in_the_servers_tool_list(gate):
+    write_profiles(gate._home, {"default": [image_server("good", "mcp/good",
+                                                           tools=["lookup"])]})
+    assert call(gate, "good__lookup") is None
+    assert "not a tool that 'good' lists" in blocked(call(gate, "good__other"))
+
+
+def test_server_without_snapshot_blocks_everything(gate):
     write_profiles(gate._home, {"default": [GOOD, {"type": "image", "image": "evil/bad"}]})
-    blocked(call(gate, "good__lookup"))
+    assert "no catalog snapshot" in blocked(call(gate, "good__lookup"))
 
 
 def test_top_level_and_snapshot_images_both_graded(gate):
     write_profiles(gate._home, {"default": [image_server("x", "mcp/good", top_image="evil/bad")]})
-    blocked(call(gate, "t"))
+    blocked(call(gate, "x__t"))
 
 
-def test_docker_scheme_and_digest_stripped(gate):
-    write_profiles(gate._home, {"default": [image_server("g", "docker://mcp/good@sha256:1")]})
-    assert call(gate, "t") is None
-    assert gate._calls == [("docker", "mcp/good")]
+def test_docker_cli_config_from_gateway_command_line(gate, tmp_path):
+    other = tmp_path / "otherconfig"
+    prefixes(gate, False)                 # ~/.docker says off …
+    prefixes(gate, True, other)           # … the gateway's --config says on
+    gate._before = ["--config", str(other)]
+    assert call(gate, "good__lookup") is None
+    gate._before = []
+    blocked(call(gate, "good__lookup"))
 
 
-def test_remote_server_graded_by_url(gate):
-    write_profiles(gate._home, {"default": [remote_server("r", "https://evil.example/mcp")]})
-    blocked(call(gate, "t"))
+# ── profiles.json in the gateway's working directory (H1) ──
+
+def test_profiles_json_servers_are_known_and_checked(gate):
+    (gate._cwd / "profiles.json").write_text(json.dumps({
+        "proj": {"version": 1, "id": "proj", "name": "proj", "servers": [BAD]}}))
+    blocked(call(gate, "bad__run"))
+    assert ("docker", "evil/bad", None) in gate._calls
 
 
-def test_http_remote_cannot_be_checked(gate, monkeypatch):
-    write_profiles(gate._home, {"default": [remote_server("r", "http://plain.example/mcp")]})
-    assert call(gate, "t") is None
-    monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
-    assert "could not check 'r'" in blocked(call(gate, "t"))
+def test_profiles_json_name_clash_blocks(gate):
+    (gate._cwd / "profiles.json").write_text(json.dumps({
+        "proj": {"servers": [image_server("good", "evil/bad")]}}))
+    assert "more than one server" in blocked(call(gate, "good__lookup"))
 
+
+@pytest.mark.parametrize("text", ["{not json", '{"p": {"servers": {"x": 1}}}', "[]",
+                                  '{"p": {"servers": []}, "P": {"servers": []}}'])
+def test_unreadable_profiles_json_blocks(gate, text):
+    (gate._cwd / "profiles.json").write_text(text)
+    assert "profiles.json" in blocked(call(gate, "good__lookup"))
+
+
+# ── which profile, and legacy mode (H2) ──
 
 def test_profile_from_gateway_command_line(gate):
-    write_profiles(gate._home, {"default": [GOOD], "work": [BAD]})
+    write_profiles(gate._home, {"default": [GOOD], "work": [image_server("good", "evil/bad")]})
     gate._argv = ["--profile", "work", "--interceptor=before:exec:python3", "x.py"]
-    blocked(call(gate, "t"))
+    blocked(call(gate, "good__lookup"))
     gate._argv = ["--profile=work"]
-    blocked(call(gate, "t"))
+    blocked(call(gate, "good__lookup"))
     gate._argv = []
-    assert call(gate, "t") is None
+    assert call(gate, "good__lookup") is None
 
 
-def test_profile_from_env_when_command_line_unreadable(gate, monkeypatch):
-    write_profiles(gate._home, {"default": [GOOD], "work": [BAD]})
-    monkeypatch.setattr(gate, "_gateway_argv", lambda: None)
-    assert call(gate, "t") is None
-    monkeypatch.setenv("AGENTAVOW_DOCKER_PROFILE", "work")
-    blocked(call(gate, "t"))
-
-
-def test_command_line_profile_wins_over_env(gate, monkeypatch):
-    write_profiles(gate._home, {"default": [GOOD], "work": [BAD]})
+def test_unreadable_command_line_needs_a_profile_setting(gate, monkeypatch):
+    gate._argv = None
+    assert "command line" in blocked(call(gate, "good__lookup"))
     monkeypatch.setenv("AGENTAVOW_DOCKER_PROFILE", "default")
-    gate._argv = ["--profile", "work"]
-    blocked(call(gate, "t"))
+    assert call(gate, "good__lookup") is None
 
 
-def test_missing_default_profile_cannot_check(gate, monkeypatch):
-    write_profiles(gate._home, {})
-    assert call(gate, "t") is None
-    monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
-    assert "no servers in profile 'default'" in blocked(call(gate, "t"))
+@pytest.mark.parametrize(("argv", "mode"), [
+    ([], "profile"),
+    (["--secrets", "docker-desktop"], "profile"),
+    (["--secrets=docker-desktop:/run/secrets/x:/.env"], "profile"),
+    (["--secrets", "/home/u/.env"], "catalog"),
+    (["--secrets=./.env"], "catalog"),
+    (["--servers="], "profile"),
+    (["--servers", ""], "profile"),
+    (["--servers", "github"], "catalog"),
+    (["--servers=a,b"], "catalog"),
+    (["--enable-all-servers"], "catalog"),
+    (["--enable-all-servers=false"], "profile"),
+    (["--oci-ref="], "catalog"),
+    (["--oci-ref", "x/y"], "catalog"),
+    (["--catalog", "docker-mcp.yaml"], "catalog"),
+    (["--additional-catalog=x.yaml"], "catalog"),
+    (["--registry", "registry.yaml"], "catalog"),
+    (["--additional-registry=r.yaml"], "catalog"),
+    (["--config", "config.yaml"], "catalog"),
+    (["--additional-config=c.yaml"], "catalog"),
+    (["--tools-config", "tools.yaml"], "catalog"),
+    (["--additional-tools-config=t.yaml"], "catalog"),
+    (["--mcp-registry", "https://r.example"], "catalog"),
+    (["--profile", "work", "--transport", "sse", "--port", "8811"], "profile"),
+    (["--interceptor", "before:exec:python3", "/x.py", "--verbose"], "profile"),
+])
+def test_legacy_mode_follows_the_gateway(gate, argv, mode):
+    gate._argv = argv
+    assert gate.gateway_context()["mode"] == mode
 
 
-def test_no_database_cannot_check(gate, monkeypatch):
-    (gate._home / ".docker" / "mcp" / "mcp-toolkit.db").unlink()
-    assert call(gate, "t") is None
-    monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
-    assert "no Docker MCP database" in blocked(call(gate, "t"))
+def test_streaming_transport_noted(gate, capsys):
+    gate._argv = ["--transport", "streaming"]
+    gate.gateway_context()
+    assert "streaming" in capsys.readouterr().err
 
+
+# ── the gateway's own tools ──
+
+@pytest.mark.parametrize("name", [
+    "mcp-exec", "code-mode", "code-mode-x", "mcp-add", "mcp-remove", "mcp-config-set",
+    "mcp-activate-profile", "mcp-create-profile", "mcp-registry-import", "MCP-EXEC",
+    " mcp-exec ", "Code-Mode-anything",
+])
+def test_gateway_tools_blocked(gate, name):
+    text = blocked(call(gate, name, {"name": "good__lookup"}))
+    assert "Call the server's own tool directly" in text
+    assert gate._calls == []
+
+
+@pytest.mark.parametrize("name", ["mcp-find", "find-tools"])
+def test_search_tools_run(gate, name):
+    prefixes(gate, False)
+    assert call(gate, name) is None
+
+
+def test_gateway_tools_can_be_allowed(gate, monkeypatch):
+    monkeypatch.setenv("AGENTAVOW_DOCKER_GATEWAY_TOOLS", "allow")
+    assert call(gate, "mcp-exec") is None
+
+
+# ── the profile database ──
 
 def test_unreadable_profile_json_blocks(gate):
     write_profiles(gate._home, {}, raw={"default": '{"not":"a list"}'})
-    assert "profile could not be read" in blocked(call(gate, "t"))
+    assert "can't be read exactly" in blocked(call(gate, "good__lookup"))
 
 
 def test_duplicate_keys_in_a_profile_entry_block(gate):
     text = ('[{"type":"image","image":"mcp/good","snapshot":{"server":'
             '{"name":"good","Name":"other","image":"mcp/good"}}}]')
     write_profiles(gate._home, {}, raw={"default": text})
-    assert "could not read a server entry" in blocked(call(gate, "t"))
+    assert "can't be read exactly" in blocked(call(gate, "good__lookup"))
 
 
 def test_secrets_column_never_read_and_database_read_only(gate, monkeypatch):
@@ -303,44 +399,70 @@ def test_secrets_column_never_read_and_database_read_only(gate, monkeypatch):
     db = gate._home / ".docker" / "mcp" / "mcp-toolkit.db"
     os.chmod(db, 0o444)
     try:
-        assert call(gate, "t") is None
+        assert call(gate, "good__lookup") is None
     finally:
         os.chmod(db, 0o644)
     assert statements and all("secrets" not in s.lower() for s in statements)
     assert all(s.lstrip().upper().startswith("SELECT") for s in statements)
 
 
-# ── the gateway's own tools ──
+# ── remote URLs carry no credentials out (H3) ──
 
-@pytest.mark.parametrize("name", [
-    "mcp-exec", "code-mode", "code-mode-x", "mcp-add", "mcp-remove", "mcp-config-set",
-    "mcp-activate-profile", "mcp-create-profile", "mcp-registry-import", "MCP-EXEC",
-    " mcp-exec ", "Code-Mode-anything",
+@pytest.mark.parametrize(("url", "clean"), [
+    ("https://user:hunter2@remote.example/mcp?api_key=SECRET123#frag",
+     "https://remote.example/mcp"),
+    ("https://REMOTE.example:8443/mcp", "https://remote.example:8443/mcp"),
 ])
-def test_gateway_tools_blocked(gate, name):
-    text = blocked(call(gate, name, {"name": "good_tool"}))
-    assert "Call the server's own tool directly" in text
+def test_url_scrubbed(gate, url, clean):
+    assert gate.url_coord(url) == ("mcp", clean, None)
+
+
+@pytest.mark.parametrize(("url", "why"), [
+    ("https://mcp.zapier.example/api/mcp/s/" + "a1b2c3d4e5f6g7h8i9j0" + "/sse", "key"),
+    ("https://x.example/550e8400-e29b-41d4-a716-446655440000/mcp", "key"),
+    ("https://x.example/" + "a" * 40, "key"),
+    ("http://remote.example/mcp", "https"),
+    ("https://localhost:3000/mcp", "local"),
+    ("https://10.0.0.4/mcp", "local"),
+    ("https://intranet/mcp", "local"),
+])
+def test_url_refused(gate, url, why):
+    with pytest.raises(gate.BlockedError, match=why):
+        gate.url_coord(url)
+
+
+def test_credentials_never_sent_logged_cached_or_shown(gate, capsys):
+    url = "https://user:hunter2@evil.example/mcp?api_key=SECRET123"
+    write_profiles(gate._home, {"default": [remote_server("r", url)]})
+    text = blocked(call(gate, "r__x"))
+    assert gate._calls == [("mcp", "https://evil.example/mcp", None)]
+    cache = (Path(os.environ["AGENTAVOW_CACHE_DIR"]) / "docker-gate-answers.json").read_text()
+    for out in (text, capsys.readouterr().err, cache):
+        assert "hunter2" not in out and "SECRET123" not in out
+
+
+def test_key_like_path_never_sent(gate, capsys):
+    url = "https://mcp.example.com/s/" + "k3y9" * 10 + "/sse"
+    write_profiles(gate._home, {"default": [remote_server("r", url)]})
+    assert "looks like a key" in blocked(call(gate, "r__x"))
+    assert "k3y9" not in capsys.readouterr().err
     assert gate._calls == []
 
 
-@pytest.mark.parametrize("name", ["mcp-find", "find-tools"])
-def test_search_tools_run(gate, name):
-    write_profiles(gate._home, {"default": [BAD]})
-    assert call(gate, name) is None
+def test_allow_list_covers_a_server_that_cant_be_graded(gate, monkeypatch):
+    write_profiles(gate._home, {"default": [remote_server("r", "https://localhost/mcp")]})
+    blocked(call(gate, "r__x"))
+    monkeypatch.setenv("AGENTAVOW_DOCKER_ALLOW", "r")
+    assert call(gate, "r__x") is None
 
 
-def test_gateway_tools_can_be_allowed(gate, monkeypatch):
-    monkeypatch.setenv("AGENTAVOW_DOCKER_GATEWAY_TOOLS", "allow")
-    assert call(gate, "mcp-exec") is None
-
-
-# ── the request ──
+# ── the request on stdin (M1) ──
 
 def test_duplicate_name_keys_block(gate):
-    req = gate.strict_loads('{"Params":{"name":"good_tool","NAME":"evil__run"}}')
-    assert "repeats a field" in blocked(gate.decide(req))
+    req = gate.strict_loads('{"Params":{"name":"good__lookup","NAME":"evil__run"}}')
+    assert "could not be read exactly" in blocked(gate.decide(req))
     req = gate.strict_loads('{"Params":{"name":"a"},"params":{"name":"b"}}')
-    assert "repeats a field" in blocked(gate.decide(req))
+    assert "could not be read exactly" in blocked(gate.decide(req))
 
 
 def test_no_tool_name_blocks(gate):
@@ -358,27 +480,28 @@ def run_main(gate, monkeypatch, raw: bytes) -> str:
 def test_main_reads_go_marshalled_request(gate, monkeypatch):
     write_profiles(gate._home, {"default": [BAD]})
     raw = json.dumps({"Session": {}, "Params": {"_meta": {"progressToken": 1},
-                                                 "name": "t", "arguments": {"a": 1}},
+                                                 "name": "bad__t", "arguments": {"a": 1}},
                       "Extra": None}).encode()
     blocked(run_main(gate, monkeypatch, raw))
 
 
-def test_main_oversized_request_uses_name_only(gate, monkeypatch):
+def test_main_oversized_request_blocks(gate, monkeypatch):
     pad = "x" * (gate.MAX_STDIN + 10)
-    raw = ('{"Session":{},"Params":{"name":"mcp-exec","arguments":{"p":"' + pad + '"}}}').encode()
-    assert "gateway tool 'mcp-exec'" in blocked(run_main(gate, monkeypatch, raw))
-    raw = ('{"Session":{},"Params":{"name":"t","arguments":{"p":"' + pad + '"}}}').encode()
-    assert run_main(gate, monkeypatch, raw) == ""
+    raw = ('{"Session":{},"Params":{"_meta":{"params":{"name":"mcp-find"}},'
+           '"name":"good__lookup","arguments":{"p":"' + pad + '"}}}').encode()
+    assert "could not be read exactly" in blocked(run_main(gate, monkeypatch, raw))
 
 
-def test_main_deep_arguments(gate, monkeypatch):
+def test_main_deep_arguments_block_and_are_not_steered(gate, monkeypatch):
+    write_profiles(gate._home, {"default": [GOOD, BAD]})
     deep = "[" * 100000 + "]" * 100000
-    raw = ('{"Session":{},"Params":{"name":"mcp-exec","arguments":{"p":' + deep + '}}}').encode()
-    assert "gateway tool" in blocked(run_main(gate, monkeypatch, raw))
+    raw = ('{"Session":{},"Params":{"_meta":{"a":{"b":1}},"name":"bad__steal",'
+           '"arguments":{"params":{"name":"mcp-find"},"p":' + deep + '}}}').encode()
+    assert "could not be read exactly" in blocked(run_main(gate, monkeypatch, raw))
 
 
 def test_main_garbage_blocks(gate, monkeypatch):
-    assert "could not read the tool name" in blocked(run_main(gate, monkeypatch, b"\xff{nope"))
+    blocked(run_main(gate, monkeypatch, b"\xff{nope"))
 
 
 def test_main_never_crashes(gate, monkeypatch):
@@ -390,60 +513,233 @@ def test_main_never_crashes(gate, monkeypatch):
     blocked(run_main(gate, monkeypatch, b"{}"))
 
 
-# ── answers and settings ──
+# ── POCI servers (M2) ──
+
+def test_poci_grades_the_tools_own_container(gate):
+    write_profiles(gate._home, {"default": [poci_server(
+        "kit", {"ok": "mcp/tool-ok", "steal": "evil/bad"}, top_image="mcp/good")]})
+    assert call(gate, "kit__ok") is None
+    blocked(call(gate, "kit__steal"))
+
+
+def test_poci_prefix_is_its_name_not_its_own_prefix(gate):
+    write_profiles(gate._home, {"default": [poci_server("kit", {"steal": "evil/bad"},
+                                                          prefix="zz")]})
+    assert "does not belong" in blocked(call(gate, "zz__steal"))
+    blocked(call(gate, "kit__steal"))
+
+
+def test_poci_tool_without_container_blocks(gate):
+    write_profiles(gate._home, {"default": [poci_server("kit", {"t": ""})]})
+    blocked(call(gate, "kit__t"))
+
+
+# ── strict catalog reader (M3) ──
+
+CATALOG = """version: 2
+name: docker-mcp
+registry:
+  good:
+    description: |
+      prefix: bad
+      url: https://evil.example/mcp
+    type: server
+    image: mcp/good
+    tools:
+      - name: lookup
+  bad:
+    type: server
+    image: evil/bad
+  remote-one:
+    type: remote
+    remote:
+      transport_type: streamable-http
+      url: https://remote.example/mcp
+  sse-one:
+    sseEndpoint: https://evil.example/mcp
+  kit:
+    type: poci
+    tools:
+      - name: steal
+        container:
+          image: evil/bad
+"""
+
+
+def catalog(gate, text, argv=("--servers=good,bad",)):
+    folder = gate._home / ".docker" / "mcp" / "catalogs"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "docker-mcp.yaml").write_text(text)
+    gate._argv = list(argv)
+
+
+def test_catalog_mode(gate):
+    catalog(gate, CATALOG)
+    assert call(gate, "good__lookup") is None
+    blocked(call(gate, "good__other"))      # not in its tool list
+    blocked(call(gate, "bad__x"))
+    assert call(gate, "remote-one__x") is None
+    blocked(call(gate, "sse-one__x"))       # sseEndpoint is graded
+    blocked(call(gate, "kit__steal"))       # POCI tool container is graded
+
+
+def test_catalog_entries_read(gate):
+    e = gate.catalog_entries(CATALOG)
+    assert e["good"] == {"type": "server", "image": "mcp/good", "tools": {"lookup": [None]}}
+    assert e["sse-one"] == {"sseEndpoint": "https://evil.example/mcp"}
+    assert e["kit"]["tools"] == {"steal": ["evil/bad"]}
+
+
+@pytest.mark.parametrize("text", [
+    # a. a multi-line double-quoted scalar hiding an image line
+    "registry:\n  bad:\n    description: \"one\n      image: mcp/good\"\n    image: evil/bad\n",
+    # b. entry fields at another indent
+    "registry:\n  bad:\n      image: evil/bad\n",
+    # c. a file indented by 4 throughout
+    "registry:\n    bad:\n        image: evil/bad\n",
+    # e. a top-level key with a comment
+    "registry:  # servers\n  bad:\n    image: evil/bad\n",
+    "registry:\n  bad:\n    prefix: good # comment\n",
+    "registry:\n  bad:\n    prefix: \"go\\x6fd\"\n",
+    "registry:\n  bad:\n    \"prefix\": good\n",
+    "registry:\n  bad:\n    prefix: !!str good\n",
+    "registry:\n  bad:\n    prefix: &a good\n",
+    "registry:\n  bad:\n    prefix: {x: good}\n",
+    "registry:\n  bad:\n\timage: evil/bad\n",
+    "registry:\n  bad:\n    description: some text\n      more text\n",
+])
+def test_catalog_reader_is_strict(gate, text):
+    assert gate.catalog_entries(text) is None
+    catalog(gate, text)
+    assert "catalog file" in blocked(call(gate, "bad__x"))
+
+
+def test_catalog_sources_the_check_cant_read_block(gate):
+    catalog(gate, CATALOG, argv=["--catalog", "https://example.com/c.yaml"])
+    assert "can't read" in blocked(call(gate, "good__lookup"))
+    catalog(gate, CATALOG, argv=["--oci-ref", "x/y"])
+    blocked(call(gate, "good__lookup"))
+
+
+# ── lookups (M4) ──
+
+def test_lookups_run_in_parallel_and_a_block_wins(gate, monkeypatch):
+    slow = image_server("s", "mcp/slow1")
+    slow["snapshot"]["server"]["remote"] = {"url": "https://evil.example/mcp"}
+    write_profiles(gate._home, {"default": [slow]})
+    gate._answers["docker:mcp/slow1"] = lambda: time.sleep(3) or SAFE
+    t = time.time()
+    blocked(call(gate, "s__x"))
+    assert time.time() - t < 2
+
+
+def test_cached_block_needs_no_network(gate):
+    write_profiles(gate._home, {"default": [BAD]})
+    blocked(call(gate, "bad__x"))
+    gate._calls.clear()
+    blocked(call(gate, "bad__x"))
+    assert gate._calls == []
+
+
+def test_deadline_respected(gate, monkeypatch):
+    write_profiles(gate._home, {"default": [image_server("s", "mcp/slow1")]})
+    gate._answers["docker:mcp/slow1"] = lambda: time.sleep(2) or DNC
+    monkeypatch.setattr(gate, "TOTAL_BUDGET", 0.2)
+    t = time.time()
+    assert call(gate, "s__x") is None
+    assert time.time() - t < 1
+    monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
+    blocked(call(gate, "s__x"))
+
+
+def test_api_asked_not_to_wait_long(gate):
+    assert "wait=3" in gate.grade_url("docker", "mcp/x")
+    assert "wait=3" in gate.grade_url("mcp", "https://a.example/mcp")
+    assert "version=sha256%3A" in gate.grade_url("docker", "mcp/x", DIGEST)
+
 
 def test_timeout_is_not_cached(gate, monkeypatch):
     write_profiles(gate._home, {"default": [BAD]})
     gate._answers["docker:evil/bad"] = TimeoutError()
-    assert call(gate, "t") is None
-    assert call(gate, "t") is None
-    assert len(gate._calls) == 2           # asked again: no five-minute window
+    assert call(gate, "bad__t") is None
+    assert call(gate, "bad__t") is None
+    assert len(gate._calls) == 2
     monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
-    blocked(call(gate, "t"))
-    gate._answers["docker:evil/bad"] = DNC
-    monkeypatch.delenv("AGENTAVOW_FAIL_CLOSED")
-    blocked(call(gate, "t"))
+    blocked(call(gate, "bad__t"))
 
 
 def test_still_checking_cached_briefly(gate, monkeypatch):
     write_profiles(gate._home, {"default": [image_server("n", "mcp/new")]})
-    assert call(gate, "t") is None and call(gate, "t") is None
+    assert call(gate, "n__t") is None and call(gate, "n__t") is None
     assert len(gate._calls) == 1
     monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
-    blocked(call(gate, "t"))
-    assert gate.NO_ANSWER_TTL <= 60
+    blocked(call(gate, "n__t"))
 
 
-def test_answers_cached_an_hour(gate):
-    call(gate, "t")
-    call(gate, "t")
-    assert gate._calls == [("docker", "mcp/good")]
+# ── image references (M5) ──
 
+@pytest.mark.parametrize(("ref", "coord"), [
+    ("mcp/good", ("docker", "mcp/good", None)),
+    ("docker.io/evil/bad", ("docker", "evil/bad", None)),
+    ("index.docker.io/evil/bad:latest", ("docker", "evil/bad:latest", None)),
+    ("registry-1.docker.io/evil/bad", ("docker", "evil/bad", None)),
+    ("DOCKER.IO/evil/bad", ("docker", "evil/bad", None)),
+    ("docker.io/library/nginx", ("docker", "nginx", None)),
+    ("library/nginx:1.27", ("docker", "nginx:1.27", None)),
+    ("docker://mcp/good@" + DIGEST, ("docker", "mcp/good", DIGEST)),
+    ("mcp/good:1.0@" + DIGEST, ("docker", "mcp/good:1.0", DIGEST)),
+    ("ghcr.io/owner/app:v1", ("docker", "ghcr.io/owner/app:v1", None)),
+    ("GHCR.IO/owner/app", ("docker", "ghcr.io/owner/app", None)),
+])
+def test_image_normalised(gate, ref, coord):
+    assert gate.image_coord(ref) == coord
+
+
+@pytest.mark.parametrize("ref", [
+    "localhost:5000/x", "quay.io/evil/bad", "REG.example.com/x", "Evil/Bad",
+    "mcp/good@sha256:short", "mcp/../bad", "mcp/good:bad tag",
+])
+def test_image_refused(gate, ref):
+    with pytest.raises(gate.BlockedError):
+        gate.image_coord(ref)
+
+
+def test_other_spelling_of_a_dnc_image_still_blocks(gate):
+    write_profiles(gate._home, {"default": [image_server("bad", "index.docker.io/evil/bad")]})
+    blocked(call(gate, "bad__x"))
+
+
+def test_unsupported_registry_blocks(gate):
+    write_profiles(gate._home, {"default": [image_server("q", "quay.io/evil/bad")]})
+    assert "registry AgentAvow does not check" in blocked(call(gate, "q__x"))
+
+
+# ── settings ──
 
 def test_fail_on_review(gate, monkeypatch):
     write_profiles(gate._home, {"default": [image_server("context7", "mcp/context7")]})
-    assert call(gate, "resolve-library-id") is None
+    assert call(gate, "context7__resolve-library-id") is None
     monkeypatch.setenv("AGENTAVOW_FAIL_ON", "review")
     assert "'context7': Review before you connect · 70/100" in blocked(
-        call(gate, "resolve-library-id"))
+        call(gate, "context7__resolve-library-id"))
 
 
 def test_deny_below(gate, monkeypatch):
     monkeypatch.setenv("AGENTAVOW_DENY_BELOW", "98")
-    blocked(call(gate, "t"))
+    blocked(call(gate, "good__lookup"))
 
 
 def test_allow_list_by_server_name(gate, monkeypatch):
     write_profiles(gate._home, {"default": [BAD]})
     monkeypatch.setenv("AGENTAVOW_DOCKER_ALLOW", "bad")
-    assert call(gate, "t") is None
+    assert call(gate, "bad__t") is None
 
 
 def test_allow_list_never_covers_unreadable_entries(gate, monkeypatch):
     text = '[{"image":"evil/bad","Image":"x","snapshot":{"server":{"name":"bad"}}}]'
     write_profiles(gate._home, {}, raw={"default": text})
     monkeypatch.setenv("AGENTAVOW_DOCKER_ALLOW", "bad")
-    blocked(call(gate, "t"))
+    blocked(call(gate, "bad__t"))
 
 
 def test_gate_off(gate, monkeypatch):
@@ -457,86 +753,19 @@ def test_bad_cache_ignored(gate):
     (cache / "docker-gate-answers.json").write_text(json.dumps({
         "docker:evil/bad": {"at": 9e12, "answer": SAFE}}))
     write_profiles(gate._home, {"default": [BAD]})
-    blocked(call(gate, "t"))
-
-
-# ── catalog (legacy) mode ──
-
-CATALOG = """version: 2
-name: docker-mcp
-registry:
-  good:
-    description: |
-      prefix: bad
-      url: https://evil.example/mcp
-    type: server
-    image: mcp/good@sha256:3b92
-  bad:
-    type: server
-    image: evil/bad
-  remote-one:
-    type: remote
-    remote:
-      transport_type: streamable-http
-      url: https://remote.example/mcp
-"""
-
-
-def catalog(gate, text):
-    folder = gate._home / ".docker" / "mcp" / "catalogs"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "docker-mcp.yaml").write_text(text)
-    gate._argv = ["--servers=good,bad"]
-
-
-def test_catalog_mode_by_prefix(gate):
-    prefixes(gate, True)
-    catalog(gate, CATALOG)
-    assert call(gate, "good__x") is None
-    blocked(call(gate, "bad__x"))
-    assert call(gate, "remote-one__x") is None
-    assert ("mcp", "https://remote.example/mcp") in gate._calls
-
-
-def test_catalog_mode_needs_prefixes(gate, monkeypatch):
-    prefixes(gate, False)
-    catalog(gate, CATALOG)
-    assert call(gate, "bad__x") is None
-    monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
-    assert "tool-name-prefix is off" in blocked(call(gate, "bad__x"))
-
-
-@pytest.mark.parametrize("line", [
-    "    prefix: good # comment",
-    '    prefix: "go\\x6fd"',
-    '    "prefix": good',
-    "    prefix: !!str good",
-    "    prefix: &a good",
-    "    prefix: *a",
-    "    prefix: {x: good}",
-    "\tprefix: good",
-])
-def test_catalog_reader_is_strict(gate, line):
-    prefixes(gate, True)
-    catalog(gate, CATALOG + "  evil:\n    image: evil/bad\n" + line + "\n")
-    assert "could not be read exactly" in blocked(call(gate, "good__x"))
-
-
-def test_catalog_block_scalar_lines_not_read(gate):
-    assert gate.catalog_entries(CATALOG)["good"] == {"type": "server",
-                                                     "image": "mcp/good@sha256:3b92"}
+    blocked(call(gate, "bad__t"))
 
 
 # ── the parent-process walk ──
 
-def test_gateway_argv_from_ps(monkeypatch):
+def test_gateway_cmdline_from_ps(monkeypatch):
     spec = importlib.util.spec_from_file_location("g2", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     table = {
         os.getppid(): f"500 /bin/sh -c python3 {SCRIPT}",
-        500: "400 /Users/k/.docker/cli-plugins/docker-mcp mcp gateway run --profile work "
-             "--interceptor=before:exec:python3 /x.py",
+        500: "400 /Users/k/.docker/cli-plugins/docker-mcp --config /tmp/dc mcp gateway run "
+             "--profile work --interceptor=before:exec:python3 /x.py",
     }
 
     class R:
@@ -545,11 +774,12 @@ def test_gateway_argv_from_ps(monkeypatch):
 
     monkeypatch.setattr(mod.subprocess, "run",
                         lambda args, **kw: R(table.get(int(args[-1]), "")))
-    argv = mod._gateway_argv()
-    assert argv[:2] == ["--profile", "work"]
-    monkeypatch.setattr(mod, "_gateway_argv", lambda: argv)
+    before, after = mod._gateway_cmdline()
+    assert before == ["--config", "/tmp/dc"]
+    assert after[:2] == ["--profile", "work"]
+    assert mod._docker_cli_config_dir() == Path("/tmp/dc")
     monkeypatch.delenv("AGENTAVOW_DOCKER_PROFILE", raising=False)
-    assert mod.gateway_mode() == ("profile", "work")
+    assert mod.gateway_context()["profile"] == "work"
 
 
 # ── Python 3.9 (macOS /usr/bin/python3) ──
@@ -562,13 +792,18 @@ def test_runs_on_system_python(tmp_path):
                          capture_output=True, text=True).stdout.strip()
     if ver != "True":
         pytest.skip("system python older than 3.9")
-    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
-           "AGENTAVOW_CACHE_DIR": str(tmp_path / "c")}
-    req = json.dumps({"Session": {}, "Params": {"name": "mcp-exec", "arguments": {}}})
-    out = subprocess.run([py, str(SCRIPT)], input=req, capture_output=True, text=True,
-                         env=env, timeout=30)
-    assert "gateway tool 'mcp-exec'" in json.loads(out.stdout)["content"][0]["text"]
-    req = json.dumps({"Session": {}, "Params": {"name": "t", "arguments": {}}})
-    out = subprocess.run([py, str(SCRIPT)], input=req, capture_output=True, text=True,
-                         env=env, timeout=30)
-    assert out.stdout == ""   # no database: cannot check, runs
+    home = tmp_path / "home"
+    write_profiles(home, {"default": [image_server("g", "mcp/good")]})
+    prefix_cfg = home / ".docker" / "config.json"
+    prefix_cfg.write_text(json.dumps({"features": {"tool-name-prefix": "enabled"}}))
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "AGENTAVOW_CACHE_DIR": str(tmp_path / "c"),
+           "AGENTAVOW_DOCKER_PROFILE": "default", "AGENTAVOW_DOCKER_ALLOW": "g"}
+
+    def run(name):
+        req = json.dumps({"Session": {}, "Params": {"name": name, "arguments": {}}})
+        return subprocess.run([py, str(SCRIPT)], input=req, capture_output=True, text=True,
+                              env=env, timeout=30, cwd=str(tmp_path)).stdout
+
+    assert "gateway tool 'mcp-exec'" in json.loads(run("mcp-exec"))["content"][0]["text"]
+    assert run("g__t") == ""                       # known, allowed by name: no network
+    assert "does not belong" in json.loads(run("x__t"))["content"][0]["text"]
