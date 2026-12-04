@@ -70,9 +70,11 @@ def web_page(name: str, description: str, url: str, kind: str = "WebPage") -> di
     }
 
 
-def social_meta(title: str, description: str, url: str, og_type: str = "article") -> str:
-    """og:* and twitter:* tags for one page, each value escaped for an attribute."""
-    t, d, u, i = _attr(title), _attr(description), _attr(url), _attr(OG_IMAGE)
+def social_meta(title: str, description: str, url: str, og_type: str = "article",
+                image: str | None = None) -> str:
+    """og:* and twitter:* tags for one page, each value escaped for an attribute.
+    ``image`` is a 1200x630 card; the site's shared card when not given."""
+    t, d, u, i = _attr(title), _attr(description), _attr(url), _attr(image or OG_IMAGE)
     return "\n".join([
         f'<meta property="og:type" content="{_attr(og_type)}">',
         '<meta property="og:site_name" content="AgentAvow">',

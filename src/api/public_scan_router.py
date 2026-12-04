@@ -1222,6 +1222,44 @@ async def _page_decision(
     return d.decision, d.reason
 
 
+PAGE_SNAPSHOT_FINDINGS = 8
+_SNAPSHOT_ITEM_FIELDS = ("category", "name", "severity", "file_path", "line_number",
+                         "shipped", "kind", "capability")
+
+
+def page_snapshot(data: dict) -> dict | None:
+    """What a server-rendered tool page shows beside the stored score
+    (``community_scans.page_snapshot``): the one-line description, the top findings in
+    the scan's own order (the ones that decided the answer first), each with file and
+    line and never a code snippet, and the file count. None when ``data`` has no shape
+    to read. Never raises: a capture must not fail over its page snapshot."""
+    try:
+        if not isinstance(data, dict):
+            return None
+        findings = data.get("findings") if isinstance(data.get("findings"), dict) else {}
+        items = []
+        for i in (findings.get("items") or [])[:PAGE_SNAPSHOT_FINDINGS]:
+            if not isinstance(i, dict):
+                continue
+            item = {k: i.get(k) for k in _SNAPSHOT_ITEM_FIELDS if i.get(k) not in (None, "")}
+            for k in ("name", "file_path", "category", "capability"):
+                if isinstance(item.get(k), str):
+                    item[k] = item[k][:300]
+            items.append(item)
+        meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        files = meta.get("files_scanned")
+        return {
+            "tool_description": str(data.get("tool_description") or "")[:300],
+            "items": items,
+            "files_scanned": files if isinstance(files, int) and not isinstance(files, bool)
+            else None,
+            "is_mcp_server": bool(meta.get("is_mcp_server")),
+        }
+    except Exception:  # noqa: BLE001
+        logger.debug("page snapshot failed", exc_info=True)
+        return None
+
+
 async def _capture_community_scan(
     owner: str, repo: str, data: dict, db: AsyncSession, surface: str = "github",
 ) -> None:
@@ -1285,6 +1323,7 @@ async def _capture_community_scan(
         primary_language=lang,
         decision=_dec,
         decision_reason=_dec_reason,
+        page_snapshot=page_snapshot(data),
         scan_count=1,
     )
     stmt = pg_insert(CommunityScan).values(**values).on_conflict_do_update(
@@ -1294,6 +1333,7 @@ async def _capture_community_scan(
             grade=values["grade"],
             decision=values["decision"],
             decision_reason=values["decision_reason"],
+            page_snapshot=values["page_snapshot"],
             critical=values["critical"],
             high=values["high"],
             findings_count=values["findings_count"],

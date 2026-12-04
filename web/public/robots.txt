@@ -23,3 +23,4 @@ Disallow: /forgot-password
 # they send X-Robots-Tag: noindex (nginx $legacy_robots), which a Disallow here would hide.
 
 Sitemap: https://agentavow.com/sitemap.xml
+Sitemap: https://agentavow.com/sitemap-tools.xml
