@@ -15,6 +15,7 @@ import json
 import logging
 import posixpath
 import re
+import time
 import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9282,6 +9283,7 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
     Fail-open: any fetch/scan/verify error yields a ``ScanResult`` carrying
     ``.error`` (or a benign partial result) — it never raises.
     """
+    _t0 = time.monotonic()  # budget for the image's own-package lookup (below)
     from src.config import settings
     from src.scanner.artifact_fetch import (
         ArtifactFetchError,
@@ -9419,6 +9421,18 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         # cosign signature/attestation → provenance, and what the layer walk read.
         from src.scanner.docker_image import apply_docker_image_extras
         await apply_docker_image_extras(result, fetched)
+        # The server package the image runs (its own npm / PyPI package): its published
+        # advisories count like that package's own, not like a dependency's.
+        try:
+            # Shares what's left of the badge path's 60 s (scan_package's callers wait
+            # 60-90 s): stop by ~52 s, leaving room for the repository-advisory lookup.
+            budget = min(OWN_PACKAGE_DEADLINE, _SCAN_BUDGET - (time.monotonic() - _t0))
+            await _apply_image_own_package_advisories(result, fetched, deadline=budget)
+        except Exception:  # noqa: BLE001 — fail-open, but never read as clean
+            logger.warning("image own-package advisory lookup failed for docker:%s",
+                           name, exc_info=True)
+            result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                    "advisory_lookup": "failed"}
         # The security advisories of the repository the image says it was built from,
         # read against the tag, as npm / PyPI / crates scans read their repository's.
         try:
@@ -9741,6 +9755,126 @@ async def _apply_image_repo_advisories(result, fetched) -> None:
         gaps["repo_advisory_range_unparsed"] = n
     if gaps:
         result.coverage_gaps = {**(result.coverage_gaps or {}), **gaps}
+
+
+OWN_PACKAGE_DEADLINE = 10.0
+_SCAN_BUDGET = 52.0
+
+
+async def _apply_image_own_package_advisories(result, fetched,
+                                              deadline: float = OWN_PACKAGE_DEADLINE) -> None:
+    """The npm / PyPI package a container image runs (found from its entrypoint and
+    contents by :func:`src.scanner.docker_image.own_packages`): that package's own
+    published advisories count like a package scan's own. A registry release is read by
+    version; a source build by the date rule in :mod:`src.scanner.docker_image` (an
+    advisory counts only when its first fix was published after the commit the image's
+    revision label names, verified against the repo the package's metadata names; the
+    label can only add findings). The matching inventory ``dependency`` finding is then
+    dropped, so one advisory is counted once. A lookup that doesn't complete within the
+    deadline is disclosed (``advisory_lookup``), never read as clean. No package found:
+    nothing changes."""
+    from src.scanner.docker_image import own_packages, own_packages_history
+    from src.scanner.incident_history import advisory_order, merge_advisories
+
+    owned = own_packages(fetched)
+    if not owned:
+        return
+    cfg = ((getattr(fetched, "packaged_manifest", None) or {}).get("docker") or {}).get(
+        "config") or {}
+    labels = cfg.get("Labels") if isinstance(cfg.get("Labels"), dict) else {}
+    if deadline < 1.0:
+        # No time left in the scan's budget: disclosed, never read as clean.
+        histories = [{"checked": False} for _ in owned]
+    else:
+        histories = await own_packages_history(owned, labels, deadline=deadline)
+    inc = dict(result.incident_history or {})
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    added: list[dict] = []
+    failed = False
+    listed = []
+    for pkg, got in zip(owned, histories):
+        row = {"ecosystem": pkg.surface, "name": pkg.name, "version": pkg.version,
+               "origin": pkg.origin}
+        if got.get("commit"):
+            row["commit"] = got["commit"]
+        listed.append(row)
+        if got.get("checked") is not True:
+            failed = True
+            continue
+        shown = pkg.version if pkg.origin == "registry" else (
+            f"{pkg.version}, built from {got['commit']['sha'][:12]}" if got.get("commit")
+            else pkg.version)
+        mine = [{**a, "package": f"{pkg.name}@{pkg.version}"}
+                for a in (got.get("advisories") or []) if isinstance(a, dict)]
+        extra = merge_advisories(existing + added, mine)
+        added.extend(extra)
+        result.findings = result.findings + _own_advisory_findings(pkg.name, shown, extra)
+        # A source build's version field means nothing, so the inventory's version-based
+        # copies of every advisory the date rule read are dropped too (affected ones are
+        # now the package's own; cleared ones were never about this build).
+        _drop_inventory_copies(result, pkg.name, extra if pkg.origin == "registry" else [
+            {**a, "affects_scanned_version": True} for a in mine])
+        # The package's malware history and unreadable criticals, as a package scan
+        # carries them (registry releases only; the date rule reads no version).
+        if got.get("unreadable_critical"):
+            inc["unreadable_critical"] = list(dict.fromkeys(
+                list(inc.get("unreadable_critical") or []) + list(got["unreadable_critical"])))
+        if got.get("current_version_affected") is True:
+            inc["current_version_affected"] = True
+            inc["has_incident"] = True
+            inc["incidents"] = (list(inc.get("incidents") or [])
+                                + list(got.get("incidents") or []))[:10]
+            inc["count"] = len(inc["incidents"])
+    if added:
+        inc["advisories"] = sorted(existing + added, key=advisory_order)[:20]
+    if added or inc != (result.incident_history or {}):
+        result.incident_history = inc
+    if isinstance(result.artifact_scan, dict) and isinstance(
+            result.artifact_scan.get("image"), dict):
+        result.artifact_scan["image"]["server_packages"] = listed
+    if failed:
+        result.coverage_gaps = {**(result.coverage_gaps or {}), "advisory_lookup": "failed"}
+    _flag_unreadable_critical_advisories(result)
+
+
+def _drop_inventory_copies(result, pkg_name: str, advisories: list[dict]) -> None:
+    """Remove the image inventory's ``dependency`` finding for an advisory that is now
+    the server package's own (same package, same id or alias), and its count."""
+    ids: set = set()
+    for a in advisories:
+        if a.get("affects_scanned_version"):
+            ids |= {str(a.get("id") or "")} | {str(x) for x in (a.get("aliases") or [])}
+    ids.discard("")
+    if not ids:
+        return
+    keep, dropped = [], []
+    for f in result.findings:
+        name = getattr(f, "name", "") or ""
+        if getattr(f, "category", None) == "dependency" and name.startswith(
+                "Vulnerable dependency: "):
+            try:
+                coord, vid = name.split(": ", 1)[1].rsplit(" (", 1)
+                dep_name = coord.rsplit("@", 1)[0]
+            except ValueError:
+                keep.append(f)
+                continue
+            if dep_name == pkg_name and vid.rstrip(")") in ids:
+                dropped.append(f)
+                continue
+        keep.append(f)
+    if not dropped:
+        return
+    result.findings = keep
+    sc = result.supply_chain if isinstance(result.supply_chain, dict) else None
+    if sc and isinstance(sc.get("counts"), dict):
+        counts = dict(sc["counts"])
+        for f in dropped:
+            sev = getattr(f, "severity", None)
+            if counts.get(sev):
+                counts[sev] -= 1
+        result.supply_chain = {**sc, "counts": counts,
+                               "unique_vulns": max(0, int(sc.get("unique_vulns") or 0)
+                                                   - len(dropped))}
 
 
 def _own_advisory_findings(name: str, version: str | None, advisories: list[dict]) -> list:
