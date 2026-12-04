@@ -9247,6 +9247,60 @@ async def _removed_version_answer(result: ScanResult, eco: str, surface: str, na
     return True
 
 
+REMOVED_PACKAGE_NAME = "This package was removed from the registry after a reported compromise"
+
+
+async def _removed_package_answer(result: ScanResult, eco: str, surface: str, name: str,
+                                  version: str | None) -> bool:
+    """Fill ``result`` for a package the registry no longer serves at all (a malware
+    takedown) when a compromise record (an OSV MAL- / CWE-506 GHSA, or our own
+    known-malicious list) names it: a critical finding citing it, so the answer is Do not
+    connect instead of "not found". With a version, the record must list that version.
+    True when it answered; otherwise the caller keeps the not-found error."""
+    from src.scanner import incident_history as ih
+    from src.scanner.artifact_fetch import package_gone
+
+    if not await package_gone(eco, name):
+        return False
+    vulns = await ih.fetch_osv_vulns(surface, name) or []
+    osv_eco = ih._OSV_ECOSYSTEM.get(eco)
+    if version:
+        ids = ih.exact_version_incidents(vulns, version, osv_eco, name)
+    else:
+        ids = []
+        for v in vulns:
+            if isinstance(v, dict) and ih._is_incident(v) and not v.get("withdrawn") \
+                    and ih._own_entries(v, osv_eco or "", name):
+                vid = str(v.get("id") or "")
+                if vid and vid not in ids:
+                    ids.append(vid)
+    if not ids:
+        return False
+    shown = ", ".join(ids[:3])
+    coord = f"{name}@{version}" if version else name
+    result.findings = [Finding(
+        category="known_vulnerability",
+        name=f"{REMOVED_PACKAGE_NAME} ({shown})",
+        severity="critical", file_path="registry metadata", line_number=0,
+        snippet=f"{coord}: no longer served by the registry; listed in {shown}"[:300],
+        remediation=("Remove this package from your dependencies and lockfiles. Rotate any "
+                     "credentials a machine that installed it could reach."))]
+    inc = ih.summarize_incidents(vulns, version, osv_eco, name)
+    # Every version is gone and a compromise record names the package (and the version,
+    # when one was asked for): the package itself is the known-malicious one.
+    inc["current_version_affected"] = True
+    result.incident_history = inc
+    result.files_scanned = 0
+    result.total_scannable_files = 0
+    result.artifact_scan = {"version": version, "removed_from_registry": True,
+                            "package_removed": True}
+    result.coverage_gaps = {**(result.coverage_gaps or {}), "version_removed": True}
+    result.trust_score = _calculate_trust_score(result)
+    result.category_scores = _calculate_category_scores(result)
+    result.certified = False
+    return True
+
+
 async def _too_large_answer(result: ScanResult, eco: str, surface: str, name: str,
                             version: str | None, size_bytes: int | None) -> None:
     """Fill ``result`` for a package whose every file is over the download cap (pymupdf's
@@ -9349,6 +9403,15 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
                 except Exception:  # noqa: BLE001 — fail-open: keep the plain error
                     logger.debug("removed-version answer failed for %s:%s@%s",
                                  eco, name, version, exc_info=True)
+        # A package the registry removed entirely after a reported compromise answers
+        # Do not connect, not "not found".
+        if eco in ("npm", "pypi") and str(exc).startswith("not found: "):
+            try:
+                if await _removed_package_answer(result, eco, surface, name, version):
+                    return result
+            except Exception:  # noqa: BLE001 — fail-open: keep the plain error
+                logger.debug("removed-package answer failed for %s:%s", eco, name,
+                             exc_info=True)
         result.error = str(exc)
         return result
     except Exception as exc:  # noqa: BLE001 — fail-open is mandatory

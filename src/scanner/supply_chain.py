@@ -267,6 +267,15 @@ def summarize_osv(
     return findings, counts, malicious
 
 
+def known_list_findings(deps: list[Dep]) -> tuple[list[dict], dict[str, int], list[str]]:
+    """Findings from our own known-malicious list alone, with no OSV answer and no
+    network (``known_malicious``). Used when the OSV lookup failed."""
+    from src.scanner import known_malicious
+
+    batch, details = known_malicious.inject_batch(deps, [{} for _ in deps], {})
+    return summarize_osv(deps, batch, details)
+
+
 # ---------------------------------------------------------------------------
 # GitHub-depth signals — cheap, from data we already fetch (pure)
 # ---------------------------------------------------------------------------
@@ -647,6 +656,15 @@ async def analyze_supply_chain(
             "Supply-chain OSV pipeline failed for %s/%s (fail-open to regex): %s",
             owner, repo, exc,
         )
+        # Our known-malicious list is local data: it still applies with OSV down. The
+        # failure itself stays disclosed (ok False, error set).
+        if not result.malicious:
+            lf, lc, lm = known_list_findings(deps)
+            if lm:
+                result.findings.extend(lf)
+                for k, v in lc.items():
+                    result.counts[k] = result.counts.get(k, 0) + v
+                result.malicious = lm
     finally:
         if owns_client and client is not None:
             await client.aclose()

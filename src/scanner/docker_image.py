@@ -264,6 +264,20 @@ async def check_image_vulnerabilities(
         return [], {**base, "ok": False, "error": "vulnerability lookup failed"}
 
 
+def known_list_image_findings(packages: list[ImagePackage],
+                              os_release: dict) -> tuple[list[dict], dict]:
+    """The image's packages checked against our own known-malicious list only, with no
+    OSV answer and no network. Used when the OSV check failed or timed out."""
+    from src.scanner import known_malicious
+
+    deps, _ = image_deps(packages, os_release)
+    if not deps:
+        return [], {"malicious": [], "counts": {}}
+    batch, details = known_malicious.inject_batch(deps, [{} for _ in deps], {})
+    findings, summary = reduce_image_vulns(deps, batch, details, label="image packages")
+    return findings, {"malicious": summary["malicious"], "counts": summary["counts"]}
+
+
 # ---------------------------------------------------------------------------------------
 # Provenance (cosign signatures / attestations / OCI referrers)
 # ---------------------------------------------------------------------------------------
@@ -1267,6 +1281,20 @@ async def apply_docker_image_extras(result, fetched) -> None:
                         timeout=_VULN_TIME_BUDGET + 1)
                 except asyncio.TimeoutError:
                     findings, vulns = [], {"ok": False, "error": "vulnerability lookup timed out"}
+                if not vulns.get("ok"):
+                    # Our known-malicious list is local: it still applies with OSV down.
+                    # The failure stays disclosed in the image summary (ok False, error).
+                    lf, ls = known_list_image_findings(image["packages"],
+                                                       image.get("os_release") or {})
+                    if ls["malicious"]:
+                        result.findings = result.findings + [Finding(**f) for f in lf]
+                        result.supply_chain = {
+                            "ok": False, "advisory": False, "scored": True,
+                            "source": "image", "unique_vulns": len(lf),
+                            "counts": ls["counts"], "malicious": ls["malicious"],
+                            "error": vulns.get("error"),
+                        }
+                        vulns = {**vulns, "malicious": ls["malicious"]}
                 if vulns.get("ok"):
                     result.findings = result.findings + [Finding(**f) for f in findings]
                     counts = vulns.get("counts") or {}

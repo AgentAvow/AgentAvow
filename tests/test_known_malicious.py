@@ -214,3 +214,116 @@ def test_image_inventory_keeps_known_malicious():
     findings, summary = reduce_image_vulns(deps, batch, details, label="image packages")
     assert summary["malicious"] == ["MAL-AGENTAVOW-2026-0001"]
     assert findings and findings[0]["severity"] == "critical"
+
+
+# ── the list applies with OSV down (local data, no network) ──
+
+def test_lockfile_path_applies_list_when_osv_fails(monkeypatch):
+    from src.scanner import lockfiles
+    from src.scanner import supply_chain as sc
+
+    monkeypatch.setattr(km, "load_entries", lambda: [_entry(expires="2999-01-01")])
+    monkeypatch.setattr(lockfiles, "parse_all", lambda *a, **k: [
+        Dep("PyPI", "evilpkg", "1.0.0"), Dep("PyPI", "requests", "2.32.0")])
+
+    async def boom(*a, **k):
+        raise sc.httpx.ConnectError("osv down")
+
+    monkeypatch.setattr(sc, "_osv_querybatch", boom)
+    res = asyncio.run(sc.analyze_supply_chain({"requirements.txt": "x"}, use_depsdev=False,
+                                              use_scorecard=False))
+    assert res.ok is False and "osv down" in (res.error or "")  # failure still disclosed
+    assert res.malicious == ["MAL-AGENTAVOW-2026-0001"]
+    assert any(f["name"].startswith("Known-malicious package: evilpkg@1.0.0")
+               for f in res.findings)
+    assert decide({"supply_chain": {"malicious": res.malicious}}).decision == "do_not_connect"
+
+
+def test_image_path_applies_list_when_osv_fails(monkeypatch):
+    from types import SimpleNamespace
+
+    from src.scanner import docker_image as di
+    from src.scanner.docker_layers import ImagePackage
+    from src.scanner.scan import ScanResult
+
+    monkeypatch.setattr(km, "load_entries", lambda: [_entry(expires="2999-01-01")])
+
+    async def failed(*a, **k):
+        return [], {"ok": False, "error": "vulnerability lookup failed"}
+
+    monkeypatch.setattr(di, "check_image_vulnerabilities", failed)
+    image = {"packages": [ImagePackage("PyPI", "evilpkg", "1.0.0", kind="lang"),
+                          ImagePackage("PyPI", "requests", "2.32.0", kind="lang")],
+             "os_release": {}, "layers": {}}
+    result = ScanResult(repo="docker:x/y", stars=0, description="", framework="")
+    result.artifact_scan = {}
+    asyncio.run(di.apply_docker_image_extras(result, SimpleNamespace(image=image, name="x/y")))
+    assert result.supply_chain["malicious"] == ["MAL-AGENTAVOW-2026-0001"]
+    assert result.supply_chain["ok"] is False
+    assert result.artifact_scan["image"]["vulnerabilities"]["ok"] is False  # still disclosed
+    assert any("evilpkg@1.0.0" in f.name and f.severity == "critical"
+               for f in result.findings)
+
+
+def test_image_list_helper_ignores_unlisted(monkeypatch):
+    from src.scanner.docker_image import known_list_image_findings
+    from src.scanner.docker_layers import ImagePackage
+
+    monkeypatch.setattr(km, "load_entries", lambda: [_entry(expires="2999-01-01")])
+    f, s = known_list_image_findings([ImagePackage("PyPI", "evilpkg2", "1.0.0", kind="lang")],
+                                     {})
+    assert not f and s["malicious"] == []
+
+
+# ── a package the registry removed entirely ──
+
+def _gone_scan(monkeypatch, *, gone=True, vulns=None, version=None):
+    from src.config import settings
+    from src.scanner import artifact_fetch as af
+    from src.scanner import scan as scan_mod
+
+    monkeypatch.setattr(settings, "scanner_scan_artifact", True, raising=False)
+
+    async def not_found(name, version=None):
+        raise af.ArtifactFetchError(f"not found: https://pypi.org/pypi/{name}/json")
+
+    async def is_gone(eco, name, **k):
+        return gone
+
+    async def osv(surface, name):
+        return vulns
+
+    monkeypatch.setattr(af, "fetch_pypi_artifact", not_found)
+    monkeypatch.setattr(af, "package_gone", is_gone)
+    monkeypatch.setattr(ih, "fetch_osv_vulns", osv)
+    return asyncio.run(scan_mod.scan_package("pypi", "evilpkg", version))
+
+
+def test_removed_malicious_package_reads_do_not_connect(monkeypatch):
+    res = _gone_scan(monkeypatch, vulns=_merged())
+    assert not res.error
+    assert res.findings[0].severity == "critical"
+    assert "MAL-AGENTAVOW-2026-0001" in res.findings[0].name
+    data = {"findings": [f.__dict__ for f in res.findings],
+            "incident_history": res.incident_history}
+    assert decide(data).decision == "do_not_connect"
+
+
+def test_removed_package_osv_mal_reads_do_not_connect(monkeypatch):
+    res = _gone_scan(monkeypatch, vulns=[_osv_mal()], version="1.0.0")
+    assert not res.error and "MAL-2026-1" in res.findings[0].name
+
+
+def test_removed_package_without_record_stays_not_found(monkeypatch):
+    res = _gone_scan(monkeypatch, vulns=[])
+    assert res.error and res.error.startswith("not found: ")
+
+
+def test_removed_package_other_version_stays_not_found(monkeypatch):
+    res = _gone_scan(monkeypatch, vulns=[_osv_mal()], version="2.0.0")
+    assert res.error
+
+
+def test_package_still_on_registry_stays_not_found(monkeypatch):
+    res = _gone_scan(monkeypatch, gone=False, vulns=[_osv_mal()])
+    assert res.error
