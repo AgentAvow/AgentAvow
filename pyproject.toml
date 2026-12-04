@@ -37,6 +37,11 @@ dependencies = [
     # PEP 440 version comparison for PyPI advisory ranges (src/scanner/incident_history.py).
     # Only dev tools pulled it in before, so the prod image lacked it.
     "packaging>=23.0",
+    # Not used directly: FastAPI (and mcp) pull it in. opentelemetry-api 1.46.0 changed
+    # logs.get_logger() to take one positional argument, and FastAPI 0.165.1's built-in
+    # telemetry (fastapi/telemetry/_asgi.py) still passes three, so every request raised
+    # TypeError. Remove this bound once a FastAPI release supports opentelemetry-api 1.46.
+    "opentelemetry-api<1.46",
 ]
 
 [project.optional-dependencies]
