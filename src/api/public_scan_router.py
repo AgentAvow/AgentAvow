@@ -2288,6 +2288,16 @@ async def package_verdict(
     return await scan_verdict(owner=surface, repo=name, db=db)
 
 
+def _package_cache_repo(surface: str, name: str, version: str | None) -> str:
+    """The cache key of one package coordinate. A pinned Docker digest wins over a tag
+    beside it (parse_docker_coordinate); entries cached before that graded the tag, so
+    docker coordinates with a digest use their own namespace (``d2/``)."""
+    repo = f"{name}@{version}" if version else name
+    if surface == "docker" and "sha256:" in repo:
+        return f"d2/{repo}"
+    return repo
+
+
 @router.get(
     "/package/{surface}/{name:path}",
     response_model=PublicScanResponse,
@@ -2340,7 +2350,7 @@ async def scan_package_endpoint(
 
     full = f"{surface}:{name}" + (f"@{version}" if version else "")
     cache_owner = surface
-    cache_repo = f"{name}@{version}" if version else name
+    cache_repo = _package_cache_repo(surface, name, version)
 
     async def _signed_response(data: dict, *, cached: bool) -> PublicScanResponse:
         """Sandbox block first, so a signed observation can be folded into the score
