@@ -2,13 +2,18 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.agentavow/agentavow-trust",
   "title": "AgentAvow Trust",
-  "description": "Signed, offline-verifiable safety scores for the MCP servers, packages & tools an agent connects to",
-  "version": "0.6.7",
+  "description": "Is this MCP server, package or skill safe to connect? Signed 0-100 trust score, verify offline.",
+  "websiteUrl": "https://agentavow.com",
+  "repository": {
+    "url": "https://github.com/AgentAvow/agentavow-trust-mcp",
+    "source": "github"
+  },
+  "version": "0.6.8",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "agentavow-trust",
-      "version": "0.6.7",
+      "version": "0.6.8",
       "transport": {
         "type": "stdio"
       }

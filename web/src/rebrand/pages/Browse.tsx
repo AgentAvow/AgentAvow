@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { Link, useSearchParams, useNavigate } from 'react-router-dom'
 import { rp } from '../basePath'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
-import { fetchCatalog, fetchRecent, rowIdentity, type CatalogRow, type CatalogSandbox } from '../catalog'
+import { fetchCatalog, fetchRecent, fetchToolPageLinks, rowIdentity, type CatalogRow, type CatalogSandbox } from '../catalog'
 import { ScorePairMini } from '../components/TrustMark'
 import { DECISIONS, decide, decisionPhrase, getTrustTier } from '../../components/trust/gradeSystem'
 
@@ -652,7 +652,29 @@ export default function RebrandBrowse() {
             </button>
           </div>
         )}
+
+        <ToolPageLinks />
       </div>
     </div>
+  )
+}
+
+/** Plain links to the checked tools' result pages, so a crawler can reach them from
+ * Browse: the same set as /sitemap-tools.xml (pages that pass the quality gate). Baked
+ * into the prerendered /browse (prerender-entry.tsx); names only, no answers. */
+function ToolPageLinks() {
+  const { data } = useQuery({ queryKey: ['tool-pages'], queryFn: fetchToolPageLinks, staleTime: 600_000 })
+  if (!data?.length) return null
+  return (
+    <nav aria-label="Checked tool pages" className="mt-12 border-t border-border pt-6">
+      <h2 className="text-[13px] font-mono uppercase tracking-wide text-text-muted mb-3">Tool pages</h2>
+      <ul className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-1.5">
+        {data.map((p) => (
+          <li key={p.path} className="text-[13px] truncate">
+            <Link to={rp(`/rebrand${p.path}`)} className="text-text-muted hover:text-primary-light">Is {p.name} safe?</Link>
+          </li>
+        ))}
+      </ul>
+    </nav>
   )
 }

@@ -20,7 +20,7 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
         "cases_shown_cmd", "cases_subpackage_scripts", "cases_skill_pipe_shell",
         "cases_pipe_shell_forms", "cases_skill_directives", "cases_repo_skill_prose",
-        "cases_split_payload")
+        "cases_split_payload", "cases_attack_samples")
 
 
 def load(name: str):

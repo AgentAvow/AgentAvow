@@ -63,9 +63,11 @@ export const ROUTES = Object.keys(PAGES)
  * their answers stay out of static HTML until conflicting catalog rows are resolved
  * (audit fix 5), so /index ships without its boards and feed, /browse without its rows
  * and the home page without its example card. home-ex-adopt stays out as well: its
- * endpoint adds to a tool's public check count on every call.
+ * endpoint adds to a tool's public check count on every call. tool-pages is the one
+ * list that is baked in: Browse's plain links to the tool pages that pass the quality
+ * gate (src/api/tool_pages_router.py, the /sitemap-tools.xml set), names only.
  */
-const BUILD_QUERIES = new Set(['flagged-stat', 'answer-mix', 'sandbox-stats', 'rebrand-catalog', 'trust-index'])
+const BUILD_QUERIES = new Set(['flagged-stat', 'answer-mix', 'sandbox-stats', 'rebrand-catalog', 'trust-index', 'tool-pages'])
 
 /** Fetched for their totals only: the rows are dropped, and the browser fetches its own. */
 const TOTALS_ONLY_QUERIES = new Set(['rebrand-catalog', 'trust-index'])
