@@ -24,6 +24,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # community_scans is read on every Browse refill: give up rather than queue behind
+    # a long reader while holding the ACCESS EXCLUSIVE lock (the add itself is instant).
+    op.execute("SET lock_timeout = '5s'")
     op.add_column(
         "community_scans",
         sa.Column("page_snapshot", postgresql.JSONB(), nullable=True),

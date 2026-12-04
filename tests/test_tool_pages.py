@@ -10,10 +10,13 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.orm import undefer
 
 from src.api import tool_pages_router as tp
 from src.database import get_db
@@ -38,15 +41,36 @@ async def client(db):
     tp.reset_index_cache()
 
 
+_REAL_CACHED_SCAN_DATA = None
+
+
 @pytest.fixture(autouse=True)
 def _no_corpus(monkeypatch):
-    """No launch corpus unless a test sets one, and no Redis scan cache fallback."""
+    """No launch corpus unless a test sets one, no Redis scan cache fallback (a test
+    that wants the cache calls ``_real_cache``), and every scanner raises: no page path
+    may ever start a scan."""
+    global _REAL_CACHED_SCAN_DATA
+    from src.scanner import scan as scanner
+    from src.scanner.behavioral import trigger
+    if _REAL_CACHED_SCAN_DATA is None:
+        _REAL_CACHED_SCAN_DATA = trigger.cached_scan_data
     monkeypatch.setattr("src.api.scan_catalog_router._get_catalog",
                         lambda: {"rows": [], "static_by_key": {}})
 
     async def _none(*a, **k):
         return None
-    monkeypatch.setattr("src.scanner.behavioral.trigger.cached_scan_data", _none)
+    monkeypatch.setattr(trigger, "cached_scan_data", _none)
+
+    async def _no_scan(*a, **k):
+        raise AssertionError("a tool page started a scan")
+    for fn in ("scan_repo", "scan_package", "scan_mcp", "scan_skill"):
+        monkeypatch.setattr(scanner, fn, _no_scan)
+    monkeypatch.setattr("src.api.public_scan_router.public_scan", _no_scan)
+
+
+def _real_cache(monkeypatch):
+    from src.scanner.behavioral import trigger
+    monkeypatch.setattr(trigger, "cached_scan_data", _REAL_CACHED_SCAN_DATA)
 
 
 def _snapshot(items=None, desc="Browser automation for agents.") -> dict:
@@ -345,7 +369,8 @@ async def test_capture_stores_page_snapshot(db):
                                             "items": [CRIT]},
             "metadata": {"files_scanned": 3}, "tool_description": "A tool."}
     await _capture_community_scan("cap", "tool", data, db)
-    row = (await db.execute(select(CommunityScan).where(CommunityScan.owner == "cap"))).scalar_one()
+    row = (await db.execute(select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
+                           .where(CommunityScan.owner == "cap"))).scalar_one()
     assert row.page_snapshot["items"][0]["file_path"] == "src/server.ts"
     assert row.page_snapshot["tool_description"] == "A tool."
 
@@ -361,3 +386,162 @@ def test_gate_rules_are_the_owner_rules():
     assert tp.gate(page) == ["scanned-before-cutoff"]
     page.scanned_at, page.source = RECENT, "launch"
     assert tp.gate(page) == ["launch-corpus"]
+
+
+# ── review fixes (2026-12-04) ─────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_browse_query_does_not_load_page_snapshot(db):
+    """Browse reads every community row each minute; the snapshot column is deferred."""
+    from sqlalchemy import event
+
+    from src.api.scan_catalog_router import _fetch_community_rows
+    await _add(db, _row(snapshot=_snapshot([CRIT])))
+    seen: list[str] = []
+
+    def _log(conn, cursor, statement, *a):
+        if "community_scans" in statement:
+            seen.append(statement)
+    engine = db.bind.sync_engine if hasattr(db.bind, "sync_engine") else db.bind.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", _log)
+    try:
+        rows = await _fetch_community_rows(db)
+    finally:
+        event.remove(engine, "before_cursor_execute", _log)
+    assert rows and seen
+    assert not [q for q in seen if "page_snapshot" in q]
+
+
+@pytest.mark.asyncio
+async def test_url_casing_serves_the_rows_canonical(client, db):
+    await _add(db, _row(owner="Acme", repo="Tool", snapshot=_snapshot()))
+    for path in ("/api/v1/toolpages/repo/acme/tool", "/api/v1/toolpages/repo/ACME/TOOL"):
+        r = await client.get(path)
+        assert r.status_code == 200
+        assert '<link rel="canonical" href="https://agentavow.com/check/Acme/Tool">' in r.text
+        assert "Is Acme/Tool safe?" in r.text
+
+
+@pytest.mark.asyncio
+async def test_package_without_cached_sandbox_state_is_noindex(client, db):
+    await _add(db, _row("npm", "npm", "nocache-pkg", snapshot=_snapshot()))
+    r = await client.get("/api/v1/toolpages/pkg/npm/nocache-pkg")
+    assert r.status_code == 200
+    assert "sandbox-state-unknown" in r.headers["x-tool-page-gate"]
+
+
+@pytest.mark.asyncio
+async def test_package_page_answer_matches_the_api(client, db, monkeypatch):
+    """The stored row says Safe, but the cached scan (what the API and React read)
+    has a shipped critical: the page shows the API's answer, not the stale row's."""
+    from src.api.public_scan_router import _set_cached
+    _real_cache(monkeypatch)
+    name = "tp-answer-parity-pkg"
+    from src.api.public_scan_router import _scan_result_to_dict
+    from src.scanner.scan import Finding, ScanResult
+    result = ScanResult(repo=name, stars=0, description="d", framework="",
+                        files_scanned=50, trust_score=92, findings=[Finding(
+                            category="code_execution", name="Shell command built from input",
+                            severity="critical", file_path="index.js", line_number=7,
+                            snippet="")])
+    data = _scan_result_to_dict(result)
+    await _set_cached("npm", name, data)
+    await _add(db, _row("npm", "npm", name, snapshot=_snapshot([CRIT]), findings=1))
+    api = await client.get(f"/api/v1/public/scan/package/npm/{name}")
+    assert api.status_code == 200, api.text
+    api_decision = api.json()["decision"]
+    assert api_decision != "safe"  # the stored row says safe; the page must follow the API
+    page = await client.get(f"/api/v1/toolpages/pkg/npm/{name}")
+    from src.trust_tiers import verdict_phrase
+    assert f'class="answer {api_decision}"' in page.text
+    assert verdict_phrase(api_decision) in page.text
+    assert "sandbox-state-unknown" not in page.headers.get("x-tool-page-gate", "")
+
+
+@pytest.mark.asyncio
+async def test_package_with_sandbox_still_running_is_noindex(client, db, monkeypatch):
+    async def _cached(*a, **k):
+        return {"trust_score": 92, "findings": {"items": []},
+                "metadata": {"files_scanned": 50}}
+
+    async def _pending(*a, **k):
+        return {"pending": True, "state": "running"}
+    monkeypatch.setattr("src.scanner.behavioral.trigger.cached_scan_data", _cached)
+    monkeypatch.setattr("src.api.public_scan_router._behavioral_peek", _pending)
+    await _add(db, _row("pypi", "pypi", "slowpkg", snapshot=_snapshot()))
+    r = await client.get("/api/v1/toolpages/pkg/pypi/slowpkg")
+    assert "answer-not-final" in r.headers["x-tool-page-gate"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_page_never_resolves_the_endpoint(client, db, monkeypatch):
+    import socket
+
+    def _boom(*a, **k):
+        raise AssertionError("DNS lookup on a crawl")
+    await _add(db, _row("mcp", "mcp", "https://mcp.example.com/mcp", snapshot=_snapshot()))
+    monkeypatch.setattr(socket, "getaddrinfo", _boom)
+    r = await client.get("/api/v1/toolpages/mcp", params={"endpoint": "https://mcp.example.com/mcp"})
+    assert r.status_code == 200
+    for bad in ("http://mcp.example.com/mcp", "not a url",
+                "https://mcp.example.com/0123456789abcdef0123456789abcdef"):
+        assert (await client.get("/api/v1/toolpages/mcp", params={"endpoint": bad})).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_scanned_tool_with_no_row_is_shown_from_cache_with_noindex(client, monkeypatch):
+    async def _cached(surface, owner, repo, **k):
+        if surface == "openclaw" and (owner, repo) == ("live", "skill"):
+            return {"trust_score": 88, "findings": {"items": [], "total": 0},
+                    "metadata": {"files_scanned": 4}, "scanned_at": RECENT.isoformat()}
+        return None
+    monkeypatch.setattr("src.scanner.behavioral.trigger.cached_scan_data", _cached)
+    r = await client.get("/api/v1/toolpages/skill/live/skill")
+    assert r.status_code == 200
+    assert "no-stored-row" in r.headers["x-tool-page-gate"]
+    assert "trust score 88/100" in r.text
+    assert (await client.get("/api/v1/toolpages/skill/none/here")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_backfill_script_fills_snapshots_from_the_cache(db, monkeypatch):
+    import contextlib
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "backfill_page_snapshots", Path(__file__).resolve().parents[1]
+        / "scripts" / "backfill_page_snapshots.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    async def _cached(surface, owner, repo, **k):
+        if repo == "hit":
+            return {"trust_score": 50, "findings": {"items": [CRIT]},
+                    "scanned_at": (RECENT + timedelta(minutes=1)).isoformat()}
+        if repo == "old":
+            return {"trust_score": 50, "findings": {"items": [CRIT]},
+                    "scanned_at": OLD.isoformat()}
+        return None
+    monkeypatch.setattr("src.scanner.behavioral.trigger.cached_scan_data", _cached)
+    await _add(db, _row(owner="bf", repo="hit"), _row(owner="bf", repo="miss"),
+               _row(owner="bf", repo="old"))
+
+    @contextlib.asynccontextmanager
+    async def _factory():
+        yield db
+
+    dry = await mod.backfill(_factory, dry_run=True, limit=None)
+    assert (dry["filled"], dry["no_cache"], dry["stale"]) == (1, 1, 1)
+    row = await db.scalar(select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
+                          .where(CommunityScan.repo == "hit"))
+    assert row.page_snapshot is None
+    await mod.backfill(_factory, dry_run=False, limit=None)
+    await db.refresh(row, ["page_snapshot"])
+    assert row.page_snapshot["items"][0]["file_path"] == "src/server.ts"
+
+
+def test_migration_sets_a_lock_timeout():
+    text = (Path(__file__).resolve().parents[1] / "migrations" / "versions"
+            / "t35_add_community_scan_page_snapshot.py").read_text()
+    up = text.split("def upgrade", 1)[1].split("def downgrade", 1)[0]
+    assert up.index("SET lock_timeout") < up.index("add_column")
