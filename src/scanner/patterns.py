@@ -393,29 +393,43 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         "curl/wget piped to shell",
         # The forms (src/scanner/pipe_shell.py reads the target of each one):
         # * curl / wget piped (optionally through `tee …`) to a shell (sh, bash, zsh,
-        #   dash, ksh, fish, by path, through `env`, `busybox`, `sudo [flags]` / `doas`
-        #   (`-u user` too), or `xargs [flags] <shell> -c`), or to python / node /
+        #   dash, ksh, ash, hush, fish, by path, through any chain of launch wrappers
+        #   (`env`, `busybox` / `toybox`, `sudo [flags]` / `doas` (`-u user`, `-iu
+        #   root`, `--login` too, or `sudo -s` / `-i` with no command), `nice -n N`, `nohup`, `ionice`, `stdbuf`, `timeout
+        #   N`), or `xargs [flags] <shell> -c`), or to python / node /
         #   perl reading the script from stdin (bare, or `-`; never `-m` / `-c` / `-e`);
         # * python / node / perl, a shell, `source` or `.` reading a process
         #   substitution of curl / wget (also through `< <(…)`);
         # * command substitution of curl / wget (`$(…)`, backticks, any quotes) handed
         #   to a shell's or python's `-c`, or to `eval`; or a here-string of one
-        #   (`<<< "$(curl …)"`) read by a shell or by `source` / `.` of /dev/stdin;
+        #   (`<<< "$(curl …)"`) read by a shell or by `source` / `.` of /dev/stdin,
+        #   /dev/fd/0 or /proc/self/fd/0;
         # * PowerShell: a web request (iwr / irm / Invoke-WebRequest /
         #   Invoke-RestMethod / curl / wget aliases) piped to iex / Invoke-Expression,
         #   iex or `[scriptblock]::Create` wrapping one (`iex (iwr …)`,
         #   `iex (New-Object Net.WebClient).DownloadString(…)`), or one saved to a
-        #   variable that iex runs later on the line (`$c = …DownloadString(…); iex $c`).
+        #   variable that iex or `[scriptblock]::Create` runs later on the line (`$c =
+        #   …DownloadString(…); iex $c`), or iex / `[scriptblock]::Create` of a
+        #   WebClient variable's download (`iex $w.DownloadString(…)`).
         re.compile(
             r"""(?:curl|wget)\s+[^\n|]*(?:\|\s*tee\b[^\n|]*)*\|\s*"""
-            r"""(?:(?:sudo|doas)(?:\s+-[ugCDhpRT]\s+[^\s|;&-]\S*|\s+-\S+)*\s+)?"""
-            r"""(?:(?:[\w.-]*/)*env(?:\s+-\S+)*\s+)?(?:(?:[\w.-]*/)*busybox\s+)?(?:[\w.-]*/)*"""
-            r"""(?:(?:(?:ba|z|da|k)?sh|fish)\b|(?:python[23]?(?:\.\d+)?|node|perl)(?:\s+-[uBIsSOq]+)*"""
+            # launch wrappers, each with its flags (and one flag value that is not a
+            # number or an assignment), numbers and VAR=value words
+            r"""(?:(?:[\w.-]*/)*(?:sudo|doas|env|busybox|toybox|nice|nohup|ionice|stdbuf"""
+            r"""|timeout)(?:\s+-[^\s|;&]*(?:\s+[^\s|;&\d=-][^\s=|;&]*)?|\s+\d[\w.]*"""
+            r"""|\s+\w+=[^\s|;&]*)*\s+)*(?:[\w.-]*/)*"""
+            r"""(?:(?:(?:ba|z|da|k|a|hu)?sh|fish)\b"""
+            # `sudo -s` / `sudo -i` / `--login` / `--shell` with no command: the target
+            # user's shell reads the download from stdin
+            r"""|sudo(?=[^\n|;&]*\s(?:-[A-Za-z]*[is][A-Za-z]*|--login|--shell)\b)"""
+            r"""(?:\s+(?:-[A-Za-z]*[ugCDhpRT]\s+[^\s|;&-]\S*|-\S+))*"""
+            r"""(?=\s*(?:$|[\n;&|)`'"\\]))|(?:python[23]?(?:\.\d+)?|node|perl)(?:\s+-[uBIsSOq]+)*"""
             r"""(?:\s+-)?(?=\s*(?:$|[\n;&|)`'"\\]))"""
             r"""|xargs(?:\s+-[IEdLnPs]\s*\S+|\s+-\S+)*\s+(?:[\w.-]*/)*(?:(?:ba|z|da|k)?sh|fish)"""
             r"""(?:\s+-[A-Za-bd-z]+)*\s+-[A-Za-z]*c\b)"""
-            r"""|(?:(?:\bsource|(?<![\w.])\.)\s+/dev/stdin|(?<![\w.-])(?:(?:ba|z|da|k)?sh|fish)"""
-            r"""(?:\s+-\S+)*(?:\s+/dev/stdin)?)\s*<<<\s*(?:\\?["'])?\s*(?:\$\(|`)\s*(?:curl|wget)\b"""
+            r"""|(?:(?:\bsource|(?<![\w.])\.)\s+(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0)"""
+            r"""|(?<![\w.-])(?:(?:ba|z|da|k)?sh|fish)"""
+            r"""(?:\s+-\S+)*(?:\s+(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0))?)\s*<<<\s*(?:\\?["'])?\s*(?:\$\(|`)\s*(?:curl|wget)\b"""
             r"""[^)`\n]*[)`]"""
             r"""|(?:\b(?:python[23]?|node|perl)|(?<![\w-])(?:ba|z|da|k)?sh|\bsource|(?<![\w.])\.)"""
             r"""(?:\s+-\S+)*\s+(?:<\s*)?<\(\s*(?:curl|wget)\b"""
@@ -427,8 +441,11 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
             r"""|(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(+\s*"""
             r"""(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod"""
             r"""|New-Object\s+(?:System\.)?Net\.WebClient\s*\)\s*\.\s*DownloadString)\b[^)\n]*\)"""
+            r"""|(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(*\s*\$\w+\s*\.\s*"""
+            r"""DownloadString\s*\([^)\n]*\)"""
             r"""|\$(?P<psvar>\w+)\s*=\s*[^\n;]*?\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod"""
-            r"""|DownloadString)\b[^\n;]*;\s*(?:iex|Invoke-Expression)\s*\(?\s*\$(?P=psvar)\b)""",
+            r"""|DownloadString)\b[^\n;]*;[^\n]*?(?:\b(?:iex|Invoke-Expression)"""
+            r"""|\[scriptblock\]::Create)\s*\(?\s*\$(?P=psvar)\b)""",
         ),
         "critical",
     ),

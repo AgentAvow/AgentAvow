@@ -80,6 +80,11 @@ MAKEFILE = (".PHONY: ext docs\n\next:\n\t@echo building\n\tcd ext && npm test\n\
             "docs:\n\tmkdir -p site && cp README.md site/\n")
 MAKEFILE_SUBMAKE = "all:\n\t$(MAKE) -C ext test\n"
 EXT_MAKEFILE = "test:\n\tnpm test\n"
+# Round 5: recipe prefixes, another makefile name, and a folder variable.
+MAKEFILE_IGNORE_ERR = "ext:\n\t-cd ext && npm test\n"
+MAKEFILE_PREFIX_MIX = "ext:\n\t@+-cd ext && npm test\n"
+MAKEFILE_DIR_VAR = "D := ext\nE ?= ext\n\next:\n\tcd $(D) && npm test\n\tcd ${E} && npm test\n"
+DOCS_MK = "docs:\n\tmkdir -p site && cp README.md site/\n"
 
 CASES = {
     # control: a pretest in a sub-package npm never ships -> maintainer tooling
@@ -164,6 +169,20 @@ CASES = {
     # control: the Makefile target the hook runs calls no package manager
     "ctl_root_hook_make_docs": tree(NEUTRAL_TEST, root={
         "scripts": {"prepare": "make docs"}}, extra={"Makefile": MAKEFILE}),
+    # review round 5: recipe-line prefixes, `-f` / `--file=`, and a folder variable
+    "root_hook_make_ignore_error_prefix": tree(NEUTRAL_TEST, root={
+        "scripts": {"prepare": "make ext"}}, extra={"Makefile": MAKEFILE_IGNORE_ERR}),
+    "root_hook_make_mixed_prefixes": tree(NEUTRAL_TEST, root={
+        "scripts": {"prepare": "make ext"}}, extra={"Makefile": MAKEFILE_PREFIX_MIX}),
+    "root_hook_make_f_other_file": tree(NEUTRAL_TEST, root={
+        "scripts": {"prepare": "make -f build.mk ext"}}, extra={"build.mk": MAKEFILE}),
+    "root_hook_make_file_eq_other_file": tree(NEUTRAL_TEST, root={
+        "scripts": {"prepare": "make --file=build.mk"}}, extra={"build.mk": MAKEFILE}),
+    "root_hook_make_dir_variable": tree(NEUTRAL_TEST, root={
+        "scripts": {"prepare": "make ext"}}, extra={"Makefile": MAKEFILE_DIR_VAR}),
+    # control: `-f` names a makefile whose target calls no package manager
+    "ctl_root_hook_make_f_docs": tree(NEUTRAL_TEST, root={
+        "scripts": {"prepare": "make -f docs.mk"}}, extra={"docs.mk": DOCS_MK}),
 }
 
 

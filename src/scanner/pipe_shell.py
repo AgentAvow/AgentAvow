@@ -188,10 +188,12 @@ def _sentence(line: str, start: int, end: int) -> tuple[str, str]:
 #   run it", "Be careful not to run … twice; run it once now", "Don't run … unless …,
 #   then run it", "… is unsafe, but just run it".
 # Round 3: a hedge turns it around too ("You hardly need to avoid …", "There is
-# nothing to avoid: …"); "no reason to avoid" is the plain "no".
+# nothing to avoid: …"); "no reason to avoid" is the plain "no". Round 4: "little /
+# few reason(s) to avoid" is the same hedge.
 _NEG_WORD_RE = re.compile(
     r"\b(?:not|no|never|cannot|(?:can|won|don|doesn|didn|needn|shouldn|mustn|wouldn|"
-    r"couldn|isn|aren)['’]?t|without|hardly|barely|scarcely|nothing)\b", re.IGNORECASE)
+    r"couldn|isn|aren)['’]?t|without|hardly|barely|scarcely|nothing|little|few)\b",
+    re.IGNORECASE)
 _CLAUSE_BREAK_RE = re.compile(r"[,;:]|\s[-–—]\s")
 _RUN_LATER_RE = re.compile(
     r"\b(?:run|execute|pipe)\s+(?:it|this|that|them|the\s+(?:command|script|installer))\b"
@@ -399,7 +401,9 @@ def _is_reserved_host(host: str) -> bool:
 
 def reserved_hosts_only(line: str, pattern: re.Pattern[str], file_path: str) -> bool:
     """Every pipe-to-shell match on ``line`` fetches from a reserved host (and from
-    nothing else): no variable, no extra URL, at least one host per match."""
+    nothing else): no variable, no extra URL, at least one host per match. Every
+    OTHER fetch on the line must qualify too: ``bash -c "$(curl <reserved>)$(curl
+    <real host>)"`` matches only at the first fetch but runs both."""
     any_match = False
     for m in pattern.finditer(line):
         any_match = True
@@ -413,7 +417,34 @@ def reserved_hosts_only(line: str, pattern: re.Pattern[str], file_path: str) -> 
             hosts = [h.replace("\\.", ".") for h in _HOSTISH_RE.findall(target)]
         if not hosts or not all(_is_reserved_host(h) for h in hosts):
             return False
-    return any_match
+    return any_match and _every_fetch_reserved(line)
+
+
+# The arguments of one fetch: up to the end of its command or substitution.
+_FETCH_ARGS_END_RE = re.compile(r"""[)`|;&\n]""")
+
+
+def _every_fetch_reserved(line: str) -> bool:
+    """Each curl / wget / PowerShell fetch on ``line`` names only reserved hosts (a
+    fetch with no target at all, ``curl --version``, names none)."""
+    for tm in _TOOL_RE.finditer(line):
+        rest = line[tm.end():].lstrip()
+        if rest.startswith("("):
+            rest = rest[1:]
+        end = _FETCH_ARGS_END_RE.search(rest)
+        args = rest if end is None else rest[:end.start()]
+        urls = _URL_RE.findall(args)
+        if urls:
+            hosts = [hm.group(1) for u in urls if (hm := _HOST_IN_URL_RE.match(u))]
+            if len(hosts) != len(urls):
+                return False
+        elif _VAR_RE.search(args):
+            return False
+        else:
+            hosts = [h.replace("\\.", ".") for h in _HOSTISH_RE.findall(args)]
+        if not all(_is_reserved_host(h) for h in hosts):
+            return False
+    return True
 
 
 def why(cls: str | None) -> str:
@@ -438,7 +469,11 @@ _PS_ASSIGN_RE = re.compile(
     r"""\$(\w+)\s*=\s*([^\n;]*)""")
 _PS_DOWNLOAD_RE = re.compile(
     r"""\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b""", re.IGNORECASE)
-_PS_RUN_VAR_RE = re.compile(r"""\b(?:iex|Invoke-Expression)\s*\(?\s*\$(\w+)\b""", re.IGNORECASE)
+# `iex $c`, `Invoke-Expression ($c)`, `[scriptblock]::Create($c)` (also inside
+# `& (…)`); never `iex $w.DownloadString(…)`, a property call the pattern reads itself.
+_PS_RUN_VAR_RE = re.compile(
+    r"""(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(?\s*\$(\w+)\b(?!\s*\.)""",
+    re.IGNORECASE)
 
 
 def stored_downloads(lines: list[str]) -> dict[int, str]:
