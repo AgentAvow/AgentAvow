@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -93,6 +94,7 @@ _DRIFT_IGNORE_DIR_MARKERS = ("dist-info", "egg-info")
 _BUILD_OUTPUT_DIR_SEGMENTS = frozenset({
     "dist", "build", "_build", "es", "esm", "cjs", "umd", "out",
     "target", "bundle", "bundles", ".next", "__generated__", "generated",
+    "distribution",  # sindresorhus/* and others compile TypeScript into distribution/
 })
 _BUILD_OUTPUT_SUFFIXES = (
     ".min.js", ".min.css", ".map", ".js.map", ".css.map",
@@ -100,13 +102,95 @@ _BUILD_OUTPUT_SUFFIXES = (
 )
 
 
-def _is_expected_build_output(path: str) -> bool:
+def _is_fixed_build_output(path: str) -> bool:
     """True for a file a build step normally produces (compiled/bundled/generated),
     so its path-level difference from the git source is expected, not injection."""
     low = path.lower()
     if low.endswith(_BUILD_OUTPUT_SUFFIXES):
         return True
     return any(seg in _BUILD_OUTPUT_DIR_SEGMENTS for seg in Path(low).parts)
+
+
+_is_expected_build_output = _is_fixed_build_output
+
+
+# The repo's own committed tsconfig names where its TypeScript compiles to
+# (``compilerOptions.outDir``). Read from GIT, never from the published package: a
+# poisoned tarball controls its own package.json and could label an injected folder
+# as build output, but it cannot change what the repo committed.
+TSCONFIG_NAMES = ("tsconfig.json", "tsconfig.build.json")
+_OUTDIR_REFUSED = frozenset({"", ".", "src", "source", "lib", "node_modules", "test", "tests"})
+
+
+def _strip_jsonc(text: str) -> str:
+    """tsconfig is JSON with comments and trailing commas. Drop // and /* */ comments
+    outside strings, then trailing commas before } or ]."""
+    out: list[str] = []
+    i, n, in_str = 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+        elif c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            out.append(c)
+            i += 1
+    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+
+
+def tsconfig_out_dir(text: str | None) -> str | None:
+    """``compilerOptions.outDir`` from a tsconfig, normalised to a lowercase
+    repo-relative folder ("./distribution/" -> "distribution"). None when absent,
+    unparsable, absolute, escaping the repo, or a folder that is never build output."""
+    if not text:
+        return None
+    try:
+        doc = json.loads(_strip_jsonc(text))
+    except (ValueError, RecursionError):
+        return None
+    opts = doc.get("compilerOptions") if isinstance(doc, dict) else None
+    raw = opts.get("outDir") if isinstance(opts, dict) else None
+    if not isinstance(raw, str):
+        return None
+    d = raw.strip().replace("\\", "/")
+    if d.startswith("/") or ":" in d:  # absolute or a drive letter: not a repo folder
+        return None
+    while d.startswith("./"):
+        d = d[2:]
+    d = d.strip("/").lower()
+    if ".." in d.split("/") or d in _OUTDIR_REFUSED:
+        return None
+    return d
+
+
+def repo_declared_build_dirs(tsconfig_texts: dict[str, str | None],
+                             repo_paths: set[str] | None) -> frozenset[str]:
+    """Build-output folders the repo itself declares. A folder the repo also COMMITS
+    files under is refused: there an extra file in the package is not explained by
+    the build, so it must still be compared."""
+    committed = {p.lower() for p in (repo_paths or set())}
+    dirs = set()
+    for text in tsconfig_texts.values():
+        d = tsconfig_out_dir(text)
+        if d and not any(p.startswith(d + "/") for p in committed):
+            dirs.add(d)
+    return frozenset(dirs)
 
 
 # ---------------------------------------------------------------------------
@@ -1296,6 +1380,7 @@ def compute_drift(
     *,
     has_install_hook: bool,
     release_blob_shas: dict[str, str] | None = None,
+    build_dirs: frozenset[str] | None = None,
 ) -> tuple[dict, list]:
     """Diff the artifact tree against the repo. Returns ``(drift_summary, findings)``.
 
@@ -1313,8 +1398,18 @@ def compute_drift(
     git blob SHAs (no content fetch needed). Without it we fall back to the repo's
     DEFAULT BRANCH, which for an active repo has moved past the release — producing
     spurious "modifies/ships N files" drift that is really just release-vs-main skew.
+
+    ``build_dirs`` are build-output folders the repo declares in its committed
+    tsconfig (:func:`repo_declared_build_dirs`); files under them count as build
+    output, like the fixed folder list. Their content is still scanned.
     """
     from src.scanner.scan import Finding
+
+    declared = tuple(d + "/" for d in (build_dirs or ()))
+
+    def _is_expected_build_output(path: str) -> bool:  # the fixed list + repo-declared dirs
+        return _is_fixed_build_output(path) or (
+            bool(declared) and path.lower().startswith(declared))
 
     repo_paths = repo_paths or set()
     repo_text_hashes = repo_text_hashes or {}
@@ -1488,6 +1583,7 @@ async def scan_published_artifact(
     repo_paths: set[str] | None = None,
     repo_text_hashes: dict[str, str] | None = None,
     release_shas_resolver=None,
+    build_dirs: frozenset[str] | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> ArtifactScanResult:
     """Fetch → verify → unpack → scan → drift the published artifact. **Fail-open.**
@@ -1524,7 +1620,7 @@ async def scan_published_artifact(
                 release_blob_shas = None
         drift, drift_findings = compute_drift(
             fetched, repo_paths, repo_text_hashes, has_install_hook=has_hook,
-            release_blob_shas=release_blob_shas,
+            release_blob_shas=release_blob_shas, build_dirs=build_dirs,
         )
         findings.extend(drift_findings)
 

@@ -8748,11 +8748,16 @@ async def _maybe_scan_artifact(
         async def _resolve_release_shas(v: str):
             return await _release_tree_shas(owner, repo, v, token)
 
+        # Where the repo's TypeScript compiles to, from its own committed tsconfig
+        # (never from the package, which a poisoned release controls).
+        build_dirs = await _repo_build_dirs(owner, repo, tree, token, ref, repo_paths)
+
         art = await scan_published_artifact(
             ecosystem, name, version,
             repo_paths=repo_paths,
             repo_text_hashes=repo_text_hashes,
             release_shas_resolver=_resolve_release_shas,
+            build_dirs=build_dirs,
         )
     except Exception:
         logger.warning("Artifact scan wiring failed for %s/%s — repo-only stands",
@@ -8800,6 +8805,32 @@ async def _maybe_scan_artifact(
     if art.registry_snapshot:
         snaps["registry"] = art.registry_snapshot
     result.coverage["db_snapshots"] = snaps
+
+
+async def _repo_build_dirs(
+    owner: str, repo: str, tree: list[dict], token: str | None, ref: str | None,
+    repo_paths: set[str],
+) -> frozenset[str]:
+    """Build-output folders the repo declares in a root tsconfig it COMMITS
+    (``compilerOptions.outDir``). At most two small reads, only when such a file is in
+    the tree. Fail-open: any error means no declared folders, so nothing is exempted."""
+    from src.scanner.artifact_scan import TSCONFIG_NAMES, repo_declared_build_dirs
+
+    root = {it["path"].lower(): it["path"] for it in tree
+            if it.get("type") == "blob" and "/" not in it["path"]}
+    texts: dict[str, str | None] = {}
+    for nm in TSCONFIG_NAMES:
+        if nm in root:
+            try:
+                texts[nm] = await _fetch_file_content(owner, repo, root[nm], token, ref)
+            except Exception:  # noqa: BLE001 — fail-open
+                texts[nm] = None
+    if not texts:
+        return frozenset()
+    try:
+        return repo_declared_build_dirs(texts, repo_paths)
+    except Exception:  # noqa: BLE001 — fail-open
+        return frozenset()
 
 
 async def _accurate_artifact_coord(
