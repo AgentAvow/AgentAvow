@@ -32,11 +32,12 @@ same set through ``GET /api/v1/public/scan-catalog/tool-pages``.
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -45,6 +46,7 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 
 from src.api import page_meta
 from src.api.rate_limit import rate_limit_reads
@@ -136,6 +138,20 @@ class Coord:
         return _path_key(self.path) or self.path
 
 
+def mcp_identity(endpoint: str) -> str | None:
+    """The endpoint's catalog identity (``src.ssrf.mcp_endpoint_identity``), WITHOUT
+    the SSRF check's DNS lookup: this path only reads the database, it never fetches
+    the endpoint. None for anything that isn't an https URL with a host."""
+    try:
+        from src.ssrf import mcp_endpoint_identity
+        p = urlsplit((endpoint or "").strip())
+        if p.scheme.lower() != "https" or not p.hostname:
+            return None
+        return mcp_endpoint_identity(p.geturl())
+    except Exception:  # noqa: BLE001 — a credential-looking path or a bad URL: no page
+        return None
+
+
 def mcp_host_label(endpoint: str) -> str:
     """Host plus path, as ``mcpHostLabel`` in Check.tsx."""
     try:
@@ -182,6 +198,9 @@ class ToolPage:
     # The other answer for the same repo: the skill on a repo page, the repo on a
     # skill page (owner decision 2026-12-04: the repo page leads).
     sibling: ToolPage | None = None
+    # A sandbox surface whose cached sandbox state can't be read: the stored answer may
+    # not be the one the React page shows (it folds in the sandbox run).
+    sandbox_unknown: bool = False
     gate_failures: list[str] = field(default_factory=list)
 
     @property
@@ -211,8 +230,10 @@ def gate(page: ToolPage) -> list[str]:
     """Why ``page`` must not be indexed; empty when it may be. Each entry is a short
     machine reason (also sent as the ``X-Tool-Page-Gate`` header for debugging)."""
     out: list[str] = []
-    if page.source != "live":
+    if page.source == "launch":
         out.append("launch-corpus")
+    elif page.source != "live":
+        out.append("no-stored-row")
     scanned = _aware(page.scanned_at)
     if scanned is None:
         out.append("no-scan-date")
@@ -224,6 +245,8 @@ def gate(page: ToolPage) -> list[str]:
         out.append("no-answer")
     elif not page.answer.final:
         out.append("answer-not-final")
+    if page.sandbox_unknown:
+        out.append("sandbox-state-unknown")
     items = (page.snapshot or {}).get("items") or []
     if (page.findings_count or 0) > 0 and not items:
         out.append("findings-not-stored")
@@ -267,7 +290,8 @@ def _answer_for(row: Any) -> Answer | None:
 async def _community_row(db: AsyncSession, coord: Coord) -> Any:
     from src.models import CommunityScan
 
-    q = select(CommunityScan).where(CommunityScan.surface == coord.surface)
+    q = (select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
+         .where(CommunityScan.surface == coord.surface))
     if coord.surface in ("github", "openclaw"):
         q = q.where(func.lower(CommunityScan.owner) == coord.owner.lower(),
                     func.lower(CommunityScan.repo) == coord.repo.lower())
@@ -292,17 +316,62 @@ def _corpus_row(coord: Coord) -> Any:
         return None
 
 
-async def _snapshot_for(row: Any, coord: Coord) -> dict | None:
-    snap = getattr(row, "page_snapshot", None)
+async def cached_scan(coord: Coord) -> dict | None:
+    """The cached static scan for ``coord`` (fresh, then the 7-day copy). Cache only."""
+    try:
+        from src.scanner.behavioral.trigger import cached_scan_data
+        data = await cached_scan_data(coord.surface, coord.owner, coord.repo)
+        if data is None and coord.surface == "mcp":
+            # GET /public/scan/mcp caches under a hash of the endpoint identity.
+            import hashlib
+
+            from src.api.public_scan_router import _get_cached, _get_stale_cached
+            key = "mcp_" + hashlib.sha256(coord.repo.encode()).hexdigest()[:22]
+            data = await _get_cached("mcp", key) or await _get_stale_cached("mcp", key)
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _snapshot_for(row: Any, data: dict | None) -> dict | None:
+    snap = getattr(row, "page_snapshot", None) if row is not None else None
     if isinstance(snap, dict):
         return snap
     # A row captured before t35: the Redis scan cache may still hold its findings.
-    try:
+    if data:
         from src.api.public_scan_router import page_snapshot
-        from src.scanner.behavioral.trigger import cached_scan_data
-        data = await cached_scan_data(coord.surface, coord.owner, coord.repo)
-        return page_snapshot(data) if data else None
-    except Exception:  # noqa: BLE001
+        return page_snapshot(data)
+    return None
+
+
+async def page_view(data: dict, coord: Coord) -> tuple[Answer, int | None]:
+    """The answer and score the React page shows for a cached scan: the cached sandbox
+    block folded in exactly as the API and ``_badge_view`` do (``_behavioral_peek``,
+    side-effect free: it never starts or queues a run)."""
+    from src.api.public_scan_router import (
+        _apply_behavioral_score,
+        _behavioral_peek,
+        _certified_mark,
+        _decide,
+    )
+    probe = dict(data)
+    if coord.surface == "openclaw":
+        probe.update(repo_full_name=f"{coord.owner}/{coord.repo}", surface_kind="skill")
+    block = await _behavioral_peek(probe, (coord.owner, coord.repo))
+    applied = _apply_behavioral_score(data, block) if block else dict(data)
+    marked = {**applied, "behavioral": block}
+    dec = _decide(marked)
+    ans = Answer(dec.decision, dec.reason, dec.final, bool(_certified_mark(marked, dec)))
+    score = applied.get("trust_score")
+    return ans, score if isinstance(score, int) else None
+
+
+def _parse_when(v: Any) -> datetime | None:
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        return _aware(datetime.fromisoformat(v.replace("Z", "+00:00")))
+    except ValueError:
         return None
 
 
@@ -317,14 +386,37 @@ async def _certified(row: Any, answer: Answer | None) -> bool:
         return False
 
 
+# The sandbox runs after the stored answer is written and nothing updates the row when
+# it finishes, so on these surfaces the page's answer comes from the cache-only view.
+SANDBOX_PAGE_SURFACES = ("npm", "pypi", "docker")
+# A cached scan older than its row by more than this is not the scan the row describes.
+_CACHE_SKEW = timedelta(hours=1)
+
+
 async def _page_from_row(row: Any, coord: Coord, *, with_snapshot: bool = True) -> ToolPage:
+    # The row's own casing is the page's canonical URL (/check/ACME/TOOL -> acme/tool).
+    coord = Coord(coord.surface, row.owner, row.repo)
     answer = _answer_for(row)
-    if answer is not None:
+    score = row.trust_score
+    data = await cached_scan(coord)
+    when = _parse_when((data or {}).get("scanned_at"))
+    if data is not None and when is not None and row.last_scanned_at is not None \
+            and when < _aware(row.last_scanned_at) - _CACHE_SKEW:
+        data = None
+    sandbox_unknown = False
+    if data is not None and row.trust_score is not None:
+        answer, view_score = await page_view(data, coord)
+        score = view_score if view_score is not None else row.trust_score
+    elif coord.surface in SANDBOX_PAGE_SURFACES:
+        sandbox_unknown = True
+        if answer is not None:
+            answer.certified = False
+    elif answer is not None:
         answer.certified = await _certified(row, answer)
     return ToolPage(
         coord=coord,
         source="live",
-        score=row.trust_score,
+        score=score,
         answer=answer,
         scanned_at=row.last_scanned_at,
         critical=row.critical,
@@ -332,11 +424,29 @@ async def _page_from_row(row: Any, coord: Coord, *, with_snapshot: bool = True) 
         findings_count=row.findings_count,
         adoption_count=getattr(row, "adoption_count", None),
         adoption_unit=getattr(row, "adoption_unit", None),
-        snapshot=await _snapshot_for(row, coord) if with_snapshot else None,
+        snapshot=_snapshot_for(row, data) if with_snapshot else None,
+        sandbox_unknown=sandbox_unknown,
+    )
+
+
+async def _page_from_cache(data: dict, coord: Coord) -> ToolPage:
+    """A tool scanned (and cached) with no stored row, e.g. a live MCP check: shown, never
+    indexed (``no-stored-row``)."""
+    answer, score = (await page_view(data, coord)) if data.get("trust_score") is not None \
+        else (None, None)
+    f = data.get("findings") if isinstance(data.get("findings"), dict) else {}
+    return ToolPage(
+        coord=coord, source="cache", score=score, answer=answer,
+        scanned_at=_parse_when(data.get("scanned_at")),
+        critical=f.get("critical"), high=f.get("high"), findings_count=f.get("total"),
+        snapshot=_snapshot_for(None, data),
     )
 
 
 def _page_from_corpus(row: Any, coord: Coord) -> ToolPage:
+    if coord.surface in ("github", "openclaw") and "/" in (row.full_name or ""):
+        owner, _, repo = row.full_name.partition("/")
+        coord = Coord(coord.surface, owner, repo)
     answer = None
     if row.trust_score is not None and row.decision:
         answer = Answer(row.decision, row.decision_reason or "", True,
@@ -364,11 +474,13 @@ async def load_page(db: AsyncSession, coord: Coord) -> ToolPage | None:
     row = await _community_row(db, coord)
     if row is not None:
         page = await _page_from_row(row, coord)
-    else:
-        corpus = _corpus_row(coord)
-        if corpus is None:
-            return None
+    elif (corpus := _corpus_row(coord)) is not None:
         page = _page_from_corpus(corpus, coord)
+    elif (data := await cached_scan(coord)) is not None:
+        page = await _page_from_cache(data, coord)
+    else:
+        return None
+    coord = page.coord
     if coord.surface in ("github", "openclaw"):
         other = Coord("openclaw" if coord.surface == "github" else "github",
                       coord.owner, coord.repo)
@@ -413,7 +525,31 @@ def _coord_of(row: Any) -> Coord:
     return Coord((row.surface or "github").lower(), row.owner, row.repo)
 
 
+_index_lock: tuple[Any, asyncio.Lock] | None = None
+
+
+def _lock() -> asyncio.Lock:
+    """One lock per event loop (tests run each case in a fresh loop)."""
+    global _index_lock
+    loop = asyncio.get_running_loop()
+    if _index_lock is None or _index_lock[0] is not loop:
+        _index_lock = (loop, asyncio.Lock())
+    return _index_lock[1]
+
+
 async def indexed_pages(db: AsyncSession, limit: int | None = None) -> list[IndexedPage]:
+    """``_indexed_pages`` behind the per-process cache; concurrent misses wait for one
+    build instead of each reading the table (stampede guard)."""
+    if limit is not None:
+        return await _indexed_pages(db, limit)
+    size = max(0, int(settings.tool_pages_sitemap_size))
+    if _index_cache is not None and _index_cache[0] > time.monotonic():
+        return _index_cache[1][:size]
+    async with _lock():
+        return await _indexed_pages(db, None)
+
+
+async def _indexed_pages(db: AsyncSession, limit: int | None = None) -> list[IndexedPage]:
     """The pages the sitemap lists: indexable (``gate``), priority pages first, then by
     adoption; one per tool (a repo's skill row yields to its repo row); a Do not connect
     page only once a person confirmed its finding. Cached per process for 10 minutes."""
@@ -425,7 +561,7 @@ async def indexed_pages(db: AsyncSession, limit: int | None = None) -> list[Inde
     from src.models import CommunityScan
 
     try:
-        base = select(CommunityScan).where(
+        base = select(CommunityScan).options(undefer(CommunityScan.page_snapshot)).where(
             CommunityScan.trust_score.is_not(None),
             CommunityScan.last_scanned_at >= min_scanned_at(),
             CommunityScan.surface.in_(("github", "openclaw", "mcp", *_PKG_SURFACES)),
@@ -478,7 +614,7 @@ async def indexed_pages(db: AsyncSession, limit: int | None = None) -> list[Inde
             k = coord.page_key
             if k not in confirmed or (confirmed[k] or "") != (page.answer.reason or ""):
                 continue
-        out.append(IndexedPage(coord.path, coord.short, coord.surface,
+        out.append(IndexedPage(page.coord.path, page.coord.short, page.coord.surface,
                                page.answer.decision if page.answer else "",
                                _aware(page.scanned_at) or min_scanned_at()))
     if limit is None:
@@ -820,13 +956,8 @@ async def skill_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) 
 async def mcp_page(endpoint: str = Query("", max_length=2048),
                    db: AsyncSession = Depends(get_db)) -> HTMLResponse:
     """/check/mcp?endpoint=<url> for crawlers, from the stored result."""
-    coord = None
-    try:
-        from src.ssrf import mcp_endpoint_identity, validate_url_https
-        url = mcp_endpoint_identity(validate_url_https(endpoint, field_name="endpoint"))
-        coord = Coord("mcp", "mcp", url)
-    except Exception:  # noqa: BLE001 — an unusable endpoint has no page
-        coord = None
+    url = mcp_identity(endpoint)
+    coord = Coord("mcp", "mcp", url) if url else None
     return await _respond(db, coord, "/check/mcp")
 
 
@@ -850,7 +981,6 @@ class ToolPageLink(BaseModel):
     path: str
     name: str
     surface: str
-    decision: str
 
 
 class ToolPageLinks(BaseModel):
@@ -861,10 +991,10 @@ class ToolPageLinks(BaseModel):
                  dependencies=[Depends(rate_limit_reads)])
 async def tool_page_links(db: AsyncSession = Depends(get_db)) -> ToolPageLinks:
     """The checked tools whose result pages are listed for search engines (the same set
-    as /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name,
-    its kind and its answer (``safe`` | ``review`` | ``do_not_connect``)."""
+    as /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name
+    and its kind. No answers: this list is baked into the static /browse page."""
     pages = await indexed_pages(db)
     return ToolPageLinks(pages=[
-        ToolPageLink(path=p.path, name=p.name, surface=p.surface, decision=p.decision)
+        ToolPageLink(path=p.path, name=p.name, surface=p.surface)
         for p in pages
     ])

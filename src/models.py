@@ -21,7 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import deferred, relationship
 from sqlalchemy.sql import func
 
 from src.database import Base
@@ -2618,8 +2618,9 @@ class CommunityScan(Base):
     # What the server-rendered tool page shows (src/api/tool_pages_router.py): the
     # one-line description, the top findings with file and line (never a code snippet)
     # and the file count, kept with the score so the page outlives the Redis scan cache.
-    # Null on rows captured before t35; filled on the next scan.
-    page_snapshot = Column(JSONB, nullable=True)
+    # Null on rows captured before t35; filled on the next scan. Deferred: Browse reads
+    # every row each minute and must not load this; the tool page undefers it.
+    page_snapshot = deferred(Column(JSONB(none_as_null=True), nullable=True))
     first_scanned_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_scanned_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

@@ -16510,10 +16510,6 @@
       },
       "ToolPageLink": {
         "properties": {
-          "decision": {
-            "title": "Decision",
-            "type": "string"
-          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -16530,8 +16526,7 @@
         "required": [
           "path",
           "name",
-          "surface",
-          "decision"
+          "surface"
         ],
         "title": "ToolPageLink",
         "type": "object"
@@ -55069,7 +55064,7 @@
     },
     "/api/v1/public/scan-catalog/tool-pages": {
       "get": {
-        "description": "The checked tools whose result pages are listed for search engines (the same set\nas /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name,\nits kind and its answer (``safe`` | ``review`` | ``do_not_connect``).",
+        "description": "The checked tools whose result pages are listed for search engines (the same set\nas /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name\nand its kind. No answers: this list is baked into the static /browse page.",
         "operationId": "tool_page_links_api_v1_public_scan_catalog_tool_pages_get",
         "responses": {
           "200": {
