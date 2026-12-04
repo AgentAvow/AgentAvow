@@ -16,7 +16,8 @@ anything: no decision, no message. Only a summary of each event is kept (see
 agentavow_activity_redact.py), never prompts, assistant messages or tool output.
 
 The storage layer: one append-only JSON Lines file per session with a SHA-256 hash
-chain (tamper evidence), a per-session state file guarded by an flock, size caps and
+chain (catches accidental or hand edits; an agent with a shell can recompute it,
+so it is not proof against a determined agent), a per-session state file guarded by an flock, size caps and
 30-day cleanup. Standard library only.
 
 Fail-open: ``main`` and ``append_event`` never raise. A full disk, a read-only folder

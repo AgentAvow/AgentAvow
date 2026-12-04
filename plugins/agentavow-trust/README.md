@@ -308,6 +308,15 @@ session's timeline), `--rule <id>` and `--export` (the raw JSON lines). Times ar
 line byte for byte as stored, oldest first, with all sessions mixed together. The report
 checks each session's log for changed or cut lines; an exported copy is not checked.
 
+What that check catches and what it doesn't: each line carries a plain SHA-256 hash of
+the line before it, with no secret key. So the report flags a line that was edited by hand
+or damaged by accident. It can't stop a determined agent with shell access, which can
+rewrite a session from any line and recompute every hash, cut lines off the end, or delete
+a session file without the report flagging it. The `!` view keeps the model out of what
+you read; it doesn't protect the file itself. Redaction works by matching patterns, so an
+unusual secret typed into a command (an `Authorization` header, `PGPASSWORD=...`, a key
+in a URL query) can still end up in the log. Treat the folder as sensitive.
+
 ## What the hook reads and what leaves your machine
 
 What leaves your machine: the server URL or package name being checked, and a random
