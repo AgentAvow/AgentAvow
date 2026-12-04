@@ -37,6 +37,7 @@ Findings are plain dicts mapped to ``Finding`` by :func:`to_findings`, as in
 from __future__ import annotations
 
 import ast
+import logging
 import re
 import sys
 import warnings
@@ -46,6 +47,14 @@ from pathlib import PurePosixPath
 from src.scanner import install_signals
 
 RULE = "split_loader_exec"
+logger = logging.getLogger(__name__)
+# Coverage-gap key for a file this module could not finish (shared with the repo scan's
+# per-file engine errors; verdict notes it as "could not be scanned").
+GAP_KEY = "scan_errors"
+# Expression nesting ``taint`` follows before it stops and marks the scope truncated.
+# Real loaders nest a handful of levels; a 5,000-term ``a + a + ...`` parses fine but
+# would exhaust the interpreter stack (#544 review).
+_MAX_DEPTH = 100
 NAME = "Code from another package or a shipped data file decoded and run"
 
 # Taint labels.
@@ -117,13 +126,27 @@ class _Analyzer:
         self.xpkg_names = xpkg_names     # local name -> other package it came from
         self.env: dict[str, set[str]] = {}
         self.hits: list[tuple[ast.AST, str, set[str]]] = []
+        self.truncated = False           # an expression deeper than _MAX_DEPTH
+        self._depth = 0
 
     # -- helpers ------------------------------------------------------------------
     def _is_other(self, modname: str) -> bool:
         top = modname.split(".")[0]
         return bool(top) and top not in self.own and top not in _STDLIB
 
-    def taint(self, node: ast.AST | None) -> set[str]:  # noqa: C901 - one dispatch
+    def taint(self, node: ast.AST | None) -> set[str]:
+        """Taint labels of ``node``. Bounded: past ``_MAX_DEPTH`` nested expressions the
+        rest reads untainted and the scope is marked ``truncated`` (a coverage gap)."""
+        if self._depth >= _MAX_DEPTH:
+            self.truncated = True
+            return set()
+        self._depth += 1
+        try:
+            return self._taint(node)
+        finally:
+            self._depth -= 1
+
+    def _taint(self, node: ast.AST | None) -> set[str]:  # noqa: C901 - one dispatch
         if node is None:
             return set()
         if isinstance(node, ast.Constant):
@@ -374,9 +397,12 @@ _FALLBACK_RE = re.compile(
 
 
 def detect_split_loader_exec(source: str, file_path: str,
-                             shipped: set[str] | None = None) -> list[dict]:
+                             shipped: set[str] | None = None,
+                             gaps: dict | None = None) -> list[dict]:
     """``split_loader_exec`` findings for one shipped Python (or ``.pth``) file.
-    ``shipped`` is :func:`shipped_packages` of the artifact."""
+    ``shipped`` is :func:`shipped_packages` of the artifact. When an expression is too
+    deep to follow in full, ``gaps[GAP_KEY]`` is bumped (the findings found so far are
+    still returned)."""
     name = PurePosixPath(file_path).name.lower()
     is_pth = name.endswith(".pth")
     if is_pth:
@@ -402,11 +428,13 @@ def detect_split_loader_exec(source: str, file_path: str,
     findings: list[dict] = []
     seen: set[int] = set()
     module_env: dict[str, set[str]] = {}
+    truncated = False
     for body, at_import in _scopes(tree):
         a = _Analyzer(own, xpkg)
         if not at_import:
             a.env = {k: set(v) for k, v in module_env.items()}
         a.run(body)
+        truncated = truncated or a.truncated
         if at_import:
             module_env = a.env
         for node, kind, _t in a.hits:
@@ -419,6 +447,8 @@ def detect_split_loader_exec(source: str, file_path: str,
                    else (reason or "") if reason else "")
             findings.append(_hit(file_path, ln, _line(source, ln),
                                  "critical" if critical else "high", kind, why))
+    if truncated and gaps is not None:
+        gaps[GAP_KEY] = int(gaps.get(GAP_KEY) or 0) + 1
     return findings
 
 
@@ -446,12 +476,23 @@ def to_findings(hits: list[dict]) -> list:
     ) for h in hits]
 
 
-def scan_files(files: dict[str, str]) -> list:
-    """Findings for every shipped ``.py`` / ``.pth`` file in ``files`` (path -> text)."""
+def scan_files(files: dict[str, str], gaps: dict | None = None) -> list:
+    """Findings for every shipped ``.py`` / ``.pth`` file in ``files`` (path -> text).
+
+    Fail-open per file: a file the analysis raises on (``RecursionError`` included) or
+    cannot follow in full is counted in ``gaps[GAP_KEY]`` and the scan moves on, so one
+    unusual file never stops the artifact scan or hides a sibling's finding."""
     out: list = []
     shipped = shipped_packages(files)
     for path, text in files.items():
         if not text or not path.endswith((".py", ".pth")):
             continue
-        out.extend(to_findings(detect_split_loader_exec(text, path, shipped)))
+        try:
+            hits = detect_split_loader_exec(text, path, shipped, gaps=gaps)
+        except Exception:  # noqa: BLE001 - RecursionError is an Exception; never BaseException
+            logger.warning("split_loader_exec: could not scan %s", path, exc_info=True)
+            if gaps is not None:
+                gaps[GAP_KEY] = int(gaps.get(GAP_KEY) or 0) + 1
+            continue
+        out.extend(to_findings(hits))
     return out

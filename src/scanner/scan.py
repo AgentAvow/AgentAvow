@@ -9549,7 +9549,9 @@ def apply_artifact_scan(result: ScanResult, eco: str, fetched) -> None:
     from src.scanner.coverage import SCAN_DEPTH_ARTIFACT, build_coverage
 
     oversized: list[str] = []
-    findings, files_scanned, has_hook = scan_artifact_files(fetched, oversized_out=oversized)
+    detector_gaps: dict = {}
+    findings, files_scanned, has_hook = scan_artifact_files(
+        fetched, oversized_out=oversized, gaps_out=detector_gaps)
     # npm / PyPI: text that matches an attack pattern in detection data, a prebuilt web
     # bundle or a non-tool prompt template is not the package running it (no-op for
     # other ecosystems).
@@ -9605,6 +9607,9 @@ def apply_artifact_scan(result: ScanResult, eco: str, fetched) -> None:
         if extra:
             gaps["oversized_files"] = int(gaps.get("oversized_files") or 0) + extra
     _fold_fetch_gaps(gaps, eco, fetched)
+    # Files a per-file detector raised on and skipped (fail-open; ``scan_errors``).
+    for k, v in detector_gaps.items():
+        gaps[k] = int(gaps.get(k) or 0) + int(v or 0)
     # Python bytecode in an sdist (never read): medium + the gap. Wheels and images are
     # not graded (bytecode is normal there).
     from src.scanner.bytecode import artifact_bytecode
