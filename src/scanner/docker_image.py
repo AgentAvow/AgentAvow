@@ -31,8 +31,10 @@ import json
 import logging
 import posixpath
 import re
+import shlex
 import time
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import httpx
@@ -556,18 +558,89 @@ async def analyze_image_provenance(image: dict, *, display: str, client: httpx.A
 # advisory on it reads like an npm / PyPI package's own advisory (Review, or Do not
 # connect at CVSS 9.0+), where the inventory's OSV check above only ever adds
 # dependency-class findings. It is found from what the image contains and runs (the
-# OCI config's Entrypoint + Cmd, the app's package.json, the installed inventory), never
-# from labels. Finding nothing leaves the scan exactly as it was.
+# OCI config's Entrypoint + Cmd, the app's package.json / pyproject.toml, the installed
+# inventory). Rules:
+#
+# * A launcher, package manager, runtime or framework is never the server (``_DENY``):
+#   ``npm start``, ``uvicorn app:app`` or ``fastmcp run x.py`` must not put npm's,
+#   uvicorn's or fastmcp's advisories on the server. Flags that take a value are
+#   skipped with their value. ``fastmcp run x.py`` / ``python x.py`` resolve to the
+#   script's own package when it has one, else nothing.
+# * Origin decides how a version is read. A **registry** release (npm: installed under
+#   node_modules with registry-download evidence; PyPI: a dist-info with no
+#   direct_url.json, or one naming a files.pythonhosted.org archive) is read by version,
+#   exactly like a package scan. A **source** build (the app's own package.json /
+#   pyproject, or a dist-info installed from a local directory or VCS) is NOT read by
+#   version, since a source tree's version field need not match any release: see the
+#   date rule in ``scan._apply_image_own_package_advisories``. Private packages and
+#   placeholder versions (``0.0.0*``, ``*-development``) are never looked up.
+# * Exactly one package, or none. Anything ambiguous resolves to nothing, which leaves
+#   the scan as it was.
 
-_MAX_OWN = 3
-_NODE_BINS = frozenset({"node", "nodejs", "bun", "deno"})
+_DENY = frozenset({
+    "npm", "npx", "node", "nodejs", "pnpm", "pnpx", "yarn", "corepack", "bun", "bunx",
+    "deno", "python", "python3", "pip", "pip3", "pipx", "uv", "uvx", "poetry", "pdm",
+    "hatch", "fastmcp", "mcp", "uvicorn", "gunicorn", "hypercorn", "granian", "daphne",
+    "supergateway", "mcp-proxy", "mcpo", "tini", "dumb-init", "sh", "bash", "ash",
+    "dash", "zsh", "env", "exec", "su-exec", "gosu", "tsx", "ts-node", "nodemon", "pm2",
+})
+_NODE_BINS = frozenset({"node", "nodejs"})
 _PY_BINS_RE = re.compile(r"^python(?:\d+(?:\.\d+)?)?$")
-_ENTRY_WRAPPERS = frozenset({"docker-entrypoint.sh", "tini", "dumb-init", "--"})
-_CONSOLE_IMPORT_RE = re.compile(r"^\s*from\s+([A-Za-z_][\w.]*)\s+import\b", re.MULTILINE)
+_SHELLS = frozenset({"sh", "bash", "ash", "dash", "zsh"})
+_ENTRY_WRAPPERS = frozenset({"docker-entrypoint.sh", "tini", "dumb-init", "--", "env"})
+_SHELL_META_RE = re.compile(r"[|;&<>`$()\n]")
+_PLACEHOLDER_VER_RE = re.compile(r"^0\.0\.0(?:$|[-+.])|development|semantically-released",
+                                 re.IGNORECASE)
+_SEMVER_EXACT_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+_GH_SLUG_RE = re.compile(
+    r"github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/#?]|$)", re.IGNORECASE)
+_NODE_VALUE_FLAGS = frozenset({"-r", "--require", "--import", "--loader",
+                               "--experimental-loader", "--env-file", "-C", "--conditions",
+                               "--input-type", "--title", "--stack-size"})
+_PY_VALUE_FLAGS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+_UV_RUN_VALUE_FLAGS = frozenset({"--with", "--with-editable", "--with-requirements",
+                                 "--directory", "--project", "--from", "--python", "-p",
+                                 "--env-file", "--extra", "--group", "--package", "--index",
+                                 "--default-index", "--index-url", "--extra-index-url",
+                                 "-w", "--only-group", "--no-group"})
+_UVX_VALUE_FLAGS = frozenset({"--from", "--with", "--with-editable", "--with-requirements",
+                              "--python", "-p", "--index", "--index-url",
+                              "--extra-index-url", "--default-index", "--env-file"})
+_NPX_VALUE_FLAGS = frozenset({"-p", "--package", "-c", "--call", "--registry",
+                              "--userconfig", "--cache"})
+_WRAPPER_VALUE_FLAGS = frozenset({"-e", "-p", "-l", "-u", "-g"})   # tini / dumb-init
+
+
+@dataclass(frozen=True)
+class OwnPackage:
+    """The server package an image runs. ``origin`` is ``registry`` (read by version)
+    or ``source`` (read by the date rule, with ``repo`` the GitHub slug its own
+    metadata names, or None)."""
+
+    surface: str     # npm | pypi
+    name: str
+    version: str
+    origin: str
+    repo: str | None = None
 
 
 def _norm_py(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _strip_wrappers(argv: list[str]) -> list[str]:
+    while argv:
+        base = posixpath.basename(argv[0])
+        if base not in _ENTRY_WRAPPERS:
+            break
+        argv = argv[1:]
+        if base in ("tini", "dumb-init"):
+            while argv and argv[0].startswith("-") and argv[0] != "--":
+                argv = argv[2:] if argv[0] in _WRAPPER_VALUE_FLAGS else argv[1:]
+        elif base == "env":
+            while argv and (argv[0].startswith("-") or "=" in argv[0]):
+                argv = argv[1:]
+    return argv
 
 
 def _argv(config: dict) -> list[str]:
@@ -576,15 +649,45 @@ def _argv(config: dict) -> list[str]:
         v = config.get(key)
         if isinstance(v, list):
             out.extend(str(x) for x in v if isinstance(x, str))
-    while out and posixpath.basename(out[0]) in _ENTRY_WRAPPERS:
-        out = out[1:]
+    out = _strip_wrappers(out)
+    # Docker's shell form (`CMD node dist/index.js`) is `/bin/sh -c "<string>"`: a
+    # single simple command is split; anything with shell syntax is left alone.
+    if out and posixpath.basename(out[0]) in _SHELLS and out[1:2] == ["-c"] and len(out) >= 3:
+        cmd = out[2]
+        if _SHELL_META_RE.search(cmd):
+            return []
+        try:
+            toks = shlex.split(cmd)
+        except ValueError:
+            return []
+        if toks[:1] == ["exec"]:
+            toks = toks[1:]
+        out = _strip_wrappers(toks)
     return out
 
 
-def _first_operand(args: list[str]) -> str | None:
-    for a in args:
-        if a and not a.startswith("-"):
-            return a
+def _operand(args: list[str], value_flags: frozenset) -> tuple[str | None, list[str]]:
+    """The first operand, skipping flags (and the value of a flag that takes one), and
+    the arguments after it."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return (args[i + 1], args[i + 2:]) if i + 1 < len(args) else (None, [])
+        if a.startswith("-"):
+            i += 2 if (a in value_flags and "=" not in a) else 1
+            continue
+        return a, args[i + 1:]
+    return None, []
+
+
+def _flag_value(args: list[str], names: tuple) -> str | None:
+    for i, a in enumerate(args):
+        for n in names:
+            if a == n and i + 1 < len(args):
+                return args[i + 1]
+            if a.startswith(n + "="):
+                return a.split("=", 1)[1]
     return None
 
 
@@ -595,45 +698,94 @@ def _image_path(path: str, workdir: str) -> str:
 
 def _file_text(files: dict, path: str) -> str | None:
     f = files.get(path)
-    if f is None:
-        return None
-    text = getattr(f, "text", None)
+    text = getattr(f, "text", None) if f is not None else None
     return text if isinstance(text, str) else None
 
 
-def _npm_manifest_above(files: dict, script: str) -> tuple[str, str] | None:
-    """name + version of the nearest package.json above ``script`` (outside
-    node_modules), as the image holds it."""
+def _slug(*urls) -> str | None:
+    for u in urls:
+        if isinstance(u, dict):
+            u = u.get("url")
+        if isinstance(u, str):
+            m = _GH_SLUG_RE.search(u)
+            if m:
+                return f"{m.group(1)}/{m.group(2)}"
+    return None
+
+
+def _placeholder(version: str) -> bool:
+    return bool(_PLACEHOLDER_VER_RE.search(version or ""))
+
+
+def _npm_app_package(files: dict, script: str) -> OwnPackage | None:
+    """The nearest package.json above ``script`` (outside node_modules) that names a
+    package: a source build of the app."""
     d = posixpath.dirname(script)
     while True:
         pj = posixpath.join(d, "package.json") if d else "package.json"
-        if "node_modules/" not in pj:
-            text = _file_text(files, pj)
-            if text is not None:
-                try:
-                    doc = json.loads(text)
-                except ValueError:
-                    return None
-                name, ver = (doc.get("name"), doc.get("version")) if isinstance(doc, dict) \
-                    else (None, None)
-                if isinstance(name, str) and isinstance(ver, str) and name and ver:
-                    return name, ver
+        text = _file_text(files, pj)
+        if text is not None:
+            try:
+                doc = json.loads(text)
+            except ValueError:
                 return None
+            if isinstance(doc, dict) and isinstance(doc.get("name"), str) and doc["name"]:
+                ver = doc.get("version")
+                if doc.get("private") is True or not isinstance(ver, str) or not ver \
+                        or _placeholder(ver):
+                    return None
+                return OwnPackage("npm", doc["name"], ver, "source", _slug(
+                    doc.get("repository"), doc.get("bugs"), doc.get("homepage")))
+            # A package.json without a name (`{"type": "module"}`): keep looking up.
         if not d:
             return None
         d = posixpath.dirname(d)
 
 
-def _npm_spec(spec: str) -> tuple[str, str | None]:
-    at = spec.rfind("@")
-    if at > 0:
-        return spec[:at], spec[at + 1:] or None
-    return spec, None
+def _py_app_package(files: dict, script: str) -> OwnPackage | None:
+    """The nearest pyproject.toml above ``script`` with a [project] name and version."""
+    import tomllib
+
+    d = posixpath.dirname(script)
+    while True:
+        pp = posixpath.join(d, "pyproject.toml") if d else "pyproject.toml"
+        text = _file_text(files, pp)
+        if text is not None:
+            try:
+                proj = tomllib.loads(text).get("project") or {}
+            except (tomllib.TOMLDecodeError, AttributeError):
+                return None
+            name, ver = proj.get("name"), proj.get("version")
+            if not (isinstance(name, str) and isinstance(ver, str) and name and ver) \
+                    or _placeholder(ver):
+                return None
+            urls = proj.get("urls") if isinstance(proj.get("urls"), dict) else {}
+            return OwnPackage("pypi", name, ver, "source", _slug(*urls.values()))
+        if not d:
+            return None
+        d = posixpath.dirname(d)
 
 
-def own_packages(fetched) -> list[tuple[str, str, str]]:
-    """``(surface, name, version)`` of the server package(s) the image runs: ``npm`` or
-    ``pypi``. Empty when the entrypoint can't be tied to an installed package."""
+def _from_inventory(p: ImagePackage) -> OwnPackage | None:
+    if p.name in _DENY or _placeholder(p.version):
+        return None
+    surface = "npm" if p.ecosystem == "npm" else "pypi"
+    if p.registry is True:
+        return OwnPackage(surface, p.name, p.version, "registry")
+    if p.ecosystem == "PyPI" and p.registry is False:
+        # Installed from a local directory / VCS: a source build.
+        return OwnPackage(surface, p.name, p.version, "source", _slug(*p.urls))
+    return None     # npm without registry evidence: not read
+
+
+def _one(found: list) -> list:
+    """Exactly one package (by ecosystem + name + version), or nothing."""
+    uniq = list(dict.fromkeys(f for f in found if f is not None))
+    return uniq if len(uniq) == 1 else []
+
+
+def own_packages(fetched) -> list[OwnPackage]:
+    """The server package the image runs, as a one-element list, or ``[]``."""
     image = getattr(fetched, "image", None)
     manifest = (getattr(fetched, "packaged_manifest", None) or {}).get("docker") or {}
     config = manifest.get("config") or {}
@@ -644,77 +796,360 @@ def own_packages(fetched) -> list[tuple[str, str, str]]:
     pkgs = [p for p in (image.get("packages") or [])
             if isinstance(p, ImagePackage) and p.kind == "lang"]
     npm = [p for p in pkgs if p.ecosystem == "npm"]
-    pypi = {_norm_py(p.name): p for p in pkgs if p.ecosystem == "PyPI"}
+    pypi = [p for p in pkgs if p.ecosystem == "PyPI"]
     argv = _argv(config)
     if not argv:
         return []
+
+    def node_script(script: str, wd: str) -> list:
+        path = _image_path(script, wd)
+        if "node_modules/" in path:
+            tail = path.rsplit("node_modules/", 1)[1].split("/")
+            name = "/".join(tail[:2]) if tail[0].startswith("@") else tail[0]
+            pdir = path[:path.rindex("node_modules/") + len("node_modules/")] + name
+            return _one([_from_inventory(p) for p in npm if p.path == pdir])
+        return _one([_npm_app_package(files, path)])
+
+    def py_module(mod: str) -> list:
+        top = _norm_py(mod.split(".", 1)[0].split(":", 1)[0])
+        return _one([_from_inventory(p) for p in pypi if _norm_py(p.name) == top])
+
+    def py_script(script: str, wd: str) -> list:
+        path = _image_path(script.split(":", 1)[0], wd)
+        m = re.search(r"(?:site|dist)-packages/([A-Za-z0-9_]+)", path)
+        if m:
+            return py_module(m.group(1))
+        return _one([_py_app_package(files, path)])
+
+    def python(args: list[str], wd: str) -> list:
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "-m":
+                return py_module(args[i + 1]) if i + 1 < len(args) else []
+            if a == "-c":
+                return []
+            if a.startswith("-"):
+                i += 2 if a in _PY_VALUE_FLAGS else 1
+                continue
+            return py_script(a, wd)
+        return []
+
+    def by_bin(binname: str) -> list:
+        if binname in _DENY:
+            return []
+        hits = [p for p in pkgs if binname in p.bins]
+        if not hits:   # bins unknown: a console script / bin named like its package
+            hits = [p for p in pypi if _norm_py(p.name) == _norm_py(binname)] + \
+                   [p for p in npm if p.name.rsplit("/", 1)[-1] == binname]
+        return _one([_from_inventory(p) for p in hits])
+
+    def framework(args: list[str], wd: str) -> list:
+        if args[:1] not in (["run"], ["dev"]):
+            return []
+        script, _ = _operand(args[1:], frozenset({"--transport", "-t", "--host", "--port",
+                                                  "--log-level", "--with", "--path"}))
+        return py_script(script, wd) if script and ".py" in script else []
+
     exe, rest = posixpath.basename(argv[0]), argv[1:]
-    out: list[tuple[str, str, str]] = []
-
-    def add(surface: str, name: str, version: str | None) -> None:
-        if name and version and (surface, name, version) not in out:
-            out.append((surface, name, version))
-
-    def by_npm_name(name: str, version: str | None = None) -> None:
-        for p in npm:
-            if p.name == name and (version is None or p.version == version):
-                add("npm", p.name, p.version)
-
-    def by_bin(binname: str) -> None:
-        # A console script / npm bin named like its package (mcp-server-git).
-        hit = pypi.get(_norm_py(binname))
-        if hit is not None:
-            add("pypi", hit.name, hit.version)
-        for p in npm:
-            if p.name.rsplit("/", 1)[-1] == binname:
-                add("npm", p.name, p.version)
-        # A Python console script: the module it imports names the distribution.
-        for d in ("usr/local/bin", "usr/bin", "bin", posixpath.join(workdir.lstrip("/"),
-                  ".venv/bin")):
-            text = _file_text(files, posixpath.join(d, binname))
-            if text:
-                for mod in _CONSOLE_IMPORT_RE.findall(text):
-                    hit = pypi.get(_norm_py(mod.split(".", 1)[0]))
-                    if hit is not None:
-                        add("pypi", hit.name, hit.version)
-                break
-
     if exe in _NODE_BINS:
-        script = _first_operand(rest)
-        if script:
-            path = _image_path(script, workdir)
-            if "node_modules/" in path:
-                # A globally installed package: the path names it; the inventory read
-                # its installed package.json.
-                tail = path.rsplit("node_modules/", 1)[1].split("/")
-                by_npm_name("/".join(tail[:2]) if tail[0].startswith("@") else tail[0])
+        script, _ = _operand(rest, _NODE_VALUE_FLAGS)
+        if script is None or any(a in ("-e", "--eval", "-p", "--print") for a in rest):
+            return []
+        return node_script(script, workdir)
+    if exe == "npx":
+        spec = _flag_value(rest, ("-p", "--package")) or _operand(rest, _NPX_VALUE_FLAGS)[0]
+        if not spec or spec.startswith((".", "/")):
+            return []
+        at = spec.rfind("@")
+        name, ver = (spec[:at], spec[at + 1:]) if at > 0 else (spec, None)
+        if name in _DENY:
+            return []
+        installed = [p for p in npm if p.name == name and (
+            ver is None or not _SEMVER_EXACT_RE.match(ver) or p.version == ver)]
+        got = _one([_from_inventory(p) for p in installed])
+        if not got and not installed and ver and _SEMVER_EXACT_RE.match(ver):
+            got = [OwnPackage("npm", name, ver, "registry")]   # npx fetches the pin
+        return got
+    if _PY_BINS_RE.match(exe):
+        return python(rest, workdir)
+    if exe == "uv":
+        if rest[:1] != ["run"]:
+            return []
+        args = rest[1:]
+        wd = _flag_value(args, ("--directory", "--project")) or workdir
+        wd = wd if wd.startswith("/") else posixpath.join(workdir, wd)
+        cmd, after = _operand(args, _UV_RUN_VALUE_FLAGS)
+        if cmd is None:
+            return []
+        base = posixpath.basename(cmd)
+        if _PY_BINS_RE.match(base):
+            return python(after, wd)
+        if base in ("fastmcp", "mcp"):
+            return framework(after, wd)
+        if cmd.endswith(".py"):
+            return py_script(cmd, wd)
+        return by_bin(base)
+    if exe == "uvx":
+        frm = _flag_value(rest, ("--from",))
+        cmd, _ = _operand(rest, _UVX_VALUE_FLAGS)
+        spec = frm or cmd
+        if not spec:
+            return []
+        name = re.split(r"[=<>!~@\[]", spec, maxsplit=1)[0]
+        if name in _DENY:
+            return []
+        return _one([_from_inventory(p) for p in pypi if _norm_py(p.name) == _norm_py(name)])
+
+    if exe in ("fastmcp", "mcp"):
+        return framework(rest, workdir)
+    if exe in _DENY:
+        return []
+    return by_bin(exe)
+
+
+# --- Advisories for the image's own server package --------------------------------------
+# Registry release: read by version, exactly as ``fetch_incident_history`` reads a package
+# (advisories, malware incidents, unreadable criticals).
+#
+# Source build (the date rule): a source tree's version field need not match a release
+# (the MCP reference servers kept 0.6.2 in git while publishing 2025.x), so the version
+# is not read. Instead, when the package's own metadata names a public GitHub repo (or,
+# when it names none, the registry lists one for that package name) AND
+# the image's ``org.opencontainers.image.revision`` label names a commit that exists in
+# that repo (checked through the GitHub API), an advisory counts only when its FIRST
+# fixed release was published after that commit's date (an advisory with no fix counts
+# unless every release it names as introducing the flaw came after the commit). The
+# label can therefore only ADD findings: no label, a label that isn't a commit of that
+# repo, or a fix date we can't read gives no own-package findings, which is how the scan
+# read before. An advisory whose fix predates the commit is listed, not affected.
+
+OWN_ADVISORY_DEADLINE = 10.0
+_TTL = 3600.0
+_CACHE_MAX = 512
+_cache: dict = {}
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_NPM_DOC_URL = "https://registry.npmjs.org/{name}"
+_PYPI_DOC_URL = "https://pypi.org/pypi/{name}/json"
+_GH_COMMIT_URL = "https://api.github.com/repos/{slug}/commits/{sha}"
+
+
+def _cache_get(key):
+    hit = _cache.get(key)
+    if hit and time.monotonic() - hit[0] < _TTL:
+        return hit[1]
+    return None
+
+
+def _cache_put(key, value):
+    if len(_cache) >= _CACHE_MAX:
+        _cache.pop(next(iter(_cache)))
+    _cache[key] = (time.monotonic(), value)
+    return value
+
+
+def _parse_dt(v) -> datetime | None:
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+async def _osv_vulns(surface: str, name: str) -> list | None:
+    from src.scanner.incident_history import fetch_osv_vulns
+
+    key = ("osv", surface, name)
+    got = _cache_get(key)
+    if got is not None:
+        return got
+    vulns = await fetch_osv_vulns(surface, name)
+    return _cache_put(key, vulns) if vulns is not None else None
+
+
+async def _registry_doc(surface: str, name: str, client: httpx.AsyncClient) -> dict | None:
+    """``{"released": {version: datetime}, "repo": slug | None}`` from the registry's
+    package document; None when it can't be read."""
+    key = ("doc", surface, name)
+    got = _cache_get(key)
+    if got is not None:
+        return got
+    try:
+        if surface == "npm":
+            r = await client.get(_NPM_DOC_URL.format(name=name.replace("/", "%2F")))
+            r.raise_for_status()
+            doc = r.json()
+            times = doc.get("time") or {}
+            released = {v: _parse_dt(t) for v, t in times.items()
+                        if v not in ("created", "modified")}
+            repo = _slug(doc.get("repository"), doc.get("bugs"), doc.get("homepage"))
+        else:
+            r = await client.get(_PYPI_DOC_URL.format(name=name))
+            r.raise_for_status()
+            doc = r.json()
+            released = {}
+            for v, files in (doc.get("releases") or {}).items():
+                ts = [_parse_dt((f or {}).get("upload_time_iso_8601")) for f in files or []]
+                ts = [t for t in ts if t]
+                if ts:
+                    released[v] = min(ts)
+            info = doc.get("info") or {}
+            urls = info.get("project_urls") if isinstance(info.get("project_urls"), dict) \
+                else {}
+            repo = _slug(*urls.values(), info.get("home_page"))
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return None
+    return _cache_put(key, {"released": {v: t for v, t in released.items() if t},
+                            "repo": repo})
+
+
+async def _commit_date(slug: str, sha: str, client: httpx.AsyncClient) -> tuple:
+    """(datetime | None, checked). checked=False: the lookup itself failed."""
+    from src.config import settings
+
+    key = ("commit", slug.lower(), sha)
+    got = _cache_get(key)
+    if got is not None:
+        return got, True
+    headers = {"Accept": "application/vnd.github+json"}
+    token = getattr(settings, "github_token", None)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        r = await client.get(_GH_COMMIT_URL.format(slug=slug, sha=sha), headers=headers)
+    except httpx.HTTPError:
+        return None, False
+    if r.status_code in (404, 422):
+        return None, True
+    if r.status_code != 200:
+        return None, False
+    try:
+        doc = r.json()
+        if str(doc.get("sha") or "").lower() != sha:
+            return None, True
+        dt = _parse_dt(((doc.get("commit") or {}).get("committer") or {}).get("date"))
+    except (ValueError, AttributeError):
+        return None, False
+    if dt is None:
+        return None, True
+    _cache_put(key, dt)
+    return dt, True
+
+
+def _events(vulns: list, ids: set, eco: str, name: str, kind: str) -> list[str]:
+    from src.scanner.incident_history import _affected_entries
+
+    out: list[str] = []
+    for v in vulns:
+        vid = {str(v.get("id") or "")} | {str(a) for a in (v.get("aliases") or [])}
+        if not (vid & ids) or v.get("withdrawn"):
+            continue
+        for aff in _affected_entries(v, eco, name):
+            for rng in aff.get("ranges") or []:
+                for ev in (rng or {}).get("events") or []:
+                    if isinstance(ev, dict) and isinstance(ev.get(kind), str):
+                        out.append(ev[kind])
+    return out
+
+
+def date_rule(vulns: list, eco: str, name: str, commit_at: datetime,
+              released: dict) -> list[dict]:
+    """Pure: the package's advisories with ``affects_scanned_version`` set by the date
+    rule (see above). An advisory whose fix dates can't all be read is left
+    unaffected (labels only ever add)."""
+    from src.scanner.incident_history import summarize_advisories
+
+    out = []
+    for a in summarize_advisories(vulns, eco, None, name, limit=None):
+        ids = {str(a.get("id") or "")} | {str(x) for x in (a.get("aliases") or [])}
+        ids.discard("")
+        fixes = [f for f in _events(vulns, ids, eco, name, "fixed") if f]
+        entry = {k: v for k, v in a.items() if k != "range_unparsed"}
+        entry["affects_scanned_version"] = False
+        entry["rule"] = "source-commit-date"
+        if fixes:
+            dates = [released.get(f) for f in fixes]
+            if all(dates):
+                first = min(zip(dates, fixes))
+                entry["fixed_in"] = first[1]
+                entry["affects_scanned_version"] = first[0] > commit_at
+        else:
+            intro = [i for i in _events(vulns, ids, eco, name, "introduced") if i != "0"]
+            dates = [released.get(i) for i in intro]
+            entry["affects_scanned_version"] = (not intro) or (
+                all(dates) and min(dates) <= commit_at)
+        out.append(entry)
+    return out
+
+
+async def own_package_history(pkg: OwnPackage, labels: dict,
+                              client: httpx.AsyncClient) -> dict:
+    """incident_history-shaped dict for one own package: ``{"checked": bool, ...}``.
+    ``{"checked": True, "advisories": []}`` when the date rule doesn't apply."""
+    from src.scanner.incident_history import (
+        _OSV_ECOSYSTEM,
+        summarize_advisories,
+        summarize_incidents,
+        unreadable_critical_ids,
+    )
+
+    eco = _OSV_ECOSYSTEM[pkg.surface]
+    if pkg.origin == "registry":
+        vulns = await _osv_vulns(pkg.surface, pkg.name)
+        if vulns is None:
+            return {"checked": False}
+        summary = summarize_incidents(vulns, pkg.version, eco, pkg.name)
+        every = summarize_advisories(vulns, eco, pkg.version, pkg.name, limit=None)
+        summary["advisories"] = every[:20]
+        hidden = unreadable_critical_ids(every)
+        if hidden:
+            summary["unreadable_critical"] = hidden
+        return summary
+    sha = str((labels or {}).get("org.opencontainers.image.revision") or "").strip().lower()
+    if not _SHA_RE.match(sha):
+        return {"checked": True, "advisories": []}
+    vulns = await _osv_vulns(pkg.surface, pkg.name)
+    if vulns is None:
+        return {"checked": False}
+    if not vulns:
+        return {"checked": True, "advisories": []}
+    doc = await _registry_doc(pkg.surface, pkg.name, client)
+    if doc is None:
+        return {"checked": False}
+    # The repo the package's own metadata in the image names; when it names none, the
+    # one the registry lists for that package name (the commit must still exist there).
+    repo = pkg.repo or doc.get("repo")
+    if not repo:
+        return {"checked": True, "advisories": []}
+    commit_at, ok = await _commit_date(repo, sha, client)
+    if not ok:
+        return {"checked": False}
+    if commit_at is None:
+        return {"checked": True, "advisories": []}
+    return {"checked": True,
+            "advisories": date_rule(vulns, eco, pkg.name, commit_at, doc["released"]),
+            "commit": {"repo": repo, "sha": sha, "date": commit_at.isoformat()}}
+
+
+async def own_packages_history(owned: list[OwnPackage], labels: dict,
+                               deadline: float = OWN_ADVISORY_DEADLINE) -> list[dict]:
+    """``own_package_history`` for each package, in parallel under one deadline. A
+    package whose lookup missed the deadline reads ``{"checked": False}``."""
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, headers={
+            "User-Agent": "AgentAvow-Scanner"}) as client:
+        tasks = [asyncio.ensure_future(own_package_history(p, labels, client)) for p in owned]
+        done, pending = await asyncio.wait(tasks, timeout=deadline)
+        for t in pending:
+            t.cancel()
+        out = []
+        for t in tasks:
+            if t in done and not t.cancelled() and t.exception() is None:
+                out.append(t.result())
             else:
-                got = _npm_manifest_above(files, path)
-                if got:
-                    add("npm", got[0], got[1])
-    elif exe == "npx":
-        spec = _first_operand(rest)
-        if spec:
-            name, ver = _npm_spec(spec)
-            by_npm_name(name, ver)
-            if ver and not any(o[1] == name for o in out):
-                add("npm", name, ver)
-    elif _PY_BINS_RE.match(exe):
-        if "-m" in rest and rest.index("-m") + 1 < len(rest):
-            mod = rest[rest.index("-m") + 1]
-            hit = pypi.get(_norm_py(mod.split(".", 1)[0]))
-            if hit is not None:
-                add("pypi", hit.name, hit.version)
-    elif exe in ("uv", "uvx"):
-        args = rest[1:] if exe == "uv" and rest[:1] == ["run"] else rest
-        if exe == "uv" and rest[:1] != ["run"]:
-            args = []
-        tok = _first_operand(args)
-        if tok:
-            by_bin(tok.split("==", 1)[0].split("@", 1)[0])
-    else:
-        by_bin(exe)
-    return out[:_MAX_OWN]
+                out.append({"checked": False})
+        return out
 
 
 def image_summary(image: dict, vulns: dict | None) -> dict:
