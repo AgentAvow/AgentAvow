@@ -15,6 +15,8 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
+from src.api import page_meta
+
 router = APIRouter(prefix="/legal", tags=["legal"])
 
 _PRIVACY_CLAUSES: list[tuple[str, str]] = [
@@ -235,6 +237,14 @@ _TERMS_CLAUSES: list[tuple[str, str]] = [
 
 
 def _render(title: str, description: str, slug: str, clauses: list[tuple[str, str]]) -> str:
+    url = f"{page_meta.SITE}/legal/{slug}"
+    head_extra = "\n".join([
+        page_meta.social_meta(f"{title} · AgentAvow", description, url, og_type="article"),
+        page_meta.json_ld_script(page_meta.graph(
+            page_meta.web_page(f"{title} · AgentAvow", description, url),
+            page_meta.breadcrumbs([("AgentAvow", f"{page_meta.SITE}/"), (title, url)]),
+        )),
+    ])
     sections = "\n".join(
         f'<section><h2>{h}</h2><div class="body">{body}</div></section>'
         for h, body in clauses
@@ -247,6 +257,7 @@ def _render(title: str, description: str, slug: str, clauses: list[tuple[str, st
 <title>{title} · AgentAvow</title>
 <meta name="description" content="{description}">
 <link rel="canonical" href="https://agentavow.com/legal/{slug}">
+{head_extra}
 <style>
   :root {{ color-scheme: light dark; --bg:#0b0f17; --fg:#e6edf3; --muted:#9aa7b6; --accent:#5eead4; --line:#1e2733; }}
   @media (prefers-color-scheme: light) {{ :root {{ --bg:#ffffff; --fg:#0b0f17; --muted:#5b6673; --accent:#0d9488; --line:#e5e9ef; }} }}
