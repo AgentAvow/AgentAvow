@@ -297,3 +297,83 @@ def test_python_artifacts_keep_their_build_output_exemption(kind, path):
     _, findings = compute_drift(fetched, {"README.md", "src/pkg/__init__.py"}, {},
                                 has_install_hook=False)
     assert not _drift_names(findings), path
+
+
+# --- one content-scan rule for every ecosystem (content_scan_mode) ------------------
+
+from src.scanner.artifact_scan import content_scan_mode  # noqa: E402
+
+
+@pytest.mark.parametrize("path,is_npm,is_wheel,want", [
+    ("dist/index.js", True, False, "full"),            # npm: dist is the code that runs
+    ("dist/index.js", False, False, "payload"),        # sdist: read for payloads
+    ("pkg/dist/app.js", False, True, "payload"),       # wheel: bundled frontend
+    ("build/lib/pkg/x.py", False, False, "payload"),   # leftover sdist build tree
+    ("dist/helper.min.js", True, False, "payload"),    # minified, not visibly run
+    ("lib/x.min.mjs", True, False, "payload"),
+    ("target/x.js", True, False, "skip"),
+    ("a/.next/x.js", True, False, "skip"),
+    ("vendor/x.js", False, False, "skip"),
+    ("node_modules/foo/x.js", True, False, "skip"),
+    ("logo.png", True, False, "skip"),
+    ("src/index.js", True, False, "full"),
+    ("build/pkg/x.py", False, True, "full"),           # a wheel whose package is `build`
+])
+def test_content_scan_mode(path, is_npm, is_wheel, want):
+    assert content_scan_mode(path, is_npm=is_npm, is_wheel=is_wheel) == want
+
+
+def test_minified_file_the_package_runs_is_read_in_full():
+    assert content_scan_mode("dist/a.min.js", is_npm=True, is_wheel=False,
+                             run_min={"dist/a.min.js"}) == "full"
+
+
+def _checked_in(eco: str, kind: str, path: str) -> bool:
+    from src.scanner.artifact_scan import scan_artifact_files
+
+    files = {path: _mal(path), "README.md": _af("README.md")}
+    if eco == "npm":
+        files["package.json"] = _af("package.json")
+    fetched = ArtifactFetchResult(ecosystem=eco, name="pkg", version="1.0.0",
+                                  kind=kind, ok=True, files=files)
+    content, _, _ = scan_artifact_files(fetched)
+    _, drift_findings = compute_drift(fetched, {"README.md", "package.json"}, {},
+                                      has_install_hook=False)
+    hits = [f for f in content if getattr(f, "file_path", "") == path
+            and f.severity != "info"]
+    return bool(hits) or bool(_drift_names(drift_findings))
+
+
+@pytest.mark.parametrize("eco,kind,path", [
+    ("npm", "tarball", "dist/helper.min.js"),
+    ("npm", "tarball", "lib/helper.min.js"),
+    ("npm", "tarball", "dist/helper.min.mjs"),
+    ("npm", "tarball", "target/x.js"),
+    ("pypi", "sdist", "panel/dist/bundled/x.js"),
+    ("pypi", "sdist", "build/lib/pkg/x.py"),
+    ("pypi", "wheel", "pkg/dist/x.js"),
+    ("pypi", "sdist", "target/x.py"),
+])
+def test_malicious_file_is_never_unchecked_in_any_ecosystem(eco, kind, path):
+    assert _checked_in(eco, kind, path), (eco, kind, path)
+
+
+_BENIGN_BUNDLE = (
+    "!function(e){var t={};function n(r){return eval(r)}"
+    "window.addEventListener('load',function(){n('1+1')})}();\n"
+)
+
+
+@pytest.mark.parametrize("eco,kind,path", [
+    ("pypi", "wheel", "panel/dist/bundled/app.js"),
+    ("npm", "tarball", "dist/app.min.js"),
+])
+def test_ordinary_bundle_code_stays_informational(eco, kind, path):
+    from src.scanner.artifact_scan import scan_artifact_files
+
+    files = {path: ArtifactFile(path=path, size=len(_BENIGN_BUNDLE), sha256="b",
+                                text=_BENIGN_BUNDLE, text_sha256="b")}
+    fetched = ArtifactFetchResult(ecosystem=eco, name="pkg", version="1.0.0",
+                                  kind=kind, ok=True, files=files)
+    content, _, _ = scan_artifact_files(fetched)
+    assert not [f for f in content if f.file_path == path and f.severity != "info"]

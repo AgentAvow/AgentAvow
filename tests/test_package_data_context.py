@@ -459,13 +459,17 @@ class TestBrowserBundles:
         r = _scan(files, eco="npm", kind="tarball")
         assert _sev(r, "lib/core.min.js", name="curl/wget piped to shell") == {"critical"}
 
-    def test_browser_only_minified_build_stays_skipped(self):
+    def test_browser_only_minified_build_is_read_but_capped_at_review(self):
+        # Not run by the package, so it can't block on its own; but it is no longer
+        # unread (a loader can build its path at runtime): a payload there is Review.
         files = {"package.json": '{"name": "p", "main": "index.js", '
                                  '"unpkg": "dist/p.min.js"}',
                  "index.js": "module.exports = 1;\n",
                  "dist/p.min.js": f'var s="{CURL_SH}";\n'}
         r = _scan(files, eco="npm", kind="tarball")
-        assert not _hits(r, "dist/p.min.js")
+        assert _sev(r, "dist/p.min.js", name="curl/wget piped to shell") <= {"medium", "info"}
+        assert _sev(r, "dist/p.min.js", name="curl/wget piped to shell")
+        assert not any(f.severity in ("critical", "high") for f in _hits(r, "dist/p.min.js"))
 
     @pytest.mark.parametrize("manifest,expected", [
         ('{"main": "a.min.js"}', {"a.min.js"}),

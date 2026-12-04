@@ -5469,9 +5469,14 @@ def _scan_content(
     allowlist: set[tuple[str, str]] | None = None,
     *, metadata_text: bool = False, payloads_full_severity: bool = False,
     not_test: bool = False, dev_tooling_runs: bool = False,
-    skill_body_prose: bool = True,
+    skill_body_prose: bool = True, payload_only: bool = False,
 ) -> tuple[list[Finding], list[str], int]:
     """Scan file content for security issues and positive signals.
+
+    ``payload_only`` (artifact scans): the file is read for payloads only, like test
+    code (build output outside npm, a minified file the package does not visibly run;
+    ``src.scanner.artifact_scan.content_scan_mode``). Downgraded, with payload-shaped
+    defects kept and marked, as ``payloads_full_severity`` does for test files.
 
     ``not_test`` (repository scans): the file is named / placed like a test but is not
     test code, or code that runs uses it (``_regrade_misnamed_tests``): no test
@@ -5502,12 +5507,12 @@ def _scan_content(
     is_infra = _is_infra_file(file_path) and not (
         dev_tooling_runs and _is_dev_tooling_script(file_path))
     # Findings in tests/docs/infra are downgraded (never suppressed).
-    file_downgraded = file_test_or_doc or is_infra
+    file_downgraded = file_test_or_doc or is_infra or payload_only
     is_test_or_doc, is_downgraded = file_test_or_doc, file_downgraded
     # Test / doc / example dirs only: CI recipes, build tooling and maintainer scripts
     # (infra) never run for a consumer, and an inline Rust test module only compiles
     # for `cargo test`; both keep the plain downgrade.
-    payload_mode = (payloads_full_severity and file_test_or_doc
+    payload_mode = (payloads_full_severity and (file_test_or_doc or payload_only)
                     and Path(file_path).suffix.lower() in _PAYLOAD_CODE_EXTS)
 
     def _graded(kind: str, severity: str, payload: bool) -> tuple[str, bool]:
