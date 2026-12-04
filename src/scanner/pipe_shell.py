@@ -470,9 +470,11 @@ _PS_ASSIGN_RE = re.compile(
 _PS_DOWNLOAD_RE = re.compile(
     r"""\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b""", re.IGNORECASE)
 # `iex $c`, `Invoke-Expression ($c)`, `[scriptblock]::Create($c)` (also inside
-# `& (…)`); never `iex $w.DownloadString(…)`, a property call the pattern reads itself.
+# `& (…)`) and `iex $r.Content`; never `iex $w.DownloadString(…)`, a method call the
+# pattern reads itself. (Any other property, `.Content` included, stays a match.)
 _PS_RUN_VAR_RE = re.compile(
-    r"""(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(?\s*\$(\w+)\b(?!\s*\.)""",
+    r"""(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(?\s*\$(\w+)\b"""
+    r"""(?!\s*\.\s*DownloadString\b)""",
     re.IGNORECASE)
 
 

