@@ -861,7 +861,7 @@
     "high": 0,
     "medium": 2,
     "low": 3,
-    "info": 0
+    "info": 2
    },
    "capabilities": 0,
    "not_installed": 0,
@@ -5294,8 +5294,8 @@
    "version": "26.2.1",
    "score": 84,
    "label": "safe",
-   "reason": "no critical or high findings in 394 files",
-   "files_scanned": 394,
+   "reason": "no critical or high findings in 399 files",
+   "files_scanned": 399,
    "severity": {
     "critical": 0,
     "high": 0,
@@ -5303,7 +5303,7 @@
     "low": 0,
     "info": 0
    },
-   "capabilities": 47,
+   "capabilities": 48,
    "not_installed": 0,
    "rules": {
     "medium: subprocess.run / Popen (Python)": 1
@@ -5354,7 +5354,7 @@
     "high": 0,
     "medium": 0,
     "low": 5,
-    "info": 0
+    "info": 1
    },
    "capabilities": 2,
    "not_installed": 0,

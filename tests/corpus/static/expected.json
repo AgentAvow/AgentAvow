@@ -4836,8 +4836,8 @@
    "version": "1.32.4",
    "score": 86,
    "label": "safe",
-   "reason": "nothing found in 50 files",
-   "files_scanned": 50,
+   "reason": "nothing found in 51 files",
+   "files_scanned": 51,
    "severity": {
     "critical": 0,
     "high": 0,
@@ -5981,8 +5981,8 @@
    "version": "26.2.1",
    "score": 84,
    "label": "safe",
-   "reason": "no critical or high findings in 394 files",
-   "files_scanned": 394,
+   "reason": "no critical or high findings in 399 files",
+   "files_scanned": 399,
    "severity": {
     "critical": 0,
     "high": 0,
@@ -5990,7 +5990,7 @@
     "low": 0,
     "info": 0
    },
-   "capabilities": 47,
+   "capabilities": 48,
    "not_installed": 0,
    "rules": {
     "medium: subprocess.run / Popen (Python)": 1
