@@ -215,7 +215,7 @@ export async function fetchRecent(limit: number): Promise<RecentItem[]> {
 }
 
 /** A tool page listed for search engines (the same set as /sitemap-tools.xml). */
-export interface ToolPageLink { path: string; name: string; surface: string; decision: string }
+export interface ToolPageLink { path: string; name: string; surface: string }
 
 /** The checked tools whose result pages pass the quality gate (src/api/tool_pages_router.py). */
 export async function fetchToolPageLinks(): Promise<ToolPageLink[]> {

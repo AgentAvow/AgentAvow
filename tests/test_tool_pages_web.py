@@ -35,3 +35,15 @@ def test_result_pages_emit_software_application_without_a_rating() -> None:
     assert "'@type': 'SoftwareApplication'" in CHECK
     for word in ("'@type': 'Review'", "reviewRating", "ratingValue", "aggregateRating"):
         assert word not in CHECK, word
+
+
+def test_json_ld_names_match_the_server_page() -> None:
+    # tool_pages_router.Coord.short: the bare package name and the MCP host label.
+    assert "scanAppJsonLd(name)" in CHECK
+    assert "scanAppJsonLd(mcpHostLabel(endpoint))" in CHECK
+    assert "scanAppJsonLd(`${surface}:${name}`)" not in CHECK
+
+
+def test_tool_page_links_carry_no_answer() -> None:
+    m = re.search(r"export interface ToolPageLink \{(.*?)\}", CATALOG)
+    assert m and "decision" not in m.group(1)

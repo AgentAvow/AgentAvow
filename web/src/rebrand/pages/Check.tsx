@@ -260,7 +260,8 @@ function WatchButton({ surface, owner, repo }: { surface: string; owner: string;
 
 /** schema.org SoftwareApplication JSON-LD for a result page, with no rating: a machine
  * score of someone else's product is not a review (SEO audit 2026-12-04, fix 5). The
- * server-rendered tool page (src/api/tool_pages_router.py) emits the same type. */
+ * server-rendered tool page (src/api/tool_pages_router.py) emits the same type, and
+ * `name` matches its `Coord.short`: owner/repo, the bare package name, the MCP host label. */
 function scanAppJsonLd(name: string): Record<string, unknown> {
   return {
     '@context': 'https://schema.org', '@type': 'SoftwareApplication',
@@ -2111,7 +2112,7 @@ function McpResult({ endpoint }: { endpoint: string }) {
         title={`Is ${mcpHostLabel(endpoint)} safe? ${decisionHeadline(scan)} · trust score ${scan.trust_score}/100`}
         description={`${verdict}. AgentAvow live-checked this MCP server's served tool surface: ${scan.trust_score}/100 (${t.name}).`}
         path={`/check/mcp?endpoint=${encodeURIComponent(endpoint)}`}
-        jsonLd={scanAppJsonLd(endpoint)}
+        jsonLd={scanAppJsonLd(mcpHostLabel(endpoint))}
       />
       <ResultPage
         scan={scan as unknown as Record<string, unknown> & { trust_score: number }}
@@ -2413,7 +2414,7 @@ function PackageResult({ surface, name, version }: { surface: string; name: stri
         title={`Is ${name} (${surface}) safe? ${decisionHeadline(scan)} · trust score ${scan.trust_score}/100`}
         description={`${verdict}. AgentAvow's signed score for ${surface}:${name}${version ? `@${version}` : ''}: ${scan.trust_score}/100 (${t.name}) — scanned on the published artifact, verifiable offline.`}
         path={`/check/pkg/${surface}/${name}${versionQs}`}
-        jsonLd={scanAppJsonLd(`${surface}:${name}`)}
+        jsonLd={scanAppJsonLd(name)}
       />
       <ResultPage
         scan={scan as unknown as Record<string, unknown> & { trust_score: number }}
