@@ -9394,6 +9394,13 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
             await _apply_image_repo_advisories(result, fetched)
         except Exception:  # noqa: BLE001 — fail-open, but never read as clean
             _repo_advisory_lookup_failed(result, f"docker:{name}")
+        # The MCP server package the image runs: its own open advisories count the way
+        # a package scan of it would (at least Review for high), not as dependencies.
+        try:
+            await _apply_image_server_advisories(result, fetched)
+        except Exception:  # noqa: BLE001 — fail-open: today's dependency counts stand
+            logger.warning("image server advisory lookup failed for docker:%s", name,
+                           exc_info=True)
 
     result.trust_score = _calculate_trust_score(result)
     result.category_scores = _calculate_category_scores(result)
@@ -9710,6 +9717,76 @@ async def _apply_image_repo_advisories(result, fetched) -> None:
         gaps["repo_advisory_range_unparsed"] = n
     if gaps:
         result.coverage_gaps = {**(result.coverage_gaps or {}), **gaps}
+
+
+async def _apply_image_server_advisories(result, fetched) -> None:
+    """A container image's primary MCP server package (labels, then entrypoint/cmd,
+    then the workdir manifest; see :mod:`src.scanner.docker_server`), read against
+    OSV like ``scan_package`` reads a package's own advisories. One that affects the
+    version the image holds is a finding exactly like a package's own advisory (high
+    reads Review, critical per the same ladder); the same advisory's dependency-class
+    duplicate for that package is dropped so it is not counted twice. Every other
+    package stays a dependency count. Nothing identified: today's behaviour, plus a
+    note on ``artifact_scan["image"]["server_package"]``. A failed lookup is
+    disclosed (``advisory_lookup``), never read as clean."""
+    from src.scanner.docker_server import UNIDENTIFIED_NOTE, identify_server_package
+    from src.scanner.incident_history import (
+        advisory_order,
+        fetch_osv_vulns,
+        merge_advisories,
+        summarize_advisories,
+    )
+
+    image = getattr(fetched, "image", None)
+    if not isinstance(image, dict):
+        return
+    config = ((getattr(fetched, "packaged_manifest", None) or {}).get("docker")
+              or {}).get("config")
+    primary = identify_server_package(config, getattr(fetched, "files", None),
+                                      image.get("packages"))
+
+    def note(block: dict) -> None:
+        if isinstance(result.artifact_scan, dict):
+            img = result.artifact_scan.get("image")
+            img = dict(img) if isinstance(img, dict) else {}
+            img["server_package"] = block
+            result.artifact_scan["image"] = img
+
+    if primary is None:
+        note({"identified": False, "note": UNIDENTIFIED_NOTE})
+        return
+    eco, pkg, version = primary["ecosystem"], primary["name"], primary["version"]
+    surface = "npm" if eco == "npm" else "pypi"
+    vulns = await fetch_osv_vulns(surface, pkg)
+    if vulns is None:
+        note({"identified": True, **primary, "checked": False})
+        result.coverage_gaps = {**(result.coverage_gaps or {}), "advisory_lookup": "failed"}
+        return
+    mine = summarize_advisories(vulns, eco, version, pkg, limit=None)
+    affecting = [a for a in mine if a.get("affects_scanned_version")]
+    note({"identified": True, **primary, "checked": True, "affecting": len(affecting)})
+    if not mine:
+        return
+    inc = dict(result.incident_history or {})
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    extra = merge_advisories(existing, mine)
+    inc["advisories"] = sorted(existing + extra, key=advisory_order)[:20]
+    result.incident_history = inc
+    new = _own_advisory_findings(pkg, version, extra)
+    if not new:
+        return
+    ids: set[str] = set()
+    for a in affecting:
+        ids.add(str(a.get("id") or ""))
+        ids |= {str(x) for x in (a.get("aliases") or [])}
+    ids.discard("")
+    prefix = f"Vulnerable dependency: {pkg}@{version} ("
+
+    def duplicate(f) -> bool:
+        n = str(getattr(f, "name", "") or "")
+        return n.startswith(prefix) and n[len(prefix):].rstrip(")") in ids
+
+    result.findings = [f for f in result.findings if not duplicate(f)] + new
 
 
 def _own_advisory_findings(name: str, version: str | None, advisories: list[dict]) -> list:
