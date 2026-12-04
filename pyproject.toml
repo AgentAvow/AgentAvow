@@ -109,6 +109,10 @@ asyncio_mode = "auto"
 # Explicit so pytest-asyncio 1.x keeps running each async fixture in a loop of its own scope
 # (its pre-1.x behavior) instead of warning on every run.
 asyncio_default_fixture_loop_scope = "fixture-scope"
+# tests/conftest.py applies `integration` itself (see #412); `make test-unit` deselects it.
+markers = [
+    "integration: needs Postgres or Redis (applied by tests/conftest.py)",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
