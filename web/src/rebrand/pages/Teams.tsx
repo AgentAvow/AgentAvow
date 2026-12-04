@@ -26,7 +26,7 @@ const CAPABILITIES: { h: string; p: string; pre?: string }[] = [
   { h: 'Verify every result offline', p: "Recompute a result byte for byte and check its Ed25519 signature against our public keys. Your auditors don't have to trust us." },
   { h: 'Scan private code', p: 'Pass a GitHub token for one scan (signed in) and we never store it. Or run the scanner in your own CI, where your code stays on your runner.' },
   { h: 'Use the API', p: 'The answer, the trust score, the findings and the Certified mark come back as JSON (adoption from its own endpoint), so a policy can require any of them.' },
-  { h: 'Gate agents at runtime', p: 'Check each tool before the call with npm gates for the Vercel AI SDK, Flue, the Claude Agent SDK and the OpenAI Agents SDK. LangChain, Google ADK, Open Policy Agent and LiteLLM integrations are in the repo.' },
+  { h: 'Gate agents at runtime', p: 'Check each tool before the call with npm gates for the Vercel AI SDK, Flue, the Claude Agent SDK and the OpenAI Agents SDK. LangChain, Google ADK, Open Policy Agent, LiteLLM and Docker MCP Gateway integrations are in the repo.' },
 ]
 
 const STANDARDS: [string, React.ReactNode][] = [
