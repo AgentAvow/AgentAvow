@@ -83,7 +83,7 @@ const ago = (iso?: string | null) => {
 /** The day each newer counter started, for the plain "counted from" notes. */
 const COUNTED_FROM = {
   answers: 'Nov 11', ourClients: 'Nov 11', kinds: 'Nov 11', alerts: 'Nov 11', installTimeHook: 'Nov 11',
-  installSplit: 'Nov 12', pageActions: '2026-11-12', growthRows: 'Nov 11',
+  installSplit: 'Nov 12', pageActions: '2026-11-12', growthRows: 'Nov 11', mcpErrorReasons: 'Dec 2026',
 }
 
 const INSTALL_CLIENT_LABEL: Record<string, string> = { cursor: 'Cursor', vscode: 'VS Code', goose: 'Goose' }
@@ -899,7 +899,7 @@ function MetricsBody() {
                 ['source_failed', "Sign-in server: vendor source didn't load"],
                 ['timeout', 'Timed out'],
                 ['upstream_error', 'Other API error'],
-                ['crashed', 'Crashed (logged)'],
+                ['crashed', 'Crashed (sampled in the logs)'],
               ]
               const byReason = mcp.errors_by_reason || {}
               const counted = reasonLabels.reduce((a, [k]) => a + (byReason[k] ?? 0), 0)
@@ -915,11 +915,11 @@ function MetricsBody() {
                         </div>
                       ))}
                       {counted < err && (
-                        <p className="text-[11.5px] text-text-muted/60 pt-1">{fmt(err - counted)} older errors have no reason (counted from December 2026 on).</p>
+                        <p className="text-[11.5px] text-text-muted/60 pt-1">{fmt(err - counted)} older errors have no reason (counted from {COUNTED_FROM.mcpErrorReasons} on).</p>
                       )}
                     </div>
                   ) : (
-                    <p className="text-[12.5px] text-text-muted/70">No errors with a reason yet. Reasons are counted from December 2026 on.</p>
+                    <p className="text-[12.5px] text-text-muted/70">No errors with a reason yet. Reasons are counted from {COUNTED_FROM.mcpErrorReasons} on.</p>
                   )}
                 </div>
               )

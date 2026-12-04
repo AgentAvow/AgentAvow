@@ -136,3 +136,77 @@ async def test_successful_call_counts_no_error(monkeypatch, bumps):
     monkeypatch.setattr(mod, "_get", _ok)
     await mod._call_tool("scan_repo", {"repo": "octo/hello"})
     assert "mcp:result:error" not in bumps and _reasons(bumps) == []
+
+
+# --- the sign-in (OAuth) paths of scan_mcp_server -----------------------------------
+
+def _signin_err(code, detail=None):
+    req = httpx.Request("GET", "http://internal/api")
+    resp = httpx.Response(code, request=req, json={"detail": detail} if detail else None)
+    return httpx.HTTPStatusError("status", request=req, response=resp)
+
+
+def _error_bumps(seen):
+    return [b for b in seen if b == "mcp:result:error"
+            or (b.startswith("mcp:result:error_reason:") and b.count(":") == 3)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_status,expect", [
+    (500, ["mcp:result:error", "mcp:result:error_reason:source_failed"]),
+    (404, ["mcp:result:error", "mcp:result:error_reason:source_failed"]),
+    (503, []),  # the vendor's source is still being scanned: pending, not an error
+])
+async def test_signin_server_with_official_source(monkeypatch, bumps, source_status, expect):
+    from src.bridges import mcp_connector_sources as srcs
+    from src.scanner.scan import MCP_SIGNIN_REQUIRED_ERROR
+
+    monkeypatch.setattr(srcs, "official_source_for", lambda u: srcs.OfficialSource("V", "v/srv"))
+
+    async def _get(path, params=None):
+        if path == "/public/scan/mcp":
+            raise _signin_err(422, MCP_SIGNIN_REQUIRED_ERROR)
+        raise _signin_err(source_status)
+
+    monkeypatch.setattr(mod, "_get", _get)
+    await mod._call_tool("scan_mcp_server", {"endpoint_url": "https://v.example/mcp"})
+    assert _error_bumps(bumps) == expect
+    if source_status == 503:
+        assert "mcp:signin:source_pending" in bumps
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_source,reason", [(True, "signin_no_source"), (False, "not_gradable")])
+async def test_signin_server_without_source(monkeypatch, bumps, no_source, reason):
+    from src.bridges import mcp_connector_sources as srcs
+    from src.scanner.scan import MCP_SIGNIN_REQUIRED_ERROR
+
+    monkeypatch.setattr(srcs, "official_source_for", lambda u: None)
+    monkeypatch.setattr(srcs, "no_public_source",
+                        lambda u: srcs.NoPublicSource("V") if no_source else None)
+
+    async def _get(path, params=None):
+        raise _signin_err(422, MCP_SIGNIN_REQUIRED_ERROR)
+
+    monkeypatch.setattr(mod, "_get", _get)
+    await mod._call_tool("scan_mcp_server", {"endpoint_url": "https://v.example/mcp"})
+    assert _error_bumps(bumps) == ["mcp:result:error", f"mcp:result:error_reason:{reason}"]
+
+
+@pytest.mark.asyncio
+async def test_crash_logging_resumes_after_the_window(monkeypatch, bumps, caplog):
+    async def _boom(path, params=None):
+        raise RuntimeError("x")
+
+    clock = [1000.0]
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(mod, "_get", _boom)
+    with caplog.at_level(logging.ERROR, logger=mod.logger.name):
+        await mod._call_tool("scan_repo", {"repo": "octo/hello"})
+        clock[0] += 30
+        await mod._call_tool("scan_repo", {"repo": "octo/hello"})
+        clock[0] += mod._CRASH_LOG_EVERY_S
+        await mod._call_tool("scan_repo", {"repo": "octo/hello"})
+    logs = [r.getMessage() for r in caplog.records if "crashed" in r.getMessage()]
+    assert len(logs) == 2
+    assert "mcp_streamable.py" in logs[0]  # the stack frames are there
