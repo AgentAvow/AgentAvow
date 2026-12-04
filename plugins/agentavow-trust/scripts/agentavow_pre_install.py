@@ -54,7 +54,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.49"
+__version__ = "0.1.51"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -1178,12 +1178,87 @@ def _heredoc_feeds_interpreter(command: str, m: re.Match) -> bool:
     return False
 
 
+_WRITE_TARGET = re.compile(r"(?<![<>])\d*>>?\|?[ \t]*([^\s<>|;&()]+)")
+_SOURCE_WORDS = {"source", "."}
+
+
+def _norm_path(word: str) -> str:
+    """A path word compared loosely: quotes and backslashes gone, leading `./` dropped."""
+    word = re.sub(r"[\"'\\]", "", word)
+    while word.startswith("./"):
+        word = word[2:]
+    return word
+
+
+def _written_paths(part: str) -> set[str]:
+    """The files one pipeline writes: its `>` / `>>` redirect targets (not `>&2` or
+    /dev/...), and the file arguments of a `tee` in it."""
+    out = set()
+    for m in _WRITE_TARGET.finditer(part):
+        target = _norm_path(m.group(1))
+        if target and not target.startswith(("&", "/dev/")):
+            out.add(target)
+    for cmd in part.split("|"):
+        words = [w for w in re.sub(r"[\"'\\]", "", cmd).split()
+                 if not re.match(r"^\w+=", w)]
+        while words and words[0] in _PREFIX_WORDS:
+            words = words[1:]
+        if words and words[0].rsplit("/", 1)[-1] == "tee":
+            out.update(_norm_path(w) for w in words[1:]
+                       if not w.startswith("-") and "<" not in w and ">" not in w)
+    return {p for p in out if p}
+
+
+def _paths_run(text: str) -> set[str]:
+    """The files a command runs: what a shell, an interpreter, `source` or `.` is given
+    (`sh f`, `env X=1 python3 f`), and a file run by its path (`./f`)."""
+    segs, _ = _shell_parts(text)
+    out = set()
+    for seg in segs:
+        words = re.sub(r"[\"'\\]", "", seg).replace("(", " ").replace("{", " ").split()
+        words = [w for w in words if not re.match(r"^\w+=", w)]
+        while words and (words[0] in _PREFIX_WORDS or words[0].startswith("-")):
+            words = words[1:]
+        if not words:
+            continue
+        name = words[0].rsplit("/", 1)[-1]
+        if _INTERPRETER.match(name) or words[0] in _SOURCE_WORDS:
+            out.update(_norm_path(w) for w in words[1:] if not w.startswith("-"))
+        else:
+            out.add(_norm_path(words[0]))
+    return out
+
+
+def _bodies_dropped(command: str) -> str:
+    """The command with every here-document body removed (the `<<WORD` lines stay)."""
+    return _HEREDOC_PARTS.sub(lambda m: m.group(1) + " ", command)
+
+
+def _heredoc_written_then_run(command: str, m: re.Match) -> bool:
+    """Whether the pipeline that holds this here-document writes a file (`cat > f`,
+    `cat <<EOF >> f`, `tee f`) that another part of the same command runs (`sh f`,
+    `source f`, `./f`): the body is then a script, not text."""
+    start = command.rfind("\n", 0, m.start()) + 1
+    line = command[start:m.end(1)]
+    at = m.start() - start
+    pos = 0
+    for part in re.split(r"(;|&&|\|\||(?<![|<>])&(?![&>]))", line):
+        if pos <= at <= pos + len(part):
+            written = _written_paths(part)
+            return bool(written and written & _paths_run(_bodies_dropped(command)))
+        pos += len(part)
+    return False
+
+
 def _drop_text_heredocs(command: str) -> str:
     """The command without the bodies of here-documents that are only text (fed to `cat`,
-    `tee` and the like). A body fed to a shell or an interpreter is a script and stays;
-    the `<<WORD` line, with its redirects and pipes, always stays."""
+    `tee` and the like). A body fed to a shell or an interpreter, or written to a file
+    that the same command then runs, is a script and stays; the `<<WORD` line, with its
+    redirects and pipes, always stays."""
     return _HEREDOC_PARTS.sub(
-        lambda m: m.group(0) if _heredoc_feeds_interpreter(command, m) else m.group(1) + " ",
+        lambda m: m.group(0) if (_heredoc_feeds_interpreter(command, m)
+                                 or _heredoc_written_then_run(command, m))
+        else m.group(1) + " ",
         command)
 
 
@@ -1250,10 +1325,12 @@ def _shell_parts(text: str) -> tuple[list[str], list[str]]:
 
 def _strip_prose(command: str) -> str:
     """The command without text it only prints: the bodies of here-documents fed to a
-    non-interpreter, and the words of an echo or printf. Their redirect targets are kept
+    non-interpreter, and the words of an echo or printf (unless printed into a file the
+    same command runs). Their redirect targets are kept
     (they are paths), and so is every `$(...)` or backtick substitution inside them, nested
     ones too, since it runs as a command before anything is printed."""
     segs, _ = _shell_parts(_drop_text_heredocs(command))
+    ran = None
     out = []
     for seg in segs:
         if _PRINT_CMD.match(seg):
@@ -1262,6 +1339,11 @@ def _strip_prose(command: str) -> str:
             for sub in subs:
                 bare = bare.replace(sub, " ")
             targets = [m.group(1) for m in _REDIRECT_TARGET.finditer(bare)]
+            if targets:
+                ran = _paths_run(_bodies_dropped(command)) if ran is None else ran
+                if any(_norm_path(t) in ran for t in targets):
+                    out.append(seg)  # printed into a file this command runs: a script
+                    continue
             seg = " ".join(targets + [_strip_prose(sub) for sub in subs])
         out.append(seg)
     return " ".join(out)
