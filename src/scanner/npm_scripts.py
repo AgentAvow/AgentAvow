@@ -1002,6 +1002,15 @@ def _restore_no_url(findings: list, texts: dict[str, str]) -> None:
             f._no_url_restore = None
 
 
+def restore_skill_lowered(findings: list, texts: dict[str, str]) -> None:
+    """The skill path's tree pass: ``skill_scan._scan_text`` restores each file with
+    only that file in view, so an attack sample or a host-elided pipe that SKILL.md (or
+    another bundled file) runs is put back here with every skill file in view."""
+    _restore_attack_samples(findings, texts)
+    _restore_datasets(findings, texts)
+    _restore_no_url(findings, texts)
+
+
 def mark_allowlist(finding: object, severity: str, keys: set[str]) -> None:
     """A webhook/tunnel-host match that is an allowlist element (scan.py
     ``_host_allowlist_entry``), reported low until the rest of the tree is checked."""

@@ -6469,7 +6469,10 @@ def _scan_content(
                 # An attack sample in a security tool's test / lesson data (a test case
                 # next to an `expect` / `category` key): low (src/scanner/attack_sample.py,
                 # audit round 2, class N2).
-                if (name == pipe_shell.PIPE_TO_SHELL
+                # Not on a misnamed-test regrade (``not_test``): the file is graded as
+                # shipped code there, and no restore pass runs after the regrade
+                # (``_regrade_misnamed_tests``; #387 review, round 4).
+                if (name == pipe_shell.PIPE_TO_SHELL and not not_test
                         and effective_severity in ("critical", "high", "medium")):
                     from src.scanner import attack_sample
                     if attack_sample.sample_key(file_path, content, lines, idx,
