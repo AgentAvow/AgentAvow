@@ -111,7 +111,7 @@ claude mcp remove context7
 ```
 
 For a remote server you signed in to, run `claude mcp logout <name>` first, so the
-sign-in is revoked as well as deleted.
+sign-in is revoked too, where the server supports it.
 
 ## Check servers you already have
 
