@@ -6,6 +6,7 @@ import { publicApi } from '../../lib/scanApi'
 import { coverageGapNotes, decisionOf, decisionPhrase, isCertified, type Decision } from '../../components/trust/gradeSystem'
 import { TrustBar, AdoptionNeedle, CertifiedBadge } from './TrustMark'
 import { AgentAvowChooser } from './AgentAvowChooser'
+import { InstallOffer } from './InstallOffer'
 import { Reveal } from './motion'
 import { useIsDesktop } from '../lib/hooks'
 import {
@@ -37,7 +38,8 @@ const SEV_CLASS: Record<string, string> = {
  *
  *   incident banner · eyebrow (surface, name, version, checked time, Re-check) · title
  *   1  the answer and its reason
- *   2  trust score (the Certified badge in its place when earned) and adoption score
+ *   2  trust score (the Certified badge in its place when earned) and adoption score,
+ *      then the Claude Code offer (InstallOffer; approved 2026-11-30)
  *   3  the Certified checklist, always ending with the line that decides it
  *   4  what the check found: top 3 findings with fixes, then all findings
  *   5  what we couldn't check
@@ -524,6 +526,8 @@ export function ResultPage(props: ResultPageProps) {
 
       {/* 1 + 2 · the answer and the two scores (the Certified badge in the trust slot) */}
       <AnswerCard scan={scan} kind={kind} adoption={adoption} share={canShare} />
+      {/* the next step, right under the answer: Claude Code checks tools like this by itself */}
+      <InstallOffer kind={kind} decision={d.decision} />
       {props.ask && !privateScan && <AskAssistantRow target={props.ask} />}
 
       {/* 3 · why it's Certified, or which check is missing; the deciding line last */}

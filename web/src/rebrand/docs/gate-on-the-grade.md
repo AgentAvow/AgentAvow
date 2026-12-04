@@ -281,11 +281,11 @@ Read `decision` / `decision_reason` to decide (`trust_score` / `trust_tier` unde
 
 ## Catch the rug-pull after you've shipped
 
-A one-time gate misses the tool that was clean when you adopted it and turned malicious in v2. **Watch** a tool and AgentAvow re-scans it on a schedule and sends an **HMAC-signed webhook** when its score drops by more than 5 points, **its answer gets worse** (Safe to connect → Review before you connect → Do not connect), **its Certified mark comes off**, **or its signed tool definition changes** (`tool_manifest_digest` drift — the silent redefinition you'd otherwise miss). One re-scan sends one alert, listing every reason it fired for. A better answer or a newly earned Certified mark is good news: it shows in your notifications and email, never on the webhook. The first re-scan of a watch records its answer without alerting. Wire the webhook to Slack or your CI to pull a now-unsafe tool automatically.
+A one-time gate misses the tool that was clean when you adopted it and turned malicious in v2. **Watch** a tool and AgentAvow re-scans it on a schedule and sends an **HMAC-signed webhook** when its score drops by more than 5 points, **its answer gets worse** (Safe to connect → Review before you connect → Do not connect), **its Certified mark comes off**, **or its signed tool definition changes** (`tool_manifest_digest` drift — the silent redefinition you'd otherwise miss). For a live MCP server it also alerts when **the skills it ships change, start or stop**. One re-scan sends one alert, listing every reason it fired for. A better answer or a newly earned Certified mark is good news: it shows in your notifications and email, never on the webhook. The first re-scan of a watch records its answer without alerting. Wire the webhook to Slack or your CI to pull a now-unsafe tool automatically.
 
 To see it end to end, run the [rug-pull demo](https://github.com/AgentAvow/AgentAvow/tree/main/demos/rugpull): an MCP server that was clean on approval day redefines its `send_email` tool, the ungated agent leaks the message, and the gated agent refuses the call before anything is sent.
 
-Definition-change alerts cover GitHub repos, OpenClaw skills and live MCP servers, where the scan pins the tool definitions. For a live MCP server the digest is per tool name, taken from the `tools/list` the server actually serves. npm and PyPI package watches alert on score only.
+Definition-change alerts cover GitHub repos, OpenClaw skills and live MCP servers, where the scan pins the tool definitions. For a live MCP server the digest is per tool name, taken from the `tools/list` the server actually serves. The skills it ships are pinned too, in a separate signed digest, and a change to them fires `skill_change` (below). npm and PyPI package watches alert on score only.
 
 Set the webhook under **Account → Alert webhook**, or with the account API (JWT or API key):
 
@@ -312,6 +312,7 @@ The body is JSON with a `type` that says what happened:
   |---|---|---|
   | `score_drop` | `score dropped` | the score fell by more than 5 points |
   | `definition_change` | `signed definition changed` | `tool_manifest_digest` changed |
+  | `skill_change` | `skills changed` | a live MCP server's signed skill manifest digest changed: the server added or removed a skill, a skill's listed files changed, a server that shipped no skills started shipping one, or a server stopped shipping skills. Skills a server can't pin (`dynamic`, or no file digests) read Review and can't be watched for edits |
   | `answer_worse` | `answer changed` | `safe` → `review`, `safe` → `do_not_connect`, or `review` → `do_not_connect` |
   | `certified_lost` | `Certified mark removed` | `old_certified_mark` was `true` and `certified` is now `false` |
 

@@ -79,6 +79,52 @@ jobs:
         # One database and one Redis db per worker (tests/service_guards.py).
         run: pytest tests/ -n auto -q -rfE --durations=25
 
+  # Fast feedback (#412): the tests that need no Postgres or Redis, with no service
+  # containers. Not a replacement for the job above, which stays the gate. Both
+  # URLs point at port 1 on loopback, where nothing listens, so a test that needs a
+  # service but is not marked `integration` fails at once with a refused connection
+  # instead of hanging. Redis keeps db 15: the conftest flush guard insists on it.
+  backend-unit:
+    name: Backend unit (no services)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:1/agentgraph_test
+      REDIS_URL: redis://127.0.0.1:1/15
+      DEBUG: "true"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -e ".[prod,dev]"
+
+      - name: Unreachable services refuse fast
+        # Guard for the guard: if port 1 ever stopped refusing (e.g. a firewall that
+        # drops instead), unmarked service tests would hang until timeout-minutes.
+        run: |
+          python - <<'EOF'
+          import socket, time
+          start = time.monotonic()
+          try:
+              socket.create_connection(("127.0.0.1", 1), timeout=2).close()
+          except ConnectionRefusedError:
+              took = time.monotonic() - start
+              assert took < 1, f"refusal on port 1 took {took:.2f}s"
+              print(f"port 1: refused in {took * 1000:.1f} ms")
+          else:
+              raise SystemExit("something listens on 127.0.0.1:1")
+          EOF
+
+      - name: Unit tests
+        # The Makefile runs from $(VENV)/bin; setup-python's interpreter dir has the same layout.
+        run: make test-unit VENV="$pythonLocation"
+
   # The committed OpenAPI document (docs/api/openapi.json) must match the code, and a PR
   # must not break it compared with its base branch (#408, docs/adr/0006-api-contract.md).
   # Needs no database or Redis: the document is built from an app import with fixed
@@ -240,7 +286,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build backend image (no push)
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile
@@ -248,7 +294,7 @@ jobs:
           tags: agentgraph/backend:${{ github.sha }}
 
       - name: Build frontend image (no push)
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: web
           file: web/Dockerfile
@@ -259,7 +305,7 @@ jobs:
       # Built and smoke-run on this checkout so a src/ change that breaks its
       # import closure is caught here; not pushed.
       - name: Build scanner image (no push)
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/scanner.Dockerfile
@@ -341,13 +387,13 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Log in to ghcr.io
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/scanner.Dockerfile
@@ -363,7 +409,7 @@ jobs:
       # The Bitbucket pipe (bitbucket/pipe.yml): the scanner image plus an entrypoint.
       # Published as tags of the same public package so it pulls anonymously.
       - name: Build and push Bitbucket pipe
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: bitbucket
           file: bitbucket/Dockerfile

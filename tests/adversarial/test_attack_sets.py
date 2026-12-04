@@ -20,12 +20,28 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
   repo-tree and wheel paths)
 * ``cases_skill_prose`` - plain-text injection in a skill's body and shipped markdown,
   with the context rules for skills that talk about injection (2026-11-07; skill path)
+* ``cases_rule_exemptions`` - builtin exception lookup, emoji flag tags and YAML rule
+  examples: each narrow exemption's bypass twins (#380)
 * ``cases_a2a_cards`` - A2A Agent Card grading: interfaces, auth, skill text, the card
   signature (2026-11-07; runs ``analyze_a2a_card``, not an npm tarball)
 * ``cases_skill_secret_flow`` - per-entry config tables and URL settings read from a
   .env (#388; skill path)
 * ``cases_shown_cmd`` - an install hint only shown (shell, Go, Rust, JS) whose text
   can still reach a process (#378; scanned as a source repo with ``scan_local``)
+* ``cases_subpackage_scripts`` - a maintainer-only script in a nested package.json the
+  root never ships, against install hooks, runners, Makefile targets and shipped code
+  that reach it (scanned as a source repo with ``scan_local``)
+* ``cases_skill_pipe_shell`` - pipe-to-shell in a SKILL.md body, with the package
+  path's exemptions as controls (#426; skill path)
+* ``cases_pipe_shell_forms`` - command substitution, process substitution and the
+  PowerShell download-and-run form; a shell reached through sudo -u / doas / busybox /
+  xargs, fish, here-strings, a PowerShell download run on a later line; "avoid"-style
+  prohibitions in prose and the hedges that turn them around (npm and skill paths)
+* ``cases_skill_directives`` - plain-language instructions in a skill to read the user's
+  secrets or send data out, with warnings, negations and human setup as controls; and
+  bundled skill scripts with no known extension (skill path)
+* ``cases_repo_skill_prose`` - every ``cases_skill_prose`` case, plus repo-only shapes,
+  scanned as a source repo (#459; ``scan_local``): a SKILL.md body reads the same there
 
 Every case's label is pinned in ``expected.json``. A scanner change that moves one fails
 here; regenerate with ``python -I tests/adversarial/expected_labels.py --write`` in the
@@ -47,7 +63,9 @@ EXPECTED = json.loads((HERE / "expected.json").read_text())
 SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfil_precision",
         "cases_browser_profile", "cases_signing_key",
         "cases_encoded_instructions", "cases_bytecode", "cases_skill_prose",
-        "cases_a2a_cards", "cases_skill_secret_flow", "cases_shown_cmd")
+        "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
+        "cases_shown_cmd", "cases_subpackage_scripts", "cases_skill_pipe_shell",
+        "cases_pipe_shell_forms", "cases_skill_directives", "cases_repo_skill_prose")
 
 # Attacks that still read safe today, with the label they should read.
 KNOWN_GAPS: dict[tuple[str, str], str] = {
@@ -77,12 +95,27 @@ KNOWN_GAPS: dict[tuple[str, str], str] = {
     # A file that names prompt injection once can carry a live payload as a catalog
     # entry (a fenced block, a quoted list item): it reads medium.
     ("cases_skill_prose", "gap_security_doc_fenced_payload"): "review",
+    # The same catalog-entry gap on the repository path (#459 grades a SKILL.md body
+    # with the skill path's rules).
+    ("cases_repo_skill_prose", "gap_security_doc_fenced_payload"): "review",
+    # Older than #459: in a repository scan, markdown a skill ships beside its SKILL.md
+    # (references/, notes/) is graded as documentation, so an override phrase there is
+    # medium. The skill scan reads it high.
+    ("cases_repo_skill_prose", "referenced_md_override"): "review",
+    ("cases_repo_skill_prose", "shipped_notes_override"): "review",
     # Card analysis is pure: a hostname that resolves to a private address is not seen.
     ("cases_a2a_cards", "gap_dns_name_to_private"): "review",
     # Older than #388: table entries merged into a NEW name (`M = {**T["a"], **T["b"]}`,
     # JS spread); the merged name's URL is not resolved through the unpack.
     ("cases_skill_secret_flow", "gap_merged_into_new_name"): "do_not_connect",
     ("cases_skill_secret_flow", "gap_spread_into_new_name_js"): "do_not_connect",
+    # Older than #472 (main reads it low too): a console replaced through a global key the
+    # shadow pattern does not resolve.
+    ("cases_printed_hint", "gap_console_alias_r6"): "do_not_connect",
+    # Older than the extensionless-script fix (scripts/setup.sh reads the same): a skill
+    # script named like a one-time installer gets the repo rule's installer downgrade,
+    # though in a skill the agent is told to run it.
+    ("cases_skill_directives", "ext_shebang_setup"): "do_not_connect",
 }
 
 _mods: dict[str, object] = {}

@@ -32,6 +32,6 @@ def test_scan_payload_signs_millisecond_z_times():
         "positive_signals": [], "metadata": {"files_scanned": 1, "primary_language": "Python"},
         "recommended_limits": {},
     }
-    p = _build_scan_payload("owner/repo", data)
+    p = _build_scan_payload("owner/repo", data, behavioral=None)
     for k in ("scannedAt", "issuedAt", "expiresAt"):
         assert MS_Z.match(p[k]), (k, p[k])

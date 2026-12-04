@@ -192,6 +192,12 @@ export const TOOL_LIST_PAGED_REASON = "only part of the server's tool list could
 export const RESOURCE_LIST_UNREAD_REASON = "the server's resource list could not be read"
 export const PROMPT_LIST_UNREAD_REASON = "the server's prompt list could not be read"
 export const RESOURCE_PROMPT_LISTS_UNREAD_REASON = "the server's resource and prompt lists could not be read"
+// Skills a live MCP server ships, not read in full or generated on request, read Review;
+// twins of the verdict.py constants of the same names.
+export const SKILL_LIST_UNREAD_REASON = "the server's skill list could not be read"
+export const SERVER_SKILL_UNREAD_REASON = 'a skill the server ships could not be read'
+export const SERVER_SKILL_FILE_UNREAD_REASON = 'a file in a skill the server ships could not be read'
+export const DYNAMIC_SKILL_REASON = 'a skill the server ships has no digest to pin it, so an agent may get a different version than the one checked'
 // The other things we exist to read (partial-coverage audit, 10-20); twins of the
 // *_UNREAD_REASON constants in src/scanner/verdict.py.
 export const CODE_UNREAD_REASON = 'the scan could not read the code'
@@ -542,6 +548,13 @@ export function coverageGapNotes(input: unknown): string[] {
     if (g[`${kind}_list_too_large`] === true) notes.push(`the server's ${kind} list was too large to read`)
     else if (g[`${kind}_list_unread`] === true) notes.push(`the server's ${kind} list could not be read`)
   }
+  if (g.skill_list_unread === true) notes.push("the server's skill list could not be read")
+  n = toInt(g.server_skills_unread)
+  if (n > 0) notes.push(`${filesPhrase(n, 'skill')} the server ships ${was(n)} not read`)
+  n = toInt(g.server_skill_files_unread)
+  if (n > 0) notes.push(`${filesPhrase(n, 'file')} in the server's skills ${was(n)} not read`)
+  n = toInt(g.dynamic_skills)
+  if (n > 0) notes.push(`${filesPhrase(n, 'skill')} the server ships could not be pinned to a digest`)
   if (toInt(g.card_signature_unverified) > 0) notes.push("the agent card's signature could not be verified")
   n = toInt(g.image_layers_unread)
   if (n > 0) {
@@ -681,6 +694,10 @@ export function decide(input: unknown): Decision {
     return done('review', resGap && prGap ? RESOURCE_PROMPT_LISTS_UNREAD_REASON
       : resGap ? RESOURCE_LIST_UNREAD_REASON : PROMPT_LIST_UNREAD_REASON)
   }
+  if (gap.skill_list_unread === true) return done('review', SKILL_LIST_UNREAD_REASON)
+  if (toInt(gap.server_skills_unread) > 0) return done('review', SERVER_SKILL_UNREAD_REASON)
+  if (toInt(gap.server_skill_files_unread) > 0) return done('review', SERVER_SKILL_FILE_UNREAD_REASON)
+  if (toInt(gap.dynamic_skills) > 0) return done('review', DYNAMIC_SKILL_REASON)
   if (isObj(gap)) {
     if (filesKnown && files === 0 && (gap.tree_truncated === true || gap.tree_unavailable === true
       || toInt(gap.fetch_failed) > 0 || toInt(gap.time_limit_unread) > 0)) {
@@ -803,6 +820,9 @@ export function cheapCoverageGap(input: unknown): boolean {
   if (toInt(g.encoded_text_unread) > 0) return true
   if (toInt(g.bytecode_unread) > 0) return true
   if (toInt(g.skills_ungraded) > 0) return true
+  // A skill a live MCP server ships, not read in full or generated on request.
+  if (g.skill_list_unread === true || toInt(g.server_skills_unread) > 0
+    || toInt(g.server_skill_files_unread) > 0 || toInt(g.dynamic_skills) > 0) return true
   // An x402 endpoint: only its listing was read, never the code behind it.
   if (g.x402_code_unread === true) return true
   if (toInt(g.repo_advisory_range_unparsed) > 0) return true

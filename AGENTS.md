@@ -58,6 +58,12 @@ pytest tests/ -v              # env: DATABASE_URL, REDIS_URL, DEBUG=true
   (`tests/test_doc_parity.py`, which checks that the commands and paths on this page
   exist) and the web typecheck. It needs no database. Run it before every push. The
   full suite is still `make test`.
+- **`make test-unit`** runs only the tests that need no Postgres or Redis
+  (`pytest -m "not integration" -n auto`), in under a minute on a many-core box.
+  `tests/conftest.py` marks a test `integration` when it uses the `db` fixture or is
+  listed in `tests/integration_modules.txt`. When a test fails in the unit run only
+  because it reaches the database or Redis another way, add its module or node id to
+  that file. Don't move it out of its file. `REDIS_URL`, if set, must still name Redis db 15.
 - The Makefile wraps these with a `.venv` (`make setup`, `make lint`, `make test`,
   `make migrate`); pass `VENV=.venv312` (or any other venv) to use a different one.
   Its `db-start` target uses Homebrew services, so it is macOS-only.

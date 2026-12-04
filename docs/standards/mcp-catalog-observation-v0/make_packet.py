@@ -101,7 +101,7 @@ async def main() -> None:
 
     ms.fetch_mcp_tools = _fetched
     result = await scan.scan_mcp(URL)
-    payload = _build_scan_payload(f"mcp:{URL}", _scan_result_to_dict(result))
+    payload = _build_scan_payload(f"mcp:{URL}", _scan_result_to_dict(result), behavioral=None)
     sobs = payload["scan"]["observation"]
     issued = datetime.fromisoformat(payload["issuedAt"].replace("Z", "+00:00"))
     expires = datetime.fromisoformat(payload["expiresAt"].replace("Z", "+00:00"))
