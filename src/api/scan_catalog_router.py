@@ -44,6 +44,9 @@ router = APIRouter(prefix="/public/scan-catalog", tags=["public-scan"])
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _DATA_DIR = _PROJECT_ROOT / "data" / "launch-scans"
+# Files the API itself writes (the skill-rows overlay). Separate from _DATA_DIR, which
+# prod mounts read-only; this one is mounted writable (docker-compose.prod.yml).
+_OVERLAY_DIR = _PROJECT_ROOT / "data" / "catalog-overlays"
 
 _CATALOG_CACHE: dict[str, Any] | None = None
 _CATALOG_BUILD_LOCK = threading.Lock()
@@ -969,7 +972,7 @@ def _load_rows(failed: set[str] | None = None) -> list[StoredRow]:
     # Skill rows whose skill scan can't run (no SKILL.md: listed as the repo instead;
     # repo deleted: dropped). See src/api/catalog_skill_rows.py.
     from src.api.catalog_skill_rows import apply_overlay, load_overlay
-    return apply_overlay(rows, load_overlay(_DATA_DIR / _SKILL_ROWS_FILE))
+    return apply_overlay(rows, load_overlay())
 
 
 def _source_signature() -> tuple[tuple[str, int | None, int | None], ...]:
@@ -977,10 +980,12 @@ def _source_signature() -> tuple[tuple[str, int | None, int | None], ...]:
     (file, None, None). The host re-score scripts rewrite these files atomically
     (tmp + rename), so any rewrite changes the signature."""
     out: list[tuple[str, int | None, int | None]] = []
-    for fname in ([f for _s, f, _k in _CATALOG_SOURCES]
-                  + [_MCP_ENDPOINTS_FILE, _SKILL_ROWS_FILE]):
+    files = [(fname, _DATA_DIR / fname) for fname in
+             [f for _s, f, _k in _CATALOG_SOURCES] + [_MCP_ENDPOINTS_FILE, _SKILL_ROWS_FILE]]
+    files.append(("overlays/" + _SKILL_ROWS_FILE, _OVERLAY_DIR / _SKILL_ROWS_FILE))
+    for fname, path in files:
         try:
-            st = (_DATA_DIR / fname).stat()
+            st = path.stat()
             out.append((fname, st.st_mtime_ns, st.st_size))
         except OSError:
             out.append((fname, None, None))

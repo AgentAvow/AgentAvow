@@ -79,8 +79,29 @@ def _parse(ts: Any) -> datetime | None:
 
 
 def _default_path() -> Path:
+    """Where the overlay is written: the writable overlay folder (prod mounts the
+    launch-scans folder read-only)."""
+    from src.api import scan_catalog_router as scr
+    return scr._OVERLAY_DIR / scr._SKILL_ROWS_FILE
+
+
+def _legacy_path() -> Path:
+    """Where it used to live, next to the corpus files. Read until the overlay folder
+    has its own copy; the first write there carries its entries over."""
     from src.api import scan_catalog_router as scr
     return scr._DATA_DIR / scr._SKILL_ROWS_FILE
+
+
+def _read_path(path: Path | None) -> Path:
+    """The file to read: an explicit path as given; by default the overlay folder's
+    copy, or the legacy one while the overlay folder has none."""
+    if path is not None:
+        return path
+    p = _default_path()
+    if p.exists():
+        return p
+    legacy = _legacy_path()
+    return legacy if legacy.exists() else p
 
 
 def _checks_path(overlay_path: Path) -> Path:
@@ -168,7 +189,7 @@ def load_overlay(path: Path | None = None) -> dict[str, str]:
     """``{lowercased owner/repo: reason}``; {} when absent or unreadable."""
     from src.catalog_growth.state import read_json
 
-    doc = read_json(path or _default_path(), {})
+    doc = read_json(_read_path(path), {})
     repos = doc.get("repos") if isinstance(doc, dict) else None
     out: dict[str, str] = {}
     for name, entry in (repos or {}).items() if isinstance(repos, dict) else []:
@@ -217,12 +238,18 @@ def _mutate(fn: Callable[[dict[str, dict], dict[str, dict]], tuple[bool, bool]],
 
     p = path or _default_path()
     with _locked(p):
-        doc = read_json(p, {})
+        # First write to the overlay folder: start from the legacy copy, and write both
+        # files so the folder holds the whole overlay from then on.
+        src = p if path is not None else _read_path(None)
+        migrating = src != p
+        doc = read_json(src, {})
         repos = doc.get("repos") if isinstance(doc, dict) else None
         repos = {k: dict(v) for k, v in repos.items() if isinstance(v, dict)} \
             if isinstance(repos, dict) else {}
-        checks = _load_checks(p)
+        checks = _load_checks(src)
         repos_changed, checks_changed = fn(repos, checks)
+        if migrating:
+            repos_changed = checks_changed = True
         now = _now().isoformat()
         try:
             if repos_changed:
@@ -329,7 +356,7 @@ def recheck_targets(limit: int, path: Path | None = None,
         return []
     from src.catalog_growth.state import read_json
 
-    p = path or _default_path()
+    p = _read_path(path)
     t = now or _now()
     doc = read_json(p, {})
     repos = doc.get("repos") if isinstance(doc, dict) else None

@@ -21,6 +21,7 @@ def _corpus_file(tmp_path, repos):
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "_DATA_DIR", tmp_path)
+    monkeypatch.setattr(m, "_OVERLAY_DIR", tmp_path)  # one folder, as on a dev machine
     monkeypatch.setattr(m, "_CATALOG_CACHE", None, raising=False)
     return tmp_path
 
@@ -395,3 +396,67 @@ def test_concurrent_writers_lose_no_entries(data_dir, monkeypatch):
         list(pool.map(writer, range(40)))
     monkeypatch.setattr(state, "read_json", real_read)
     assert sr.load_overlay() == {f"owner{i}/repo{i}": sr.NO_SKILL_MD for i in range(40)}
+
+
+
+# --- the writable overlay folder (prod mounts launch-scans read-only) ---------------
+
+@pytest.fixture
+def split_dirs(tmp_path, monkeypatch):
+    corpus, overlays = tmp_path / "launch-scans", tmp_path / "catalog-overlays"
+    corpus.mkdir()
+    overlays.mkdir()
+    monkeypatch.setattr(m, "_DATA_DIR", corpus)
+    monkeypatch.setattr(m, "_OVERLAY_DIR", overlays)
+    monkeypatch.setattr(m, "_CATALOG_CACHE", None, raising=False)
+    return corpus, overlays
+
+
+def _legacy(corpus, repos, checks=None):
+    (corpus / m._SKILL_ROWS_FILE).write_text(json.dumps({"repos": repos}))
+    if checks is not None:
+        (corpus / sr._CHECKS_FILE).write_text(json.dumps({"repos": checks}))
+
+
+def test_writes_go_to_the_overlay_folder(split_dirs):
+    corpus, overlays = split_dirs
+    assert sr.record("acme/one", sr.NO_SKILL_MD)
+    assert (overlays / m._SKILL_ROWS_FILE).exists()
+    assert not (corpus / m._SKILL_ROWS_FILE).exists()
+    assert sr.load_overlay() == {"acme/one": sr.NO_SKILL_MD}
+
+
+def test_legacy_copy_is_read_until_the_overlay_folder_has_one(split_dirs):
+    corpus, overlays = split_dirs
+    _legacy(corpus, {"acme/old": {"reason": sr.REPO_GONE}})
+    assert sr.load_overlay() == {"acme/old": sr.REPO_GONE}
+
+
+def test_first_write_carries_the_legacy_entries_over(split_dirs):
+    corpus, overlays = split_dirs
+    _legacy(corpus, {"acme/old": {"reason": sr.REPO_GONE}},
+            checks={"acme/pending": {"first_404_at": "2026-12-01T00:00:00+00:00"}})
+    assert sr.record("acme/new", sr.NO_SKILL_MD)
+    assert sr.load_overlay() == {"acme/old": sr.REPO_GONE, "acme/new": sr.NO_SKILL_MD}
+    checks = json.loads((overlays / sr._CHECKS_FILE).read_text())["repos"]
+    assert "acme/pending" in checks
+    # the legacy copy is no longer read once the overlay folder has its own
+    _legacy(corpus, {"acme/stale": {"reason": sr.REPO_GONE}})
+    assert "acme/stale" not in sr.load_overlay()
+
+
+def test_unwritable_overlay_folder_is_logged_not_raised(split_dirs, caplog):
+    corpus, overlays = split_dirs
+    overlays.chmod(0o500)
+    try:
+        assert sr.record("acme/x", sr.NO_SKILL_MD) is False
+    finally:
+        overlays.chmod(0o700)
+    assert "not writable" in caplog.text
+
+
+def test_catalog_reloads_when_the_overlay_folder_copy_changes(split_dirs):
+    corpus, overlays = split_dirs
+    before = m._source_signature()
+    sr.record("acme/one", sr.NO_SKILL_MD)
+    assert m._source_signature() != before
