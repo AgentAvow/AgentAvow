@@ -517,7 +517,9 @@ def test_untraversable_overlay_folder_does_not_break_the_catalog(split_dirs):
     overlays.chmod(0o000)
     try:
         rows = m._load_rows()  # must not raise
-        assert "acme/skill" not in {r.full_name for r in rows}  # legacy overlay applied
+        # An unreadable overlay folder is never bypassed for the frozen legacy copy:
+        # the catalog loads without the overlay (rows listed as before the overlay).
+        assert "acme/skill" in {r.full_name for r in rows}
     finally:
         overlays.chmod(0o700)
 
