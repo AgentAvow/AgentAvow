@@ -190,10 +190,11 @@ async def did_document(request: Request) -> JSONResponse:
     ``/.well-known/jwks.json``, so ``did:web:<either>#agentgraph-security-v1``
     resolves for verifiers. When ``CATALOG_SIGNING_KEY_P256`` is configured,
     both also publish the ES256 catalog key as ``#catalog-es256-v1`` under
-    ``assertionMethod`` only. When ``TRUST_V2_SIGNING_KEY_ED25519`` is
-    configured, the dedicated Trust Score v2 key is published the same way as
-    ``#trust-v2-2026`` (assertion only).
+    ``assertionMethod`` only.
     """
+    # The dedicated Trust Score v2 key (#trust-v2-2026), when configured, is
+    # published the same way: see _verification_methods. (Kept out of the
+    # docstring, which is the published OpenAPI description.)
     return JSONResponse(
         content=build_did_document(request_host(request)),
         headers={"Cache-Control": "public, max-age=3600"},
