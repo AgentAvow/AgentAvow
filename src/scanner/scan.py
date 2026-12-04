@@ -3064,17 +3064,64 @@ def _is_safe_exec_context(
         if re.search(r"""(?:version|__version__|VERSION)""", stripped, re.IGNORECASE):
             return True
 
-    # exec() in migration files or setup.py — expected usage
+    # exec() in setup.py: expected usage (PyPI setup.py is graded by the guard-aware
+    # install-exec detector instead). In conftest.py, setup.cfg and migration paths,
+    # exec is exempt only when it runs the package's own file into a namespace
+    # (a version read); a decoded, fetched or foreign payload gets the normal rule.
+    # A conftest.py shipped in a wheel package runs under any user's pytest.
     if "exec" in finding_name.lower():
+        if filename == "setup.py":
+            return True
         parts = Path(file_path).parts if file_path else ()
         is_migration = any(
             p in ("migrations", "alembic", "versions", "migrate")
             for p in parts
         )
-        is_setup = filename in ("setup.py", "setup.cfg", "conftest.py")
-        if is_migration or is_setup:
+        if (is_migration or filename in ("setup.cfg", "conftest.py")) \
+                and _is_own_file_exec(stripped):
             return True
 
+    return False
+
+
+# `exec(open(<path>).read(), ns)` / `exec(compile(open(<path>).read(), ...), ns)`: the
+# package's own file run into a namespace. <path> is `__file__` or built only from
+# names, `__file__` and a quoted `.py` literal (os.path.join / Path / `/`).
+_OWN_FILE_EXEC_RE = re.compile(
+    r"""(?<![.\w])exec\s*\(\s*(?:compile\s*\(\s*)?open\s*\((?P<path>[^()]*(?:\([^()]*\)[^()]*)*)\)"""
+    r"""\s*\.\s*read\s*\(\s*\)""")
+_OWN_FILE_PATH_BAD_RE = re.compile(
+    r"""https?:|//|~|\b(?:b64decode|b32decode|b16decode|a85decode|b85decode|unhexlify|"""
+    r"""fromhex|decompress|loads|urlopen|requests|getenv|environ|argv|input)\b""",
+    re.IGNORECASE)
+_OWN_FILE_PATH_LIT_RE = re.compile(r"""['"][^'"/\\]*(?:[/\\][^'"/\\]+)*\.py['"]""")
+
+
+def _is_own_file_exec(stripped: str) -> bool:
+    """True for exec of the package's own .py file into a namespace dict (see
+    ``_OWN_FILE_EXEC_RE``). Absolute paths, decoders and remote reads never count."""
+    m = _OWN_FILE_EXEC_RE.search(stripped)
+    if not m:
+        return False
+    path = m.group("path").strip()
+    if not path or _OWN_FILE_PATH_BAD_RE.search(path):
+        return False
+    # An absolute literal path is not the package's own file.
+    if re.search(r"""['"](?:/|[A-Za-z]:[\\/])""", path):
+        return False
+    if "__file__" not in path and not _OWN_FILE_PATH_LIT_RE.search(path):
+        return False
+    # A namespace target: a second argument to exec after the read / compile call.
+    depth = 1 if re.match(r"""exec\s*\(\s*compile""", stripped[m.start():]) else 0
+    for ch in stripped[m.end():]:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                return False  # exec( closed with no namespace argument
+            depth -= 1
+        elif ch == "," and depth == 0:
+            return True
     return False
 
 
