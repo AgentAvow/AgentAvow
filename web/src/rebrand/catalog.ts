@@ -213,3 +213,12 @@ export async function fetchRecent(limit: number): Promise<RecentItem[]> {
   const { data } = await publicApi.get<{ items: RecentItem[] }>('/public/scan-catalog/recent', { params: { limit } })
   return data.items || []
 }
+
+/** A tool page listed for search engines (the same set as /sitemap-tools.xml). */
+export interface ToolPageLink { path: string; name: string; surface: string; decision: string }
+
+/** The checked tools whose result pages pass the quality gate (src/api/tool_pages_router.py). */
+export async function fetchToolPageLinks(): Promise<ToolPageLink[]> {
+  const { data } = await publicApi.get<{ pages: ToolPageLink[] }>('/public/scan-catalog/tool-pages')
+  return data.pages || []
+}
