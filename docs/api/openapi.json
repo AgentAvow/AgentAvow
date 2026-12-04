@@ -16508,6 +16508,50 @@
         "title": "ToolExecuteResponse",
         "type": "object"
       },
+      "ToolPageLink": {
+        "properties": {
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "surface",
+          "decision"
+        ],
+        "title": "ToolPageLink",
+        "type": "object"
+      },
+      "ToolPageLinks": {
+        "properties": {
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/ToolPageLink"
+            },
+            "title": "Pages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pages"
+        ],
+        "title": "ToolPageLinks",
+        "type": "object"
+      },
       "TopEntity": {
         "properties": {
           "display_name": {
@@ -55018,6 +55062,28 @@
           }
         },
         "summary": "Recent Scans",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan-catalog/tool-pages": {
+      "get": {
+        "description": "The checked tools whose result pages are listed for search engines (the same set\nas /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name,\nits kind and its answer (``safe`` | ``review`` | ``do_not_connect``).",
+        "operationId": "tool_page_links_api_v1_public_scan_catalog_tool_pages_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolPageLinks"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Tool Page Links",
         "tags": [
           "public-scan"
         ]

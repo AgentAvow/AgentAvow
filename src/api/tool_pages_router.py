@@ -1,0 +1,870 @@
+"""Server-rendered tool pages for crawlers (SEO audit 2026-12-04, fix 1).
+
+A tool page (``/check/<owner>/<repo>``, ``/check/pkg/<registry>/<name>``,
+``/check/skill/<owner>/<repo>``, ``/check/mcp?endpoint=...``) is a React page that
+fetches its result from ``/api/v1/public/scan/...``. robots.txt blocks ``/api/``, so a
+crawler saw an empty shell with the home title, then "Couldn't scan". Nginx now hands
+crawlers and other non-browser clients (the same ``$docs_spa`` rule as the docs) to
+this router; a person still gets the React page with live data.
+
+Rules:
+
+* **Stored results only.** A page reads the ``community_scans`` row (score, answer,
+  reason, scan date and the ``page_snapshot`` of its top findings), falling back to the
+  Redis scan cache for the findings and to the launch corpus for a tool with no live
+  row. Nothing here starts a scan.
+* **Unknown tools are a real 404**, so junk coordinates can't become pages.
+* **Quality gate** (``gate``): a page is indexable only when its row is a live scan,
+  scanned on or after ``settings.tool_pages_min_scanned_at``, with a final answer and
+  its findings on hand. Anything else is served with ``noindex``.
+* **One answer per tool.** A GitHub repo that also has a skill answer leads with the
+  repo answer and links the skill's answer on a second line; the skill page then
+  carries noindex (owner decision 2026-12-04).
+* The answer is the one stored at scan time (``src.scanner.verdict.decide`` via
+  ``_page_decision``), else ``decide`` over the stored score and counts, as Browse
+  does. This module never decides an answer of its own.
+
+``/sitemap-tools.xml`` lists the first ``settings.tool_pages_sitemap_size`` indexable
+pages (the MCP servers people search for first, then by adoption). A Do not connect
+page is listed only after a person confirmed its finding (``dnc_reviews``, owner rule
+2026-11-11); it can still be indexed when found through a link. Browse links to the
+same set through ``GET /api/v1/public/scan-catalog/tool-pages``.
+"""
+from __future__ import annotations
+
+import html
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from typing import Any
+from urllib.parse import quote, urlencode, urlsplit
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import HTMLResponse, Response
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.api import page_meta
+from src.api.rate_limit import rate_limit_reads
+from src.config import settings
+from src.database import get_db
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/toolpages", tags=["tool-pages"])
+# Under the catalog prefix on purpose: robots.txt allows /api/v1/public/scan-catalog, so
+# a rendering crawler can read Browse's links too.
+list_router = APIRouter(prefix="/public/scan-catalog", tags=["public-scan"])
+
+SITE = page_meta.SITE
+_PKG_SURFACES = ("npm", "pypi", "crates", "huggingface", "docker")
+TOP_FINDINGS = 8
+# MCP servers people search for by name (SEO audit 2026-12-04, opportunity 1). Listed
+# first in the sitemap when their page passes the gate; the rest go by adoption.
+PRIORITY_PAGES: tuple[str, ...] = (
+    "/check/microsoft/playwright-mcp",
+    "/check/pkg/npm/@playwright/mcp",
+    "/check/github/github-mcp-server",
+    "/check/upstash/context7",
+    "/check/pkg/npm/@upstash/context7-mcp",
+    "/check/modelcontextprotocol/servers",
+    "/check/pkg/npm/@modelcontextprotocol/server-filesystem",
+    "/check/browser-use/browser-use",
+    "/check/pkg/pypi/browser-use",
+)
+_INDEX_TTL_SECONDS = 600
+_index_cache: tuple[float, list[IndexedPage]] | None = None
+
+
+# --- what a page is about -------------------------------------------------------
+
+@dataclass
+class Coord:
+    """One tool page: its catalog coordinate and its URL."""
+
+    surface: str   # github | openclaw | npm | pypi | ... | mcp
+    owner: str     # repo owner; the registry for a package; "mcp" for an MCP server
+    repo: str      # repo name; the package name; the endpoint URL for an MCP server
+
+    @property
+    def path(self) -> str:
+        if self.surface in _PKG_SURFACES:
+            return f"/check/pkg/{self.surface}/{self.repo}"
+        if self.surface == "openclaw":
+            return f"/check/skill/{self.owner}/{self.repo}"
+        if self.surface == "mcp":
+            return "/check/mcp?endpoint=" + quote(self.repo, safe="-_.!~*'()")
+        return f"/check/{self.owner}/{self.repo}"
+
+    @property
+    def name(self) -> str:
+        """How the React page names the tool in its title."""
+        if self.surface in _PKG_SURFACES:
+            return f"{self.repo} ({self.surface})"
+        if self.surface == "openclaw":
+            return f"the {self.owner}/{self.repo} skill"
+        if self.surface == "mcp":
+            return mcp_host_label(self.repo)
+        return f"{self.owner}/{self.repo}"
+
+    @property
+    def short(self) -> str:
+        """The bare name, for link text."""
+        if self.surface in _PKG_SURFACES:
+            return self.repo
+        if self.surface == "mcp":
+            return mcp_host_label(self.repo)
+        return f"{self.owner}/{self.repo}"
+
+    @property
+    def claim_coord(self) -> str:
+        """The My Tools claim box coordinate (web/src/rebrand/pages/MyTools.tsx)."""
+        if self.surface in _PKG_SURFACES:
+            return f"{self.surface}:{self.repo}"
+        if self.surface == "openclaw":
+            return f"skill:{self.owner}/{self.repo}"
+        if self.surface == "mcp":
+            return f"mcp:{self.repo}"
+        return f"{self.owner}/{self.repo}"
+
+    @property
+    def page_key(self) -> str:
+        """The catalog's page identity (``scan_catalog_router.page_key``)."""
+        from src.api.scan_catalog_router import _path_key
+        return _path_key(self.path) or self.path
+
+
+def mcp_host_label(endpoint: str) -> str:
+    """Host plus path, as ``mcpHostLabel`` in Check.tsx."""
+    try:
+        u = urlsplit(endpoint)
+        if not u.hostname:
+            return "this MCP server"
+        return u.hostname + (u.path if u.path and u.path != "/" else "")
+    except ValueError:
+        return "this MCP server"
+
+
+@dataclass
+class Answer:
+    decision: str            # safe | review | do_not_connect
+    reason: str
+    final: bool
+    certified: bool = False
+
+    @property
+    def headline(self) -> str:
+        from src.trust_tiers import headline
+        return headline(self.decision, certified=self.certified)
+
+    @property
+    def phrase(self) -> str:
+        from src.trust_tiers import verdict_phrase
+        return verdict_phrase(self.decision)
+
+
+@dataclass
+class ToolPage:
+    coord: Coord
+    source: str                          # "live" | "launch"
+    score: int | None
+    answer: Answer | None
+    scanned_at: datetime | None
+    critical: int | None = None
+    high: int | None = None
+    findings_count: int | None = None
+    adoption_count: int | None = None
+    adoption_unit: str | None = None
+    snapshot: dict | None = None
+    scan_error: str | None = None
+    # The other answer for the same repo: the skill on a repo page, the repo on a
+    # skill page (owner decision 2026-12-04: the repo page leads).
+    sibling: ToolPage | None = None
+    gate_failures: list[str] = field(default_factory=list)
+
+    @property
+    def indexable(self) -> bool:
+        return not self.gate_failures
+
+
+# --- the quality gate -------------------------------------------------------------
+
+def min_scanned_at() -> datetime:
+    """``settings.tool_pages_min_scanned_at`` as an aware datetime (UTC midnight)."""
+    raw = str(getattr(settings, "tool_pages_min_scanned_at", "") or "2026-10-01")
+    try:
+        d = date.fromisoformat(raw.strip())
+    except ValueError:
+        d = date(2026, 10, 1)
+    return datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def gate(page: ToolPage) -> list[str]:
+    """Why ``page`` must not be indexed; empty when it may be. Each entry is a short
+    machine reason (also sent as the ``X-Tool-Page-Gate`` header for debugging)."""
+    out: list[str] = []
+    if page.source != "live":
+        out.append("launch-corpus")
+    scanned = _aware(page.scanned_at)
+    if scanned is None:
+        out.append("no-scan-date")
+    elif scanned < min_scanned_at():
+        out.append("scanned-before-cutoff")
+    if page.scan_error:
+        out.append("scan-error")
+    if page.score is None or page.answer is None:
+        out.append("no-answer")
+    elif not page.answer.final:
+        out.append("answer-not-final")
+    items = (page.snapshot or {}).get("items") or []
+    if (page.findings_count or 0) > 0 and not items:
+        out.append("findings-not-stored")
+    if page.answer is not None and page.answer.decision == "do_not_connect" and not any(
+        i.get("file_path") or i.get("capability") for i in items
+    ):
+        # A Do not connect page has to show the facts behind it (owner, 2026-12-04).
+        out.append("do-not-connect-without-located-finding")
+    if (page.coord.surface == "openclaw" and page.sibling is not None
+            and page.sibling.source == "live"):
+        out.append("repo-page-leads")
+    return out
+
+
+# --- reading stored results ---------------------------------------------------------
+
+def _answer_for(row: Any) -> Answer | None:
+    """The stored answer, else ``decide`` over the stored score and counts (as the
+    catalog does for a pre-t24 row)."""
+    from src.scanner.verdict import PENDING_SUFFIX, QUEUED_SUFFIX, decide
+
+    score = getattr(row, "trust_score", None)
+    if score is None:
+        return None
+    decision = getattr(row, "decision", None)
+    reason = getattr(row, "decision_reason", None)
+    if decision:
+        final = True
+        if isinstance(reason, str) and reason.endswith((PENDING_SUFFIX, QUEUED_SUFFIX)):
+            final = False
+        return Answer(decision, reason or "", final)
+    findings: dict[str, int] = {}
+    for k in ("critical", "high"):
+        v = getattr(row, k, None)
+        if isinstance(v, int):
+            findings[k] = v
+    d = decide({"trust_score": score, "findings": findings})
+    return Answer(d.decision, d.reason, d.final)
+
+
+async def _community_row(db: AsyncSession, coord: Coord) -> Any:
+    from src.models import CommunityScan
+
+    q = select(CommunityScan).where(CommunityScan.surface == coord.surface)
+    if coord.surface in ("github", "openclaw"):
+        q = q.where(func.lower(CommunityScan.owner) == coord.owner.lower(),
+                    func.lower(CommunityScan.repo) == coord.repo.lower())
+    else:
+        q = q.where(CommunityScan.owner == coord.owner, CommunityScan.repo == coord.repo)
+    q = q.order_by(CommunityScan.last_scanned_at.desc()).limit(1)
+    try:
+        return (await db.execute(q)).scalars().first()
+    except Exception:  # noqa: BLE001 — a DB error reads as "not stored"
+        logger.warning("tool page lookup failed for %s", coord.path, exc_info=True)
+        return None
+
+
+def _corpus_row(coord: Coord) -> Any:
+    """The launch-corpus row for this page, if any (never re-scanned: always noindex)."""
+    try:
+        from src.api.scan_catalog_router import _get_catalog
+        by_key = _get_catalog().get("static_by_key") or {}
+        return by_key.get(coord.page_key)
+    except Exception:  # noqa: BLE001
+        logger.debug("launch corpus lookup failed", exc_info=True)
+        return None
+
+
+async def _snapshot_for(row: Any, coord: Coord) -> dict | None:
+    snap = getattr(row, "page_snapshot", None)
+    if isinstance(snap, dict):
+        return snap
+    # A row captured before t35: the Redis scan cache may still hold its findings.
+    try:
+        from src.api.public_scan_router import page_snapshot
+        from src.scanner.behavioral.trigger import cached_scan_data
+        data = await cached_scan_data(coord.surface, coord.owner, coord.repo)
+        return page_snapshot(data) if data else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _certified(row: Any, answer: Answer | None) -> bool:
+    """The Certified mark as Browse lists it (``community_mark_grade``)."""
+    if answer is None or answer.decision != "safe" or not answer.final:
+        return False
+    try:
+        from src.api.scan_catalog_router import community_mark_grade
+        return (await community_mark_grade(row)) == "A+"
+    except Exception:  # noqa: BLE001 — an unknown mark never shows
+        return False
+
+
+async def _page_from_row(row: Any, coord: Coord, *, with_snapshot: bool = True) -> ToolPage:
+    answer = _answer_for(row)
+    if answer is not None:
+        answer.certified = await _certified(row, answer)
+    return ToolPage(
+        coord=coord,
+        source="live",
+        score=row.trust_score,
+        answer=answer,
+        scanned_at=row.last_scanned_at,
+        critical=row.critical,
+        high=row.high,
+        findings_count=row.findings_count,
+        adoption_count=getattr(row, "adoption_count", None),
+        adoption_unit=getattr(row, "adoption_unit", None),
+        snapshot=await _snapshot_for(row, coord) if with_snapshot else None,
+    )
+
+
+def _page_from_corpus(row: Any, coord: Coord) -> ToolPage:
+    answer = None
+    if row.trust_score is not None and row.decision:
+        answer = Answer(row.decision, row.decision_reason or "", True,
+                        bool(getattr(row, "certified_mark", False)))
+    items = [{"severity": f.severity, "name": f.name} for f in (row.top_findings or [])]
+    return ToolPage(
+        coord=coord,
+        source="launch",
+        score=row.trust_score,
+        answer=answer,
+        scanned_at=row.last_scanned_at,
+        critical=row.critical,
+        high=row.high,
+        findings_count=row.findings_count,
+        adoption_count=row.adoption_count,
+        adoption_unit=row.adoption_unit,
+        snapshot={"items": items} if items else None,
+        scan_error=row.scan_error or row.skipped,
+    )
+
+
+async def load_page(db: AsyncSession, coord: Coord) -> ToolPage | None:
+    """The page for ``coord`` from stored results, with its gate applied; None when
+    nothing is stored for it (a 404)."""
+    row = await _community_row(db, coord)
+    if row is not None:
+        page = await _page_from_row(row, coord)
+    else:
+        corpus = _corpus_row(coord)
+        if corpus is None:
+            return None
+        page = _page_from_corpus(corpus, coord)
+    if coord.surface in ("github", "openclaw"):
+        other = Coord("openclaw" if coord.surface == "github" else "github",
+                      coord.owner, coord.repo)
+        sib = await _community_row(db, other)
+        if sib is not None:
+            page.sibling = await _page_from_row(sib, other, with_snapshot=False)
+    page.gate_failures = gate(page)
+    return page
+
+
+# --- the indexed set (sitemap + Browse links) ----------------------------------------
+
+@dataclass
+class IndexedPage:
+    path: str
+    name: str
+    surface: str
+    decision: str
+    scanned_at: datetime
+
+
+async def _confirmed_dnc(db: AsyncSession, keys: list[str]) -> dict[str, str | None]:
+    """{page_key: reason a person confirmed} for Do not connect reviews still standing."""
+    if not keys:
+        return {}
+    from src.models import DncReview
+    try:
+        rows = (await db.execute(
+            select(DncReview.page_key, DncReview.reason_at_review).where(
+                DncReview.page_key.in_(keys),
+                DncReview.verdict == "confirmed",
+                DncReview.decision_at_review == "do_not_connect",
+            )
+        )).all()
+    except Exception:  # noqa: BLE001
+        logger.warning("dnc review lookup failed", exc_info=True)
+        return {}
+    return {k: r for k, r in rows}
+
+
+def _coord_of(row: Any) -> Coord:
+    return Coord((row.surface or "github").lower(), row.owner, row.repo)
+
+
+async def indexed_pages(db: AsyncSession, limit: int | None = None) -> list[IndexedPage]:
+    """The pages the sitemap lists: indexable (``gate``), priority pages first, then by
+    adoption; one per tool (a repo's skill row yields to its repo row); a Do not connect
+    page only once a person confirmed its finding. Cached per process for 10 minutes."""
+    global _index_cache
+    size = limit if limit is not None else max(0, int(settings.tool_pages_sitemap_size))
+    now = time.monotonic()
+    if limit is None and _index_cache is not None and _index_cache[0] > now:
+        return _index_cache[1][:size]
+    from src.models import CommunityScan
+
+    try:
+        base = select(CommunityScan).where(
+            CommunityScan.trust_score.is_not(None),
+            CommunityScan.last_scanned_at >= min_scanned_at(),
+            CommunityScan.surface.in_(("github", "openclaw", "mcp", *_PKG_SURFACES)),
+        )
+        ranked = (await db.execute(
+            base.order_by(CommunityScan.adoption_count.desc().nulls_last(),
+                          CommunityScan.last_scanned_at.desc())
+            .limit(max(size * 4, 100))
+        )).scalars().all()
+    except Exception:  # noqa: BLE001
+        logger.warning("tool page index read failed", exc_info=True)
+        return []
+    priority = {p.lower(): i for i, p in enumerate(PRIORITY_PAGES)}
+    seeds: list[Any] = []
+    for p in PRIORITY_PAGES:
+        coord = _coord_for_path(p)
+        if coord is not None:
+            r = await _community_row(db, coord)
+            if r is not None and r.trust_score is not None:
+                seeds.append(r)
+    rows = sorted(seeds, key=lambda r: priority.get(_coord_of(r).path.lower(), 99)) + list(ranked)
+
+    # A skill row whose repo also has a row: the repo page leads.
+    repo_names = {(r.owner.lower(), r.repo.lower()) for r in rows if r.surface == "github"}
+    candidates: list[tuple[Any, Coord]] = []
+    seen: set[str] = set()
+    for r in rows:
+        coord = _coord_of(r)
+        if coord.surface == "openclaw" and (coord.owner.lower(), coord.repo.lower()) in repo_names:
+            continue
+        k = coord.page_key
+        if k in seen:
+            continue
+        seen.add(k)
+        candidates.append((r, coord))
+    dnc_keys = [c.page_key for r, c in candidates if (r.decision or "") == "do_not_connect"]
+    confirmed = await _confirmed_dnc(db, dnc_keys)
+
+    out: list[IndexedPage] = []
+    for r, coord in candidates:
+        if len(out) >= size:
+            break
+        if coord.surface == "openclaw" and await _community_row(
+                db, Coord("github", coord.owner, coord.repo)) is not None:
+            continue  # its repo page leads (and this page carries noindex)
+        page = await _page_from_row(r, coord)
+        if gate(page):
+            continue
+        if page.answer and page.answer.decision == "do_not_connect":
+            k = coord.page_key
+            if k not in confirmed or (confirmed[k] or "") != (page.answer.reason or ""):
+                continue
+        out.append(IndexedPage(coord.path, coord.short, coord.surface,
+                               page.answer.decision if page.answer else "",
+                               _aware(page.scanned_at) or min_scanned_at()))
+    if limit is None:
+        _index_cache = (now + _INDEX_TTL_SECONDS, out)
+    return out[:size]
+
+
+def reset_index_cache() -> None:
+    global _index_cache
+    _index_cache = None
+
+
+def _coord_for_path(path: str) -> Coord | None:
+    if path.startswith("/check/pkg/"):
+        surface, _, name = path[len("/check/pkg/"):].partition("/")
+        return Coord(surface, surface, name) if surface in _PKG_SURFACES and name else None
+    if path.startswith("/check/skill/"):
+        owner, _, repo = path[len("/check/skill/"):].partition("/")
+        return Coord("openclaw", owner, repo) if owner and repo and "/" not in repo else None
+    if path.startswith("/check/"):
+        owner, _, repo = path[len("/check/"):].partition("/")
+        return Coord("github", owner, repo) if owner and repo and "/" not in repo else None
+    return None
+
+
+# --- rendering -------------------------------------------------------------------------
+
+_EXTRA_STYLE = """
+  .answer { font-size:19px; font-weight:700; margin:18px 0 4px; }
+  .answer.safe { color:#22c55e; }
+  .answer.review { color:#f59e0b; }
+  .answer.do_not_connect { color:#ef4444; }
+  .facts { display:flex; flex-wrap:wrap; gap:8px 18px; color:var(--muted); font-size:14px;
+           margin:8px 0 0; padding:0; list-style:none; }
+  .facts li { margin:0; }
+  .finding .sev { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px;
+                  text-transform:uppercase; margin-right:6px; }
+  .maint { margin-top:28px; padding:14px 16px; border:1px solid var(--line); border-radius:12px;
+           background:var(--surface); font-size:14px; color:var(--muted); }
+  .maint a { font-weight:600; }
+"""
+
+
+_HEADER = (f'  <header class="top"><a href="{SITE}/">AgentAvow</a><span>·</span>'
+           f'<a href="/browse">Browse</a><a class="check" href="{SITE}/check">Check a tool</a>'
+           "</header>")
+
+
+def _esc(s: object) -> str:
+    return html.escape(str(s), quote=True)
+
+
+def _fmt_date(dt: datetime | None) -> str:
+    if dt is None:
+        return "an unknown date"
+    return f"{dt.strftime('%B')} {dt.day}, {dt.year}"
+
+
+def _title(page: ToolPage) -> str:
+    if page.answer is None or page.score is None:
+        return f"Is {page.coord.name} safe? · AgentAvow"
+    return (f"Is {page.coord.name} safe? {page.answer.headline} · "
+            f"trust score {page.score}/100 · AgentAvow")
+
+
+def _description(page: ToolPage) -> str:
+    from src.api.docs_content_router import _meta_description
+    if page.answer is None or page.score is None:
+        return _meta_description(f"AgentAvow has no answer for {page.coord.short} yet.")
+    reason = page.answer.reason.rstrip(".")
+    text = (f"{page.answer.headline}: {reason}. Checked {_fmt_date(page.scanned_at)}. "
+            f"Signed trust score {page.score}/100 for {page.coord.short}, verifiable offline.")
+    return _meta_description(text)
+
+
+def _og_image(page: ToolPage) -> str:
+    c = page.coord
+    if c.surface == "github":
+        return f"{SITE}/api/v1/public/scan/{quote(c.owner)}/{quote(c.repo)}/og-image"
+    params: dict[str, Any] = {
+        "title": (c.short if c.surface != "openclaw" else f"{c.owner}/{c.repo}")[:180],
+        "score": "" if page.score is None else int(page.score),
+        "subtitle": (page.answer.headline if page.answer else "")[:180],
+    }
+    if page.answer:
+        params["decision"] = page.answer.decision
+        if page.answer.certified:
+            params["certified"] = "1"
+    return f"{SITE}/api/v1/public/scan/og.png?{urlencode(params)}"
+
+
+def _attestation_url(c: Coord) -> str:
+    """The signed result (JWS) for this tool. Repo and package pages have the small,
+    cache-only verdict.json; skill and MCP pages link their full public result."""
+    if c.surface == "github":
+        return f"/api/v1/public/scan/{quote(c.owner)}/{quote(c.repo)}/verdict.json"
+    if c.surface in _PKG_SURFACES:
+        return f"/api/v1/public/scan/package/{c.surface}/{quote(c.repo, safe='@/')}/verdict.json"
+    if c.surface == "openclaw":
+        return f"/api/v1/public/scan/skill/{quote(c.owner)}/{quote(c.repo)}"
+    return "/api/v1/public/scan/mcp?endpoint=" + quote(c.repo, safe="")
+
+
+def _source_url(c: Coord) -> str | None:
+    if c.surface in ("github", "openclaw"):
+        return f"https://github.com/{c.owner}/{c.repo}"
+    if c.surface == "npm":
+        return f"https://www.npmjs.com/package/{c.repo}"
+    if c.surface == "pypi":
+        return f"https://pypi.org/project/{c.repo}/"
+    if c.surface == "crates":
+        return f"https://crates.io/crates/{c.repo}"
+    if c.surface == "huggingface":
+        return f"https://huggingface.co/{c.repo}"
+    if c.surface == "docker":
+        return f"https://hub.docker.com/r/{c.repo}"
+    if c.surface == "mcp":
+        return c.repo
+    return None
+
+
+def _finding_html(i: dict) -> str:
+    sev = _esc((i.get("severity") or "info").lower())
+    name = _esc(i.get("name") or i.get("category") or "Finding")
+    where = ""
+    if i.get("file_path"):
+        loc = str(i["file_path"])
+        if isinstance(i.get("line_number"), int) and i["line_number"] > 0:
+            loc += f":{i['line_number']}"
+        where = f" in <code>{_esc(loc)}</code>"
+    elif i.get("capability"):
+        where = f" (capability: <code>{_esc(i['capability'])}</code>)"
+    note = ""
+    if i.get("shipped") is False:
+        note = " <span class=\"sub\">(test or example code, scored at a fraction)</span>"
+    return f'<li class="finding"><span class="sev">{sev}</span>{name}{where}{note}</li>'
+
+
+def _sibling_html(page: ToolPage) -> str:
+    sib = page.sibling
+    if sib is None or sib.answer is None or sib.score is None:
+        return ""
+    label = "Its skill" if sib.coord.surface == "openclaw" else "Its repository"
+    return (f'<p>{label}: <a href="{_esc(sib.coord.path)}">{_esc(sib.answer.headline)} · '
+            f"trust score {sib.score}/100</a></p>")
+
+
+def _related_html(page: ToolPage, related: list[IndexedPage]) -> str:
+    links = [r for r in related if r.path != page.coord.path][:6]
+    if not links:
+        return ""
+    lis = "".join(f'<li><a href="{_esc(r.path)}">Is {_esc(r.name)} safe?</a></li>' for r in links)
+    return (f"<h2>Other checked tools</h2>\n<ul>{lis}</ul>\n"
+            '<p><a href="/browse">Browse every checked tool</a></p>')
+
+
+def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str:
+    from src.api.docs_content_router import _STYLE
+
+    c = page.coord
+    url = f"{SITE}{c.path}"
+    title = _title(page)
+    desc = _description(page)
+    snap = page.snapshot or {}
+    parts: list[str] = [f"<h1>Is {_esc(c.name)} safe?</h1>"]
+    if page.answer is not None and page.score is not None:
+        reason = page.answer.reason.rstrip(".")
+        parts.append(f'<p class="answer {_esc(page.answer.decision)}">'
+                     f"{_esc(page.answer.headline)}</p>")
+        parts.append(f"<p><strong>Why:</strong> {_esc(reason)}.</p>")
+        facts = [f"Trust score {page.score}/100",
+                 f"As of {_esc(_fmt_date(_aware(page.scanned_at)))}"]
+        if page.adoption_count:
+            facts.append(f"{page.adoption_count:,} {_esc(page.adoption_unit or '')}".strip())
+        parts.append('<ul class="facts">' + "".join(f"<li>{f}</li>" for f in facts) + "</ul>")
+    else:
+        parts.append("<p>AgentAvow has no answer for this tool yet.</p>")
+    parts.append(_sibling_html(page))
+    if page.source == "launch":
+        parts.append("<p>This result comes from our launch scan and hasn't been re-checked "
+                     "since. A new check replaces it.</p>")
+    if snap.get("tool_description"):
+        parts.append(f"<h2>What it is</h2>\n<p>{_esc(snap['tool_description'])}</p>")
+
+    items = (snap.get("items") or [])[:TOP_FINDINGS]
+    total = page.findings_count
+    parts.append("<h2>Top findings</h2>")
+    counts = []
+    if page.critical is not None:
+        counts.append(f"{page.critical} critical")
+    if page.high is not None:
+        counts.append(f"{page.high} high")
+    if total is not None:
+        counts.append(f"{total} in all")
+    if counts and total:
+        parts.append(f"<p>{_esc(', '.join(counts))} (critical and high count what ships, "
+                     "not tests or examples).</p>")
+    if items:
+        parts.append("<ul>" + "".join(_finding_html(i) for i in items) + "</ul>")
+    elif total == 0:
+        parts.append("<p>No findings in what we read.</p>")
+    else:
+        parts.append("<p>The finding details for this check aren't stored yet; they show "
+                     "after its next check.</p>")
+    if isinstance(snap.get("files_scanned"), int):
+        parts.append(f"<p>{snap['files_scanned']:,} files read.</p>")
+
+    parts.append("<h2>Signed result</h2>")
+    parts.append(
+        f'<p>This answer is signed (Ed25519, JWS). <a href="{_esc(_attestation_url(c))}">'
+        'Get the signed attestation</a> and check it offline against our public keys: '
+        '<a href="/docs/verify-attestations">how to verify an attestation</a>. '
+        '<a href="/docs/how-grading-works">How scoring works</a>.</p>')
+    src = _source_url(c)
+    if src:
+        parts.append(f'<p>Source: <a href="{_esc(src)}" rel="nofollow">{_esc(src)}</a></p>')
+    claim = "/tools?coord=" + quote(c.claim_coord, safe="")
+    parts.append(
+        f'<div class="maint">Maintainer? <a href="{_esc(claim)}" rel="nofollow">Request a '
+        're-check</a>: claim this tool to re-check it, get alerts when its answer changes, '
+        'and respond to a finding. <a href="/docs/check-guide">Reading your result</a>.</div>')
+    parts.append(_related_html(page, related or []))
+
+    robots = "" if page.indexable else '<meta name="robots" content="noindex">'
+    ld = page_meta.graph(
+        _software_application(page, url, desc),
+        page_meta.breadcrumbs([
+            ("AgentAvow", f"{SITE}/"), ("Browse", f"{SITE}/browse"), (c.short, url),
+        ]),
+    )
+    head = "\n".join(x for x in [
+        robots,
+        page_meta.social_meta(title, desc, url, og_type="website", image=_og_image(page)),
+        page_meta.json_ld_script(ld),
+    ] if x)
+    body = "\n".join(p for p in parts if p)
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_esc(title)}</title>
+<meta name="description" content="{_esc(desc)}">
+<link rel="canonical" href="{_esc(url)}">
+{head}
+<style>{_STYLE}{_EXTRA_STYLE}</style>
+</head>
+<body>
+{_HEADER}
+  <main class="wrap">
+{body}
+    <a class="home" href="{SITE}/">← Back to AgentAvow</a>
+  </main>
+</body>
+</html>"""
+
+
+def _software_application(page: ToolPage, url: str, desc: str) -> dict:
+    """schema.org SoftwareApplication, no rating (a machine score of someone else's
+    product is not a review; SEO audit 2026-12-04, fix 5)."""
+    node: dict[str, Any] = {
+        "@type": "SoftwareApplication",
+        "name": page.coord.short,
+        "applicationCategory": "DeveloperApplication",
+        "description": desc,
+        "mainEntityOfPage": url,
+    }
+    src = _source_url(page.coord)
+    if src:
+        node["url"] = src
+    scanned = _aware(page.scanned_at)
+    if scanned is not None:
+        node["dateModified"] = scanned.date().isoformat()
+    return node
+
+
+def render_not_found(path: str) -> str:
+    from src.api.docs_content_router import _STYLE
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>No result for this tool · AgentAvow</title>
+<meta name="robots" content="noindex">
+<style>{_STYLE}</style>
+</head>
+<body>
+{_HEADER}
+  <main class="wrap">
+<h1>No result for this tool</h1>
+<p>AgentAvow hasn't checked <code>{_esc(path)}</code>. Open it in a browser to check it now,
+or <a href="/browse">browse the tools we've checked</a>.</p>
+  </main>
+</body>
+</html>"""
+
+
+async def _respond(db: AsyncSession, coord: Coord | None, path: str) -> HTMLResponse:
+    page = await load_page(db, coord) if coord is not None else None
+    if page is None:
+        return HTMLResponse(render_not_found(path), status_code=404,
+                            headers={"X-Robots-Tag": "noindex",
+                                     "Cache-Control": "public, max-age=300"})
+    related = await indexed_pages(db) if page.indexable else []
+    headers = {"Cache-Control": "public, max-age=600"}
+    if not page.indexable:
+        headers["X-Robots-Tag"] = "noindex"
+        headers["X-Tool-Page-Gate"] = ",".join(page.gate_failures)
+    return HTMLResponse(render_page(page, related), headers=headers)
+
+
+# --- routes ----------------------------------------------------------------------------
+
+@router.get("/repo/{owner}/{repo}", include_in_schema=False)
+async def repo_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    """/check/<owner>/<repo> for crawlers, from the stored result."""
+    return await _respond(db, Coord("github", owner, repo), f"/check/{owner}/{repo}")
+
+
+@router.get("/pkg/{surface}/{name:path}", include_in_schema=False)
+async def package_page(surface: str, name: str,
+                       db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    """/check/pkg/<registry>/<name> for crawlers, from the stored result."""
+    s = (surface or "").lower()
+    n = (name or "").strip("/")
+    coord = Coord(s, s, n) if s in _PKG_SURFACES and n else None
+    return await _respond(db, coord, f"/check/pkg/{surface}/{name}")
+
+
+@router.get("/skill/{owner}/{repo}", include_in_schema=False)
+async def skill_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    """/check/skill/<owner>/<repo> for crawlers, from the stored result."""
+    return await _respond(db, Coord("openclaw", owner, repo), f"/check/skill/{owner}/{repo}")
+
+
+@router.get("/mcp", include_in_schema=False)
+async def mcp_page(endpoint: str = Query("", max_length=2048),
+                   db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    """/check/mcp?endpoint=<url> for crawlers, from the stored result."""
+    coord = None
+    try:
+        from src.ssrf import mcp_endpoint_identity, validate_url_https
+        url = mcp_endpoint_identity(validate_url_https(endpoint, field_name="endpoint"))
+        coord = Coord("mcp", "mcp", url)
+    except Exception:  # noqa: BLE001 — an unusable endpoint has no page
+        coord = None
+    return await _respond(db, coord, "/check/mcp")
+
+
+@router.get("/sitemap.xml", include_in_schema=False)
+async def tools_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
+    """/sitemap-tools.xml: the indexable tool pages, ``tool_pages_sitemap_size`` of them."""
+    pages = await indexed_pages(db)
+    urls = "".join(
+        f"  <url><loc>{html.escape(SITE + p.path)}</loc>"
+        f"<lastmod>{p.scanned_at.date().isoformat()}</lastmod></url>\n"
+        for p in pages
+    )
+    body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            f"{urls}</urlset>\n")
+    return Response(body, media_type="application/xml",
+                    headers={"Cache-Control": "public, max-age=3600"})
+
+
+class ToolPageLink(BaseModel):
+    path: str
+    name: str
+    surface: str
+    decision: str
+
+
+class ToolPageLinks(BaseModel):
+    pages: list[ToolPageLink]
+
+
+@list_router.get("/tool-pages", response_model=ToolPageLinks,
+                 dependencies=[Depends(rate_limit_reads)])
+async def tool_page_links(db: AsyncSession = Depends(get_db)) -> ToolPageLinks:
+    """The checked tools whose result pages are listed for search engines (the same set
+    as /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name,
+    its kind and its answer (``safe`` | ``review`` | ``do_not_connect``)."""
+    pages = await indexed_pages(db)
+    return ToolPageLinks(pages=[
+        ToolPageLink(path=p.path, name=p.name, surface=p.surface, decision=p.decision)
+        for p in pages
+    ])

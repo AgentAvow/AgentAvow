@@ -2615,6 +2615,11 @@ class CommunityScan(Base):
     # Null on rows captured before t24: the catalog recomputes from score + counts.
     decision = Column(String(16), nullable=True)
     decision_reason = Column(Text, nullable=True)
+    # What the server-rendered tool page shows (src/api/tool_pages_router.py): the
+    # one-line description, the top findings with file and line (never a code snippet)
+    # and the file count, kept with the score so the page outlives the Redis scan cache.
+    # Null on rows captured before t35; filled on the next scan.
+    page_snapshot = Column(JSONB, nullable=True)
     first_scanned_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_scanned_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
