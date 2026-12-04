@@ -39,6 +39,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import warnings
 from collections.abc import Iterable
 from pathlib import PurePosixPath
 
@@ -53,6 +54,7 @@ _BLOB = "blob"        # contents of a shipped non-.py file
 _BLOBNAME = "blobnm"  # a path / name that ends in a non-.py file extension
 _DECODED = "decoded"  # passed through a decoder
 _LOADS = "loads"      # marshal / pickle loaded
+_ROUNDTRIP = "rtrip"  # bytes this code just pickled itself (pickle.loads(pickle.dumps(x)))
 _ORIGINS = {_XPKG, _BLOB}
 _QUALIFIERS = {_DECODED, _BLOB, _LOADS}
 
@@ -73,14 +75,19 @@ _RESOURCE_CALLS = {"files", "read_binary", "read_text", "get_data", "open_binary
                    "as_file", "path"}
 _RESOURCE_MODS = {"importlib.resources", "resources", "importlib_resources", "pkgutil",
                   "pkg_resources"}
-_PATH_SINKS = {"runpy.run_path", "run_path", "ctypes.CDLL", "CDLL", "ctypes.cdll.LoadLibrary",
-               "cdll.LoadLibrary", "os.system", "os.popen", "subprocess.run",
-               "subprocess.Popen", "subprocess.call", "subprocess.check_call",
-               "subprocess.check_output", "os.startfile"}
+# Python-code path sinks only. A native library (ctypes.CDLL) loaded from another
+# package's directory is how GPU / runtime wheels are wired together, and a process
+# started on a file is graded by the line engine's exec rules: neither is in scope here.
+_PATH_SINKS = {"runpy.run_path", "run_path"}
 _CODE_SINKS = {"exec", "eval", "types.FunctionType", "FunctionType", "builtins.exec",
                "builtins.eval"}
 _FILE_EXT_RE = re.compile(r"\.([A-Za-z0-9_]{1,8})$")
-_PY_EXT = {"py", "pyw", "pyi"}
+# Data-file extensions a payload hides in. A closed list: a dotted module name
+# ("html.parser"), a native library ("libc.so.6", "x.dll") or a script for another
+# runtime ("check.js") is not a hidden Python payload.
+_BLOB_EXT = {"dat", "bin", "txt", "b64", "enc", "pkl", "pickle", "marshal", "raw", "data",
+             "blob", "png", "jpg", "jpeg", "gif", "ico", "bmp", "wav", "mp3", "db", "pyc",
+             "pyz", "zip", "gz", "xz", "bz2", "tmp", "cache", "res", "lock", "cfg", "ini"}
 
 
 def _dotted(node: ast.AST) -> str:
@@ -95,8 +102,11 @@ def _dotted(node: ast.AST) -> str:
 
 
 def _blobname(s: str) -> bool:
-    m = _FILE_EXT_RE.search(s.strip())
-    return bool(m) and m.group(1).lower() not in _PY_EXT and not s.strip().startswith(".")
+    s = s.strip()
+    if not s or " " in s or len(s) > 260:
+        return False
+    m = _FILE_EXT_RE.search(s)
+    return bool(m) and m.group(1).lower() in _BLOB_EXT
 
 
 class _Analyzer:
@@ -177,7 +187,11 @@ class _Analyzer:
                     a0.values[0], ast.Constant) and str(a0.values[0].value).startswith("."):
                 return set()     # relative: the package's own submodule
             return args - {_BLOBNAME}
+        if last in {"dumps", "dump"}:
+            return {_ROUNDTRIP}
         if fname in _LOADERS:
+            if _ROUNDTRIP in args:
+                return set()     # a pickle round-trip of the code's own object
             return args | {_LOADS}
         if last in _DECODERS or (last == "decode" and fname.startswith("codecs") and any(
                 isinstance(a, ast.Constant) and isinstance(a.value, str)
@@ -371,7 +385,9 @@ def detect_split_loader_exec(source: str, file_path: str,
                            for ln in source.splitlines())
     import_time_file = is_pth or file_path == "setup.py"
     try:
-        tree = ast.parse(source)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")   # invalid escapes in shipped code
+            tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError):
         out = []
         for i, ln in enumerate(source.splitlines()[:20000], 1):
