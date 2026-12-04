@@ -15,6 +15,7 @@ import json
 import logging
 import posixpath
 import re
+import time
 import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9251,6 +9252,7 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
     Fail-open: any fetch/scan/verify error yields a ``ScanResult`` carrying
     ``.error`` (or a benign partial result) — it never raises.
     """
+    _t0 = time.monotonic()  # budget for the image's own-package lookup (below)
     from src.config import settings
     from src.scanner.artifact_fetch import (
         ArtifactFetchError,
@@ -9391,7 +9393,10 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         # The server package the image runs (its own npm / PyPI package): its published
         # advisories count like that package's own, not like a dependency's.
         try:
-            await _apply_image_own_package_advisories(result, fetched)
+            # Shares what's left of the badge path's 60 s (scan_package's callers wait
+            # 60-90 s): stop by ~52 s, leaving room for the repository-advisory lookup.
+            budget = min(OWN_PACKAGE_DEADLINE, _SCAN_BUDGET - (time.monotonic() - _t0))
+            await _apply_image_own_package_advisories(result, fetched, deadline=budget)
         except Exception:  # noqa: BLE001 — fail-open, but never read as clean
             logger.warning("image own-package advisory lookup failed for docker:%s",
                            name, exc_info=True)
@@ -9721,7 +9726,12 @@ async def _apply_image_repo_advisories(result, fetched) -> None:
         result.coverage_gaps = {**(result.coverage_gaps or {}), **gaps}
 
 
-async def _apply_image_own_package_advisories(result, fetched) -> None:
+OWN_PACKAGE_DEADLINE = 10.0
+_SCAN_BUDGET = 52.0
+
+
+async def _apply_image_own_package_advisories(result, fetched,
+                                              deadline: float = OWN_PACKAGE_DEADLINE) -> None:
     """The npm / PyPI package a container image runs (found from its entrypoint and
     contents by :func:`src.scanner.docker_image.own_packages`): that package's own
     published advisories count like a package scan's own. A registry release is read by
@@ -9741,7 +9751,11 @@ async def _apply_image_own_package_advisories(result, fetched) -> None:
     cfg = ((getattr(fetched, "packaged_manifest", None) or {}).get("docker") or {}).get(
         "config") or {}
     labels = cfg.get("Labels") if isinstance(cfg.get("Labels"), dict) else {}
-    histories = await own_packages_history(owned, labels)
+    if deadline < 1.0:
+        # No time left in the scan's budget: disclosed, never read as clean.
+        histories = [{"checked": False} for _ in owned]
+    else:
+        histories = await own_packages_history(owned, labels, deadline=deadline)
     inc = dict(result.incident_history or {})
     existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
     added: list[dict] = []
@@ -9764,7 +9778,11 @@ async def _apply_image_own_package_advisories(result, fetched) -> None:
         extra = merge_advisories(existing + added, mine)
         added.extend(extra)
         result.findings = result.findings + _own_advisory_findings(pkg.name, shown, extra)
-        _drop_inventory_copies(result, pkg.name, extra)
+        # A source build's version field means nothing, so the inventory's version-based
+        # copies of every advisory the date rule read are dropped too (affected ones are
+        # now the package's own; cleared ones were never about this build).
+        _drop_inventory_copies(result, pkg.name, extra if pkg.origin == "registry" else [
+            {**a, "affects_scanned_version": True} for a in mine])
         # The package's malware history and unreadable criticals, as a package scan
         # carries them (registry releases only; the date rule reads no version).
         if got.get("unreadable_critical"):

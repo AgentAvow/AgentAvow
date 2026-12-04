@@ -917,9 +917,12 @@ def own_packages(fetched) -> list[OwnPackage]:
 # is not read. Instead, when the package's own metadata names a public GitHub repo (or,
 # when it names none, the registry lists one for that package name) AND
 # the image's ``org.opencontainers.image.revision`` label names a commit that exists in
-# that repo (checked through the GitHub API), an advisory counts only when its FIRST
-# fixed release was published after that commit's date (an advisory with no fix counts
-# unless every release it names as introducing the flaw came after the commit). The
+# that repo's default branch (checked through the GitHub API; a version-bump-only commit
+# just off the branch is dated by its merge base, any other off-branch or fork commit is
+# not counted), an advisory counts only when its FIRST fixed release was published after
+# that date. Withdrawn advisories never count. One with no fix counts unless the release
+# it names as introducing the flaw came after the build, or a last-affected release it
+# names came out before it (an unknown date reads not affected). The
 # label can therefore only ADD findings: no label, a label that isn't a commit of that
 # repo, or a fix date we can't read gives no own-package findings, which is how the scan
 # read before. An advisory whose fix predates the commit is listed, not affected.
@@ -932,6 +935,8 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _NPM_DOC_URL = "https://registry.npmjs.org/{name}"
 _PYPI_DOC_URL = "https://pypi.org/pypi/{name}/json"
 _GH_COMMIT_URL = "https://api.github.com/repos/{slug}/commits/{sha}"
+_GH_REPO_URL = "https://api.github.com/repos/{slug}"
+_GH_COMPARE_URL = "https://api.github.com/repos/{slug}/compare/{base}...{sha}"
 
 
 def _cache_get(key):
@@ -1034,8 +1039,69 @@ async def _commit_date(slug: str, sha: str, client: httpx.AsyncClient) -> tuple:
         return None, False
     if dt is None:
         return None, True
-    _cache_put(key, dt)
-    return dt, True
+    # The commits endpoint also answers for commits that exist only in a fork. Count
+    # the commit only when the default branch contains it (compare: behind/identical).
+    # A commit off the branch (diverged) counts only when its own changes since the
+    # merge base are version / lockfile bumps alone (a release pipeline's "update
+    # packages" commit); the build is then dated by the merge base, the newest upstream
+    # code it holds. A fork that changed any source file stays unverified.
+    when, ok = await _branch_date(slug, sha, dt, client, headers)
+    if not ok:
+        return None, False
+    if when is None:
+        return None, True
+    _cache_put(key, when)
+    return when, True
+
+
+_BUMP_FILE_RE = re.compile(
+    r"(?:^|/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|"
+    r"yarn\.lock|pyproject\.toml|uv\.lock|poetry\.lock|setup\.cfg|CHANGELOG\.md)$")
+_MAX_AHEAD = 10
+
+
+async def _branch_date(slug: str, sha: str, commit_at: datetime,
+                       client: httpx.AsyncClient, headers: dict) -> tuple:
+    """(build datetime | None, checked) for ``sha`` against the repo's default branch:
+    the commit's own date when the branch contains it, the merge base's date when it is
+    a bump-only commit off the branch, else None."""
+    key = ("onbranch", slug.lower(), sha)
+    got = _cache_get(key)
+    if got is not None:
+        return (got or None), True
+    try:
+        r = await client.get(_GH_REPO_URL.format(slug=slug), headers=headers)
+        if r.status_code == 404:
+            return None, True
+        if r.status_code != 200:
+            return None, False
+        branch = str(r.json().get("default_branch") or "")
+        if not branch:
+            return None, True
+        r = await client.get(_GH_COMPARE_URL.format(slug=slug, base=branch, sha=sha),
+                             headers=headers)
+        if r.status_code in (404, 422):
+            _cache_put(key, False)
+            return None, True
+        if r.status_code != 200:
+            return None, False
+        doc = r.json()
+        status = str(doc.get("status") or "")
+        when = None
+        if status in ("behind", "identical"):
+            when = commit_at
+        elif status == "diverged":
+            files = [str((f or {}).get("filename") or "") for f in doc.get("files") or []]
+            ahead = int(doc.get("ahead_by") or 0)
+            base = _parse_dt((((doc.get("merge_base_commit") or {}).get("commit") or {})
+                              .get("committer") or {}).get("date"))
+            if base and 0 < ahead <= _MAX_AHEAD and files and len(files) < 300 \
+                    and all(_BUMP_FILE_RE.search(f) for f in files):
+                when = base
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        return None, False
+    _cache_put(key, when or False)
+    return when, True
 
 
 def _events(vulns: list, ids: set, eco: str, name: str, kind: str) -> list[str]:
@@ -1061,6 +1127,7 @@ def date_rule(vulns: list, eco: str, name: str, commit_at: datetime,
     unaffected (labels only ever add)."""
     from src.scanner.incident_history import summarize_advisories
 
+    vulns = [v for v in vulns if isinstance(v, dict) and not v.get("withdrawn")]
     out = []
     for a in summarize_advisories(vulns, eco, None, name, limit=None):
         ids = {str(a.get("id") or "")} | {str(x) for x in (a.get("aliases") or [])}
@@ -1077,9 +1144,17 @@ def date_rule(vulns: list, eco: str, name: str, commit_at: datetime,
                 entry["affects_scanned_version"] = first[0] > commit_at
         else:
             intro = [i for i in _events(vulns, ids, eco, name, "introduced") if i != "0"]
-            dates = [released.get(i) for i in intro]
-            entry["affects_scanned_version"] = (not intro) or (
-                all(dates) and min(dates) <= commit_at)
+            idates = [released.get(i) for i in intro]
+            introduced_before = (not intro) or (all(idates) and min(idates) <= commit_at)
+            last = [x for x in _events(vulns, ids, eco, name, "last_affected") if x]
+            if last:
+                # Bounded by a last affected release: affected only when that release
+                # came out at or after the commit (unknown date: not affected).
+                ldates = [released.get(x) for x in last]
+                bounded_after = all(ldates) and max(ldates) >= commit_at
+                entry["affects_scanned_version"] = bool(introduced_before and bounded_after)
+            else:
+                entry["affects_scanned_version"] = bool(introduced_before)
         out.append(entry)
     return out
 

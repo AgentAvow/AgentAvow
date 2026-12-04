@@ -467,3 +467,111 @@ def test_scan_package_wires_it_for_docker(monkeypatch):
     _fake_net(monkeypatch)
     res = asyncio.run(scanmod.scan_package("docker", "mcp/x", "sha256:" + "a" * 64))
     assert sum(f.category == "known_vulnerability" for f in res.findings) == 2
+
+
+# ── verification round: N1 (withdrawn, last_affected), N2 (fork commits), N3, N5 ──────
+
+def _vuln(vid, events, withdrawn=None, name="pkg", eco="PyPI"):
+    v = {"id": vid, "summary": vid, "affected": [{"package": {"name": name, "ecosystem": eco},
+                                                  "ranges": [{"type": "ECOSYSTEM",
+                                                              "events": events}]}]}
+    if withdrawn:
+        v["withdrawn"] = withdrawn
+    return v
+
+
+REL = {"1.0.0": datetime(2025, 1, 1, tzinfo=timezone.utc),
+       "1.40.3.dev2": datetime(2025, 1, 5, tzinfo=timezone.utc),
+       "1.40.12": datetime(2025, 1, 20, tzinfo=timezone.utc),
+       "2.0.0": datetime(2025, 1, 30, tzinfo=timezone.utc),
+       "3.0.0": datetime(2025, 9, 1, tzinfo=timezone.utc)}
+JUNE = datetime(2025, 6, 1, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("vuln,want", [
+    (_vuln("A", [{"introduced": "1.40.3.dev2"}, {"last_affected": "1.40.12"}]), False),
+    (_vuln("B", [{"introduced": "0"}, {"last_affected": "1.0.0"}]), False),
+    (_vuln("C", [{"introduced": "0"}, {"last_affected": "3.0.0"}]), True),   # after commit
+    (_vuln("D", [{"introduced": "0"}, {"last_affected": "9.9.9"}]), False),  # unknown date
+    (_vuln("E", [{"introduced": "0"}], withdrawn="2025-05-01T00:00:00Z"), None),
+    (_vuln("F", [{"introduced": "0"}]), True),                               # no fix at all
+])
+def test_date_rule_last_affected_and_withdrawn(vuln, want):
+    got = date_rule([vuln], "PyPI", "pkg", JUNE, REL)
+    if want is None:
+        assert got == []
+    else:
+        (a,) = got
+        assert a["affects_scanned_version"] is want
+
+
+class _Resp:
+    def __init__(self, status, body=None):
+        self.status_code, self._body = status, body or {}
+
+    def json(self):
+        return self._body
+
+
+class _Client:
+    def __init__(self, compare):
+        self.compare = compare
+
+    async def get(self, url, headers=None):
+        if "/compare/" in url:
+            return self.compare
+        if "/commits/" in url:
+            return _Resp(200, {"sha": SHA, "commit": {"committer": {
+                "date": "2025-04-25T08:22:29Z"}}})
+        return _Resp(200, {"default_branch": "main"})
+
+
+@pytest.mark.parametrize("compare,want", [
+    (_Resp(200, {"status": "behind"}), (OLD_COMMIT, True)),
+    (_Resp(200, {"status": "identical"}), (OLD_COMMIT, True)),
+    (_Resp(200, {"status": "diverged"}), (None, True)),     # a fork's commit
+    # A fork that changed source: unverified.
+    (_Resp(200, {"status": "diverged", "ahead_by": 1, "files": [
+        {"filename": "src/filesystem/index.ts"}, {"filename": "src/git/package.json"}],
+        "merge_base_commit": {"commit": {"committer": {"date": "2025-04-23T22:21:46Z"}}}}),
+     (None, True)),
+    # A release pipeline's version-bump commit off main (Docker's b4ee6230): dated by
+    # the merge base, the newest upstream code it holds.
+    (_Resp(200, {"status": "diverged", "ahead_by": 1, "files": [
+        {"filename": "src/memory/package.json"}, {"filename": "src/sqlite/pyproject.toml"}],
+        "merge_base_commit": {"commit": {"committer": {"date": "2025-04-23T22:21:46Z"}}}}),
+     (datetime(2025, 4, 23, 22, 21, 46, tzinfo=timezone.utc), True)),
+    (_Resp(200, {"status": "diverged", "ahead_by": 40, "files": [
+        {"filename": "src/memory/package.json"}],
+        "merge_base_commit": {"commit": {"committer": {"date": "2025-04-23T22:21:46Z"}}}}),
+     (None, True)),
+    (_Resp(200, {"status": "ahead"}), (None, True)),
+    (_Resp(404), (None, True)),                              # unrelated history
+    (_Resp(500), (None, False)),                             # lookup failed
+])
+def test_commit_must_be_on_the_default_branch(compare, want):
+    got = asyncio.run(di._commit_date("modelcontextprotocol/servers", SHA, _Client(compare)))
+    assert got == want
+
+
+def test_source_build_drops_inventory_copies_the_date_rule_cleared(monkeypatch):
+    cleared = {**ADV_HIGH, "affects_scanned_version": False}
+    _fake_history(monkeypatch, [{"checked": True, "advisories": [cleared],
+                                 "commit": {"repo": "modelcontextprotocol/servers",
+                                            "sha": SHA, "date": "2026-11-27"}}])
+    r = _result()
+    r.findings = [scanmod.Finding(
+        category="dependency", name=f"Vulnerable dependency: {FS}@0.6.2 (GHSA-hc55-p739-j48w)",
+        severity="high", file_path="image packages", line_number=1, snippet="",
+        remediation="")]
+    r.supply_chain = {"counts": {"high": 1}, "unique_vulns": 1}
+    asyncio.run(scanmod._apply_image_own_package_advisories(r, _img(**FS_IMAGE)))
+    assert r.findings == [] and r.supply_chain["counts"] == {"high": 0}
+
+
+def test_no_budget_left_is_disclosed_without_a_lookup(monkeypatch):
+    seen: list = []
+    _fake_history(monkeypatch, [{"checked": True, "advisories": [ADV_HIGH]}], seen=seen)
+    r = _result()
+    asyncio.run(scanmod._apply_image_own_package_advisories(r, _img(**FS_IMAGE), deadline=0.2))
+    assert seen == [] and r.findings == [] and r.coverage_gaps["advisory_lookup"] == "failed"
