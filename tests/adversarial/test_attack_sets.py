@@ -75,6 +75,16 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
 
 # Attacks that still read safe today, with the label they should read.
 KNOWN_GAPS: dict[tuple[str, str], str] = {
+    # Own-file exec outside the narrowed conftest / migration exemption (#541 review):
+    # the exec finding is reported now (tests/test_scanner_conftest_exec.py), but the
+    # normal rule grades exec of a local file a low capability, so the label stays safe.
+    ("cases_conftest_exec", "conftest_own_exec_plain_sibling"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_parent_dir"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_transformed"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_decoded"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_self_compile"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_after_fetch"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_after_write"): "review",
     # An exfil through a `.use(` handler on a non-HTTP event bus: the untrusted-input leg
     # only knows HTTP request objects.
     ("cases_trifecta", "socket_use_handler"): "review",

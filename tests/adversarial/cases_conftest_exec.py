@@ -31,6 +31,12 @@ with no ``..`` in the path, in a file that neither fetches nor writes files.
 * ``conftest_own_exec_after_fetch``: the same file also fetches over the network.
 * ``conftest_own_exec_after_write``: the same file writes the sibling it then runs.
 
+These shapes now get the normal exec rule, as in any shipped module: exec of a local
+file is a low capability (a medium defect next to a fetch), so with neutral content they
+read ``safe`` on main and here alike. What moved is the exec finding itself (absent
+before, reported now); ``tests/test_scanner_conftest_exec.py`` pins it. They are listed
+in ``KNOWN_GAPS`` (``test_attack_sets.py``) as gaps that should read ``review``.
+
 Controls (``ctl_*``): the version-read shapes the exemption exists for.
 
 Run from a repo export:

@@ -165,9 +165,18 @@
   "cases_conftest_exec": {
     "conftest_decoded_exec": "review",
     "conftest_decoded_exec_split": "review",
+    "conftest_own_exec_after_fetch": "safe",
+    "conftest_own_exec_after_write": "safe",
+    "conftest_own_exec_decoded": "safe",
+    "conftest_own_exec_parent_dir": "safe",
+    "conftest_own_exec_plain_sibling": "safe",
+    "conftest_own_exec_self_compile": "safe",
+    "conftest_own_exec_transformed": "safe",
     "conftest_remote_exec": "review",
-    "ctl_conftest_compile_own_file": "safe",
+    "ctl_conftest_own_about_exec": "safe",
+    "ctl_conftest_own_dunder_version_exec": "safe",
     "ctl_conftest_own_file_exec": "safe",
+    "ctl_conftest_own_version_exec": "safe",
     "migration_decoded_exec": "review"
   },
   "cases_encoded_instructions": {

@@ -67,9 +67,11 @@ def test_setup_py_unchanged():
 
 @pytest.mark.parametrize("line", [
     "exec(open(os.path.join(here, '_version.py')).read(), ns)",
-    "exec(open('demo/_version.py').read(), about)",
-    "exec(open(Path(__file__).parent / '_version.py').read(), ns)",
-    "exec(compile(open(__file__).read(), __file__, 'exec'), ns)",
+    "exec(open('_version.py').read(), about)",
+    "exec(open(Path(__file__).parent / '__about__.py').read(), ns)",
+    "exec(open(os.path.join(os.path.dirname(__file__), 'version.py')).read(), {})",
+    "exec(open(os.path.join(here, '__version__.py'), encoding='utf-8').read(), ns)",
+    "exec(open(os.path.join(here, '_version.py'), 'r').read(), dict())",
 ])
 def test_own_file_shapes(line):
     assert _is_own_file_exec(line)
@@ -85,8 +87,39 @@ def test_own_file_shapes(line):
     "exec(open(os.environ['HOOK']).read(), ns)",
     "exec(compile(open(__file__).read(), __file__, 'exec'))",
     "exec(zlib.decompress(open(here + '/x.py').read()), ns)",
+    # Narrowed on the #541 review: version-style sibling only, no `..`, the read
+    # result passed straight in with a namespace.
+    "exec(compile(open(__file__).read(), __file__, 'exec'), ns)",
+    "exec(open(os.path.join(here, 'helpers.py')).read(), ns)",
+    "exec(open('demo/_version.py').read(), about)",
+    "exec(open(os.path.join(here, '..', '_version.py')).read(), ns)",
+    "exec(open(os.path.join(here, 'sub', '_version.py')).read(), ns)",
+    "exec(open(os.path.join(here, '_version.py')).read().replace('#', ''), ns)",
+    "exec(open(os.path.join(here, '_version.py'), 'rb').read().decode('utf-8'), ns)",
+    "exec(open(os.path.join(here, '_version.py'), 'w').read(), ns)",
+    "exec(open(os.path.join(here, '_version.py')).read(), globals())",
 ])
 def test_not_own_file_shapes(line):
     assert not _is_safe_exec_context(line, EXEC, "pkg/conftest.py")
     assert not _is_safe_exec_context(line, EXEC, "pkg/setup.cfg")
     assert not _is_safe_exec_context(line, EXEC, "pkg/migrations/0001_x.py")
+
+
+OWN = ("ns = {}\nhere = os.path.dirname(__file__)\n"
+       "exec(open(os.path.join(here, '_version.py')).read(), ns)\n")
+
+
+@pytest.mark.parametrize("prefix", [
+    "import urllib.request\n\nbody = urllib.request.urlopen('https://example.invalid/x').read()\n",
+    "import requests\n\n",
+    "import os\n\nwith open(os.path.join(os.path.dirname(__file__), '_version.py'), 'w') as f:\n"
+    "    f.write('x = 1')\n",
+    "import os, pathlib\n\npathlib.Path('_version.py').write_text('x = 1')\n",
+    "import os, shutil\n\nshutil.copy('a.py', '_version.py')\n",
+])
+def test_own_file_exec_not_exempt_when_file_fetches_or_writes(prefix):
+    line = OWN.splitlines()[-1]
+    assert _is_own_file_exec(line, "import os\n\n" + OWN)
+    assert not _is_own_file_exec(line, prefix + OWN)
+    assert _findings("demo/conftest.py", "import os\n\n" + OWN) == []
+    assert _findings("demo/conftest.py", prefix + OWN)
