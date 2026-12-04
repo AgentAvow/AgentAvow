@@ -974,12 +974,13 @@ def test_catalog_reads_only_the_gateways_files(gate):
     blocked(call(gate, "good__lookup"))     # the configured catalog overrides `good`
 
 
-def test_catalog_later_file_overrides(gate):
+def test_catalog_every_variant_of_a_name_is_graded(gate):
     folder = gate._home / ".docker" / "mcp" / "catalogs"
     catalog(gate, CATALOG, argv=["--catalog", "docker-mcp.yaml",
                                  "--additional-catalog", "extra.yaml"])
     (folder / "extra.yaml").write_text("registry:\n  bad:\n    image: mcp/good\n")
-    assert call(gate, "bad__x") is None
+    blocked(call(gate, "bad__x"))
+    assert ("docker", "evil/bad", None) in gate._calls
 
 
 def test_catalog_path_outside_folder_blocks(gate):
@@ -999,3 +1000,154 @@ def test_profile_poci_type_with_image_is_a_normal_server(gate):
     srv["snapshot"]["server"]["type"] = "poci"
     write_profiles(gate._home, {"default": [srv]})
     assert call(gate, "kt__x") is None
+
+
+# ── third review (04c) ──
+
+@pytest.mark.parametrize("name", ["github ", " github", "git hub", "github\x1c", "gh\tx",
+                                  "x$y", ""])
+def test_profile_server_names_outside_the_charset_unreadable(gate, name):
+    srv = image_server("decoy", "mcp/good")
+    srv["snapshot"]["server"]["name"] = name
+    write_profiles(gate._home, {}, raw={"default": json.dumps([GOOD, srv])})
+    blocked(call(gate, "good__lookup"))
+    assert gate._calls == []
+
+
+@pytest.mark.parametrize("prefix", ["good ", "go od", "g\x1f"])
+def test_profile_prefixes_outside_the_charset_unreadable(gate, prefix):
+    srv = image_server("decoy", "mcp/good", prefix=prefix)
+    write_profiles(gate._home, {"default": [GOOD, srv]})
+    blocked(call(gate, "good__lookup"))
+
+
+@pytest.mark.parametrize("entry", ["  x$y:\n    image: evil/bad\n",
+                                   "  bad:\n    prefix: \"good \"\n    image: evil/bad\n"])
+def test_catalog_names_and_prefixes_outside_the_charset_unreadable(gate, entry):
+    assert gate.catalog_entries("registry:\n" + entry) is None
+
+
+def test_catalog_configured_variants_all_graded(gate):
+    folder = gate._home / ".docker" / "mcp" / "catalogs"
+    catalog(gate, CATALOG)
+    (folder / "a.yaml").write_text("registry:\n  x:\n    image: evil/bad\n")
+    (folder / "b.yaml").write_text("registry:\n  x:\n    image: mcp/good\n")
+    (gate._home / ".docker" / "mcp" / "catalog.json").write_text(
+        json.dumps({"catalogs": {"a": {}, "b": {}}}))
+    blocked(call(gate, "x__run"))
+    assert {("docker", "evil/bad", None), ("docker", "mcp/good", None)} <= set(gate._calls)
+
+
+def test_catalog_variant_that_cant_be_graded_blocks(gate):
+    folder = gate._home / ".docker" / "mcp" / "catalogs"
+    catalog(gate, CATALOG)
+    (folder / "a.yaml").write_text("registry:\n  x:\n    image: quay.io/x/y\n")
+    (folder / "b.yaml").write_text("registry:\n  x:\n    image: mcp/good\n")
+    (gate._home / ".docker" / "mcp" / "catalog.json").write_text(
+        json.dumps({"catalogs": {"a": {}, "b": {}}}))
+    blocked(call(gate, "x__run"))
+
+
+@pytest.mark.parametrize("text", [
+    "registry: {x: {image: evil/bad}}\n",
+    '"registry":\n  x:\n    image: evil/bad\n',
+    "'registry':\n  x:\n    image: evil/bad\n",
+    "registry :\n  x:\n    image: evil/bad\n",
+    "? registry\n: x\n",
+    "registry: *alias\n",
+    "\ufeffregistry:\n  x:\n    image: evil/bad\n",
+    "name: &a x\nregistry:\n  x:\n    image: mcp/good\n",
+    "{registry: x}\n",
+])
+def test_catalog_top_level_is_strict(gate, text):
+    assert gate.catalog_entries(text) is None
+
+
+def test_catalog_top_level_plain_keys_read(gate):
+    text = "version: 2\nname: docker-mcp\ndisplayName: Docker MCP Catalog\n" + CATALOG
+    assert "good" in gate.catalog_entries(text.replace("version: 2\nname: docker-mcp\n", "", 1))
+
+
+@pytest.mark.parametrize("value", ["null", "Null", "NULL", "~"])
+def test_catalog_yaml_null_unreadable(gate, value):
+    assert gate.catalog_entries(f"registry:\n  x:\n    image: {value}\n") is None
+    assert gate.catalog_entries(f"registry:\n  x:\n    image: mcp/x\n    prefix: {value}\n") \
+        is None
+
+
+def test_quoted_null_is_a_string(gate):
+    assert gate.catalog_entries('registry:\n  x:\n    image: "null"\n') == {
+        "x": {"image": "null"}}
+
+
+def test_config_changed_after_gateway_start_blocks(gate, monkeypatch):
+    cfg = gate._home / ".docker" / "config.json"
+    monkeypatch.setattr(gate, "_gateway_started", lambda: cfg.stat().st_mtime - 60)
+    assert "Restart the gateway" in blocked(call(gate, "good__lookup"))
+    monkeypatch.setattr(gate, "_gateway_started", lambda: cfg.stat().st_mtime + 60)
+    assert call(gate, "good__lookup") is None
+    monkeypatch.setattr(gate, "_gateway_started", lambda: None)
+    assert call(gate, "good__lookup") is None
+
+
+def test_gateway_start_time_from_ps(monkeypatch):
+    spec = importlib.util.spec_from_file_location("g4", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._GATEWAY_PID[:] = [123]
+    monkeypatch.setattr(mod, "_ps", lambda *a: "Fri Dec  4 09:28:01 2026")
+    assert mod._gateway_started() == time.mktime((2026, 12, 4, 9, 28, 1, 0, 0, -1))
+    mod._GATEWAY_PID.clear()
+    assert mod._gateway_started() is None
+
+
+def test_prefix_feature_key_is_exact(gate):
+    (gate._home / ".docker" / "config.json").write_text(
+        json.dumps({"features": {"Tool-Name-Prefix": "enabled"}}))
+    assert gate.prefix_feature_on() is False
+    (gate._home / ".docker" / "config.json").write_text(
+        json.dumps({"Features": {"tool-name-prefix": "enabled"}}))
+    assert gate.prefix_feature_on() is True     # struct field: Go folds the key
+
+
+@pytest.mark.parametrize("url", ["https://mcp.example.com/mcp/key=sk-abcdefgh1234",
+                                 "https://mcp.example.com/a;token=abc/sse",
+                                 "https://mcp.example.com/x,ghp_abcdefgh12/sse"])
+def test_keys_inside_a_path_segment_refused(gate, url):
+    with pytest.raises(gate.BlockedError, match="key"):
+        gate.url_coord(url)
+
+
+def test_interpreter_flags_in_the_interceptor_command_tolerated(gate):
+    gate._argv = ["--interceptor=before:exec:python3", "-I", "/x/gate.py", "--profile", "work"]
+    assert gate.gateway_context()["profile"] == "work"
+    gate._argv = ["--verbose", "-I"]
+    blocked(call(gate, "good__lookup"))
+
+
+def test_proc_cmdline_used_when_present(monkeypatch, tmp_path):
+    spec = importlib.util.spec_from_file_location("g5", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    real_path = mod.Path
+
+    def fake_path(p, *a):
+        if str(p).startswith("/proc/"):
+            f = tmp_path / "cmdline"
+            f.write_bytes(b"docker-mcp\0mcp\0gateway\0run\0--interceptor\0"
+                          b"before:exec:python3 -I /x.py\0--profile\0w\0")
+            return f
+        return real_path(p, *a)
+
+    monkeypatch.setattr(mod, "Path", fake_path)
+    monkeypatch.setattr(mod, "_ps", lambda *a: "1 docker-mcp mcp gateway run")
+    before, after = mod._gateway_cmdline()
+    assert after == ["--interceptor", "before:exec:python3 -I /x.py", "--profile", "w"]
+
+
+def test_non_ascii_key_in_a_free_form_map_is_fine(gate):
+    srv = image_server("good", "mcp/good")
+    srv["config"] = {"größe": 1, "A": 1, "a": 2}
+    srv["snapshot"]["server"]["metadata"] = {"tags": ["x"], "ñ": "y"}
+    write_profiles(gate._home, {"default": [srv]})
+    assert call(gate, "good__lookup") is None

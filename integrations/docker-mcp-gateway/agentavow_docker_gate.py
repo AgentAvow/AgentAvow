@@ -211,26 +211,51 @@ def _ascii_str(value: Any) -> bool:
     return isinstance(value, str) and value.isascii()
 
 
+# The characters the gateway and MCP clients use in server names and prefixes. A name
+# or prefix outside it (spaces, control characters) is read differently by the gateway
+# (it trims some), so it is never stripped here: the entry is unreadable.
+_SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
 # ── the gateway's command line ────────────────────────────────────────────────
+
+_GATEWAY_PID: list = []     # the pid the last walk found (for its start time)
+
+
+def _ps(*args: str) -> str:
+    env = dict(os.environ, LC_ALL="C", LANG="C")
+    return subprocess.run(["ps", "-ww", *args], capture_output=True, text=True, timeout=2,
+                          env=env).stdout.strip()
+
+
+def _proc_argv(pid: int) -> list[str] | None:
+    """The exact argv on Linux (NUL-separated, never truncated); None elsewhere."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+    return [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a] or None
+
 
 def _gateway_cmdline() -> tuple[list[str], list[str]] | None:
     """(arguments before `mcp`, arguments after `gateway run`) of the gateway process
-    this script runs under, found by walking up the parent processes with `ps`."""
+    this script runs under, found by walking up the parent processes."""
+    _GATEWAY_PID.clear()
     pid = os.getppid()
     for _ in range(8):
         if pid <= 1:
             return None
         try:
-            out = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
-                                 capture_output=True, text=True, timeout=2).stdout.strip()
+            out = _ps("-o", "ppid=", "-o", "command=", "-p", str(pid))
         except Exception:  # noqa: BLE001
             return None
         if not out:
             return None
         ppid, _, command = out.partition(" ")
-        tokens = command.split()
+        tokens = _proc_argv(pid) or command.split()
         for i, tok in enumerate(tokens[:-1]):
             if tok == "gateway" and tokens[i + 1] == "run":
+                _GATEWAY_PID.append(pid)
                 before = tokens[1:tokens.index("mcp")] if "mcp" in tokens[:i] else tokens[1:i]
                 return before, tokens[i + 2:]
         try:
@@ -238,6 +263,17 @@ def _gateway_cmdline() -> tuple[list[str], list[str]] | None:
         except ValueError:
             return None
     return None
+
+
+def _gateway_started() -> float | None:
+    """When the gateway process found by the last walk started (`ps -o lstart`)."""
+    if not _GATEWAY_PID:
+        return None
+    try:
+        out = _ps("-o", "lstart=", "-p", str(_GATEWAY_PID[0]))
+        return time.mktime(time.strptime(" ".join(out.split()), "%a %b %d %H:%M:%S %Y"))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _gateway_argv() -> list[str] | None:
@@ -284,6 +320,7 @@ def parse_gateway_flags(argv: list[str]) -> dict[str, Any]:
     arguments). Raises BlockedError on a flag the gateway doesn't define."""
     values: dict[str, list[str]] = {}
     i = 0
+    in_value = False    # inside a value that `ps` split at its spaces
     while i < len(argv):
         tok = argv[i]
         i += 1
@@ -292,7 +329,10 @@ def parse_gateway_flags(argv: list[str]) -> dict[str, Any]:
         if not tok.startswith("-") or tok == "-":
             continue
         if not tok.startswith("--"):
+            if in_value:
+                continue    # e.g. `python3 -I /path/gate.py` inside --interceptor
             raise BlockedError("the gateway's command line has a flag the check doesn't know")
+        in_value = False
         name, eq, value = tok[2:].partition("=")
         kind = GATEWAY_FLAGS.get(name)
         if kind is None:
@@ -305,6 +345,7 @@ def parse_gateway_flags(argv: list[str]) -> dict[str, Any]:
                 raise BlockedError("the gateway's command line can't be read exactly")
             value = argv[i]
             i += 1
+        in_value = kind != "Bool"
         values.setdefault(name, []).append(value)
 
     def last(name: str) -> str | None:
@@ -356,10 +397,23 @@ def gateway_context() -> dict[str, Any]:
 
 
 def prefix_feature_on() -> bool:
-    """Whether `tool-name-prefix` is enabled in the Docker CLI config the gateway read."""
+    """Whether `tool-name-prefix` is enabled in the Docker CLI config the gateway read.
+    The gateway read it once, when it started: a config changed since then blocks."""
+    path = _docker_cli_config_dir() / "config.json"
+    started = _gateway_started()
     try:
-        data = json.loads((_docker_cli_config_dir() / "config.json").read_text(encoding="utf-8"))
-        return fget(fget(data, "features"), "tool-name-prefix") == "enabled"
+        changed = path.stat().st_mtime
+    except OSError:
+        changed = None
+    if started is not None and changed is not None and changed > started + 1:
+        raise BlockedError("the Docker config changed after the gateway started, so the "
+                           "gateway may name tools differently from what the check reads. "
+                           "Restart the gateway")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        features = fget(data, "features")
+        # `Features` is a Go map: the key is matched exactly.
+        return isinstance(features, dict) and features.get("tool-name-prefix") == "enabled"
     except Exception:  # noqa: BLE001
         return False
 
@@ -431,7 +485,8 @@ def _key_like(part: str) -> bool:
     plugin's precheck rule (a UUID, a 32+ character run, a 16+ character run mixing
     letters with several digits), plus known key prefixes and 12+ characters mixing
     upper case, lower case and digits."""
-    if _UUID.search(part) or _KEY_PREFIX_RE.search(part):
+    if "=" in part or _UUID.search(part) \
+            or any(_KEY_PREFIX_RE.search(sub) for sub in re.split(r"[=;,:]", part)):
         return True
     if len(part) >= 12 and re.search(r"[a-z]", part) and re.search(r"[A-Z]", part) \
             and re.search(r"\d", part):
@@ -513,20 +568,22 @@ def server_from_profile(item: Any, prefixes_on: bool) -> dict[str, Any]:
     name, prefix = fget(spec, "name"), fget(spec, "prefix")
     raw_tools = fget(spec, "tools")
     problem = None
-    if not isinstance(item, dict) or _tainted(item) \
+    if not isinstance(item, dict) or _dup(item, snapshot, spec, remote) \
             or any(x is not None and not isinstance(x, dict) for x in (snapshot, spec, remote)) \
-            or any(x is not None and not _ascii_str(x) for x in (name, prefix)) \
+            or any(x is not None and not isinstance(x, str) for x in (name, prefix)) \
             or (raw_tools is not None and not isinstance(raw_tools, list)):
         problem = "an entry can't be read exactly"
-    elif not isinstance(name, str) or not name.strip():
+    elif not isinstance(name, str) or not name:
         problem = "an entry has no catalog snapshot with a name"
+    elif not _SERVER_NAME_RE.match(name) or (prefix and not _SERVER_NAME_RE.match(prefix)):
+        problem = "an entry's name or prefix can't be read exactly"
     tools = None
     if problem is None and raw_tools:
         tools = {}
         for t in raw_tools:
             container = fget(t, "container")
             tname = fget(t, "name")
-            if not isinstance(t, dict) or not _ascii_str(tname) \
+            if not isinstance(t, dict) or _dup(t, container) or not _ascii_str(tname) \
                     or (container is not None and not isinstance(container, dict)):
                 problem = "an entry's tool list can't be read exactly"
                 break
@@ -536,8 +593,8 @@ def server_from_profile(item: Any, prefixes_on: bool) -> dict[str, Any]:
     # configuration.go Find: a server with no image, SSE endpoint or remote URL is a
     # POCI (each tool runs its own container), whatever its `type` says.
     poci = not any(isinstance(x, str) and x.strip() for x in images + urls)
-    n = name.strip() if isinstance(name, str) else ""
-    own = prefix.strip() if isinstance(prefix, str) else ""
+    n = name if isinstance(name, str) and problem is None else ""
+    own = prefix if isinstance(prefix, str) else ""
     return {"name": n or None, "prefix": effective_prefix(n, own, poci, prefixes_on),
             "tools": tools, "images": images + [fget(item, "image")],
             "urls": urls + [fget(item, "endpoint")], "poci": poci, "problem": problem,
@@ -616,7 +673,12 @@ class _UnreadableError(Exception):
     pass
 
 
+_TOP_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:$| (.*)$)")
+
+
 def _strict_value(raw: str) -> str:
+    if raw.strip() in ("null", "Null", "NULL", "~"):
+        raise _UnreadableError(raw)     # YAML null: Go reads "", not the word
     m = _VALUE_RE.match(raw.strip())
     if not m:
         raise _UnreadableError(raw)
@@ -655,6 +717,8 @@ def _catalog_entries(text: str) -> dict[str, dict[str, Any]]:
     in_container = False
     skip_deeper: int | None = None
     seen_registry = False
+    if text.startswith("\ufeff"):
+        raise _UnreadableError("byte order mark")
     for raw in text.splitlines():
         if not raw.strip():
             continue
@@ -673,14 +737,18 @@ def _catalog_entries(text: str) -> dict[str, dict[str, Any]]:
             raise _UnreadableError(raw)
         if indent == 0:
             # yaml.Unmarshal reads the first document only: a second one, or a
-            # directive, is never read the same way here.
-            if "#" in line or line.startswith(("---", "...", "%")):
+            # directive, is never read the same way here. A top-level line must be a
+            # plain `key:` or `key: value`; `registry` only as exactly `registry:`.
+            m = _TOP_RE.match(line)
+            if "#" in line or not m:
                 raise _UnreadableError(raw)
-            if line == "registry:":
-                if seen_registry:
+            if m.group(1) == "registry":
+                if line != "registry:" or seen_registry:
                     raise _UnreadableError(raw)
                 seen_registry = True
-            in_registry = line == "registry:"
+            else:
+                _check_free_value(m.group(2).strip())
+            in_registry = m.group(1) == "registry"
             entry = None
             continue
         if not in_registry:
@@ -699,7 +767,7 @@ def _catalog_entries(text: str) -> dict[str, dict[str, Any]]:
             skip_deeper = indent + (2 if item else 0)
             continue
         if indent == 2:
-            if item or value:
+            if item or value or not _SERVER_NAME_RE.match(key) or key in entries:
                 raise _UnreadableError(raw)
             entry = entries.setdefault(key, {})
             section, tool, in_container = None, None, False
@@ -713,6 +781,8 @@ def _catalog_entries(text: str) -> dict[str, dict[str, Any]]:
             section_open = not value
             if key in ("image", "type", "prefix", "sseEndpoint"):
                 entry[key] = _strict_value(value)
+                if key == "prefix" and not _SERVER_NAME_RE.match(entry[key]):
+                    raise _UnreadableError(raw)
             elif key in ("remote", "tools"):
                 if value and value not in ("{}", "[]"):
                     raise _UnreadableError(raw)
@@ -825,22 +895,36 @@ def catalog_paths(flags: dict[str, Any]) -> list[Path]:
 
 
 def catalog_servers(prefixes_on: bool, flags: dict[str, Any]) -> list[dict[str, Any]]:
-    by_name: dict[str, dict[str, Any]] = {}
+    """One server per (name, prefix). A later catalog overrides an earlier entry of the
+    same name (catalog.ReadFrom), but the gateway orders the configured catalogs by
+    walking a Go map, which is random. So every distinct spec of a name is kept as a
+    variant, and a call is checked against all of them."""
+    groups: dict[tuple, dict[str, Any]] = {}
     for path in catalog_paths(flags):
         if not path.exists():
             continue        # the gateway reads a missing catalog as empty
         entries = catalog_entries(path.read_text(encoding="utf-8", errors="replace"))
         if entries is None:
             raise BlockedError("a catalog file can't be read exactly")
-        for name, e in entries.items():   # a later catalog overrides (catalog.ReadFrom)
+        for name, e in entries.items():
             poci = not (e.get("image") or e.get("url") or e.get("sseEndpoint"))
-            by_name[name] = {
-                "name": name,
-                "prefix": effective_prefix(name, e.get("prefix", ""), poci, prefixes_on),
-                "tools": e.get("tools"), "images": [e.get("image")],
-                "urls": [e.get("url"), e.get("sseEndpoint")], "poci": poci,
-                "problem": None, "spec": json.dumps(e, sort_keys=True)}
-    return list(by_name.values())
+            prefix = effective_prefix(name, e.get("prefix", ""), poci, prefixes_on)
+            variant = {"tools": e.get("tools"), "images": [e.get("image")],
+                       "urls": [e.get("url"), e.get("sseEndpoint")], "poci": poci,
+                       "spec": json.dumps(e, sort_keys=True)}
+            g = groups.setdefault((name, prefix), {
+                "name": name, "prefix": prefix, "problem": None, "variants": [],
+                "spec": ""})
+            if all(v["spec"] != variant["spec"] for v in g["variants"]):
+                g["variants"].append(variant)
+    out = []
+    for g in groups.values():
+        vs = g["variants"]
+        g["tools"] = None if any(v["tools"] is None for v in vs) else \
+            {t: imgs for v in vs for t, imgs in v["tools"].items()}
+        g["spec"] = json.dumps([v["spec"] for v in vs])
+        out.append(g)
+    return out
 
 
 def known_servers(ctx: dict[str, Any], prefixes_on: bool) -> list[dict[str, Any]]:
@@ -893,6 +977,18 @@ def owner_of(tool: str, servers: list[dict[str, Any]],
 
 
 def coords_for(s: dict[str, Any], rest: str) -> list[tuple[str, str, str | None]]:
+    if "variants" in s:
+        # Every catalog variant that could expose this tool is graded.
+        out: list = []
+        for v in s["variants"]:
+            if v["tools"] is not None and rest not in v["tools"]:
+                continue
+            for c in coords_for(dict(v, name=s["name"]), rest):
+                if c not in out:
+                    out.append(c)
+        if not out:
+            raise BlockedError("it has no image or URL to check")
+        return out
     images = list(s["images"])
     if s["poci"]:
         if not s["tools"] or rest not in s["tools"]:
