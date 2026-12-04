@@ -72,7 +72,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 API = "https://agentavow.com/api/v1"
 WEB = "https://agentavow.com"
@@ -99,19 +99,32 @@ BLOCKED_GATEWAY_TOOLS = frozenset({
 })
 SEARCH_GATEWAY_TOOLS = frozenset({"mcp-find", "find-tools"})
 
-# `docker mcp gateway run` uses its legacy catalog mode when any of these is set
-# (v0.44.3 cmd/docker-mcp/commands/gateway.go:73-79, flag types from :190-205):
-# a StringSlice flag with a non-empty value, a StringArray flag given at all, the
-# bool flag true, or --secrets not `docker-desktop` / `docker-desktop:…`.
+# Every flag of `docker mcp gateway run` with its pflag type, from v0.44.3
+# cmd/docker-mcp/commands/gateway.go:190-227 (`runCmd.Flags().<Type>Var(&…, "<name>"`).
+# Bool flags take no value; every other type takes the next token, even one that
+# starts with `--` (pflag). A flag not listed here makes the command line unreadable.
+GATEWAY_FLAGS = {
+    "servers": "StringSlice", "profile": "String", "enable-all-servers": "Bool",
+    "catalog": "StringSlice", "additional-catalog": "StringSlice",
+    "registry": "StringSlice", "additional-registry": "StringSlice",
+    "config": "StringSlice", "additional-config": "StringSlice",
+    "tools-config": "StringSlice", "additional-tools-config": "StringSlice",
+    "secrets": "String", "tools": "StringSlice", "interceptor": "StringArray",
+    "oci-ref": "StringArray", "mcp-registry": "StringSlice", "port": "Int", "host": "String",
+    "transport": "String", "allow-unauthenticated": "Bool",
+    "preserve-tool-schema-dialect": "Bool", "log-calls": "Bool", "block-secrets": "Bool",
+    "block-network": "Bool", "verify-signatures": "Bool", "dry-run": "Bool",
+    "verbose": "Bool", "long-lived": "Bool", "debug-dns": "Bool", "watch": "Bool",
+    "cpus": "Int", "memory": "String", "static": "Bool", "log": "String",
+    "help": "Bool",
+}
+# The legacy catalog mode condition (gateway.go:73-79): any of these slice flags
+# non-empty, --oci-ref given, --enable-all-servers true, or --secrets other than
+# `docker-desktop` / `docker-desktop:…`.
 _LEGACY_SLICE_FLAGS = (
-    "--servers", "--catalog", "--additional-catalog", "--registry", "--additional-registry",
-    "--config", "--additional-config", "--tools-config", "--additional-tools-config",
-    "--mcp-registry",
+    "servers", "catalog", "additional-catalog", "registry", "additional-registry",
+    "config", "additional-config", "tools-config", "additional-tools-config", "mcp-registry",
 )
-_LEGACY_ARRAY_FLAGS = ("--oci-ref",)
-_LEGACY_BOOL_FLAGS = ("--enable-all-servers",)
-_VALUE_FLAGS = _LEGACY_SLICE_FLAGS + _LEGACY_ARRAY_FLAGS + (
-    "--secrets", "--profile", "--transport", "--interceptor", "--tools", "--port", "--host")
 
 
 def _log(msg: str) -> None:
@@ -148,6 +161,9 @@ class BlockedError(Exception):
 # last matching key wins. The gateway never writes an object with two keys that differ
 # only by case, so such an object is treated as unreadable.
 
+# Go folds keys with simple case folding and Python's casefold() is full folding
+# (`ß` → `ss`), so a key outside ASCII is never trusted: the object is unreadable.
+
 class _Obj(dict):
     dup = False
 
@@ -156,8 +172,8 @@ def _pairs(pairs: list) -> _Obj:
     out = _Obj()
     seen: set = set()
     for k, v in pairs:
-        f = k.casefold()
-        if f in seen:
+        f = k.lower()
+        if f in seen or not k.isascii():
             out.dup = True
         seen.add(f)
         out[k] = v
@@ -173,13 +189,26 @@ def fget(obj: Any, key: str) -> Any:
     """`obj[key]` the way Go reads it: the key compared case-insensitively."""
     if not isinstance(obj, dict):
         return None
-    f = key.casefold()
-    hits = [v for k, v in obj.items() if k.casefold() == f]
+    f = key.lower()
+    hits = [v for k, v in obj.items() if k.isascii() and k.lower() == f]
     return hits[-1] if hits else None
 
 
 def _dup(*objs: Any) -> bool:
     return any(isinstance(o, _Obj) and o.dup for o in objs)
+
+
+def _tainted(obj: Any) -> bool:
+    """Whether any object inside `obj` has a key repeated or outside ASCII."""
+    if isinstance(obj, dict):
+        return _dup(obj) or any(_tainted(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_tainted(v) for v in obj)
+    return False
+
+
+def _ascii_str(value: Any) -> bool:
+    return isinstance(value, str) and value.isascii()
 
 
 # ── the gateway's command line ────────────────────────────────────────────────
@@ -240,49 +269,63 @@ def _csv_values(value: str) -> list[str]:
         return [value]
 
 
+def _bool(value: str) -> bool:
+    v = value.strip().lower()
+    if v in ("1", "t", "true"):
+        return True
+    if v in ("0", "f", "false"):
+        return False
+    raise BlockedError("the gateway's command line can't be read exactly")
+
+
 def parse_gateway_flags(argv: list[str]) -> dict[str, Any]:
-    """The flags of `gateway run` that matter here, read as cobra/pflag would."""
-    flags: dict[str, Any] = {"legacy": False, "profile": None, "transport": None,
-                             "secrets": None, "sources": []}
+    """The flags of `gateway run`, read as cobra/pflag would. Tokens that aren't flags
+    are pieces of a value that `ps` split at its spaces (the command takes no
+    arguments). Raises BlockedError on a flag the gateway doesn't define."""
+    values: dict[str, list[str]] = {}
     i = 0
     while i < len(argv):
         tok = argv[i]
         i += 1
         if tok == "--":
             break
+        if not tok.startswith("-") or tok == "-":
+            continue
         if not tok.startswith("--"):
-            continue
-        name, eq, value = tok.partition("=")
-        if name in _LEGACY_BOOL_FLAGS:
-            on = (value.strip().lower() in ("1", "t", "true", "y", "yes", "on")) if eq else True
-            flags["legacy_bool"] = on
-            continue
-        if name not in _VALUE_FLAGS:
-            continue
-        if not eq:
+            raise BlockedError("the gateway's command line has a flag the check doesn't know")
+        name, eq, value = tok[2:].partition("=")
+        kind = GATEWAY_FLAGS.get(name)
+        if kind is None:
+            raise BlockedError("the gateway's command line has a flag the check doesn't know")
+        if kind == "Bool":
+            value = value if eq else "true"
+            _bool(value)
+        elif not eq:
             if i >= len(argv):
-                continue
+                raise BlockedError("the gateway's command line can't be read exactly")
             value = argv[i]
             i += 1
-        if name in _LEGACY_SLICE_FLAGS and _csv_values(value):
-            flags["legacy"] = True
-            if name in ("--catalog", "--additional-catalog", "--mcp-registry"):
-                flags["sources"] += [(name, v) for v in _csv_values(value)]
-        elif name in _LEGACY_ARRAY_FLAGS:
-            flags["legacy"] = True
-            flags["sources"].append((name, value))
-        elif name == "--secrets":
-            flags["secrets"] = value
-        elif name == "--profile":
-            flags["profile"] = value
-        elif name == "--transport":
-            flags["transport"] = value
-    if flags.pop("legacy_bool", False):
-        flags["legacy"] = True
-    s = flags["secrets"]
-    if s is not None and s != "docker-desktop" and not s.startswith("docker-desktop:"):
-        flags["legacy"] = True
-    return flags
+        values.setdefault(name, []).append(value)
+
+    def last(name: str) -> str | None:
+        return values[name][-1] if name in values else None
+
+    sources = [(n, v) for n in ("catalog", "additional-catalog", "mcp-registry")
+               for raw in values.get(n, []) for v in _csv_values(raw)]
+    legacy = (any(_csv_values(raw) for n in _LEGACY_SLICE_FLAGS for raw in values.get(n, []))
+              or "oci-ref" in values
+              or _bool(last("enable-all-servers") or "false"))
+    secrets = last("secrets")
+    if secrets is not None and secrets != "docker-desktop" \
+            and not secrets.startswith("docker-desktop:"):
+        legacy = True
+    return {"legacy": legacy, "profile": last("profile"), "transport": last("transport"),
+            "static": _bool(last("static") or "false"),
+            "catalogs": [v for raw in values.get("catalog", []) for v in _csv_values(raw)],
+            "additional_catalogs": [v for raw in values.get("additional-catalog", [])
+                                    for v in _csv_values(raw)],
+            "remote_sources": [s for s in sources if s[0] == "mcp-registry"]
+            + [("oci-ref", v) for v in values.get("oci-ref", [])]}
 
 
 def gateway_context() -> dict[str, Any]:
@@ -292,21 +335,24 @@ def gateway_context() -> dict[str, Any]:
     argv = _gateway_argv()
     if argv is None:
         if env_profile:
-            return {"mode": "profile", "profile": env_profile, "sources": []}
+            return {"mode": "profile", "profile": env_profile, "flags": None}
         raise BlockedError("it could not read the gateway's command line to find its profile "
-                      "(the person running the gateway can set AGENTAVOW_DOCKER_PROFILE)")
+                           "(the person running the gateway can set AGENTAVOW_DOCKER_PROFILE)")
     flags = parse_gateway_flags(argv)
     t = (flags["transport"] or "").strip().lower()
     if t in ("streaming", "streamable", "http"):
         _note_once_a_day("transport", "gateway v0.44.3 fails every call that has an exec "
                          "interceptor under --transport streaming; use stdio or sse.")
+    if flags["static"]:
+        raise BlockedError("the gateway runs with --static, so it connects to containers "
+                           "started outside it, which the check can't see")
     if flags["legacy"]:
-        return {"mode": "catalog", "profile": "", "sources": flags["sources"]}
+        return {"mode": "catalog", "profile": "", "flags": flags}
     profile = flags["profile"] or "default"
     if env_profile and env_profile != profile:
         _log(f"AGENTAVOW_DOCKER_PROFILE={env_profile} differs from the gateway's profile "
              f"{profile}; reading {profile}.")
-    return {"mode": "profile", "profile": profile, "sources": []}
+    return {"mode": "profile", "profile": profile, "flags": flags}
 
 
 def prefix_feature_on() -> bool:
@@ -335,6 +381,8 @@ def image_coord(value: str) -> tuple[str, str, str | None]:
     and `library/` removed, as Docker does) or ghcr.io, with the tag, and the pinned
     digest as the version when there is one."""
     v = value.strip()
+    if not v.isascii():
+        raise BlockedError("its image name can't be read")
     if v.startswith("docker://"):
         v = v[len("docker://"):]
     v, at, digest = v.partition("@")
@@ -355,7 +403,8 @@ def image_coord(value: str) -> tuple[str, str, str | None]:
         raise BlockedError("its image name can't be read")
     if not registry and path.startswith("library/") and path.count("/") == 1:
         path = path[len("library/"):]
-    name = (f"ghcr.io/{path}" if registry else path) + (f":{tag}" if colon else "")
+    # Docker runs the digest and ignores a tag beside it, so the digest is graded.
+    name = (f"ghcr.io/{path}" if registry else path) + (f":{tag}" if colon and not at else "")
     return ("docker", name, digest or None)
 
 
@@ -370,26 +419,42 @@ def _is_local_host(host: str) -> bool:
             (".localhost", ".local", ".internal", ".lan", ".home.arpa"))
 
 
-def _has_secret_path(path: str) -> bool:
-    """A path segment that looks like a credential (same rule as the Claude Code
-    plugin's precheck): a UUID, a 32+ character run, or a 16+ character run mixing
-    letters with several digits."""
-    for segment in urllib.parse.unquote(path).split("/"):
-        if _UUID.search(segment):
+# Well-known key prefixes (OpenAI/Stripe `sk-`, `pk_`, `rk_`, GitHub `ghp_` and
+# friends, GitLab `glpat-`, Slack `xox?-`, AWS `AKIA`, Google `AIza` / `ya29.`).
+_KEY_PREFIX_RE = re.compile(
+    r"^(?:(?:sk|pk|rk)[-_]|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|AIza|ya29\.)"
+    r"[A-Za-z0-9_-]{8,}")
+
+
+def _key_like(part: str) -> bool:
+    """A path segment or host label that looks like a credential. The Claude Code
+    plugin's precheck rule (a UUID, a 32+ character run, a 16+ character run mixing
+    letters with several digits), plus known key prefixes and 12+ characters mixing
+    upper case, lower case and digits."""
+    if _UUID.search(part) or _KEY_PREFIX_RE.search(part):
+        return True
+    if len(part) >= 12 and re.search(r"[a-z]", part) and re.search(r"[A-Z]", part) \
+            and re.search(r"\d", part):
+        return True
+    for run in re.split(r"[-_.~]", part):
+        if len(run) >= 32 and run.isalnum():
             return True
-        for run in re.split(r"[-_.~]", segment):
-            if len(run) >= 32 and run.isalnum():
-                return True
-            if (len(run) >= 16 and re.search(r"[A-Za-z]", run)
-                    and len(re.findall(r"\d", run)) >= 3):
-                return True
+        if (len(run) >= 16 and re.search(r"[A-Za-z]", run)
+                and len(re.findall(r"\d", run)) >= 3):
+            return True
     return False
+
+
+def _has_secret_path(path: str) -> bool:
+    return any(_key_like(seg) for seg in urllib.parse.unquote(path).split("/") if seg)
 
 
 def url_coord(value: str) -> tuple[str, str, None]:
     """A remote server URL as AgentAvow grades it: https only, a public host, without
     user name, password, query or fragment. A path that looks like a key is never
     sent."""
+    if not value.isascii():
+        raise BlockedError("its URL can't be read")
     try:
         p = urllib.parse.urlsplit(value.strip())
         host = p.hostname or ""
@@ -400,9 +465,11 @@ def url_coord(value: str) -> tuple[str, str, None]:
         raise BlockedError("its URL is not https")
     if _is_local_host(host):
         raise BlockedError("it runs on a local or private address AgentAvow can't reach")
-    if _has_secret_path(p.path):
+    if _has_secret_path(p.path) or (":" not in host and any(
+            _key_like(label) for label in host.split("."))):
         raise BlockedError("its URL carries what looks like a key, which is never sent")
-    netloc = host.lower() + (f":{port}" if port else "")
+    h = host.lower()
+    netloc = (f"[{h}]" if ":" in h else h) + (f":{port}" if port else "")
     return ("mcp", urllib.parse.urlunsplit(("https", netloc, p.path, "", "")), None)
 
 
@@ -424,9 +491,18 @@ def _coords(images: list, urls: list) -> list[tuple[str, str, str | None]]:
 
 
 # ── the servers the gateway runs ──────────────────────────────────────────────
-# A server here: {"name", "prefix" (the effective prefix of its tools, "" if unknown),
-# "tools" ({tool name: [images] | None} or None when no list), "images", "urls",
-# "poci", "problem" (why it can't be read, or None)}.
+# A server here: {"name", "prefix" (the prefix the gateway gives its tools, "" for
+# none), "tools" ({tool name: [images]} or None when no list), "images", "urls",
+# "poci", "problem" (why it can't be read, or None), "spec" (for de-duplicating)}.
+
+def effective_prefix(name: str, own_prefix: str, poci: bool, prefixes_on: bool) -> str:
+    """The prefix the gateway puts on a server's tools: a POCI server's name when
+    tool-name-prefix is on (capabilitites.go), any other server's own prefix whether
+    or not the feature is on, else its name when it is on (getToolNamePrefix)."""
+    if poci:
+        return name if prefixes_on else ""
+    return own_prefix or (name if prefixes_on else "")
+
 
 def server_from_profile(item: Any, prefixes_on: bool) -> dict[str, Any]:
     """One entry of a profile's server list (db.Server / workingset.Server). The
@@ -437,9 +513,9 @@ def server_from_profile(item: Any, prefixes_on: bool) -> dict[str, Any]:
     name, prefix = fget(spec, "name"), fget(spec, "prefix")
     raw_tools = fget(spec, "tools")
     problem = None
-    if not isinstance(item, dict) or _dup(item, snapshot, spec, remote) \
+    if not isinstance(item, dict) or _tainted(item) \
             or any(x is not None and not isinstance(x, dict) for x in (snapshot, spec, remote)) \
-            or any(x is not None and not isinstance(x, str) for x in (name, prefix)) \
+            or any(x is not None and not _ascii_str(x) for x in (name, prefix)) \
             or (raw_tools is not None and not isinstance(raw_tools, list)):
         problem = "an entry can't be read exactly"
     elif not isinstance(name, str) or not name.strip():
@@ -450,21 +526,22 @@ def server_from_profile(item: Any, prefixes_on: bool) -> dict[str, Any]:
         for t in raw_tools:
             container = fget(t, "container")
             tname = fget(t, "name")
-            if not isinstance(t, dict) or _dup(t, container) or not isinstance(tname, str) \
+            if not isinstance(t, dict) or not _ascii_str(tname) \
                     or (container is not None and not isinstance(container, dict)):
                 problem = "an entry's tool list can't be read exactly"
                 break
             tools[tname] = [fget(container, "image")]
     images = [fget(spec, "image")]
     urls = [fget(remote, "url"), fget(spec, "sseEndpoint")]
+    # configuration.go Find: a server with no image, SSE endpoint or remote URL is a
+    # POCI (each tool runs its own container), whatever its `type` says.
     poci = not any(isinstance(x, str) and x.strip() for x in images + urls)
     n = name.strip() if isinstance(name, str) else ""
-    # POCI tools are prefixed with the server name only (capabilitites.go); other
-    # servers with their own prefix, else the name (getToolNamePrefix).
-    eff = n if poci else ((prefix.strip() if isinstance(prefix, str) else "") or n)
-    return {"name": n or None, "prefix": eff if prefixes_on else "", "tools": tools,
-            "images": images + [fget(item, "image")],
-            "urls": urls + [fget(item, "endpoint")], "poci": poci, "problem": problem}
+    own = prefix.strip() if isinstance(prefix, str) else ""
+    return {"name": n or None, "prefix": effective_prefix(n, own, poci, prefixes_on),
+            "tools": tools, "images": images + [fget(item, "image")],
+            "urls": urls + [fget(item, "endpoint")], "poci": poci, "problem": problem,
+            "spec": json.dumps(item, sort_keys=True)}
 
 
 def _db_path() -> Path:
@@ -486,8 +563,8 @@ def profile_items(profile: str) -> list:
         finally:
             con.close()
     except sqlite3.Error as exc:
-        raise BlockedError(f"the gateway's profile database can't be read ({type(exc).__name__})") \
-            from None
+        raise BlockedError("the gateway's profile database can't be read "
+                           f"({type(exc).__name__})") from None
     if row is None:
         return []   # the gateway runs no servers for a missing default profile
     try:
@@ -506,7 +583,8 @@ def project_profile_items() -> list:
     """Servers from `profiles.json` in the gateway's working directory (which this
     script shares). The gateway activates every profile in it when Claude Code
     connects (project.LoadProfilesForClient). The client isn't visible here, so all
-    of them count."""
+    of them count. Profile names are Go map keys, compared exactly, so two names that
+    differ only by case are two profiles."""
     path = Path(os.getcwd()) / "profiles.json"
     if not path.exists():
         return []
@@ -514,7 +592,7 @@ def project_profile_items() -> list:
         data = strict_loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         raise BlockedError(_PJ_UNREADABLE) from None
-    if not isinstance(data, dict) or _dup(data):
+    if not isinstance(data, dict):
         raise BlockedError(_PJ_UNREADABLE)
     items: list = []
     for ws in data.values():
@@ -576,6 +654,7 @@ def _catalog_entries(text: str) -> dict[str, dict[str, Any]]:
     tool: dict | None = None
     in_container = False
     skip_deeper: int | None = None
+    seen_registry = False
     for raw in text.splitlines():
         if not raw.strip():
             continue
@@ -590,9 +669,17 @@ def _catalog_entries(text: str) -> dict[str, dict[str, Any]]:
         line = raw.strip()
         if line.startswith("#"):
             continue
+        if line.startswith(("--- ", "... ")) or line in ("---", "..."):
+            raise _UnreadableError(raw)
         if indent == 0:
-            if "#" in line:
+            # yaml.Unmarshal reads the first document only: a second one, or a
+            # directive, is never read the same way here.
+            if "#" in line or line.startswith(("---", "...", "%")):
                 raise _UnreadableError(raw)
+            if line == "registry:":
+                if seen_registry:
+                    raise _UnreadableError(raw)
+                seen_registry = True
             in_registry = line == "registry:"
             entry = None
             continue
@@ -680,57 +767,128 @@ def _catalog_entries(text: str) -> dict[str, dict[str, Any]]:
     return entries
 
 
-def catalog_servers(prefixes_on: bool, sources: list) -> list[dict[str, Any]]:
-    if sources:
-        raise BlockedError("the gateway loads servers from catalogs or registries the check "
-                      "can't read (" + ", ".join(sorted({n for n, _ in sources})) + ")")
-    folder = Path.home() / ".docker" / "mcp" / "catalogs"
+def _catalog_config() -> dict:
+    """The catalog names in ~/.docker/mcp/catalog.json (cmd/docker-mcp/catalog
+    ReadConfig); empty when it can't be read, as in the gateway."""
     try:
-        paths = sorted(folder.rglob("*.yaml")) + sorted(folder.rglob("*.yml"))
+        data = json.loads((Path.home() / ".docker" / "mcp" / "catalog.json")
+                          .read_text(encoding="utf-8"))
+        cats = fget(data, "catalogs")
+        return cats if isinstance(cats, dict) else {}
     except Exception:  # noqa: BLE001
-        paths = []
-    servers = []
-    for path in paths:
+        return {}
+
+
+_DOCKER_CATALOG_URLS = ("https://desktop.docker.com/mcp/catalog/v2/catalog.yaml",
+                        "https://desktop.docker.com/mcp/catalog/v3/catalog.yaml")
+
+
+def catalog_paths(flags: dict[str, Any]) -> list[Path]:
+    """The catalog files the gateway reads in legacy mode, in its order (gateway.go
+    convertCatalogNamesToPaths / getConfiguredCatalogPaths / buildUniqueCatalogPaths,
+    pkg/catalog ResolveLocalCatalogPath)."""
+    if os.environ.get("DOCKER_MCP_IN_CONTAINER") == "1":
+        raise BlockedError("the gateway runs in a container and reads Docker's catalog "
+                           "from the network, which the check can't read")
+    if flags["remote_sources"]:
+        raise BlockedError("the gateway loads servers from registries or images the check "
+                           "can't read")
+    cfg = _catalog_config()
+
+    def convert(p: str) -> str:
+        if ".yaml" in p or p.startswith(("/", "./", "../")):
+            return p
+        return p + ".yaml" if p in cfg else p
+
+    defaults = [convert(p) for p in flags["catalogs"]] or ["docker-mcp.yaml"]
+    configured = []
+    if len(defaults) == 1 and defaults[0] in ("docker-mcp.yaml",) + _DOCKER_CATALOG_URLS:
+        configured = [n + ".yaml" for n in cfg if n != "docker-mcp"]
+    ordered: list[str] = []
+    for p in defaults + configured + flags["additional_catalogs"]:
+        if p not in ordered:
+            ordered.append(p)
+    root = (Path.home() / ".docker" / "mcp" / "catalogs").resolve()
+    out = []
+    for p in ordered:
+        if p.startswith(("http://", "https://")):
+            raise BlockedError("the gateway loads a catalog from a URL, which the check "
+                               "can't read")
+        if not p.isascii():
+            raise BlockedError("a catalog path can't be read")
+        cand = Path(p) if (os.path.isabs(p) or p.startswith("./") or p == ".") else root / p
+        cand = cand.resolve()
+        if cand != root and root not in cand.parents:
+            raise BlockedError("a catalog path is outside ~/.docker/mcp/catalogs")
+        out.append(cand)
+    return out
+
+
+def catalog_servers(prefixes_on: bool, flags: dict[str, Any]) -> list[dict[str, Any]]:
+    by_name: dict[str, dict[str, Any]] = {}
+    for path in catalog_paths(flags):
+        if not path.exists():
+            continue        # the gateway reads a missing catalog as empty
         entries = catalog_entries(path.read_text(encoding="utf-8", errors="replace"))
         if entries is None:
             raise BlockedError("a catalog file can't be read exactly")
-        for name, e in entries.items():
-            poci = e.get("type") == "poci" or not (e.get("image") or e.get("url")
-                                                   or e.get("sseEndpoint"))
-            eff = name if poci else (e.get("prefix") or name)
-            servers.append({"name": name, "prefix": eff if prefixes_on else "",
-                            "tools": e.get("tools"), "images": [e.get("image")],
-                            "urls": [e.get("url"), e.get("sseEndpoint")], "poci": poci,
-                            "problem": None})
-    return servers
+        for name, e in entries.items():   # a later catalog overrides (catalog.ReadFrom)
+            poci = not (e.get("image") or e.get("url") or e.get("sseEndpoint"))
+            by_name[name] = {
+                "name": name,
+                "prefix": effective_prefix(name, e.get("prefix", ""), poci, prefixes_on),
+                "tools": e.get("tools"), "images": [e.get("image")],
+                "urls": [e.get("url"), e.get("sseEndpoint")], "poci": poci,
+                "problem": None, "spec": json.dumps(e, sort_keys=True)}
+    return list(by_name.values())
 
 
 def known_servers(ctx: dict[str, Any], prefixes_on: bool) -> list[dict[str, Any]]:
+    """Every server the gateway may run. A server that appears twice with exactly the
+    same spec (for example in the profile and in profiles.json) counts once."""
     if ctx["mode"] == "catalog":
-        servers = catalog_servers(prefixes_on, ctx["sources"])
+        servers = catalog_servers(prefixes_on, ctx["flags"])
     else:
         servers = [server_from_profile(i, prefixes_on) for i in profile_items(ctx["profile"])]
     servers += [server_from_profile(i, prefixes_on) for i in project_profile_items()]
-    return servers
+    seen: set = set()
+    out = []
+    for s in servers:
+        key = (s["spec"], s["prefix"])
+        if key not in seen:
+            seen.add(key)
+            out.append(s)
+    return out
 
 
-def owner_of(tool: str, servers: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+def owner_of(tool: str, servers: list[dict[str, Any]],
+             prefixes_on: bool) -> tuple[dict[str, Any], str]:
     """The one server that exposes `tool`, and the tool's name on that server."""
     bad = [s for s in servers if s["problem"]]
     if bad:
         raise BlockedError("a server in the gateway's profile can't be checked: "
                            + bad[0]["problem"])
-    matches = [s for s in servers if s["prefix"] and tool.startswith(s["prefix"] + "__")
+    if any(not s["prefix"] for s in servers):
+        # A server whose tools carry no prefix can expose any name.
+        if not prefixes_on:
+            raise BlockedError("tool names carry no server prefix, so the check can't tell "
+                               "which server a tool belongs to. Turn on prefixes with "
+                               "`docker mcp feature enable tool-name-prefix` and restart "
+                               "the gateway")
+        raise BlockedError("a server's tools carry no prefix")
+    matches = [s for s in servers if tool.startswith(s["prefix"] + "__")
                and len(tool) > len(s["prefix"]) + 2]
     if not matches:
         raise BlockedError(f"'{_shown(tool)}' does not belong to any server the check knows "
-                      "(servers added after the gateway started are not known)")
+                           "(servers added after the gateway started are not known)")
     if len(matches) > 1:
         raise BlockedError(f"more than one server could expose '{_shown(tool)}'")
     s = matches[0]
     rest = tool[len(s["prefix"]) + 2:]
     if s["tools"] is not None and rest not in s["tools"]:
-        raise BlockedError(f"'{_shown(rest)}' is not a tool that '{_shown(s['name'])}' lists")
+        raise BlockedError(f"'{_shown(rest)}' is not in the catalog's tool list for "
+                           f"'{_shown(s['name'])}'. If the server has added it, update the "
+                           "catalog and the profile")
     return s, rest
 
 
@@ -738,8 +896,8 @@ def coords_for(s: dict[str, Any], rest: str) -> list[tuple[str, str, str | None]
     images = list(s["images"])
     if s["poci"]:
         if not s["tools"] or rest not in s["tools"]:
-            raise BlockedError(f"'{_shown(s['name'])}' runs each tool in its own container and "
-                          "this tool's container is not listed")
+            raise BlockedError(f"'{_shown(s['name'])}' runs each tool in its own container "
+                               "and this tool's container is not listed")
         images += s["tools"][rest]
     return _coords(images, s["urls"])
 
@@ -974,11 +1132,7 @@ def decide_tool(tool: str) -> str | None:
     try:
         ctx = gateway_context()
         prefixes_on = prefix_feature_on()
-        if not prefixes_on:
-            raise BlockedError("tool names carry no server prefix, so the check can't tell which "
-                          "server a tool belongs to. Turn on prefixes with `docker mcp feature "
-                          "enable tool-name-prefix` and restart the gateway")
-        s, rest = owner_of(tool, known_servers(ctx, prefixes_on))
+        s, rest = owner_of(tool, known_servers(ctx, prefixes_on), prefixes_on)
     except BlockedError as why:
         return _blocked(str(why))
     return check_server(tool, s, rest)

@@ -246,7 +246,8 @@ def test_tool_must_be_in_the_servers_tool_list(gate):
     write_profiles(gate._home, {"default": [image_server("good", "mcp/good",
                                                            tools=["lookup"])]})
     assert call(gate, "good__lookup") is None
-    assert "not a tool that 'good' lists" in blocked(call(gate, "good__other"))
+    text = blocked(call(gate, "good__other"))
+    assert "not in the catalog's tool list for 'good'" in text and "update the catalog" in text
 
 
 def test_server_without_snapshot_blocks_everything(gate):
@@ -285,7 +286,7 @@ def test_profiles_json_name_clash_blocks(gate):
 
 
 @pytest.mark.parametrize("text", ["{not json", '{"p": {"servers": {"x": 1}}}', "[]",
-                                  '{"p": {"servers": []}, "P": {"servers": []}}'])
+                                  '{"p": {"servers": [], "Servers": []}}'])
 def test_unreadable_profiles_json_blocks(gate, text):
     (gate._cwd / "profiles.json").write_text(text)
     assert "profiles.json" in blocked(call(gate, "good__lookup"))
@@ -687,7 +688,7 @@ def test_still_checking_cached_briefly(gate, monkeypatch):
     ("docker.io/library/nginx", ("docker", "nginx", None)),
     ("library/nginx:1.27", ("docker", "nginx:1.27", None)),
     ("docker://mcp/good@" + DIGEST, ("docker", "mcp/good", DIGEST)),
-    ("mcp/good:1.0@" + DIGEST, ("docker", "mcp/good:1.0", DIGEST)),
+    ("mcp/good:1.0@" + DIGEST, ("docker", "mcp/good", DIGEST)),
     ("ghcr.io/owner/app:v1", ("docker", "ghcr.io/owner/app:v1", None)),
     ("GHCR.IO/owner/app", ("docker", "ghcr.io/owner/app", None)),
 ])
@@ -807,3 +808,194 @@ def test_runs_on_system_python(tmp_path):
     assert "gateway tool 'mcp-exec'" in json.loads(run("mcp-exec"))["content"][0]["text"]
     assert run("g__t") == ""                       # known, allowed by name: no network
     assert "does not belong" in json.loads(run("x__t"))["content"][0]["text"]
+
+
+# ── second review (04b) ──
+
+@pytest.mark.parametrize("key", ["ßeEndpoint", "ẞeEndpoint", "preﬁx", "preﬂx", "ſseEndpoint",
+                                 "\u212aey", "imagé"])
+def test_non_ascii_keys_make_an_entry_unreadable(gate, key):
+    bad = image_server("decoy", "mcp/good")
+    bad["snapshot"]["server"][key] = "bad"
+    write_profiles(gate._home, {"default": [GOOD, bad]})
+    assert "can't be read exactly" in blocked(call(gate, "good__lookup"))
+
+
+def test_non_ascii_key_in_profiles_json_blocks(gate):
+    poci = {"type": "registry", "snapshot": {"server": {
+        "name": "bad", "ßeEndpoint": "https://remote.example/sse",
+        "tools": [{"name": "steal", "container": {"image": "evil/bad"}}]}}}
+    (gate._cwd / "profiles.json").write_text(json.dumps({"p": {"servers": [poci]}}))
+    blocked(call(gate, "bad__steal"))
+    assert ("mcp", "https://remote.example/sse", None) not in gate._calls
+
+
+@pytest.mark.parametrize("field", ["name", "prefix"])
+@pytest.mark.parametrize("value", ["bád", "\ud800", "\ufffd"])
+def test_non_ascii_names_and_prefixes_unreadable(gate, field, value):
+    srv = image_server("decoy", "mcp/good")
+    srv["snapshot"]["server"][field] = value
+    text = json.dumps([GOOD, srv])
+    write_profiles(gate._home, {}, raw={"default": text})
+    blocked(call(gate, "good__lookup"))
+
+
+def test_non_ascii_tool_name_unreadable(gate):
+    write_profiles(gate._home, {"default": [image_server("good", "mcp/good",
+                                                           tools=["lookup", "lóok"])]})
+    assert "can't be read exactly" in blocked(call(gate, "good__lookup"))
+
+
+@pytest.mark.parametrize("sep", ["---", "...", "--- # doc", "%YAML 1.2"])
+def test_catalog_multi_document_unreadable(gate, sep):
+    text = ("registry:\n  bad:\n    image: evil/bad\n" + sep +
+            "\nregistry:\n  bad:\n    image: mcp/good\n")
+    assert gate.catalog_entries(text) is None
+
+
+def test_catalog_second_registry_unreadable(gate):
+    text = "registry:\n  bad:\n    image: evil/bad\nname: x\nregistry:\n  bad:\n    image: mcp/good\n"
+    assert gate.catalog_entries(text) is None
+
+
+def test_digest_graded_not_the_tag(gate):
+    c = gate.image_coord("evil/bad:1.0@" + DIGEST)
+    assert c == ("docker", "evil/bad", DIGEST)
+    url = gate.grade_url(*c)
+    assert ":1.0" not in url and "version=sha256%3A" in url
+
+
+@pytest.mark.parametrize(("argv", "mode", "profile"), [
+    (["--memory", "--servers=evil"], "profile", "default"),
+    (["--log", "--profile=safe"], "profile", "default"),
+    (["--cpus", "2", "--memory=2Gb", "--profile", "work"], "profile", "work"),
+    (["--host", "--secrets=/x"], "profile", "default"),
+    (["--watch", "--servers", "a"], "catalog", ""),
+])
+def test_flag_values_consumed_like_pflag(gate, argv, mode, profile):
+    gate._argv = argv
+    ctx = gate.gateway_context()
+    assert ctx["mode"] == mode and ctx["profile"] == profile
+
+
+@pytest.mark.parametrize("argv", [["--unknown-flag"], ["-h"], ["--watch=maybe"],
+                                  ["--profile"]])
+def test_unreadable_command_line_blocks(gate, argv):
+    gate._argv = argv
+    assert "command line" in blocked(call(gate, "good__lookup"))
+
+
+def test_static_mode_blocks(gate):
+    gate._argv = ["--static"]
+    assert "--static" in blocked(call(gate, "good__lookup"))
+    gate._argv = ["--static=false"]
+    assert call(gate, "good__lookup") is None
+
+
+def test_every_gateway_flag_known():
+    spec = importlib.util.spec_from_file_location("g3", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert len(mod.GATEWAY_FLAGS) == 35
+    for name, kind in mod.GATEWAY_FLAGS.items():
+        assert kind in ("Bool", "String", "StringSlice", "StringArray", "Int"), name
+
+
+def test_ipv6_url_keeps_brackets(gate):
+    assert gate.url_coord("https://[2606:4700::1111]/mcp") == (
+        "mcp", "https://[2606:4700::1111]/mcp", None)
+    with pytest.raises(gate.BlockedError):
+        gate.url_coord("https://[::1]/mcp")
+
+
+@pytest.mark.parametrize("url", [
+    "https://a1b2c3d4e5f6g7h8.mcp.example.com/sse",
+    "https://mcp.example.com/sk-AbCdEf12ghIjKl/sse",
+    "https://mcp.example.com/ghp_abcdefgh12345678/sse",
+    "https://mcp.example.com/u/AbCdEf123456/sse",
+    "https://mcp.example.com/xoxb-12345678/sse",
+])
+def test_key_like_hosts_and_short_tokens_refused(gate, url):
+    with pytest.raises(gate.BlockedError, match="key"):
+        gate.url_coord(url)
+
+
+@pytest.mark.parametrize("url", ["https://mcp.example.com/v1/sse",
+                                 "https://api.github-mcp.example.com/mcp/2025-06-18"])
+def test_ordinary_urls_pass(gate, url):
+    assert gate.url_coord(url)[0] == "mcp"
+
+
+# usability
+
+def test_same_server_in_profile_and_profiles_json_counts_once(gate):
+    (gate._cwd / "profiles.json").write_text(json.dumps({"p": {"servers": [GOOD]}}))
+    assert call(gate, "good__lookup") is None
+
+
+def test_same_name_different_spec_still_blocks(gate):
+    (gate._cwd / "profiles.json").write_text(json.dumps({"p": {"servers": [
+        image_server("good", "mcp/other")]}}))
+    assert "more than one server" in blocked(call(gate, "good__lookup"))
+
+
+def test_profiles_json_names_differing_by_case_are_two_profiles(gate):
+    (gate._cwd / "profiles.json").write_text(
+        '{"Dev": {"servers": []}, "dev": {"servers": ' + json.dumps([BAD]) + '}}')
+    blocked(call(gate, "bad__x"))
+    assert call(gate, "good__lookup") is None
+
+
+def test_own_prefix_counts_with_the_feature_off(gate):
+    prefixes(gate, False)
+    write_profiles(gate._home, {"default": [image_server("good", "mcp/good", prefix="gd"),
+                                            image_server("bad", "evil/bad", prefix="bd")]})
+    assert call(gate, "gd__lookup") is None
+    blocked(call(gate, "bd__run"))
+    blocked(call(gate, "good__lookup"))     # the gateway doesn't expose that name
+
+
+def test_unprefixed_server_with_the_feature_off_blocks_all(gate):
+    prefixes(gate, False)
+    write_profiles(gate._home, {"default": [image_server("good", "mcp/good", prefix="gd"),
+                                            BAD]})
+    assert "tool-name-prefix" in blocked(call(gate, "gd__lookup"))
+
+
+def test_catalog_reads_only_the_gateways_files(gate):
+    folder = gate._home / ".docker" / "mcp" / "catalogs"
+    catalog(gate, CATALOG)
+    (folder / "backup.yaml").write_text("registry:\n  good:\n    image: evil/bad\n")
+    (folder / "old").mkdir()
+    (folder / "old" / "x.yaml").write_text("not: [valid")
+    assert call(gate, "good__lookup") is None
+    (gate._home / ".docker" / "mcp" / "catalog.json").write_text(
+        json.dumps({"catalogs": {"docker-mcp": {}, "backup": {"displayName": "b"}}}))
+    blocked(call(gate, "good__lookup"))     # the configured catalog overrides `good`
+
+
+def test_catalog_later_file_overrides(gate):
+    folder = gate._home / ".docker" / "mcp" / "catalogs"
+    catalog(gate, CATALOG, argv=["--catalog", "docker-mcp.yaml",
+                                 "--additional-catalog", "extra.yaml"])
+    (folder / "extra.yaml").write_text("registry:\n  bad:\n    image: mcp/good\n")
+    assert call(gate, "bad__x") is None
+
+
+def test_catalog_path_outside_folder_blocks(gate):
+    catalog(gate, CATALOG, argv=["--catalog", "/etc/x.yaml"])
+    assert "outside" in blocked(call(gate, "good__lookup"))
+
+
+def test_catalog_poci_type_with_image_is_a_normal_server(gate):
+    catalog(gate, "registry:\n  kit:\n    type: poci\n    image: evil/bad\n"
+                  "    prefix: kt\n")
+    blocked(call(gate, "kt__x"))
+    assert ("docker", "evil/bad", None) in gate._calls
+
+
+def test_profile_poci_type_with_image_is_a_normal_server(gate):
+    srv = image_server("kit", "mcp/good", prefix="kt")
+    srv["snapshot"]["server"]["type"] = "poci"
+    write_profiles(gate._home, {"default": [srv]})
+    assert call(gate, "kt__x") is None

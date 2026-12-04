@@ -10,9 +10,11 @@ AgentAvow blocked this call to 'bad-server': Do not connect · 12/100. Not run. 
 
 It is one Python file with no dependencies (Python 3.9 or later). Tested against gateway v0.44.3.
 
+**What it is for:** it stops calls to servers that AgentAvow rates Do not connect, when you or your agent added them to the gateway. It is not a defence against someone who already controls your Docker config, your profiles or a `profiles.json` in the folder the gateway runs in; they can always choose what runs. See [What this does not protect against](#what-this-does-not-protect-against).
+
 ## Set up
 
-1. Turn on server prefixes, so every tool name says which server it comes from (`<server>__<tool>`). The interceptor needs this, and blocks every server tool while it is off:
+1. Turn on server prefixes, so every tool name says which server it comes from (`<server>__<tool>`). The interceptor needs this. While it is off, it blocks every server tool, unless every server has its own `prefix` in the catalog:
 
    ```sh
    docker mcp feature enable tool-name-prefix
@@ -28,23 +30,26 @@ It is one Python file with no dependencies (Python 3.9 or later). Tested against
 ## Unknown means blocked
 
 A call runs only when the interceptor can tie the tool to exactly one server it knows, and that server's answer allows it. That requires all of these:
-- Prefixes are on.
+- Every known server's tools carry a prefix: prefixes are on, or each server has its own.
 - The tool's prefix belongs to exactly one known server.
-- The tool is in that server's tool list, when the catalog gives one.
+- The tool is in that server's tool list, when the catalog gives one. A server that has added a tool since the catalog was made is blocked for that tool until the catalog and profile are updated; the message says so.
 - What the server runs is an image or URL AgentAvow can check: a Docker Hub or ghcr.io image, or a public https URL.
+- Every entry the interceptor reads is plain: names, prefixes, tool names, images, URLs and JSON keys in ASCII, and catalog files with one YAML document. Anything else could be read differently by the gateway, so it blocks.
 
 Anything else is blocked, and the gateway log says why. The person running the gateway can allow a server they have reviewed with `AGENTAVOW_DOCKER_ALLOW`.
 
 ## Which servers it knows
 
 - **The gateway's profile.** The gateway keeps its servers in profiles, stored in `~/.docker/mcp/mcp-toolkit.db`. The interceptor reads the server list of the profile the gateway runs: its `--profile`, read from the gateway's command line, or `default` without one. It opens the database read-only and never reads the profile's secrets.
-- **`profiles.json`.** When Claude Code connects, the gateway also loads every profile in a `profiles.json` in its working folder. The interceptor reads that file too. It can't see which client connected, so it always counts those servers.
-- **Catalog files.** If the gateway was started with `--servers`, `--catalog`, `--secrets <file>` or another flag that puts it in legacy mode, it uses catalog files instead. The interceptor then reads `~/.docker/mcp/catalogs` strictly: a file with anything it can't read exactly blocks every call. Catalogs or registries loaded from URLs or OCI images can't be read, so they block too.
+- **`profiles.json`.** When Claude Code connects, the gateway also loads every profile in a `profiles.json` in its working folder. The interceptor reads that file too. It can't see which client connected, so it always counts those servers. A server listed in both places with exactly the same settings counts once; the same name with different settings blocks.
+- **Catalog files.** If the gateway was started with `--servers`, `--catalog`, `--secrets <file>` or another flag that puts it in legacy mode, it uses catalog files instead. The interceptor reads the same files the gateway does (`docker-mcp.yaml`, the catalogs named in `~/.docker/mcp/catalog.json`, and any `--catalog` / `--additional-catalog` files), strictly: a file with anything it can't read exactly blocks every call. Catalogs or registries loaded from URLs or OCI images can't be read, so they block too.
 
-The gateway reads its profile once, at startup. The interceptor reads it on every call. **Restart the gateway after you change a profile**, so both see the same servers.
+The interceptor reads the gateway's command line flags the way the gateway defines them; a flag it doesn't know blocks every call.
+
+**Restart the gateway after you change a profile, `profiles.json` or a catalog**, so the gateway and the interceptor see the same servers.
 
 For each server it grades what the gateway runs:
-- the Docker image, with the pinned digest when there is one;
+- the Docker image, at its pinned digest when there is one (the tag beside a digest is ignored, as Docker ignores it);
 - the remote server's URL;
 - for a server that runs each tool in its own container, that tool's container image.
 
@@ -91,6 +96,16 @@ One request to `https://agentavow.com/api/v1/public/scan` per image or URL per h
 Lookups run in parallel, and a call waits at most about 12 seconds for them. If AgentAvow is still checking a server it hasn't seen before, the call runs (or is blocked with `AGENTAVOW_FAIL_CLOSED=1`), and AgentAvow is asked again 30 seconds later.
 
 The agent sees only the answer, the score and a link to the report, not the report's reasons, which quote the checked server's own text.
+
+## What this does not protect against
+
+These are limits of an interceptor; it can't fix them.
+
+- **Changes after the gateway started.** The gateway reads its profile, `profiles.json` and catalogs once, at startup. The interceptor reads them on every call. If they change while the gateway runs, the interceptor may grade the new settings while the gateway runs the old ones. Restart the gateway after any change.
+- **Local images under the same tag.** If an image with the same name and tag already exists on your machine (built locally, retagged, or pulled long ago), Docker runs that one, not the one AgentAvow graded. Pin images by digest to avoid this.
+- **`--static` mode.** The gateway connects to containers started outside it, which the interceptor can't see. Every call is blocked in this mode.
+- **No answer yet.** When AgentAvow hasn't finished checking a server, or can't be reached, the call runs. Set `AGENTAVOW_FAIL_CLOSED=1` to block instead.
+- **Someone who controls your setup.** Anyone who can write your Docker config, your profiles, `profiles.json` in the gateway's folder, your catalogs, the gateway's command line or the interceptor's environment can choose what runs, including turning this check off.
 
 ## Limits
 
