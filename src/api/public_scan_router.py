@@ -2288,7 +2288,6 @@ async def package_verdict(
     return await scan_verdict(owner=surface, repo=name, db=db)
 
 
-
 def _package_cache_repo(surface: str, name: str, version: str | None) -> str:
     """The cache key of one package coordinate. A pinned Docker digest wins over a tag
     beside it (parse_docker_coordinate); entries cached before that graded the tag, so
@@ -2297,6 +2296,7 @@ def _package_cache_repo(surface: str, name: str, version: str | None) -> str:
     if surface == "docker" and "sha256:" in repo:
         return f"d2/{repo}"
     return repo
+
 
 @router.get(
     "/package/{surface}/{name:path}",
