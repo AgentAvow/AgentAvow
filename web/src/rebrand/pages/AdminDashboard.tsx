@@ -48,7 +48,7 @@ interface Metrics {
   watch_alerts?: Record<string, { public?: number; private?: number }>
   funnel?: { scanned?: number; watched?: number; claimed?: number; installs?: number }
   installs_by_client?: Record<string, number>
-  mcp?: { calls_window?: number; callers_window?: number; ok_window?: number; errors_window?: number; safe_window?: number; needs_review_window?: number; answers_window?: Record<string, number>; checks_window?: number; by_tool?: Record<string, number>; by_surface?: Record<string, { calls?: number; callers?: number; errors?: number; safe?: number; needs_review?: number; checks?: number; answer_safe?: number; answer_review?: number; answer_do_not_connect?: number }> }
+  mcp?: { calls_window?: number; callers_window?: number; ok_window?: number; errors_window?: number; errors_by_reason?: Record<string, number>; safe_window?: number; needs_review_window?: number; answers_window?: Record<string, number>; checks_window?: number; by_tool?: Record<string, number>; by_surface?: Record<string, { calls?: number; callers?: number; errors?: number; safe?: number; needs_review?: number; checks?: number; answer_safe?: number; answer_review?: number; answer_do_not_connect?: number }> }
   hook?: { scans_window?: number; machines_window?: number }
   private_repos?: { app_scans?: number; published_to_search?: number; app_installs_active?: number; onetime_scans_window?: number }
   alert_webhooks?: { active?: number }
@@ -887,6 +887,43 @@ function MetricsBody() {
               })}
               <Stat label={<>Hand-run checks<Info k="hand_run" /></>} value={fmt(mcp.checks_window)} sub="calls minus about_agentavow overviews and owner machines" />
             </div>
+            {(() => {
+              // Why calls errored. The first four are normal "can't answer that" replies;
+              // timeouts, other API errors and crashes are failures. Counted from 2026-12
+              // on, so older errors have no reason and the rows can sum to less than Errors.
+              const reasonLabels: [string, string][] = [
+                ['not_found', 'Not found (no such repo, package or id)'],
+                ['not_gradable', "Can't grade (most often needs sign-in)"],
+                ['signin_no_source', 'Needs sign-in, vendor publishes no source'],
+                ['still_scanning', 'Still scanning (large target)'],
+                ['source_failed', "Sign-in server: vendor source didn't load"],
+                ['timeout', 'Timed out'],
+                ['upstream_error', 'Other API error'],
+                ['crashed', 'Crashed (logged)'],
+              ]
+              const byReason = mcp.errors_by_reason || {}
+              const counted = reasonLabels.reduce((a, [k]) => a + (byReason[k] ?? 0), 0)
+              return (
+                <div className="glass rounded-2xl p-5 mt-3">
+                  <div className="text-[11.5px] font-mono uppercase tracking-wide text-text-muted mb-2">Errors by reason</div>
+                  {counted > 0 ? (
+                    <div className="space-y-1">
+                      {reasonLabels.map(([k, label]) => (
+                        <div key={k} className={`flex justify-between text-[12.5px] py-0.5${(byReason[k] ?? 0) === 0 ? ' opacity-50' : ''}`}>
+                          <span className="text-text-muted truncate">{label}</span>
+                          <span className="tabular-nums text-text-muted/70 ml-3">{fmt(byReason[k] ?? 0)}{err ? ` · ${pctOf(byReason[k] ?? 0, err)}` : ''}</span>
+                        </div>
+                      ))}
+                      {counted < err && (
+                        <p className="text-[11.5px] text-text-muted/60 pt-1">{fmt(err - counted)} older errors have no reason (counted from December 2026 on).</p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[12.5px] text-text-muted/70">No errors with a reason yet. Reasons are counted from December 2026 on.</p>
+                  )}
+                </div>
+              )
+            })()}
             <div className="glass rounded-2xl p-5 mt-3">
               <div className="text-[11.5px] font-mono uppercase tracking-wide text-text-muted mb-2">Calls by tool</div>
               {anyTool ? (

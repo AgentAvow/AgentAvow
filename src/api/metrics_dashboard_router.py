@@ -590,6 +590,14 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
     mcp_calls_by_day = await _read_daily_counter("mcp:calls:total", day_strs)
     mcp_calls_window = sum(mcp_calls_by_day.values())
     mcp_errors_window = sum((await _read_daily_counter("mcp:result:error", day_strs)).values())
+    # Why those calls errored (src/bridges/mcp_streamable.ERROR_REASONS). Counted from
+    # 2026-12 on; older errors have no reason, so the split can sum to less than the total.
+    from src.bridges.mcp_streamable import ERROR_REASONS as _MCP_ERROR_REASONS
+
+    mcp_errors_by_reason = {
+        r: sum((await _read_daily_counter(f"mcp:result:error_reason:{r}", day_strs)).values())
+        for r in _MCP_ERROR_REASONS
+    }
     mcp_safe_window = sum((await _read_daily_counter("mcp:verdict:safe", day_strs)).values())
     mcp_review_window = sum(
         (await _read_daily_counter("mcp:verdict:needs_review", day_strs)).values()
@@ -852,6 +860,7 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
             "calls_window": int(mcp_calls_window),
             "callers_window": int(mcp_callers_window),
             "errors_window": int(mcp_errors_window),
+            "errors_by_reason": {r: int(n) for r, n in mcp_errors_by_reason.items()},
             "ok_window": int(max(0, mcp_calls_window - mcp_errors_window)),
             "safe_window": int(mcp_safe_window),
             "needs_review_window": int(mcp_review_window),
