@@ -116,12 +116,6 @@ def _is_fixed_build_output(path: str) -> bool:
     return any(seg in _BUILD_OUTPUT_DIR_SEGMENTS for seg in parts)
 
 
-# Bytes of payload-mode files (content_scan_mode) one package scan reads. A big Python
-# wheel can ship 40+ MB of bundled frontend; past this the rest is left unread and
-# disclosed. Each file costs at most its two oversized windows.
-_PAYLOAD_READ_BUDGET_BYTES = 16_000_000
-
-
 def content_scan_mode(path: str, *, is_npm: bool, is_wheel: bool,
                       run_min: frozenset[str] | set[str] = frozenset(),
                       py_pkg_dirs: frozenset[str] | set[str] = frozenset()) -> str:
@@ -1039,6 +1033,7 @@ def scan_artifact_files(
     from src.scanner.scan import (
         _MAX_FILE_SIZE,
         _OVERSIZED_WINDOW,
+        _PAYLOAD_CODE_EXTS,
         Finding,
         _is_allowlisted,
         _is_build_tooling_file,
@@ -1079,12 +1074,13 @@ def scan_artifact_files(
     from src.scanner.package_context import executed_minified_paths
     run_min = executed_minified_paths(fetched) if not is_image else set()
 
-    py_pkg_dirs = frozenset(str(Path(p).parent) for p in fetched.files
-                            if Path(p).name == "__init__.py")
-    # Payload-mode reading is capped per scan: a large Python wheel can ship thousands
-    # of bundle files. Past the budget they are left unread and that is disclosed.
-    payload_budget = [_PAYLOAD_READ_BUDGET_BYTES]
-    payload_unread: list[str] = []
+    # Python package folders (with __init__.py), for content_scan_mode. An sdist's
+    # leftover build/lib/ or build/bdist.* copy of the package is not one: promoting it
+    # would count the real package's findings twice.
+    py_pkg_dirs = frozenset(
+        str(Path(p).parent) for p in fetched.files
+        if Path(p).name == "__init__.py"
+        and not (p.startswith("build/lib/") or p.startswith("build/bdist.")))
 
     def _mode(path: str) -> str:
         return content_scan_mode(path, is_npm=is_npm_tarball, is_wheel=is_wheel,
@@ -1171,12 +1167,11 @@ def scan_artifact_files(
         # A source file over the engine's size cap is scanned at its head and tail and
         # disclosed (padding past the cap is a published evasion; _scan_oversized_text).
         payload_only = _mode(path) == "payload"
-        if payload_only and af.text and (_is_source_file(path)) and path not in not_tests:
-            cost = min(len(af.text), 2 * _OVERSIZED_WINDOW)
-            if payload_budget[0] < cost:
-                payload_unread.append(path)
-                continue
-            payload_budget[0] -= cost
+        if (payload_only and path not in not_tests
+                and Path(path).suffix.lower() not in _PAYLOAD_CODE_EXTS):
+            # Payload rules only apply to code; a JSON or HTML file in a bundle folder
+            # could only ever yield informational notes, so it is not read.
+            continue
         # A payload-mode file over the cap is read at its head and tail like any other;
         # its "partly read" note is graded with the file (informational).
         oversized = (bool(af.text) and len(af.text) > _MAX_FILE_SIZE
@@ -1239,6 +1234,11 @@ def scan_artifact_files(
                 for item in f:
                     if item.severity in ("critical", "high"):
                         item.severity = "medium"
+            if payload_only and path not in not_tests:
+                padded = [item for item in f
+                          if item.name == "Oversized source file padded with filler"]
+            else:
+                padded = []
             if (_is_test_or_doc_file(path) or payload_only) and path not in not_tests:
                 # Test / doc / example code is read for payloads only. Anything else
                 # there is informational, like an uninstalled file's findings: a
@@ -1250,6 +1250,8 @@ def scan_artifact_files(
                 for item in f:
                     if item.kind == "defect" and not item.payload and item.severity != "info":
                         item.severity = "info"
+                for item in padded:  # filler past the size cap is a signal in itself
+                    item.severity = "medium"
                 findings.extend(f)
                 continue
             findings.extend(f)
@@ -1288,18 +1290,6 @@ def scan_artifact_files(
         escalate_suspicious_install_hooks(
             findings, {p: af.text for p, af in fetched.files.items() if af.text})
 
-    if payload_unread:
-        findings.append(Finding(
-            category="obfuscation",
-            name="Bundled build files not read (scan budget)",
-            severity="info",
-            file_path=payload_unread[0],
-            line_number=0,
-            snippet=f"{len(payload_unread)} file(s) past the payload read budget, "
-                    f"e.g. {', '.join(payload_unread[:3])}"[:200],
-            remediation="Not read for payloads: the package ships more bundled build "
-                        "output than one scan reads.",
-        ))
     return findings, files_scanned, has_install_hook
 
 

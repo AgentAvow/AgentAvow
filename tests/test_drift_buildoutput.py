@@ -410,20 +410,35 @@ def test_payload_in_a_large_payload_mode_file_is_found(eco, kind, path, cap):
 
 
 def test_python_code_in_a_package_folder_named_build_is_read_in_full():
-    files = {"pip/_internal/operations/build/__init__.py", "pip/_internal/operations/build/wheel.py"}
-    dirs = {"pip/_internal/operations/build"}
-    assert content_scan_mode("pip/_internal/operations/build/wheel.py", is_npm=False,
-                             is_wheel=True, py_pkg_dirs=dirs) == "full"
-    assert content_scan_mode("panel/dist/bundled/x.js", is_npm=False, is_wheel=True,
-                             py_pkg_dirs=dirs) == "payload"
-    assert files  # paths as a wheel lists them
+    # pip ships pip/_internal/operations/build/: importable code, graded in full
+    bad = "import os\nos.system(user_input)\n"
+    found = _scan_one("pypi", "wheel", {
+        "pip/_internal/operations/build/__init__.py": "",
+        "pip/_internal/operations/build/wheel.py": bad,
+    })
+    hits = [f for f in found if f.file_path == "pip/_internal/operations/build/wheel.py"]
+    assert any(f.severity in ("high", "critical", "medium") for f in hits), hits
 
 
-def test_payload_read_budget_is_disclosed(monkeypatch):
-    from src.scanner import artifact_scan as a
+def test_leftover_sdist_build_tree_is_not_promoted():
+    assert content_scan_mode("build/lib/pkg/x.py", is_npm=False, is_wheel=False,
+                             py_pkg_dirs=frozenset()) == "payload"
 
-    monkeypatch.setattr(a, "_PAYLOAD_READ_BUDGET_BYTES", 1_000)
-    files = {f"pkg/dist/f{i}.js": "var x = 1;\n" * 50 for i in range(5)}
-    found = _scan_one("pypi", "wheel", files)
-    notes = [f for f in found if f.name == "Bundled build files not read (scan budget)"]
-    assert len(notes) == 1 and notes[0].severity == "info"
+
+def test_payload_only_in_the_tail_of_a_large_file_is_found():
+    text = _PAD + "\n" + _MALICIOUS_JS
+    hits = [f for f in _scan_one("pypi", "wheel", {"pkg/dist/x.js": text})
+            if f.severity != "info"]
+    assert hits
+
+
+def test_padded_payload_mode_file_keeps_a_medium_note():
+    filler = "\n" + ("// " + "x" * 60 + "\n") * 11_000  # one long line repeated
+    found = _scan_one("pypi", "wheel", {"pkg/dist/x.js": "var a=1;" + filler + "var b=2;"})
+    notes = [f for f in found if f.name == "Oversized source file padded with filler"]
+    assert notes and {f.severity for f in notes} == {"medium"}
+
+
+def test_non_code_files_in_bundle_folders_are_not_read_for_payloads():
+    found = _scan_one("pypi", "wheel", {"pkg/dist/data.json": '{"k": "AKIA' + "A" * 16 + '"}'})
+    assert not [f for f in found if f.file_path == "pkg/dist/data.json"]
