@@ -930,6 +930,7 @@ const BITS = [
 /** Fun scanning loader — a barcode reader sweeping up & down over binary rain. */
 function ScanningLoader({ owner, repo }: { owner: string; repo: string }) {
   const reduce = useReducedMotion()
+  const { pathname } = useLocation()
   const phases = [
     'Cloning the repository…',
     'Sweeping for exposed secrets & API keys…',
@@ -947,6 +948,8 @@ function ScanningLoader({ owner, repo }: { owner: string; repo: string }) {
   }, [reduce, phases.length])
   return (
     <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
+      {/* A crawler that stops here must not index the loader under the home title. */}
+      <SEOHead title={`Checking ${owner}/${repo}`} description={`AgentAvow is checking ${owner}/${repo}.`} path={pathname} noindex />
       {/* scan window — borderless, blends into the background */}
       <div className="relative w-[220px] h-[132px] mx-auto overflow-hidden">
         {/* floating binary rain */}
@@ -1762,7 +1765,7 @@ function WalletResult({ addr }: { addr: string }) {
     : 'An agent is bound to this address, but it has no linked GitHub repo to check yet.'
   return (
     <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
-      <SEOHead title="Wallet not linked to a tool yet" description="Resolve a wallet address to the tool it is linked to." path={`/check/wallet/${addr}`} />
+      <SEOHead title="Wallet not linked to a tool yet" description="Resolve a wallet address to the tool it is linked to." path={`/check/wallet/${addr}`} noindex />
       <h1 className="text-2xl font-extrabold tracking-tight">Not linked to a tool yet</h1>
       <p className="mt-2 font-mono text-[12.5px] text-text-muted break-all">{addr} · {chain}</p>
       <p className="mt-3 text-text-muted text-[14px]">{why} A wallet resolves to a tool once its owner binds the wallet to their AgentAvow account and links the tool&apos;s repo.</p>
@@ -1839,6 +1842,7 @@ function SkillResult({ owner, repo, skill }: { owner: string; repo: string; skil
     const gone = /repository not found|unreadable/i.test(errorDetail(error))
     return (
       <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
+        <SEOHead title={gone ? 'Repository unavailable' : 'Not a recognizable Agent Skill'} description={`AgentAvow has no answer for ${owner}/${repo}.`} path={`/check/skill/${owner}/${repo}${skill ? `/${skill}` : ''}`} noindex />
         <h1 className="text-2xl font-extrabold tracking-tight">{gone ? 'Repository unavailable' : 'Not a recognizable Agent Skill'}</h1>
         {gone ? (
           <p className="mt-3 text-text-muted text-[14px]">GitHub has no readable repository at <span className="font-mono">{owner}/{repo}</span>. It may have been deleted, renamed or made private, so there is nothing to check.</p>
@@ -2352,8 +2356,10 @@ function VersionPicker({ scanned, pinned }: { scanned?: string | null; pinned?: 
 /** A first scan still running after the page's polling window: honest wording, not an
  * error (the scan keeps going server-side and the next load gets the cached answer). */
 function StillChecking({ what }: { what: string }) {
+  const { pathname } = useLocation()
   return (
     <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
+      <SEOHead title={`Still checking ${what}`} description={`AgentAvow is still checking ${what}.`} path={pathname} noindex />
       <h1 className="text-2xl font-extrabold tracking-tight">Still checking {what}</h1>
       <p className="mt-3 text-text-muted text-[14px]">This is the first check and it&apos;s taking a while. It keeps running on our side: reload this page in a minute for the answer.</p>
       <Link to={rp('/rebrand/check')} className="mt-6 inline-block text-primary-light hover:text-primary font-semibold">← Scan something else</Link>
@@ -2382,6 +2388,7 @@ function PackageResult({ surface, name, version }: { surface: string; name: stri
   if (isError || !scan) {
     return (
       <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
+        <SEOHead title={`Couldn't scan ${surface}:${name}`} description={`AgentAvow has no answer for ${surface}:${name} yet.`} path={`/check/pkg/${surface}/${encPath(name)}`} noindex />
         <h1 className="text-2xl font-extrabold tracking-tight">Couldn&apos;t scan {surface}:{name}</h1>
         <p className="mt-3 text-text-muted text-[14px]">We couldn&apos;t fetch that from the {surface} registry — check the name{surface === 'npm' ? ' (scoped packages look like @scope/name)' : ''}{version ? ` and the version (${version})` : ''} and try again.</p>
         <Link to={rp('/rebrand/check')} className="mt-6 inline-block text-primary-light hover:text-primary font-semibold">← Scan something else</Link>
@@ -2623,6 +2630,8 @@ function Result({ owner, repo, privateResult, showCode = false }: {
   if (!scan) {
     return (
       <div className="max-w-[620px] mx-auto px-6 py-24 text-center">
+        {/* Failed or blocked fetch: never index this under the home title (SEO audit 12-04). */}
+        <SEOHead title={`Couldn't scan ${owner}/${repo}`} description={`AgentAvow has no answer for ${owner}/${repo} yet.`} path={`/check/${owner}/${repo}`} noindex />
         <div className="glass rounded-2xl p-8">
           <h2 className="text-xl font-semibold">Couldn't scan {owner}/{repo}</h2>
           <p className="mt-2 text-text-muted text-[14px]">The scanner didn't return a result. <strong className="text-text">If this is a private repo</strong>, its report isn't public — re-scan it privately with a read-only token to see it. Otherwise the scan service may be busy; try again in a moment.</p>
