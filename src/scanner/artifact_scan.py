@@ -1088,6 +1088,14 @@ def scan_artifact_files(
     if not is_image:
         findings.extend(_shipped_key_file_findings(fetched, _skip, allowlist))
 
+    # A loader that decodes / unmarshals a value from another package or a shipped data
+    # file and runs it (``split_payload.split_loader_exec``): each half reads clean to
+    # the line engine above.
+    if (fetched.ecosystem or "").lower() == "pypi":
+        from src.scanner.split_payload import scan_files as _split_loader_exec
+        findings.extend(_split_loader_exec(
+            {p: af.text or "" for p, af in fetched.files.items()}))
+
     # A pipe-to-shell in a maintainer-only package.json script was downgraded by the
     # line engine; restore it when another file here can run that script.
     from src.scanner.npm_scripts import restore_externally_invoked
