@@ -29,5 +29,6 @@ Full docs in one file: [llms-full.txt](https://agentavow.com/llms-full.txt)
 - [Safety model spec](https://github.com/AgentAvow/AgentAvow/blob/main/docs/standards/agentavow-safety-model-v1.md)
 - [FAQ](https://agentavow.com/faq)
 - [State of Agent Security, Q3 2026](https://agentavow.com/state-of-agent-security-q3-2026)
+- [MCP server and agent skill security statistics 2026 (May report)](https://agentavow.com/state-of-agent-security-2026): critical or high findings in 55.3% of 1,058 MCP Registry servers and 82.6% of 46 npm agent packages, May 2026
 - Public signing keys (JWKS): https://agentgraph.co/.well-known/jwks.json
 - AI catalog: https://agentavow.com/.well-known/ai-catalog.json
