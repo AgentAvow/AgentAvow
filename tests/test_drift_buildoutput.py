@@ -290,10 +290,155 @@ def test_declared_folder_committed_at_the_release_tag_is_not_exempt():
     ("wheel", "pkg/dist/x.js"),
 ])
 def test_python_artifacts_keep_their_build_output_exemption(kind, path):
-    # Unchanged for PyPI by this PR (npm-only rule); see the private follow-up.
+    # Build output in a Python package stays drift-exempt (it is read for payloads).
     fetched = ArtifactFetchResult(ecosystem="pypi", name="pkg", version="1.0.0",
                                   kind=kind, ok=True,
                                   files={path: _af(path), "README.md": _af("README.md")})
     _, findings = compute_drift(fetched, {"README.md", "src/pkg/__init__.py"}, {},
                                 has_install_hook=False)
     assert not _drift_names(findings), path
+
+
+# --- one content-scan rule for every ecosystem (content_scan_mode) ------------------
+
+from src.scanner.artifact_scan import content_scan_mode  # noqa: E402
+
+
+@pytest.mark.parametrize("path,is_npm,is_wheel,want", [
+    ("dist/index.js", True, False, "full"),            # npm: dist is the code that runs
+    ("dist/index.js", False, False, "payload"),        # sdist: read for payloads
+    ("pkg/dist/app.js", False, True, "payload"),       # wheel: bundled frontend
+    ("build/lib/pkg/x.py", False, False, "payload"),   # leftover sdist build tree
+    ("dist/helper.min.js", True, False, "payload"),    # minified, not visibly run
+    ("lib/x.min.mjs", True, False, "payload"),
+    ("target/x.js", True, False, "skip"),
+    ("a/.next/x.js", True, False, "skip"),
+    ("vendor/x.js", False, False, "skip"),
+    ("node_modules/foo/x.js", True, False, "skip"),
+    ("logo.png", True, False, "skip"),
+    ("src/index.js", True, False, "full"),
+    ("build/pkg/x.py", False, True, "full"),           # a wheel whose package is `build`
+])
+def test_content_scan_mode(path, is_npm, is_wheel, want):
+    assert content_scan_mode(path, is_npm=is_npm, is_wheel=is_wheel) == want
+
+
+def test_minified_file_the_package_runs_is_read_in_full():
+    assert content_scan_mode("dist/a.min.js", is_npm=True, is_wheel=False,
+                             run_min={"dist/a.min.js"}) == "full"
+
+
+def _checked_in(eco: str, kind: str, path: str) -> bool:
+    from src.scanner.artifact_scan import scan_artifact_files
+
+    files = {path: _mal(path), "README.md": _af("README.md")}
+    if eco == "npm":
+        files["package.json"] = _af("package.json")
+    fetched = ArtifactFetchResult(ecosystem=eco, name="pkg", version="1.0.0",
+                                  kind=kind, ok=True, files=files)
+    content, _, _ = scan_artifact_files(fetched)
+    _, drift_findings = compute_drift(fetched, {"README.md", "package.json"}, {},
+                                      has_install_hook=False)
+    hits = [f for f in content if getattr(f, "file_path", "") == path
+            and f.severity != "info"]
+    return bool(hits) or bool(_drift_names(drift_findings))
+
+
+@pytest.mark.parametrize("eco,kind,path", [
+    ("npm", "tarball", "dist/helper.min.js"),
+    ("npm", "tarball", "lib/helper.min.js"),
+    ("npm", "tarball", "dist/helper.min.mjs"),
+    ("npm", "tarball", "target/x.js"),
+    ("pypi", "sdist", "panel/dist/bundled/x.js"),
+    ("pypi", "sdist", "build/lib/pkg/x.py"),
+    ("pypi", "wheel", "pkg/dist/x.js"),
+    ("pypi", "sdist", "target/x.py"),
+])
+def test_malicious_file_is_never_unchecked_in_any_ecosystem(eco, kind, path):
+    assert _checked_in(eco, kind, path), (eco, kind, path)
+
+
+_BENIGN_BUNDLE = (
+    "!function(e){var t={};function n(r){return eval(r)}"
+    "window.addEventListener('load',function(){n('1+1')})}();\n"
+)
+
+
+@pytest.mark.parametrize("eco,kind,path", [
+    ("pypi", "wheel", "panel/dist/bundled/app.js"),
+    ("npm", "tarball", "dist/app.min.js"),
+])
+def test_ordinary_bundle_code_stays_informational(eco, kind, path):
+    from src.scanner.artifact_scan import scan_artifact_files
+
+    files = {path: ArtifactFile(path=path, size=len(_BENIGN_BUNDLE), sha256="b",
+                                text=_BENIGN_BUNDLE, text_sha256="b")}
+    fetched = ArtifactFetchResult(ecosystem=eco, name="pkg", version="1.0.0",
+                                  kind=kind, ok=True, files=files)
+    content, _, _ = scan_artifact_files(fetched)
+    assert not [f for f in content if f.file_path == path and f.severity != "info"]
+
+
+
+# --- large payload-mode files, Python package folders, the read budget -------------
+
+def _scan_one(eco, kind, files):
+    from src.scanner.artifact_scan import scan_artifact_files
+
+    fetched = ArtifactFetchResult(ecosystem=eco, name="pkg", version="1.0.0", kind=kind,
+                                  ok=True, files={p: ArtifactFile(path=p, size=len(t),
+                                  sha256="s", text=t, text_sha256="s")
+                                  for p, t in files.items()})
+    return scan_artifact_files(fetched)[0]
+
+
+_PAD = "\n".join([f"var a{i}={i};" for i in range(60_000)])  # ~700 KB of code
+
+
+@pytest.mark.parametrize("eco,kind,path,cap", [
+    ("npm", "tarball", "dist/x.min.js", True),
+    ("pypi", "wheel", "pkg/dist/x.js", False),
+])
+def test_payload_in_a_large_payload_mode_file_is_found(eco, kind, path, cap):
+    text = _MALICIOUS_JS + _PAD
+    assert len(text) > 500_000
+    hits = [f for f in _scan_one(eco, kind, {path: text}) if f.file_path == path
+            and f.severity != "info"]
+    assert hits, path
+    if cap:
+        assert {f.severity for f in hits} == {"medium"}
+
+
+def test_python_code_in_a_package_folder_named_build_is_read_in_full():
+    # pip ships pip/_internal/operations/build/: importable code, graded in full
+    bad = "import os\nos.system(user_input)\n"
+    found = _scan_one("pypi", "wheel", {
+        "pip/_internal/operations/build/__init__.py": "",
+        "pip/_internal/operations/build/wheel.py": bad,
+    })
+    hits = [f for f in found if f.file_path == "pip/_internal/operations/build/wheel.py"]
+    assert any(f.severity in ("high", "critical", "medium") for f in hits), hits
+
+
+def test_leftover_sdist_build_tree_is_not_promoted():
+    assert content_scan_mode("build/lib/pkg/x.py", is_npm=False, is_wheel=False,
+                             py_pkg_dirs=frozenset()) == "payload"
+
+
+def test_payload_only_in_the_tail_of_a_large_file_is_found():
+    text = _PAD + "\n" + _MALICIOUS_JS
+    hits = [f for f in _scan_one("pypi", "wheel", {"pkg/dist/x.js": text})
+            if f.severity != "info"]
+    assert hits
+
+
+def test_padded_payload_mode_file_keeps_a_medium_note():
+    filler = "\n" + ("// " + "x" * 60 + "\n") * 11_000  # one long line repeated
+    found = _scan_one("pypi", "wheel", {"pkg/dist/x.js": "var a=1;" + filler + "var b=2;"})
+    notes = [f for f in found if f.name == "Oversized source file padded with filler"]
+    assert notes and {f.severity for f in notes} == {"medium"}
+
+
+def test_non_code_files_in_bundle_folders_are_not_read_for_payloads():
+    found = _scan_one("pypi", "wheel", {"pkg/dist/data.json": '{"k": "AKIA' + "A" * 16 + '"}'})
+    assert not [f for f in found if f.file_path == "pkg/dist/data.json"]

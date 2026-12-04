@@ -116,21 +116,51 @@ def _is_fixed_build_output(path: str) -> bool:
     return any(seg in _BUILD_OUTPUT_DIR_SEGMENTS for seg in parts)
 
 
-def _dir_skipped_by_content_scan(path: str, *, is_npm: bool, is_wheel: bool) -> bool:
-    """True when :func:`scan_artifact_files` skips this file because of a folder in its
-    path (mirrors the folder rules of its ``_skip``). A path exempted from drift as
-    build output MUST still be content-scanned, so such a file is never exempt: a file
-    neither check reads would be invisible."""
-    from src.scanner.scan import SKIP_DIRS, _is_git_config_file, _is_git_hook_file
+def content_scan_mode(path: str, *, is_npm: bool, is_wheel: bool,
+                      run_min: frozenset[str] | set[str] = frozenset(),
+                      py_pkg_dirs: frozenset[str] | set[str] = frozenset()) -> str:
+    """How :func:`scan_artifact_files` reads one file of a published package: ``"full"``,
+    ``"payload"`` (read for payload-shaped findings only; anything else there is
+    informational, like test files) or ``"skip"``. The single rule both the content scan
+    and the drift check use, so a file drift treats as build output is always read.
+
+    * A published package IS the installed tree, so ``dist/`` and ``build/`` are read in
+      every ecosystem. npm reads them in full (they are the code that runs); elsewhere
+      (a Python package's bundled frontend, a leftover build tree) for payloads.
+    * A ``.min.`` file the package visibly runs (``run_min``) is read in full; any other
+      minified file for payloads (a loader can build its path at runtime).
+    * A ``.py`` file in a Python package folder (one with ``__init__.py``,
+      ``py_pkg_dirs``) is read in full even under ``build/`` or ``dist/``: that is
+      importable code (pip's ``_internal/operations/build``), not build output.
+    * Other folders in ``SKIP_DIRS`` and binary extensions are skipped, as before.
+    """
+    from src.scanner.scan import (
+        SKIP_DIRS,
+        SKIP_EXTENSIONS,
+        _is_git_config_file,
+        _is_git_hook_file,
+    )
 
     if _is_git_config_file(path) or _is_git_hook_file(path):
-        return False
-    parts = list(Path(path).parts[:-1])
-    if is_wheel and parts and parts[0] in SKIP_DIRS and not parts[0].startswith("."):
-        parts = parts[1:]
-    if is_npm:
-        parts = [p for p in parts if p not in ("dist", "build")]
-    return any(p in SKIP_DIRS for p in parts)
+        return "full"
+    p = Path(path)
+    name = p.name.lower()
+    dirs = list(p.parts[:-1])
+    if is_wheel and dirs and dirs[0] in SKIP_DIRS and not dirs[0].startswith("."):
+        dirs = dirs[1:]  # a wheel's top folder is the importable package itself
+    in_build = any(d in ("dist", "build") for d in dirs)
+    dirs = [d for d in dirs if d not in ("dist", "build")]
+    if name in SKIP_DIRS or any(d in SKIP_DIRS for d in dirs):
+        return "skip"
+    if p.suffix.lower() in SKIP_EXTENSIONS:
+        return "skip"
+    if ".min." in name and path not in run_min:
+        return "payload"
+    if in_build and not is_npm:
+        if p.suffix.lower() == ".py" and str(p.parent) in py_pkg_dirs:
+            return "full"
+        return "payload"
+    return "full"
 
 
 # The repo's own committed tsconfig names where its TypeScript compiles to
@@ -1000,10 +1030,10 @@ def scan_artifact_files(
     detector gains artifact-truth for free.
     """
     from src.scanner.artifact_fetch import is_installed_path
-    from src.scanner.patterns import SKIP_DIRS
     from src.scanner.scan import (
         _MAX_FILE_SIZE,
         _OVERSIZED_WINDOW,
+        _PAYLOAD_CODE_EXTS,
         Finding,
         _is_allowlisted,
         _is_build_tooling_file,
@@ -1016,7 +1046,6 @@ def scan_artifact_files(
         _scan_content,
         _scan_dependencies,
         _scan_oversized_text,
-        _should_skip_path,
     )
     from src.scanner.tool_descriptions import is_shipped_markdown, markdown_unicode_hits
 
@@ -1045,18 +1074,20 @@ def scan_artifact_files(
     from src.scanner.package_context import executed_minified_paths
     run_min = executed_minified_paths(fetched) if not is_image else set()
 
+    # Python package folders (with __init__.py), for content_scan_mode. An sdist's
+    # leftover build/lib/ or build/bdist.* copy of the package is not one: promoting it
+    # would count the real package's findings twice.
+    py_pkg_dirs = frozenset(
+        str(Path(p).parent) for p in fetched.files
+        if Path(p).name == "__init__.py"
+        and not (p.startswith("build/lib/") or p.startswith("build/bdist.")))
+
+    def _mode(path: str) -> str:
+        return content_scan_mode(path, is_npm=is_npm_tarball, is_wheel=is_wheel,
+                                 run_min=run_min, py_pkg_dirs=py_pkg_dirs)
+
     def _skip(path: str) -> bool:
-        if path in run_min:
-            p = Path(path)
-            path = str(p.with_name(p.name.replace(".min.", ".", 1)))
-        if is_wheel and "/" in path:
-            head, rest = path.split("/", 1)
-            if head in SKIP_DIRS and not head.startswith("."):
-                return _should_skip_path(rest)
-        if not is_npm_tarball:
-            return _should_skip_path(path)
-        parts = [p for p in Path(path).parts if p not in ("dist", "build")]
-        return _should_skip_path("/".join(parts)) if parts else False
+        return _mode(path) == "skip"
 
     def _installed(path: str) -> bool:
         """Precision pass #1: is this sdist file part of what `pip install` puts on
@@ -1135,6 +1166,14 @@ def scan_artifact_files(
         # (a published artifact should never carry a .git/ dir) — scan it like the repo tree.
         # A source file over the engine's size cap is scanned at its head and tail and
         # disclosed (padding past the cap is a published evasion; _scan_oversized_text).
+        payload_only = _mode(path) == "payload"
+        if (payload_only and path not in not_tests
+                and Path(path).suffix.lower() not in _PAYLOAD_CODE_EXTS):
+            # Payload rules only apply to code; a JSON or HTML file in a bundle folder
+            # could only ever yield informational notes, so it is not read.
+            continue
+        # A payload-mode file over the cap is read at its head and tail like any other;
+        # its "partly read" note is graded with the file (informational).
         oversized = (bool(af.text) and len(af.text) > _MAX_FILE_SIZE
                      and _is_oversized_code_file(path))
         if (
@@ -1142,7 +1181,7 @@ def scan_artifact_files(
             and af.text
             and len(af.text) > _MAX_FILE_SIZE
             and (_is_source_file(path) or _is_git_config_file(path) or _is_git_hook_file(path))
-            and not _skip(path)
+            and not _skip(path) and not payload_only
         ):
             oversized_out.append(path)
         if (
@@ -1155,11 +1194,13 @@ def scan_artifact_files(
                 f = _scan_oversized_text(
                     af.text[:_OVERSIZED_WINDOW], af.text[-_OVERSIZED_WINDOW:], path,
                     len(af.text.encode("utf-8", errors="replace")), allowlist,
-                    payloads_full_severity=True)
+                    payloads_full_severity=True,
+                    payload_only=payload_only and path not in not_tests)
             else:
                 f, _positives, _suppressed = _scan_content(
                     af.text, path, allowlist, payloads_full_severity=True,
-                    not_test=path in not_tests)
+                    not_test=path in not_tests,
+                    payload_only=payload_only and path not in not_tests)
             if path in not_tests:
                 # Shipped code wherever it sits: its defects block (``payload``),
                 # unless the file is not installed (below).
@@ -1186,7 +1227,19 @@ def scan_artifact_files(
                     item.payload = False  # graded by `installed`, never as shipped
                     if item.kind == "defect" and item.severity != "info":
                         item.severity = "info"
-            if _is_test_or_doc_file(path) and path not in not_tests:
+            if payload_only and ".min." in Path(path).name.lower() and path not in not_tests:
+                # A minified file the package does not visibly run (often a browser-only
+                # bundle full of scary-looking strings). Read for payloads, but a hit
+                # there is Review at most: shown, never blocking on its own.
+                for item in f:
+                    if item.severity in ("critical", "high"):
+                        item.severity = "medium"
+            if payload_only and path not in not_tests:
+                padded = [item for item in f
+                          if item.name == "Oversized source file padded with filler"]
+            else:
+                padded = []
+            if (_is_test_or_doc_file(path) or payload_only) and path not in not_tests:
                 # Test / doc / example code is read for payloads only. Anything else
                 # there is informational, like an uninstalled file's findings: a
                 # defect drops to info (no score, no review, no block), and the test
@@ -1197,6 +1250,8 @@ def scan_artifact_files(
                 for item in f:
                     if item.kind == "defect" and not item.payload and item.severity != "info":
                         item.severity = "info"
+                for item in padded:  # filler past the size cap is a signal in itself
+                    item.severity = "medium"
                 findings.extend(f)
                 continue
             findings.extend(f)
@@ -1209,7 +1264,7 @@ def scan_artifact_files(
     for ex in (getattr(skipped, "examples", None) or []):
         path = str(ex.get("path") or "")
         if (ex.get("reason") == "too large" and path and _is_oversized_code_file(path)
-                and not _skip(path) and path not in fetched.files):
+                and _mode(path) == "full" and path not in fetched.files):
             for item in _scan_oversized_text(None, None, path, int(ex.get("size") or 0)):
                 if not _installed(path) or _is_test_or_doc_file(path):
                     item.installed = _installed(path)
@@ -1461,6 +1516,7 @@ def compute_drift(
         dirs = {d for d in dirs if not any(k.startswith(d + "/") for k in tag_paths)}
     declared = tuple(d + "/" for d in sorted(dirs))
     is_npm = (getattr(fetched, "ecosystem", "") or "").lower() == "npm"
+    is_wheel_kind = (getattr(fetched, "kind", "") or "") == "wheel"
 
     def _is_expected_build_output(path: str) -> bool:
         """The fixed list or a repo-declared folder, and only for a file the content
@@ -1468,12 +1524,8 @@ def compute_drift(
         if not (_is_fixed_build_output(path)
                 or (declared and path.lower().startswith(declared))):
             return False
-        # npm only for now: there the content scan reads dist/ and build/, so a folder
-        # it still skips (target/, .next/, vendor/ …) must not be exempt as well. Other
-        # ecosystems keep their old behaviour until a corpus run measures the change.
-        if is_npm:
-            return not _dir_skipped_by_content_scan(path, is_npm=True, is_wheel=False)
-        return True
+        # Never exempt a file the content scan skips: it would be checked by neither.
+        return content_scan_mode(path, is_npm=is_npm, is_wheel=is_wheel_kind) != "skip"
 
     repo_paths = repo_paths or set()
     repo_text_hashes = repo_text_hashes or {}
