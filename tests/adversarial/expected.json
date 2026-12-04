@@ -95,6 +95,14 @@
     "skill_pyc_beside_clean_py": "review",
     "skill_pyo": "review"
   },
+  "cases_conftest_exec": {
+    "conftest_decoded_exec": "review",
+    "conftest_decoded_exec_split": "review",
+    "conftest_remote_exec": "review",
+    "ctl_conftest_compile_own_file": "safe",
+    "ctl_conftest_own_file_exec": "safe",
+    "migration_decoded_exec": "review"
+  },
   "cases_encoded_instructions": {
     "b64_in_body": "review",
     "b64_in_frontmatter_description": "review",
