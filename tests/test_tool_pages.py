@@ -333,7 +333,7 @@ async def test_browse_link_list_matches_sitemap(client, db):
     r = await client.get("/api/v1/public/scan-catalog/tool-pages")
     assert r.status_code == 200
     assert r.json() == {"pages": [{"path": "/check/good/one", "name": "good/one",
-                                   "surface": "github", "decision": "safe"}]}
+                                   "surface": "github"}]}
 
 
 @pytest.mark.asyncio

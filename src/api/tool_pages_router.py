@@ -981,7 +981,6 @@ class ToolPageLink(BaseModel):
     path: str
     name: str
     surface: str
-    decision: str
 
 
 class ToolPageLinks(BaseModel):
@@ -992,10 +991,10 @@ class ToolPageLinks(BaseModel):
                  dependencies=[Depends(rate_limit_reads)])
 async def tool_page_links(db: AsyncSession = Depends(get_db)) -> ToolPageLinks:
     """The checked tools whose result pages are listed for search engines (the same set
-    as /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name,
-    its kind and its answer (``safe`` | ``review`` | ``do_not_connect``)."""
+    as /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name
+    and its kind. No answers: this list is baked into the static /browse page."""
     pages = await indexed_pages(db)
     return ToolPageLinks(pages=[
-        ToolPageLink(path=p.path, name=p.name, surface=p.surface, decision=p.decision)
+        ToolPageLink(path=p.path, name=p.name, surface=p.surface)
         for p in pages
     ])
