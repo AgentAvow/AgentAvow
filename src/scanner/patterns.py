@@ -395,8 +395,9 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         # * curl / wget piped (optionally through `tee …`) to a shell (sh, bash, zsh,
         #   dash, ksh, ash, hush, fish, by path, through any chain of launch wrappers
         #   (`env`, `busybox` / `toybox`, `sudo [flags]` / `doas` (`-u user`, `-iu
-        #   root`, `--login` too, or `sudo -s` / `-i` with no command), `nice -n N`, `nohup`, `ionice`, `stdbuf`, `timeout
-        #   N`), or `xargs [flags] <shell> -c`), or to python / node /
+        #   root`, `--login` too, or `sudo -s` / `-i` with no command), `nice -n N`,
+        #   `nohup`, `ionice`, `stdbuf`, `timeout N`), or `xargs [flags] <shell> -c`),
+        #   or to python / node /
         #   perl reading the script from stdin (bare, or `-`; never `-m` / `-c` / `-e`);
         # * python / node / perl, a shell, `source` or `.` reading a process
         #   substitution of curl / wget (also through `< <(…)`);

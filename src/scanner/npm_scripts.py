@@ -1286,7 +1286,8 @@ _MAKEFILE_NAMES = ("GNUmakefile", "makefile", "Makefile")
 # combination. make strips them before the shell sees the line.
 _RECIPE_PREFIX_RE = re.compile(r"^[-@+\s]+")
 # A simple variable assignment (`D = ext`, `D := ext`, `D ::= ext`, `D ?= ext`).
-_MAKE_ASSIGN_RE = re.compile(r"^(?:override\s+|export\s+)?([A-Za-z_][\w.]*)\s*(?::{1,2}|\?)?=\s*(.*?)\s*$")
+_MAKE_ASSIGN_RE = re.compile(
+    r"^(?:override\s+|export\s+)?([A-Za-z_][\w.]*)\s*(?::{1,2}|\?)?=\s*(.*?)\s*$")
 _MAKE_VAR_REF_RE = re.compile(r"\$(?:\(([A-Za-z_][\w.]*)\)|\{([A-Za-z_][\w.]*)\})")
 
 
