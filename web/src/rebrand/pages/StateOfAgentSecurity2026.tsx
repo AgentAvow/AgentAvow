@@ -141,8 +141,8 @@ export default function RebrandStateOfAgentSecurity2026() {
   return (
     <div>
       <SEOHead
-        title="State of Agent Security 2026"
-        description="The May 2026 State of Agent Security report: scans of x402 Bazaar, OpenClaw, the MCP Registry and npm/PyPI agent packages, plus CTEF interop receipts."
+        title="MCP server and agent skill security statistics 2026 (May report)"
+        description="May 2026 scan data: 55.3% of 1,058 MCP Registry servers and 82.6% of 46 npm agent packages had a critical or high finding, plus OpenClaw skills, x402 and PyPI."
         path="/state-of-agent-security-2026"
         type="article"
       />
@@ -150,10 +150,15 @@ export default function RebrandStateOfAgentSecurity2026() {
       {/* hero */}
       <div className="relative pt-14 pb-10">
         <div className="relative z-[2] max-w-[1080px] mx-auto px-6">
-          <div className={`${eyebrow} text-primary-light`}>Quarterly report · v2.0 · May 12, 2026</div>
+          <div className={`${eyebrow} text-primary-light`}>State of Agent Security 2026 · v2.0 · May 12, 2026</div>
           <h1 className="mt-3 max-w-[21em] text-[clamp(30px,4.6vw,46px)] font-extrabold leading-[1.1] tracking-[-.025em] [text-wrap:balance]">
-            State of Agent Security 2026
+            MCP server and agent skill security statistics, 2026
           </h1>
+          <p className="mt-4 max-w-[62ch] text-[15.5px] text-text">
+            In May 2026, 55.3% of the 1,058 MCP Registry servers we fully scanned had a critical or high finding
+            (6.5% critical), as did 82.6% of 46 npm agent packages. In OpenClaw skill repositories we found 98
+            critical findings across 20 repos.
+          </p>
           <p className="mt-[18px] max-w-[58ch] text-[18px] font-light text-text-muted">
             AI agents are about to operate finance — but the agent infrastructure shipping today has no trust gate.
           </p>
