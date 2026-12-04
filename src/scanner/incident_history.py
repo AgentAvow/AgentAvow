@@ -516,20 +516,25 @@ def any_record_lists_version(vulns: list[dict], version: str | None, eco: str | 
 
 
 async def fetch_osv_vulns(surface: str, name: str) -> list[dict] | None:
-    """Every OSV record for the package, or None when OSV can't be read (fail-open)."""
+    """Every OSV record for the package, plus our own known-malicious list's records for
+    it (``known_malicious``, read like OSV ``MAL-`` records). None when OSV can't be read
+    and the list doesn't name the package (fail-open)."""
+    from src.scanner import known_malicious
+
     eco = _OSV_ECOSYSTEM.get((surface or "").lower())
     if not eco or not name:
         return None
+    vulns: list[dict] | None
     try:
         async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
             resp = await client.post(
                 OSV_QUERY_URL, json={"package": {"name": name, "ecosystem": eco}},
             )
             resp.raise_for_status()
-            vulns = resp.json().get("vulns") or []
+            vulns = [v for v in (resp.json().get("vulns") or []) if isinstance(v, dict)]
     except (httpx.HTTPError, ValueError, KeyError, AttributeError):
-        return None
-    return [v for v in vulns if isinstance(v, dict)]
+        vulns = None
+    return known_malicious.merge_package_vulns(eco, name, vulns)
 
 
 async def fetch_incident_history(

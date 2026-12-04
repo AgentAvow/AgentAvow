@@ -251,6 +251,9 @@ async def check_image_vulnerabilities(
                     seen.add(vid)
                     ids.append(vid)
         details = await _hydrate(ids, client, deadline) if ids else {}
+        # Our own known-malicious list, read like OSV MAL- records (known_malicious).
+        from src.scanner import known_malicious
+        batch, details = known_malicious.inject_batch(deps, batch, details)
         label = f"image packages ({base['os']})" if base["os"] else "image packages"
         findings, summary = reduce_image_vulns(deps, batch, details, label=label)
         summary.update(base)
