@@ -21,7 +21,7 @@ def _corpus_file(tmp_path, repos):
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "_DATA_DIR", tmp_path)
-    monkeypatch.setattr(m, "_OVERLAY_DIR", tmp_path)  # one folder, as on a dev machine
+    monkeypatch.setattr(m, "_OVERLAY_DIR", tmp_path)  # both in one folder: the old layout
     monkeypatch.setattr(m, "_CATALOG_CACHE", None, raising=False)
     return tmp_path
 
@@ -460,3 +460,63 @@ def test_catalog_reloads_when_the_overlay_folder_copy_changes(split_dirs):
     before = m._source_signature()
     sr.record("acme/one", sr.NO_SKILL_MD)
     assert m._source_signature() != before
+
+
+
+def test_first_write_that_changes_nothing_still_migrates(split_dirs):
+    corpus, overlays = split_dirs
+    _legacy(corpus, {"acme/old": {"reason": sr.REPO_GONE}})
+    sr.clear("acme/unknown")
+    assert (overlays / m._SKILL_ROWS_FILE).exists()
+    assert sr.load_overlay() == {"acme/old": sr.REPO_GONE}
+
+
+def test_cleared_legacy_entry_stays_cleared_even_if_the_overlay_is_deleted(split_dirs):
+    corpus, overlays = split_dirs
+    _legacy(corpus, {"acme/old": {"reason": sr.REPO_GONE}})
+    sr.clear("acme/old")
+    assert sr.load_overlay() == {}
+    (overlays / m._SKILL_ROWS_FILE).unlink()
+    assert sr.load_overlay() == {}  # the marker stops the legacy copy coming back
+    sr.record("acme/new", sr.NO_SKILL_MD)
+    assert sr.load_overlay() == {"acme/new": sr.NO_SKILL_MD}
+
+
+def test_legacy_checks_alone_are_carried_over(split_dirs):
+    corpus, overlays = split_dirs
+    (corpus / sr._CHECKS_FILE).write_text(json.dumps(
+        {"repos": {"acme/p": {"first_404_at": "2026-12-01T00:00:00+00:00"}}}))
+    sr.record("acme/new", sr.NO_SKILL_MD)
+    assert "acme/p" in json.loads((overlays / sr._CHECKS_FILE).read_text())["repos"]
+
+
+def test_failed_migration_keeps_reading_legacy_and_retries(split_dirs):
+    corpus, overlays = split_dirs
+    _legacy(corpus, {"acme/old": {"reason": sr.REPO_GONE}})
+    overlays.chmod(0o500)
+    try:
+        assert sr.record("acme/new", sr.NO_SKILL_MD) is False
+        assert sr.load_overlay() == {"acme/old": sr.REPO_GONE}
+    finally:
+        overlays.chmod(0o700)
+    assert sr.record("acme/new", sr.NO_SKILL_MD)
+    assert sr.load_overlay() == {"acme/old": sr.REPO_GONE, "acme/new": sr.NO_SKILL_MD}
+
+
+def test_recheck_targets_read_the_legacy_copy(split_dirs):
+    corpus, overlays = split_dirs
+    _legacy(corpus, {"acme/old": {"reason": sr.NO_SKILL_MD,
+                                  "at": "2026-01-01T00:00:00+00:00"}})
+    assert ("acme", "old") in sr.recheck_targets(10)
+
+
+def test_untraversable_overlay_folder_does_not_break_the_catalog(split_dirs):
+    corpus, overlays = split_dirs
+    _corpus_file(corpus, ["acme/skill"])
+    _legacy(corpus, {"acme/skill": {"reason": sr.REPO_GONE}})
+    overlays.chmod(0o000)
+    try:
+        rows = m._load_rows()  # must not raise
+        assert "acme/skill" not in {r.full_name for r in rows}  # legacy overlay applied
+    finally:
+        overlays.chmod(0o700)

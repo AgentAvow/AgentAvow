@@ -10,8 +10,8 @@ row that opened an error page. A repo deleted since launch kept its old verdict 
 catalog re-scan loop drops a failed scan silently, so the corpus row stayed listed.
 
 When the re-scan loop's skill scan of a launch-corpus skill row fails definitively, this
-module records it in ``skill-rows.json`` next to the corpus files (the same overlay pattern
-as ``mcp-endpoints.json``), and the catalog loader applies it:
+module records it in ``skill-rows.json`` in ``data/catalog-overlays`` (the overlay pattern
+of ``mcp-endpoints.json``, in a folder the API can write), and the catalog loader applies it:
 
 * ``no_skill_md``: the repo exists and its tree has no SKILL.md. The row becomes a plain
   GitHub repo row (/check/<owner>/<repo>). Its verdict came from the repo scanner
@@ -92,16 +92,34 @@ def _legacy_path() -> Path:
     return scr._DATA_DIR / scr._SKILL_ROWS_FILE
 
 
+_MIGRATED_MARKER = "skill-rows.migrated"
+
+
+def _exists(p: Path) -> bool:
+    """``Path.exists`` that never raises (an untraversable folder reads as absent)."""
+    try:
+        return p.exists()
+    except OSError:
+        logger.warning("skill rows: can't read %s", p.parent)
+        return False
+
+
+def _legacy_pending() -> bool:
+    """True while the legacy copy should still be read: the overlay folder has neither
+    its own overlay nor the marker its first write leaves, and a legacy file exists."""
+    p = _default_path()
+    if _exists(p) or _exists(p.with_name(_MIGRATED_MARKER)):
+        return False
+    legacy = _legacy_path()
+    return _exists(legacy) or _exists(_checks_path(legacy))
+
+
 def _read_path(path: Path | None) -> Path:
     """The file to read: an explicit path as given; by default the overlay folder's
-    copy, or the legacy one while the overlay folder has none."""
+    copy, or the legacy one until the overlay folder has taken over."""
     if path is not None:
         return path
-    p = _default_path()
-    if p.exists():
-        return p
-    legacy = _legacy_path()
-    return legacy if legacy.exists() else p
+    return _legacy_path() if _legacy_pending() else _default_path()
 
 
 def _checks_path(overlay_path: Path) -> Path:
@@ -220,6 +238,9 @@ def _locked(path: Path) -> Iterator[None]:
             fh = open(path.with_name(path.name + ".lock"), "a")  # noqa: SIM115
             fcntl.flock(fh, fcntl.LOCK_EX)
         except OSError:
+            if path.parent.exists():
+                logger.warning("skill rows: no cross-process lock on %s (lock file not "
+                               "writable); run writers as the container user", path)
             fh = None
         try:
             yield
@@ -240,8 +261,8 @@ def _mutate(fn: Callable[[dict[str, dict], dict[str, dict]], tuple[bool, bool]],
     with _locked(p):
         # First write to the overlay folder: start from the legacy copy, and write both
         # files so the folder holds the whole overlay from then on.
-        src = p if path is not None else _read_path(None)
-        migrating = src != p
+        migrating = path is None and _legacy_pending()
+        src = _legacy_path() if migrating else p
         doc = read_json(src, {})
         repos = doc.get("repos") if isinstance(doc, dict) else None
         repos = {k: dict(v) for k, v in repos.items() if isinstance(v, dict)} \
@@ -252,10 +273,14 @@ def _mutate(fn: Callable[[dict[str, dict], dict[str, dict]], tuple[bool, bool]],
             repos_changed = checks_changed = True
         now = _now().isoformat()
         try:
-            if repos_changed:
-                write_json_atomic(p, {"repos": repos, "updated_at": now})
+            # checks first, the overlay last: a migration cut short is simply redone
             if checks_changed:
                 write_json_atomic(_checks_path(p), {"repos": checks, "updated_at": now})
+            if repos_changed:
+                write_json_atomic(p, {"repos": repos, "updated_at": now})
+            if migrating:
+                # never read the legacy copy again, even if the overlay is deleted
+                p.with_name(_MIGRATED_MARKER).write_text(now + "\n")
             return True
         except OSError:
             logger.warning("skill rows: %s is not writable; overlay not updated", p)

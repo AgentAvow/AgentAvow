@@ -12,10 +12,11 @@ nothing. Read-only against GitHub (repo metadata + the git tree), one repo at a 
     # write the overlay (the catalog reloads it on its next source check)
     python3 scripts/catalog_skill_rows_cleanup.py --audit-rows --apply
 
-Needs GITHUB_TOKEN (or the app's GitHub auth) for a useful rate limit. Run it on the API
-host. It reads the corpus from data/launch-scans and writes the overlay to
-data/catalog-overlays (the folder the backend container writes too), so run it as a user
-that can write there.
+Needs GITHUB_TOKEN (or the app's GitHub auth) for a useful rate limit. It reads the
+corpus from data/launch-scans and writes the overlay to data/catalog-overlays, which the
+backend's re-scan loop also writes. Run it INSIDE the backend container (e.g.
+`docker exec -i agentgraph-backend-1 python scripts/catalog_skill_rows_cleanup.py ...`),
+so both writers are the same user and share the file lock.
 A truncated or empty tree, or any non-404 error, leaves the repo alone. A 404 is only
 noted: a repo is recorded as gone when a second run, at least three hours later, gets a
 404 again (src/api/catalog_skill_rows.GONE_CONFIRM_GAP).
