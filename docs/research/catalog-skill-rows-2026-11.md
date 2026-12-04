@@ -41,7 +41,7 @@ page records what a visitor saw, why it happened, and what changed.
 
 ## What changed
 
-- `src/api/catalog_skill_rows.py` keeps an overlay, `data/launch-scans/skill-rows.json`
+- `src/api/catalog_skill_rows.py` keeps an overlay, `data/catalog-overlays/skill-rows.json` (before 2026-12: `data/launch-scans/`)
   (the same pattern as `mcp-endpoints.json`). When the re-scan loop's skill scan of a
   **launch-corpus skill row** fails:
   - with `No SKILL.md found` (the tree was read), the row is recorded `no_skill_md`. The
@@ -71,7 +71,7 @@ python3 scripts/catalog_skill_rows_cleanup.py --audit-rows --apply  # write the 
 
 `--all` checks every corpus skill row (about 500 repos, two GitHub calls each, one
 second apart). The script is read-only against GitHub and touches no database.
-Undo: delete the entries (or the whole file) from `data/launch-scans/skill-rows.json`.
+Undo: delete the entries from `data/catalog-overlays/skill-rows.json` (deleting the whole file empties the overlay; the old launch-scans copy is not read again once `skill-rows.migrated` exists).
 
 ## Note for later
 
