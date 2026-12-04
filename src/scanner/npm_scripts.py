@@ -1422,6 +1422,41 @@ _SH_REF_RE = re.compile(
 _MAKE_CALL_RE = re.compile(
     r"""(?<![\w.\-/$])(?:g?make|\$\(MAKE\)|\$\{MAKE\})(?![\w\-])((?:[ \t]+[^\s;&|)`'"]+)*)""")
 _MAKEFILE_NAMES = ("GNUmakefile", "makefile", "Makefile")
+# A recipe line's prefixes: `-` (ignore errors), `@` (silent), `+` (always run), in any
+# combination. make strips them before the shell sees the line.
+_RECIPE_PREFIX_RE = re.compile(r"^[-@+\s]+")
+# A simple variable assignment (`D = ext`, `D := ext`, `D ::= ext`, `D ?= ext`).
+_MAKE_ASSIGN_RE = re.compile(
+    r"^(?:override\s+|export\s+)?([A-Za-z_][\w.]*)\s*(?::{1,2}|\?)?=\s*(.*?)\s*$")
+_MAKE_VAR_REF_RE = re.compile(r"\$(?:\(([A-Za-z_][\w.]*)\)|\{([A-Za-z_][\w.]*)\})")
+
+
+def _make_vars(body: str) -> dict[str, str]:
+    """The makefile's simple variable assignments (the last one wins; `?=` only when
+    unset). Over-approximate: conditionals and target-specific values are not read."""
+    out: dict[str, str] = {}
+    for ln in body.split("\n"):
+        if ln.startswith("\t") or ln.lstrip().startswith("#"):
+            continue
+        m = _MAKE_ASSIGN_RE.match(ln)
+        if m:  # `+=` and `!=` never match
+            op_unset = ln[:m.start(2)].rstrip().endswith("?=")
+            if op_unset and m.group(1) in out:
+                continue
+            out[m.group(1)] = m.group(2).split("#", 1)[0].strip()
+    return out
+
+
+def _expand_make_vars(text: str, mvars: dict[str, str]) -> str:
+    """``$(NAME)`` / ``${NAME}`` replaced by the makefile's value (a few rounds, for a
+    variable defined through another); unknown names stay as they are."""
+    for _ in range(4):
+        new = _MAKE_VAR_REF_RE.sub(
+            lambda m: mvars.get(m.group(1) or m.group(2), m.group(0)), text)
+        if new == text:
+            break
+        text = new
+    return text
 
 
 def _make_calls(text: str) -> list[tuple[str, str | None, list[str]]]:
@@ -1483,7 +1518,9 @@ def _make_closure(text: str, cwd: str, have: dict[str, str], texts: dict[str, st
             continue
         seen.update((path, t) for t in new)
         lines = _make_recipes(body, new)
-        recipe = "\n".join(ln.strip() for ln in lines if ln.startswith("\t"))
+        recipe = _expand_make_vars("\n".join(
+            _RECIPE_PREFIX_RE.sub("", ln) for ln in lines if ln.startswith("\t")),
+            _make_vars(body))
         out.append((path, (f"cd {d}\n" if d else "") + recipe))
         todo += [(d, call) for call in _make_calls(recipe)]
         # Prerequisites run first, from the same makefile.

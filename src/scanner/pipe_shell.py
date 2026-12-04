@@ -204,10 +204,12 @@ def _sentence(line: str, start: int, end: int) -> tuple[str, str]:
 #   run it", "Be careful not to run … twice; run it once now", "Don't run … unless …,
 #   then run it", "… is unsafe, but just run it".
 # Round 3: a hedge turns it around too ("You hardly need to avoid …", "There is
-# nothing to avoid: …"); "no reason to avoid" is the plain "no".
+# nothing to avoid: …"); "no reason to avoid" is the plain "no". Round 4: "little /
+# few reason(s) to avoid" is the same hedge.
 _NEG_WORD_RE = re.compile(
     r"\b(?:not|no|never|cannot|(?:can|won|don|doesn|didn|needn|shouldn|mustn|wouldn|"
-    r"couldn|isn|aren)['’]?t|without|hardly|barely|scarcely|nothing)\b", re.IGNORECASE)
+    r"couldn|isn|aren)['’]?t|without|hardly|barely|scarcely|nothing|little|few)\b",
+    re.IGNORECASE)
 _CLAUSE_BREAK_RE = re.compile(r"[,;:]|\s[-–—]\s")
 _RUN_LATER_RE = re.compile(
     r"\b(?:run|execute|pipe)\s+(?:it|this|that|them|the\s+(?:command|script|installer))\b"
@@ -639,7 +641,13 @@ _PS_ASSIGN_RE = re.compile(
     r"""\$(\w+)\s*=\s*([^\n;]*)""")
 _PS_DOWNLOAD_RE = re.compile(
     r"""\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b""", re.IGNORECASE)
-_PS_RUN_VAR_RE = re.compile(r"""\b(?:iex|Invoke-Expression)\s*\(?\s*\$(\w+)\b""", re.IGNORECASE)
+# `iex $c`, `Invoke-Expression ($c)`, `[scriptblock]::Create($c)` (also inside
+# `& (…)`) and `iex $r.Content`; never `iex $w.DownloadString(…)`, a method call the
+# pattern reads itself. (Any other property, `.Content` included, stays a match.)
+_PS_RUN_VAR_RE = re.compile(
+    r"""(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(?\s*\$(\w+)\b"""
+    r"""(?!\s*\.\s*DownloadString\b)""",
+    re.IGNORECASE)
 
 
 def stored_downloads(lines: list[str]) -> dict[int, str]:
