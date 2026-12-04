@@ -1,4 +1,4 @@
-.PHONY: setup dev test lint ast-verify migrate db-start db-stop db-status clean corpus \
+.PHONY: setup dev test test-unit lint ast-verify migrate db-start db-stop db-status clean corpus \
 	check web-typecheck doc-parity openapi openapi-check openapi-venv
 
 # Virtualenv the targets below run from. Override per call, e.g. `make check VENV=.venv312`.
@@ -27,6 +27,10 @@ dev:
 # Run tests
 test:
 	$(VENV)/bin/pytest tests/ -v
+
+# Unit tests only: no Postgres or Redis needed (tests/conftest.py marks the rest `integration`)
+test-unit:
+	$(VENV)/bin/pytest tests/ -m "not integration" -n auto -q
 
 # Static known-good corpus gate (top 200 PyPI + npm, pinned). Downloads archives into
 # ~/.cache/agentavow-static-corpus (override: AGENTAVOW_CORPUS_CACHE); never executes them.

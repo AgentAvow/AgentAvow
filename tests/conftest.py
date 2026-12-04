@@ -25,7 +25,7 @@ def _admin(url: str):
                            database="postgres")
 
 
-def _recreate_worker_db(base_url: str, worker_url: str) -> None:
+async def _recreate_worker_db(base_url: str, worker_url: str) -> None:
     """Copy the migrated base to the worker's database (dropping any leftover)."""
     import asyncio
 
@@ -34,21 +34,18 @@ def _recreate_worker_db(base_url: str, worker_url: str) -> None:
 
     base, worker = make_url(base_url).database, make_url(worker_url).database
 
-    async def run() -> None:
-        conn = await _admin(base_url)
-        try:
-            await conn.execute(f'DROP DATABASE IF EXISTS "{worker}" WITH (FORCE)')
-            for attempt in range(20):
-                try:
-                    await conn.execute(f'CREATE DATABASE "{worker}" TEMPLATE "{base}"')
-                    return
-                except asyncpg.ObjectInUseError:  # another worker is copying it
-                    await asyncio.sleep(0.1 * (attempt + 1))
-            raise RuntimeError(f"could not create {worker} from {base}")
-        finally:
-            await conn.close()
-
-    asyncio.run(run())
+    conn = await _admin(base_url)
+    try:
+        await conn.execute(f'DROP DATABASE IF EXISTS "{worker}" WITH (FORCE)')
+        for attempt in range(20):
+            try:
+                await conn.execute(f'CREATE DATABASE "{worker}" TEMPLATE "{base}"')
+                return
+            except asyncpg.ObjectInUseError:  # another worker is copying it
+                await asyncio.sleep(0.1 * (attempt + 1))
+        raise RuntimeError(f"could not create {worker} from {base}")
+    finally:
+        await conn.close()
 
 
 # Set before anything imports src.config. The session flushes this Redis db, so
@@ -56,6 +53,8 @@ def _recreate_worker_db(base_url: str, worker_url: str) -> None:
 # each worker gets its own database, copied from the base test database and
 # dropped at the end, and its own Redis db. The copy's name carries the run's
 # xdist testrunuid, so two parallel runs from one base keep to their own copies.
+# The copy itself is made lazily by _clean_db_once, and only when the run selects
+# integration tests, so `make test-unit` never connects to Postgres.
 os.environ.setdefault("REDIS_URL", f"redis://localhost:6379/{TEST_REDIS_DB}")
 _WORKER = os.environ.get("PYTEST_XDIST_WORKER")
 _BASE_DB_URL = os.environ.get("DATABASE_URL", _DEFAULT_DB_URL)
@@ -63,7 +62,6 @@ if _WORKER:
     _RUN = run_token(os.environ.get("PYTEST_XDIST_TESTRUNUID") or os.urandom(4).hex())
     os.environ["DATABASE_URL"] = worker_database_url(_BASE_DB_URL, _WORKER, _RUN)
     os.environ["REDIS_URL"] = worker_redis_url(os.environ["REDIS_URL"], _WORKER)
-    _recreate_worker_db(_BASE_DB_URL, os.environ["DATABASE_URL"])
 flushable_redis_db(os.environ["REDIS_URL"], _WORKER)
 
 import pytest  # noqa: E402
@@ -80,6 +78,45 @@ from src.api import auth_service  # noqa: E402
 auth_service._pwd_hasher = PasswordHash((BcryptHasher(rounds=4),))
 
 DB_URL = os.environ.get("DATABASE_URL", _DEFAULT_DB_URL)
+_worker_db_created = False
+
+
+# --- unit vs integration (#412) ---------------------------------------------
+# A test is `integration` when it needs Postgres or Redis. The marker is applied
+# here, not in test files: a test is integration when its fixtures include one of
+# _SERVICE_FIXTURES, or when its module or node id is listed in tests/integration_modules.txt
+# (tests that reach the services another way, e.g. the app's own session). Run
+# the rest with `make test-unit` (pytest -m "not integration"), no services needed.
+_SERVICE_FIXTURES = frozenset({"db"})
+_INTEGRATION_MODULES_FILE = os.path.join(os.path.dirname(__file__), "integration_modules.txt")
+
+
+def _integration_modules() -> frozenset[str]:
+    with open(_INTEGRATION_MODULES_FILE) as fh:
+        lines = (line.split("#", 1)[0].strip() for line in fh)
+        return frozenset(line for line in lines if line)
+
+
+def _is_integration(item, modules: frozenset[str]) -> bool:
+    if item.get_closest_marker("integration"):
+        return True
+    if _SERVICE_FIXTURES.intersection(getattr(item, "fixturenames", ())):
+        return True
+    rel = os.path.relpath(str(item.path), os.path.dirname(os.path.dirname(__file__)))
+    return rel.replace(os.sep, "/") in modules or item.nodeid in modules
+
+
+# tryfirst: the marker must be on the items before `-m` deselects them.
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    modules = _integration_modules()
+    for item in items:
+        if _is_integration(item, modules) and not item.get_closest_marker("integration"):
+            item.add_marker(pytest.mark.integration)
+
+
+def _run_needs_services(session) -> bool:
+    return any(item.get_closest_marker("integration") for item in session.items)
 
 
 # optionalhook: pytest-xdist defines this hook, and without xdist installed a plain
@@ -93,7 +130,7 @@ def pytest_xdist_auto_num_workers(config):
 
 def pytest_sessionfinish(session, exitstatus):
     """A worker drops its own database copy when its session ends."""
-    if not _WORKER:
+    if not _WORKER or not _worker_db_created:
         return
     import asyncio
 
@@ -140,13 +177,22 @@ _TABLES = [
 
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
-async def _clean_db_once():
+async def _clean_db_once(request):
     """Truncate all tables once at the start of the test session.
 
     This removes stale committed data from prior runs so that each test
     starts from a known-clean database (combined with the per-test
     transaction rollback in the ``db`` fixture).
+
+    A run that selects no integration tests (``make test-unit``) skips it, so
+    it needs neither Postgres nor Redis.
     """
+    if not _run_needs_services(request.session):
+        return
+    if _WORKER:
+        global _worker_db_created
+        await _recreate_worker_db(_BASE_DB_URL, DB_URL)
+        _worker_db_created = True
     engine = create_async_engine(DB_URL, echo=False)
     async with engine.begin() as conn:
         # Ensure newer tables exist (migration may not have run on test DB)
