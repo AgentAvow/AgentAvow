@@ -258,14 +258,14 @@ function WatchButton({ surface, owner, repo }: { surface: string; owner: string;
   )
 }
 
-/** schema.org Review JSON-LD so a scan result is a rich, indexable object. */
-function scanReviewJsonLd(name: string, score: number): Record<string, unknown> {
+/** schema.org SoftwareApplication JSON-LD for a result page, with no rating: a machine
+ * score of someone else's product is not a review (SEO audit 2026-12-04, fix 5). The
+ * server-rendered tool page (src/api/tool_pages_router.py) emits the same type, and
+ * `name` matches its `Coord.short`: owner/repo, the bare package name, the MCP host label. */
+function scanAppJsonLd(name: string): Record<string, unknown> {
   return {
-    '@context': 'https://schema.org', '@type': 'Review',
-    itemReviewed: { '@type': 'SoftwareApplication', name, applicationCategory: 'DeveloperApplication' },
-    reviewRating: { '@type': 'Rating', ratingValue: score, bestRating: 100, worstRating: 0 },
-    author: { '@type': 'Organization', name: 'AgentAvow' },
-    reviewBody: `Signed, offline-verifiable trust score ${score}/100.`,
+    '@context': 'https://schema.org', '@type': 'SoftwareApplication',
+    name, applicationCategory: 'DeveloperApplication',
   }
 }
 
@@ -1871,7 +1871,7 @@ function SkillResult({ owner, repo, skill }: { owner: string; repo: string; skil
         description={`${verdict}. AgentAvow's signed capability score for the ${owner}/${repo} Agent Skill: ${scan.trust_score}/100 (${t.name}), verifiable offline.`}
         path={`/check/skill/${owner}/${repo}${skill ? `/${skill}` : ''}`}
         image={`https://agentavow.com/api/v1/public/scan/${owner}/${repo}/og-image`}
-        jsonLd={scanReviewJsonLd(`${owner}/${repo}`, scan.trust_score)}
+        jsonLd={scanAppJsonLd(`${owner}/${repo}`)}
       />
       <ResultPage
         scan={scan as unknown as Record<string, unknown> & { trust_score: number }}
@@ -2112,7 +2112,7 @@ function McpResult({ endpoint }: { endpoint: string }) {
         title={`Is ${mcpHostLabel(endpoint)} safe? ${decisionHeadline(scan)} · trust score ${scan.trust_score}/100`}
         description={`${verdict}. AgentAvow live-checked this MCP server's served tool surface: ${scan.trust_score}/100 (${t.name}).`}
         path={`/check/mcp?endpoint=${encodeURIComponent(endpoint)}`}
-        jsonLd={scanReviewJsonLd(endpoint, scan.trust_score)}
+        jsonLd={scanAppJsonLd(mcpHostLabel(endpoint))}
       />
       <ResultPage
         scan={scan as unknown as Record<string, unknown> & { trust_score: number }}
@@ -2414,7 +2414,7 @@ function PackageResult({ surface, name, version }: { surface: string; name: stri
         title={`Is ${name} (${surface}) safe? ${decisionHeadline(scan)} · trust score ${scan.trust_score}/100`}
         description={`${verdict}. AgentAvow's signed score for ${surface}:${name}${version ? `@${version}` : ''}: ${scan.trust_score}/100 (${t.name}) — scanned on the published artifact, verifiable offline.`}
         path={`/check/pkg/${surface}/${name}${versionQs}`}
-        jsonLd={scanReviewJsonLd(`${surface}:${name}`, scan.trust_score)}
+        jsonLd={scanAppJsonLd(name)}
       />
       <ResultPage
         scan={scan as unknown as Record<string, unknown> & { trust_score: number }}
@@ -2701,7 +2701,7 @@ function Result({ owner, repo, privateResult, showCode = false }: {
         path={`/check/${owner}/${repo}`}
         image={`https://agentavow.com/api/v1/public/scan/${owner}/${repo}/og-image`}
         noindex={isPrivate}
-        jsonLd={isPrivate ? undefined : scanReviewJsonLd(`${owner}/${repo}`, scan.trust_score)}
+        jsonLd={isPrivate ? undefined : scanAppJsonLd(`${owner}/${repo}`)}
       />
       <ResultPage
         scan={scan as unknown as Record<string, unknown> & { trust_score: number }}
