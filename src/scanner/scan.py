@@ -5016,8 +5016,14 @@ def core_hooks_dirs(texts: dict[str, str]) -> frozenset[str]:
             if base.as_posix() not in ("", "."):
                 bases.append(base.as_posix())
         cfg = _is_git_config_file(path)
+        # A comment line sets nothing: `#` in a shell script, Makefile, YAML / TOML /
+        # INI config or git config, and `;` in a git config too. (JSON has no comments.)
+        comment = ("#", ";") if cfg else ("#",)
+        is_json = p.suffix.lower() == ".json"
         for ln in text.splitlines():
             if "--unset" in ln:
+                continue
+            if not is_json and ln.lstrip().startswith(comment):
                 continue
             vals = [m.group(1) for m in _HOOKS_PATH_CMD_RE.finditer(ln)]
             if cfg:
@@ -5038,14 +5044,38 @@ def core_hooks_dirs(texts: dict[str, str]) -> frozenset[str]:
 # argument when its ``entry`` is a command; a ``fail`` hook's entry is a message and a
 # ``pygrep`` hook's a regex, so neither runs it.
 _PRE_COMMIT_NON_COMMAND_LANGS = frozenset({"fail", "pygrep"})
+# The file-type tags pre-commit gives a .yaml / .yml file. A hook with no ``files:``
+# whose ``types`` are all among them (and whose ``types_or``, if any, names one) is
+# handed every YAML file in the repo, the rules file included.
+_PRE_COMMIT_YAML_TAGS = frozenset({"file", "text", "yaml", "non-executable"})
+
+
+def _pre_commit_types_select_yaml(node: dict) -> bool:
+    """A hook's ``types`` / ``types_or`` select YAML files (and ``exclude_types`` does
+    not drop them); with neither key set it is not a type selector at all."""
+    types, types_or = node.get("types"), node.get("types_or")
+    if types is None and types_or is None:
+        return False
+    if types is not None and not (isinstance(types, list) and all(
+            str(t).strip().lower() in _PRE_COMMIT_YAML_TAGS for t in types)):
+        return False
+    if types_or is not None and not (isinstance(types_or, list) and any(
+            str(t).strip().lower() in _PRE_COMMIT_YAML_TAGS - {"file", "text"}
+            for t in types_or)):
+        return False
+    excl = node.get("exclude_types")
+    return not (isinstance(excl, list) and any(
+        str(t).strip().lower() in _PRE_COMMIT_YAML_TAGS for t in excl))
 
 
 def _pre_commit_feeds_rule_file(text: str, rule_path: str, path: str) -> bool:
     """A pre-commit config / hook definition holds a hook with a command ``entry`` and
     a ``files:`` regex that matches the rules file's path (from the tree root or from
-    the config's folder): pre-commit hands the file to that command. An ``exclude``
-    (hook or top level) matching it, a top-level ``files`` not matching it, or
-    ``pass_filenames: false`` does not count."""
+    the config's folder): pre-commit hands the file to that command. A hook with no
+    ``files:`` whose ``types`` / ``types_or`` select YAML counts the same way for a
+    ``.yaml`` / ``.yml`` rules file (:func:`_pre_commit_types_select_yaml`). An
+    ``exclude`` (hook or top level) matching it, a top-level ``files`` not matching it,
+    or ``pass_filenames: false`` does not count."""
     import yaml
 
     try:
@@ -5078,14 +5108,19 @@ def _pre_commit_feeds_rule_file(text: str, rule_path: str, path: str) -> bool:
         if not isinstance(node, dict):
             continue
         stack += list(node.values())
-        if not (isinstance(node.get("entry"), str) and node["entry"].strip()
-                and isinstance(node.get("files"), str)):
+        if not (isinstance(node.get("entry"), str) and node["entry"].strip()):
+            continue
+        if isinstance(node.get("files"), str):
+            selected = hits(node["files"], False)
+        elif "files" not in node and rule.lower().endswith((".yaml", ".yml")):
+            selected = _pre_commit_types_select_yaml(node)
+        else:
             continue
         if str(node.get("language", "")).strip().lower() in _PRE_COMMIT_NON_COMMAND_LANGS:
             continue
         if node.get("pass_filenames") is False:
             continue
-        if hits(node["files"], False) and not hits(node.get("exclude"), False):
+        if selected and not hits(node.get("exclude"), False):
             return True
     return False
 
