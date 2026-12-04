@@ -503,41 +503,93 @@ async def test_scanned_tool_with_no_row_is_shown_from_cache_with_noindex(client,
     assert (await client.get("/api/v1/toolpages/skill/none/here")).status_code == 404
 
 
+def _scan_dict(name: str, *, score: int = 50, findings: list | None = None) -> dict:
+    from src.api.public_scan_router import _scan_result_to_dict
+    from src.scanner.scan import Finding, ScanResult
+    fs = [Finding(category="code_execution", name="Shell command built from input",
+                  severity="critical", file_path="src/server.ts", line_number=42, snippet="")
+          ] if findings is None else findings
+    return _scan_result_to_dict(ScanResult(repo=name, stars=0, description="d", framework="",
+                                           files_scanned=50, trust_score=score, findings=fs))
+
+
 @pytest.mark.asyncio
 async def test_backfill_script_fills_snapshots_from_the_cache(db, monkeypatch):
+    """The real flow: the scan is cached, then captured (the row is written just after
+    the scan time it caches); a pre-t35 row has no snapshot yet."""
     import contextlib
     import importlib.util
 
+    from sqlalchemy import update
+
+    from src.api.public_scan_router import _capture_community_scan, _set_cached
     spec = importlib.util.spec_from_file_location(
         "backfill_page_snapshots", Path(__file__).resolve().parents[1]
         / "scripts" / "backfill_page_snapshots.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    _real_cache(monkeypatch)
 
-    async def _cached(surface, owner, repo, **k):
-        if repo == "hit":
-            return {"trust_score": 50, "findings": {"items": [CRIT]},
-                    "scanned_at": (RECENT + timedelta(minutes=1)).isoformat()}
-        if repo == "old":
-            return {"trust_score": 50, "findings": {"items": [CRIT]},
-                    "scanned_at": OLD.isoformat()}
-        return None
-    monkeypatch.setattr("src.scanner.behavioral.trigger.cached_scan_data", _cached)
-    await _add(db, _row(owner="bf", repo="hit"), _row(owner="bf", repo="miss"),
-               _row(owner="bf", repo="old"))
+    hit = _scan_dict("bf-hit")
+    await _set_cached("bfown", "bf-hit", hit)
+    await _capture_community_scan("bfown", "bf-hit", hit, db)
+    # In production the row's now() lands a few ms AFTER the scan time it caches; the
+    # test transaction's now() is its start, so set the real ordering explicitly.
+    scanned = datetime.fromisoformat(hit["scanned_at"].replace("Z", "+00:00"))
+    await db.execute(update(CommunityScan).where(CommunityScan.repo == "bf-hit")
+                     .values(last_scanned_at=scanned + timedelta(milliseconds=40)))
+    old = {**_scan_dict("bf-old"), "scanned_at": OLD.isoformat()}
+    await _set_cached("bfown", "bf-old", old)
+    await _add(db, _row(owner="bfown", repo="bf-old"), _row(owner="bfown", repo="bf-miss"))
+    await db.execute(update(CommunityScan).where(CommunityScan.owner == "bfown")
+                     .values(page_snapshot=None))
+    await db.flush()
 
     @contextlib.asynccontextmanager
     async def _factory():
         yield db
 
     dry = await mod.backfill(_factory, dry_run=True, limit=None)
-    assert (dry["filled"], dry["no_cache"], dry["stale"]) == (1, 1, 1)
-    row = await db.scalar(select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
-                          .where(CommunityScan.repo == "hit"))
+    assert (dry["seen"], dry["filled"], dry["no_cache"], dry["stale"]) == (3, 1, 1, 1)
+    q = (select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
+         .where(CommunityScan.repo == "bf-hit"))
+    row = await db.scalar(q)
     assert row.page_snapshot is None
     await mod.backfill(_factory, dry_run=False, limit=None)
     await db.refresh(row, ["page_snapshot"])
     assert row.page_snapshot["items"][0]["file_path"] == "src/server.ts"
+
+
+@pytest.mark.asyncio
+async def test_newer_cached_scan_supplies_findings_counts_and_date_too(client, db, monkeypatch):
+    """A cached re-scan newer than the row: answer, score, findings, counts and the
+    "As of" date all come from it, never half from the older row."""
+    newer = {**_scan_dict("mix", score=95, findings=[]),
+             "scanned_at": (RECENT + timedelta(days=1)).isoformat()}
+
+    async def _cached(*a, **k):
+        return newer
+    monkeypatch.setattr("src.scanner.behavioral.trigger.cached_scan_data", _cached)
+    await _add(db, _row(owner="mix", repo="tool", score=20, decision="do_not_connect",
+                        reason="r", findings=3, critical=1, snapshot=_snapshot([CRIT])))
+    t = (await client.get("/api/v1/toolpages/repo/mix/tool")).text
+    assert "trust score 95/100" in t
+    assert "As of November 21, 2026" in t and "November 20" not in t
+    assert "src/server.ts" not in t and "No findings in what we read." in t
+    assert "1 critical" not in t
+
+
+@pytest.mark.asyncio
+async def test_same_scan_in_cache_keeps_the_rows_date(client, db, monkeypatch):
+    same = {**_scan_dict("same"), "scanned_at": (RECENT - timedelta(seconds=1)).isoformat()}
+
+    async def _cached(*a, **k):
+        return same
+    monkeypatch.setattr("src.scanner.behavioral.trigger.cached_scan_data", _cached)
+    await _add(db, _row(owner="same", repo="tool", findings=1, critical=1,
+                        snapshot=_snapshot([CRIT])))
+    t = (await client.get("/api/v1/toolpages/repo/same/tool")).text
+    assert "As of November 20, 2026" in t and "src/server.ts:42" in t
 
 
 def test_migration_sets_a_lock_timeout():

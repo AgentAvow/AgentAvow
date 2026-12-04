@@ -4,7 +4,8 @@ Rows captured before migration t35 have no page snapshot, so their tool page car
 noindex ("findings-not-stored") and stays out of /sitemap-tools.xml until the catalog
 loop re-scans them. This copies the top findings from each row's cached scan (fresh
 1 h copy, else the 7-day stale copy) into the row. It reads the cache only: it never
-scans, and it skips a row whose cached scan is older than the row.
+scans, and it skips a row whose cached scan is older than the row (beyond the same
+one-hour tolerance the tool page uses: the row is written just after the scan).
 
 Nothing runs this automatically. Run it once after deploying t35, in a one-off
 container of the backend image (same env as the backend):
@@ -34,7 +35,7 @@ async def backfill(session_factory, *, dry_run: bool, limit: int | None,
     from sqlalchemy import select, update
 
     from src.api.public_scan_router import page_snapshot
-    from src.api.tool_pages_router import Coord, _aware, _parse_when, cached_scan
+    from src.api.tool_pages_router import _CACHE_SKEW, Coord, _aware, _parse_when, cached_scan
     from src.models import CommunityScan
 
     counts = {"seen": 0, "filled": 0, "no_cache": 0, "stale": 0}
@@ -60,7 +61,8 @@ async def backfill(session_factory, *, dry_run: bool, limit: int | None,
                     counts["no_cache"] += 1
                     continue
                 when = _parse_when(data.get("scanned_at"))
-                if when is not None and scanned is not None and when < _aware(scanned):
+                if when is not None and scanned is not None \
+                        and when < _aware(scanned) - _CACHE_SKEW:
                     counts["stale"] += 1
                     continue
                 snap = page_snapshot(data)

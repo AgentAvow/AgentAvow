@@ -403,6 +403,11 @@ async def _page_from_row(row: Any, coord: Coord, *, with_snapshot: bool = True) 
     if data is not None and when is not None and row.last_scanned_at is not None \
             and when < _aware(row.last_scanned_at) - _CACHE_SKEW:
         data = None
+    row_at = _aware(row.last_scanned_at)
+    # A re-scan whose row write was missed or is still on its way: the page takes
+    # everything (findings, counts, date) from that newer scan, never a mix of the two.
+    cache_newer = (data is not None and when is not None and row_at is not None
+                   and when > row_at + _CACHE_SKEW)
     sandbox_unknown = False
     if data is not None and row.trust_score is not None:
         answer, view_score = await page_view(data, coord)
@@ -413,18 +418,20 @@ async def _page_from_row(row: Any, coord: Coord, *, with_snapshot: bool = True) 
             answer.certified = False
     elif answer is not None:
         answer.certified = await _certified(row, answer)
+    f = (data or {}).get("findings") if isinstance((data or {}).get("findings"), dict) else {}
     return ToolPage(
         coord=coord,
         source="live",
         score=score,
         answer=answer,
-        scanned_at=row.last_scanned_at,
-        critical=row.critical,
-        high=row.high,
-        findings_count=row.findings_count,
+        scanned_at=when if cache_newer else row.last_scanned_at,
+        critical=f.get("critical") if cache_newer else row.critical,
+        high=f.get("high") if cache_newer else row.high,
+        findings_count=f.get("total") if cache_newer else row.findings_count,
         adoption_count=getattr(row, "adoption_count", None),
         adoption_unit=getattr(row, "adoption_unit", None),
-        snapshot=_snapshot_for(row, data) if with_snapshot else None,
+        snapshot=(_snapshot_for(None, data) if cache_newer else _snapshot_for(row, data))
+        if with_snapshot else None,
         sandbox_unknown=sandbox_unknown,
     )
 
