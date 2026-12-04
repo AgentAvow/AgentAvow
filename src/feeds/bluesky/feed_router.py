@@ -58,7 +58,13 @@ def _verification_methods(did: str) -> tuple[list[dict], list[str], list[str]]:
     optional ES256 catalog key is assertion-only (it signs ai-catalog.json).
     """
     # Lazy import to avoid a circular dependency with src.signing at module load.
-    from src.signing import get_catalog_es256_jwk, get_jwk
+    from src.signing import (
+        TRUST_V2_KID,
+        get_catalog_es256_jwk,
+        get_jwk,
+        get_trust_v2_jwks,
+        has_dedicated_trust_v2_key,
+    )
 
     ed_jwk = get_jwk()  # {kty, crv, x, kid, use, alg}
     ed_id = f"{did}#{ed_jwk['kid']}"
@@ -69,6 +75,21 @@ def _verification_methods(did: str) -> tuple[list[dict], list[str], list[str]]:
         "publicKeyJwk": ed_jwk,
     }]
     assertion = [ed_id]
+    # Trust Score v2 envelopes are signed with a dedicated key when one is
+    # configured. It is in the JWKS, so it must also be an assertion method
+    # here: verifiers that resolve keys through the DID document's
+    # assertionMethod (agent-trust-discovery #27) would otherwise reject them.
+    if has_dedicated_trust_v2_key():
+        v2_jwk = get_trust_v2_jwks()[0]
+        if v2_jwk.get("kid") == TRUST_V2_KID:
+            v2_id = f"{did}#{TRUST_V2_KID}"
+            methods.append({
+                "id": v2_id,
+                "type": "JsonWebKey2020",
+                "controller": did,
+                "publicKeyJwk": v2_jwk,
+            })
+            assertion.append(v2_id)
     es_jwk = get_catalog_es256_jwk()
     if es_jwk is not None:
         es_id = f"{did}#{es_jwk['kid']}"
@@ -169,7 +190,9 @@ async def did_document(request: Request) -> JSONResponse:
     ``/.well-known/jwks.json``, so ``did:web:<either>#agentgraph-security-v1``
     resolves for verifiers. When ``CATALOG_SIGNING_KEY_P256`` is configured,
     both also publish the ES256 catalog key as ``#catalog-es256-v1`` under
-    ``assertionMethod`` only.
+    ``assertionMethod`` only. When ``TRUST_V2_SIGNING_KEY_ED25519`` is
+    configured, the dedicated Trust Score v2 key is published the same way as
+    ``#trust-v2-2026`` (assertion only).
     """
     return JSONResponse(
         content=build_did_document(request_host(request)),
