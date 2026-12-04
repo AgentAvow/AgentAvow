@@ -116,8 +116,15 @@ def _is_fixed_build_output(path: str) -> bool:
     return any(seg in _BUILD_OUTPUT_DIR_SEGMENTS for seg in parts)
 
 
+# Bytes of payload-mode files (content_scan_mode) one package scan reads. A big Python
+# wheel can ship 40+ MB of bundled frontend; past this the rest is left unread and
+# disclosed. Each file costs at most its two oversized windows.
+_PAYLOAD_READ_BUDGET_BYTES = 16_000_000
+
+
 def content_scan_mode(path: str, *, is_npm: bool, is_wheel: bool,
-                      run_min: frozenset[str] | set[str] = frozenset()) -> str:
+                      run_min: frozenset[str] | set[str] = frozenset(),
+                      py_pkg_dirs: frozenset[str] | set[str] = frozenset()) -> str:
     """How :func:`scan_artifact_files` reads one file of a published package: ``"full"``,
     ``"payload"`` (read for payload-shaped findings only; anything else there is
     informational, like test files) or ``"skip"``. The single rule both the content scan
@@ -128,6 +135,9 @@ def content_scan_mode(path: str, *, is_npm: bool, is_wheel: bool,
       (a Python package's bundled frontend, a leftover build tree) for payloads.
     * A ``.min.`` file the package visibly runs (``run_min``) is read in full; any other
       minified file for payloads (a loader can build its path at runtime).
+    * A ``.py`` file in a Python package folder (one with ``__init__.py``,
+      ``py_pkg_dirs``) is read in full even under ``build/`` or ``dist/``: that is
+      importable code (pip's ``_internal/operations/build``), not build output.
     * Other folders in ``SKIP_DIRS`` and binary extensions are skipped, as before.
     """
     from src.scanner.scan import (
@@ -153,6 +163,8 @@ def content_scan_mode(path: str, *, is_npm: bool, is_wheel: bool,
     if ".min." in name and path not in run_min:
         return "payload"
     if in_build and not is_npm:
+        if p.suffix.lower() == ".py" and str(p.parent) in py_pkg_dirs:
+            return "full"
         return "payload"
     return "full"
 
@@ -1067,9 +1079,16 @@ def scan_artifact_files(
     from src.scanner.package_context import executed_minified_paths
     run_min = executed_minified_paths(fetched) if not is_image else set()
 
+    py_pkg_dirs = frozenset(str(Path(p).parent) for p in fetched.files
+                            if Path(p).name == "__init__.py")
+    # Payload-mode reading is capped per scan: a large Python wheel can ship thousands
+    # of bundle files. Past the budget they are left unread and that is disclosed.
+    payload_budget = [_PAYLOAD_READ_BUDGET_BYTES]
+    payload_unread: list[str] = []
+
     def _mode(path: str) -> str:
         return content_scan_mode(path, is_npm=is_npm_tarball, is_wheel=is_wheel,
-                                 run_min=run_min)
+                                 run_min=run_min, py_pkg_dirs=py_pkg_dirs)
 
     def _skip(path: str) -> bool:
         return _mode(path) == "skip"
@@ -1152,8 +1171,16 @@ def scan_artifact_files(
         # A source file over the engine's size cap is scanned at its head and tail and
         # disclosed (padding past the cap is a published evasion; _scan_oversized_text).
         payload_only = _mode(path) == "payload"
+        if payload_only and af.text and (_is_source_file(path)) and path not in not_tests:
+            cost = min(len(af.text), 2 * _OVERSIZED_WINDOW)
+            if payload_budget[0] < cost:
+                payload_unread.append(path)
+                continue
+            payload_budget[0] -= cost
+        # A payload-mode file over the cap is read at its head and tail like any other;
+        # its "partly read" note is graded with the file (informational).
         oversized = (bool(af.text) and len(af.text) > _MAX_FILE_SIZE
-                     and _is_oversized_code_file(path) and not payload_only)
+                     and _is_oversized_code_file(path))
         if (
             oversized_out is not None
             and af.text
@@ -1172,7 +1199,8 @@ def scan_artifact_files(
                 f = _scan_oversized_text(
                     af.text[:_OVERSIZED_WINDOW], af.text[-_OVERSIZED_WINDOW:], path,
                     len(af.text.encode("utf-8", errors="replace")), allowlist,
-                    payloads_full_severity=True)
+                    payloads_full_severity=True,
+                    payload_only=payload_only and path not in not_tests)
             else:
                 f, _positives, _suppressed = _scan_content(
                     af.text, path, allowlist, payloads_full_severity=True,
@@ -1260,6 +1288,18 @@ def scan_artifact_files(
         escalate_suspicious_install_hooks(
             findings, {p: af.text for p, af in fetched.files.items() if af.text})
 
+    if payload_unread:
+        findings.append(Finding(
+            category="obfuscation",
+            name="Bundled build files not read (scan budget)",
+            severity="info",
+            file_path=payload_unread[0],
+            line_number=0,
+            snippet=f"{len(payload_unread)} file(s) past the payload read budget, "
+                    f"e.g. {', '.join(payload_unread[:3])}"[:200],
+            remediation="Not read for payloads: the package ships more bundled build "
+                        "output than one scan reads.",
+        ))
     return findings, files_scanned, has_install_hook
 
 

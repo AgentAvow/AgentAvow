@@ -2712,6 +2712,7 @@ def _looks_padded(head: str, file_path: str) -> bool:
 def _scan_oversized_text(
     head: str | None, tail: str | None, file_path: str, size: int,
     allowlist: set[tuple[str, str]] | None = None, *, payloads_full_severity: bool = False,
+    payload_only: bool = False,
 ) -> list[Finding]:
     """Findings for a source file too large to scan whole: the static engine over its
     first and last ``_OVERSIZED_WINDOW`` bytes (``None`` = not readable), plus one
@@ -2735,7 +2736,7 @@ def _scan_oversized_text(
             # grades a SKILL.md window (skill_body_prose=False).
             found, _pos, _sup = _scan_content(
                 text, file_path, allowlist, payloads_full_severity=payloads_full_severity,
-                skill_body_prose=False)
+                skill_body_prose=False, payload_only=payload_only)
         except Exception:  # noqa: BLE001 — a window that fails to scan is just unread
             continue
         for f in found:

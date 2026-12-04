@@ -290,7 +290,7 @@ def test_declared_folder_committed_at_the_release_tag_is_not_exempt():
     ("wheel", "pkg/dist/x.js"),
 ])
 def test_python_artifacts_keep_their_build_output_exemption(kind, path):
-    # Unchanged for PyPI by this PR (npm-only rule); see the private follow-up.
+    # Build output in a Python package stays drift-exempt (it is read for payloads).
     fetched = ArtifactFetchResult(ecosystem="pypi", name="pkg", version="1.0.0",
                                   kind=kind, ok=True,
                                   files={path: _af(path), "README.md": _af("README.md")})
@@ -377,3 +377,53 @@ def test_ordinary_bundle_code_stays_informational(eco, kind, path):
                                   kind=kind, ok=True, files=files)
     content, _, _ = scan_artifact_files(fetched)
     assert not [f for f in content if f.file_path == path and f.severity != "info"]
+
+
+
+# --- large payload-mode files, Python package folders, the read budget -------------
+
+def _scan_one(eco, kind, files):
+    from src.scanner.artifact_scan import scan_artifact_files
+
+    fetched = ArtifactFetchResult(ecosystem=eco, name="pkg", version="1.0.0", kind=kind,
+                                  ok=True, files={p: ArtifactFile(path=p, size=len(t),
+                                  sha256="s", text=t, text_sha256="s")
+                                  for p, t in files.items()})
+    return scan_artifact_files(fetched)[0]
+
+
+_PAD = "\n".join([f"var a{i}={i};" for i in range(60_000)])  # ~700 KB of code
+
+
+@pytest.mark.parametrize("eco,kind,path,cap", [
+    ("npm", "tarball", "dist/x.min.js", True),
+    ("pypi", "wheel", "pkg/dist/x.js", False),
+])
+def test_payload_in_a_large_payload_mode_file_is_found(eco, kind, path, cap):
+    text = _MALICIOUS_JS + _PAD
+    assert len(text) > 500_000
+    hits = [f for f in _scan_one(eco, kind, {path: text}) if f.file_path == path
+            and f.severity != "info"]
+    assert hits, path
+    if cap:
+        assert {f.severity for f in hits} == {"medium"}
+
+
+def test_python_code_in_a_package_folder_named_build_is_read_in_full():
+    files = {"pip/_internal/operations/build/__init__.py", "pip/_internal/operations/build/wheel.py"}
+    dirs = {"pip/_internal/operations/build"}
+    assert content_scan_mode("pip/_internal/operations/build/wheel.py", is_npm=False,
+                             is_wheel=True, py_pkg_dirs=dirs) == "full"
+    assert content_scan_mode("panel/dist/bundled/x.js", is_npm=False, is_wheel=True,
+                             py_pkg_dirs=dirs) == "payload"
+    assert files  # paths as a wheel lists them
+
+
+def test_payload_read_budget_is_disclosed(monkeypatch):
+    from src.scanner import artifact_scan as a
+
+    monkeypatch.setattr(a, "_PAYLOAD_READ_BUDGET_BYTES", 1_000)
+    files = {f"pkg/dist/f{i}.js": "var x = 1;\n" * 50 for i in range(5)}
+    found = _scan_one("pypi", "wheel", files)
+    notes = [f for f in found if f.name == "Bundled build files not read (scan budget)"]
+    assert len(notes) == 1 and notes[0].severity == "info"
