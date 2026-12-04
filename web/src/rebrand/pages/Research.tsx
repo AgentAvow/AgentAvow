@@ -10,7 +10,7 @@ import { fetchFlaggedStat } from '../catalog'
  */
 
 const REPORTS: { title: string; sub: string; date: string; status: 'live' | 'upcoming'; href?: string }[] = [
-  { title: 'State of Agent Security 2026', sub: 'Agent distribution surfaces + the signed-evidence substrate. 35k+ tools and endpoints indexed, reproducible.', date: 'Q2 2026', status: 'live', href: '/state-of-agent-security-2026' },
+  { title: 'MCP server and agent skill security statistics 2026 (May report)', sub: '55.3% of 1,058 MCP Registry servers and 82.6% of 46 npm agent packages had a critical or high finding. Plus OpenClaw skills, x402 and PyPI. 35k+ tools and endpoints indexed, reproducible.', date: 'May 2026', status: 'live', href: '/state-of-agent-security-2026' },
   { title: 'State of Agent Security — Q3 2026', sub: 'Of {scanned} agent tools scanned, {pct} carry a high or critical finding. The tool-safety blind spot, sized (live figure).', date: 'Aug 2026', status: 'live', href: '/state-of-agent-security-q3-2026' },
 ]
 

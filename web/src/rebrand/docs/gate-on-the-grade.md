@@ -252,6 +252,20 @@ guardrails:
 
 https servers are graded by the URL in your `mcp_servers` config. A refused call returns to the caller as an MCP tool error with the reason, so the model sees why and the run continues. `on_fail: warn` logs instead of refusing. Tested with `litellm[proxy]` 1.105.
 
+### Docker MCP Gateway
+
+For agents that reach MCP servers through the [Docker MCP Gateway](https://github.com/docker/mcp-gateway), the AgentAvow interceptor (`integrations/docker-mcp-gateway/`) checks each tool call before the gateway runs it. If the server the tool belongs to reads **Do not connect**, the call doesn't run, and the agent gets a short notice with the reason and a link to the report.
+
+```sh
+docker mcp feature enable tool-name-prefix
+docker mcp gateway run \
+  --interceptor 'before:exec:python3 /path/to/agentavow_docker_gate.py'
+```
+
+It's one Python file with no dependencies. It reads the gateway's own server list (your profile) read-only and never reads your secrets. When it can't tie a call to exactly one server it knows, it blocks the call and says why. `AGENTAVOW_FAIL_ON=review` also blocks Review. While the check is on, the gateway's own tools that run other servers' tools (`mcp-exec`, `code-mode`) are blocked, because they would skip it.
+
+It stops calls to servers that you or your agent added. It is not a defence against someone who already controls your Docker settings; the [README](https://github.com/AgentAvow/AgentAvow/tree/main/integrations/docker-mcp-gateway) lists the limits. Tested with gateway v0.44.3 on macOS.
+
 ### Where each integration stands
 
 | Integration | Status |
@@ -264,6 +278,7 @@ https servers are graded by the URL in your `mcp_servers` config. A refused call
 | GitHub Action, local CLI, GitLab CI component, Bitbucket Pipe, Azure Pipelines template | Shipped |
 | Open Policy Agent policy (with an Envoy `ext_authz` example) | In this repository (`integrations/opa/`) |
 | LiteLLM proxy guardrail (MCP gateway) | In this repository (`integrations/litellm/`, `src/bridges/litellm`); not on PyPI yet |
+| Docker MCP Gateway interceptor | In this repository (`integrations/docker-mcp-gateway/`); tested with gateway v0.44.3 |
 
 ## Gate anything (the API)
 

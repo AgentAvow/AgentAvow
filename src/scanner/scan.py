@@ -15,6 +15,7 @@ import json
 import logging
 import posixpath
 import re
+import time
 import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2712,6 +2713,7 @@ def _looks_padded(head: str, file_path: str) -> bool:
 def _scan_oversized_text(
     head: str | None, tail: str | None, file_path: str, size: int,
     allowlist: set[tuple[str, str]] | None = None, *, payloads_full_severity: bool = False,
+    payload_only: bool = False,
 ) -> list[Finding]:
     """Findings for a source file too large to scan whole: the static engine over its
     first and last ``_OVERSIZED_WINDOW`` bytes (``None`` = not readable), plus one
@@ -2735,7 +2737,7 @@ def _scan_oversized_text(
             # grades a SKILL.md window (skill_body_prose=False).
             found, _pos, _sup = _scan_content(
                 text, file_path, allowlist, payloads_full_severity=payloads_full_severity,
-                skill_body_prose=False)
+                skill_body_prose=False, payload_only=payload_only)
         except Exception:  # noqa: BLE001 — a window that fails to scan is just unread
             continue
         for f in found:
@@ -5516,9 +5518,14 @@ def _scan_content(
     allowlist: set[tuple[str, str]] | None = None,
     *, metadata_text: bool = False, payloads_full_severity: bool = False,
     not_test: bool = False, dev_tooling_runs: bool = False,
-    skill_body_prose: bool = True,
+    skill_body_prose: bool = True, payload_only: bool = False,
 ) -> tuple[list[Finding], list[str], int]:
     """Scan file content for security issues and positive signals.
+
+    ``payload_only`` (artifact scans): the file is read for payloads only, like test
+    code (build output outside npm, a minified file the package does not visibly run;
+    ``src.scanner.artifact_scan.content_scan_mode``). Downgraded, with payload-shaped
+    defects kept and marked, as ``payloads_full_severity`` does for test files.
 
     ``not_test`` (repository scans): the file is named / placed like a test but is not
     test code, or code that runs uses it (``_regrade_misnamed_tests``): no test
@@ -5549,12 +5556,12 @@ def _scan_content(
     is_infra = _is_infra_file(file_path) and not (
         dev_tooling_runs and _is_dev_tooling_script(file_path))
     # Findings in tests/docs/infra are downgraded (never suppressed).
-    file_downgraded = file_test_or_doc or is_infra
+    file_downgraded = file_test_or_doc or is_infra or payload_only
     is_test_or_doc, is_downgraded = file_test_or_doc, file_downgraded
     # Test / doc / example dirs only: CI recipes, build tooling and maintainer scripts
     # (infra) never run for a consumer, and an inline Rust test module only compiles
     # for `cargo test`; both keep the plain downgrade.
-    payload_mode = (payloads_full_severity and file_test_or_doc
+    payload_mode = (payloads_full_severity and (file_test_or_doc or payload_only)
                     and Path(file_path).suffix.lower() in _PAYLOAD_CODE_EXTS)
 
     def _graded(kind: str, severity: str, payload: bool) -> tuple[str, bool]:
@@ -6446,8 +6453,15 @@ def _scan_content(
                     pipe_class = pipe_shell.classify_line(line, pattern, file_path)
                     if pipe_class == pipe_shell.DROP:
                         continue
+                    if (pipe_class == pipe_shell.NO_URL
+                            and not pipe_shell.no_url_file_ok(content)):
+                        # Something in the file can route the fetch or rewrite the
+                        # elided URL before it runs (#387 review, round 3).
+                        pipe_class = pipe_shell.CRITICAL
                     if pipe_class in (pipe_shell.OFFICIAL, pipe_shell.PINNED):
                         effective_severity = "high"
+                    elif pipe_class == pipe_shell.NO_URL:
+                        effective_severity = "low"
                     if _pipe_shown(idx, line, pattern):
                         # Shown, never run (round 2): help / error text of a shell
                         # script, or a web page's display text. Reported, not dropped.
@@ -6498,6 +6512,7 @@ def _scan_content(
                 # fetch nobody's script: low, even if the test file spawns processes.
                 # Shell scripts keep the rule above.
                 reserved_why = ""
+                reserved_pre = (effective_severity, remote_payload, pipe_shell.why(pipe_class))
                 if (name == pipe_shell.PIPE_TO_SHELL and test_fixture_file
                         and effective_severity in ("critical", "high", "medium")
                         and Path(file_path).suffix.lower() not in _SHELL_PAYLOAD_EXTS
@@ -6505,6 +6520,28 @@ def _scan_content(
                         and pipe_shell.reserved_hosts_only(line, pattern, file_path)):
                     effective_severity, remote_payload = "low", False
                     reserved_why = pipe_shell.WHY_RESERVED_TEST
+                # An attack sample in a security tool's test / lesson data (a test case
+                # next to an `expect` / `category` key): low (src/scanner/attack_sample.py,
+                # audit round 2, class N2).
+                # Not on a misnamed-test regrade (``not_test``): the file is graded as
+                # shipped code there, and no restore pass runs after the regrade
+                # (``_regrade_misnamed_tests``; #387 review, round 4).
+                if (name == pipe_shell.PIPE_TO_SHELL and not not_test
+                        and effective_severity in ("critical", "high", "medium")):
+                    from src.scanner import attack_sample
+                    if attack_sample.sample_key(file_path, content, lines, idx,
+                                                pattern) is not None:
+                        f_sample = Finding(
+                            category="dynamic_remote_load", name=name, severity="low",
+                            file_path=file_path, line_number=line_num,
+                            snippet=stripped[:120], remediation=attack_sample.WHY)
+                        # What it would have been (not a dataclass field): the tree pass
+                        # restores it when code, a package script or an agent file can
+                        # reach the sample (npm_scripts._restore_attack_samples).
+                        f_sample._sample_restore = (  # type: ignore[attr-defined]
+                            effective_severity, remote_payload, pipe_shell.why(pipe_class))
+                        findings.append(f_sample)
+                        break
                 npx_pre = None
                 if name.startswith("Unpinned npx") and _npx_not_a_load(
                         file_path, line, dm.start(),
@@ -6627,6 +6664,18 @@ def _scan_content(
                     payload=remote_payload,
                     remediation=reserved_why or pipe_shell.why(pipe_class),
                 )
+                if reserved_why:
+                    # A reserved-host sample in a test is low only while nothing in the
+                    # tree can reach and rewrite it: a package script that copies it
+                    # out, an agent file or runtime code that runs it
+                    # (npm_scripts._restore_attack_samples; #387 review, round 3).
+                    finding._sample_restore = reserved_pre  # type: ignore[attr-defined]
+                if (pipe_class == pipe_shell.NO_URL and effective_severity == "low"
+                        and not reserved_why):
+                    # Host-elided URL: low until the tree check finds an install hook,
+                    # a consumer run string or spawning code that names this file
+                    # (npm_scripts._restore_no_url, via restore_externally_invoked).
+                    finding._no_url_restore = "critical"  # type: ignore[attr-defined]
                 if npx_pre is not None:
                     # What it would have been (not a dataclass field): repository,
                     # local and package scans restore it when another file replaces
@@ -8795,11 +8844,16 @@ async def _maybe_scan_artifact(
         async def _resolve_release_shas(v: str):
             return await _release_tree_shas(owner, repo, v, token)
 
+        # Where the repo's TypeScript compiles to, from its own committed tsconfig
+        # (never from the package, which a poisoned release controls).
+        build_dirs = await _repo_build_dirs(owner, repo, tree, token, ref, repo_paths)
+
         art = await scan_published_artifact(
             ecosystem, name, version,
             repo_paths=repo_paths,
             repo_text_hashes=repo_text_hashes,
             release_shas_resolver=_resolve_release_shas,
+            build_dirs=build_dirs,
         )
     except Exception:
         logger.warning("Artifact scan wiring failed for %s/%s — repo-only stands",
@@ -8847,6 +8901,32 @@ async def _maybe_scan_artifact(
     if art.registry_snapshot:
         snaps["registry"] = art.registry_snapshot
     result.coverage["db_snapshots"] = snaps
+
+
+async def _repo_build_dirs(
+    owner: str, repo: str, tree: list[dict], token: str | None, ref: str | None,
+    repo_paths: set[str],
+) -> frozenset[str]:
+    """Build-output folders the repo declares in a root tsconfig it COMMITS
+    (``compilerOptions.outDir``). At most two small reads, only when such a file is in
+    the tree. Fail-open: any error means no declared folders, so nothing is exempted."""
+    from src.scanner.artifact_scan import TSCONFIG_NAMES, repo_declared_build_dirs
+
+    root = {it["path"].lower(): it["path"] for it in tree
+            if it.get("type") == "blob" and "/" not in it["path"]}
+    texts: dict[str, str | None] = {}
+    for nm in TSCONFIG_NAMES:
+        if nm in root:
+            try:
+                texts[nm] = await _fetch_file_content(owner, repo, root[nm], token, ref)
+            except Exception:  # noqa: BLE001 — fail-open
+                texts[nm] = None
+    if not texts:
+        return frozenset()
+    try:
+        return repo_declared_build_dirs(texts, repo_paths)
+    except Exception:  # noqa: BLE001 — fail-open
+        return frozenset()
 
 
 async def _accurate_artifact_coord(
@@ -9298,6 +9378,7 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
     Fail-open: any fetch/scan/verify error yields a ``ScanResult`` carrying
     ``.error`` (or a benign partial result) — it never raises.
     """
+    _t0 = time.monotonic()  # budget for the image's own-package lookup (below)
     from src.config import settings
     from src.scanner.artifact_fetch import (
         ArtifactFetchError,
@@ -9435,6 +9516,18 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         # cosign signature/attestation → provenance, and what the layer walk read.
         from src.scanner.docker_image import apply_docker_image_extras
         await apply_docker_image_extras(result, fetched)
+        # The server package the image runs (its own npm / PyPI package): its published
+        # advisories count like that package's own, not like a dependency's.
+        try:
+            # Shares what's left of the badge path's 60 s (scan_package's callers wait
+            # 60-90 s): stop by ~52 s, leaving room for the repository-advisory lookup.
+            budget = min(OWN_PACKAGE_DEADLINE, _SCAN_BUDGET - (time.monotonic() - _t0))
+            await _apply_image_own_package_advisories(result, fetched, deadline=budget)
+        except Exception:  # noqa: BLE001 — fail-open, but never read as clean
+            logger.warning("image own-package advisory lookup failed for docker:%s",
+                           name, exc_info=True)
+            result.coverage_gaps = {**(result.coverage_gaps or {}),
+                                    "advisory_lookup": "failed"}
         # The security advisories of the repository the image says it was built from,
         # read against the tag, as npm / PyPI / crates scans read their repository's.
         try:
@@ -9757,6 +9850,126 @@ async def _apply_image_repo_advisories(result, fetched) -> None:
         gaps["repo_advisory_range_unparsed"] = n
     if gaps:
         result.coverage_gaps = {**(result.coverage_gaps or {}), **gaps}
+
+
+OWN_PACKAGE_DEADLINE = 10.0
+_SCAN_BUDGET = 52.0
+
+
+async def _apply_image_own_package_advisories(result, fetched,
+                                              deadline: float = OWN_PACKAGE_DEADLINE) -> None:
+    """The npm / PyPI package a container image runs (found from its entrypoint and
+    contents by :func:`src.scanner.docker_image.own_packages`): that package's own
+    published advisories count like a package scan's own. A registry release is read by
+    version; a source build by the date rule in :mod:`src.scanner.docker_image` (an
+    advisory counts only when its first fix was published after the commit the image's
+    revision label names, verified against the repo the package's metadata names; the
+    label can only add findings). The matching inventory ``dependency`` finding is then
+    dropped, so one advisory is counted once. A lookup that doesn't complete within the
+    deadline is disclosed (``advisory_lookup``), never read as clean. No package found:
+    nothing changes."""
+    from src.scanner.docker_image import own_packages, own_packages_history
+    from src.scanner.incident_history import advisory_order, merge_advisories
+
+    owned = own_packages(fetched)
+    if not owned:
+        return
+    cfg = ((getattr(fetched, "packaged_manifest", None) or {}).get("docker") or {}).get(
+        "config") or {}
+    labels = cfg.get("Labels") if isinstance(cfg.get("Labels"), dict) else {}
+    if deadline < 1.0:
+        # No time left in the scan's budget: disclosed, never read as clean.
+        histories = [{"checked": False} for _ in owned]
+    else:
+        histories = await own_packages_history(owned, labels, deadline=deadline)
+    inc = dict(result.incident_history or {})
+    existing = [dict(a) for a in (inc.get("advisories") or []) if isinstance(a, dict)]
+    added: list[dict] = []
+    failed = False
+    listed = []
+    for pkg, got in zip(owned, histories):
+        row = {"ecosystem": pkg.surface, "name": pkg.name, "version": pkg.version,
+               "origin": pkg.origin}
+        if got.get("commit"):
+            row["commit"] = got["commit"]
+        listed.append(row)
+        if got.get("checked") is not True:
+            failed = True
+            continue
+        shown = pkg.version if pkg.origin == "registry" else (
+            f"{pkg.version}, built from {got['commit']['sha'][:12]}" if got.get("commit")
+            else pkg.version)
+        mine = [{**a, "package": f"{pkg.name}@{pkg.version}"}
+                for a in (got.get("advisories") or []) if isinstance(a, dict)]
+        extra = merge_advisories(existing + added, mine)
+        added.extend(extra)
+        result.findings = result.findings + _own_advisory_findings(pkg.name, shown, extra)
+        # A source build's version field means nothing, so the inventory's version-based
+        # copies of every advisory the date rule read are dropped too (affected ones are
+        # now the package's own; cleared ones were never about this build).
+        _drop_inventory_copies(result, pkg.name, extra if pkg.origin == "registry" else [
+            {**a, "affects_scanned_version": True} for a in mine])
+        # The package's malware history and unreadable criticals, as a package scan
+        # carries them (registry releases only; the date rule reads no version).
+        if got.get("unreadable_critical"):
+            inc["unreadable_critical"] = list(dict.fromkeys(
+                list(inc.get("unreadable_critical") or []) + list(got["unreadable_critical"])))
+        if got.get("current_version_affected") is True:
+            inc["current_version_affected"] = True
+            inc["has_incident"] = True
+            inc["incidents"] = (list(inc.get("incidents") or [])
+                                + list(got.get("incidents") or []))[:10]
+            inc["count"] = len(inc["incidents"])
+    if added:
+        inc["advisories"] = sorted(existing + added, key=advisory_order)[:20]
+    if added or inc != (result.incident_history or {}):
+        result.incident_history = inc
+    if isinstance(result.artifact_scan, dict) and isinstance(
+            result.artifact_scan.get("image"), dict):
+        result.artifact_scan["image"]["server_packages"] = listed
+    if failed:
+        result.coverage_gaps = {**(result.coverage_gaps or {}), "advisory_lookup": "failed"}
+    _flag_unreadable_critical_advisories(result)
+
+
+def _drop_inventory_copies(result, pkg_name: str, advisories: list[dict]) -> None:
+    """Remove the image inventory's ``dependency`` finding for an advisory that is now
+    the server package's own (same package, same id or alias), and its count."""
+    ids: set = set()
+    for a in advisories:
+        if a.get("affects_scanned_version"):
+            ids |= {str(a.get("id") or "")} | {str(x) for x in (a.get("aliases") or [])}
+    ids.discard("")
+    if not ids:
+        return
+    keep, dropped = [], []
+    for f in result.findings:
+        name = getattr(f, "name", "") or ""
+        if getattr(f, "category", None) == "dependency" and name.startswith(
+                "Vulnerable dependency: "):
+            try:
+                coord, vid = name.split(": ", 1)[1].rsplit(" (", 1)
+                dep_name = coord.rsplit("@", 1)[0]
+            except ValueError:
+                keep.append(f)
+                continue
+            if dep_name == pkg_name and vid.rstrip(")") in ids:
+                dropped.append(f)
+                continue
+        keep.append(f)
+    if not dropped:
+        return
+    result.findings = keep
+    sc = result.supply_chain if isinstance(result.supply_chain, dict) else None
+    if sc and isinstance(sc.get("counts"), dict):
+        counts = dict(sc["counts"])
+        for f in dropped:
+            sev = getattr(f, "severity", None)
+            if counts.get(sev):
+                counts[sev] -= 1
+        result.supply_chain = {**sc, "counts": counts,
+                               "unique_vulns": max(0, int(sc.get("unique_vulns") or 0)
+                                                   - len(dropped))}
 
 
 def _own_advisory_findings(name: str, version: str | None, advisories: list[dict]) -> list:

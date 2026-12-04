@@ -73,6 +73,10 @@ services:
     volumes:
       - ./digest_history.json:/app/digest_history.json:ro
       - ./data/launch-scans:/app/data/launch-scans:ro
+      # writable: overlays the API writes itself (the catalog skill-rows file). The host
+      # folder must exist and be writable by the container user BEFORE the deploy:
+      # docker would create it as root and every write would fail (logged, not fatal).
+      - ./data/catalog-overlays:/app/data/catalog-overlays
       # read-only: lets the admin Do not connect review mark the library run's own answers
       - ./data/catalog-growth:/app/data/catalog-growth:ro
     depends_on:

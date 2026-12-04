@@ -501,12 +501,17 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     from src.scanner.npm_scripts import (
         restore_signature_hosts,
         restore_signing_relaxed,
+        restore_skill_lowered,
         restore_tunnel_data,
     )
     tree = {p: t for p, t in files.items() if t}
     restore_signature_hosts(result.findings, tree)
     restore_tunnel_data(result.findings, tree)
     restore_signing_relaxed(result.findings, tree)
+    # An attack sample or a host-elided pipe was lowered with only its own file in
+    # view (``_scan_text``): SKILL.md or another bundled file that runs it puts it back
+    # (#387 review, round 4).
+    restore_skill_lowered(result.findings, tree)
 
     # 6. Declared-vs-actual capability DRIFT — a bundled script exercises a capability
     # the always-loaded `allowed-tools` never declared. The user approves a narrow

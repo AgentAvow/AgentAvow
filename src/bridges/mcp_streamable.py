@@ -478,10 +478,10 @@ async def _answer_from_source(
         await _bump_s("signin:source_pending")
         return _text(_source_pending_help(src, host))
     except httpx.HTTPStatusError as e:
-        await _bump_s("signin:source_pending" if e.response.status_code == 503
-                      else "result:error")
         if e.response.status_code == 503:
+            await _bump_s("signin:source_pending")
             return _text(_source_pending_help(src, host))
+        await _bump_error("source_failed")
         return _text(_source_failed_help(src, host))
     rescan = force and _schedule_rescan(path, None)
     await _bump_s("signin:source_answer")
@@ -597,6 +597,53 @@ async def _bump_s(metric: str) -> None:
     except Exception:
         surface = "other"
     await _bump(f"{metric}:{surface}")
+
+
+# Why a tool call ended in an error. ``result:error`` keeps its old meaning (every
+# error, overall and per surface); ``result:error_reason:<reason>`` splits it, so the
+# dashboard can tell a normal "can't answer that" from a failure. Reason codes only:
+# never the target, the arguments or the exception text.
+ERROR_REASONS = (
+    "not_found",         # 404: no such repo / package / entity
+    "still_scanning",    # 503: a large target is still being scanned
+    "not_gradable",      # 422: reached but not gradable (most often a sign-in server)
+    "signin_no_source",  # sign-in server whose vendor publishes no source to read
+    "source_failed",     # sign-in server: reading the vendor's published source failed
+    "timeout",           # the scan API did not answer in time
+    "upstream_error",    # any other HTTP status from the scan API
+    "crashed",           # an unexpected exception inside the tool handler
+)
+_CRASH_LOG_EVERY_S = 60.0
+_last_crash_log = 0.0
+
+
+async def _bump_error(reason: str) -> None:
+    """Count one tool-call error, overall and by reason (each also per surface).
+    Best-effort, like every counter here."""
+    if reason not in ERROR_REASONS:
+        reason = "upstream_error"
+    await _bump_s("result:error")
+    await _bump_s(f"result:error_reason:{reason}")
+
+
+def _log_crash(tool: str, exc: BaseException) -> None:
+    """Log an unexpected tool-handler exception: the tool name, the exception type and
+    the stack frames (code lines only). Never the exception message or the arguments,
+    which can carry the target. At most one log line per ``_CRASH_LOG_EVERY_S`` so a
+    crash loop can't flood the log; the ``crashed`` counter still counts every one."""
+    global _last_crash_log
+    now = time.monotonic()
+    if _last_crash_log and now - _last_crash_log < _CRASH_LOG_EVERY_S:
+        return
+    _last_crash_log = now
+    try:
+        import traceback
+
+        frames = "".join(traceback.format_tb(exc.__traceback__))[-4000:]
+        logger.error("mcp tool %s crashed with %s\n%s",
+                     tool if tool in _TOOL_NAMES else "unlisted", type(exc).__name__, frames)
+    except Exception:  # noqa: BLE001 — logging never breaks a tool call
+        pass
 
 
 async def _bump_verdict(data: dict) -> None:
@@ -2777,7 +2824,7 @@ async def _run_tool(
                 no_src = _sources.no_public_source(url)
                 if no_src is None:
                     raise
-                await _bump_s("result:error")
+                await _bump_error("signin_no_source")
                 return _text(_signin_no_source_help(no_src, _host_of(url)))
             rescan = force and _schedule_rescan("/public/scan/mcp", params)
             await _bump_verdict(data)
@@ -2876,12 +2923,13 @@ async def _run_tool(
             )
         return _text(f"Unknown tool: {name}")
     except httpx.TimeoutException:
-        await _bump_s("result:error")
+        await _bump_error("timeout")
         return _text("That scan is taking longer than usual (large target). AgentAvow caps and "
                      "caches scans — try again in a moment and it should come back quickly.")
     except httpx.HTTPStatusError as e:
-        await _bump_s("result:error")
         code = e.response.status_code
+        await _bump_error({404: "not_found", 503: "still_scanning",
+                           422: "not_gradable"}.get(code, "upstream_error"))
         if code == 404:
             return _text("Not found — check the target coordinates and try again.")
         if code == 503:
@@ -2894,8 +2942,9 @@ async def _run_tool(
             return _text(_not_scanned_help(name, _api_error_detail(e)))
         return _text(f"AgentAvow returned an error ({code}). "
                      "Try again shortly, or check the target.")
-    except Exception:  # noqa: BLE001 — actionable message; never a stack trace or internal detail
-        await _bump_s("result:error")
+    except Exception as exc:  # noqa: BLE001 — actionable message; never a stack trace or internal detail
+        await _bump_error("crashed")
+        _log_crash(name, exc)
         return _text("Could not complete the check right now. Please try again shortly.")
 
 

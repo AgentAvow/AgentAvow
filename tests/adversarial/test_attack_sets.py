@@ -45,6 +45,8 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
 * ``cases_conftest_exec`` - exec in a conftest.py shipped in a wheel package and in a
   migrations/ module, against exec of the package's own file into a namespace
   (2026-12-04; wheel path)
+* ``cases_attack_samples`` - attack samples in test data, curl routing flags against
+  a reserved host, host-elided (no-URL) pipes and the ``.sh`` TLD (#387 review)
 
 Every case's label is pinned in ``expected.json``. A scanner change that moves one fails
 here; regenerate with ``python -I tests/adversarial/expected_labels.py --write`` in the
@@ -69,7 +71,7 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
         "cases_shown_cmd", "cases_subpackage_scripts", "cases_skill_pipe_shell",
         "cases_pipe_shell_forms", "cases_skill_directives", "cases_repo_skill_prose",
-        "cases_conftest_exec")
+        "cases_conftest_exec", "cases_attack_samples")
 
 # Attacks that still read safe today, with the label they should read.
 KNOWN_GAPS: dict[tuple[str, str], str] = {

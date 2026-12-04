@@ -12,6 +12,10 @@ Disallow: /avatar
 Disallow: /legacy-home
 Disallow: /api/
 Allow: /api/v1/public/scan-catalog
+# Link-preview images only (LinkedIn and Google honour robots.txt for these). The
+# rest of /api stays blocked.
+Allow: /api/v1/public/scan/og.png
+Allow: /api/v1/public/scan/*/og-image$
 Disallow: /verify-email
 Disallow: /reset-password
 Disallow: /forgot-password
@@ -19,3 +23,4 @@ Disallow: /forgot-password
 # they send X-Robots-Tag: noindex (nginx $legacy_robots), which a Disallow here would hide.
 
 Sitemap: https://agentavow.com/sitemap.xml
+Sitemap: https://agentavow.com/sitemap-tools.xml

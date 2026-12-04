@@ -101,6 +101,26 @@
       "reason": "Server-rendered HTML docs pages for crawlers, not a JSON API."
     },
     {
+      "path": "/api/v1/toolpages/repo/{owner}/{repo}",
+      "reason": "Server-rendered HTML tool page (/check/<owner>/<repo>) for crawlers, read from the stored result, not a JSON API."
+    },
+    {
+      "path": "/api/v1/toolpages/pkg/{surface}/{name:path}",
+      "reason": "Server-rendered HTML tool page (/check/pkg/<registry>/<name>) for crawlers, read from the stored result, not a JSON API."
+    },
+    {
+      "path": "/api/v1/toolpages/skill/{owner}/{repo}",
+      "reason": "Server-rendered HTML tool page (/check/skill/<owner>/<repo>) for crawlers, read from the stored result, not a JSON API."
+    },
+    {
+      "path": "/api/v1/toolpages/mcp",
+      "reason": "Server-rendered HTML tool page (/check/mcp?endpoint=) for crawlers, read from the stored result, not a JSON API."
+    },
+    {
+      "path": "/api/v1/toolpages/sitemap.xml",
+      "reason": "XML sitemap of the indexable tool pages, served at /sitemap-tools.xml, not a JSON API."
+    },
+    {
       "path": "/api/v1/legal/privacy",
       "reason": "Server-rendered HTML legal page, not a JSON API."
     },
