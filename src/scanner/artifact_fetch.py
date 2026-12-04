@@ -1385,17 +1385,28 @@ def _hf_description(pipeline_tag: str | None, library: str | None) -> str | None
     return f"Model ({lib})"
 
 
+_IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
 def parse_docker_coordinate(name: str, tag: str | None) -> tuple[str, str, str, str]:
     """(registry_host, repo, tag, display) from a user image coordinate.
 
     Docker Hub official ``nginx`` → repo ``library/nginx``; ``bitnami/redis`` stays;
-    ``ghcr.io/owner/app`` routes to GHCR. An embedded ``:tag`` in ``name`` wins over
-    the ``tag`` arg; default ``latest``."""
+    ``ghcr.io/owner/app`` routes to GHCR. A pinned digest (``name@sha256:…``, or a
+    ``sha256:…`` ``tag`` arg) wins over any tag, as Docker runs the digest and ignores a
+    tag beside it. Otherwise an embedded ``:tag`` in ``name`` wins over the ``tag`` arg;
+    default ``latest``."""
     name = name.strip().strip("/")
+    name, at, embedded_digest = name.partition("@")
+    digest = None
+    if at and _IMAGE_DIGEST_RE.match(embedded_digest.strip()):
+        digest = embedded_digest.strip()
+    elif tag and _IMAGE_DIGEST_RE.match(tag.strip()):
+        digest = tag.strip()
     if ":" in name.rsplit("/", 1)[-1]:  # tag embedded in the last path segment
         name, _, embedded = name.rpartition(":")
         tag = embedded or tag
-    tag = (tag or "latest").strip()
+    tag = (digest or tag or "latest").strip()
     if name.startswith("ghcr.io/"):
         repo = name[len("ghcr.io/"):]
         return GHCR_REGISTRY, repo, tag, f"ghcr.io/{repo}"
