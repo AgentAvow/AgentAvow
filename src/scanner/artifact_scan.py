@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -94,19 +95,151 @@ _BUILD_OUTPUT_DIR_SEGMENTS = frozenset({
     "dist", "build", "_build", "es", "esm", "cjs", "umd", "out",
     "target", "bundle", "bundles", ".next", "__generated__", "generated",
 })
+# Build-output folder names that count only at the top of the package (sindresorhus/*
+# and others compile TypeScript into ./distribution/).
+_BUILD_OUTPUT_TOP_DIRS = frozenset({"distribution"})
 _BUILD_OUTPUT_SUFFIXES = (
     ".min.js", ".min.css", ".map", ".js.map", ".css.map",
     ".d.ts", ".d.mts", ".d.cts",
 )
 
 
-def _is_expected_build_output(path: str) -> bool:
+def _is_fixed_build_output(path: str) -> bool:
     """True for a file a build step normally produces (compiled/bundled/generated),
     so its path-level difference from the git source is expected, not injection."""
     low = path.lower()
     if low.endswith(_BUILD_OUTPUT_SUFFIXES):
         return True
-    return any(seg in _BUILD_OUTPUT_DIR_SEGMENTS for seg in Path(low).parts)
+    parts = Path(low).parts
+    if len(parts) > 1 and parts[0] in _BUILD_OUTPUT_TOP_DIRS:
+        return True
+    return any(seg in _BUILD_OUTPUT_DIR_SEGMENTS for seg in parts)
+
+
+def _dir_skipped_by_content_scan(path: str, *, is_npm: bool, is_wheel: bool) -> bool:
+    """True when :func:`scan_artifact_files` skips this file because of a folder in its
+    path (mirrors the folder rules of its ``_skip``). A path exempted from drift as
+    build output MUST still be content-scanned, so such a file is never exempt: a file
+    neither check reads would be invisible."""
+    from src.scanner.scan import SKIP_DIRS, _is_git_config_file, _is_git_hook_file
+
+    if _is_git_config_file(path) or _is_git_hook_file(path):
+        return False
+    parts = list(Path(path).parts[:-1])
+    if is_wheel and parts and parts[0] in SKIP_DIRS and not parts[0].startswith("."):
+        parts = parts[1:]
+    if is_npm:
+        parts = [p for p in parts if p not in ("dist", "build")]
+    return any(p in SKIP_DIRS for p in parts)
+
+
+# The repo's own committed tsconfig names where its TypeScript compiles to
+# (``compilerOptions.outDir``). Read from GIT, never from the published package: a
+# poisoned tarball controls its own package.json and could label an injected folder
+# as build output, but it cannot change what the repo committed.
+TSCONFIG_NAMES = ("tsconfig.json", "tsconfig.build.json")
+_OUTDIR_REFUSED = frozenset({"", ".", "src", "source", "lib", "node_modules", "test", "tests"})
+
+
+def _skip_ws_and_comments(text: str, i: int) -> int:
+    """Index of the next character after whitespace and // or /* */ comments."""
+    n = len(text)
+    while i < n:
+        if text[i] in " \t\r\n":
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            break
+    return i
+
+
+def _strip_jsonc(text: str) -> str:
+    """tsconfig is JSON with comments and trailing commas. Drop // and /* */ comments
+    and trailing commas before } or ], never inside strings."""
+    out: list[str] = []
+    i, n, in_str = 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+        elif c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif c == ",":
+            j = _skip_ws_and_comments(text, i + 1)
+            if j < n and text[j] in "}]":  # trailing comma: drop it
+                i += 1
+                continue
+            out.append(c)
+            i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def tsconfig_out_dir(text: str | None) -> str | None:
+    """``compilerOptions.outDir`` from a tsconfig, normalised to a lowercase
+    repo-relative folder ("./distribution/" -> "distribution"). None when absent,
+    unparsable, absolute, escaping the repo, or a folder that is never build output."""
+    if not text:
+        return None
+    try:
+        doc = json.loads(_strip_jsonc(text.lstrip("\ufeff")))
+    except (ValueError, RecursionError):
+        return None
+    opts = doc.get("compilerOptions") if isinstance(doc, dict) else None
+    raw = opts.get("outDir") if isinstance(opts, dict) else None
+    if not isinstance(raw, str):
+        return None
+    d = raw.strip().replace("\\", "/")
+    if d.startswith("/") or ":" in d:  # absolute or a drive letter: not a repo folder
+        return None
+    segs = [x for x in d.lower().split("/") if x not in ("", ".")]
+    if not segs or ".." in segs:
+        return None
+    d = "/".join(segs)
+    if d in _OUTDIR_REFUSED:
+        return None
+    from src.scanner.scan import SKIP_DIRS
+
+    # a folder the content scan skips would be checked by neither scan
+    if any(x in SKIP_DIRS and x not in ("dist", "build") for x in segs):
+        return None
+    return d
+
+
+def repo_declared_build_dirs(tsconfig_texts: dict[str, str | None],
+                             repo_paths: set[str] | None) -> frozenset[str]:
+    """Build-output folders the repo itself declares. A folder the repo also COMMITS
+    files under is refused: there an extra file in the package is not explained by
+    the build, so it must still be compared."""
+    committed = {p.lower() for p in (repo_paths or set())}
+    dirs = set()
+    for text in tsconfig_texts.values():
+        d = tsconfig_out_dir(text)
+        if d and not any(p.startswith(d + "/") for p in committed):
+            dirs.add(d)
+    return frozenset(dirs)
 
 
 # ---------------------------------------------------------------------------
@@ -1296,6 +1429,7 @@ def compute_drift(
     *,
     has_install_hook: bool,
     release_blob_shas: dict[str, str] | None = None,
+    build_dirs: frozenset[str] | None = None,
 ) -> tuple[dict, list]:
     """Diff the artifact tree against the repo. Returns ``(drift_summary, findings)``.
 
@@ -1313,8 +1447,33 @@ def compute_drift(
     git blob SHAs (no content fetch needed). Without it we fall back to the repo's
     DEFAULT BRANCH, which for an active repo has moved past the release — producing
     spurious "modifies/ships N files" drift that is really just release-vs-main skew.
+
+    ``build_dirs`` are build-output folders the repo declares in its committed
+    tsconfig (:func:`repo_declared_build_dirs`); files under them count as build
+    output, like the fixed folder list. Their content is still scanned.
     """
     from src.scanner.scan import Finding
+
+    dirs = set(build_dirs or ())
+    if dirs and release_blob_shas:
+        # A folder the release tag COMMITS files under is not pure build output there.
+        tag_paths = [k.lower() for k in release_blob_shas]
+        dirs = {d for d in dirs if not any(k.startswith(d + "/") for k in tag_paths)}
+    declared = tuple(d + "/" for d in sorted(dirs))
+    is_npm = (getattr(fetched, "ecosystem", "") or "").lower() == "npm"
+
+    def _is_expected_build_output(path: str) -> bool:
+        """The fixed list or a repo-declared folder, and only for a file the content
+        scan still reads (so an exempt path is never unchecked)."""
+        if not (_is_fixed_build_output(path)
+                or (declared and path.lower().startswith(declared))):
+            return False
+        # npm only for now: there the content scan reads dist/ and build/, so a folder
+        # it still skips (target/, .next/, vendor/ …) must not be exempt as well. Other
+        # ecosystems keep their old behaviour until a corpus run measures the change.
+        if is_npm:
+            return not _dir_skipped_by_content_scan(path, is_npm=True, is_wheel=False)
+        return True
 
     repo_paths = repo_paths or set()
     repo_text_hashes = repo_text_hashes or {}
@@ -1488,6 +1647,7 @@ async def scan_published_artifact(
     repo_paths: set[str] | None = None,
     repo_text_hashes: dict[str, str] | None = None,
     release_shas_resolver=None,
+    build_dirs: frozenset[str] | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> ArtifactScanResult:
     """Fetch → verify → unpack → scan → drift the published artifact. **Fail-open.**
@@ -1524,7 +1684,7 @@ async def scan_published_artifact(
                 release_blob_shas = None
         drift, drift_findings = compute_drift(
             fetched, repo_paths, repo_text_hashes, has_install_hook=has_hook,
-            release_blob_shas=release_blob_shas,
+            release_blob_shas=release_blob_shas, build_dirs=build_dirs,
         )
         findings.extend(drift_findings)
 
