@@ -200,6 +200,11 @@ class PublicScanResponse(BaseModel):
     decision: str = "review"
     decision_final: bool = True
     decision_reason: str = ""
+    # Machine-readable class of a Review that rests on coverage, not a finding:
+    # "thin_coverage" when the answer is Review only because too little code was read
+    # (fewer than 8 files), else "". Lets a client treat that Review differently (the
+    # Claude Code plugin notes it without asking) without parsing decision_reason.
+    review_kind: str = ""
     findings: FindingsSummary
     # What the tool DOES, grouped by taxonomy tag: [{capability, label, count, files}].
     # Informational — never a score or verdict input.
@@ -1903,6 +1908,7 @@ def _package_response(
         decision=_decision.decision,
         decision_final=_decision.final,
         decision_reason=_decision.reason,
+        review_kind=_decision.kind,
         behavioral=behavioral,
         entity_trust=entity_trust,
         trust_envelope=trust_envelope,

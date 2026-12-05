@@ -4,8 +4,8 @@
   "npm/@babel/compat-data": {
    "version": "8.0.5",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -38,8 +38,8 @@
   "npm/@babel/generator": {
    "version": "8.0.6",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -55,8 +55,8 @@
   "npm/@babel/helper-compilation-targets": {
    "version": "8.0.7",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -72,8 +72,8 @@
   "npm/@babel/helper-module-imports": {
    "version": "8.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -89,8 +89,8 @@
   "npm/@babel/helper-module-transforms": {
    "version": "8.0.6",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -106,8 +106,8 @@
   "npm/@babel/helper-plugin-utils": {
    "version": "8.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -123,8 +123,8 @@
   "npm/@babel/helper-string-parser": {
    "version": "8.0.6",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -140,8 +140,8 @@
   "npm/@babel/helper-validator-identifier": {
    "version": "8.0.6",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -157,8 +157,8 @@
   "npm/@babel/helpers": {
    "version": "8.0.7",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -174,8 +174,8 @@
   "npm/@babel/parser": {
    "version": "8.0.7",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -208,8 +208,8 @@
   "npm/@babel/template": {
    "version": "8.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -225,8 +225,8 @@
   "npm/@babel/types": {
    "version": "8.0.6",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect; 1 file over 500 KB was not fully read",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -261,8 +261,8 @@
   "npm/@esbuild/linux-x64": {
    "version": "0.28.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -278,8 +278,8 @@
   "npm/@jest/types": {
    "version": "30.5.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -295,8 +295,8 @@
   "npm/@jridgewell/resolve-uri": {
    "version": "3.1.2",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -363,8 +363,8 @@
   "npm/@modelcontextprotocol/server-filesystem": {
    "version": "2026.8.31",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -380,8 +380,8 @@
   "npm/@modelcontextprotocol/server-memory": {
    "version": "2026.8.31",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -416,8 +416,8 @@
   "npm/@modelcontextprotocol/server-sequential-thinking": {
    "version": "2026.8.31",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -452,8 +452,8 @@
   "npm/@playwright/mcp": {
    "version": "0.0.83",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -469,8 +469,8 @@
   "npm/@radix-ui/react-primitive": {
    "version": "2.1.11",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -503,8 +503,8 @@
   "npm/@types/estree": {
    "version": "1.0.9",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -579,8 +579,8 @@
   "npm/acorn": {
    "version": "8.19.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -596,8 +596,8 @@
   "npm/agent-base": {
    "version": "9.0.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -632,8 +632,8 @@
   "npm/ansi-regex": {
    "version": "6.4.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -649,8 +649,8 @@
   "npm/ansi-styles": {
    "version": "7.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -666,8 +666,8 @@
   "npm/argparse": {
    "version": "3.0.2",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -700,8 +700,8 @@
   "npm/balanced-match": {
    "version": "4.0.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -717,8 +717,8 @@
   "npm/brace-expansion": {
    "version": "5.0.12",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -770,8 +770,8 @@
   "npm/buffer": {
    "version": "6.0.3",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -804,8 +804,8 @@
   "npm/callsites": {
    "version": "4.2.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -821,8 +821,8 @@
   "npm/camelcase": {
    "version": "9.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -855,8 +855,8 @@
   "npm/chalk": {
    "version": "6.0.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -872,8 +872,8 @@
   "npm/chokidar": {
    "version": "5.0.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -889,8 +889,8 @@
   "npm/cliui": {
    "version": "9.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -906,8 +906,8 @@
   "npm/color-convert": {
    "version": "3.1.3",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -923,8 +923,8 @@
   "npm/color-name": {
    "version": "2.1.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -957,8 +957,8 @@
   "npm/concat-map": {
    "version": "0.0.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -974,8 +974,8 @@
   "npm/convert-source-map": {
    "version": "2.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -991,8 +991,8 @@
   "npm/cookie": {
    "version": "2.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1008,8 +1008,8 @@
   "npm/cross-spawn": {
    "version": "7.0.6",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -1025,8 +1025,8 @@
   "npm/csstype": {
    "version": "3.2.3",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect; 1 file over 500 KB was not fully read",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -1044,8 +1044,8 @@
   "npm/debug": {
    "version": "4.4.3",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -1061,8 +1061,8 @@
   "npm/detect-libc": {
    "version": "2.1.2",
    "score": 80,
-   "label": "safe",
-   "reason": "no critical or high findings in 6 files",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -1080,8 +1080,8 @@
   "npm/dotenv": {
    "version": "18.0.6",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -1097,8 +1097,8 @@
   "npm/dunder-proto": {
    "version": "1.0.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -1131,8 +1131,8 @@
   "npm/emoji-regex": {
    "version": "11.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1165,8 +1165,8 @@
   "npm/es-define-property": {
    "version": "1.0.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -1219,8 +1219,8 @@
   "npm/escalade": {
    "version": "3.2.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -1236,8 +1236,8 @@
   "npm/escape-string-regexp": {
    "version": "5.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1287,8 +1287,8 @@
   "npm/eslint-visitor-keys": {
    "version": "5.0.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -1321,8 +1321,8 @@
   "npm/estraverse": {
    "version": "5.3.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1355,8 +1355,8 @@
   "npm/eventemitter3": {
    "version": "5.0.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -1372,8 +1372,8 @@
   "npm/exa-mcp-server": {
    "version": "3.4.2",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect; 1 file over 500 KB was not fully read",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -1477,8 +1477,8 @@
   "npm/fast-levenshtein": {
    "version": "3.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -1494,8 +1494,8 @@
   "npm/fastq": {
    "version": "1.20.3",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -1511,8 +1511,8 @@
   "npm/fdir": {
    "version": "6.5.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1528,8 +1528,8 @@
   "npm/file-entry-cache": {
    "version": "11.1.5",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1545,8 +1545,8 @@
   "npm/fill-range": {
    "version": "7.1.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -1562,8 +1562,8 @@
   "npm/find-up": {
    "version": "8.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1579,8 +1579,8 @@
   "npm/firecrawl-mcp": {
    "version": "3.28.2",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -1596,8 +1596,8 @@
   "npm/flat-cache": {
    "version": "6.1.23",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1630,8 +1630,8 @@
   "npm/form-data": {
    "version": "4.0.6",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -1666,8 +1666,8 @@
   "npm/function-bind": {
    "version": "1.1.2",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -1683,8 +1683,8 @@
   "npm/get-intrinsic": {
    "version": "1.3.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1751,8 +1751,8 @@
   "npm/glob-parent": {
    "version": "6.0.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -1768,8 +1768,8 @@
   "npm/globals": {
    "version": "17.13.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -1785,8 +1785,8 @@
   "npm/gopd": {
    "version": "1.2.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -1802,8 +1802,8 @@
   "npm/graceful-fs": {
    "version": "4.2.11",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -1819,8 +1819,8 @@
   "npm/has-flag": {
    "version": "5.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1836,8 +1836,8 @@
   "npm/has-symbols": {
    "version": "1.1.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -1853,8 +1853,8 @@
   "npm/hasown": {
    "version": "2.0.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -1870,8 +1870,8 @@
   "npm/http-errors": {
    "version": "2.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -1887,8 +1887,8 @@
   "npm/http-proxy-agent": {
    "version": "9.1.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1904,8 +1904,8 @@
   "npm/https-proxy-agent": {
    "version": "9.1.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -1940,8 +1940,8 @@
   "npm/ignore": {
    "version": "7.0.12",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -1957,8 +1957,8 @@
   "npm/import-fresh": {
    "version": "4.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1974,8 +1974,8 @@
   "npm/imurmurhash": {
    "version": "0.1.4",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -1991,8 +1991,8 @@
   "npm/inherits": {
    "version": "2.0.4",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2008,8 +2008,8 @@
   "npm/is-core-module": {
    "version": "2.17.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -2025,8 +2025,8 @@
   "npm/is-extglob": {
    "version": "2.1.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2042,8 +2042,8 @@
   "npm/is-fullwidth-code-point": {
    "version": "5.1.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2059,8 +2059,8 @@
   "npm/is-glob": {
    "version": "4.0.3",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2076,8 +2076,8 @@
   "npm/is-number": {
    "version": "7.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2093,8 +2093,8 @@
   "npm/is-stream": {
    "version": "4.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2110,8 +2110,8 @@
   "npm/isarray": {
    "version": "2.0.5",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2165,8 +2165,8 @@
   "npm/js-tokens": {
    "version": "10.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2182,8 +2182,8 @@
   "npm/js-yaml": {
    "version": "5.4.3",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -2199,8 +2199,8 @@
   "npm/jsesc": {
    "version": "3.1.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2216,8 +2216,8 @@
   "npm/json-schema-traverse": {
    "version": "1.0.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -2250,8 +2250,8 @@
   "npm/keyv": {
    "version": "6.1.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2267,8 +2267,8 @@
   "npm/kind-of": {
    "version": "6.0.3",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2284,8 +2284,8 @@
   "npm/levn": {
    "version": "0.4.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -2301,8 +2301,8 @@
   "npm/lines-and-columns": {
    "version": "2.0.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -2318,8 +2318,8 @@
   "npm/locate-path": {
    "version": "8.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2371,8 +2371,8 @@
   "npm/magic-string": {
    "version": "1.4.3",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2405,8 +2405,8 @@
   "npm/mcp-remote": {
    "version": "0.14.3",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect; 2 files over 500 KB were not fully read",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -2425,8 +2425,8 @@
   "npm/micromatch": {
    "version": "4.0.8",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2459,8 +2459,8 @@
   "npm/mime-db": {
    "version": "1.54.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2476,8 +2476,8 @@
   "npm/mime-types": {
    "version": "3.0.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2510,8 +2510,8 @@
   "npm/minimist": {
    "version": "1.2.8",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2527,8 +2527,8 @@
   "npm/minipass": {
    "version": "7.1.3",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -2561,8 +2561,8 @@
   "npm/ms": {
    "version": "2.1.3",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2595,8 +2595,8 @@
   "npm/negotiator": {
    "version": "1.1.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -2629,8 +2629,8 @@
   "npm/node-releases": {
    "version": "2.0.57",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2646,8 +2646,8 @@
   "npm/normalize-path": {
    "version": "3.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2663,8 +2663,8 @@
   "npm/npm-run-path": {
    "version": "6.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2680,8 +2680,8 @@
   "npm/object-assign": {
    "version": "4.1.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2697,8 +2697,8 @@
   "npm/object-inspect": {
    "version": "1.13.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -2714,8 +2714,8 @@
   "npm/onetime": {
    "version": "8.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2731,8 +2731,8 @@
   "npm/optionator": {
    "version": "0.9.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -2748,8 +2748,8 @@
   "npm/p-limit": {
    "version": "7.3.3",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2765,8 +2765,8 @@
   "npm/p-locate": {
    "version": "7.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2782,8 +2782,8 @@
   "npm/path-exists": {
    "version": "5.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2799,8 +2799,8 @@
   "npm/path-key": {
    "version": "4.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2816,8 +2816,8 @@
   "npm/path-parse": {
    "version": "1.0.7",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -2833,8 +2833,8 @@
   "npm/path-scurry": {
    "version": "2.0.2",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -2850,8 +2850,8 @@
   "npm/path-to-regexp": {
    "version": "8.4.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2867,8 +2867,8 @@
   "npm/picocolors": {
    "version": "1.1.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -2901,8 +2901,8 @@
   "npm/pify": {
    "version": "6.1.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -2954,8 +2954,8 @@
   "npm/pretty-format": {
    "version": "30.5.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -2971,8 +2971,8 @@
   "npm/punycode": {
    "version": "2.3.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3024,8 +3024,8 @@
   "npm/react-is": {
    "version": "19.3.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -3058,8 +3058,8 @@
   "npm/readdirp": {
    "version": "5.1.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3094,8 +3094,8 @@
   "npm/resolve-from": {
    "version": "5.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3145,8 +3145,8 @@
   "npm/safe-buffer": {
    "version": "5.2.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3162,8 +3162,8 @@
   "npm/safer-buffer": {
    "version": "2.1.2",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -3196,8 +3196,8 @@
   "npm/shebang-command": {
    "version": "2.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -3213,8 +3213,8 @@
   "npm/shebang-regex": {
    "version": "4.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3281,8 +3281,8 @@
   "npm/statuses": {
    "version": "2.0.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3298,8 +3298,8 @@
   "npm/string-width": {
    "version": "8.3.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3315,8 +3315,8 @@
   "npm/string_decoder": {
    "version": "1.3.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -3332,8 +3332,8 @@
   "npm/strip-ansi": {
    "version": "7.2.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3349,8 +3349,8 @@
   "npm/strip-json-comments": {
    "version": "5.0.3",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3366,8 +3366,8 @@
   "npm/supports-color": {
    "version": "11.0.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -3403,8 +3403,8 @@
   "npm/tavily-mcp": {
    "version": "0.2.22",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -3420,8 +3420,8 @@
   "npm/tinyglobby": {
    "version": "0.2.17",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3437,8 +3437,8 @@
   "npm/to-regex-range": {
    "version": "5.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -3454,8 +3454,8 @@
   "npm/tr46": {
    "version": "7.0.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -3539,8 +3539,8 @@
   "npm/universalify": {
    "version": "2.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -3556,8 +3556,8 @@
   "npm/update-browserslist-db": {
    "version": "1.3.4",
    "score": 72,
-   "label": "safe",
-   "reason": "no critical or high findings in 6 files",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -3593,8 +3593,8 @@
   "npm/util-deprecate": {
    "version": "1.0.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3647,8 +3647,8 @@
   "npm/webidl-conversions": {
    "version": "8.0.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -3681,8 +3681,8 @@
   "npm/which": {
    "version": "7.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3698,8 +3698,8 @@
   "npm/wrap-ansi": {
    "version": "10.0.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3732,8 +3732,8 @@
   "npm/y18n": {
    "version": "5.0.8",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -3749,8 +3749,8 @@
   "npm/yallist": {
    "version": "5.0.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -3800,8 +3800,8 @@
   "npm/yargs-parser": {
    "version": "22.0.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -3817,8 +3817,8 @@
   "npm/yocto-queue": {
    "version": "1.2.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -3874,8 +3874,8 @@
   "pypi/aiohappyeyeballs": {
    "version": "2.7.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -3908,8 +3908,8 @@
   "pypi/aiosignal": {
    "version": "1.4.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -3942,8 +3942,8 @@
   "pypi/annotated-doc": {
    "version": "0.0.5",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -3959,8 +3959,8 @@
   "pypi/annotated-types": {
    "version": "0.8.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -4065,8 +4065,8 @@
   "pypi/bcrypt": {
    "version": "5.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -4133,8 +4133,8 @@
   "pypi/cachetools": {
    "version": "7.2.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -4150,8 +4150,8 @@
   "pypi/certifi": {
    "version": "2026.7.22",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -4184,8 +4184,8 @@
   "pypi/cfgv": {
    "version": "3.5.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -4252,8 +4252,8 @@
   "pypi/cloudpickle": {
    "version": "3.1.2",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -4269,8 +4269,8 @@
   "pypi/colorama": {
    "version": "0.4.6",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -4320,8 +4320,8 @@
   "pypi/decorator": {
    "version": "5.3.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -4388,8 +4388,8 @@
   "pypi/distro": {
    "version": "1.9.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -4439,8 +4439,8 @@
   "pypi/editables": {
    "version": "0.6",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -4473,8 +4473,8 @@
   "pypi/et-xmlfile": {
    "version": "2.0.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -4490,8 +4490,8 @@
   "pypi/exceptiongroup": {
    "version": "1.3.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -4558,8 +4558,8 @@
   "pypi/frozenlist": {
    "version": "1.8.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -4750,8 +4750,8 @@
   "pypi/greenlet": {
    "version": "3.5.6",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -4784,8 +4784,8 @@
   "pypi/grpcio-status": {
    "version": "1.84.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -4852,8 +4852,8 @@
   "pypi/hf-xet": {
    "version": "1.7.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -4920,8 +4920,8 @@
   "pypi/httptools": {
    "version": "0.8.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -4954,8 +4954,8 @@
   "pypi/httpx-sse": {
    "version": "0.4.3",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -5010,8 +5010,8 @@
   "pypi/hyperframe": {
    "version": "6.1.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -5027,8 +5027,8 @@
   "pypi/identify": {
    "version": "2.6.20",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -5078,8 +5078,8 @@
   "pypi/iniconfig": {
    "version": "2.3.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -5129,8 +5129,8 @@
   "pypi/jaraco-classes": {
    "version": "3.4.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -5163,8 +5163,8 @@
   "pypi/jiter": {
    "version": "0.17.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -5265,8 +5265,8 @@
   "pypi/kiwisolver": {
    "version": "1.5.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -5369,8 +5369,8 @@
   "pypi/markitdown-mcp": {
    "version": "0.0.1a7",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -5386,8 +5386,8 @@
   "pypi/markupsafe": {
    "version": "3.0.4",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -5439,8 +5439,8 @@
   "pypi/mcp-server-fetch": {
    "version": "2026.8.18",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -5456,8 +5456,8 @@
   "pypi/mcp-server-git": {
    "version": "2026.8.18",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -5473,8 +5473,8 @@
   "pypi/mcp-server-sqlite": {
    "version": "2025.4.25",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -5490,8 +5490,8 @@
   "pypi/mcp-server-time": {
    "version": "2026.8.18",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -5507,8 +5507,8 @@
   "pypi/mdurl": {
    "version": "0.1.2",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -5545,8 +5545,8 @@
   "pypi/more-itertools": {
    "version": "11.1.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -5579,8 +5579,8 @@
   "pypi/msgpack": {
    "version": "1.2.3",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -5596,8 +5596,8 @@
   "pypi/multidict": {
    "version": "7.0.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -5632,8 +5632,8 @@
   "pypi/mypy-extensions": {
    "version": "1.1.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -5788,8 +5788,8 @@
   "pypi/opentelemetry-exporter-otlp-proto-http": {
    "version": "1.45.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -5873,8 +5873,8 @@
   "pypi/orjson": {
    "version": "3.13.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -6069,8 +6069,8 @@
   "pypi/propcache": {
    "version": "0.5.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -6239,8 +6239,8 @@
   "pypi/pydantic-core": {
    "version": "2.49.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -6326,8 +6326,8 @@
   "pypi/pyopenssl": {
    "version": "26.4.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -6377,8 +6377,8 @@
   "pypi/pytest-asyncio": {
    "version": "1.4.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -6394,8 +6394,8 @@
   "pypi/pytest-cov": {
    "version": "7.1.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -6479,8 +6479,8 @@
   "pypi/pytz": {
    "version": "2026.5",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -6530,8 +6530,8 @@
   "pypi/referencing": {
    "version": "0.37.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -6547,8 +6547,8 @@
   "pypi/regex": {
    "version": "2026.9.29",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -6632,8 +6632,8 @@
   "pypi/rpds-py": {
    "version": "2026.9.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -6683,8 +6683,8 @@
   "pypi/ruff": {
    "version": "0.16.10",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -6700,8 +6700,8 @@
   "pypi/s3fs": {
    "version": "2026.9.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -6790,8 +6790,8 @@
   "pypi/shellingham": {
    "version": "1.5.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -6807,8 +6807,8 @@
   "pypi/six": {
    "version": "1.17.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -6824,8 +6824,8 @@
   "pypi/smmap": {
    "version": "5.0.3",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -6841,8 +6841,8 @@
   "pypi/sniffio": {
    "version": "1.3.1",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 3 files read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -6858,8 +6858,8 @@
   "pypi/sortedcontainers": {
    "version": "2.4.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -6875,8 +6875,8 @@
   "pypi/soupsieve": {
    "version": "2.10",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -6911,8 +6911,8 @@
   "pypi/sse-starlette": {
    "version": "3.5.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -6945,8 +6945,8 @@
   "pypi/tabulate": {
    "version": "0.10.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -6979,8 +6979,8 @@
   "pypi/threadpoolctl": {
    "version": "3.7.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -6996,8 +6996,8 @@
   "pypi/tiktoken": {
    "version": "0.14.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 7 files read",
    "files_scanned": 7,
    "severity": {
     "critical": 0,
@@ -7032,8 +7032,8 @@
   "pypi/tomli": {
    "version": "2.5.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 4 files read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -7083,8 +7083,8 @@
   "pypi/trove-classifiers": {
    "version": "2026.9.21.13",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -7100,8 +7100,8 @@
   "pypi/truststore": {
    "version": "0.10.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -7134,8 +7134,8 @@
   "pypi/typing-extensions": {
    "version": "4.16.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -7151,8 +7151,8 @@
   "pypi/typing-inspection": {
    "version": "0.4.4",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -7168,8 +7168,8 @@
   "pypi/tzdata": {
    "version": "2026.5",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 1 file read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -7185,8 +7185,8 @@
   "pypi/tzlocal": {
    "version": "5.4.4",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -7236,8 +7236,8 @@
   "pypi/uvloop": {
    "version": "0.23.0",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 5 files read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -7411,8 +7411,8 @@
   "pypi/zipp": {
    "version": "4.1.1",
    "score": 82,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 6 files read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -7428,8 +7428,8 @@
   "pypi/zstandard": {
    "version": "0.25.0",
    "score": 74,
-   "label": "safe",
-   "reason": "nothing found; little code to inspect",
+   "label": "review",
+   "reason": "too little code to check: 2 files read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,

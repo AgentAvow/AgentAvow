@@ -283,6 +283,7 @@ def test_cache_key_is_the_sha256_of_the_endpoint():
 
 def _scan_with_probe(block: dict) -> dict:
     return {"trust_score": 95, "trust_tier": "verified", "metadata": {"files_scanned": 0},
+            "coverage": {"surface": "mcp"},  # a live MCP server scan
             "findings": {"items": [], "total": 0},
             "certified": {"eligible": True, "checks": {"no_critical_or_high": True}},
             "behavioral": block}

@@ -198,6 +198,116 @@ def is_malicious(vuln: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 
+# Ecosystems whose versions we can compare: PEP 440 (PyPI) and plain semver (npm,
+# crates). An OS package (Debian, Alpine) or a Go pseudo-version is never second-guessed.
+_RANGE_READABLE_ECOSYSTEMS = frozenset({"npm", "PyPI", "crates.io"})
+_SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+class _UnreadableError(Exception):
+    """Something in the advisory or the pinned version cannot be compared."""
+
+
+def _version_key(eco: str, v: object):
+    """A comparable key for ``v``, or ``_UnreadableError``. PyPI: PEP 440 (``1.0`` equals
+    ``1.0.0``). npm / crates: exactly MAJOR.MINOR.PATCH with an optional pre-release
+    and build; four parts, an ``npm:`` alias, a range or a tag are unreadable (never
+    truncated)."""
+    s = str(v or "").strip()
+    if not s:
+        raise _UnreadableError(v)
+    if eco == "PyPI":
+        from packaging.version import InvalidVersion, Version
+        try:
+            return Version(s)
+        except InvalidVersion as exc:
+            raise _UnreadableError(v) from exc
+    m = _SEMVER_RE.match(s)
+    if not m:
+        raise _UnreadableError(v)
+    pre = m.group(4) or ""
+    pre_key = tuple((0, int(p), "") if p.isdigit() else (1, 0, p)
+                    for p in pre.split(".")) if pre else ()
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))), 0 if pre else 1, pre_key
+
+
+def _range_covers(rng: object, eco: str, cur) -> bool:
+    """Whether one OSV range covers ``cur``; ``_UnreadableError`` for a range type other
+    than SEMVER / ECOSYSTEM, a ``limit`` event, or any event version we cannot read."""
+    if not isinstance(rng, dict) or str(rng.get("type") or "").upper() not in (
+            "SEMVER", "ECOSYSTEM"):
+        raise _UnreadableError(rng)
+    events = rng.get("events")
+    if not isinstance(events, list) or not events:
+        raise _UnreadableError(rng)
+    parsed = []
+    for ev in events:
+        if not isinstance(ev, dict) or len(ev) != 1:
+            raise _UnreadableError(ev)
+        (kind, val), = ev.items()
+        if kind == "introduced" and str(val) == "0":
+            parsed.append((0, None, kind))
+            continue
+        if kind not in ("introduced", "fixed", "last_affected"):
+            raise _UnreadableError(ev)
+        parsed.append((1, _version_key(eco, val), kind))
+    try:
+        parsed.sort(key=lambda p: (p[0],) if p[1] is None else (p[0], p[1]))
+    except TypeError as exc:
+        raise _UnreadableError(rng) from exc
+    affected = False
+    for _rank, key, kind in parsed:
+        if kind == "introduced":
+            if key is None or cur >= key:
+                affected = True
+        elif kind == "fixed":
+            if cur >= key:
+                affected = False
+        elif cur > key:  # last_affected
+            affected = False
+    return affected
+
+
+def pinned_version_is_fixed(detail: dict, dep: Dep) -> bool:
+    """True only when the hydrated advisory says, beyond doubt, that the pinned version
+    is not affected: every entry for this package (and every entry without a package
+    name) is readable, each ``versions`` list and each range, and the version is in
+    none of them. Anything unreadable (a GIT range, an unparseable version, a 4-part or
+    aliased npm version, an id-only record that failed to hydrate, another ecosystem)
+    keeps OSV's match: an advisory is never dropped on a guess."""
+    if dep.ecosystem not in _RANGE_READABLE_ECOSYSTEMS or not dep.version:
+        return False
+    if not isinstance(detail, dict) or not isinstance(detail.get("affected"), list):
+        return False
+    from src.scanner.incident_history import _affected_entries
+
+    try:
+        cur = _version_key(dep.ecosystem, dep.version)
+        entries = _affected_entries(detail, dep.ecosystem, dep.name)
+        if not entries:
+            return False
+        for aff in entries:
+            versions = aff.get("versions") or []
+            ranges = aff.get("ranges") or []
+            if not isinstance(versions, list) or not isinstance(ranges, list):
+                return False
+            if not versions and not ranges:
+                return False  # an entry that lists nothing: cannot be read
+            for v in versions:
+                if _version_key(dep.ecosystem, v) == cur:
+                    return False
+            for rng in ranges:
+                if _range_covers(rng, dep.ecosystem, cur):
+                    return False
+        return True
+    except _UnreadableError:
+        return False
+    except Exception:  # noqa: BLE001 — a malformed record keeps OSV's answer
+        return False
+
+
 def summarize_osv(
     deps: list[Dep],
     batch_results: list[dict],
@@ -233,8 +343,10 @@ def summarize_osv(
             seen.add((dep_key, vid))
 
             detail = vuln_details.get(vid, {"id": vid})
-            severity = severity_for_vuln(detail)
             mal = is_malicious(detail)
+            if not mal and pinned_version_is_fixed(detail, dep):
+                continue  # the pinned version already has the fix: not affected
+            severity = severity_for_vuln(detail)
             if mal:
                 malicious.append(vid)
                 severity = "critical"

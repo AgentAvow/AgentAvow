@@ -256,3 +256,19 @@ async def test_in_flight_rescan_route_signs_the_normal_get_decision(monkeypatch,
     if block is LEAK:
         assert held.decision == "do_not_connect"
         assert held.behavioral == LEAK
+
+
+def test_review_kind_marks_a_thin_coverage_review_only():
+    """review_kind is the machine-readable class of a Review that rests on coverage
+    (2026-12-04): "thin_coverage" for too little code to check, "" otherwise."""
+    thin = _data()
+    thin["metadata"] = {**thin["metadata"], "files_scanned": 3}
+    resp = _package_response("npm:x", thin, "jws", False)
+    assert (resp.decision, resp.review_kind) == ("review", "thin_coverage")
+    assert resp.decision_reason == "too little code to check: 3 files read"
+    dep = _data(items=[{"category": "dependency", "severity": "critical", "shipped": True,
+                        "kind": "defect", "installed": True, "file_path": "lockfile", "line_number": 1,
+                        "name": "Vulnerable dependency: a@1.0.0 (GHSA-1)"}])
+    resp = _package_response("npm:x", dep, "jws", False)
+    assert (resp.decision, resp.review_kind) == ("review", "")
+    assert _package_response("npm:x", _data(), "jws", False).review_kind == ""

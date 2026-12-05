@@ -57,27 +57,35 @@ CERTIFIED = {"eligible": True, "checks": {"no_critical_or_high": True}}
 CASES = [
     # ── safe ──────────────────────────────────────────────────────────────────────
     ("clean_large", _scan(92, 1200), "safe", True, "nothing found in 1,200 files"),
-    ("clean_one_file_not_thin_when_medium", _scan(70, 1, [_f("medium", "Weak hash")]),
-     "safe", True, "no critical or high findings in 1 file"),
+    # a medium in thin coverage is still too little code to check (Kenne, 2026-12-04)
+    ("thin_one_file_with_medium_is_review", _scan(70, 1, [_f("medium", "Weak hash")]),
+     "review", True, "too little code to check: 1 file read"),
     ("certified_safe", _scan(98, 340, certified=CERTIFIED), "safe", True,
      "nothing found in 340 files"),
     ("mediums_only_above_51", _scan(60, 40, [_f("medium")] * 3), "safe", True,
      "no critical or high findings in 40 files"),
     ("no_files_known", {"trust_score": 85}, "safe", True, "nothing found"),
-    # thin coverage reads Safe with the reason (Kenne, 2026-10-08, #19)
-    ("thin_coverage", _scan(74, 3), "safe", True, "nothing found; little code to inspect"),
-    ("thin_coverage_seven_files", _scan(82, 7), "safe", True,
-     "nothing found; little code to inspect"),
-    ("thin_coverage_low_only", _scan(82, 5, [_f("low", "Minor")]), "safe", True,
-     "nothing found; little code to inspect"),
+    # thin coverage reads Review with the file count (Kenne, 2026-12-04; Safe since
+    # 2026-10-08, #19, until then)
+    ("thin_coverage", _scan(74, 3), "review", True, "too little code to check: 3 files read"),
+    ("thin_coverage_seven_files", _scan(82, 7), "review", True,
+     "too little code to check: 7 files read"),
+    ("thin_coverage_low_only", _scan(82, 5, [_f("low", "Minor")]), "review", True,
+     "too little code to check: 5 files read"),
+    ("thin_coverage_score_90_still_review", _scan(90, 6), "review", True,
+     "too little code to check: 6 files read"),
+    ("thin_coverage_advisory_named", _scan(82, 4, advisories=[
+        {"id": "GHSA-low", "severity": "low", "affects_scanned_version": False}]),
+     "review", True, "too little code to check: 4 files read"),
     ("eight_files_not_thin", _scan(88, 8), "safe", True, "nothing found in 8 files"),
     # zero files read (a metapackage like fastmcp 4.x, whose code ships in a dependency)
     # is the thinnest coverage, not a plain "nothing found" (#22 follow-up)
-    ("zero_files_is_thin", _scan(74, 0), "safe", True, "nothing found; no code to inspect"),
-    ("zero_files_low_only_is_thin", _scan(74, 0, [_f("low", "Minor")]), "safe", True,
-     "nothing found; no code to inspect"),
-    ("zero_files_medium_not_thin", _scan(70, 0, [_f("medium", "Weak hash")]), "safe", True,
-     "no critical or high findings"),
+    ("zero_files_is_thin", _scan(74, 0), "review", True,
+     "too little code to check: no files read"),
+    ("zero_files_low_only_is_thin", _scan(74, 0, [_f("low", "Minor")]), "review", True,
+     "too little code to check: no files read"),
+    ("zero_files_medium_is_thin", _scan(70, 0, [_f("medium", "Weak hash")]), "review", True,
+     "too little code to check: no files read"),
     ("zero_files_high_still_review", _scan(70, 0, [_f("high", "Install hook", category="install_hook",
                                                       file_path="package.json")], high=1),
      "review", True, "one high finding in its install script: install hook"),
@@ -93,7 +101,29 @@ CASES = [
     ("thin_stdio_mcp_package_is_code", _scan(82, 4, coverage={"surface": "npm"},
                                             metadata={"files_scanned": 4,
                                                       "is_mcp_server": True}),
-     "safe", True, "nothing found; little code to inspect"),
+     "review", True, "too little code to check: 4 files read"),
+    ("thin_remote_mcp_medium_stays_safe", _scan(80, 3, [_f("medium", "Vague description",
+                                                          file_path="tool:fetch")],
+                                                coverage={"surface": "mcp"}),
+     "safe", True, "no critical or high findings in 3 files"),
+    # an Agent Skill is read in full: a one- or two-file skill is not thin coverage
+    ("thin_skill_stays_safe", _scan(82, 2, coverage={"surface": "openclaw"}), "safe", True,
+     "nothing found in 2 files"),
+    ("thin_skill_surface_detail_stays_safe", _scan(82, 1, surface_detail={"surface": "openclaw"}),
+     "safe", True, "nothing found in 1 file"),
+    ("thin_skill_high_still_review", _scan(70, 2, [_f("high", "Reads your SSH keys",
+                                                      file_path="SKILL.md")], high=1,
+                                           coverage={"surface": "openclaw"}),
+     "review", True, "one high finding in instructions it gives agents: reads your SSH keys"),
+    # an image with no app files: only its config was read
+    ("docker_config_only", _scan(80, 0, coverage={"surface": "docker"}), "review", True,
+     "too little code to check: only the image config was read"),
+    ("docker_few_app_files", _scan(80, 3, coverage={"surface": "docker"}), "review", True,
+     "too little code to check: 3 files read"),
+    ("thin_a2a_card_stays_safe", _scan(82, 2, coverage={"surface": "a2a"}), "safe", True,
+     "agent card clean; agent code not inspected"),
+    ("thin_x402_listing_stays_safe", _scan(82, 1, coverage={"surface": "x402"}), "safe", True,
+     "nothing found in the listing"),
     ("remote_mcp_many_tools", _scan(88, 12, coverage={"surface": "mcp"}), "safe", True,
      "nothing found in 12 files"),
     ("thin_remote_mcp_high_still_review", _scan(70, 3, [_f("high", "Tool poisoning", file_path="tool:fetch")],
@@ -388,10 +418,51 @@ CASES = [
      "review", True, "trust score 45/100 is under 51"),
     ("deps_safe", _scan(82, 300, [_dep("high", "a@1 (GHSA-1)"), _dep("high", "b@2 (GHSA-2)")]),
      "safe", True, "no critical or high findings in its code (dependencies: 2 high advisories)"),
-    ("deps_safe_one", _scan(82, 300, [_dep("critical", "a@1 (GHSA-1)")]),
+    # a critical known vulnerability in a dependency it ships reads Review (Kenne,
+    # 2026-12-04), named by dependency, version and advisory id
+    ("deps_critical_shipped_review", _scan(82, 300, [_dep("critical", "a@1 (GHSA-1)")]),
+     "review", True, "a dependency it ships has a critical known vulnerability: a 1 (GHSA-1)"),
+    ("deps_critical_scoped_name", _scan(
+        90, 300, [_dep("critical", "@scope/lodash@4.17.20 (GHSA-35jh-r3h4-6jhm)"),
+                  _dep("high", "tar@6.1.0 (GHSA-x)")]),
+     "review", True, "a dependency it ships has a critical known vulnerability: "
+     "@scope/lodash 4.17.20 (GHSA-35jh-r3h4-6jhm)"),
+    ("deps_critical_two_ids_one_dep", _scan(
+        82, 300, [_dep("critical", "lodash@4.17.20 (GHSA-1)"),
+                  _dep("critical", "lodash@4.17.20 (GHSA-2)"),
+                  _dep("critical", "lodash@4.17.20 (GHSA-3)")]),
+     "review", True, "a dependency it ships has critical known vulnerabilities: "
+     "lodash 4.17.20 (GHSA-1, GHSA-2 and 1 more)"),
+    ("deps_critical_many_deps", _scan(
+        82, 300, [_dep("critical", "a@1 (GHSA-1)"), _dep("critical", "b@2 (GHSA-2)"),
+                  _dep("critical", "a@1 (GHSA-1)")]),
+     "review", True, "2 dependencies it ships have critical known vulnerabilities, "
+     "including a 1 (GHSA-1)"),
+    ("deps_critical_beats_thin", _scan(82, 3, [_dep("critical", "a@1 (GHSA-1)")]),
+     "review", True, "a dependency it ships has a critical known vulnerability: a 1 (GHSA-1)"),
+    ("deps_critical_pending", _scan(82, 300, [_dep("critical", "a@1 (GHSA-1)")],
+                                    behavioral={"ran": False, "pending": True}),
+     "review", False, "a dependency it ships has a critical known vulnerability: a 1 (GHSA-1); "
+     "sandbox still running"),
+    # not shipped (dev-only / not installed): never decides
+    ("deps_critical_not_installed_stays_safe", _scan(82, 300, [
+        {**_dep("critical", "a@1 (GHSA-1)"), "installed": False}]),
      "safe", True, "no critical or high findings in its code (dependencies: 1 critical advisory)"),
+    ("deps_critical_not_shipped_stays_safe", _scan(82, 300, [
+        {**_dep("critical", "a@1 (GHSA-1)"), "shipped": False}]),
+     "safe", True, "no critical or high findings in its code (dependencies: 1 critical advisory)"),
+    # the legacy regex check names no version or advisory id: never decides
+    ("deps_regex_critical_stays_safe", _scan(82, 300, [_f(
+        "critical", "Vulnerable dependency: django", category="dependency",
+        file_path="requirements.txt")]),
+     "safe", True, "no critical or high findings in its code (dependencies: 1 critical advisory)"),
+    # counts alone (no listed advisory to name) never decide
+    ("deps_counts_only_stays_safe", _scan(82, 300, [], supply_chain={
+        "scored": True, "counts": {"critical": 2}}),
+     "safe", True, "no critical or high findings in its code (dependencies: 2 critical advisories)"),
+    # high dependency advisories stay Safe while the setting is off (the default)
     ("deps_safe_thin", _scan(82, 3, [_dep("high", "a@1 (GHSA-1)")]),
-     "safe", True, "no critical or high findings in its code (dependencies: 1 high advisory)"),
+     "review", True, "too little code to check: 3 files read"),
     ("deps_safe_pending", _scan(82, 300, [_dep("high", "a@1 (GHSA-1)")],
                                 behavioral={"ran": False, "pending": True}),
      "safe", False,
@@ -506,8 +577,8 @@ CASES = [
                                    "tree_truncated": True}),
      "safe", True, "nothing found in 150 files; 2 files could not be fetched; 1 file was "
      "not read before the time limit; and 1 more coverage gap"),
-    ("gap_thin", _scan(74, 3, coverage_gaps={"package_skipped": 4}), "safe", True,
-     "nothing found; little code to inspect; 4 files in the package were skipped for size"),
+    ("gap_thin", _scan(74, 3, coverage_gaps={"package_skipped": 4}), "review", True,
+     "too little code to check: 3 files read"),
     ("gap_deps_advisory_lookup", _scan(92, 50, coverage_gaps={
         "dependency_files_unread": 1, "advisory_lookup": "failed"}), "safe", True,
      "nothing found in 50 files; 1 dependency file could not be read; the vulnerability "
@@ -611,11 +682,10 @@ CASES = [
     ("v1_pending", _scan(80, 0, coverage_gaps={"fetch_failed": 1},
                          behavioral={"pending": True}),
      "review", False, "the scan could not read the code; sandbox still running"),
-    ("v1_metapackage_stays_safe", _scan(80, 0), "safe", True,
-     "nothing found; no code to inspect"),
-    ("v1_zero_files_plain_gap_stays_safe", _scan(80, 0, coverage_gaps={"package_skipped": 2}),
-     "safe", True, "nothing found; no code to inspect; 2 files in the package were skipped "
-     "for size"),
+    ("v1_metapackage_is_thin", _scan(80, 0), "review", True,
+     "too little code to check: no files read"),
+    ("v1_zero_files_plain_gap_is_thin", _scan(80, 0, coverage_gaps={"package_skipped": 2}),
+     "review", True, "too little code to check: no files read"),
     ("v1_some_files_read_stays_safe", _scan(92, 40, coverage_gaps={"fetch_failed": 2}),
      "safe", True, "nothing found in 40 files; 2 files could not be fetched"),
     ("v1_unknown_files_stays_safe", {"trust_score": 92, "findings": {"items": []},
@@ -713,7 +783,7 @@ CASES = [
     ("v_string_counts", _scan(92, 120, coverage_gaps={"custom_code_unread": "2"}),
      "review", True, "the model's custom code could not be read"),
     ("v_garbage_gaps", _scan(92, 0, coverage_gaps=["fetch_failed"]),
-     "safe", True, "nothing found; no code to inspect"),
+     "review", True, "too little code to check: no files read"),
     ("gap_pending_suffix_last", _scan(92, 120, coverage_gaps={"oversized_files": 2},
                                       behavioral={"pending": True}),
      "safe", False, "nothing found in 120 files; 2 files over 500 KB were not fully read; "
@@ -923,14 +993,17 @@ MARK_CASES = [
      False, "not_safe"),
     ("score_80", _scan(80, 340, certified=CERTIFIED), False, "score_below_81"),
     ("score_81", _scan(81, 340, certified=CERTIFIED), True, ""),
-    ("thin_7_files", _scan(82, 7, certified=CERTIFIED), False, "thin_coverage"),
-    ("zero_files", _scan(82, 0, certified=CERTIFIED), False, "thin_coverage"),
+    # thin coverage now reads Review, so the mark is off for "not safe" first
+    ("thin_7_files", _scan(82, 7, certified=CERTIFIED), False, "not_safe"),
+    ("zero_files", _scan(82, 0, certified=CERTIFIED), False, "not_safe"),
     ("files_8", _scan(82, 8, certified=CERTIFIED), True, ""),
     ("no_metadata", {"trust_score": 92, "certified": CERTIFIED}, False, "thin_coverage"),
     ("score_only", {"trust_score": 99}, False, ""),
     ("garbage", {"trust_score": "x", "certified": 3, "metadata": None}, False, ""),
-    ("dependency_advisory_only", _scan(84, 340, [_dep("critical")], certified=CERTIFIED),
+    ("dependency_advisory_only", _scan(84, 340, [_dep("high")], certified=CERTIFIED),
      True, ""),
+    ("dependency_critical_advisory_not_safe", _scan(84, 340, [_dep("critical")],
+                                                    certified=CERTIFIED), False, "not_safe"),
     # ── coverage gaps: only the attacker-cheap kinds take the mark off ────────────────
     ("gap_plain_oversized_bundle_keeps_mark", _scan(
         92, 340, [_f("low", "Source file too large to scan in full", category="obfuscation")],
@@ -997,7 +1070,7 @@ MARK_CASES = [
                                          coverage_gaps={"oversized_files": 1}),
      False, "coverage_gaps"),
     ("gap_thin_wins", _scan(92, 3, certified=CERTIFIED, coverage_gaps={"fetch_failed": 1}),
-     False, "thin_coverage"),
+     False, "not_safe"),
     ("gap_garbage", _scan(92, 340, certified=CERTIFIED, coverage_gaps=["fetch_failed"]),
      True, ""),
 ]
