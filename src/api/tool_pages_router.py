@@ -295,6 +295,23 @@ def _answer_for(row: Any) -> Answer | None:
     return Answer(d.decision, d.reason, d.final)
 
 
+def _known_malicious_answer(row: Any) -> tuple[str, str] | None:
+    """Do not connect when the row's stored version is on our known-malicious list
+    (``known_malicious.listed_answer``); None otherwise. The cached scan, when the page
+    reads one, has the list applied already (``public_scan_router._get_cached``)."""
+    from src.scanner import known_malicious
+
+    surface = (getattr(row, "surface", None) or "").lower()
+    if surface not in known_malicious.PACKAGE_SURFACES:
+        return None
+    if not known_malicious.is_listed_name(surface, row.repo):
+        return None
+    # Only a loaded snapshot: a deferred column must never lazy-load in async code.
+    snap = (getattr(row, "__dict__", None) or {}).get("page_snapshot")
+    version = snap.get("package_version") if isinstance(snap, dict) else None
+    return known_malicious.listed_answer(surface, row.repo, version)
+
+
 async def _community_row(db: AsyncSession, coord: Coord) -> Any:
     from src.models import CommunityScan
 
@@ -405,6 +422,9 @@ async def _page_from_row(row: Any, coord: Coord, *, with_snapshot: bool = True) 
     # The row's own casing is the page's canonical URL (/check/ACME/TOOL -> acme/tool).
     coord = Coord(coord.surface, row.owner, row.repo)
     answer = _answer_for(row)
+    listed = _known_malicious_answer(row)
+    if listed is not None:
+        answer = Answer(listed[0], listed[1], True)
     score = row.trust_score
     data = await cached_scan(coord)
     when = _parse_when((data or {}).get("scanned_at"))

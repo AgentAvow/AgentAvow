@@ -370,10 +370,27 @@ async def _get_entity_trust(repo: str, db: AsyncSession) -> dict | None:
     }
 
 
+def _with_known_malicious(owner: str, repo: str, data: object) -> object:
+    """A cached package result with our known-malicious list applied at read time
+    (``known_malicious.apply_to_result``): a version listed after it was scanned reads
+    Do not connect on every route that reads the cache, without a re-scan. ``repo`` is
+    the cache key's name, ``name`` or ``name@version`` (``_package_cache_repo``)."""
+    from src.scanner import known_malicious
+
+    if owner not in known_malicious.PACKAGE_SURFACES or not isinstance(data, dict):
+        return data
+    name = repo
+    at = repo.rfind("@")
+    if at > 0:  # name@version; a scoped npm name's own leading "@" is at 0
+        name = repo[:at]
+    return known_malicious.apply_to_result(data, owner, name)
+
+
 async def _get_cached(owner: str, repo: str) -> dict | None:
-    """Check Redis cache for a previous scan result."""
+    """Check Redis cache for a previous scan result (known-malicious list applied)."""
     from src import cache
-    return await cache.get(f"{_CACHE_PREFIX}{owner}/{repo}")
+    return _with_known_malicious(owner, repo,
+                                 await cache.get(f"{_CACHE_PREFIX}{owner}/{repo}"))
 
 
 async def _set_cached(owner: str, repo: str, data: dict) -> None:
@@ -388,9 +405,11 @@ async def _set_cached(owner: str, repo: str, data: dict) -> None:
 
 
 async def _get_stale_cached(owner: str, repo: str) -> dict | None:
-    """Read the long-lived stale scan copy (for graceful degradation)."""
+    """Read the long-lived stale scan copy (for graceful degradation), with the
+    known-malicious list applied."""
     from src import cache
-    return await cache.get(f"{_STALE_CACHE_PREFIX}{owner}/{repo}")
+    return _with_known_malicious(owner, repo,
+                                 await cache.get(f"{_STALE_CACHE_PREFIX}{owner}/{repo}"))
 
 
 async def _cached_scan_response(
@@ -1266,6 +1285,10 @@ def page_snapshot(data: dict) -> dict | None:
             "files_scanned": files if isinstance(files, int) and not isinstance(files, bool)
             else None,
             "is_mcp_server": bool(meta.get("is_mcp_server")),
+            # The scanned release, so a version added to the known-malicious list later
+            # is matched against the stored row (Browse, the tool page).
+            "package_version": str(data["package_version"])[:100]
+            if data.get("package_version") else None,
         }
     except Exception:  # noqa: BLE001
         logger.debug("page snapshot failed", exc_info=True)
