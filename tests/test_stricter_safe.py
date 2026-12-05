@@ -382,6 +382,7 @@ def test_redecide_skips_skills_and_clears_the_certified_grade(monkeypatch):
     assert uncertified_grade("A", 92, 0) == "A" and uncertified_grade("B", 70, 0) == "B"
 
 
+@pytest.mark.integration  # reads and writes community_scans (Postgres)
 @pytest.mark.asyncio
 async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypatch):
     from sqlalchemy import select
