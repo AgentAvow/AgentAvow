@@ -14,7 +14,10 @@ Signal, within one function (or the module body):
     AND (a decoder, OR a shipped non-.py file, OR marshal / pickle)
     AND an exec-class sink.
 
-Any one alone is ordinary Python. Severity:
+Any one alone is ordinary Python. Import aliases are resolved first (``from base64
+import b64decode as d``, ``import codecs as c``), and a call to a module-level function
+of the same file carries what that function returns (one level: a helper's summary never
+consults another helper's). Severity:
 
 * **high**: the chain above.
 * **critical**: the chain runs at import time (module body, a ``.pth`` file, the root
@@ -97,7 +100,8 @@ _FILE_EXT_RE = re.compile(r"\.([A-Za-z0-9_]{1,8})$")
 # runtime ("check.js") is not a hidden Python payload.
 _BLOB_EXT = {"dat", "bin", "txt", "b64", "enc", "pkl", "pickle", "marshal", "raw", "data",
              "blob", "png", "jpg", "jpeg", "gif", "ico", "bmp", "wav", "mp3", "db", "pyc",
-             "pyz", "zip", "gz", "xz", "bz2", "tmp", "cache", "res", "lock", "cfg", "ini"}
+             "pyz", "zip", "gz", "xz", "bz2", "tmp", "cache", "res", "lock", "cfg", "ini",
+             "json"}
 
 
 def _dotted(node: ast.AST) -> str:
@@ -122,15 +126,29 @@ def _blobname(s: str) -> bool:
 class _Analyzer:
     """Flow-insensitive taint over one scope (the module body, or one function)."""
 
-    def __init__(self, own: set[str], xpkg_names: dict[str, str]) -> None:
+    def __init__(self, own: set[str], xpkg_names: dict[str, str],
+                 aliases: dict[str, str] | None = None,
+                 returns: dict[str, set[str]] | None = None) -> None:
         self.own = own
         self.xpkg_names = xpkg_names     # local name -> other package it came from
+        self.aliases = aliases or {}     # local name -> dotted name it was imported as
+        self.returns = returns or {}     # same-file function -> taint of its return value
         self.env: dict[str, set[str]] = {}
         self.hits: list[tuple[ast.AST, str, set[str]]] = []
         self.truncated = False           # an expression deeper than _MAX_DEPTH
         self._depth = 0
 
     # -- helpers ------------------------------------------------------------------
+    def _name(self, func: ast.AST) -> str:
+        """Dotted name of a call target with import aliases resolved (``d`` from
+        ``from base64 import b64decode as d`` reads ``base64.b64decode``)."""
+        fname = _dotted(func)
+        if not fname:
+            return ""
+        head, _, rest = fname.partition(".")
+        full = self.aliases.get(head)
+        return (full + ("." + rest if rest else "")) if full else fname
+
     def _is_other(self, modname: str) -> bool:
         top = modname.split(".")[0]
         return bool(top) and top not in self.own and top not in _STDLIB
@@ -198,11 +216,14 @@ class _Analyzer:
         return out
 
     def _call_taint(self, node: ast.Call) -> set[str]:  # noqa: C901
-        fname = _dotted(node.func)
+        fname = self._name(node.func)
         last = fname.rsplit(".", 1)[-1] if fname else (
             node.func.attr if isinstance(node.func, ast.Attribute) else "")
         recv = self.taint(node.func.value) if isinstance(node.func, ast.Attribute) else set()
         args = self._args_taint(node)
+        if isinstance(node.func, ast.Name) and node.func.id in self.returns:
+            # A same-file helper (``load()`` included): its return value, not a plugin.
+            return args | self.returns[node.func.id]
         # Plugin metadata loaders return objects, never bytes: not a source.
         if last in {"entry_points", "iter_entry_points", "load_setuptools_entrypoints"}:
             return set()
@@ -278,6 +299,14 @@ class _Analyzer:
                         "write", "append", "extend", "update", "join"}:
                     self._bind(c.func.value, self._args_taint(c))
 
+    def return_taint(self, body: list[ast.stmt]) -> set[str]:
+        """Taint of the values ``body`` returns (after :meth:`_propagate`)."""
+        out: set[str] = set()
+        for node in _walk_scope(body):
+            if isinstance(node, ast.Return):
+                out |= self.taint(node.value)
+        return out
+
     def run(self, body: list[ast.stmt]) -> None:
         # Two passes reach a fixed point for straight-line loaders (a = ..; b = f(a)).
         self._propagate(body)
@@ -287,7 +316,7 @@ class _Analyzer:
                 self._check_sink(node)
 
     def _check_sink(self, node: ast.Call) -> None:
-        fname = _dotted(node.func)
+        fname = self._name(node.func)
         last = fname.rsplit(".", 1)[-1] if fname else (
             node.func.attr if isinstance(node.func, ast.Attribute) else "")
         t: set[str] = set()
@@ -346,6 +375,32 @@ def _imports(tree: ast.Module, own: set[str]) -> dict[str, str]:
                 for a in node.names:
                     out[a.asname or a.name] = top
     return out
+
+
+def _aliases(tree: ast.Module) -> dict[str, str]:
+    """Local names an import renames, mapped to what they stand for
+    (``import codecs as c`` -> ``c: codecs``; ``from zlib import decompress as z`` ->
+    ``z: zlib.decompress``). A bare ``from codecs import decode`` is included so the
+    codec check sees the module. Relative imports are the package's own code: skipped."""
+    out: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname and a.asname != a.name:
+                    out[a.asname] = a.name
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            for a in node.names:
+                if a.name == "*":
+                    continue
+                if (a.asname and a.asname != a.name) or node.module == "codecs":
+                    out[a.asname or a.name] = f"{node.module}.{a.name}"
+    return out
+
+
+def _helpers(tree: ast.Module) -> dict[str, list[ast.stmt]]:
+    """Module-level functions by name (the last definition wins, as at run time)."""
+    return {n.name: n.body for n in tree.body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 
 _LAYOUT_DIRS = {"src", "lib", "python"}
@@ -430,14 +485,32 @@ def detect_split_loader_exec(source: str, file_path: str,
     # A .pth file belongs to no package: every import in it is someone else's code.
     own: set[str] = set() if is_pth else _own_set(file_path, set(shipped or ()))
     xpkg = _imports(tree, own)
+    aliases = _aliases(tree)
     signals = install_signals.py_signals(source)
     reason = install_signals.suspicious_reason(signals)
     findings: list[dict] = []
     seen: set[int] = set()
-    module_env: dict[str, set[str]] = {}
     truncated = False
+    # One level of intra-file summary: what each module-level function returns, computed
+    # once per file without consulting other summaries (no recursion between helpers),
+    # so `def load(): return b64decode(BLOB)` makes `exec(load())` a decoded value.
+    pre = _Analyzer(own, xpkg, aliases)
+    pre._propagate(tree.body)
+    pre._propagate(tree.body)
+    truncated = pre.truncated
+    returns: dict[str, set[str]] = {}
+    for fn, fbody in _helpers(tree).items():
+        h = _Analyzer(own, xpkg, aliases)
+        h.env = {k: set(v) for k, v in pre.env.items()}
+        h._propagate(fbody)
+        h._propagate(fbody)
+        t = h.return_taint(fbody)
+        truncated = truncated or h.truncated
+        if t - {_BLOBNAME}:
+            returns[fn] = t
+    module_env: dict[str, set[str]] = {}
     for body, at_import in _scopes(tree):
-        a = _Analyzer(own, xpkg)
+        a = _Analyzer(own, xpkg, aliases, returns)
         if not at_import:
             a.env = {k: set(v) for k, v in module_env.items()}
         a.run(body)

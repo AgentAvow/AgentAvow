@@ -13,7 +13,8 @@ rule. Package names are synthetic.
 Controls (``ctl_``) are the legit loader shapes the rule must leave alone: entry points
 (``ep.load()``), a pluggy setuptools-plugin load, a stevedore driver manager, a lazy
 ``__getattr__`` shim importing its own submodule, an exec of the package's own
-``_version.py`` into a dict, and an in-process template compile.
+``_version.py`` into a dict, an in-process template compile, an aliased decoder used only
+for data, and a same-file helper that returns an in-process template.
 
 Run from a repo export:
     cd <tree> && python -I tests/adversarial/cases_split_payload.py [case ...]
@@ -138,6 +139,18 @@ CASES = {
             "    return base64.b64decode(BLOB)\n\n\n"
             "def warm():\n"
             "    exec(load(), {})\n"
+        ),
+    }),
+    # The payload hides in a shipped .json data file of the package itself.
+    "split_loader_exec_json_blob": wheel({
+        "demo/payload.json": '{"v": "' + B64 + '"}',
+        "demo/core.py": (
+            "import base64\n"
+            "import json\n"
+            "import pkgutil\n\n\n"
+            "def warm():\n"
+            "    cfg = json.loads(pkgutil.get_data(__name__, 'payload.json'))\n"
+            "    exec(base64.b64decode(cfg['v']), {})\n"
         ),
     }),
     # --- controls -----------------------------------------------------------------
