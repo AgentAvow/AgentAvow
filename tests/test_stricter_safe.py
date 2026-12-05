@@ -319,7 +319,60 @@ def test_redecide_moves_only_safe_to_review():
     assert redecide("safe", old.replace("critical", "high"), 120,
                     [_dep("high", "tar@6.1.0 (GHSA-x)")]) is None
     assert needs_rescan("safe", old, 120) and not needs_rescan("review", old, 120)
-    assert needs_rescan("safe", "nothing found; little code to inspect", None)
+    # the old thin reason with no stored count is decided from its text, not listed
+    assert not needs_rescan("safe", "nothing found; little code to inspect", None)
+
+
+def test_redecide_old_thin_reason_without_a_file_count():
+    """Rows written before the file count was kept (react-is, certifi, minimist): the
+    pre-12-04 Safe reason only ever read "little code to inspect" under 8 files."""
+    from scripts.redecide_stricter_safe import count_from_reason, redecide
+
+    assert redecide("safe", "nothing found; little code to inspect", None) == (
+        "review", "too little code to check: fewer than 8 files read")
+    assert redecide("safe", "nothing found; little code to inspect; a published advisory",
+                    None, surface="pypi") == (
+        "review", "too little code to check: fewer than 8 files read")
+    assert redecide("safe", "nothing found; no code to inspect", None) == (
+        "review", "too little code to check: no files read")
+    assert redecide("safe", "nothing found; no code to inspect", None, surface="docker") == (
+        "review", "too little code to check: only the image config was read")
+    # a skill is read in full, a live MCP server is not a code scan: never moved
+    assert redecide("safe", "nothing found; little code to inspect", None,
+                    surface="openclaw") is None
+    assert redecide("safe", "nothing found; little code to inspect", None,
+                    surface="mcp") is None
+    # a Safe reason that names its count is read for it (pkg-config, rustc_version)
+    assert count_from_reason("no critical or high findings in 6 files") == 6
+    assert count_from_reason("nothing found in 1,204 files") == 1204
+    assert count_from_reason("no critical or high findings in shipped code (4 files); "
+                             "1 high only in tests or other files it does not ship") == 4
+    assert redecide("safe", "no critical or high findings in 6 files", None) == (
+        "review", "too little code to check: 6 files read")
+    assert redecide("safe", "nothing found in 40 files", None) is None
+    # no count and no old thin reason: left alone, as before
+    assert redecide("safe", "nothing found", None) is None
+    assert redecide("review", "nothing found; little code to inspect", None) is None
+
+
+def test_redecide_launch_rows_without_a_file_count(tmp_path):
+    from scripts.redecide_stricter_safe import launch_moves
+
+    pypi = {"results": [
+        {"full_name": "certifi", "trust_score": 74, "critical": 0, "high": 0,
+         "decision": "safe", "decision_reason": "nothing found; little code to inspect"},
+        {"full_name": "big", "trust_score": 90, "decision": "safe",
+         "decision_reason": "nothing found in 300 files"},
+    ]}
+    path = tmp_path / "pypi-agents-results.json"
+    path.write_text(json.dumps(pypi))
+    moves, rescan = launch_moves(tmp_path, apply=False)
+    assert [m["name"] for m in moves] == ["certifi"] and rescan == []
+    launch_moves(tmp_path, apply=True)
+    rows = {r["full_name"]: r for r in json.loads(path.read_text())["results"]}
+    assert (rows["certifi"]["decision"], rows["certifi"]["decision_reason"]) == (
+        "review", "too little code to check: fewer than 8 files read")
+    assert rows["big"]["decision"] == "safe"
 
 
 def test_redecide_launch_files_dry_run_then_apply(tmp_path):
@@ -408,6 +461,8 @@ async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypat
          {"files_scanned": 2, "items": []}),
         ("npm", "big", 95, "A+", "nothing found in 300 files", {"files_scanned": 300,
                                                                 "items": []}),
+        # captured before page snapshots: no file count, the old reason decides
+        ("crates", "nosnap", 74, "B", "nothing found; little code to inspect", None),
     ]
     async with async_session() as db:
         for surface, name, score, grade, reason, snap in rows:
@@ -417,7 +472,7 @@ async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypat
                                  page_snapshot=snap))
         await db.commit()
     moves, _ = await community_moves(apply=False, batch=1, session_factory=async_session)
-    assert sorted(m["name"] for m in moves) == ["o/dep", "o/thin"]
+    assert sorted(m["name"] for m in moves) == ["o/dep", "o/nosnap", "o/thin"]
     async with async_session() as db:
         assert {r.decision for r in (await db.execute(select(CommunityScan))).scalars()} \
             == {"safe"}  # a dry run writes nothing
@@ -428,6 +483,8 @@ async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypat
     assert got["dep"] == ("review", "a dependency it ships has a critical known "
                                     "vulnerability: lodash 4.17.20 (GHSA-35jh-r3h4-6jhm)", "A")
     assert got["thin"] == ("review", "too little code to check: 3 files read", "B")
+    assert got["nosnap"] == ("review", "too little code to check: fewer than 8 files read",
+                             "B")
     assert got["skill"][0] == "safe" and got["big"] == ("safe", "nothing found in 300 files",
                                                         "A+")
     await engine.dispose()
