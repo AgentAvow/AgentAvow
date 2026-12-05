@@ -1553,6 +1553,19 @@ def stale_corpus_targets(
     return [(k, *t) for _a, k, t in picked]
 
 
+def _is_repo_page_row(r: CatalogRow) -> bool:
+    """A row that opens a GitHub repo's own page (/check/<owner>/<repo>): a github row,
+    or an MCP-server row listed by its repo rather than a live endpoint
+    (paperclipai/paperclip). Its page leads with the worse of the repo's answer and its
+    skills' answer, so its Browse row must too."""
+    if r.surface == "github":
+        return True
+    if r.surface != "mcp" or not r.full_name or r.full_name.count("/") != 1:
+        return False
+    path = r.page_path or ""
+    return path.lower() == f"/check/{r.full_name}".lower()
+
+
 async def _repo_leads_skill_collections(
     rows: list[CatalogRow], *, drop_skill_rows: bool = True,
 ) -> list[CatalogRow]:
@@ -1567,7 +1580,7 @@ async def _repo_leads_skill_collections(
     every scan). A repo whose collection is cached but has no skill row listed is found
     through the skill cache (``cached_collection_repos``, one MGET). Cache-only, no
     scans; a repo listed only as a skill keeps its row."""
-    github_rows = {(r.full_name or "").lower(): r for r in rows if r.surface == "github"}
+    github_rows = {(r.full_name or "").lower(): r for r in rows if _is_repo_page_row(r)}
     if not github_rows:
         return rows
     from src.api.public_scan_router import (
@@ -1608,7 +1621,7 @@ async def _repo_leads_skill_collections(
             if not drop_skill_rows:
                 out.append(r)
             continue
-        if r.surface != "github":
+        if not _is_repo_page_row(r):
             out.append(r)
             continue
         line, skill_path = lines[key]

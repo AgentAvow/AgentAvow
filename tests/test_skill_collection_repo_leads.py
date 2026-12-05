@@ -192,7 +192,8 @@ async def test_certified_only_beside_the_subject_that_earned_it(repo_and_collect
         from fastapi import Response
         return Response(content=b"<svg/>", media_type="image/svg+xml")
     monkeypatch.setattr(psr, "_avow_badge_response", avow)
-    monkeypatch.setattr(psr, "_badge_view", AsyncMock(return_value=("safe", True)))
+    monkeypatch.setattr(psr, "_served_view",
+                        AsyncMock(side_effect=lambda d, score, c=None: ("safe", True, score)))
     # Repo Certified Safe, skill Do not connect: the skill leads, no mark.
     await psr.scan_badge("acme", "skills", metric="trust", style="compact", theme="auto",
                          db=None)
