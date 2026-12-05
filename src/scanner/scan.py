@@ -23,7 +23,7 @@ from pathlib import Path
 import httpx
 
 from src.scanner import exec_alias, npm_scripts, pipe_shell
-from src.scanner.install_signals import shell_signals, suspicious_reason
+from src.scanner.install_signals import py_signals, shell_signals, suspicious_reason
 from src.scanner.patterns import (
     AGENT_METADATA_FILES,
     AUTH_POSITIVE_PATTERNS,
@@ -3035,7 +3035,7 @@ def _line_has_blocking_match(line: str, file_lang: str | None) -> bool:
 
 
 def _is_safe_exec_context(
-    line: str, finding_name: str, file_path: str = "",
+    line: str, finding_name: str, file_path: str = "", file_text: str = "",
 ) -> bool:
     """Check if an eval/exec match is actually a safe usage pattern (DB ``.execute``,
     ``ast.literal_eval``, a ``def exec(`` definition, version reads). The subprocess /
@@ -3066,18 +3066,103 @@ def _is_safe_exec_context(
         if re.search(r"""(?:version|__version__|VERSION)""", stripped, re.IGNORECASE):
             return True
 
-    # exec() in migration files or setup.py — expected usage
+    # exec() in setup.py: expected usage (PyPI setup.py is graded by the guard-aware
+    # install-exec detector instead). In conftest.py, setup.cfg and migration paths,
+    # exec is exempt only when it runs a version-style sibling file into a namespace
+    # (`_is_own_file_exec`); a decoded, fetched, transformed or foreign payload, or any
+    # own-file exec in a file that fetches or writes files, gets the normal rule.
+    # A conftest.py shipped in a wheel package runs under any user's pytest.
     if "exec" in finding_name.lower():
+        if filename == "setup.py":
+            return True
         parts = Path(file_path).parts if file_path else ()
         is_migration = any(
             p in ("migrations", "alembic", "versions", "migrate")
             for p in parts
         )
-        is_setup = filename in ("setup.py", "setup.cfg", "conftest.py")
-        if is_migration or is_setup:
+        if (is_migration or filename in ("setup.cfg", "conftest.py")) \
+                and _is_own_file_exec(stripped, file_text):
             return True
 
     return False
+
+
+# `exec(open(<path>).read(), ns)`: a version-style sibling file run into a namespace
+# (#541 review). The `.read()` result is exec's first argument as is (no `.replace`,
+# `.decode`, `compile(...)` in between) and a namespace (a name, `{}` or `dict()`)
+# follows it.
+_OWN_FILE_EXEC_RE = re.compile(
+    r"""(?<![.\w])exec\s*\(\s*open\s*\((?P<args>[^()]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^()]*)*)\)"""
+    r"""\s*\.\s*read\s*\(\s*\)\s*,\s*(?:[A-Za-z_]\w*|\{\s*\}|dict\s*\(\s*\))\s*[,)]""")
+# The only files the exemption covers: a sibling holding the package version.
+_OWN_FILE_VERSION_NAMES = frozenset({
+    "_version.py", "__version__.py", "version.py", "__about__.py"})
+_OWN_FILE_PATH_BAD_RE = re.compile(
+    r"""https?:|//|~|\.\.|\b(?:b64decode|b32decode|b16decode|a85decode|b85decode|"""
+    r"""unhexlify|fromhex|decompress|loads|urlopen|requests|getenv|environ|argv|input)\b""",
+    re.IGNORECASE)
+_OWN_FILE_LIT_RE = re.compile(r"""['"]([^'"]*)['"]""")
+# What a sibling path is built from once its one literal is removed: names, `__file__`,
+# os.path.join / dirname / abspath / realpath, Path(...).parent, `/`.
+_OWN_FILE_PATH_REST_RE = re.compile(r"""[\w.\s(),/]*""")
+# The second / keyword arguments to open() that keep it a plain text read.
+_OWN_FILE_OPEN_OPT_RE = re.compile(
+    r"""\s*(?:(?:mode\s*=\s*)?['"][rbt]{1,2}['"]|encoding\s*=\s*['"][\w-]+['"])\s*""")
+# A file that writes files: an open() for writing, Path.write_text / write_bytes, a
+# download to disk, a copy or move.
+_PY_FILE_WRITE_RE = re.compile(
+    r"""\bopen\s*\([^\n]*?,\s*(?:mode\s*=\s*)?['"][rbt]*[wax+]|"""
+    r"""\.write_(?:text|bytes)\s*\(|\burlretrieve\s*\(|"""
+    r"""\bshutil\.(?:copy\w*|move)\s*\(|\bos\.(?:rename|replace)\s*\(""")
+
+
+def _split_top_args(text: str) -> list[str]:
+    """``text`` split on its top-level commas."""
+    out, depth, cur = [], 0, []
+    for ch in text:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+
+def _file_fetches_or_writes(file_text: str) -> bool:
+    """The file fetches over the network (``install_signals.py_signals`` ``net`` /
+    ``dropper``) or writes files (``_PY_FILE_WRITE_RE``)."""
+    if not file_text:
+        return False
+    if py_signals(file_text) & {"net", "dropper"}:
+        return True
+    return bool(_PY_FILE_WRITE_RE.search(file_text))
+
+
+def _is_own_file_exec(stripped: str, file_text: str = "") -> bool:
+    """True for exec of a version-style sibling file into a namespace dict (see
+    ``_OWN_FILE_EXEC_RE``): the path's one literal is a bare ``_OWN_FILE_VERSION_NAMES``
+    basename, the path has no ``..``, absolute part, decoder or remote read, and
+    ``file_text`` (the whole file) neither fetches nor writes files."""
+    m = _OWN_FILE_EXEC_RE.search(stripped)
+    if not m:
+        return False
+    args = _split_top_args(m.group("args"))
+    path = args[0].strip()
+    if not path or _OWN_FILE_PATH_BAD_RE.search(path):
+        return False
+    if not all(_OWN_FILE_OPEN_OPT_RE.fullmatch(a) for a in args[1:]):
+        return False
+    lits = _OWN_FILE_LIT_RE.findall(path)
+    if len(lits) != 1 or lits[0] not in _OWN_FILE_VERSION_NAMES:
+        return False
+    if not _OWN_FILE_PATH_REST_RE.fullmatch(_OWN_FILE_LIT_RE.sub("", path)):
+        return False
+    return not _file_fetches_or_writes(file_text)
 
 
 def _is_safe_fs_context(
@@ -6038,7 +6123,7 @@ def _scan_content(
                 if _is_allowlisted(file_path, name, allowlist):
                     continue
                 # --- Option 3: Context-aware check (eval/exec exemptions) ---
-                if _is_safe_exec_context(line, name, file_path):
+                if _is_safe_exec_context(line, name, file_path, content):
                     continue
                 # Inside a multi-line call already classified above (its `shell=True`
                 # line, say): never double-report.
