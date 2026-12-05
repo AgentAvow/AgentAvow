@@ -144,10 +144,29 @@ def to_osv_record(entry: dict) -> dict:
     }
 
 
+def same_version(eco: str, a: str, b: str) -> bool:
+    """Two version strings name one release. PyPI compares by PEP 440 (``1.0`` is
+    ``1.0.0``, ``1.0RC1`` is ``1.0rc1``); other registries compare exactly."""
+    a, b = str(a).strip(), str(b).strip()
+    if a == b:
+        return True
+    if eco != "PyPI":
+        return False
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ImportError:  # pragma: no cover — packaging is a runtime dependency
+        return False
+    try:
+        return Version(a) == Version(b)
+    except InvalidVersion:
+        return False
+
+
 def _entry_lists(entry: dict, version: str | None) -> bool:
     if version is None:
         return True
-    return entry["versions"] == "*" or str(version) in entry["versions"]
+    return entry["versions"] == "*" or any(
+        same_version(entry["ecosystem"], str(version), v) for v in entry["versions"])
 
 
 def _real_mal(vuln: dict) -> bool:
@@ -266,3 +285,111 @@ def inject_batch(deps: list, batch: list[dict], details: dict[str, dict], *,
 
 def is_ours(vuln_id: str) -> bool:
     return str(vuln_id or "").upper().startswith(ID_PREFIX)
+
+
+# ── stored results ───────────────────────────────────────────────────────────────────
+# A scan applies the list when it runs. A result stored before an entry was added (the
+# Redis scan cache, a community_scans row) would keep its old answer until a re-scan, and
+# a package the registry has since removed may never be re-scanned. These helpers apply
+# the list when a stored result is read, so every surface that serves the answer (the
+# scan API, verdict.json, badge, card, Browse and the tool page) reads Do not connect for
+# a listed version. ``scripts/redecide_known_malicious.py`` moves the stored rows too.
+
+# Our surface ids for the ecosystems the list covers.
+PACKAGE_SURFACES = ("pypi", "npm", "crates")
+
+
+def is_listed_name(surface: str | None, name: str | None, *,
+                   today: date | None = None, entries: list[dict] | None = None) -> bool:
+    """True when an active entry names this package, whatever version it lists. Cheap:
+    used to decide whether a stored row's version is worth looking up."""
+    eco = canonical_ecosystem(surface)
+    if not eco or not name:
+        return False
+    want = normalize_name(eco, name)
+    return any(e["ecosystem"] == eco and normalize_name(eco, e["name"]) == want
+               and _active(e, today)
+               for e in (entries if entries is not None else load_entries()))
+
+
+def listed_records(surface: str | None, name: str | None, version: str | None, *,
+                   today: date | None = None,
+                   entries: list[dict] | None = None) -> list[dict]:
+    """Our records for this exact version (or an every-version entry). An unknown
+    version never matches a version-specific entry."""
+    if not name or (surface or "").lower() not in PACKAGE_SURFACES:
+        return []
+    recs = records_for(surface, name, version or None, today=today, entries=entries)
+    if not version:
+        recs = [r for r in recs if "ranges" in r["affected"][0]]
+    return recs
+
+
+def listed_name_keys(today: date | None = None,
+                     entries: list[dict] | None = None) -> dict[str, set[str]]:
+    """{our surface: normalised names} of the active entries, for a SQL filter."""
+    surf = {"PyPI": "pypi", "npm": "npm", "crates.io": "crates"}
+    out: dict[str, set[str]] = {}
+    for e in (entries if entries is not None else load_entries()):
+        if _active(e, today):
+            out.setdefault(surf[e["ecosystem"]], set()).add(
+                normalize_name(e["ecosystem"], e["name"]))
+    return out
+
+
+def stored_version(data: dict) -> str | None:
+    """The exact version a stored package result was scanned at."""
+    v = data.get("package_version")
+    if not v:
+        art = data.get("artifact_scan")
+        v = art.get("version") if isinstance(art, dict) else None
+    return str(v) if v else None
+
+
+def apply_to_result(data: object, surface: str | None, name: str | None, *,
+                    today: date | None = None, entries: list[dict] | None = None) -> object:
+    """A stored package scan result with the list applied: when its scanned version is
+    listed, a COPY whose ``incident_history`` marks this version known-malicious, as a
+    fresh scan would (``decide()`` then reads Do not connect, naming the list's record).
+    Anything else is returned unchanged (the same object). Never raises."""
+    try:
+        if not isinstance(data, dict) or not is_listed_name(surface, name, today=today,
+                                                            entries=entries):
+            return data
+        recs = listed_records(surface, name, stored_version(data), today=today,
+                              entries=entries)
+        if not recs:
+            return data
+        inc = dict(data.get("incident_history") or {}) \
+            if isinstance(data.get("incident_history"), dict) else {}
+        have = [i for i in (inc.get("incidents") or []) if isinstance(i, dict)]
+        ids = {str(i.get("id")) for i in have}
+        if inc.get("current_version_affected") is True and all(r["id"] in ids for r in recs):
+            return data
+        new = [{"id": r["id"], "summary": r["summary"][:200], "published": r["published"],
+                "aliases": [], "current_version_affected": True,
+                "source": r["references"][0]["url"]}
+               for r in recs if r["id"] not in ids]
+        incidents = (new + have)[:10]
+        inc.update(checked=inc.get("checked", True), has_incident=True,
+                   current_version_affected=True, incidents=incidents,
+                   count=len(incidents))
+        return {**data, "incident_history": inc}
+    except Exception:  # noqa: BLE001 — a stored result is served as it is
+        logger.debug("known-malicious read-time check failed for %s:%s", surface, name,
+                     exc_info=True)
+        return data
+
+
+def listed_answer(surface: str | None, name: str | None, version: str | None, *,
+                  today: date | None = None,
+                  entries: list[dict] | None = None) -> tuple[str, str] | None:
+    """(decision, reason) for a stored answer whose package version is listed: Do not
+    connect with the reason a fresh scan gives (``decide()``). None when not listed or
+    the version is unknown (unless the entry covers every version)."""
+    if not listed_records(surface, name, version, today=today, entries=entries):
+        return None
+    from src.scanner.verdict import decide
+
+    d = decide({"incident_history": {"current_version_affected": True}})
+    return d.decision, d.reason
