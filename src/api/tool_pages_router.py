@@ -983,14 +983,16 @@ async def _respond(db: AsyncSession, coord: Coord | None, path: str) -> HTMLResp
 
 
 # --- routes ----------------------------------------------------------------------------
+# GET and HEAD: link checkers and some unfurlers send HEAD first, and a 405 read as a
+# broken tool page (site audit 2026-12-05). The server sends HEAD the GET's headers only.
 
-@router.get("/repo/{owner}/{repo}", include_in_schema=False)
+@router.api_route("/repo/{owner}/{repo}", methods=["GET", "HEAD"], include_in_schema=False)
 async def repo_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
     """/check/<owner>/<repo> for crawlers, from the stored result."""
     return await _respond(db, Coord("github", owner, repo), f"/check/{owner}/{repo}")
 
 
-@router.get("/pkg/{surface}/{name:path}", include_in_schema=False)
+@router.api_route("/pkg/{surface}/{name:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def package_page(surface: str, name: str,
                        db: AsyncSession = Depends(get_db)) -> HTMLResponse:
     """/check/pkg/<registry>/<name> for crawlers, from the stored result."""
@@ -1000,13 +1002,13 @@ async def package_page(surface: str, name: str,
     return await _respond(db, coord, f"/check/pkg/{surface}/{name}")
 
 
-@router.get("/skill/{owner}/{repo}", include_in_schema=False)
+@router.api_route("/skill/{owner}/{repo}", methods=["GET", "HEAD"], include_in_schema=False)
 async def skill_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
     """/check/skill/<owner>/<repo> for crawlers, from the stored result."""
     return await _respond(db, Coord("openclaw", owner, repo), f"/check/skill/{owner}/{repo}")
 
 
-@router.get("/mcp", include_in_schema=False)
+@router.api_route("/mcp", methods=["GET", "HEAD"], include_in_schema=False)
 async def mcp_page(endpoint: str = Query("", max_length=2048),
                    db: AsyncSession = Depends(get_db)) -> HTMLResponse:
     """/check/mcp?endpoint=<url> for crawlers, from the stored result."""
