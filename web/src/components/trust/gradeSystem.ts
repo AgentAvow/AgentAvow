@@ -185,6 +185,8 @@ export const QUEUED_SUFFIX = '; waiting for a sandbox slot'
 export const THIN_REASON_PREFIX = 'too little code to check'
 /** Thin coverage at zero files: the package was read and held no code to scan. */
 export const THIN_REASON_NO_CODE = 'too little code to check: no files read'
+/** A container image whose layers gave no app files: only its config was read. */
+export const THIN_REASON_IMAGE_CONFIG = 'too little code to check: only the image config was read'
 
 /** `too little code to check: 3 files read` (`no files read` at zero). */
 export function thinReason(files: number): string {
@@ -785,10 +787,14 @@ export function decide(input: unknown, opts: { reviewHighDeps?: boolean } = {}):
   const a2a = asObj(data.coverage).surface === 'a2a' || asObj(data.surface_detail).surface === 'a2a'
   const x402 = asObj(data.coverage).surface === 'x402' || asObj(data.surface_detail).surface === 'x402'
   const remoteMcp = isRemoteMcp(data)
+  // An Agent Skill (surface `openclaw`) is read in full: never thin coverage.
+  const skill = asObj(data.coverage).surface === 'openclaw' || asObj(data.surface_detail).surface === 'openclaw'
+  const docker = asObj(data.coverage).surface === 'docker' || asObj(data.surface_detail).surface === 'docker'
 
   // Too little code to check (0 <= files < 8) reads Review (Kenne, 2026-12-04). A live
   // MCP server, an A2A card and an x402 listing are not code scans: not thin coverage.
-  if (filesKnown && files >= 0 && files < THIN_COVERAGE_FILES && !(a2a || x402 || remoteMcp)) {
+  if (filesKnown && files >= 0 && files < THIN_COVERAGE_FILES && !(a2a || x402 || remoteMcp || skill)) {
+    if (files === 0 && docker) return done('review', THIN_REASON_IMAGE_CONFIG)
     return done('review', thinReason(files))
   }
 

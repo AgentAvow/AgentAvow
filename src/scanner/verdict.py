@@ -307,9 +307,13 @@ QUEUED_SUFFIX = "; waiting for a sandbox slot"
 # "nothing found; little code to inspect", #19): a few files read is not enough to call a
 # tool safe. ``thin_reason(files)`` names the count.
 THIN_REASON_PREFIX = "too little code to check"
+# ``Decision.kind`` / the API's ``review_kind`` for that Review.
+REVIEW_KIND_THIN = "thin_coverage"
 # Thin coverage at zero files: the package was read and held no code to scan (a
 # metapackage whose code ships in a dependency, an image read only to its config).
 THIN_REASON_NO_CODE = "too little code to check: no files read"
+# A container image whose layers gave no app files to read: only its config was read.
+THIN_REASON_IMAGE_CONFIG = "too little code to check: only the image config was read"
 # A live MCP server scan reads the served tool definitions only (files = tools).
 THIN_REASON_REMOTE_MCP = "tool definitions clean; server code not inspected"
 # A remote MCP server whose tools/list could not be read (error, timeout, transport
@@ -491,12 +495,16 @@ class Decision:
     ``final`` (False while the sandbox is still running), ``reason`` (one short
     sentence naming the single triggering condition)."""
 
-    __slots__ = ("decision", "final", "reason")
+    __slots__ = ("decision", "final", "reason", "kind")
 
-    def __init__(self, decision: str, final: bool, reason: str) -> None:
+    def __init__(self, decision: str, final: bool, reason: str, kind: str = "") -> None:
         self.decision = decision
         self.final = final
         self.reason = reason
+        # A machine-readable class for a Review that rests on coverage rather than a
+        # finding: ``thin_coverage`` (too little code to check), else "". The API
+        # returns it as ``review_kind``; it is not part of ``as_dict`` or equality.
+        self.kind = kind
 
     def as_dict(self) -> dict:
         """The three unsigned API fields."""
@@ -923,9 +931,10 @@ def decide(data: dict, review_high_deps: bool | None = None) -> Decision:
         advisories += [a for a in affecting if isinstance(a, dict)]
     adv_note = ("; " + known_vulnerability_phrase(advisories)) if advisories else ""
 
-    def done(decision: str, reason: str, names_advisory: bool = False) -> Decision:
+    def done(decision: str, reason: str, names_advisory: bool = False,
+             kind: str = "") -> Decision:
         return Decision(decision, not pending,
-                        reason + ("" if names_advisory else adv_note) + suffix)
+                        reason + ("" if names_advisory else adv_note) + suffix, kind)
 
     # Dependency advisories are never decision inputs, but the totals beside the reason
     # count them; a reason that counts findings names them too, so the two never seem
@@ -1085,16 +1094,23 @@ def decide(data: dict, review_high_deps: bool | None = None) -> Decision:
                 and i.get("installed") is not False for i in items)
     a2a, x402 = _surface_is(data, "a2a"), _surface_is(data, "x402")
     remote_mcp = _is_remote_mcp(data)
+    # An Agent Skill (surface ``openclaw``) is read in full: SKILL.md, every file it
+    # links and its scripts. Like an A2A card, a small file count is not thin coverage
+    # (an instruction-only skill is one or two files by design).
+    skill = _surface_is(data, "openclaw")
 
     # Too little code to check (0 <= files < 8) reads Review, whatever was found below
     # high (Kenne, 2026-12-04; it read Safe from 2026-10-08, #19). Zero files (a
     # metapackage whose code ships in a dependency, an image read only to its config)
     # says no files were read. A live MCP server (its tool definitions are what we read;
     # an unread or partly read tool list is Review above), an A2A card and an x402
-    # listing are not code scans, so their file counts are not thin coverage.
+    # listing are not code scans, and a skill is read in full, so their file counts are
+    # not thin coverage. An image with no app files says only its config was read.
     if (files_known and 0 <= files < THIN_COVERAGE_FILES
-            and not (a2a or x402 or remote_mcp)):
-        return done(DECISION_REVIEW, thin_reason(files))
+            and not (a2a or x402 or remote_mcp or skill)):
+        if files == 0 and _surface_is(data, "docker"):
+            return done(DECISION_REVIEW, THIN_REASON_IMAGE_CONFIG, kind=REVIEW_KIND_THIN)
+        return done(DECISION_REVIEW, thin_reason(files), kind=REVIEW_KIND_THIN)
 
     # ── safe ──────────────────────────────────────────────────────────────────────
     # A Safe reason ends with what the scan could not check (wording only).

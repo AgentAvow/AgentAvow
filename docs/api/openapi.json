@@ -12249,6 +12249,11 @@
             "title": "Repo",
             "type": "string"
           },
+          "review_kind": {
+            "default": "",
+            "title": "Review Kind",
+            "type": "string"
+          },
           "scan_result": {
             "title": "Scan Result",
             "type": "string"

@@ -73,7 +73,8 @@ def _int(v: object) -> int | None:
 
 
 def redecide(decision: object, reason: object, files: object,
-             items: list | None = None, score: object = None) -> tuple[str, str] | None:
+             items: list | None = None, score: object = None,
+             surface: str | None = None) -> tuple[str, str] | None:
     """The new (decision, reason) for a stored Safe answer, or None when it stays.
 
     ``items`` are the stored findings (a page snapshot); only dependency advisories
@@ -90,6 +91,10 @@ def redecide(decision: object, reason: object, files: object,
                   "findings": {"items": deps}}
     if n is not None:
         data["metadata"] = {"files_scanned": n}
+    if surface:
+        # A skill (openclaw) is read in full and never thin; an image read only to its
+        # config says so (decide() reads both from the surface).
+        data["coverage"] = {"surface": str(surface).lower()}
     d = decide(data, review_high_deps=False)
     if d.decision != DECISION_REVIEW:
         return None
@@ -108,9 +113,26 @@ def needs_rescan(decision: object, reason: object, files: object) -> bool:
             and reason.startswith(("nothing found; little code", "nothing found; no code")))
 
 
+def uncertified_grade(grade: object, score: object, critical: object) -> object:
+    """The stored letter grade once the answer is no longer Safe: the Certified mark
+    only sits beside Safe, and Browse reads ``certified_mark`` from ``grade == "A+"``
+    (scan_catalog_router.CatalogRow). The same ``_display_grade`` the capture path
+    uses, with the mark off. Any other grade is kept."""
+    if grade != "A+" or _int(score) is None:
+        return grade
+    from src.api.public_scan_router import _display_grade
+    return _display_grade(int(score), False, _int(critical) or 0)
+
+
 # ── community_scans ──────────────────────────────────────────────────────────────
 
-async def community_moves(apply: bool) -> tuple[list[dict], list[dict]]:
+BATCH = 200
+
+
+async def community_moves(apply: bool, batch: int = BATCH) -> tuple[list[dict], list[dict]]:
+    """Stream Safe ``community_scans`` rows (``yield_per``) on one session and write the
+    moves on another, committing every ``batch`` updates, so a long pass never holds
+    one transaction or every row in memory."""
     from sqlalchemy import select, update
     from sqlalchemy.orm import undefer
 
@@ -119,33 +141,41 @@ async def community_moves(apply: bool) -> tuple[list[dict], list[dict]]:
 
     moves: list[dict] = []
     rescan: list[dict] = []
-    async with async_session() as db:
-        rows = (await db.execute(
-            select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
-            .where(CommunityScan.decision == DECISION_SAFE))).scalars().all()
-        for r in rows:
+    pending = 0
+    q = (select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
+         .where(CommunityScan.decision == DECISION_SAFE)
+         .execution_options(yield_per=batch))
+    async with async_session() as reader, async_session() as writer:
+        result = await reader.stream_scalars(q)
+        async for r in result:
             if (r.surface or "").lower() == "mcp":
                 continue  # a live MCP endpoint: its tool definitions are what we read
             snap = r.page_snapshot if isinstance(r.page_snapshot, dict) else {}
             files = snap.get("files_scanned")
             new = redecide(r.decision, r.decision_reason, files, snap.get("items"),
-                           r.trust_score)
+                           r.trust_score, surface=r.surface)
             row = {"source": "community", "surface": r.surface, "name": r.full_name,
                    "files_scanned": files, "old_reason": r.decision_reason}
             if new is None:
                 if needs_rescan(r.decision, r.decision_reason, files):
                     rescan.append(row)
                 continue
-            moves.append({**row, "new_decision": new[0], "new_reason": new[1]})
+            grade = uncertified_grade(r.grade, r.trust_score, r.critical)
+            moves.append({**row, "new_decision": new[0], "new_reason": new[1],
+                          "old_grade": r.grade, "new_grade": grade})
             if apply:
-                await db.execute(
+                await writer.execute(
                     update(CommunityScan)
                     .where(CommunityScan.id == r.id,
                            CommunityScan.decision == DECISION_SAFE,
                            CommunityScan.decision_reason == r.decision_reason)
-                    .values(decision=new[0], decision_reason=new[1]))
-        if apply:
-            await db.commit()
+                    .values(decision=new[0], decision_reason=new[1], grade=grade))
+                pending += 1
+                if pending >= batch:
+                    await writer.commit()
+                    pending = 0
+        if apply and pending:
+            await writer.commit()
     return moves, rescan
 
 
@@ -194,14 +224,19 @@ def launch_moves(data_dir: Path, apply: bool) -> tuple[list[dict], list[dict]]:
                 continue
             row = {"source": fname, "surface": surface, "name": name,
                    "files_scanned": files, "old_reason": old[1]}
-            new = redecide(old[0], old[1], files, None, raw.get("trust_score"))
+            new = redecide(old[0], old[1], files, None, raw.get("trust_score"),
+                           surface=surface if surface == "openclaw" else None)
             if new is None:
                 if needs_rescan(old[0], old[1], files):
                     rescan.append(row)
                 continue
+            crit = raw.get("critical_count") if surface == "openclaw" else raw.get("critical")
+            grade = uncertified_grade(raw.get("grade"), raw.get("trust_score"), crit)
             moves.append({**row, "new_decision": new[0], "new_reason": new[1]})
             if apply:
                 raw["decision"], raw["decision_reason"] = new
+                if grade != raw.get("grade"):
+                    raw["grade"] = grade
                 changed = True
         if apply and changed:
             tmp = path.with_suffix(path.suffix + ".tmp")

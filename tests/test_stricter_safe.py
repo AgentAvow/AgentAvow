@@ -201,6 +201,50 @@ def test_unreadable_record_keeps_osvs_match():
     assert not pinned_version_is_fixed(_ghsa("3.0.0", eco="Debian:12", name="openssl"), deb)
 
 
+def test_a_second_unreadable_range_that_covers_the_version_keeps_the_advisory():
+    rec = _ghsa("4.17.21")
+    rec["affected"][0]["ranges"].append(
+        {"type": "GIT", "repo": "https://x", "events": [{"introduced": "0"}]})
+    assert not pinned_version_is_fixed(rec, Dep(lf.ECO_NPM, "lodash", "4.17.21"))
+    # the same with an unparseable event in a second SEMVER range
+    rec = _ghsa("4.17.21")
+    rec["affected"][0]["ranges"].append(
+        {"type": "SEMVER", "events": [{"introduced": "5.0.0-x.y.z.w"}, {"fixed": "v-6"}]})
+    assert not pinned_version_is_fixed(rec, Dep(lf.ECO_NPM, "lodash", "4.17.21"))
+
+
+def test_a_versions_list_plus_a_git_only_range_keeps_the_advisory():
+    rec = {"id": "GHSA-1", "affected": [{
+        "package": {"ecosystem": "npm", "name": "lodash"},
+        "versions": ["4.17.20"],
+        "ranges": [{"type": "GIT", "repo": "https://x", "events": [{"introduced": "0"}]}]}]}
+    assert not pinned_version_is_fixed(rec, Dep(lf.ECO_NPM, "lodash", "4.17.21"))
+
+
+def test_versions_compare_normalised_pep440():
+    """PyPI ``1.0`` is ``1.0.0``: listed as affected, so the advisory stays."""
+    rec = {"id": "PYSEC-1", "affected": [{
+        "package": {"ecosystem": "PyPI", "name": "foo"}, "versions": ["1.0"]}]}
+    assert not pinned_version_is_fixed(rec, Dep(lf.ECO_PYPI, "foo", "1.0.0"))
+    rng = {"id": "PYSEC-2", "affected": [{
+        "package": {"ecosystem": "PyPI", "name": "foo"},
+        "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"},
+                                                    {"fixed": "1.0.1"}]}]}]}
+    assert not pinned_version_is_fixed(rng, Dep(lf.ECO_PYPI, "foo", "1.0"))
+    assert pinned_version_is_fixed(rng, Dep(lf.ECO_PYPI, "foo", "1.0.1.0"))
+
+
+def test_npm_alias_version_is_unreadable():
+    assert not pinned_version_is_fixed(_ghsa("1.0.0", name="foo"),
+                                       Dep(lf.ECO_NPM, "foo", "npm:foo@1.0.0"))
+
+
+def test_four_part_npm_version_is_unreadable_not_truncated():
+    # 1.2.3.4 must not be read as 1.2.3 (which would be past a 1.2.3 fix)
+    assert not pinned_version_is_fixed(_ghsa("1.2.3", name="foo"),
+                                       Dep(lf.ECO_NPM, "foo", "1.2.3.4"))
+
+
 def test_summarize_osv_drops_an_advisory_the_pinned_version_is_past():
     deps = [Dep(lf.ECO_NPM, "lodash", "4.17.21"), Dep(lf.ECO_NPM, "lodash", "4.17.20")]
     batch = [{"vulns": [{"id": "GHSA-1"}]}, {"vulns": [{"id": "GHSA-1"}]}]
@@ -307,3 +351,75 @@ def test_redecide_launch_files_dry_run_then_apply(tmp_path):
         "review", "too little code to check: 2 files read")
     assert rows["a/old"]["decision_reason"] == "too little code to check: 5 files read"
     assert rows["a/big"]["decision"] == "safe" and rows["a/dep"]["decision"] == "safe"
+
+
+def test_decision_kind_names_a_thin_coverage_review():
+    assert decide(_scan(82, 3)).kind == "thin_coverage"
+    assert decide(_scan(80, 0, coverage={"surface": "docker"})).kind == "thin_coverage"
+    pending = decide(_scan(82, 3, behavioral={"ran": False, "pending": True}))
+    assert pending.kind == "thin_coverage" and not pending.final
+    assert decide(_scan(92, 300, [_dep("critical")])).kind == ""
+    assert decide(_scan(92, 300)).kind == ""
+    # kind is not part of the three API fields or equality
+    assert "kind" not in decide(_scan(82, 3)).as_dict()
+
+
+def test_skill_surface_is_read_in_full_not_thin():
+    d = decide(_scan(82, 1, coverage={"surface": "openclaw"}))
+    assert (d.decision, d.reason, d.kind) == ("safe", "nothing found in 1 file", "")
+
+
+def test_redecide_skips_skills_and_clears_the_certified_grade(monkeypatch):
+    from scripts.redecide_stricter_safe import redecide, uncertified_grade
+
+    assert redecide("safe", "nothing found; little code to inspect", 2,
+                    surface="openclaw") is None
+    assert redecide("safe", "nothing found; no code to inspect", 0, surface="docker") == (
+        "review", "too little code to check: only the image config was read")
+    from src.config import settings
+    monkeypatch.setattr(settings, "scanner_certified_grade_gate", True)
+    assert uncertified_grade("A+", 92, 0) == "A"
+    assert uncertified_grade("A", 92, 0) == "A" and uncertified_grade("B", 70, 0) == "B"
+
+
+@pytest.mark.asyncio
+async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypatch):
+    from sqlalchemy import select
+
+    from scripts.redecide_stricter_safe import community_moves
+    from src.config import settings
+    from src.database import async_session
+    from src.models import CommunityScan
+
+    monkeypatch.setattr(settings, "scanner_certified_grade_gate", True)
+    dep_reason = "no critical or high findings in its code (dependencies: 1 critical advisory)"
+    rows = [
+        ("npm", "dep", 92, "A+", dep_reason, {"files_scanned": 120, "items": [_dep("critical")]}),
+        ("npm", "thin", 74, "B", "nothing found; little code to inspect",
+         {"files_scanned": 3, "items": []}),
+        ("openclaw", "skill", 82, "A", "nothing found; little code to inspect",
+         {"files_scanned": 2, "items": []}),
+        ("npm", "big", 95, "A+", "nothing found in 300 files", {"files_scanned": 300,
+                                                                "items": []}),
+    ]
+    async with async_session() as db:
+        for surface, name, score, grade, reason, snap in rows:
+            db.add(CommunityScan(surface=surface, owner="o", repo=name, full_name=f"o/{name}",
+                                 trust_score=score, grade=grade, critical=0, high=0,
+                                 decision="safe", decision_reason=reason,
+                                 page_snapshot=snap))
+        await db.commit()
+    moves, _ = await community_moves(apply=False, batch=1)
+    assert sorted(m["name"] for m in moves) == ["o/dep", "o/thin"]
+    async with async_session() as db:
+        assert {r.decision for r in (await db.execute(select(CommunityScan))).scalars()} \
+            == {"safe"}  # a dry run writes nothing
+    await community_moves(apply=True, batch=1)
+    async with async_session() as db:
+        got = {r.repo: (r.decision, r.decision_reason, r.grade)
+               for r in (await db.execute(select(CommunityScan))).scalars()}
+    assert got["dep"] == ("review", "a dependency it ships has a critical known "
+                                    "vulnerability: lodash 4.17.20 (GHSA-35jh-r3h4-6jhm)", "A")
+    assert got["thin"] == ("review", "too little code to check: 3 files read", "B")
+    assert got["skill"][0] == "safe" and got["big"] == ("safe", "nothing found in 300 files",
+                                                        "A+")
