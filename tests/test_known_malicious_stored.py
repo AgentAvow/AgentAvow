@@ -73,6 +73,34 @@ def test_pep503_spelling_and_version_rules():
                             entries=[{**ENTRIES[0], "expires": "2027-03-04"}]) is None
 
 
+def test_pypi_versions_match_by_pep440():
+    entries = [{**ENTRIES[0], "versions": ["1.0", "2.0rc1"]}]
+    for v in ("1.0", "1.0.0", "1.0.0.0", "2.0RC1", "2.0-rc.1"):
+        assert km.listed_answer("pypi", "conf_ext", v, today=TODAY, entries=entries), v
+    assert not km.listed_answer("pypi", "conf_ext", "1.0.1", today=TODAY, entries=entries)
+    assert not km.listed_answer("pypi", "conf_ext", "not a version", today=TODAY,
+                                entries=entries)
+    # npm compares exactly
+    npm = [{**ENTRIES[1], "versions": ["1.0.0"]}]
+    assert km.listed_answer("npm", "@evil/pkg", "1.0.0", today=TODAY, entries=npm)
+    assert not km.listed_answer("npm", "@evil/pkg", "1.0", today=TODAY, entries=npm)
+
+
+def test_redecide_reads_only_listed_names(monkeypatch):
+    from sqlalchemy.dialects import postgresql
+
+    from scripts.redecide_known_malicious import listed_rows_clause
+    from src.models import CommunityScan
+
+    monkeypatch.setattr(km, "load_entries", lambda: ENTRIES)
+    sql = str(listed_rows_clause(CommunityScan).compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "conf-ext" in sql and "@evil/pkg" in sql and "regexp_replace" in sql
+    monkeypatch.setattr(km, "load_entries", lambda: [])
+    assert "false" in str(listed_rows_clause(CommunityScan).compile(
+        dialect=postgresql.dialect())).lower()
+
+
 def test_apply_is_idempotent_and_keeps_osv_incidents():
     data = {**_scan("0.7.2"), "incident_history": {
         "checked": True, "incidents": [{"id": "GHSA-x", "current_version_affected": False}]}}
@@ -176,7 +204,7 @@ async def test_browse_row_reads_the_list(db, monkeypatch):
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_redecide_moves_listed_rows_including_removed_packages(monkeypatch):
-    from sqlalchemy import select
+    from sqlalchemy import delete, select
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from sqlalchemy.orm import undefer
     from sqlalchemy.pool import NullPool
@@ -201,11 +229,12 @@ async def test_redecide_moves_listed_rows_including_removed_packages(monkeypatch
     engine = create_async_engine(settings.database_url, poolclass=NullPool)
     session = async_sessionmaker(engine, expire_on_commit=False)
     rows = [
-        ("conf-ext", {"package_version": "0.7.2", "items": []}),  # snapshot version
+        ("Conf.Ext", {"package_version": "0.7.2", "items": []}),  # snapshot version
         ("mailreader", None),                                       # cached scan version
         ("colook", {"items": []}),                                  # removed from PyPI
         ("webreader", None),                                        # unknown, still listed
         ("pafer", {"package_version": "0.9.6", "items": []}),      # another version
+        ("colook2", {"package_version": "1.1.3", "items": []}),    # not listed
         ("requests", {"package_version": "2.32.5", "items": []}),  # not listed
     ]
     async with session() as db:
@@ -222,27 +251,31 @@ async def test_redecide_moves_listed_rows_including_removed_packages(monkeypatch
     async def gone(surface, name):
         return name == "colook"
 
+    names = [n for n, _ in rows]
+    mine = CommunityScan.repo.in_(names)
     kw = {"cached_version": cached_version, "gone": gone, "session_factory": session}
     moves, unresolved = await community_moves(False, batch=1, **kw)
-    assert sorted(m["name"] for m in moves) == ["colook", "conf-ext", "mailreader"]
+    moves = [m for m in moves if m["name"] in names]
+    unresolved = [u for u in unresolved if u["name"] in names]
+    assert sorted(m["name"] for m in moves) == ["Conf.Ext", "colook", "mailreader"]
     assert {m["name"]: m["how"] for m in moves}["colook"] == "removed from the registry"
     assert sorted(u["name"] for u in unresolved) == ["pafer", "webreader"]
     async with session() as db:  # a dry run writes nothing
-        assert {r.decision for r in (await db.execute(select(CommunityScan))).scalars()} \
-            == {"review"}
+        assert {r.decision for r in (await db.execute(
+            select(CommunityScan).where(mine))).scalars()} == {"review"}
     await community_moves(True, batch=1, **kw)
     async with session() as db:
         got = {r.repo: r for r in (await db.execute(
-            select(CommunityScan).options(undefer(CommunityScan.page_snapshot)))).scalars()}
-    for name in ("conf-ext", "mailreader", "colook"):
+            select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
+            .where(mine))).scalars()}
+    for name in ("Conf.Ext", "mailreader", "colook"):
         assert (got[name].decision, got[name].decision_reason) == (
             "do_not_connect", DNC_REASON)
-    for name in ("webreader", "pafer", "requests"):
+    for name in ("webreader", "pafer", "requests", "colook2"):
         assert got[name].decision == "review"
-    # a second run finds nothing left to move
-    assert (await community_moves(False, **kw))[0] == []
+    # a second run finds nothing of ours left to move
+    assert [m for m in (await community_moves(False, **kw))[0] if m["name"] in names] == []
     async with session() as db:
-        for r in (await db.execute(select(CommunityScan))).scalars():
-            await db.delete(r)
+        await db.execute(delete(CommunityScan).where(mine))
         await db.commit()
     await engine.dispose()

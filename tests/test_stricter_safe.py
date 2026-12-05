@@ -438,7 +438,9 @@ def test_redecide_skips_skills_and_clears_the_certified_grade(monkeypatch):
 @pytest.mark.integration  # reads and writes community_scans (Postgres)
 @pytest.mark.asyncio
 async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypatch):
-    from sqlalchemy import select
+    import uuid
+
+    from sqlalchemy import delete, select
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from sqlalchemy.pool import NullPool
 
@@ -464,22 +466,33 @@ async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypat
         # captured before page snapshots: no file count, the old reason decides
         ("crates", "nosnap", 74, "B", "nothing found; little code to inspect", None),
     ]
+    # This test's own rows (a unique owner), so it passes whatever else the table holds,
+    # and it removes them at the end.
+    owner = f"o-{uuid.uuid4().hex[:8]}"
+    mine = CommunityScan.owner == owner
     async with async_session() as db:
         for surface, name, score, grade, reason, snap in rows:
-            db.add(CommunityScan(surface=surface, owner="o", repo=name, full_name=f"o/{name}",
+            db.add(CommunityScan(surface=surface, owner=owner, repo=name,
+                                 full_name=f"{owner}/{name}",
                                  trust_score=score, grade=grade, critical=0, high=0,
                                  decision="safe", decision_reason=reason,
                                  page_snapshot=snap))
         await db.commit()
-    moves, _ = await community_moves(apply=False, batch=1, session_factory=async_session)
-    assert sorted(m["name"] for m in moves) == ["o/dep", "o/nosnap", "o/thin"]
-    async with async_session() as db:
-        assert {r.decision for r in (await db.execute(select(CommunityScan))).scalars()} \
-            == {"safe"}  # a dry run writes nothing
-    await community_moves(apply=True, batch=1, session_factory=async_session)
-    async with async_session() as db:
-        got = {r.repo: (r.decision, r.decision_reason, r.grade)
-               for r in (await db.execute(select(CommunityScan))).scalars()}
+    try:
+        moves, _ = await community_moves(apply=False, batch=1, session_factory=async_session)
+        assert sorted(m["name"] for m in moves if m["name"].startswith(owner + "/")) == [
+            f"{owner}/dep", f"{owner}/nosnap", f"{owner}/thin"]
+        async with async_session() as db:
+            assert {r.decision for r in (await db.execute(
+                select(CommunityScan).where(mine))).scalars()} == {"safe"}  # dry run
+        await community_moves(apply=True, batch=1, session_factory=async_session)
+        async with async_session() as db:
+            got = {r.repo: (r.decision, r.decision_reason, r.grade)
+                   for r in (await db.execute(select(CommunityScan).where(mine))).scalars()}
+    finally:
+        async with async_session() as db:
+            await db.execute(delete(CommunityScan).where(mine))
+            await db.commit()
     assert got["dep"] == ("review", "a dependency it ships has a critical known "
                                     "vulnerability: lodash 4.17.20 (GHSA-35jh-r3h4-6jhm)", "A")
     assert got["thin"] == ("review", "too little code to check: 3 files read", "B")

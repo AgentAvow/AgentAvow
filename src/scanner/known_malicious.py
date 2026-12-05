@@ -144,10 +144,29 @@ def to_osv_record(entry: dict) -> dict:
     }
 
 
+def same_version(eco: str, a: str, b: str) -> bool:
+    """Two version strings name one release. PyPI compares by PEP 440 (``1.0`` is
+    ``1.0.0``, ``1.0RC1`` is ``1.0rc1``); other registries compare exactly."""
+    a, b = str(a).strip(), str(b).strip()
+    if a == b:
+        return True
+    if eco != "PyPI":
+        return False
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ImportError:  # pragma: no cover — packaging is a runtime dependency
+        return False
+    try:
+        return Version(a) == Version(b)
+    except InvalidVersion:
+        return False
+
+
 def _entry_lists(entry: dict, version: str | None) -> bool:
     if version is None:
         return True
-    return entry["versions"] == "*" or str(version) in entry["versions"]
+    return entry["versions"] == "*" or any(
+        same_version(entry["ecosystem"], str(version), v) for v in entry["versions"])
 
 
 def _real_mal(vuln: dict) -> bool:
@@ -304,6 +323,18 @@ def listed_records(surface: str | None, name: str | None, version: str | None, *
     if not version:
         recs = [r for r in recs if "ranges" in r["affected"][0]]
     return recs
+
+
+def listed_name_keys(today: date | None = None,
+                     entries: list[dict] | None = None) -> dict[str, set[str]]:
+    """{our surface: normalised names} of the active entries, for a SQL filter."""
+    surf = {"PyPI": "pypi", "npm": "npm", "crates.io": "crates"}
+    out: dict[str, set[str]] = {}
+    for e in (entries if entries is not None else load_entries()):
+        if _active(e, today):
+            out.setdefault(surf[e["ecosystem"]], set()).add(
+                normalize_name(e["ecosystem"], e["name"]))
+    return out
 
 
 def stored_version(data: dict) -> str | None:

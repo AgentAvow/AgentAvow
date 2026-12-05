@@ -15,7 +15,8 @@ answer is not already Do not connect:
 * a listed version moves to Do not connect with the reason a fresh scan gives;
 * with no version known, a package the registry no longer serves at all (a malware
   takedown, ``artifact_fetch.package_gone``) moves too: our list names it and there is
-  nothing left to re-scan;
+  nothing left to re-scan. These match on the name alone, so the dry run lists them
+  apart, to be read before ``--apply``;
 * anything else is listed as unresolved and left alone (a re-scan decides it).
 
 Dry run by default: it prints what would move and writes nothing. ``--apply`` writes,
@@ -69,6 +70,21 @@ def _removed_answer() -> tuple[str, str]:
     return d.decision, d.reason
 
 
+def listed_rows_clause(model):
+    """SQL filter for the rows whose name an active entry lists, each registry with its
+    own name rule (``known_malicious.normalize_name``), so only those rows (and their
+    page snapshots) are read, never the whole package table."""
+    from sqlalchemy import false, func, or_
+
+    col = func.lower(model.repo)
+    norm = {"pypi": func.regexp_replace(col, "[-_.]+", "-", "g"),
+            "npm": col,
+            "crates": func.replace(col, "_", "-")}
+    parts = [(model.surface == surface) & norm[surface].in_(sorted(names))
+             for surface, names in known_malicious.listed_name_keys().items() if names]
+    return or_(*parts) if parts else false()
+
+
 async def community_moves(apply: bool, batch: int = BATCH, session_factory=None, *,
                           cached_version=_cached_version, gone=_gone,
                           ) -> tuple[list[dict], list[dict]]:
@@ -86,7 +102,7 @@ async def community_moves(apply: bool, batch: int = BATCH, session_factory=None,
     unresolved: list[dict] = []
     pending = 0
     q = (select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
-         .where(CommunityScan.surface.in_(known_malicious.PACKAGE_SURFACES)))
+         .where(listed_rows_clause(CommunityScan)))
     async with session_factory() as reader, session_factory() as writer:
         rows = [r for r in (await reader.execute(q)).scalars()
                 if known_malicious.is_listed_name(r.surface, r.repo)
@@ -140,12 +156,23 @@ def main() -> int:
     apply = bool(args.apply)
 
     moves, unresolved = asyncio.run(community_moves(apply, batch=max(1, args.batch)))
+    by_version = [m for m in moves if m["how"] == "listed version"]
+    removed = [m for m in moves if m["how"] != "listed version"]
     print(f"{'applied' if apply else 'dry run'}: {len(moves)} stored answers -> Do not "
           f"connect (known-malicious list); {len(unresolved)} listed by name but left "
           "alone")
-    for m in moves:
-        print(f"  {m['surface']}:{m['name']}@{m['version'] or '?'} ({m['how']}): "
+    print(f"{len(by_version)} matched on the stored version:")
+    for m in by_version:
+        print(f"  {m['surface']}:{m['name']}@{m['version']}: "
               f"{m['old_decision']} -> {m['new_decision']}")
+    if removed:
+        # These move on the NAME alone: no stored version, and the registry no longer
+        # serves the package. Read them before --apply.
+        print(f"{len(removed)} matched on the name only (version unknown, package removed "
+              "from the registry). CHECK THESE BEFORE --apply:")
+        for m in removed:
+            print(f"  {m['surface']}:{m['name']}@?: {m['old_decision']} -> "
+                  f"{m['new_decision']} (was: {m['old_reason']})")
     for u in unresolved:
         print(f"  left alone {u['surface']}:{u['name']}@{u['version'] or '?'}: {u['why']}")
     if args.json_out:
