@@ -1259,6 +1259,41 @@ def community_row_coords(
     return surf, full_name, f"https://github.com/{full_name}", None
 
 
+async def _known_malicious_answers(db: AsyncSession, scanned: list[Any]) -> dict[Any, tuple]:
+    """{row id: (decision, reason)} for package rows whose stored version is on our
+    known-malicious list (``known_malicious.listed_answer``), read at list time so a
+    version listed after its scan reads Do not connect without a re-scan. Only rows
+    whose NAME is listed (a handful) have their deferred page snapshot loaded for the
+    version. Never raises."""
+    from src.models import CommunityScan
+    from src.scanner import known_malicious
+
+    try:
+        pkg = known_malicious.PACKAGE_SURFACES
+        ids = [c.id for c in scanned
+               if getattr(c, "id", None) is not None
+               and (getattr(c, "surface", None) or "").lower() in pkg
+               and getattr(c, "decision", None) != "do_not_connect"
+               and known_malicious.is_listed_name(c.surface, c.repo)]
+        if not ids:
+            return {}
+        snaps = dict((await db.execute(
+            select(CommunityScan.id, CommunityScan.page_snapshot)
+            .where(CommunityScan.id.in_(ids)))).all())
+        by_id = {c.id: c for c in scanned}
+        out: dict[Any, tuple] = {}
+        for i in ids:
+            snap = snaps.get(i) if isinstance(snaps.get(i), dict) else {}
+            got = known_malicious.listed_answer(by_id[i].surface, by_id[i].repo,
+                                                snap.get("package_version"))
+            if got is not None:
+                out[i] = got
+        return out
+    except Exception:  # noqa: BLE001 — the stored answers stand
+        logger.debug("known-malicious catalog check failed", exc_info=True)
+        return {}
+
+
 async def _fetch_community_rows(db: AsyncSession) -> list[CatalogRow] | None:
     """One DB read of the community rows; None on a DB error."""
     from src.models import CommunityScan
@@ -1277,6 +1312,7 @@ async def _fetch_community_rows(db: AsyncSession) -> list[CatalogRow] | None:
         out: list[StoredRow] = []
         seen: set[str] = set()
         pool: dict[Any, Any] = {}
+        listed = await _known_malicious_answers(db, scanned)
         for c in scanned:
             surf, name, repository_url, endpoint_url = community_row_coords(
                 getattr(c, "surface", None), c.repo, c.full_name)
@@ -1289,6 +1325,10 @@ async def _fetch_community_rows(db: AsyncSession) -> list[CatalogRow] | None:
                     continue
                 seen.add(pkey)
             stored_grade = await community_mark_grade(c)
+            # A version on our known-malicious list reads Do not connect (read time).
+            answer = listed.get(getattr(c, "id", None)) or (
+                _stored_decision(c),
+                getattr(c, "decision_reason", None) if _stored_decision(c) else None)
             out.append(_compact(
                 CatalogRow(
                     surface=surf,
@@ -1301,9 +1341,8 @@ async def _fetch_community_rows(db: AsyncSession) -> list[CatalogRow] | None:
                     # The answer decided at scan time over the full result, as the
                     # row's own page shows it; None on a pre-t24 row, which the
                     # validator recomputes from score + counts.
-                    decision=_stored_decision(c),
-                    decision_reason=(getattr(c, "decision_reason", None)
-                                     if _stored_decision(c) else None),
+                    decision=answer[0],
+                    decision_reason=answer[1],
                     critical=c.critical,
                     high=c.high,
                     findings_count=c.findings_count,
@@ -1555,6 +1594,19 @@ def stale_corpus_targets(
     return [(k, *t) for _a, k, t in picked]
 
 
+def _is_repo_page_row(r: CatalogRow) -> bool:
+    """A row that opens a GitHub repo's own page (/check/<owner>/<repo>): a github row,
+    or an MCP-server row listed by its repo rather than a live endpoint
+    (paperclipai/paperclip). Its page leads with the worse of the repo's answer and its
+    skills' answer, so its Browse row must too."""
+    if r.surface == "github":
+        return True
+    if r.surface != "mcp" or not r.full_name or r.full_name.count("/") != 1:
+        return False
+    path = r.page_path or ""
+    return path.lower() == f"/check/{r.full_name}".lower()
+
+
 async def _repo_leads_skill_collections(
     rows: list[CatalogRow], *, drop_skill_rows: bool = True,
 ) -> list[CatalogRow]:
@@ -1569,7 +1621,7 @@ async def _repo_leads_skill_collections(
     every scan). A repo whose collection is cached but has no skill row listed is found
     through the skill cache (``cached_collection_repos``, one MGET). Cache-only, no
     scans; a repo listed only as a skill keeps its row."""
-    github_rows = {(r.full_name or "").lower(): r for r in rows if r.surface == "github"}
+    github_rows = {(r.full_name or "").lower(): r for r in rows if _is_repo_page_row(r)}
     if not github_rows:
         return rows
     from src.api.public_scan_router import (
@@ -1610,7 +1662,7 @@ async def _repo_leads_skill_collections(
             if not drop_skill_rows:
                 out.append(r)
             continue
-        if r.surface != "github":
+        if not _is_repo_page_row(r):
             out.append(r)
             continue
         line, skill_path = lines[key]

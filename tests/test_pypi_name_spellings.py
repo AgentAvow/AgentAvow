@@ -180,6 +180,25 @@ async def test_crawler_page_redirects_to_the_pep503_spelling(client):
 
 
 @pytest.mark.asyncio
+async def test_crawler_page_falls_back_to_an_old_spelling_row(client, db):
+    """Before the merge script runs, a row stored only under an old spelling still opens
+    its PEP 503 page, and the page names the PEP 503 URL."""
+    from src.models import CommunityScan
+
+    db.add(CommunityScan(surface="pypi", owner="pypi", repo="Old_Spell.Row",
+                         full_name="pypi:Old_Spell.Row", trust_score=74, decision="review",
+                         decision_reason="too little code to check: 1 file read",
+                         last_scanned_at=datetime.now(timezone.utc)))
+    await db.flush()
+    r = await client.get("/api/v1/toolpages/pkg/pypi/old-spell-row")
+    assert r.status_code == 200 and "Review before you connect" in r.text
+    assert 'rel="canonical" href="https://agentavow.com/check/pkg/pypi/old-spell-row"' in r.text
+    from src.api.tool_pages_router import _coord_of
+    assert _coord_of(SimpleNamespace(surface="pypi", owner="pypi", repo="Old_Spell.Row")
+                     ).path == "/check/pkg/pypi/old-spell-row"
+
+
+@pytest.mark.asyncio
 async def test_crawler_page_reads_the_pep503_row(client, db):
     from src.models import CommunityScan
 
@@ -241,27 +260,49 @@ async def test_signed_subject_is_the_spelling_asked_for(client, monkeypatch):
 
     monkeypatch.setattr(psr, "_behavioral_block", _no_block)
     await psr._set_cached("pypi", "typing_extensions", _full_scan())
-    for asked in ("typing_extensions", "Typing.Extensions", "typing-extensions"):
-        r = await client.get(f"/api/v1/public/scan/package/pypi/{asked}")
-        assert r.status_code == 200, r.text
-        payload = r.json()["jws"].split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-        subject = claims["subject"]["id"]
-        assert _gate_same_subject(subject, f"pypi:{asked}"), (asked, subject)
-    # verdict.json signs the asked spelling too, reading the PEP 503 cache entry
-    v = (await client.get("/api/v1/public/scan/package/pypi/typing_extensions/verdict.json")
-         ).json()
-    assert v["coordinate"] == "pypi/typing_extensions" and v["jws"]
+    try:
+        for asked in ("typing_extensions", "Typing.Extensions", "typing-extensions"):
+            r = await client.get(f"/api/v1/public/scan/package/pypi/{asked}")
+            assert r.status_code == 200, r.text
+            payload = r.json()["jws"].split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+            subject = claims["subject"]["id"]
+            assert _gate_same_subject(subject, f"pypi:{asked}"), (asked, subject)
+        # verdict.json signs the asked spelling too, reading the PEP 503 cache entry
+        v = (await client.get(
+            "/api/v1/public/scan/package/pypi/typing_extensions/verdict.json")).json()
+        assert v["coordinate"] == "pypi/typing_extensions" and v["jws"]
+    finally:
+        from src import cache
+        for prefix in (psr._CACHE_PREFIX, psr._STALE_CACHE_PREFIX):
+            await cache.invalidate(f"{prefix}pypi/typing-extensions")
 
 
 async def _no_block(*a, **k):
     return None
 
 
+class _MemRedis:
+    """In-memory stand-in for the async Redis client (get / set), so this runs in the
+    unit job with no services and leaves nothing behind."""
+
+    def __init__(self):
+        self.store: dict[str, str] = {}
+
+    async def get(self, k):
+        return self.store.get(k)
+
+    async def set(self, k, v, ex=None):
+        self.store[k] = v
+
+
 @pytest.mark.asyncio
-async def test_cache_reads_fall_back_to_an_old_spelling_key():
+async def test_cache_reads_fall_back_to_an_old_spelling_key(monkeypatch):
     from src import cache
     from src.api import public_scan_router as psr
+
+    mem = _MemRedis()
+    monkeypatch.setattr("src.redis_client.get_redis", lambda: mem)
 
     # written before keys were PEP 503: under the spelling the caller used
     await cache.set(f"{psr._CACHE_PREFIX}pypi/Old_Spelling.Pkg", {"trust_score": 61})

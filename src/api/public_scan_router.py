@@ -371,6 +371,22 @@ async def _get_entity_trust(repo: str, db: AsyncSession) -> dict | None:
     }
 
 
+def _with_known_malicious(owner: str, repo: str, data: object) -> object:
+    """A cached package result with our known-malicious list applied at read time
+    (``known_malicious.apply_to_result``): a version listed after it was scanned reads
+    Do not connect on every route that reads the cache, without a re-scan. ``repo`` is
+    the cache key's name, ``name`` or ``name@version`` (``_package_cache_repo``)."""
+    from src.scanner import known_malicious
+
+    if owner not in known_malicious.PACKAGE_SURFACES or not isinstance(data, dict):
+        return data
+    name = repo
+    at = repo.rfind("@")
+    if at > 0:  # name@version; a scoped npm name's own leading "@" is at 0
+        name = repo[:at]
+    return known_malicious.apply_to_result(data, owner, name)
+
+
 def _cache_keys(owner: str, repo: str) -> list[str]:
     """The cache names to read for a coordinate, in order. A PyPI package is keyed by
     its PEP 503 name (``src/package_names.py``); entries written under another spelling
@@ -391,8 +407,8 @@ async def _cache_read(prefix: str, owner: str, repo: str) -> dict | None:
 
 
 async def _get_cached(owner: str, repo: str) -> dict | None:
-    """Check Redis cache for a previous scan result."""
-    return await _cache_read(_CACHE_PREFIX, owner, repo)
+    """Check Redis cache for a previous scan result (known-malicious list applied)."""
+    return _with_known_malicious(owner, repo, await _cache_read(_CACHE_PREFIX, owner, repo))
 
 
 async def _set_cached(owner: str, repo: str, data: dict) -> None:
@@ -408,8 +424,10 @@ async def _set_cached(owner: str, repo: str, data: dict) -> None:
 
 
 async def _get_stale_cached(owner: str, repo: str) -> dict | None:
-    """Read the long-lived stale scan copy (for graceful degradation)."""
-    return await _cache_read(_STALE_CACHE_PREFIX, owner, repo)
+    """Read the long-lived stale scan copy (for graceful degradation), with the
+    known-malicious list applied."""
+    return _with_known_malicious(owner, repo,
+                                 await _cache_read(_STALE_CACHE_PREFIX, owner, repo))
 
 
 async def _cached_scan_response(
@@ -712,7 +730,51 @@ async def _run_and_cache_behavioral(
             _behavioral_cache_key(surface, name, expected_hosts, plan))
     except Exception:
         pass
+    await refresh_stored_package_answer(surface, str(name))
     return block
+
+
+# Package surfaces whose stored row is written before their sandbox run finishes.
+_SANDBOX_ROW_SURFACES = ("npm", "pypi", "docker")
+
+
+async def refresh_stored_package_answer(surface: str, name: str) -> bool:
+    """Re-read a package's stored answer, score and grade once its sandbox run is
+    cached: the catalog row was written at scan time, before the run finished, so Browse
+    kept the static score while the page folded the observation in (chromadb: Browse 22,
+    page 12). Cache-only (the cached static scan + the cached block); updates an existing
+    row only. True when a row changed. Never raises."""
+    if surface not in _SANDBOX_ROW_SURFACES or not name:
+        return False
+    try:
+        data = await _get_cached(surface, name) or await _get_stale_cached(surface, name)
+        if not isinstance(data, dict) or data.get("trust_score") is None:
+            return False
+        applied = await _page_applied(data, (surface, name))
+        d = _decide(applied)
+        score, grade = _stored_score_and_grade(data, applied, data.get("grade"))
+        from sqlalchemy import update
+
+        from src.api.scan_catalog_router import _refill_sessionmaker, mark_community_rows_stale
+        from src.models import CommunityScan
+
+        async with _refill_sessionmaker()() as db:
+            res = await db.execute(
+                update(CommunityScan)
+                .where(CommunityScan.surface == surface, CommunityScan.owner == surface,
+                       CommunityScan.repo == name,
+                       (CommunityScan.trust_score.is_distinct_from(score))
+                       | CommunityScan.decision.is_distinct_from(d.decision)
+                       | CommunityScan.decision_reason.is_distinct_from(d.reason))
+                .values(trust_score=score, decision=d.decision, decision_reason=d.reason,
+                        **({"grade": grade} if grade else {})))
+            await db.commit()
+        if res.rowcount:
+            mark_community_rows_stale()
+        return bool(res.rowcount)
+    except Exception:  # noqa: BLE001 — the stored row stays as written at scan time
+        logger.debug("stored answer refresh failed for %s:%s", surface, name, exc_info=True)
+        return False
 
 
 BEHAVIORAL_OBSERVATION_CONTEXT = (
@@ -1237,6 +1299,13 @@ async def _page_decision(
     ``_package_response`` does. Cache-only: never starts a sandbox run. A run still
     pending has no say in the decision, so it is left out and the stored reason carries
     no "sandbox pending" suffix that would go stale."""
+    d = _decide(await _page_applied(data, coordinate))
+    return d.decision, d.reason
+
+
+async def _page_applied(data: dict, coordinate: tuple[str, str] | None = None) -> dict:
+    """The scan data the result page reads (see ``_page_decision``): a finished, cached
+    sandbox block folded into the score, grade and coverage, with ``behavioral`` set."""
     block = None
     try:
         block = await _cached_behavioral_for(_package_sandbox_input(data, coordinate))
@@ -1249,8 +1318,18 @@ async def _page_decision(
     except Exception:  # noqa: BLE001
         logger.debug("sandbox score effect failed for %s", coordinate, exc_info=True)
         applied, block = data, None
-    d = _decide({**applied, "behavioral": block})
-    return d.decision, d.reason
+    return {**applied, "behavioral": block}
+
+
+def _stored_score_and_grade(data: dict, applied: dict, grade: str | None,
+                            ) -> tuple[int | None, str | None]:
+    """The score and grade a stored row keeps: the page's (``applied``) when a sandbox
+    observation moved them, else the static scan's."""
+    eff = applied.get("behavioral_score_effect")
+    if isinstance(eff, dict) and eff.get("applied") and isinstance(
+            applied.get("trust_score"), int):
+        return applied["trust_score"], applied.get("grade") or grade
+    return data.get("trust_score"), grade
 
 
 PAGE_SNAPSHOT_FINDINGS = 8
@@ -1285,6 +1364,10 @@ def page_snapshot(data: dict) -> dict | None:
             "files_scanned": files if isinstance(files, int) and not isinstance(files, bool)
             else None,
             "is_mcp_server": bool(meta.get("is_mcp_server")),
+            # The scanned release, so a version added to the known-malicious list later
+            # is matched against the stored row (Browse, the tool page).
+            "package_version": str(data["package_version"])[:100]
+            if data.get("package_version") else None,
         }
     except Exception:  # noqa: BLE001
         logger.debug("page snapshot failed", exc_info=True)
@@ -1341,8 +1424,14 @@ async def _capture_community_scan(
         _full = repo
     else:  # github / openclaw
         _full = f"{owner}/{repo}"
-    _dec, _dec_reason = await _page_decision(data, (owner, repo)) if _score is not None \
-        else (None, None)
+    _dec, _dec_reason = None, None
+    if _score is not None:
+        # The answer, score and grade the tool's own page shows (a cached sandbox
+        # observation folded in), so Browse and the page never disagree.
+        _applied = await _page_applied(data, (owner, repo))
+        _d = _decide(_applied)
+        _dec, _dec_reason = _d.decision, _d.reason
+        _score, _grade = _stored_score_and_grade(data, _applied, _grade)
     values = dict(
         surface=surface,
         owner=owner,
@@ -3640,23 +3729,34 @@ async def _behavioral_peek(data: dict, coordinate: tuple[str, str] | None = None
         return _queued_block(None)
 
 
-async def _badge_view(scan_data: dict | None, score,
-                      coordinate: tuple[str, str] | None = None) -> tuple[str, bool]:
-    """(decision, certified_mark) for a badge / card / OG render, read from the same
-    applied data the result page shows (the cached sandbox block folded in). An API
-    response already carries both. No scan → decided from the bare score, never a mark
-    (fail closed)."""
+async def _served_view(scan_data: dict | None, score,
+                       coordinate: tuple[str, str] | None = None,
+                       ) -> tuple[str, bool, int | None]:
+    """(decision, certified_mark, score) for a badge / card / OG render, read from the
+    same applied data the result page shows (the cached sandbox block folded into the
+    score, as the scan API signs it). An API response already carries all three. No
+    scan → decided from the bare score, never a mark (fail closed)."""
     if not isinstance(scan_data, dict):
-        return _badge_decision(None, score), False
+        return _badge_decision(None, score), False, score
     d = scan_data.get("decision")
     mark = scan_data.get("certified_mark")
     if isinstance(d, str) and d and isinstance(mark, bool):
-        return d, mark
+        return d, mark, score
     block = await _behavioral_peek(scan_data, coordinate)
     applied = _apply_behavioral_score(scan_data, block) if block else dict(scan_data)
     marked = {**applied, "behavioral": block}
     dec = _decide(marked)
-    return dec.decision, _certified_mark(marked, dec)
+    served = applied.get("trust_score")
+    if score is None or not isinstance(served, int) or isinstance(served, bool):
+        served = score
+    return dec.decision, _certified_mark(marked, dec), served
+
+
+async def _badge_view(scan_data: dict | None, score,
+                      coordinate: tuple[str, str] | None = None) -> tuple[str, bool]:
+    """(decision, certified_mark) of ``_served_view``."""
+    d, mark, _ = await _served_view(scan_data, score, coordinate)
+    return d, mark
 
 
 async def _mark_for_cached(scan_data: dict | None,
@@ -3931,7 +4031,11 @@ async def scan_badge(
 
     # The DISPLAY gate (certified_mark via _badge_view): the mark shows only on a final
     # Safe to connect with the full conjunctive gate, never on an entity composite.
-    decision, certified = await _badge_view(scan_data, score, (owner, repo))
+    decision, certified, served = await _served_view(scan_data, score, (owner, repo))
+    if not composite:
+        # The page's number: the cached sandbox observation folded in (chromadb read 22
+        # on its badge and Browse, 12 on its page).
+        score = served
     if composite or score is None:
         certified = False
 
@@ -4022,7 +4126,9 @@ async def scan_card(
             except Exception:
                 score = None
 
-    decision, mark = await _badge_view(scan_data, score, (owner, repo))
+    decision, mark, served = await _served_view(scan_data, score, (owner, repo))
+    if not composite:
+        score = served  # the page's number (cached sandbox folded in)
     cert = bool(mark and not composite and score is not None)
     not_checked = len(_coverage_gap_notes(scan_data or {}))
     if not is_pkg:

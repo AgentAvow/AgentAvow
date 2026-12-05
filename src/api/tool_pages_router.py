@@ -207,6 +207,9 @@ class ToolPage:
     sibling_line: str = ""
     # The skill page a skill-led repo page links (its lead reason names that skill).
     skill_link: str = ""
+    # On a skill-led repo page: the top findings of its skills (critical and high first),
+    # so the findings shown include what the leading answer rests on.
+    skill_items: list[dict] = field(default_factory=list)
     # A sandbox surface whose cached sandbox state can't be read: the stored answer may
     # not be the one the React page shows (it folds in the sandbox run).
     sandbox_unknown: bool = False
@@ -296,8 +299,33 @@ def _answer_for(row: Any) -> Answer | None:
     return Answer(d.decision, d.reason, d.final)
 
 
+def _known_malicious_answer(row: Any) -> tuple[str, str] | None:
+    """Do not connect when the row's stored version is on our known-malicious list
+    (``known_malicious.listed_answer``); None otherwise. The cached scan, when the page
+    reads one, has the list applied already (``public_scan_router._get_cached``)."""
+    from src.scanner import known_malicious
+
+    surface = (getattr(row, "surface", None) or "").lower()
+    if surface not in known_malicious.PACKAGE_SURFACES:
+        return None
+    if not known_malicious.is_listed_name(surface, row.repo):
+        return None
+    # Only a loaded snapshot: a deferred column must never lazy-load in async code.
+    snap = (getattr(row, "__dict__", None) or {}).get("page_snapshot")
+    version = snap.get("package_version") if isinstance(snap, dict) else None
+    return known_malicious.listed_answer(surface, row.repo, version)
+
+
 async def _community_row(db: AsyncSession, coord: Coord) -> Any:
     from src.models import CommunityScan
+
+    async def _first_row(q: Any, coord: Coord) -> Any:
+        q = q.order_by(CommunityScan.last_scanned_at.desc()).limit(1)
+        try:
+            return (await db.execute(q)).scalars().first()
+        except Exception:  # noqa: BLE001 — a DB error reads as "not stored"
+            logger.warning("tool page lookup failed for %s", coord.path, exc_info=True)
+            return None
 
     q = (select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
          .where(CommunityScan.surface == coord.surface))
@@ -305,19 +333,22 @@ async def _community_row(db: AsyncSession, coord: Coord) -> Any:
         q = q.where(func.lower(CommunityScan.owner) == coord.owner.lower(),
                     func.lower(CommunityScan.repo) == coord.repo.lower())
     elif coord.surface == "pypi":
-        # Rows are stored under the PEP 503 name (_capture_community_scan;
-        # scripts/merge_pypi_spellings.py moved the older ones), so this stays an
-        # equality on the indexed (surface, owner, repo) key.
-        q = q.where(CommunityScan.owner == coord.owner,
-                    CommunityScan.repo == canonical_package_name("pypi", coord.repo))
+        # Rows are stored under the PEP 503 name (_capture_community_scan), so this is an
+        # equality on the indexed (surface, owner, repo) key. A row stored under another
+        # spelling before that (until scripts/merge_pypi_spellings.py has run) is found
+        # by the fallback below, as the cache read falls back to an old-spelling key.
+        canon = canonical_package_name("pypi", coord.repo)
+        q = q.where(CommunityScan.owner == coord.owner, CommunityScan.repo == canon)
+        row = await _first_row(q, coord)
+        if row is not None:
+            return row
+        q = (select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
+             .where(CommunityScan.surface == "pypi", CommunityScan.owner == coord.owner,
+                    func.lower(func.regexp_replace(CommunityScan.repo, "[-_.]+", "-", "g"))
+                    == canon))
     else:
         q = q.where(CommunityScan.owner == coord.owner, CommunityScan.repo == coord.repo)
-    q = q.order_by(CommunityScan.last_scanned_at.desc()).limit(1)
-    try:
-        return (await db.execute(q)).scalars().first()
-    except Exception:  # noqa: BLE001 — a DB error reads as "not stored"
-        logger.warning("tool page lookup failed for %s", coord.path, exc_info=True)
-        return None
+    return await _first_row(q, coord)
 
 
 def _corpus_row(coord: Coord) -> Any:
@@ -410,8 +441,11 @@ _CACHE_SKEW = timedelta(hours=1)
 
 async def _page_from_row(row: Any, coord: Coord, *, with_snapshot: bool = True) -> ToolPage:
     # The row's own casing is the page's canonical URL (/check/ACME/TOOL -> acme/tool).
-    coord = Coord(coord.surface, row.owner, row.repo)
+    coord = Coord(coord.surface, row.owner, canonical_package_name(coord.surface, row.repo))
     answer = _answer_for(row)
+    listed = _known_malicious_answer(row)
+    if listed is not None:
+        answer = Answer(listed[0], listed[1], True)
     score = row.trust_score
     data = await cached_scan(coord)
     when = _parse_when((data or {}).get("scanned_at"))
@@ -545,7 +579,9 @@ async def _confirmed_dnc(db: AsyncSession, keys: list[str]) -> dict[str, str | N
 
 
 def _coord_of(row: Any) -> Coord:
-    return Coord((row.surface or "github").lower(), row.owner, row.repo)
+    surface = (row.surface or "github").lower()
+    # A PyPI page lives at its PEP 503 URL, also for a row stored under another spelling.
+    return Coord(surface, row.owner, canonical_package_name(surface, row.repo))
 
 
 _index_lock: tuple[Any, asyncio.Lock] | None = None
@@ -777,6 +813,8 @@ def _finding_html(i: dict) -> str:
     note = ""
     if i.get("shipped") is False:
         note = " <span class=\"sub\">(test or example code, scored at a fraction)</span>"
+    elif _is_dependency(i):
+        note = " <span class=\"sub\">(in a dependency)</span>"
     return f'<li class="finding"><span class="sev">{sev}</span>{name}{where}{note}</li>'
 
 
@@ -807,8 +845,63 @@ async def _apply_skill_collection(page: ToolPage, other: Coord) -> None:
         page.score = line["trust_score"]
         page.sibling, page.sibling_line = own, "The repository itself"
         page.skill_link = skill.coord.path
+        page.skill_items = await _skill_top_items(coord.owner, coord.repo)
         return
     page.sibling, page.sibling_line = skill, "Its skill"
+
+
+_SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+SKILL_FINDINGS = 5
+
+
+async def _skill_top_items(owner: str, repo: str) -> list[dict]:
+    """The skill collection's top findings (cache-only), critical and high first, each
+    with its skill file and line, never a snippet (``page_snapshot``'s fields)."""
+    from src.api.public_scan_router import _skill_collection_data, page_snapshot
+
+    try:
+        coll = await _skill_collection_data(owner, repo)
+        if not isinstance(coll, dict):
+            return []
+        f = coll.get("findings") if isinstance(coll.get("findings"), dict) else {}
+        items = sorted((i for i in (f.get("items") or []) if isinstance(i, dict)),
+                       key=lambda i: _SEV_RANK.get(str(i.get("severity") or "").lower(), 9))
+        snap = page_snapshot({"findings": {"items": items}}) or {}
+        return list(snap.get("items") or [])[:SKILL_FINDINGS]
+    except Exception:  # noqa: BLE001 — the page stands without them
+        logger.debug("skill findings lookup failed for %s/%s", owner, repo, exc_info=True)
+        return []
+
+
+def _counts_html(page: ToolPage, items: list[dict]) -> str:
+    """The count line above the findings. The headline critical / high counts are the
+    tool's OWN shipped code; dependency advisories are counted apart, so a list of high
+    dependency findings never sits under "0 high" unexplained (docker nginx, 12-05)."""
+    total = page.findings_count
+    if not total:
+        return ""
+    own = []
+    if page.critical is not None:
+        own.append(f"{page.critical} critical")
+    if page.high is not None:
+        own.append(f"{page.high} high")
+    parts = []
+    if own:
+        parts.append(f"In its own code: {', '.join(own)} (what ships, not tests or "
+                     "examples).")
+    dep = [i for i in items if _is_dependency(i)]
+    dep_ch = sum(1 for i in dep
+                 if str(i.get("severity") or "").lower() in ("critical", "high"))
+    if dep_ch:
+        parts.append(f"{dep_ch} of the critical or high findings below "
+                     f"{'is' if dep_ch == 1 else 'are'} in dependencies it uses, "
+                     "not in its own code.")
+    parts.append(f"{total:,} finding{'' if total == 1 else 's'} in all.")
+    return f"<p>{_esc(' '.join(parts))}</p>"
+
+
+def _is_dependency(i: dict) -> bool:
+    return str(i.get("category") or "").lower() == "dependency"
 
 
 def _sibling_html(page: ToolPage) -> str:
@@ -862,17 +955,17 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
 
     items = (snap.get("items") or [])[:TOP_FINDINGS]
     total = page.findings_count
-    parts.append("<h2>Top findings</h2>")
-    counts = []
-    if page.critical is not None:
-        counts.append(f"{page.critical} critical")
-    if page.high is not None:
-        counts.append(f"{page.high} high")
-    if total is not None:
-        counts.append(f"{total} in all")
-    if counts and total:
-        parts.append(f"<p>{_esc(', '.join(counts))} (critical and high count what ships, "
-                     "not tests or examples).</p>")
+    if page.skill_items:
+        # The skill's answer leads: show what it rests on, then the repo's own list.
+        parts.append("<h2>Top findings in its skills</h2>")
+        parts.append("<ul>" + "".join(_finding_html(i) for i in page.skill_items)
+                     + "</ul>")
+        if page.skill_link:
+            parts.append(f'<p><a href="{_esc(page.skill_link)}">Every finding in its '
+                         "skills</a></p>")
+    parts.append("<h2>The repository's own findings</h2>" if page.skill_link
+                 else "<h2>Top findings</h2>")
+    parts.append(_counts_html(page, items))
     if items:
         parts.append("<ul>" + "".join(_finding_html(i) for i in items) + "</ul>")
     elif total == 0:
@@ -990,14 +1083,16 @@ async def _respond(db: AsyncSession, coord: Coord | None, path: str) -> HTMLResp
 
 
 # --- routes ----------------------------------------------------------------------------
+# GET and HEAD: link checkers and some unfurlers send HEAD first, and a 405 read as a
+# broken tool page (site audit 2026-12-05). The server sends HEAD the GET's headers only.
 
-@router.get("/repo/{owner}/{repo}", include_in_schema=False)
+@router.api_route("/repo/{owner}/{repo}", methods=["GET", "HEAD"], include_in_schema=False)
 async def repo_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
     """/check/<owner>/<repo> for crawlers, from the stored result."""
     return await _respond(db, Coord("github", owner, repo), f"/check/{owner}/{repo}")
 
 
-@router.get("/pkg/{surface}/{name:path}", include_in_schema=False)
+@router.api_route("/pkg/{surface}/{name:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def package_page(surface: str, name: str, request: Request,
                        db: AsyncSession = Depends(get_db)) -> Response:
     """/check/pkg/<registry>/<name> for crawlers, from the stored result."""
@@ -1014,13 +1109,13 @@ async def package_page(surface: str, name: str, request: Request,
     return await _respond(db, coord, f"/check/pkg/{surface}/{name}")
 
 
-@router.get("/skill/{owner}/{repo}", include_in_schema=False)
+@router.api_route("/skill/{owner}/{repo}", methods=["GET", "HEAD"], include_in_schema=False)
 async def skill_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
     """/check/skill/<owner>/<repo> for crawlers, from the stored result."""
     return await _respond(db, Coord("openclaw", owner, repo), f"/check/skill/{owner}/{repo}")
 
 
-@router.get("/mcp", include_in_schema=False)
+@router.api_route("/mcp", methods=["GET", "HEAD"], include_in_schema=False)
 async def mcp_page(endpoint: str = Query("", max_length=2048),
                    db: AsyncSession = Depends(get_db)) -> HTMLResponse:
     """/check/mcp?endpoint=<url> for crawlers, from the stored result."""
