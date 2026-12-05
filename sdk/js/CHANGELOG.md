@@ -4,6 +4,7 @@
 
 - Listing metadata only, no code change. The npm description says it is a CLI that checks whether a tool is safe to connect; `repository` and `bugs` now link the npm page to GitHub; keywords add security, scanner, MCP, agent-skill, Claude Code and Codex terms and drop `agentgraph`.
 - The User-Agent / `clientInfo` version now reads 0.4.5.
+- `gate`: reads the API's new `effective_decision` / `effective_reason` (the worse of a GitHub repo's own answer and its skill collection's). Unsigned, so it only tightens: `do_not_connect` blocks with the reason naming the skill, `review` routes through `onReview`; it never loosens a signed `decision`. New optional `Grade` fields `effectiveDecision` / `effectiveReason` (a Grade built without them still works); an older API response without the fields behaves as before.
 
 ## 0.4.4 (unreleased; prepared 2026-11-19)
 

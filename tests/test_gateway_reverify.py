@@ -272,4 +272,8 @@ async def test_re_verify_does_not_trigger_fresh_scan(client):
         )
 
     assert resp.status_code == 200
-    assert get_cached_mock.await_count == 1
+    # One read of the repo's cached scan; the only other reads are the cache-only skill
+    # collection lookup (PR #560: the effective answer), never a scan.
+    calls = [c.args for c in get_cached_mock.await_args_list]
+    assert calls.count(("owner", "r")) == 1
+    assert all(a == ("owner", "r") or a[0] == "skill" for a in calls)

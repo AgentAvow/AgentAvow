@@ -139,3 +139,65 @@ async def test_stats_drops_the_letter_scale(client):
     assert "grade_scale" not in body
     assert "by_grade" not in body["metrics"]
     assert body["docs"].endswith("/docs/gate-on-the-grade")
+
+
+# ── a skill collection worse than its repo (PR #560: the worse answer leads) ───────
+
+_DNC_LINE = {"trust_score": 30, "decision": "do_not_connect", "decision_final": True,
+             "decision_reason": "one critical finding in its code: key",
+             "worst_skill": "skills/bad", "lead_reason": "its skill bad: one critical "
+             "finding in its code: key"}
+
+
+@pytest.mark.asyncio
+async def test_check_denies_a_safe_repo_with_a_do_not_connect_collection(client):
+    """The scan response's effective_decision is what the gateway acts on."""
+    result = _scan_result(92, "trusted", "safe", "nothing found in 50 files")
+    result.effective_decision = "do_not_connect"
+    result.effective_reason = _DNC_LINE["lead_reason"]
+    body = (await _check(client, result)).json()
+    assert body["allowed"] is False
+    assert body["decision_reason"] == "Do not connect: its skill bad: one critical finding " \
+        "in its code: key"
+    assert body["scan_decision"]["decision"] == "safe"  # the repo's own, unchanged
+    assert body["scan_decision"]["effective_decision"] == "do_not_connect"
+
+
+@pytest.mark.asyncio
+async def test_check_old_result_without_effective_fields_reads_decision(client):
+    body = (await _check(client, _scan_result(92, "trusted", "safe"))).json()
+    assert body["allowed"] is True
+    assert body["scan_decision"]["effective_decision"] == "safe"
+
+
+@pytest.mark.asyncio
+async def test_check_end_to_end_public_scan_sets_effective(client):
+    """Through the real public_scan wrapper: the repo scan is Safe, the cached skill
+    collection is Do not connect, so the gateway denies."""
+    from src.api import public_scan_router as psr
+    repo = _scan_result(92, "trusted", "safe")
+    resp = psr.PublicScanResponse.model_construct(
+        **{**{k: getattr(repo, k) for k in ("trust_score", "trust_tier", "category_scores",
+                                             "decision", "decision_final",
+                                             "decision_reason")},
+           "recommended_limits": repo.recommended_limits, "skill_collection": None,
+           "effective_decision": None, "effective_reason": None})
+    with patch.object(psr, "_public_scan_repo", new=AsyncMock(return_value=resp)), \
+            patch.object(psr, "skill_collection_line",
+                         new=AsyncMock(return_value=dict(_DNC_LINE))):
+        r = await client.post(CHECK_URL, json={"repo": "o/r"})
+    body = r.json()
+    assert body["allowed"] is False
+    assert body["scan_decision"]["effective_decision"] == "do_not_connect"
+
+
+@pytest.mark.asyncio
+async def test_re_verify_denies_a_safe_repo_with_a_do_not_connect_collection(client):
+    with patch("src.api.public_scan_router._get_cached",
+               new=AsyncMock(return_value=_cached(92, "trusted"))), \
+            patch("src.api.public_scan_router.skill_collection_line",
+                  new=AsyncMock(return_value=dict(_DNC_LINE))):
+        body = (await client.post(RE_VERIFY_URL, json={"repo": "o/r"})).json()
+    assert body["verified"] is False
+    assert body["decision"] == "do_not_connect"
+    assert "its skill bad" in body["reason"]

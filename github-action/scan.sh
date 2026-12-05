@@ -65,20 +65,23 @@ else TIER="Blocked"; fi
 PHRASE_SAFE="Safe to connect"
 PHRASE_REVIEW="Review before you connect"
 PHRASE_DO_NOT_CONNECT="Do not connect"
-# The API's decision (src/scanner/verdict.decide); an older response without it falls
-# back to the same rule over the counts it does carry.
+# The answer to gate on: `effective_decision` (the worse of the repo's own answer and
+# its skill collection's, PR #560) when present, else the API's decision
+# (src/scanner/verdict.decide); an older response without either falls back to the
+# same rule over the counts it does carry.
 DECISION=$(jq -r '
+  .effective_decision //
   .decision //
   (if (.findings.critical // 0) > 0 then "do_not_connect"
    elif (.findings.high // 0) > 0 then "review"
    elif (.trust_score // 0) < 51 then "review"
    else "safe" end)
 ' /tmp/ag_scan.json)
-DECISION_REASON=$(jq -r '.decision_reason // ""' /tmp/ag_scan.json)
+DECISION_REASON=$(jq -r '.effective_reason // .decision_reason // ""' /tmp/ag_scan.json)
 DECISION_FINAL=$(jq -r 'if .decision_final == false then "false" else "true" end' /tmp/ag_scan.json)
 # The Certified MARK (eligible AND Safe AND final AND score >= 81 AND not thin), never the
 # raw provenance gate; an older response without the field shows no mark (fail closed).
-CERTIFIED=$(jq -r 'if .certified_mark == true then "true" else "false" end' /tmp/ag_scan.json)
+CERTIFIED=$(jq -r 'if .certified_mark == true and ((.effective_decision // .decision) == (.decision // .effective_decision)) then "true" else "false" end' /tmp/ag_scan.json)
 case "${DECISION}" in
   safe) PHRASE="${PHRASE_SAFE}" ;;
   do_not_connect) PHRASE="${PHRASE_DO_NOT_CONNECT}" ;;

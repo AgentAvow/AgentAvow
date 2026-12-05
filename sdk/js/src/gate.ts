@@ -342,6 +342,10 @@ export interface Grade {
   /** True when `apiDecision` came from the signed payload (then it is authoritative
    *  for the finding counts; policy triggers still apply). */
   decisionSigned: boolean;
+  /** The API's `effective_decision` (unsigned, tighten-only): the worse of the repo's
+   *  own answer and its skill collection's. Absent on older responses. */
+  effectiveDecision?: string | null;
+  effectiveReason?: string | null;
   verdict: string | null;
   /** Adoption score when the response carries one (never a verdict input). */
   adoption: number | null;
@@ -538,6 +542,8 @@ export function gradeFromResponse(server: string, data: Dict): Grade {
     jws: typeof data.jws === 'string' ? data.jws : null, fetchedAt: Date.now(), error: null,
     scannedAt: typeof data.scanned_at === 'string' ? data.scanned_at : null,
     apiDecision, decisionSigned: false, verdict: typeof data.verdict === 'string' ? data.verdict : null,
+    effectiveDecision: DECISIONS.includes(String(data.effective_decision)) ? String(data.effective_decision) : null,
+    effectiveReason: typeof data.effective_reason === 'string' ? data.effective_reason : null,
     adoption: typeof adoptionRaw === 'number' ? adoptionRaw : null,
     certified: certifiedOf(data),
     maliciousDeps: maliciousOf(data.supply_chain, items),
@@ -842,6 +848,10 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
   if (criticalAdvisory) hits.push(criticalAdvisory);
   const tierOnly = hits.length === 1 && hits[0]?.startsWith('the blocked tier');
   if (grade.apiDecision === 'do_not_connect') hits.push('AgentAvow says do not connect');
+  else if (grade.effectiveDecision === 'do_not_connect') {
+    // The repo is a skill collection whose skill's answer is worse (unsigned: tightens only).
+    hits.push(`AgentAvow says do not connect${grade.effectiveReason ? ` (${grade.effectiveReason})` : ''}`);
+  }
   if (hits.length) {
     d.decision = 'do_not_connect';
     d.allowed = false;
@@ -868,6 +878,9 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
   } else if (grade.apiDecision === 'review') {
     d.outcome = 'finding';
     d.reason = `AgentAvow: review ${what}: AgentAvow labels it review (graded ${scoreText(grade)}). ${report}`;
+  } else if (grade.effectiveDecision === 'review') {
+    d.outcome = 'finding';
+    d.reason = `AgentAvow: review ${what}: ${grade.effectiveReason ?? 'its skills say review'} (repo graded ${scoreText(grade)}). ${report}`;
   } else {
     d.decision = 'safe';
     d.allowed = true;

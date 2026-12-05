@@ -10,7 +10,7 @@ collection's (a NULL is never counted as a change).
 Which repos are collections lives only in the Redis scan cache (``surface_detail.
 collection`` on the cached skill result), so this reads Redis as well as Postgres; a
 plain SQL count cannot tell a collection from a single-skill repo. Read-only: Redis
-SCAN / GET, and a Postgres transaction set READ ONLY.
+SCAN / GET (keys ``ag:cache:public_scan[_stale]:skill/<owner>/<repo>``), and a Postgres transaction set READ ONLY.
 
 Run it as a one-off container of the backend image (never ``docker exec`` into the
 running backend), e.g.:
@@ -28,15 +28,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-PREFIXES = ("public_scan:skill/", "public_scan_stale:skill/")
+
+def _prefixes() -> tuple[str, ...]:
+    """The Redis key prefixes of the cached skill results, as ``src.cache`` writes them
+    (``ag:cache:`` + ``public_scan:`` / ``public_scan_stale:`` + ``skill/``)."""
+    from src.api.public_scan_router import _CACHE_PREFIX, _STALE_CACHE_PREFIX
+    from src.cache import _PREFIX
+
+    return tuple(f"{_PREFIX}{p}skill/" for p in (_CACHE_PREFIX, _STALE_CACHE_PREFIX))
 
 
 def collection_coords(keys: Iterable[str]) -> list[tuple[str, str]]:
     """``(owner, repo)`` for every cached skill key naming a whole repo (not one skill
     inside it), de-duplicated case-insensitively (the first casing seen wins)."""
     seen: dict[str, tuple[str, str]] = {}
+    prefixes = _prefixes()
     for k in keys:
-        for p in PREFIXES:
+        for p in prefixes:
             if k.startswith(p):
                 parts = k[len(p):].split("/")
                 if len(parts) == 2 and all(parts):
@@ -84,7 +92,7 @@ async def _main() -> int:
     setup_logging()
     r = get_redis()
     keys: list[str] = []
-    for p in PREFIXES:
+    for p in _prefixes():
         async for k in r.scan_iter(match=f"{p}*", count=500):
             keys.append(k.decode() if isinstance(k, bytes) else k)
     pairs = []

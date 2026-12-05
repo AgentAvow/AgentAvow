@@ -174,7 +174,7 @@ export const DECISION_SEVERITY: Readonly<Record<DecisionValue, number>> = { safe
  * `worse_decision` in src/scanner/verdict.py: a skill collection's answer leads its
  * repo's when `worseDecision(repo, skill) !== repo` (owner decision 2026-12-04). */
 export function worseDecision(a: string | null | undefined, b: string | null | undefined): string | null | undefined {
-  const sev = (v: string | null | undefined) => (v && v in DECISION_SEVERITY ? DECISION_SEVERITY[v as DecisionValue] : 0)
+  const sev = (v: string | null | undefined) => (v && Object.hasOwn(DECISION_SEVERITY, v) ? DECISION_SEVERITY[v as DecisionValue] : 0)
   return sev(b) > sev(a) ? b : a
 }
 

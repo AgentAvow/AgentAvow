@@ -67,6 +67,11 @@ class PreflightResponse(BaseModel):
     decision: str = "review"
     decision_final: bool = True
     decision_reason: str = ""
+    # The answer to gate on (unsigned, additive): the worse of ``decision`` (the repo's
+    # own, which ``signed`` covers) and its skill collection's (PR #560). Equal to
+    # ``decision`` when the repo is not a graded skill collection.
+    effective_decision: str | None = None
+    effective_reason: str | None = None
     # None when a live server needs sign-in before it lists tools (``scanned`` False).
     trust_score: int | None
     trust_tier: str
@@ -131,12 +136,15 @@ def _build_preflight(
     target: str, surface: str, data: dict, auth: dict | None, cached: bool,
     plugin: dict | None = None,
     mark: bool | None = None,
+    skill_line: dict | None = None,
 ) -> PreflightResponse:
     report = evaluate_gates(data, surface=surface, auth=auth, plugin=plugin)
     subject_full = f"mcp:{target}" if surface == "mcp" else target
     jws = _sign(subject_full, data)
+    from src.api.public_scan_router import effective_of
     from src.scanner.verdict import certified_mark, decide
     dec = decide(data)
+    eff, eff_reason = effective_of(dec.decision, dec.reason, skill_line)
     return PreflightResponse(
         target=target,
         surface=surface,
@@ -145,12 +153,15 @@ def _build_preflight(
         decision=dec.decision,
         decision_final=dec.final,
         decision_reason=dec.reason,
+        effective_decision=eff,
+        effective_reason=eff_reason,
         trust_score=int(data.get("trust_score") or 0),
         trust_tier=str(data.get("trust_tier") or ""),
         grade=str(data.get("grade") or ""),
         # The Certified MARK (display rule), not the raw provenance gate. ``mark`` is the
         # result page's own mark (sandbox state folded in) when the caller knows it.
-        certified=certified_mark(data, dec) and (mark is None or mark),
+        # Never beside a worse skill answer: the mark belongs to the leading subject.
+        certified=certified_mark(data, dec) and (mark is None or mark) and eff == dec.decision,
         gates=[Gate(**g) for g in report["gates"]],
         summary=report["summary"],
         signed={
@@ -265,7 +276,8 @@ async def preflight_repo(
                     owner, repo, await get_github_token(), plugin, pkey)
             return _build_preflight(full, "repo", cached["data"], None, cached=True,
                                     plugin=cached_plugin,
-                                    mark=await _repo_page_mark(cached["data"], owner, repo))
+                                    mark=await _repo_page_mark(cached["data"], owner, repo),
+                                    skill_line=await _skill_line(owner, repo))
 
     if request is not None:
         from src.api.rate_limit import enforce_fresh_scan_limit
@@ -286,7 +298,17 @@ async def preflight_repo(
     await _cache_set(key, {"data": data})
     plugin_report = await _plugin_report(owner, repo, token, plugin, pkey)
     return _build_preflight(full, "repo", data, None, cached=False, plugin=plugin_report,
-                            mark=await _repo_page_mark(data, owner, repo))
+                            mark=await _repo_page_mark(data, owner, repo),
+                            skill_line=await _skill_line(owner, repo))
+
+
+async def _skill_line(owner: str, repo: str) -> dict | None:
+    """The repo's cached skill-collection line (cache-only), or None."""
+    try:
+        from src.api.public_scan_router import skill_collection_line
+        return await skill_collection_line(owner, repo)
+    except Exception:  # noqa: BLE001 — the repo's own answer stands
+        return None
 
 
 async def _repo_page_mark(data: dict, owner: str, repo: str) -> bool:
@@ -395,8 +417,20 @@ async def registry_snippet(owner: str, repo: str):
         await _cache_set(key, {"data": data})
 
     meta = _registry_meta(f"github:{full}", full, data)
+    from src.api.public_scan_router import effective_of
+    from src.scanner.verdict import decide
+    dec = decide(data)
+    eff, eff_reason = effective_of(dec.decision, dec.reason, await _skill_line(owner, repo))
+    if eff != dec.decision:
+        # A worse skill answer leads: no Certified claim beside it (the signed proof
+        # below still covers the repo's own scan, unchanged).
+        meta["_meta"][_META_KEY]["com.agentavow/trust"]["credentialSubject"]["certified"] = False
     return {
         "server_json_meta": meta,
+        # The answer to gate on (unsigned): the worse of the repo's own and its skill
+        # collection's (PR #560).
+        "effective_decision": eff,
+        "effective_reason": eff_reason,
         "snippet": json.dumps(meta, indent=2),
         "note": "Merge this _meta block into your server.json. The attestation JWS is "
                 "self-verifying: recompute the score offline and check the EdDSA signature "

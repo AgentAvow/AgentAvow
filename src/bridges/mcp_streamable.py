@@ -267,6 +267,8 @@ class ScanStillChecking(httpx.TimeoutException):  # noqa: N818 (a timeout, by de
     """The API answered 202: a first scan is still running in the background. A
     TimeoutException so every existing "taking longer, ask again" path handles it."""
 
+    body: dict | None = None  # the 202 body (it may carry ``skill_collection``)
+
 
 async def _get(path: str, params: dict | None = None) -> dict:
     # Above the API's ~90s scan budget (so we receive its graceful 503 rather than
@@ -277,7 +279,12 @@ async def _get(path: str, params: dict | None = None) -> dict:
         if resp.status_code == 202:
             # A 202 body is {state: checking, ...}, never a result: reading it as one
             # would show an empty grade.
-            raise ScanStillChecking("still checking", request=resp.request)
+            exc = ScanStillChecking("still checking", request=resp.request)
+            try:
+                exc.body = resp.json()  # may carry skill_collection (PR #560)
+            except ValueError:
+                exc.body = None
+            raise exc
         return resp.json()
 
 
@@ -1685,29 +1692,32 @@ def _text(s: str) -> list[types.TextContent]:
     return [types.TextContent(type="text", text=s)]
 
 
-def _skill_collection_text(data: object, owner: str, repo: str) -> str:
-    """The skill line for a repo that is a graded collection of agent skills, appended to
-    the scan_repo card text only (no schema or structuredContent change; never on the
-    ChatGPT surface, whose published app pins the response bytes). Option A
-    (owner decision 2026-12-04): when the skill's answer is worse than the repo's, it
-    is named first; otherwise the repo's answer leads and the skill's follows."""
+def _skill_collection_text(data: object, owner: str, repo: str) -> tuple[str, bool]:
+    """The skill line for a repo that is a graded collection of agent skills, and
+    whether it goes FIRST: in the scan_repo card text only (no schema, description or
+    structuredContent change; never on the ChatGPT surface, whose published app pins
+    the response bytes). Option A (owner decision 2026-12-04): when the skill's answer
+    is worse than the repo's it leads ("Do not connect: its skill ..."), ahead of the
+    repo's own answer; otherwise the repo's answer leads and "Its skill: ..." follows.
+    ``data`` may be a 202 body (no repo answer yet): the skill line then leads."""
     if not isinstance(data, dict) or not isinstance(data.get("skill_collection"), dict):
-        return ""
+        return "", False
     if _SURFACE.get() == "chatgpt":
-        return ""  # the published ChatGPT app's response bytes stay unchanged
-    from src.api.public_scan_router import skill_leads
+        return "", False  # the published ChatGPT app's response bytes stay unchanged
+    from src.api.public_scan_router import skill_lead_reason, skill_leads
     from src.trust_tiers import verdict_phrase
 
     line = data["skill_collection"]
     if line.get("trust_score") is None or not line.get("decision"):
-        return ""
+        return "", False
     url = f"https://agentavow.com/check/skill/{owner}/{repo}"
-    skill = f"{verdict_phrase(line['decision'])} · trust score {line['trust_score']}/100"
+    phrase = verdict_phrase(line["decision"])
     if skill_leads(data.get("decision"), line):
-        return (f"This repo is a collection of agent skills, and its skill's answer is "
-                f"worse: {skill}, {line.get('lead_reason') or ''}. "
-                f"The answer above is the repository's own code scan. Skills: {url}")
-    return f"Its skill: {skill} ({url})"
+        reason = line.get("lead_reason") or skill_lead_reason(line)
+        return (f"{phrase}: {reason} (its skills' trust score {line['trust_score']}/100, "
+                f"{url}). This repo is a collection of agent skills; its skill's answer "
+                f"is worse than the repository's own, so it leads.", True)
+    return f"Its skill: {phrase} · trust score {line['trust_score']}/100 ({url})", False
 
 
 def _card_text(s: str) -> list[types.TextContent]:
@@ -2772,9 +2782,12 @@ async def _run_tool(
             rp = f"/check/{owner}/{repo}"
             api = f"/api/v1/public/scan/{owner}/{repo}"
             block = _scan_block(data, "connect", rp, f"{owner}/{repo}", adoption)
-            line = _skill_collection_text(data, owner, repo)
+            line, first = _skill_collection_text(data, owner, repo)
+            # A worse skill answer leads the text; else the skill line follows the repo's.
+            text = (line + "\n\n" + block) if line and first else (
+                block + ("\n\n" + line if line else ""))
             card, struct = (
-                _card_text(block + ("\n\n" + line if line else "")),
+                _card_text(text),
                 _scan_struct(data, f"{owner}/{repo}", "github", rp, api, adoption),
             )
             if rescan:
@@ -2949,10 +2962,20 @@ async def _run_tool(
                 f"Badge image: {badge}\nFull report: {report}"
             )
         return _text(f"Unknown tool: {name}")
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
         await _bump_error("timeout")
-        return _text("That scan is taking longer than usual (large target). AgentAvow caps and "
-                     "caches scans — try again in a moment and it should come back quickly.")
+        msg = ("That scan is taking longer than usual (large target). AgentAvow caps and "
+               "caches scans — try again in a moment and it should come back quickly.")
+        if name == "scan_repo" and isinstance(getattr(exc, "body", None), dict):
+            # A repo still being checked whose skill collection is cached: its answer
+            # leads meanwhile (free text only; empty on ChatGPT).
+            o, _s, r = str((arguments or {}).get("repo") or "").strip("/").partition("/")
+            owner = str((arguments or {}).get("owner") or "").strip() or o
+            repo_name = r if not (arguments or {}).get("owner") else o
+            line, _first = _skill_collection_text(exc.body, owner, repo_name)
+            if line and owner and repo_name:
+                msg = line + "\n\n" + msg
+        return _text(msg)
     except httpx.HTTPStatusError as e:
         code = e.response.status_code
         await _bump_error({404: "not_found", 503: "still_scanning",

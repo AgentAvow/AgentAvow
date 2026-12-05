@@ -11056,6 +11056,28 @@
             "title": "Directory Ready",
             "type": "boolean"
           },
+          "effective_decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Decision"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Reason"
+          },
           "gates": {
             "items": {
               "$ref": "#/components/schemas/Gate"
@@ -12174,6 +12196,28 @@
               }
             ],
             "title": "Deprecation"
+          },
+          "effective_decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Decision"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Reason"
           },
           "entity_trust": {
             "anyOf": [

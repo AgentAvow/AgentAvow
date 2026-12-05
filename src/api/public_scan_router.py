@@ -263,6 +263,13 @@ class PublicScanResponse(BaseModel):
     # A repo that is a collection of agent skills: the collection's own answer (its
     # worst skill). The worse of it and the repo's answer above leads on the site.
     skill_collection: dict | None = None
+    # The answer a gate should act on (unsigned, additive): the worse of ``decision``
+    # (the repo's own, which the signed attestation covers) and its skill collection's
+    # (``verdict.worse_decision``, owner decision 2026-12-04). Equal to ``decision`` for
+    # a repo that is not a graded skill collection. Clients read this when present,
+    # else ``decision``.
+    effective_decision: str | None = None
+    effective_reason: str | None = None
     tool_drift: dict | None = None  # digest diff vs the previous scan (rug-pull signal)
     jws: str  # Signed attestation (EdDSA, RFC 7515)
     algorithm: str = "EdDSA"
@@ -3133,12 +3140,16 @@ async def public_scan(
         if line is not None and resp.status_code == 202:
             body = json.loads(resp.body)
             body["skill_collection"] = line
+            body["effective_decision"], body["effective_reason"] = effective_of(
+                None, None, line)
             headers = {k: v for k, v in resp.headers.items()
                        if k.lower() not in ("content-length", "content-type")}
             return JSONResponse(status_code=202, content=body, headers=headers)
         return resp
     if line is not None:
         resp.skill_collection = line
+    resp.effective_decision, resp.effective_reason = effective_of(
+        resp.decision, resp.decision_reason, line)
     return resp
 
 
@@ -3656,6 +3667,43 @@ async def skill_collection_line(owner: str, repo: str) -> dict | None:
     return line
 
 
+async def cached_collection_repos(full_names: list[str]) -> set[str]:
+    """The lower-case ``owner/repo`` names among ``full_names`` that have a cached
+    multi-skill collection result (fresh or stale skill cache). One Redis MGET per 500
+    keys, so Browse can find collections with no skill row listed; empty on any Redis
+    failure. Cache-only."""
+    from src.cache import _PREFIX
+    from src.redis_client import get_redis
+
+    names = sorted({n.lower(): n for n in full_names
+                    if n and n.count("/") == 1 and all(n.split("/"))}.items())
+    if not names:
+        return set()
+    out: set[str] = set()
+    try:
+        r = get_redis()
+        for i in range(0, len(names), 250):
+            chunk = names[i:i + 250]
+            keys = [f"{_PREFIX}{p}skill/{orig}" for _low, orig in chunk
+                    for p in (_CACHE_PREFIX, _STALE_CACHE_PREFIX)]
+            vals = await r.mget(keys)
+            for j, (low, _orig) in enumerate(chunk):
+                for raw in vals[2 * j:2 * j + 2]:
+                    if raw is None:
+                        continue
+                    try:
+                        data = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(data, dict) and (data.get("surface_detail") or {}).get(
+                            "collection"):
+                        out.add(low)
+                        break
+    except Exception:  # noqa: BLE001 — the repo rows stand as they are
+        logger.debug("cached collection lookup failed", exc_info=True)
+    return out
+
+
 def skill_leads(repo_decision: str | None, line: dict | None) -> bool:
     """Option A (owner decision 2026-12-04): a skill collection's answer leads its
     repo's only when it is worse (``verdict.worse_decision``); a tie keeps the repo."""
@@ -3671,6 +3719,27 @@ def skill_lead_reason(line: dict) -> str:
     name = str(line.get("worst_skill") or "").rstrip("/").rsplit("/", 1)[-1]
     reason = line.get("decision_reason") or ""
     return f"its skill {name}: {reason}" if name else f"one of its skills: {reason}"
+
+
+def effective_of(decision: str | None, reason: str | None,
+                 line: dict | None) -> tuple[str | None, str | None]:
+    """(effective_decision, effective_reason): the collection's answer and the reason
+    naming its skill when it is worse than ``decision`` (``skill_leads``), else the
+    repo's own. The one rule every gate reads."""
+    if skill_leads(decision, line):
+        return line["decision"], line.get("lead_reason") or skill_lead_reason(line)
+    return decision, reason
+
+
+async def effective_answer(owner: str, repo: str, decision: str | None,
+                           reason: str | None) -> tuple[str | None, str | None]:
+    """``effective_of`` with the cached collection line looked up (cache-only)."""
+    try:
+        line = await skill_collection_line(owner, repo)
+    except Exception:  # noqa: BLE001 — the repo's answer stands
+        logger.debug("effective answer lookup failed for %s/%s", owner, repo, exc_info=True)
+        line = None
+    return effective_of(decision, reason, line)
 
 
 async def skill_lead_over(owner: str, repo: str, repo_decision: str | None) -> dict | None:

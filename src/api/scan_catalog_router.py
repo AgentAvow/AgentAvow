@@ -1553,7 +1553,9 @@ def stale_corpus_targets(
     return [(k, *t) for _a, k, t in picked]
 
 
-async def _repo_leads_skill_collections(rows: list[CatalogRow]) -> list[CatalogRow]:
+async def _repo_leads_skill_collections(
+    rows: list[CatalogRow], *, drop_skill_rows: bool = True,
+) -> list[CatalogRow]:
     """A repo graded as a collection of agent skills is ONE tool in Browse: its plain
     GitHub row. Its lead answer is the WORSE of the repo's own stored answer and the
     collection's (``public_scan_router.skill_leads``, owner decision 2026-12-04, option
@@ -1561,31 +1563,39 @@ async def _repo_leads_skill_collections(rows: list[CatalogRow]) -> list[CatalogR
     as ``other_answer``. When the skill leads, the row's answer, reason (naming the
     skill), score and critical / high counts are the skill's, so the decision and
     severity filters and the answer mix match it; Certified never shows beside it.
-    The skill row for that repo is dropped. Only repos with a cached collection result
-    are touched (cache-only, no scans); a repo listed only as a skill keeps its row."""
-    # Only repos listed BOTH as a skill and as a plain repo need a look (a handful);
-    # the OpenClaw corpus alone is thousands of rows and must not cost a cache read each.
-    github_names = {(r.full_name or "").lower() for r in rows if r.surface == "github"}
-    skill_rows = {(r.full_name or "").lower(): r for r in rows
-                  if r.surface == "openclaw" and (r.full_name or "").lower() in github_names}
-    if not skill_rows:
+    The skill row for that repo is dropped (``drop_skill_rows``; the community tab keeps
+    every scan). A repo whose collection is cached but has no skill row listed is found
+    through the skill cache (``cached_collection_repos``, one MGET). Cache-only, no
+    scans; a repo listed only as a skill keeps its row."""
+    github_rows = {(r.full_name or "").lower(): r for r in rows if r.surface == "github"}
+    if not github_rows:
         return rows
     from src.api.public_scan_router import (
+        cached_collection_repos,
         skill_collection_line,
         skill_lead_reason,
         skill_leads,
     )
 
+    # Repos listed both as a skill and as a plain repo, plus repos whose skill cache
+    # holds a multi-skill result (the same helper the badge reads through).
+    skill_rows = {(r.full_name or "").lower(): r for r in rows
+                  if r.surface == "openclaw" and (r.full_name or "").lower() in github_rows}
+    candidates = set(skill_rows) | await cached_collection_repos(
+        [r.full_name or "" for k, r in github_rows.items() if k not in skill_rows])
     lines: dict[str, tuple[dict, str]] = {}  # lower full_name -> (line, skill page)
-    for key, srow in skill_rows.items():
-        if "/" not in key:
+    for key in sorted(candidates):
+        if key.count("/") != 1:
             continue
-        owner, repo = (srow.full_name or "").split("/", 1)
+        src_row = skill_rows.get(key) or github_rows[key]
+        owner, repo = (src_row.full_name or "").split("/", 1)
         # The one rule every surface uses (a graded multi-skill collection only).
         line = await skill_collection_line(owner, repo)
         if line is None or line.get("trust_score") is None:
             continue
-        lines[key] = (line, srow.page_path or f"/check/skill/{owner}/{repo}")
+        srow = skill_rows.get(key)
+        lines[key] = (line, (srow.page_path if srow else None)
+                      or f"/check/skill/{owner}/{repo}")
     if not lines:
         return rows
     out: list[CatalogRow] = []
@@ -1595,6 +1605,8 @@ async def _repo_leads_skill_collections(rows: list[CatalogRow]) -> list[CatalogR
             out.append(r)
             continue
         if r.surface == "openclaw":
+            if not drop_skill_rows:
+                out.append(r)
             continue
         if r.surface != "github":
             out.append(r)
@@ -1672,7 +1684,9 @@ async def _catalog_view(
 
     filtered = rows
     if surface == "community":
-        filtered = community  # the 'community' tab = every on-demand scan, any surface
+        # The 'community' tab = every on-demand scan, any surface; a skill collection's
+        # repo row leads with the worse answer there too (its skill scan stays listed).
+        filtered = await _repo_leads_skill_collections(community, drop_skill_rows=False)
     elif surface:
         filtered = [r for r in filtered if r.surface == surface]
     else:

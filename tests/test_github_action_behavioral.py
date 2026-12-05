@@ -227,3 +227,22 @@ def test_scan_call_sends_the_agentavow_action_user_agent(tmp_path):
     assert args[i + 1].startswith("agentavow-action/")
     assert args[i + 1] != "agentavow-action/"
     assert any(a.startswith("https://agentavow.com/") for a in args)
+
+
+def test_fail_on_reads_effective_decision(tmp_path):
+    """A Safe repo whose skill collection is Do not connect (PR #560): the API's
+    effective_decision is the answer the Action gates on; decision stays the repo's."""
+    resp = {"trust_score": 92, "trust_tier": "trusted", "scan_result": "clean",
+            "decision": "safe", "decision_reason": "nothing found in 40 files",
+            "effective_decision": "do_not_connect",
+            "effective_reason": "its skill bad: one critical finding in its code: key",
+            "certified_mark": True,
+            "findings": {"critical": 0, "high": 0, "medium": 0, "total": 0, "items": []}}
+    p = _run(tmp_path, resp, FAIL_ON="do_not_connect")
+    assert p.returncode == 1, p.stdout
+    assert "its skill bad" in p.stdout
+    summary = (tmp_path / "summary.md").read_text()
+    assert "### Do not connect" in summary and "Certified" not in summary.split("\n")[0]
+    # The same response without the new fields (an older API) still passes as Safe.
+    old = {k: v for k, v in resp.items() if not k.startswith("effective_")}
+    assert _run(tmp_path, old, FAIL_ON="do_not_connect").returncode == 0
