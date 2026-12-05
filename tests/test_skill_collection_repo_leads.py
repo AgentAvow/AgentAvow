@@ -545,13 +545,44 @@ async def test_browse_finds_a_cache_only_collection(monkeypatch):
     assert next(r for r in out if r.full_name == "other/repo").other_answer is None
 
 
+class _FakeRedis:
+    """An in-memory stand-in for the async Redis client (get / set / mget / delete), so
+    the cache-key tests run without services (the unit job, #412)."""
+
+    def __init__(self):
+        self.store: dict[str, str] = {}
+
+    async def get(self, k):
+        return self.store.get(k)
+
+    async def set(self, k, v, ex=None):
+        self.store[k] = v
+
+    async def mget(self, keys):
+        return [self.store.get(k) for k in keys]
+
+    async def delete(self, *keys):
+        for k in keys:
+            self.store.pop(k, None)
+
+
+@pytest.fixture
+def fake_redis(monkeypatch):
+    fake = _FakeRedis()
+    monkeypatch.setattr("src.redis_client.get_redis", lambda: fake)
+    return fake
+
+
 @pytest.mark.asyncio
-async def test_cached_collection_repos_reads_the_real_cache_keys():
+async def test_cached_collection_repos_reads_the_real_cache_keys(fake_redis):
     from src import cache
     await cache.set("public_scan:skill/CacheOnly/Coll", {"surface_detail": {"collection": True}})
     await cache.set("public_scan_stale:skill/stale/coll", {"surface_detail": {"collection": True}})
     await cache.set("public_scan:skill/single/skill", {"surface_detail": {"collection": False}})
     try:
+        # src.cache wrote the real keys (the ag:cache: prefix) that the MGET reads.
+        assert "ag:cache:public_scan:skill/CacheOnly/Coll" in fake_redis.store
+        assert "ag:cache:public_scan_stale:skill/stale/coll" in fake_redis.store
         got = await psr.cached_collection_repos(
             ["CacheOnly/Coll", "stale/coll", "single/skill", "none/here", "bad"])
     finally:
@@ -562,7 +593,8 @@ async def test_cached_collection_repos_reads_the_real_cache_keys():
 
 
 @pytest.mark.asyncio
-async def test_collection_lookup_is_case_insensitive_for_badge_and_browse(monkeypatch):
+async def test_collection_lookup_is_case_insensitive_for_badge_and_browse(monkeypatch,
+                                                                         fake_redis):
     """A skill scan cached under the lower-case name is found for a row or badge that
     uses GitHub's own casing, through the same keys in both places."""
     from src import cache
