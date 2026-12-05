@@ -2509,6 +2509,11 @@ interface SkillCollectionLead {
   report_url?: string
 }
 
+/** PEP 503 normal form of a PyPI name (a port of src/package_names.pypi_canonical). */
+function pypiCanonical(name: string): string {
+  return name.trim().replace(/[-_.]+/g, '-').toLowerCase()
+}
+
 export default function RebrandCheck() {
   const params = useParams()
   const location = useLocation()
@@ -2549,7 +2554,12 @@ export default function RebrandCheck() {
   if (params.surface) {
     const name = params['*'] || ''
     if (!name) return <Hero />
-    return <PackageResult surface={params.surface.toLowerCase()} name={name} version={pinnedVersion} />
+    const surface = params.surface.toLowerCase()
+    // One page per PyPI project (PEP 503): typing_extensions opens typing-extensions,
+    // as the server's crawler page and the API do (src/package_names.py).
+    const canon = surface === 'pypi' ? pypiCanonical(name) : name
+    if (canon !== name) return <Navigate replace to={`${rp(`/rebrand/check/pkg/pypi/${canon}`)}${location.search}`} />
+    return <PackageResult surface={surface} name={name} version={pinnedVersion} />
   }
   // A /check/{surface}/{name} URL where the "owner" is actually a package registry
   // (npm/pypi/…) is a package coordinate, not a GitHub repo — render the native package

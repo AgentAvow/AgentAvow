@@ -35,6 +35,7 @@ from src.api.rate_limit import (
 from src.config import settings
 from src.database import get_db
 from src.install_activity import install_activity
+from src.package_names import canonical_package_name
 from src.scanner.behavioral import slots as _behavioral_slots
 from src.scanner.categories import (
     DETECTION_CATEGORIES,
@@ -386,11 +387,28 @@ def _with_known_malicious(owner: str, repo: str, data: object) -> object:
     return known_malicious.apply_to_result(data, owner, name)
 
 
+def _cache_keys(owner: str, repo: str) -> list[str]:
+    """The cache names to read for a coordinate, in order. A PyPI package is keyed by
+    its PEP 503 name (``src/package_names.py``); entries written under another spelling
+    before that are still read, so a cache-only route (verdict.json, a badge) does not
+    miss or cold-scan while they live (7 days)."""
+    if owner != "pypi":
+        return [repo]
+    return list(dict.fromkeys((canonical_package_name("pypi", repo), repo)))
+
+
+async def _cache_read(prefix: str, owner: str, repo: str) -> dict | None:
+    from src import cache
+    for key in _cache_keys(owner, repo):
+        data = await cache.get(f"{prefix}{owner}/{key}")
+        if data is not None:
+            return data
+    return None
+
+
 async def _get_cached(owner: str, repo: str) -> dict | None:
     """Check Redis cache for a previous scan result (known-malicious list applied)."""
-    from src import cache
-    return _with_known_malicious(owner, repo,
-                                 await cache.get(f"{_CACHE_PREFIX}{owner}/{repo}"))
+    return _with_known_malicious(owner, repo, await _cache_read(_CACHE_PREFIX, owner, repo))
 
 
 async def _set_cached(owner: str, repo: str, data: dict) -> None:
@@ -400,6 +418,7 @@ async def _set_cached(owner: str, repo: str, data: dict) -> None:
     is too low to run a fresh scan — a last-known-good grade beats erroring.
     """
     from src import cache
+    repo = _cache_keys(owner, repo)[0]
     await cache.set(f"{_CACHE_PREFIX}{owner}/{repo}", data, ttl=_CACHE_TTL)
     await cache.set(f"{_STALE_CACHE_PREFIX}{owner}/{repo}", data, ttl=_STALE_CACHE_TTL)
 
@@ -407,9 +426,8 @@ async def _set_cached(owner: str, repo: str, data: dict) -> None:
 async def _get_stale_cached(owner: str, repo: str) -> dict | None:
     """Read the long-lived stale scan copy (for graceful degradation), with the
     known-malicious list applied."""
-    from src import cache
     return _with_known_malicious(owner, repo,
-                                 await cache.get(f"{_STALE_CACHE_PREFIX}{owner}/{repo}"))
+                                 await _cache_read(_STALE_CACHE_PREFIX, owner, repo))
 
 
 async def _cached_scan_response(
@@ -1383,6 +1401,8 @@ async def _capture_community_scan(
         if _score is not None else None
     )
     surface = (surface or "github").lower()
+    # One stored row per PyPI project, whatever spelling the scan was asked with.
+    repo = canonical_package_name(surface, repo)
     if surface in ("github", "openclaw"):
         # GitHub owner/repo names are case-insensitive: reuse an existing row's casing
         # so "Chris221/x" and "chris221/x" update one row instead of making two.
@@ -2491,9 +2511,13 @@ async def scan_package_endpoint(
     if surface == "huggingface" and name.count("/") != 1:
         raise HTTPException(400, "Hugging Face coordinate must be 'org/model'")
 
+    # The signed subject is the coordinate exactly as the caller spelled it (a gate
+    # compares the two). Only the keys are PEP 503 for PyPI: typing_extensions and
+    # typing-extensions share one cache entry, one stored row and one answer
+    # (_cache_keys, _capture_community_scan).
     full = f"{surface}:{name}" + (f"@{version}" if version else "")
     cache_owner = surface
-    cache_repo = _package_cache_repo(surface, name, version)
+    cache_repo = _package_cache_repo(surface, canonical_package_name(surface, name), version)
 
     async def _signed_response(data: dict, *, cached: bool) -> PublicScanResponse:
         """Sandbox block first, so a signed observation can be folded into the score
@@ -4602,7 +4626,7 @@ async def scan_checks(
     watchers = await db.scalar(
         select(safunc.count()).select_from(ToolWatch).where(
             ToolWatch.owner == owner,
-            ToolWatch.repo == repo,
+            ToolWatch.repo == canonical_package_name(owner, repo),
             ToolWatch.active.is_(True),
         )
     ) or 0

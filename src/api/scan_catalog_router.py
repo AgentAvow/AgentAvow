@@ -390,7 +390,9 @@ def page_path_for(
 
     s = (surface or "").lower()
     if s in _PKG_SURFACES and name:
-        return f"/check/pkg/{s}/{name}"
+        # One page per PyPI project (PEP 503): two spellings are one row in Browse.
+        from src.package_names import canonical_package_name
+        return f"/check/pkg/{s}/{canonical_package_name(s, name)}"
     if s == "openclaw" and full_name and "/" in full_name:
         return f"/check/skill/{full_name}"
     if s == "mcp":

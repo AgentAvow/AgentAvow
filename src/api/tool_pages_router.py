@@ -41,8 +41,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
-from fastapi import APIRouter, Depends, Query
-from fastapi.responses import HTMLResponse, Response
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,6 +52,7 @@ from src.api import page_meta
 from src.api.rate_limit import rate_limit_reads
 from src.config import settings
 from src.database import get_db
+from src.package_names import canonical_package_name
 
 logger = logging.getLogger(__name__)
 
@@ -318,19 +319,36 @@ def _known_malicious_answer(row: Any) -> tuple[str, str] | None:
 async def _community_row(db: AsyncSession, coord: Coord) -> Any:
     from src.models import CommunityScan
 
+    async def _first_row(q: Any, coord: Coord) -> Any:
+        q = q.order_by(CommunityScan.last_scanned_at.desc()).limit(1)
+        try:
+            return (await db.execute(q)).scalars().first()
+        except Exception:  # noqa: BLE001 — a DB error reads as "not stored"
+            logger.warning("tool page lookup failed for %s", coord.path, exc_info=True)
+            return None
+
     q = (select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
          .where(CommunityScan.surface == coord.surface))
     if coord.surface in ("github", "openclaw"):
         q = q.where(func.lower(CommunityScan.owner) == coord.owner.lower(),
                     func.lower(CommunityScan.repo) == coord.repo.lower())
+    elif coord.surface == "pypi":
+        # Rows are stored under the PEP 503 name (_capture_community_scan), so this is an
+        # equality on the indexed (surface, owner, repo) key. A row stored under another
+        # spelling before that (until scripts/merge_pypi_spellings.py has run) is found
+        # by the fallback below, as the cache read falls back to an old-spelling key.
+        canon = canonical_package_name("pypi", coord.repo)
+        q = q.where(CommunityScan.owner == coord.owner, CommunityScan.repo == canon)
+        row = await _first_row(q, coord)
+        if row is not None:
+            return row
+        q = (select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
+             .where(CommunityScan.surface == "pypi", CommunityScan.owner == coord.owner,
+                    func.lower(func.regexp_replace(CommunityScan.repo, "[-_.]+", "-", "g"))
+                    == canon))
     else:
         q = q.where(CommunityScan.owner == coord.owner, CommunityScan.repo == coord.repo)
-    q = q.order_by(CommunityScan.last_scanned_at.desc()).limit(1)
-    try:
-        return (await db.execute(q)).scalars().first()
-    except Exception:  # noqa: BLE001 — a DB error reads as "not stored"
-        logger.warning("tool page lookup failed for %s", coord.path, exc_info=True)
-        return None
+    return await _first_row(q, coord)
 
 
 def _corpus_row(coord: Coord) -> Any:
@@ -423,7 +441,7 @@ _CACHE_SKEW = timedelta(hours=1)
 
 async def _page_from_row(row: Any, coord: Coord, *, with_snapshot: bool = True) -> ToolPage:
     # The row's own casing is the page's canonical URL (/check/ACME/TOOL -> acme/tool).
-    coord = Coord(coord.surface, row.owner, row.repo)
+    coord = Coord(coord.surface, row.owner, canonical_package_name(coord.surface, row.repo))
     answer = _answer_for(row)
     listed = _known_malicious_answer(row)
     if listed is not None:
@@ -561,7 +579,9 @@ async def _confirmed_dnc(db: AsyncSession, keys: list[str]) -> dict[str, str | N
 
 
 def _coord_of(row: Any) -> Coord:
-    return Coord((row.surface or "github").lower(), row.owner, row.repo)
+    surface = (row.surface or "github").lower()
+    # A PyPI page lives at its PEP 503 URL, also for a row stored under another spelling.
+    return Coord(surface, row.owner, canonical_package_name(surface, row.repo))
 
 
 _index_lock: tuple[Any, asyncio.Lock] | None = None
@@ -1073,11 +1093,18 @@ async def repo_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -
 
 
 @router.api_route("/pkg/{surface}/{name:path}", methods=["GET", "HEAD"], include_in_schema=False)
-async def package_page(surface: str, name: str,
-                       db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+async def package_page(surface: str, name: str, request: Request,
+                       db: AsyncSession = Depends(get_db)) -> Response:
     """/check/pkg/<registry>/<name> for crawlers, from the stored result."""
     s = (surface or "").lower()
     n = (name or "").strip("/")
+    canon = canonical_package_name(s, n)
+    if s == "pypi" and n and canon != n:
+        # One page per PyPI project (PEP 503): other spellings redirect to it.
+        qs = f"?{request.url.query}" if request.url.query else ""  # keeps ?version=
+        return RedirectResponse(f"/check/pkg/pypi/{canon}{qs}",
+                                status_code=301,
+                                headers={"Cache-Control": "public, max-age=86400"})
     coord = Coord(s, s, n) if s in _PKG_SURFACES and n else None
     return await _respond(db, coord, f"/check/pkg/{surface}/{name}")
 
