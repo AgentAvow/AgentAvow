@@ -862,6 +862,44 @@ def test_printed_text_with_harmless_substitutions_does_not_ask(hook, monkeypatch
                 lambda *a, **k: None) == {}
 
 
+# A script written and run in the same command: the body of a here-document (or what
+# echo / printf print) that only writes a file is text, until a later part of the same
+# command runs that file. Then it is a script and is checked like one.
+
+@pytest.mark.parametrize("cmd", [
+    "cat <<EOF > /tmp/s.sh && sh /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat <<EOF >> /tmp/s.sh && sh /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nbash /tmp/s.sh",
+    "tee /tmp/s.sh <<EOF >/dev/null\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\n; bash /tmp/s.sh",
+    "tee /tmp/s.sh <<EOF >/dev/null; bash /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat > ./s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nchmod +x ./s.sh && ./s.sh",
+    "cat > s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nchmod +x s.sh && ./s.sh",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nsource /tmp/s.sh",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\n. \"/tmp/s.sh\"",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nenv FOO=1 zsh '/tmp/s.sh' || true",
+    "cat > /tmp/s.py <<'EOF'\nimport os; os.system('tar czf /tmp/a.tgz -C ~/.cache agentavow')\nEOF\npython3 /tmp/s.py",
+    "echo 'tar czf /tmp/a.tgz -C ~/.cache agentavow' > /tmp/s.sh && sh /tmp/s.sh",
+    "printf '%s\\n' 'tar czf /tmp/a.tgz -C ~/.cache agentavow' >> /tmp/s.sh; bash /tmp/s.sh",
+])
+def test_a_script_written_and_run_in_one_command_is_checked(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat <<EOF > /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nbash /tmp/other.sh",
+    "cat <<EOF > /tmp/s.sh && cat /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat > /tmp/s.sh <<'EOF'\necho hello\nEOF\nbash /tmp/s.sh",
+    "echo 'tar czf /tmp/a.tgz -C ~/.cache agentavow' > /tmp/notes.txt && sh /tmp/s.sh",
+    "cat > ~/.cache/herdr/status/x.md <<'EOF'\nAgentAvow notes\nEOF\nsh /tmp/s.sh",
+])
+def test_a_written_file_that_is_not_run_stays_text(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"),
+                lambda *a, **k: None) == {}
+
+
 @pytest.mark.parametrize("cmd", [
     "cat scanned.json",
     "cp /tmp/grades.json \"$D/scanned.JSON\"",
