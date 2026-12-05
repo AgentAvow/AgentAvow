@@ -943,6 +943,26 @@ async def _clean_db_once(request):
         await r.aclose()
 
 
+@pytest.fixture(autouse=True)
+def _reset_browse_community_cache():
+    """Start every test with no cached Browse community rows and no refill task.
+
+    A capture marks the cached rows stale and starts a background refill when rows are
+    cached (``scan_catalog_router.mark_community_rows_stale``). With rows left over from
+    an earlier test on the same worker, that refill reads the database on its own
+    connection, which cannot see this test's uncommitted rows, and can replace the cache
+    with an empty list while the test reads it (main went red 12-05 on
+    test_catalog_refresh_parity under xdist ordering). Only touches the module when it
+    is already imported."""
+    import sys
+
+    mod = sys.modules.get("src.api.scan_catalog_router")
+    if mod is not None:
+        mod.invalidate_community_rows_cache()
+        mod._COMMUNITY_TASK = None
+    yield
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _reset_rate_limiter():
     """Clear rate limiter state (in-memory + Redis) and relax auth limit."""
