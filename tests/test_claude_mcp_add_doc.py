@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 from src.api import docs_content_router as docs
+from tests._sitemap_pages import pages_sitemap_text
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = (ROOT / "web/src/rebrand/docs/claude-mcp-add.md").read_text()
@@ -46,5 +47,5 @@ def test_has_a_check_before_you_add_section_and_no_directory_link() -> None:
 def test_linked_from_claude_code_page_sitemap_and_llms_txt() -> None:
     page = (ROOT / "web/src/rebrand/pages/ClaudeCode.tsx").read_text()
     assert "rp('/rebrand/docs/claude-mcp-add')" in page
-    assert f"<loc>{URL}</loc>" in (ROOT / "web/public/sitemap.xml").read_text()
+    assert f"<loc>{URL}</loc>" in pages_sitemap_text()
     assert f"]({URL})" in (ROOT / "web/public/llms.txt").read_text()

@@ -10,9 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from tests._sitemap_pages import pages_sitemap_text
+
 ROOT = Path(__file__).resolve().parent.parent
 NGINX = (ROOT / "nginx" / "nginx.conf").read_text()
-SITEMAP = (ROOT / "web" / "public" / "sitemap.xml").read_text()
+SITEMAP = pages_sitemap_text()
 DOCS_ROUTER = (ROOT / "src" / "api" / "docs_content_router.py").read_text()
 
 # The agentavow.com server block (the agentgraph.co one redirects everything here).
@@ -190,14 +192,6 @@ def test_sitemap_spa_urls_render_a_real_page() -> None:
         and not _is_static_public(p)
     ]
     assert not missing
-
-
-def test_sitemap_every_url_has_a_lastmod() -> None:
-    urls = re.findall(r"<url>(.*?)</url>", SITEMAP, re.S)
-    assert urls
-    for u in urls:
-        m = re.search(r"<lastmod>(\d{4}-\d{2}-\d{2})</lastmod>", u)
-        assert m, u
 
 
 def test_sitemap_lists_both_reports_and_not_claim() -> None:

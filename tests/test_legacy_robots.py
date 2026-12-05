@@ -9,9 +9,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests._sitemap_pages import pages_sitemap_text
+
 ROOT = Path(__file__).resolve().parent.parent
 NGINX = (ROOT / "nginx" / "nginx.conf").read_text()
-SITEMAP = (ROOT / "web" / "public" / "sitemap.xml").read_text()
+SITEMAP = pages_sitemap_text()
 
 
 def _patterns() -> list[re.Pattern[str]]:

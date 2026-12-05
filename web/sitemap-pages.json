@@ -1,0 +1,225 @@
+{
+  "_about": "The pages sitemap (/sitemap-pages.xml). Each page's <lastmod> is the date of the last git commit that touched any of its source files, worked out at build time by web/scripts/sitemap.mjs (prerender) and by scripts/indexnow_ping.py (deploy). Paths are from the repo root.",
+  "site": "https://agentavow.com",
+  "pages": [
+    {
+      "path": "/",
+      "sources": [
+        "web/src/rebrand/pages/Home.tsx"
+      ]
+    },
+    {
+      "path": "/check",
+      "sources": [
+        "web/src/rebrand/pages/Check.tsx"
+      ]
+    },
+    {
+      "path": "/browse",
+      "sources": [
+        "web/src/rebrand/pages/Browse.tsx"
+      ]
+    },
+    {
+      "path": "/index",
+      "sources": [
+        "web/src/rebrand/pages/TrustIndex.tsx"
+      ]
+    },
+    {
+      "path": "/how-it-works",
+      "sources": [
+        "web/src/rebrand/pages/HowItWorks.tsx"
+      ]
+    },
+    {
+      "path": "/for-developers",
+      "sources": [
+        "web/src/rebrand/pages/ForDevelopers.tsx"
+      ]
+    },
+    {
+      "path": "/get",
+      "sources": [
+        "web/src/rebrand/pages/Get.tsx"
+      ]
+    },
+    {
+      "path": "/claude-code",
+      "sources": [
+        "web/src/rebrand/pages/ClaudeCode.tsx"
+      ]
+    },
+    {
+      "path": "/codex",
+      "sources": [
+        "web/src/rebrand/pages/Codex.tsx"
+      ]
+    },
+    {
+      "path": "/teams",
+      "sources": [
+        "web/src/rebrand/pages/Teams.tsx"
+      ]
+    },
+    {
+      "path": "/certified",
+      "sources": [
+        "web/src/rebrand/pages/Certified.tsx"
+      ]
+    },
+    {
+      "path": "/preflight",
+      "sources": [
+        "web/src/rebrand/pages/Preflight.tsx"
+      ]
+    },
+    {
+      "path": "/sandbox",
+      "sources": [
+        "web/src/rebrand/pages/Sandbox.tsx"
+      ]
+    },
+    {
+      "path": "/docs",
+      "sources": [
+        "web/src/rebrand/pages/Docs.tsx",
+        "src/api/docs_content_router.py"
+      ]
+    },
+    {
+      "path": "/docs/how-grading-works",
+      "sources": [
+        "web/src/rebrand/docs/how-grading-works.md"
+      ]
+    },
+    {
+      "path": "/docs/gate-on-the-grade",
+      "sources": [
+        "web/src/rebrand/docs/gate-on-the-grade.md"
+      ]
+    },
+    {
+      "path": "/docs/check-guide",
+      "sources": [
+        "web/src/rebrand/docs/check-guide.md"
+      ]
+    },
+    {
+      "path": "/docs/behavioral-sandbox",
+      "sources": [
+        "web/src/rebrand/docs/behavioral-sandbox.md"
+      ]
+    },
+    {
+      "path": "/docs/run-locally",
+      "sources": [
+        "web/src/rebrand/docs/run-locally.md"
+      ]
+    },
+    {
+      "path": "/docs/trust-badges",
+      "sources": [
+        "web/src/rebrand/docs/trust-badges.md"
+      ]
+    },
+    {
+      "path": "/docs/verify-attestations",
+      "sources": [
+        "web/src/rebrand/docs/verify-attestations.md"
+      ]
+    },
+    {
+      "path": "/docs/erc8004-agents",
+      "sources": [
+        "web/src/rebrand/docs/erc8004-agents.md"
+      ]
+    },
+    {
+      "path": "/docs/mcp-connector",
+      "sources": [
+        "web/src/rebrand/docs/mcp-connector.md"
+      ]
+    },
+    {
+      "path": "/docs/auto-scan-claude-code",
+      "sources": [
+        "web/src/rebrand/docs/auto-scan-claude-code.md"
+      ]
+    },
+    {
+      "path": "/docs/claude-mcp-add",
+      "sources": [
+        "web/src/rebrand/docs/claude-mcp-add.md"
+      ]
+    },
+    {
+      "path": "/docs/codex",
+      "sources": [
+        "web/src/rebrand/docs/codex.md"
+      ]
+    },
+    {
+      "path": "/docs/codex-mcp-add",
+      "sources": [
+        "web/src/rebrand/docs/codex-mcp-add.md"
+      ]
+    },
+    {
+      "path": "/docs/x402",
+      "sources": [
+        "web/src/rebrand/docs/x402.md"
+      ]
+    },
+    {
+      "path": "/faq",
+      "sources": [
+        "web/src/rebrand/pages/FAQ.tsx"
+      ]
+    },
+    {
+      "path": "/research",
+      "sources": [
+        "web/src/rebrand/pages/Research.tsx"
+      ]
+    },
+    {
+      "path": "/state-of-agent-security-2026",
+      "sources": [
+        "web/src/rebrand/pages/StateOfAgentSecurity2026.tsx"
+      ]
+    },
+    {
+      "path": "/state-of-agent-security-q3-2026",
+      "sources": [
+        "web/src/rebrand/pages/StateOfAgentSecurityQ3.tsx"
+      ]
+    },
+    {
+      "path": "/legal/terms",
+      "sources": [
+        "web/src/rebrand/pages/Legal.tsx",
+        "src/api/legal_router.py"
+      ]
+    },
+    {
+      "path": "/legal/privacy",
+      "sources": [
+        "web/src/rebrand/pages/Legal.tsx",
+        "src/api/legal_router.py"
+      ]
+    },
+    {
+      "path": "/ext/trust-verdict/v1",
+      "sources": [
+        "web/public/ext/trust-verdict/v1/index.html"
+      ]
+    },
+    {
+      "path": "/state-of-agent-security-2026-v1.pdf",
+      "sources": [
+        "web/public/state-of-agent-security-2026-v1.pdf"
+      ]
+    }
+  ]
+}

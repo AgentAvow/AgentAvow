@@ -141,7 +141,7 @@ def test_read_sitemap_keeps_order_and_this_host_only():
 
 
 def test_real_sitemap_urls_all_go_in_the_payload():
-    urls = ix.read_sitemap((WEB / "public/sitemap.xml").read_text())
+    urls = ix.page_lastmods()
     assert len(urls) >= 18
     assert all(u.startswith("https://agentavow.com/") for u in urls)
 

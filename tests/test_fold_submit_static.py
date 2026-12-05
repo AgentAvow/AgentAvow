@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._sitemap_pages import pages_sitemap_text
+
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web" / "src" / "rebrand"
 NGINX = (ROOT / "nginx" / "nginx.conf").read_text()
 AVOW = NGINX[NGINX.index("server_name agentavow.com www.agentavow.com;\n        set $backend"):]
-SITEMAP = (ROOT / "web" / "public" / "sitemap.xml").read_text()
+SITEMAP = pages_sitemap_text()
 DEV = (WEB / "pages" / "ForDevelopers.tsx").read_text()
 FORM = (WEB / "components" / "ListToolForm.tsx").read_text()
 PARSE = (WEB / "lib" / "listCoordinate.ts").read_text()
