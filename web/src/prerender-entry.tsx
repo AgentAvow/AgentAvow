@@ -22,6 +22,7 @@ import ForDevelopers from './rebrand/pages/ForDevelopers'
 import Get from './rebrand/pages/Get'
 import Home from './rebrand/pages/Home'
 import HowItWorks from './rebrand/pages/HowItWorks'
+import McpServerSecurity from './rebrand/pages/McpServerSecurity'
 import Preflight from './rebrand/pages/Preflight'
 import Research from './rebrand/pages/Research'
 import Sandbox from './rebrand/pages/Sandbox'
@@ -53,6 +54,7 @@ const PAGES: Record<string, ReactNode> = {
   '/codex': <Codex />,
   '/get': <Get />,
   '/teams': <Teams />,
+  '/mcp-server-security': <McpServerSecurity />,
 }
 
 export const ROUTES = Object.keys(PAGES)
