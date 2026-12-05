@@ -357,6 +357,47 @@ async def test_scan_response_sets_effective_fields(repo_and_collection, monkeypa
     assert (out.effective_decision, out.effective_reason) == ("review", "r")
 
 
+@pytest.mark.asyncio
+async def test_verdict_json_carries_the_effective_answer(repo_and_collection, monkeypatch):
+    """verdict.json (site audit 2026-12-05, issue 3): the signed repo answer stays in
+    ``decision`` and the JWS; the answer to gate on is ``effective_decision``."""
+    import json
+
+    signed = []
+
+    def jws(payload):
+        signed.append(payload)
+        return "jws"
+    monkeypatch.setattr(psr, "_build_scan_payload", lambda *a, **k: {"score": 90})
+    monkeypatch.setattr(psr, "create_jws", jws)
+    body = json.loads((await psr.scan_verdict("acme", "skills", db=None)).body)
+    assert (body["decision"], body["effective_decision"]) == ("safe", "do_not_connect")
+    assert body["effective_reason"].startswith("its skill bad: ")
+    assert body["jws"] == "jws" and "effective" not in str(signed[0])  # unsigned
+    # no collection: the effective answer is the repo's own
+    repo_and_collection["coll"] = None
+    body = json.loads((await psr.scan_verdict("acme", "skills", db=None)).body)
+    assert (body["effective_decision"], body["effective_reason"]) == (
+        body["decision"], body["decision_reason"])
+    # a repo worse than its skills keeps its own answer
+    repo_and_collection["repo"], repo_and_collection["coll"] = dict(_BAD_REPO), dict(_COLL)
+    body = json.loads((await psr.scan_verdict("acme", "skills", db=None)).body)
+    assert body["effective_decision"] == body["decision"] == "do_not_connect"
+    assert body["effective_reason"] == body["decision_reason"]
+
+
+@pytest.mark.asyncio
+async def test_package_verdict_json_effective_is_its_own(repo_and_collection, monkeypatch):
+    import json
+
+    monkeypatch.setattr(psr, "_build_scan_payload", lambda *a, **k: {"score": 90})
+    monkeypatch.setattr(psr, "create_jws", lambda p: "jws")
+    lookup = AsyncMock(side_effect=AssertionError("no skill lookup for a package"))
+    monkeypatch.setattr(psr, "skill_collection_line", lookup)
+    body = json.loads((await psr.scan_verdict("npm", "chalk", db=None)).body)
+    assert body["effective_decision"] == body["decision"] == "safe"
+
+
 def test_preflight_effective_and_no_certified_beside_a_worse_skill(monkeypatch):
     from src.api import preflight_router as pr
     monkeypatch.setattr(pr, "_sign", lambda *a, **k: "jws")
