@@ -128,7 +128,7 @@ import time
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.52"
+__version__ = "0.1.53"
 
 CACHE = pathlib.Path.home() / ".cache" / "agentavow" / "scanned.json"
 META_KEY = "_agentavow"  # cache entry holding hook state; never a server name
@@ -884,6 +884,23 @@ def signed_scan(record: object) -> dict | None:
     return _VERIFIED[key]
 
 
+_DECISION_RANK = {"safe": 1, "review": 2, "do_not_connect": 3}
+
+
+def effective_answer(decision: str, reason: str, record: object) -> tuple[str, str]:
+    """(decision, reason) with the API's ``effective_decision`` / ``effective_reason``
+    applied: for a repo that holds agent skills, the worse of the repo's own answer and
+    its skills' answer (the reason then names the skill). Unsigned, so it only ever
+    tightens: it replaces ``decision`` only when that is a valid answer and the
+    effective one is worse. A looser, missing or unknown value leaves it as it is."""
+    eff = record.get("effective_decision") if isinstance(record, dict) else None
+    if (decision in _DECISION_RANK and isinstance(eff, str)
+            and _DECISION_RANK.get(eff, 0) > _DECISION_RANK[decision]):
+        why = record.get("effective_reason")
+        return eff, (why if isinstance(why, str) and why else reason)
+    return decision, reason
+
+
 def verified_view(record: object, now: float | None = None) -> dict | None:
     """The record with its decision, score, tier and (for an MCP server) tool digests
     taken from the verified attestation, plus ``signed_at`` (when it was signed). None
@@ -895,9 +912,11 @@ def verified_view(record: object, now: float | None = None) -> dict | None:
     if signed_at is None or signed_at > (time.time() if now is None else now) + _SIGNED_CLOCK_SKEW:
         return None
     view = dict(record)
-    decision = scan["decision"]
+    # The signed answer, tightened (never loosened) by the record's unsigned effective one.
+    decision, reason = effective_answer(scan["decision"], str(scan.get("decisionReason") or ""),
+                                        record)
     view.update(decision=decision,
-                decision_reason=str(scan.get("decisionReason") or ""),
+                decision_reason=reason,
                 decision_final=bool(scan.get("decisionFinal")),
                 verdict="safe" if decision == "safe" else "needs review",
                 tier=str(scan.get("trustTier") or ""),

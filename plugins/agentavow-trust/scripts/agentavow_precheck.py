@@ -84,7 +84,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.52"
+__version__ = "0.1.53"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -1391,11 +1391,12 @@ def _decision(data: dict, advisories: int, incident: bool) -> tuple[str, str, bo
     a critical sandbox finding or a malicious package; review on a high finding, an
     advisory for this version, deprecation, or a score under 51; safe otherwise,
     including little code with nothing found (the reason says so). Adoption is never
-    an input."""
+    an input. A repo that holds agent skills also carries ``effective_decision``
+    (see effective_answer), which can only make the API's answer stricter."""
     dec = data.get("decision")
     if dec in DECISION_PHRASES:
-        return (dec, str(data.get("decision_reason") or ""),
-                data.get("decision_final") is not False)
+        dec, why = effective_answer(dec, str(data.get("decision_reason") or ""), data)
+        return dec, why, data.get("decision_final") is not False
     score = int(data.get("trust_score") or 0)
     f = data.get("findings") if isinstance(data.get("findings"), dict) else {}
     items = [i for i in (f.get("items") or []) if isinstance(i, dict)]
@@ -1545,6 +1546,12 @@ def _verdict(data: dict) -> dict:
         "decision": decision,
         "decision_reason": decision_reason,
         "decision_final": decision_final,
+        # The API's unsigned, tighten-only answer for a repo with agent skills (the worse
+        # of the repo's and its skills'). Kept so a signed decision read back later is
+        # tightened the same way (effective_answer); None when absent or unknown.
+        "effective_decision": (data.get("effective_decision")
+                               if data.get("effective_decision") in _DECISIONS else None),
+        "effective_reason": str(data.get("effective_reason") or ""),
         # The API's machine-readable class of a Review that rests on coverage, not a
         # finding: "thin_coverage" (too little code to check), else "". The install check
         # shows that Review as a quiet note. Unsigned: it only ever changes wording, and
@@ -1587,11 +1594,12 @@ def _with_signed_decision(verdict: dict, target: dict) -> dict:
     scan = signed_scan({"id": target.get("id"), "jws": verdict.get("jws")})
     if scan is None:
         return verdict
-    decision = scan["decision"]
+    decision, reason = effective_answer(scan["decision"], str(scan.get("decisionReason") or ""),
+                                        verdict)
     out = dict(verdict, decision=decision, decision_final=bool(scan.get("decisionFinal")),
                verdict="safe" if decision == "safe" else "needs review")
     if decision != verdict.get("decision"):
-        out["decision_reason"] = str(scan.get("decisionReason") or "")
+        out["decision_reason"] = reason
         out["review_kind"] = ""  # the served class described another answer
     return out
 
@@ -2287,6 +2295,23 @@ def signed_scan(record: object) -> dict | None:
     return _VERIFIED[key]
 
 
+_DECISION_RANK = {"safe": 1, "review": 2, "do_not_connect": 3}
+
+
+def effective_answer(decision: str, reason: str, record: object) -> tuple[str, str]:
+    """(decision, reason) with the API's ``effective_decision`` / ``effective_reason``
+    applied: for a repo that holds agent skills, the worse of the repo's own answer and
+    its skills' answer (the reason then names the skill). Unsigned, so it only ever
+    tightens: it replaces ``decision`` only when that is a valid answer and the
+    effective one is worse. A looser, missing or unknown value leaves it as it is."""
+    eff = record.get("effective_decision") if isinstance(record, dict) else None
+    if (decision in _DECISION_RANK and isinstance(eff, str)
+            and _DECISION_RANK.get(eff, 0) > _DECISION_RANK[decision]):
+        why = record.get("effective_reason")
+        return eff, (why if isinstance(why, str) and why else reason)
+    return decision, reason
+
+
 def verified_view(record: object, now: float | None = None) -> dict | None:
     """The record with its decision, score, tier and (for an MCP server) tool digests
     taken from the verified attestation, plus ``signed_at`` (when it was signed). None
@@ -2298,9 +2323,11 @@ def verified_view(record: object, now: float | None = None) -> dict | None:
     if signed_at is None or signed_at > (time.time() if now is None else now) + _SIGNED_CLOCK_SKEW:
         return None
     view = dict(record)
-    decision = scan["decision"]
+    # The signed answer, tightened (never loosened) by the record's unsigned effective one.
+    decision, reason = effective_answer(scan["decision"], str(scan.get("decisionReason") or ""),
+                                        record)
     view.update(decision=decision,
-                decision_reason=str(scan.get("decisionReason") or ""),
+                decision_reason=reason,
                 decision_final=bool(scan.get("decisionFinal")),
                 verdict="safe" if decision == "safe" else "needs review",
                 tier=str(scan.get("trustTier") or ""),
