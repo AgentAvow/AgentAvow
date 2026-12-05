@@ -1685,6 +1685,31 @@ def _text(s: str) -> list[types.TextContent]:
     return [types.TextContent(type="text", text=s)]
 
 
+def _skill_collection_text(data: object, owner: str, repo: str) -> str:
+    """The skill line for a repo that is a graded collection of agent skills, appended to
+    the scan_repo card text only (no schema or structuredContent change; never on the
+    ChatGPT surface, whose published app pins the response bytes). Option A
+    (owner decision 2026-12-04): when the skill's answer is worse than the repo's, it
+    is named first; otherwise the repo's answer leads and the skill's follows."""
+    if not isinstance(data, dict) or not isinstance(data.get("skill_collection"), dict):
+        return ""
+    if _SURFACE.get() == "chatgpt":
+        return ""  # the published ChatGPT app's response bytes stay unchanged
+    from src.api.public_scan_router import skill_leads
+    from src.trust_tiers import verdict_phrase
+
+    line = data["skill_collection"]
+    if line.get("trust_score") is None or not line.get("decision"):
+        return ""
+    url = f"https://agentavow.com/check/skill/{owner}/{repo}"
+    skill = f"{verdict_phrase(line['decision'])} · trust score {line['trust_score']}/100"
+    if skill_leads(data.get("decision"), line):
+        return (f"This repo is a collection of agent skills, and its skill's answer is "
+                f"worse: {skill}, {line.get('lead_reason') or ''}. "
+                f"The answer above is the repository's own code scan. Skills: {url}")
+    return f"Its skill: {skill} ({url})"
+
+
 def _card_text(s: str) -> list[types.TextContent]:
     """A scan card marked audience=['user'] — a spec hint that this block is meant for
     the human (so a client MAY render it as-is rather than let the model paraphrase it).
@@ -2746,8 +2771,10 @@ async def _run_tool(
             adoption = await _adoption("github", owner, repo)
             rp = f"/check/{owner}/{repo}"
             api = f"/api/v1/public/scan/{owner}/{repo}"
+            block = _scan_block(data, "connect", rp, f"{owner}/{repo}", adoption)
+            line = _skill_collection_text(data, owner, repo)
             card, struct = (
-                _card_text(_scan_block(data, "connect", rp, f"{owner}/{repo}", adoption)),
+                _card_text(block + ("\n\n" + line if line else "")),
                 _scan_struct(data, f"{owner}/{repo}", "github", rp, api, adoption),
             )
             if rescan:

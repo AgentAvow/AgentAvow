@@ -11,6 +11,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -229,13 +230,94 @@ async def test_repo_page_leads_and_links_its_skill_answer(client, db):
                     snapshot=_snapshot([{**CRIT, "file_path": "SKILL.md", "line_number": 3}])))
     repo = await client.get("/api/v1/toolpages/repo/acme/tool")
     assert "Safe to connect · trust score 92/100" in repo.text
-    assert ('Its skill: <a href="/check/skill/acme/tool">Do not connect · trust score 10/100</a>'
-            in repo.text)
+    # Not a graded multi-skill collection (no cached collection result): no pair line,
+    # the same rule the React pages and Browse use (PR #560).
+    assert "Its skill" not in repo.text
     assert "x-robots-tag" not in repo.headers
     skill = await client.get("/api/v1/toolpages/skill/acme/tool")
     assert skill.status_code == 200
     assert "repo-page-leads" in skill.headers["x-tool-page-gate"]
+    assert "Its repository" not in skill.text
+
+
+def _collection(monkeypatch, score, decision_items, critical=0, high=0):
+    """A cached multi-skill collection result for acme/tool."""
+    data = {"trust_score": score,
+            "findings": {"critical": critical, "high": high, "medium": 0,
+                         "items": decision_items},
+            "metadata": {"files_scanned": 40},
+            "surface_detail": {"collection": True, "worst_skill": "skills/bad",
+                               "skills_total": 2, "skills": [{"path": "skills/bad"}] * 2}}
+
+    async def coll(owner, repo):
+        return dict(data) if f"{owner}/{repo}".lower() == "acme/tool" else None
+    monkeypatch.setattr("src.api.public_scan_router._skill_collection_data", coll)
+
+
+_SKILL_CRIT = [{**CRIT, "file_path": "skills/bad/SKILL.md", "line_number": 3}]
+
+
+@pytest.mark.asyncio
+async def test_collection_with_a_worse_skill_leads_the_repo_page(client, db, monkeypatch):
+    """Option A (owner 2026-12-04): the worse answer leads, its reason names the skill,
+    and the repository's own answer is the second line."""
+    _collection(monkeypatch, 10, _SKILL_CRIT, critical=1)
+    await _add(db, _row(snapshot=_snapshot()), _row("openclaw", score=10,
+                                                    decision="do_not_connect"))
+    repo = await client.get("/api/v1/toolpages/repo/acme/tool")
+    assert "Do not connect · trust score 10/100" in repo.text
+    assert "its skill bad: " in repo.text
+    assert "The repository itself: Safe to connect · trust score 92/100" in repo.text
+    assert '<a href="/check/skill/acme/tool">See its skills</a>' in repo.text
+    assert "Certified" not in re.search(r"<title>(.*?)</title>", repo.text).group(1)
+    skill = await client.get("/api/v1/toolpages/skill/acme/tool")
     assert 'Its repository: <a href="/check/acme/tool">' in skill.text
+
+
+@pytest.mark.asyncio
+async def test_collection_no_worse_than_the_repo_keeps_the_repo_lead(client, db,
+                                                                     monkeypatch):
+    _collection(monkeypatch, 88, [])  # a Safe collection: a tie keeps the repo
+    await _add(db, _row(snapshot=_snapshot()))
+    repo = await client.get("/api/v1/toolpages/repo/acme/tool")
+    assert "Safe to connect · trust score 92/100" in repo.text
+    assert ('Its skill: <a href="/check/skill/acme/tool">Safe to connect · '
+            "trust score 88/100</a>") in repo.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coll", ["dnc", "review", "safe", None])
+async def test_tool_page_and_browse_use_one_rule(client, db, monkeypatch, coll):
+    """The crawler page and Browse lead with the same answer and show the second line in
+    the same cases (a graded multi-skill collection only)."""
+    from src.api import scan_catalog_router as scr
+    if coll == "dnc":
+        _collection(monkeypatch, 10, _SKILL_CRIT, critical=1)
+    elif coll == "review":
+        _collection(monkeypatch, 70, [{"severity": "high", "name": "d",
+                                       "category": "skill_capability"}], high=1)
+    elif coll == "safe":
+        _collection(monkeypatch, 88, [])
+    else:
+        _collection(monkeypatch, 0, [])
+        monkeypatch.setattr("src.api.public_scan_router._skill_collection_data",
+                            AsyncMock(return_value=None))
+    repo_row, skill_row = _row(snapshot=_snapshot()), _row("openclaw", score=10,
+                                                           decision="do_not_connect")
+    await _add(db, repo_row, skill_row)
+    page = await tp.load_page(db, tp.Coord("github", "acme", "tool"))
+    rows = await scr._repo_leads_skill_collections([
+        scr.CatalogRow(surface="github", name="acme/tool", full_name="acme/tool",
+                       trust_score=92, decision="safe", critical=0, high=0),
+        scr.CatalogRow(surface="openclaw", name="acme/tool", full_name="acme/tool",
+                       trust_score=10, decision="do_not_connect", critical=1, high=0)])
+    lead = next(r for r in rows if r.surface == "github")
+    assert page.answer.decision == lead.decision
+    assert page.score == lead.trust_score
+    assert bool(page.sibling_line) == (lead.other_answer is not None)
+    if lead.other_answer is not None:
+        assert page.sibling.answer.decision == lead.other_answer.decision
+        assert page.sibling.score == lead.other_answer.trust_score
 
 
 @pytest.mark.asyncio

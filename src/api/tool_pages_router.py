@@ -198,6 +198,14 @@ class ToolPage:
     # The other answer for the same repo: the skill on a repo page, the repo on a
     # skill page (owner decision 2026-12-04: the repo page leads).
     sibling: ToolPage | None = None
+    # The label of the line showing the sibling's answer ("Its skill", "Its
+    # repository", or "The repository itself" when the skill's worse answer leads a repo
+    # page); empty = no line. Only for a repo that is a graded collection of agent
+    # skills, the one rule the React pages and Browse use too
+    # (``public_scan_router.skill_collection_line``). The sibling still drives the gate.
+    sibling_line: str = ""
+    # The skill page a skill-led repo page links (its lead reason names that skill).
+    skill_link: str = ""
     # A sandbox surface whose cached sandbox state can't be read: the stored answer may
     # not be the one the React page shows (it folds in the sandbox run).
     sandbox_unknown: bool = False
@@ -494,6 +502,7 @@ async def load_page(db: AsyncSession, coord: Coord) -> ToolPage | None:
         sib = await _community_row(db, other)
         if sib is not None:
             page.sibling = await _page_from_row(sib, other, with_snapshot=False)
+        await _apply_skill_collection(page, other)
     page.gate_failures = gate(page)
     return page
 
@@ -615,6 +624,10 @@ async def _indexed_pages(db: AsyncSession, limit: int | None = None) -> list[Ind
                 db, Coord("github", coord.owner, coord.repo)) is not None:
             continue  # its repo page leads (and this page carries noindex)
         page = await _page_from_row(r, coord)
+        if coord.surface == "github":
+            # The sitemap lists the answer the page leads with (option A).
+            await _apply_skill_collection(
+                page, Coord("openclaw", page.coord.owner, page.coord.repo))
         if gate(page):
             continue
         if page.answer and page.answer.decision == "do_not_connect":
@@ -760,11 +773,45 @@ def _finding_html(i: dict) -> str:
     return f'<li class="finding"><span class="sev">{sev}</span>{name}{where}{note}</li>'
 
 
+async def _apply_skill_collection(page: ToolPage, other: Coord) -> None:
+    """The repo/skill pair line, only when the repo is a graded skill collection
+    (cache-only). On the repo page the WORSE of the repo's answer and the collection's
+    leads (``public_scan_router.skill_leads``, owner decision 2026-12-04, option A), with
+    the reason naming the skill and no Certified mark; the other answer is the line."""
+    from src.api.public_scan_router import skill_collection_line, skill_lead_reason, skill_leads
+
+    coord = page.coord
+    line = await skill_collection_line(coord.owner, coord.repo)
+    if line is None:
+        return
+    if coord.surface != "github":
+        page.sibling_line = "Its repository"
+        return
+    if line.get("trust_score") is None:
+        return
+    final = bool(line.get("decision_final", True))
+    skill = ToolPage(coord=other, source="cache", score=line["trust_score"],
+                     answer=Answer(line["decision"], line.get("decision_reason") or "", final),
+                     scanned_at=None)
+    if skill_leads(page.answer.decision if page.answer else None, line):
+        own = ToolPage(coord=coord, source=page.source, score=page.score,
+                       answer=page.answer, scanned_at=page.scanned_at)
+        page.answer = Answer(line["decision"], skill_lead_reason(line), final)
+        page.score = line["trust_score"]
+        page.sibling, page.sibling_line = own, "The repository itself"
+        page.skill_link = skill.coord.path
+        return
+    page.sibling, page.sibling_line = skill, "Its skill"
+
+
 def _sibling_html(page: ToolPage) -> str:
     sib = page.sibling
-    if sib is None or sib.answer is None or sib.score is None:
+    if not page.sibling_line or sib is None or sib.answer is None or sib.score is None:
         return ""
-    label = "Its skill" if sib.coord.surface == "openclaw" else "Its repository"
+    label = page.sibling_line
+    if page.skill_link:  # the repository itself, on its own page: no self-link
+        return (f"<p>{label}: {_esc(sib.answer.headline)} · trust score {sib.score}/100. "
+                f'<a href="{_esc(page.skill_link)}">See its skills</a></p>')
     return (f'<p>{label}: <a href="{_esc(sib.coord.path)}">{_esc(sib.answer.headline)} · '
             f"trust score {sib.score}/100</a></p>")
 

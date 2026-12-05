@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { ANSWER_STYLE } from '../lib/answerStyle'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { rp } from '../basePath'
@@ -90,6 +91,11 @@ export interface ResultPageProps {
   chips?: ReactNode
   /** description / notes under the title */
   intro?: ReactNode
+  /** a line right under the answer card (a skill collection's other answer) */
+  afterAnswer?: ReactNode
+  /** the result the answer card leads with when it isn't `scan` itself: a skill
+   * collection whose skill's answer is worse than the repo's (option A, 2026-12-04) */
+  answerScan?: Obj & { trust_score: number }
   adoption: ResultAdoption | null
   recheck?: ResultRecheck
   /** the full grouped findings list, behind "See all findings" */
@@ -188,11 +194,6 @@ export function CertifiedChecklist({ scan, kind, decision, rowsOverride, statusO
 
 // ── the answer + the two scores ─────────────────────────────────────────────────
 
-const ANSWER_STYLE = {
-  safe: { fg: 'text-success', icon: '✓', border: 'border-success/30' },
-  review: { fg: 'text-warning', icon: '!', border: 'border-warning/40' },
-  do_not_connect: { fg: 'text-danger', icon: '✕', border: 'border-danger/50' },
-} as const
 
 function Percentile({ score }: { score: number }) {
   const { data } = useQuery({
@@ -514,7 +515,8 @@ export function ResultTitle({ banner, eyebrow, version, checked, recheck, name, 
 
 export function ResultPage(props: ResultPageProps) {
   const { scan, kind, adoption, privateScan } = props
-  const d = decisionOf(scan)
+  const lead = props.answerScan ?? scan
+  const d = decisionOf(lead)
   const oneTime = privateScan === 'one-time'
   const dnc = d.decision === 'do_not_connect'
   const kw = props.keepWatching ?? {}
@@ -525,13 +527,14 @@ export function ResultPage(props: ResultPageProps) {
         recheck={props.recheck} name={props.name} chips={props.chips} intro={props.intro} />
 
       {/* 1 + 2 · the answer and the two scores (the Certified badge in the trust slot) */}
-      <AnswerCard scan={scan} kind={kind} adoption={adoption} share={canShare} />
+      <AnswerCard scan={lead} kind={kind} adoption={adoption} share={canShare} />
+      {props.afterAnswer}
       {/* the next step, right under the answer: Claude Code checks tools like this by itself */}
       <InstallOffer kind={kind} decision={d.decision} />
       {props.ask && !privateScan && <AskAssistantRow target={props.ask} />}
 
       {/* 3 · why it's Certified, or which check is missing; the deciding line last */}
-      <CertifiedChecklist scan={scan} kind={kind} decision={d} />
+      <CertifiedChecklist scan={lead} kind={kind} decision={d} />
 
       {/* 4 · top 3 findings with fixes, then all of them */}
       <FindingsSection scan={scan} allFindings={props.allFindings} intro={props.findingsIntro} name={props.name} />

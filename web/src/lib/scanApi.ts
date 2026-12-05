@@ -23,6 +23,21 @@ export async function fetchPublicScan(
   return getScan(`/public/scan/${owner}/${repo}${force ? '?force=true' : ''}`)
 }
 
+/** Cache-only: the skill-collection answer of a GitHub repo (its worst skill), shown as
+ * a second line under the repo's own answer. Resolves to null when the repo isn't a
+ * graded collection (404) or the lookup fails. */
+export async function fetchSkillCollectionLead(
+  owner: string,
+  repo: string,
+): Promise<{ trust_score?: number; decision?: string } | null> {
+  try {
+    const { data } = await publicApi.get(`/public/scan/${owner}/${repo}/collection`, { timeout: 5_000 })
+    return data ?? null
+  } catch {
+    return null
+  }
+}
+
 /** Deep scan: also run the behavioral sandbox tier (~45s). Returns the same
  * response with a `behavioral` block attached (egress/fs/exit observed by
  * running the tool's package in isolation). Never affects the signed score. */

@@ -1,5 +1,5 @@
 """The cached skill-collection result of a GitHub repo, and Browse listing such a repo
-once: its repo row leads, the collection's answer rides beside it
+once, as its repo row led by the worse of the two answers
 (``test_skill_collection_repo_leads``). Case-only duplicate rows collapse."""
 from __future__ import annotations
 
@@ -65,10 +65,12 @@ async def test_browse_lists_a_collection_once_as_its_repo_row(monkeypatch):
             _row("github", "solo/skill", 75)]
     out = await scr._repo_leads_skill_collections(rows)
     names = [(r.surface, r.full_name, r.trust_score) for r in out]
-    assert ("github", "anthropics/skills", 90) in names
+    # One row, the repo's; its skills' Review is worse than the repo's Safe, so it leads.
+    assert ("github", "anthropics/skills", 67) in names
     assert not any(s == "openclaw" and n == "anthropics/skills" for s, n, _ in names)
     lead = next(r for r in out if r.full_name == "anthropics/skills")
-    assert lead.skill_answer.trust_score == 67 and lead.skill_answer.decision == "review"
+    assert lead.decision == "review"
+    assert (lead.other_answer.subject, lead.other_answer.trust_score) == ("repository", 90)
     assert ("github", "solo/skill", 75) in names  # not a collection: both rows stay
     assert rows[1].trust_score == 64  # cached rows are not mutated
 

@@ -159,10 +159,12 @@ class CatalogFinding(BaseModel):
     name: str
 
 
-class CatalogSkillAnswer(BaseModel):
+class CatalogOtherAnswer(BaseModel):
     """The second answer a GitHub repo row carries when the repo is a graded collection
-    of agent skills: the collection's own answer (its worst skill) and the skill page it
-    links to. The repo's own answer leads the row (owner decision 2026-12-04)."""
+    of agent skills (owner decision 2026-12-04, option A: the worse answer leads). When
+    the repo's own answer leads, this is its skill's ("Its skill: ..."); when the skill's
+    worse answer leads, this is the repository's own ("The repository itself: ...")."""
+    subject: str  # "skill" | "repository"
     decision: str | None = None
     trust_score: int | None = None
     page_path: str
@@ -223,9 +225,9 @@ class CatalogRow(BaseModel):
     # "live": a community_scans row (re-scanned by the catalog loop); "launch": the
     # one-time launch corpus files, replaced by a live row once one exists.
     scan_source: str | None = None
-    # A GitHub repo that is a collection of agent skills: the collection's own answer,
-    # shown as a linked second line ("Its skill: ..."). None on every other row.
-    skill_answer: CatalogSkillAnswer | None = None
+    # A GitHub repo that is a collection of agent skills: the answer that does NOT lead
+    # (see CatalogOtherAnswer), shown as a second line. None on every other row.
+    other_answer: CatalogOtherAnswer | None = None
 
     @model_validator(mode="after")
     def _fill_decision(self) -> CatalogRow:
@@ -1553,11 +1555,14 @@ def stale_corpus_targets(
 
 async def _repo_leads_skill_collections(rows: list[CatalogRow]) -> list[CatalogRow]:
     """A repo graded as a collection of agent skills is ONE tool in Browse: its plain
-    GitHub row, with the repo's own stored answer, as its result page, badge and card
-    lead with (owner decision 2026-12-04). The skill row for that repo is dropped and
-    its answer rides on the repo row as ``skill_answer`` (the collection's answer, a
-    linked second line). Only repos with a cached collection result are touched
-    (cache-only, no scans); a repo listed only as a skill keeps its skill row."""
+    GitHub row. Its lead answer is the WORSE of the repo's own stored answer and the
+    collection's (``public_scan_router.skill_leads``, owner decision 2026-12-04, option
+    A), as its result page, badge and card lead with; the other answer rides on the row
+    as ``other_answer``. When the skill leads, the row's answer, reason (naming the
+    skill), score and critical / high counts are the skill's, so the decision and
+    severity filters and the answer mix match it; Certified never shows beside it.
+    The skill row for that repo is dropped. Only repos with a cached collection result
+    are touched (cache-only, no scans); a repo listed only as a skill keeps its row."""
     # Only repos listed BOTH as a skill and as a plain repo need a look (a handful);
     # the OpenClaw corpus alone is thousands of rows and must not cost a cache read each.
     github_names = {(r.full_name or "").lower() for r in rows if r.surface == "github"}
@@ -1565,35 +1570,53 @@ async def _repo_leads_skill_collections(rows: list[CatalogRow]) -> list[CatalogR
                   if r.surface == "openclaw" and (r.full_name or "").lower() in github_names}
     if not skill_rows:
         return rows
-    from src.api.public_scan_router import _skill_collection_data
-    from src.scanner.verdict import decide
+    from src.api.public_scan_router import (
+        skill_collection_line,
+        skill_lead_reason,
+        skill_leads,
+    )
 
-    answers: dict[str, CatalogSkillAnswer] = {}  # lower full_name -> the skill's answer
+    lines: dict[str, tuple[dict, str]] = {}  # lower full_name -> (line, skill page)
     for key, srow in skill_rows.items():
         if "/" not in key:
             continue
         owner, repo = (srow.full_name or "").split("/", 1)
-        coll = await _skill_collection_data(owner, repo)
-        if coll is None:
+        # The one rule every surface uses (a graded multi-skill collection only).
+        line = await skill_collection_line(owner, repo)
+        if line is None or line.get("trust_score") is None:
             continue
-        score = coll.get("trust_score", srow.trust_score)
-        # The collection's own answer, as its skill page leads with.
-        decision = decide(coll).decision if score is not None else srow.decision
-        answers[key] = CatalogSkillAnswer(
-            decision=decision, trust_score=score,
-            page_path=srow.page_path or f"/check/skill/{owner}/{repo}")
-    if not answers:
+        lines[key] = (line, srow.page_path or f"/check/skill/{owner}/{repo}")
+    if not lines:
         return rows
     out: list[CatalogRow] = []
     for r in rows:
         key = (r.full_name or "").lower()
-        if key not in answers:
+        if key not in lines:
             out.append(r)
-        elif r.surface == "github":
-            # A copy: cached rows are shared across requests and never mutated.
-            out.append(r.model_copy(update={"skill_answer": answers[key]}))
-        elif r.surface != "openclaw":
+            continue
+        if r.surface == "openclaw":
+            continue
+        if r.surface != "github":
             out.append(r)
+            continue
+        line, skill_path = lines[key]
+        # Copies: cached rows are shared across requests and never mutated.
+        if skill_leads(r.decision if r.trust_score is not None else None, line):
+            out.append(r.model_copy(update={
+                "trust_score": line["trust_score"],
+                "decision": line["decision"],
+                "decision_reason": skill_lead_reason(line),
+                "critical": line.get("critical"),
+                "high": line.get("high"),
+                "certified_mark": False,
+                "other_answer": CatalogOtherAnswer(
+                    subject="repository", decision=r.decision, trust_score=r.trust_score,
+                    page_path=r.page_path or f"/check/{r.full_name}"),
+            }))
+        else:
+            out.append(r.model_copy(update={"other_answer": CatalogOtherAnswer(
+                subject="skill", decision=line["decision"],
+                trust_score=line["trust_score"], page_path=skill_path)}))
     return out
 
 
@@ -1630,7 +1653,10 @@ async def _catalog_view(
     # except the dedicated 'community' tab (which shows them all, below).
     if community and surface != "community":
         rows = merged
-    rows = await _repo_leads_skill_collections(rows)
+    if surface != "openclaw":
+        # The Skills tab lists the skill rows themselves (each skill page leads with the
+        # skill's own answer), so a collection is not folded into its repo row there.
+        rows = await _repo_leads_skill_collections(rows)
 
     # Static rows are already categorized at build time (cached). Only categorize the
     # small community set here, and merge its counts onto the cached static counts.

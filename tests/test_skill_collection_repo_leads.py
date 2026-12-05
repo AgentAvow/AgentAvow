@@ -1,23 +1,29 @@
-"""A GitHub repo that is a collection of agent skills leads with the REPO's own answer
-on every surface: the result page, Browse, the README badge, the card, the OG image and
-the OG tags (owner decision 2026-12-04, as the crawler tool pages do since #555). The
-collection's answer (its worst skill) is a linked second line, and the skill page still
-shows the skill's own answer."""
+"""A GitHub repo that is a collection of agent skills: the WORSE of the repo's own
+answer and its skills' answer leads on every surface (owner decision 2026-12-04, option
+A): the result page, Browse (lead answer, decision and severity filters, answer mix),
+the README badge, the card, the OG image and tags, and the crawler tool page. The other
+answer is a second line. Certified shows only when the leading subject earned it. The
+Skills tab and the skill page keep the skill's own answer."""
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi.responses import JSONResponse
 
 from src.api import og_router
 from src.api import public_scan_router as psr
 from src.api import scan_catalog_router as scr
 from src.api.scan_catalog_router import CatalogRow
-from src.scanner.verdict import decide
+from src.scanner.verdict import decide, worse_decision
 
 ROOT = Path(__file__).resolve().parent.parent
+_PUBLIC_SCAN = psr.public_scan  # the route itself (the fixture stubs it for the badge)
 
 # The repo's own code scan: Safe to connect.
 _REPO = {"trust_score": 90, "findings": {"critical": 0, "high": 0, "medium": 0, "items": []},
@@ -28,108 +34,268 @@ _COLL = {"trust_score": 30,
              {"severity": "critical", "category": "secrets", "name": "hardcoded key"}]},
          "surface_detail": {"collection": True, "worst_skill": "skills/bad",
                             "skills_total": 3, "skills": [{"path": "skills/bad"}] * 3}}
+# A repo worse than its skills: Do not connect repo, Review collection.
+_BAD_REPO = {"trust_score": 20, "findings": {"critical": 1, "high": 0, "medium": 0, "items": [
+    {"severity": "critical", "category": "secrets", "name": "leaked token"}]}}
+_REVIEW_COLL = {**_COLL, "trust_score": 67,
+                "findings": {"critical": 0, "high": 1, "medium": 0, "items": [
+                    {"severity": "high", "category": "skill_capability", "name": "drift"}]}}
 
 
-def test_fixtures_disagree():
+def test_fixtures():
     assert decide(_REPO).decision == "safe"
     assert decide(_COLL).decision == "do_not_connect"
+    assert decide(_BAD_REPO).decision == "do_not_connect"
+    assert decide(_REVIEW_COLL).decision == "review"
+
+
+# --- the one helper -------------------------------------------------------------------
+
+@pytest.mark.parametrize("a,b,want", [
+    ("safe", "review", "review"), ("safe", "do_not_connect", "do_not_connect"),
+    ("review", "do_not_connect", "do_not_connect"), ("do_not_connect", "review", "do_not_connect"),
+    ("review", "safe", "review"), ("safe", "safe", "safe"), ("review", "review", "review"),
+    (None, "review", "review"), ("safe", None, "safe"), (None, None, None),
+    ("bogus", "safe", "safe"),
+])
+def test_worse_decision(a, b, want):
+    assert worse_decision(a, b) == want
+
+
+def test_skill_leads_only_when_strictly_worse():
+    line = {"decision": "review", "trust_score": 60}
+    assert psr.skill_leads("safe", line)
+    assert not psr.skill_leads("review", line)  # a tie keeps the repo
+    assert not psr.skill_leads("do_not_connect", line)
+    assert psr.skill_leads(None, line)  # no repo answer yet
+    assert not psr.skill_leads("safe", None)
+    assert not psr.skill_leads("safe", {"decision": "review", "trust_score": None})
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_ts_twin_worse_decision():
+    cases = [["safe", "review"], ["review", "safe"], ["review", "do_not_connect"],
+             ["safe", "safe"], [None, "review"], ["safe", None], [None, None],
+             ["bogus", "safe"]]
+    script = (
+        "const m = await import(process.argv[1]);"
+        "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{"
+        "const out=JSON.parse(s).map(([a,b])=>m.worseDecision(a,b) ?? null);"
+        "process.stdout.write(JSON.stringify(out));});"
+    )
+    ts = ROOT / "web" / "src" / "components" / "trust" / "gradeSystem.ts"
+    proc = subprocess.run(
+        ["node", "--no-warnings", "--experimental-strip-types", "--input-type=module",
+         "-e", script, str(ts)],
+        input=json.dumps(cases), capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0 and "strip-types" in proc.stderr:
+        pytest.skip("node lacks type stripping")
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == [worse_decision(a, b) for a, b in cases]
+
+
+def test_ts_severity_table_agrees():
+    from src.scanner.verdict import DECISION_SEVERITY
+    ts = (ROOT / "web/src/components/trust/gradeSystem.ts").read_text()
+    m = re.search(r"DECISION_SEVERITY: [^=]+= \{ safe: (\d), review: (\d), "
+                  r"do_not_connect: (\d) \}", ts)
+    assert m and tuple(map(int, m.groups())) == (
+        DECISION_SEVERITY["safe"], DECISION_SEVERITY["review"],
+        DECISION_SEVERITY["do_not_connect"])
 
 
 @pytest.fixture
 def repo_and_collection(monkeypatch):
+    """Repo Safe 90 (cached), collection Do not connect 30 (cached)."""
+    state = {"repo": dict(_REPO), "coll": dict(_COLL)}
+
     async def cached(owner, repo=None):
         # _get_cached("skill", key) is the skill cache; (owner, repo) the repo scan.
-        return None if owner == "skill" else dict(_REPO)
+        return None if owner == "skill" else (dict(state["repo"]) if state["repo"] else None)
+
+    async def coll(owner, repo):
+        return dict(state["coll"]) if state["coll"] else None
     monkeypatch.setattr(psr, "_get_cached", cached)
     monkeypatch.setattr(psr, "_get_stale_cached", AsyncMock(return_value=None))
-    monkeypatch.setattr(psr, "_skill_collection_data", AsyncMock(return_value=dict(_COLL)))
+    monkeypatch.setattr(psr, "_skill_collection_data", coll)
     monkeypatch.setattr(psr, "_get_entity_trust", AsyncMock(return_value=None))
     monkeypatch.setattr(psr, "_behavioral_peek", AsyncMock(return_value=None))
     monkeypatch.setattr(psr, "_card_adoption", AsyncMock(return_value=("github", 0, 0, None)))
     monkeypatch.setattr(psr, "public_scan", AsyncMock(side_effect=AssertionError("scanned")))
+    monkeypatch.setattr(og_router, "_page_mark", AsyncMock(return_value=False))
+    return state
+
+
+async def _classic_badge() -> str:
+    resp = await psr.scan_badge("acme", "skills", metric="trust", style="classic",
+                                theme="auto", db=None)
+    return resp.body.decode()
 
 
 # --- badge, card, OG image -----------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_readme_badge_shows_the_repo_answer(repo_and_collection):
-    resp = await psr.scan_badge("acme", "skills", metric="trust", style="classic",
-                                theme="auto", db=None)
-    body = resp.body.decode()
-    assert "Safe · 90/100" in body
-    assert "connect" not in body.replace("Safe", "")  # no Don't connect anywhere
-    assert "30/100" not in body
+async def test_badge_worse_skill_answer_leads(repo_and_collection):
+    body = await _classic_badge()
+    assert "Don&apos;t connect · 30/100" in body or "Don't connect · 30/100" in body
+    assert "90/100" not in body
 
 
 @pytest.mark.asyncio
-async def test_avow_badge_and_card_read_the_repo_scan(repo_and_collection, monkeypatch):
+async def test_badge_repo_leads_when_it_is_worse_or_equal(repo_and_collection):
+    repo_and_collection["repo"] = dict(_BAD_REPO)
+    repo_and_collection["coll"] = dict(_REVIEW_COLL)
+    body = await _classic_badge()
+    assert "20/100" in body and "67/100" not in body
+    repo_and_collection["repo"] = {**_REVIEW_COLL, "trust_score": 70}  # a tie: Review
+    body = await _classic_badge()
+    assert "70/100" in body and "67/100" not in body
+
+
+@pytest.mark.asyncio
+async def test_badge_without_a_collection_is_the_repo(repo_and_collection):
+    repo_and_collection["coll"] = None
+    assert "Safe · 90/100" in await _classic_badge()
+
+
+@pytest.mark.asyncio
+async def test_badge_cache_miss_still_leads_with_a_cached_worse_skill(repo_and_collection,
+                                                                     monkeypatch):
+    repo_and_collection["repo"] = None  # repo cache miss; the regenerate fails
+    monkeypatch.setattr(psr, "public_scan", AsyncMock(side_effect=RuntimeError("busy")))
+    body = await _classic_badge()
+    assert "30/100" in body
+    repo_and_collection["coll"] = None
+    assert "not scanned" in await _classic_badge()
+
+
+@pytest.mark.asyncio
+async def test_badge_cache_miss_regenerates_the_repo_then_applies_the_rule(
+        repo_and_collection, monkeypatch):
+    from types import SimpleNamespace
+    repo_and_collection["repo"] = None
+    fresh = SimpleNamespace(security_score=90, model_dump=lambda: dict(_REPO))
+    monkeypatch.setattr(psr, "public_scan", AsyncMock(return_value=fresh))
+    assert "30/100" in await _classic_badge()  # the Do not connect skill still leads
+    repo_and_collection["coll"] = dict(_COLL, trust_score=95, findings={
+        "critical": 0, "high": 0, "medium": 0, "items": []})
+    assert "90/100" in await _classic_badge()  # a better skill never leads
+
+
+@pytest.mark.asyncio
+async def test_certified_only_beside_the_subject_that_earned_it(repo_and_collection,
+                                                               monkeypatch):
     seen = []
 
     async def avow(owner, repo, **kw):
-        seen.append((kw["score"], kw["decision"]))
+        seen.append((kw["score"], kw["decision"], kw["certified"]))
         from fastapi import Response
         return Response(content=b"<svg/>", media_type="image/svg+xml")
     monkeypatch.setattr(psr, "_avow_badge_response", avow)
+    monkeypatch.setattr(psr, "_badge_view", AsyncMock(return_value=("safe", True)))
+    # Repo Certified Safe, skill Do not connect: the skill leads, no mark.
     await psr.scan_badge("acme", "skills", metric="trust", style="compact", theme="auto",
                          db=None)
     await psr.scan_card("acme", "skills", style="card", theme="auto", db=None)
-    assert seen == [(90, "safe"), (90, "safe")]
+    assert seen == [(30, "do_not_connect", False)] * 2
+    # A Safe skill never leads, so the repo keeps its own mark.
+    seen.clear()
+    repo_and_collection["coll"] = dict(_COLL, trust_score=95, findings={
+        "critical": 0, "high": 0, "medium": 0, "items": []})
+    await psr.scan_badge("acme", "skills", metric="trust", style="compact", theme="auto",
+                         db=None)
+    assert seen == [(90, "safe", True)]
 
 
 @pytest.mark.asyncio
-async def test_classic_card_shows_the_repo_answer(repo_and_collection, monkeypatch):
+async def test_classic_card_and_og_image_lead_with_the_worse_answer(repo_and_collection,
+                                                                    monkeypatch):
     got = {}
 
-    def render(**kw):
-        got.update(kw)
+    def card(**kw):
+        got["card"] = kw
         return "<svg/>"
-    monkeypatch.setattr("src.api.card_svg.render_card_svg", render)
-    await psr.scan_card("acme", "skills", style="classic", theme="auto", db=None)
-    assert got["score"] == 90 and got["decision"] == "safe"
 
-
-@pytest.mark.asyncio
-async def test_og_image_shows_the_repo_answer(repo_and_collection, monkeypatch):
-    got = {}
-
-    def render(**kw):
-        got.update(kw)
+    def png(**kw):
+        got["og"] = kw
         return b"png"
-    monkeypatch.setattr("src.api.og_image.render_og_png", render)
+    monkeypatch.setattr("src.api.card_svg.render_card_svg", card)
+    monkeypatch.setattr("src.api.og_image.render_og_png", png)
+    await psr.scan_card("acme", "skills", style="classic", theme="auto", db=None)
     await psr.scan_og_image("acme", "skills", db=None)
-    assert got["score"] == 90 and got["decision"] == "safe"
+    assert (got["card"]["score"], got["card"]["decision"]) == (30, "do_not_connect")
+    assert not got["card"]["certified"]
+    assert (got["og"]["score"], got["og"]["decision"]) == (30, "do_not_connect")
+    assert not got["og"]["certified"]
 
 
 @pytest.mark.asyncio
-async def test_og_tags_show_the_repo_answer(repo_and_collection, monkeypatch):
-    monkeypatch.setattr(og_router, "_page_mark", AsyncMock(return_value=False))
+async def test_og_tags_name_the_skill_when_it_leads(repo_and_collection):
     html = (await og_router.og_check("acme", "skills", db=None)).body.decode()
     title = re.search(r'property="og:title" content="([^"]*)"', html).group(1)
-    assert "Safe to connect" in title and "90/100" in title
-    assert "Do not connect" not in html
+    desc = re.search(r'property="og:description" content="([^"]*)"', html).group(1)
+    assert "Do not connect" in title and "30/100" in title
+    assert desc.startswith("Do not connect: its skill bad: ")
+    repo_and_collection["coll"] = None
+    html = (await og_router.og_check("acme", "skills", db=None)).body.decode()
+    assert "Safe to connect" in re.search(
+        r'property="og:title" content="([^"]*)"', html).group(1)
 
 
 @pytest.mark.asyncio
-async def test_repo_scan_still_carries_the_collection_answer(monkeypatch):
-    """The second line's data: the collection summary keeps the skill's own answer."""
-    monkeypatch.setattr(psr, "_skill_collection_data", AsyncMock(return_value=dict(_COLL)))
+async def test_scan_response_carries_the_line_also_on_a_202(repo_and_collection,
+                                                            monkeypatch):
+    checking = JSONResponse(status_code=202, headers={"Retry-After": "20"},
+                            content={"state": "checking", "retry_after": 20})
+    monkeypatch.setattr(psr, "_public_scan_repo", AsyncMock(return_value=checking))
+    resp = await _PUBLIC_SCAN(owner="acme", repo="skills", request=None, force=False,
+                                 behavioral=False, wait=None, db=None)
+    assert resp.status_code == 202 and resp.headers["retry-after"] == "20"
+    body = json.loads(resp.body)
+    assert body["state"] == "checking"
+    assert body["skill_collection"]["decision"] == "do_not_connect"
+    assert body["skill_collection"]["lead_reason"].startswith("its skill bad: ")
+
+
+@pytest.mark.asyncio
+async def test_collection_route_keeps_the_skill_answer(repo_and_collection):
     out = await psr.scan_skill_collection("acme", "skills")
     assert out["decision"] == "do_not_connect" and out["trust_score"] == 30
+    assert out["critical"] == 1
     assert out["report_url"].endswith("/check/skill/acme/skills")
+
+
+def test_mcp_scan_repo_text_line_never_touches_the_structured_answer():
+    from src.bridges import mcp_streamable as m
+    data = {"decision": "safe", "skill_collection": {
+        "decision": "do_not_connect", "trust_score": 30,
+        "lead_reason": "its skill bad: one critical finding"}}
+    text = m._skill_collection_text(data, "acme", "skills")
+    assert "Do not connect · trust score 30/100" in text and "its skill bad" in text
+    assert "https://agentavow.com/check/skill/acme/skills" in text
+    data["decision"] = "do_not_connect"
+    assert m._skill_collection_text(data, "acme", "skills").startswith("Its skill: ")
+    assert m._skill_collection_text({"decision": "safe"}, "a", "b") == ""
+    tok = m._SURFACE.set("chatgpt")
+    try:
+        assert m._skill_collection_text(data, "acme", "skills") == ""
+    finally:
+        m._SURFACE.reset(tok)
 
 
 # --- Browse ------------------------------------------------------------------------
 
-def _row(surface, full, score, critical=0):
+def _row(surface, full, score, critical=0, high=0):
     return CatalogRow(surface=surface, name=full, full_name=full, trust_score=score,
-                      grade=None, critical=critical, high=0)
+                      grade=None, critical=critical, high=high)
 
 
 @pytest.mark.asyncio
-async def test_browse_lists_the_repo_row_with_the_skill_answer_beside_it(monkeypatch):
+async def test_browse_worse_skill_answer_leads_the_repo_row(monkeypatch):
     async def coll(owner, repo):
         return dict(_COLL) if f"{owner}/{repo}".lower() == "acme/skills" else None
     monkeypatch.setattr(psr, "_skill_collection_data", coll)
+    monkeypatch.setattr(psr, "_cached_behavioral_for", AsyncMock(return_value=None))
     repo_row = _row("github", "acme/skills", 90)
     skill_row = _row("openclaw", "acme/skills", 64)
     rows = [repo_row, skill_row, _row("github", "solo/skill", 75),
@@ -137,36 +303,163 @@ async def test_browse_lists_the_repo_row_with_the_skill_answer_beside_it(monkeyp
     out = await scr._repo_leads_skill_collections(rows)
     acme = [r for r in out if (r.full_name or "").lower() == "acme/skills"]
     assert len(acme) == 1 and acme[0].surface == "github"
-    # The repo's own stored answer leads, untouched.
-    assert acme[0].trust_score == 90 and acme[0].decision == "safe"
-    assert acme[0].page_path == "/check/acme/skills"
-    sa = acme[0].skill_answer
-    assert sa is not None and sa.decision == "do_not_connect" and sa.trust_score == 30
-    assert sa.page_path == "/check/skill/acme/skills"
+    lead = acme[0]
+    assert (lead.decision, lead.trust_score, lead.critical) == ("do_not_connect", 30, 1)
+    assert lead.decision_reason.startswith("its skill bad: ")
+    assert lead.certified_mark is False
+    assert lead.page_path == "/check/acme/skills"
+    oa = lead.other_answer
+    assert (oa.subject, oa.decision, oa.trust_score) == ("repository", "safe", 90)
     # Not a collection: both rows stay; a skill with no repo row stays.
     assert sum(1 for r in out if r.full_name == "solo/skill") == 2
     assert any(r.full_name == "only/skill" for r in out)
-    assert all(r.skill_answer is None for r in out if r.full_name != "acme/skills")
+    assert all(r.other_answer is None for r in out if r.full_name != "acme/skills")
     # Cached rows are not mutated.
-    assert repo_row.skill_answer is None and skill_row.trust_score == 64
+    assert repo_row.other_answer is None and repo_row.decision == "safe"
+    assert skill_row.trust_score == 64
 
 
 @pytest.mark.asyncio
-async def test_browse_view_serializes_the_skill_answer(monkeypatch):
+async def test_browse_repo_answer_leads_when_worse_or_equal(monkeypatch):
+    async def coll(owner, repo):
+        return dict(_REVIEW_COLL)
+    monkeypatch.setattr(psr, "_skill_collection_data", coll)
+    out = await scr._repo_leads_skill_collections(
+        [_row("github", "acme/skills", 20, critical=1), _row("openclaw", "acme/skills", 64)])
+    assert len(out) == 1
+    assert (out[0].decision, out[0].trust_score) == ("do_not_connect", 20)
+    oa = out[0].other_answer
+    assert (oa.subject, oa.decision, oa.trust_score, oa.page_path) == (
+        "skill", "review", 67, "/check/skill/acme/skills")
+
+
+@pytest.mark.asyncio
+async def test_browse_view_serializes_the_other_answer(monkeypatch):
     async def coll(owner, repo):
         return dict(_COLL)
     monkeypatch.setattr(psr, "_skill_collection_data", coll)
     out = await scr._repo_leads_skill_collections(
         [_row("github", "acme/skills", 90), _row("openclaw", "acme/skills", 64)])
     dumped = scr.as_catalog_row(scr._compact(out[0])).model_dump()
-    assert dumped["skill_answer"] == {"decision": "do_not_connect", "trust_score": 30,
-                                      "page_path": "/check/skill/acme/skills"}
+    assert dumped["other_answer"] == {"subject": "repository", "decision": "safe",
+                                      "trust_score": 90, "page_path": "/check/acme/skills"}
+
+
+@pytest.fixture
+def tabs(monkeypatch):
+    """The launch corpus of test_catalog_one_row_per_page plus a live GitHub scan of
+    ArcReel/ArcReel (Safe), whose cached skill collection is Do not connect."""
+    from tests.test_catalog_one_row_per_page import LIVE, _corpus, _live
+    monkeypatch.setattr(scr, "_CATALOG_CACHE", scr._build_catalog(_corpus()))
+    scr._VIEW_CACHE.clear()
+    community = [*LIVE, _live("github", "ArcReel/ArcReel", 92, decision="safe")]
+
+    async def _rows(db):
+        return list(community)
+    monkeypatch.setattr(scr, "_community_rows", _rows)
+
+    async def coll(owner, repo):
+        return dict(_COLL) if f"{owner}/{repo}".lower() == "arcreel/arcreel" else None
+    monkeypatch.setattr(psr, "_skill_collection_data", coll)
+
+    async def _no_sandbox(rows):
+        return rows
+    monkeypatch.setattr(scr, "_attach_sandbox", _no_sandbox)
+    yield community
+    scr._VIEW_CACHE.clear()
+
+
+async def _view(**kw):
+    args = {"surface": None, "q": None, "severity": None, "grade": None, "category": None,
+            "decision": None, "sort": "default", "limit": 500, "offset": 0}
+    args.update(kw)
+    return await scr._catalog_view(db=None, **args)
+
+
+def _arc(view):
+    return [r for r in view.rows if (r.full_name or "").lower() == "arcreel/arcreel"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface,want", [
+    (None, ("github", "do_not_connect")),
+    ("github", ("github", "do_not_connect")),
+    ("openclaw", ("openclaw", None)),  # the Skills tab keeps the skill rows themselves
+])
+async def test_each_surface_tab(tabs, surface, want):
+    v = await _view(surface=surface)
+    rows = _arc(v)
+    assert len(rows) == 1 and rows[0].surface == want[0]
+    if want[1]:
+        assert rows[0].decision == want[1] and rows[0].other_answer.subject == "repository"
+    else:
+        assert rows[0].other_answer is None
+    if surface:
+        assert v.total == len([r for r in v.rows if r.surface == surface])
+
+
+@pytest.mark.asyncio
+async def test_skills_tab_total_matches_its_count(tabs):
+    v = await _view(surface="openclaw")
+    assert v.total == v.summary.by_surface["openclaw"] > 0
+    assert _arc(v)
+
+
+@pytest.mark.asyncio
+async def test_community_tab_is_the_raw_scans(tabs):
+    v = await _view(surface="community")
+    rows = _arc(v)
+    assert len(rows) == 1 and rows[0].decision == "safe" and rows[0].other_answer is None
+
+
+@pytest.mark.asyncio
+async def test_decision_and_severity_filters_follow_the_lead(tabs):
+    assert _arc(await _view(decision="do_not_connect"))
+    assert not _arc(await _view(decision="safe"))
+    assert _arc(await _view(severity="critical"))
+    assert not _arc(await _view(severity="clean"))
+
+
+@pytest.mark.asyncio
+async def test_answer_mix_counts_the_lead(tabs):
+    rows = await scr.browse_listed_rows(None)
+    arc = [r for r in rows if (r.full_name or "").lower() == "arcreel/arcreel"]
+    assert len(arc) == 1 and arc[0].decision == "do_not_connect"
+    mix = await scr._answer_mix(scr._get_catalog(), list(tabs))
+    assert mix["do_not_connect"] == sum(1 for r in rows if r.decision == "do_not_connect")
+
+
+# --- the ops count -----------------------------------------------------------------
+
+def test_impact_script_counts_only_lead_changes():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "sci", ROOT / "scripts/ops/skill_collection_impact.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    keys = ["public_scan:skill/Acme/Skills", "public_scan_stale:skill/acme/skills",
+            "public_scan:skill/acme/skills/skills/pdf", "public_scan:skill/solo/one",
+            "public_scan:other/x/y"]
+    assert mod.collection_coords(keys) == [("Acme", "Skills"), ("solo", "one")]
+    out = mod.tally([
+        ("safe", "do_not_connect", True),       # skill leads: same as before
+        ("do_not_connect", "review", True),     # repo worse: changes
+        ("review", "review", True),             # tie: repo leads, same answer
+        (None, "review", False),                # no repo answer: never a change
+        ("safe", None, True),                   # not a collection
+    ])
+    assert out == {"collections": 4, "with_github_row": 3, "without_github_row": 1,
+                   "lead_answer_changes": 1, "repo_answer_leads": 2,
+                   "skill_answer_leads": 2, "no_repo_answer": 1}
 
 
 # --- the web pages (static checks on the source) -----------------------------------
 
 CHECK = (ROOT / "web/src/rebrand/pages/Check.tsx").read_text()
 BROWSE = (ROOT / "web/src/rebrand/pages/Browse.tsx").read_text()
+LINE = (ROOT / "web/src/rebrand/components/SkillAnswerLine.tsx").read_text() + (
+    ROOT / "web/src/rebrand/lib/answerStyle.ts").read_text()
+RESULT = (ROOT / "web/src/rebrand/components/ResultPage.tsx").read_text()
 
 
 def _fn(name: str) -> str:
@@ -176,19 +469,25 @@ def _fn(name: str) -> str:
     return CHECK[i:j if j > 0 else len(CHECK)]
 
 
-def test_repo_page_no_longer_redirects_to_the_skill_page():
+def test_repo_page_leads_with_the_worse_answer_and_never_redirects():
     body = _fn("Result")
     assert "Navigate" not in body
-    assert "<SkillAnswerLine" in body
-    assert "fetchSkillCollectionLead" not in CHECK
+    assert "worseDecision(repoDecision, collection.decision) !== repoDecision" in body
+    assert "answerScan={leadScan" in body
+    assert "certified_mark: false" in body  # never Certified beside a worse skill
+    assert 'subject="repository"' in body  # "The repository itself: ..."
+    assert "<RepoSkillLine" in body  # "Its skill: ..."
+    # The cached line also shows while the repo scan runs or failed.
+    assert "fetchSkillCollectionLead" in body and "pendingLine" in body
 
 
-def test_repo_page_second_line_links_the_skill_page():
-    i = CHECK.index("function SkillAnswerLine(")
-    body = CHECK[i:CHECK.index("\n}\n", i)]
-    assert "Its skill: " in body
-    assert "/rebrand/check/skill/${owner}/${repo}" in body
-    assert "decisionPhrase(collection.decision).phrase" in body
+def test_the_line_sits_right_under_the_answer_and_is_styled_by_its_answer():
+    assert re.search(r"<AnswerCard scan=\{lead\}[^\n]*/>\n\s*\{props\.afterAnswer\}", RESULT)
+    assert "ANSWER_STYLE[decision as AnswerDecision]" in LINE
+    assert "do_not_connect: { fg: 'text-danger', icon: '✕'" in LINE
+    assert "review: { fg: 'text-warning', icon: '!'" in LINE
+    assert "text-[16px]" in LINE and "text-[14px]" in LINE  # at least body size
+    assert "'Its skill'" in LINE and "'The repository itself'" in LINE
 
 
 def test_skill_page_keeps_its_own_answer_and_no_repo_badge():
@@ -199,7 +498,6 @@ def test_skill_page_keeps_its_own_answer_and_no_repo_badge():
     assert "skillOgImage(" in body
 
 
-def test_browse_card_shows_the_skill_answer_line():
-    assert "row.skill_answer" in BROWSE
-    assert "Its skill:" in BROWSE
-
+def test_browse_card_shows_the_other_answer_line():
+    assert "row.other_answer" in BROWSE
+    assert "<SkillAnswerLine compact" in BROWSE

@@ -113,7 +113,7 @@ async def og_check(
     image_url = f"{BASE_URL}/api/v1/public/scan/{owner}/{repo}/og-image"
 
     # Try to get cached scan data for rich tags
-    from src.api.public_scan_router import _get_cached, _get_entity_trust
+    from src.api.public_scan_router import _get_cached, _get_entity_trust, skill_lead_over
 
     # Check for entity trust (composite score) first. A repo that is a collection of
     # agent skills leads with its own answer too, as its page, badge and card do.
@@ -132,6 +132,10 @@ async def og_check(
             score = cached["trust_score"]
             scan_data = cached
         else:
+            # No repo scan yet: a cached skill collection's answer still leads.
+            lead = await skill_lead_over(owner, repo, None)
+            if lead is not None:
+                return _skill_led_og(full_name, lead, image_url, canonical_url)
             # No scan data available — generic tags
             title = f"Is {full_name} Safe? | AgentAvow Security Scan"
             description = (
@@ -152,6 +156,10 @@ async def og_check(
     verdict = headline(dec, certified=not _composite and bool(scan_data)
                        and certified_mark(scan_data, dec)
                        and await _page_mark(scan_data, (owner, repo)))
+    # A skill collection whose answer is worse than the repo's leads (option A).
+    lead = await skill_lead_over(owner, repo, dec.decision)
+    if lead is not None:
+        return _skill_led_og(full_name, lead, image_url, canonical_url)
     title = f"{full_name}: {verdict} · trust score {score}/100"
     description = f"{verdict}: {dec.reason}."
 
@@ -180,6 +188,17 @@ async def og_check(
         content=_render_og_html(title, description, image_url, canonical_url),
         status_code=200,
     )
+
+
+def _skill_led_og(full_name: str, lead: dict, image_url: str,
+                  canonical_url: str) -> HTMLResponse:
+    """OG tags for a repo whose skill collection's worse answer leads: the reason names
+    the skill, and no Certified mark (the leading subject is the skill)."""
+    verdict = headline(lead["decision"])
+    title = f"{full_name}: {verdict} · trust score {lead['trust_score']}/100"
+    description = f"{verdict}: {lead['lead_reason']}."
+    return HTMLResponse(content=_render_og_html(title, description, image_url, canonical_url),
+                        status_code=200)
 
 
 # ── Profile OG endpoint ────────────────────────────────────────────────

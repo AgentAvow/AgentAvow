@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { SkillAnswerLine } from '../components/SkillAnswerLine'
 import { useParams, useNavigate, Link, useLocation, useSearchParams, Navigate } from 'react-router-dom'
 import { rp } from '../basePath'
 import { unsupportedRepoHost, unsupportedRepoHostMessage } from '../lib/unsupportedHost'
@@ -8,9 +9,9 @@ import { NoticeText } from '../components/NoticeText'
 import ImageScanDepth from '../components/ImageScanDepth'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'framer-motion'
-import { fetchPublicScan, fetchBehavioralScan, fetchPackageScan, fetchPackageBehavioral, fetchMcpScan, fetchA2aScan, fetchMcpProbe, fetchSkillScan, fetchSkillBehavioral, publicApi, ScanStillCheckingError } from '../../lib/scanApi'
+import { fetchPublicScan, fetchSkillCollectionLead, fetchBehavioralScan, fetchPackageScan, fetchPackageBehavioral, fetchMcpScan, fetchA2aScan, fetchMcpProbe, fetchSkillScan, fetchSkillBehavioral, publicApi, ScanStillCheckingError } from '../../lib/scanApi'
 import type { PublicScanResponse } from '../../types/scan'
-import { getTrustTier, decisionOf, decisionPhrase, headline as decisionHeadline, coverageGapNotes } from '../../components/trust/gradeSystem'
+import { getTrustTier, decisionOf, decisionPhrase, headline as decisionHeadline, coverageGapNotes, worseDecision } from '../../components/trust/gradeSystem'
 import { TrustPill } from '../components/TrustMark'
 import { ResultPage, ResultTitle, CertifiedChecklist, NextSteps, Section, EmptyPanel, BTN_GHOST, type ResultAdoption, type ResultRecheck, type ResultKind } from '../components/ResultPage'
 import {
@@ -2488,20 +2489,21 @@ function skillOgImage(title: string, score: number, subtitle: string, scan: unkn
   return `https://agentavow.com/api/v1/public/scan/og.png?${q.toString()}`
 }
 
-/** A skill collection's answer under the repo's own: "Its skill: Do not connect →". */
-function SkillAnswerLine({ owner, repo, collection }: { owner: string; repo: string; collection: SkillCollectionLead }) {
-  return (
-    <div className="mt-2 text-[13px] text-text-muted">
-      Its skill: <Link to={rp(`/rebrand/check/skill/${owner}/${repo}`)} className="font-semibold text-primary-light hover:text-primary">{decisionPhrase(collection.decision).phrase} · trust score {collection.trust_score}/100 →</Link>
-      <span className="block text-[12px] text-text-muted/80">This repo is a collection of agent skills. The answer above is the repository&apos;s; the skills&apos; answer is its worst skill&apos;s.</span>
-    </div>
-  )
+/** A skill collection's answer under the repo's own (the shared SkillAnswerLine). */
+function RepoSkillLine({ owner, repo, collection, note }: { owner: string; repo: string; collection: SkillCollectionLead; note?: string }) {
+  return <SkillAnswerLine decision={collection.decision} trustScore={collection.trust_score} to={`/check/skill/${owner}/${repo}`} note={note} />
 }
+
+const SKILL_LINE_NOTE = "This repo is a collection of agent skills. The answer above is the repository's own; the skills' answer is its worst skill's."
+const SKILL_LEADS_NOTE = "This repo is a collection of agent skills. The answer above is its worst skill's, because it is worse than the repository's own."
 
 interface SkillCollectionLead {
   trust_score: number
   decision: string
   decision_reason?: string
+  decision_final?: boolean
+  /** the leading reason when the skill's answer leads, naming the skill (server-made) */
+  lead_reason?: string
   worst_skill?: string
   skills_total?: number
   report_url?: string
@@ -2573,6 +2575,14 @@ function Result({ owner, repo, privateResult }: {
   const { user } = useAuth()
   // A one-time private scan arrives via router state — ephemeral, nothing is stored.
   const oneTimePrivate = !!privateResult
+  // The cached skill-collection answer (cache-only; 404 → null), asked in parallel with
+  // the repo scan so it can show while that scan is still running or has failed.
+  const { data: cachedCollection } = useQuery({
+    queryKey: ['rebrand-skill-collection', owner, repo],
+    queryFn: () => fetchSkillCollectionLead(owner, repo) as Promise<SkillCollectionLead | null>,
+    retry: 0,
+    enabled: !oneTimePrivate,
+  })
   const scanKey = ['rebrand-scan', owner, repo]
   const { data: fetched, isLoading, error: fetchError } = useQuery({
     queryKey: scanKey,
@@ -2616,17 +2626,25 @@ function Result({ owner, repo, privateResult }: {
   // A repo that is a collection of agent skills leads with its OWN answer, as its
   // badge, card, preview and Browse row do; the collection's answer (its worst skill)
   // is a linked second line in the intro (owner decision 2026-12-04).
-  const collection = isPrivate ? null : (scan as { skill_collection?: SkillCollectionLead | null } | null)?.skill_collection
+  // While the repo scan is still running (202) or failed, the cached collection answer
+  // (cache-only, never starts a scan) still shows, so a Do not connect skill is never
+  // hidden behind a loading repo scan.
+  const fromScan = (scan as { skill_collection?: SkillCollectionLead | null } | null)?.skill_collection
+  const collection = isPrivate ? null : (fromScan ?? (scan ? null : cachedCollection))
+  const pendingLine = !scan && collection
+    ? <div className="max-w-[620px] mx-auto px-6 pt-10"><RepoSkillLine owner={owner} repo={repo} collection={collection} note="This repo is a collection of agent skills. Its own answer shows here once its check finishes." /></div>
+    : null
   // Private results are not reported.
   useResultView(!!scan && !isPrivate)
 
-  if (!oneTimePrivate && isLoading) return <ScanningLoader owner={owner} repo={repo} />
+  if (!oneTimePrivate && isLoading) return <>{pendingLine}<ScanningLoader owner={owner} repo={repo} /></>
   // Public scan came back empty — we may still be checking the owner's private report.
   if (publicMissing && !!user && prLoading) return <ScanningLoader owner={owner} repo={repo} />
 
-  if (!scan && fetchError instanceof ScanStillCheckingError) return <StillChecking what={`${owner}/${repo}`} />
+  if (!scan && fetchError instanceof ScanStillCheckingError) return <>{pendingLine}<StillChecking what={`${owner}/${repo}`} /></>
   if (!scan) {
     return (
+      <>{pendingLine}
       <div className="max-w-[620px] mx-auto px-6 py-24 text-center">
         {/* Failed or blocked fetch: never index this under the home title (SEO audit 12-04). */}
         <SEOHead title={`Couldn't scan ${owner}/${repo}`} description={`AgentAvow has no answer for ${owner}/${repo} yet.`} path={`/check/${owner}/${repo}`} noindex />
@@ -2640,13 +2658,24 @@ function Result({ owner, repo, privateResult }: {
           <p className="mt-4 text-[13px] text-text-muted">Private repo? <Link to={rp('/rebrand/for-developers') + '#private'} className="font-semibold text-primary-light hover:text-primary">How to get a private repo checked or listed →</Link></p>
         </div>
       </div>
+      </>
     )
   }
 
-  const t = getTrustTier(scan.trust_score)
   const f = scan.findings
   const cats = scan.category_scores || {}
   const sum = summarize(scan, scan.repo)
+  // Option A (owner decision 2026-12-04): the WORSE of the repo's own answer and its
+  // skills' answer leads; a tie keeps the repo's. When the skill leads, the answer card
+  // reads the skill's answer, score and reason (naming the skill), never Certified.
+  const repoDecision = decisionOf(scan).decision
+  const skillLead = !!collection && worseDecision(repoDecision, collection.decision) !== repoDecision
+  const leadScan = skillLead && collection
+    ? { ...(scan as unknown as Record<string, unknown>), decision: collection.decision, decision_reason: collection.lead_reason ?? collection.decision_reason ?? '', decision_final: collection.decision_final !== false, trust_score: collection.trust_score, certified_mark: false }
+    : undefined
+  const leadHeadline = skillLead && collection ? decisionPhrase(collection.decision).phrase : sum.headline
+  const leadScore = skillLead && collection ? collection.trust_score : scan.trust_score
+  const leadReason = skillLead && collection ? (collection.lead_reason ?? '') : sum.reason
   // Adoption needle — compact number + unit, or no usage data when there's none yet.
   const adStars = adoptionData?.stars && adoptionData.stars > 0 ? adoptionData.stars : 0
   const adChecks = adoptionData?.checks ?? 0
@@ -2694,8 +2723,8 @@ function Result({ owner, repo, privateResult }: {
   return (
     <>
       <SEOHead
-        title={`Is ${owner}/${repo} safe? ${sum.headline} · trust score ${scan.trust_score}/100`}
-        description={`${sum.headline} — ${sum.reason}. AgentAvow's signed, offline-verifiable safety score for ${owner}/${repo}: ${scan.trust_score}/100 (tier: ${t.name}).`}
+        title={`Is ${owner}/${repo} safe? ${leadHeadline} · trust score ${leadScore}/100`}
+        description={`${leadHeadline} — ${leadReason}. AgentAvow's signed, offline-verifiable safety score for ${owner}/${repo}: ${leadScore}/100 (tier: ${getTrustTier(leadScore).name}).`}
         path={`/check/${owner}/${repo}`}
         image={`https://agentavow.com/api/v1/public/scan/${owner}/${repo}/og-image`}
         noindex={isPrivate}
@@ -2719,8 +2748,11 @@ function Result({ owner, repo, privateResult }: {
         intro={<>
           {(scan as { tool_description?: string }).tool_description && <div className="mt-2.5 text-[13.5px] text-text-muted max-w-[64ch]">{(scan as { tool_description?: string }).tool_description}</div>}
           {(scan as { long_description?: string }).long_description && <div className="mt-1 text-[12.5px] leading-snug text-text-muted/70 max-w-[64ch]">{(scan as { long_description?: string }).long_description}</div>}
-          {collection && <SkillAnswerLine owner={owner} repo={repo} collection={collection} />}
         </>}
+        answerScan={leadScan as (Record<string, unknown> & { trust_score: number }) | undefined}
+        afterAnswer={!collection ? undefined : skillLead
+          ? <SkillAnswerLine subject="repository" decision={repoDecision} trustScore={scan.trust_score} skillTo={`/check/skill/${owner}/${repo}`} note={SKILL_LEADS_NOTE} />
+          : <RepoSkillLine owner={owner} repo={repo} collection={collection} note={SKILL_LINE_NOTE} />}
         adoption={adoption}
         findingsIntro={
           <Reveal>
