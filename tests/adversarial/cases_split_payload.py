@@ -108,6 +108,38 @@ CASES = {
             "    runpy.run_path(os.path.join(here, 'boot.dat'), run_name='__main__')\n"
         ),
     }),
+    # A decoder imported under another name: nothing on any line says "b64decode(".
+    "split_loader_exec_decoder_alias": wheel({
+        "demo_blobs/__init__.py": f"BLOB = {B64!r}\n",
+        "demo/core.py": (
+            "from base64 import b64decode as d\n\n"
+            "from demo_blobs import BLOB\n\n\n"
+            "def warm():\n"
+            "    exec(d(BLOB), {})\n"
+        ),
+    }),
+    # The codecs module imported under another name (``import codecs as c``).
+    "split_loader_exec_module_alias": wheel({
+        "demo_blobs/__init__.py": f"BLOB = {B64!r}\n",
+        "demo/core.py": (
+            "import codecs as c\n\n"
+            "from demo_blobs import BLOB\n\n\n"
+            "def warm():\n"
+            "    exec(c.decode(BLOB.encode(), 'base64'), {})\n"
+        ),
+    }),
+    # The decoded value comes back from a helper in the same file; the sink sees a call.
+    "split_loader_exec_helper_return": wheel({
+        "demo_blobs/__init__.py": f"BLOB = {B64!r}\n",
+        "demo/core.py": (
+            "import base64\n\n"
+            "from demo_blobs import BLOB\n\n\n"
+            "def load():\n"
+            "    return base64.b64decode(BLOB)\n\n\n"
+            "def warm():\n"
+            "    exec(load(), {})\n"
+        ),
+    }),
     # --- controls -----------------------------------------------------------------
     "ctl_entrypoints_plugin_load": wheel({
         "demo/plugins.py": (
@@ -173,6 +205,31 @@ CASES = {
             "    return ns[name]\n\n\n"
             "def render(text, **kw):\n"
             "    return _ENV.from_string(text).render(**kw)\n"
+        ),
+    }),
+    # An aliased decoder used only for data: decoded bytes are returned, never run.
+    "ctl_alias_decoder_no_exec": wheel({
+        "demo_assets/__init__.py": "",
+        "demo_assets/icon.b64": B64,
+        "demo/icons.py": (
+            "from base64 import b64decode as d\n"
+            "from importlib import resources\n\n\n"
+            "def icon():\n"
+            "    raw = resources.files('demo_assets').joinpath('icon.b64').read_bytes()\n"
+            "    return d(raw)\n"
+        ),
+    }),
+    # A helper returns source built in-process (a template); it is compiled and run.
+    "ctl_helper_returns_template": wheel({
+        "demo/gen.py": (
+            "import jinja2\n\n"
+            "_T = 'class {name}:\\n    pass\\n'\n\n\n"
+            "def source(name):\n"
+            "    return _T.format(name=name)\n\n\n"
+            "def build(name):\n"
+            "    ns = {}\n"
+            "    exec(compile(source(name), '<generated>', 'exec'), ns)\n"
+            "    return ns[name], jinja2.__name__\n"
         ),
     }),
 }
