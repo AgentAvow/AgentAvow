@@ -1053,3 +1053,17 @@ def test_review_kind_is_read_only_beside_a_review(hook):
     assert pc._verdict({**base, "decision": "review"})["review_kind"] == "thin_coverage"
     assert pc._verdict({**base, "decision": "do_not_connect"})["review_kind"] == ""
     assert pc._verdict({**base, "decision": "safe"})["review_kind"] == ""
+
+
+@pytest.mark.parametrize("reason", [
+    "one high finding in its code: eval of input",
+    "a dependency it ships has a critical known vulnerability: lodash 4.17.20 (GHSA-1)",
+])
+def test_thin_review_kind_beside_a_real_reason_keeps_the_warning(hook, monkeypatch, capsys,
+                                                                 reason):
+    """review_kind is unsigned: it never quiets a Review whose signed reason is a finding."""
+    mod, pc = hook
+    out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install x",
+                       {"x": _pkg("review", reason, 88, review_kind="thin_coverage")})
+    assert out["systemMessage"].splitlines()[1].startswith(
+        f"⚠️ npm package 'x': Review before you connect — {reason}")

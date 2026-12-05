@@ -903,12 +903,19 @@ DECISION_PHRASES = {
 }
 
 
+THIN_REASON_PREFIX = "too little code to check"  # verdict.THIN_REASON_PREFIX
+
+
 def _thin_coverage_only(r: dict | None, pc) -> bool:
     """Review only because too little code was read (the API's ``review_kind``
     "thin_coverage", Kenne 2026-12-04): a quiet note at install time, never a prompt.
     Any other Review keeps its warning line."""
+    # The unsigned class counts only beside the signed reason the API builds for that
+    # Review (src/scanner/verdict.py THIN_REASON_PREFIX, "too little code to check: …"),
+    # so a Review with any other reason can never read as a quiet note.
     return (r is not None and pc._dval(r) == "review"
-            and r.get("review_kind") == "thin_coverage")
+            and r.get("review_kind") == "thin_coverage"
+            and str(r.get("decision_reason") or "").startswith(THIN_REASON_PREFIX + ":"))
 
 
 def _needs_decision(r: dict | None) -> bool:
