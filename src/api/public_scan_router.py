@@ -4078,7 +4078,14 @@ async def scan_verdict(
     """The minimal CORS-open verdict for the embeddable widget's offline verify:
     the signed JWS attestation + coordinate + score + report link. The widget fetches
     this cross-origin, then recomputes the Ed25519 signature in-browser against the
-    public JWKS — so the check runs on the visitor's machine, not ours."""
+    public JWKS — so the check runs on the visitor's machine, not ours.
+
+    ``decision`` / ``decision_reason`` are the tool's own signed answer.
+    ``effective_decision`` / ``effective_reason`` are the answer to gate on: for a
+    GitHub repo that is a collection of agent skills, the WORSE of the repo's own answer
+    and its skills' answer (the reason then names the skill), as the scan API, the
+    result page and the badge lead with; otherwise the same as ``decision``. They are
+    unsigned and only ever tighten the signed answer; the JWS is unchanged."""
     full_name = f"{owner}/{repo}"
     # Cache-ONLY. The widget fetches this cross-origin from arbitrarily many pages, so it
     # must never trigger a fresh ~25s scan (that was the perf hit + a GitHub-budget /
@@ -4093,9 +4100,19 @@ async def scan_verdict(
             score100 = int(cached.get("trust_score") or 0)
             from src.scanner.verdict import decide
             _dval, _mark = await _badge_view(cached, score100, (owner, repo))
+            own = decide(cached).as_dict()
+            # The answer to gate on (unsigned, tighten-only): a repo's skill collection
+            # leads when it reads worse (owner decision 2026-12-04). Packages have none.
+            if owner.lower() in _PKG_BADGE_SURFACES:
+                eff = (own["decision"], own["decision_reason"])
+            else:
+                eff = await effective_answer(owner, repo, own["decision"],
+                                             own["decision_reason"])
             body = {
                 "coordinate": full_name,
-                **decide(cached).as_dict(),
+                **own,
+                "effective_decision": eff[0],
+                "effective_reason": eff[1],
                 # `certified` = the signed provenance gate (matches the JWS); the
                 # widget shows the mark only from `certified_mark`.
                 "certified": bool((cached.get("certified") or {}).get("eligible")),

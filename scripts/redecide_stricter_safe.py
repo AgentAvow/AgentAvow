@@ -18,7 +18,13 @@ stored row holds enough to decide:
 * launch-corpus rows (``data/launch-scans/*-results.json``): the thin rule from the
   row's ``files_scanned``. They keep no findings, so a launch row that read Safe beside
   a critical dependency advisory is only listed (``needs_rescan``): re-score it with
-  ``scripts/launch_scans/rescore_corpus.py``.
+  ``scripts/launch_scans/rescore_corpus.py``;
+* either kind with no stored file count (rows written before the count was kept): the
+  old Safe reason itself proves thin coverage. "nothing found; little code to inspect"
+  was only ever written for fewer than 8 files, and "nothing found; no code to inspect"
+  for none, so those move without a count ("too little code to check: fewer than 8
+  files read"). A Safe reason that names its count ("no critical or high findings in 6
+  files") is read for the count.
 
 It only ever moves Safe to Review, never the other way, and never touches any other
 answer. Dry run by default: it prints what would move and writes nothing. ``--apply``
@@ -28,7 +34,7 @@ Browse picks a rewrite up from the file signature). Run on the host, one-off con
 nice 19:
 
     python3 scripts/redecide_stricter_safe.py --dry-run [--json-out /tmp/redecide.json]
-    python3 scripts/redecide_stricter_safe.py --apply
+    python3 scripts/redecide_stricter_safe.py --apply [--batch 200]
 
 Watches and private scans keep their ``last_decision`` until their next re-scan, which
 alerts on the change (Safe to Review) like any other answer that got worse.
@@ -39,6 +45,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -50,6 +57,9 @@ from src.scanner.verdict import (  # noqa: E402
     A2A_FOUND_REASON,
     DECISION_REVIEW,
     DECISION_SAFE,
+    THIN_REASON_IMAGE_CONFIG,
+    THIN_REASON_NO_CODE,
+    THIN_REASON_PREFIX,
     THIN_REASON_REMOTE_MCP,
     X402_CLEAN_REASON,
     X402_FOUND_REASON,
@@ -66,10 +76,45 @@ _LAUNCH_SOURCES = (
     ("openclaw", "openclaw-results.json", "repos"),
 )
 _DEP_SAFE_PREFIX = "no critical or high findings in its code (dependencies:"
+# The pre-2026-12-04 Safe reasons for thin coverage. ``decide()`` wrote "little code to
+# inspect" only below THIN_COVERAGE_FILES files and "no code to inspect" only at zero, so
+# the text alone proves the row is thin even when no file count was stored.
+_OLD_THIN_LITTLE = "nothing found; little code to inspect"
+_OLD_THIN_NONE = "nothing found; no code to inspect"
+# Reason for an old thin row with no stored count: it was under 8 files, number unknown.
+THIN_REASON_COUNT_UNKNOWN = f"{THIN_REASON_PREFIX}: fewer than 8 files read"
+# "... in 6 files", "... in shipped code (6 files)": the count a Safe reason names.
+_REASON_COUNT_RE = re.compile(r"\bin (\d[\d,]*) files?\b|\((\d[\d,]*) files?\)")
+# Surfaces whose file count is never thin coverage (decide() leaves them alone).
+_NEVER_THIN_SURFACES = ("openclaw", "mcp", "a2a", "x402")
 
 
 def _int(v: object) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def count_from_reason(reason: str) -> int | None:
+    """The file count a stored Safe reason names ("nothing found in 6 files",
+    "no critical or high findings in shipped code (6 files); ..."), or None."""
+    m = _REASON_COUNT_RE.search(reason.split(";")[0])
+    if not m:
+        return None
+    return int((m.group(1) or m.group(2)).replace(",", ""))
+
+
+def old_thin_move(reason: str, surface: str | None) -> tuple[str, str] | None:
+    """(Review, reason) for a Safe row whose OLD reason says thin coverage and which kept
+    no file count; None otherwise. Surfaces read in full (a skill), or not read as code
+    (a live MCP server, an A2A card, an x402 listing), never move."""
+    if (surface or "").lower() in _NEVER_THIN_SURFACES:
+        return None
+    if reason.startswith(_OLD_THIN_NONE):
+        if (surface or "").lower() == "docker":
+            return DECISION_REVIEW, THIN_REASON_IMAGE_CONFIG
+        return DECISION_REVIEW, THIN_REASON_NO_CODE
+    if reason.startswith(_OLD_THIN_LITTLE):
+        return DECISION_REVIEW, THIN_REASON_COUNT_UNKNOWN
+    return None
 
 
 def redecide(decision: object, reason: object, files: object,
@@ -79,11 +124,19 @@ def redecide(decision: object, reason: object, files: object,
 
     ``items`` are the stored findings (a page snapshot); only dependency advisories
     are read from them (the snapshot keeps no ``installed`` tag, so any other item
-    could look blocking when it was not). ``files`` is the stored file count."""
+    could look blocking when it was not). ``files`` is the stored file count; without
+    one, the count the old reason names is used, and an old thin reason with no count
+    moves on its text alone (``old_thin_move``)."""
     if decision != DECISION_SAFE or not isinstance(reason, str):
         return None
     if reason.startswith(_NOT_CODE_REASONS):
         return None
+    if _int(files) is None:
+        files = count_from_reason(reason)
+        if files is None:
+            old = old_thin_move(reason, surface)
+            if old is not None:
+                return old
     deps = [i for i in (items or []) if isinstance(i, dict)
             and i.get("category") == "dependency"]
     n = _int(files)
@@ -103,14 +156,11 @@ def redecide(decision: object, reason: object, files: object,
 
 def needs_rescan(decision: object, reason: object, files: object) -> bool:
     """A stored Safe answer the new rules may move but this pass cannot decide: a
-    critical dependency advisory with no listed findings, or the old thin reason with
-    no stored file count."""
+    critical dependency advisory with no listed findings. (An old thin reason with no
+    stored file count is decided from its text: ``old_thin_move``.)"""
     if decision != DECISION_SAFE or not isinstance(reason, str):
         return False
-    if reason.startswith(_DEP_SAFE_PREFIX) and "critical" in reason.split(")")[0]:
-        return True
-    return (_int(files) is None
-            and reason.startswith(("nothing found; little code", "nothing found; no code")))
+    return reason.startswith(_DEP_SAFE_PREFIX) and "critical" in reason.split(")")[0]
 
 
 def uncertified_grade(grade: object, score: object, critical: object) -> object:
@@ -251,6 +301,8 @@ def launch_moves(data_dir: Path, apply: bool) -> tuple[list[dict], list[dict]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("--batch", type=int, default=BATCH,
+                    help=f"community rows read and committed per batch (default {BATCH})")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="print only (the default)")
     mode.add_argument("--apply", action="store_true", help="write the moves")
@@ -267,13 +319,16 @@ def main() -> int:
         moves += m
         rescan += r
     if args.source in ("all", "community"):
-        m, r = asyncio.run(community_moves(apply))
+        m, r = asyncio.run(community_moves(apply, batch=max(1, args.batch)))
         moves += m
         rescan += r
 
-    thin = sum(1 for m in moves if m["new_reason"].startswith("too little code"))
+    thin = sum(1 for m in moves if m["new_reason"].startswith(THIN_REASON_PREFIX))
+    no_count = sum(1 for m in moves if m["files_scanned"] is None
+                   and m["new_reason"].startswith(THIN_REASON_PREFIX))
     print(f"{'applied' if apply else 'dry run'}: {len(moves)} Safe -> Review "
-          f"({thin} too little code to check, {len(moves) - thin} shipped dependency "
+          f"({thin} too little code to check, {no_count} of them decided from the old "
+          f"reason with no stored file count; {len(moves) - thin} shipped dependency "
           f"with a critical known vulnerability); {len(rescan)} need a re-scan to decide")
     for m in moves[:50]:
         print(f"  {m['source']} {m['name']}: {m['old_reason']!r} -> {m['new_reason']!r}")
