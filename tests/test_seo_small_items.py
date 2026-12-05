@@ -58,7 +58,11 @@ def test_legal_for_crawlers_and_trailing_slashes():
     body = NGINX[start:NGINX.index("\n        }", start)]
     assert "if ($docs_spa = 0)" in body and "return 301 /legal/terms$is_args$args;" in body
     assert "rewrite ^ /index.html last;" in body
-    assert "location = /legal/ { return 301 /legal$is_args$args; }" in NGINX
+    start = NGINX.index("location = /legal/ {")
+    slash = NGINX[start:NGINX.index("\n        }", start)]
+    # a crawler reaches /legal/terms in one hop
+    assert "if ($docs_spa = 0) {\n                return 301 /legal/terms$is_args$args;" in slash
+    assert "return 301 /legal$is_args$args;" in slash
     m = re.search(r"location ~ \^/legal/\(\?<legal_slash_slug>([^)]*)\)/\$ \{\s*"
                   r"return 301 /legal/\$legal_slash_slug\$is_args\$args;", NGINX)
     assert m and re.fullmatch(m.group(1), "terms") and re.fullmatch(m.group(1),
