@@ -174,3 +174,37 @@ def test_artifact_scan_folds_split_loader_gap():
     assert int(result.coverage_gaps.get("scan_errors") or 0) >= 1
     assert any(f.file_path == "demo/core.py" and f.name for f in result.findings
                if f.category == "unsafe_exec")
+
+
+def test_artifact_scan_answers_for_long_string_concat_wheel():
+    # One ~2,500-term `+` chain in a wheel: the scan returns an answer (no
+    # RecursionError out of apply_artifact_scan) and the exec is still graded.
+    import io
+    import zipfile
+
+    from scripts.corpus import run_static_corpus as rsc
+    from src.scanner.artifact_fetch import pypi_result_from_archive
+    from src.scanner.scan import (
+        ScanResult,
+        _calculate_category_scores,
+        _calculate_trust_score,
+        _certified_status,
+        apply_artifact_scan,
+    )
+
+    core = ("import base64\n\ndef go():\n    s = "
+            + " + ".join(f"'a{i}'" for i in range(2500))
+            + "\n    exec(base64.b64decode(s))\n")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("demo/__init__.py", "")
+        zf.writestr("demo/core.py", core)
+    fetched = pypi_result_from_archive("demo", "1.0", "wheel",
+                                       "https://x/demo-1.0-py3-none-any.whl",
+                                       buf.getvalue(), installed_paths=None)
+    result = ScanResult(repo="pypi:demo", stars=0, description="", framework="")
+    apply_artifact_scan(result, "pypi", fetched)
+    result.trust_score = _calculate_trust_score(result)
+    result.category_scores = _calculate_category_scores(result)
+    result.certified = _certified_status(result)
+    assert rsc.real_decide(result).label == "review"
