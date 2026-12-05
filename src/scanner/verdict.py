@@ -296,6 +296,18 @@ DECISION_SAFE = "safe"
 DECISION_REVIEW = "review"
 DECISION_DO_NOT_CONNECT = "do_not_connect"
 DECISION_VALUES = (DECISION_SAFE, DECISION_REVIEW, DECISION_DO_NOT_CONNECT)
+# How severe each answer is: Do not connect > Review > Safe. No answer (None, or an
+# unknown value) ranks below Safe. TS twin: DECISION_SEVERITY in gradeSystem.ts.
+DECISION_SEVERITY = {DECISION_SAFE: 1, DECISION_REVIEW: 2, DECISION_DO_NOT_CONNECT: 3}
+
+
+def worse_decision(a: str | None, b: str | None) -> str | None:
+    """The worse of two stored answers (a max over DECISION_SEVERITY, no new logic).
+    On a tie, or when neither is an answer, ``a`` wins. A skill collection's answer
+    leads its repo's when ``worse_decision(repo, skill)`` is not ``repo`` (owner
+    decision 2026-12-04). TS twin: ``worseDecision`` in gradeSystem.ts."""
+    sa, sb = DECISION_SEVERITY.get(a or "", 0), DECISION_SEVERITY.get(b or "", 0)
+    return b if sb > sa else a
 
 REVIEW_SCORE_FLOOR = 51  # below this, accumulated findings alone mean "review"
 THIN_COVERAGE_FILES = 8  # fewer static files than this = too little code to check

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { SkillAnswerLine } from '../components/SkillAnswerLine'
 import { Link, useSearchParams, useNavigate } from 'react-router-dom'
 import { rp } from '../basePath'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
@@ -230,6 +231,14 @@ function ToolCard({ row }: { row: CatalogRow }) {
           </span>
         )}
       </div>
+      {/* A skill collection's repo row: the worse of the repo's and its skills' answers
+          leads (the chip above, option A); the other answer sits right under it,
+          coloured by its own answer, above the card's overlay link. */}
+      {row.other_answer?.decision && (
+        row.other_answer.subject === 'repository'
+          ? <SkillAnswerLine compact subject="repository" decision={row.other_answer.decision} trustScore={row.other_answer.trust_score} />
+          : <SkillAnswerLine compact decision={row.other_answer.decision} trustScore={row.other_answer.trust_score} to={row.other_answer.page_path} />
+      )}
       {/* An x402 card is its whole result (no report page): its findings, mediums and
           lows included, and the coverage note show on the card face, never collapsed. */}
       {x402Scored ? (

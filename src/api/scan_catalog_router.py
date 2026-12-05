@@ -159,6 +159,17 @@ class CatalogFinding(BaseModel):
     name: str
 
 
+class CatalogOtherAnswer(BaseModel):
+    """The second answer a GitHub repo row carries when the repo is a graded collection
+    of agent skills (owner decision 2026-12-04, option A: the worse answer leads). When
+    the repo's own answer leads, this is its skill's ("Its skill: ..."); when the skill's
+    worse answer leads, this is the repository's own ("The repository itself: ...")."""
+    subject: str  # "skill" | "repository"
+    decision: str | None = None
+    trust_score: int | None = None
+    page_path: str
+
+
 class CatalogRow(BaseModel):
     surface: str  # x402 | mcp | npm | pypi
     name: str
@@ -214,6 +225,9 @@ class CatalogRow(BaseModel):
     # "live": a community_scans row (re-scanned by the catalog loop); "launch": the
     # one-time launch corpus files, replaced by a live row once one exists.
     scan_source: str | None = None
+    # A GitHub repo that is a collection of agent skills: the answer that does NOT lead
+    # (see CatalogOtherAnswer), shown as a second line. None on every other row.
+    other_answer: CatalogOtherAnswer | None = None
 
     @model_validator(mode="after")
     def _fill_decision(self) -> CatalogRow:
@@ -1539,48 +1553,83 @@ def stale_corpus_targets(
     return [(k, *t) for _a, k, t in picked]
 
 
-async def _lead_with_skill_collections(rows: list[CatalogRow]) -> list[CatalogRow]:
-    """A repo graded as a collection of agent skills is ONE tool in Browse: its skill
-    row, scored as the collection (the worst skill), the same number its result page,
-    badge and card lead with. The plain GitHub row for that repo is dropped. Only repos
-    with a cached collection result are touched (cache-only, no scans)."""
-    # Only repos listed BOTH as a skill and as a plain repo need a look (a handful);
-    # the OpenClaw corpus alone is thousands of rows and must not cost a cache read each.
-    github_names = {(r.full_name or "").lower() for r in rows if r.surface == "github"}
+async def _repo_leads_skill_collections(
+    rows: list[CatalogRow], *, drop_skill_rows: bool = True,
+) -> list[CatalogRow]:
+    """A repo graded as a collection of agent skills is ONE tool in Browse: its plain
+    GitHub row. Its lead answer is the WORSE of the repo's own stored answer and the
+    collection's (``public_scan_router.skill_leads``, owner decision 2026-12-04, option
+    A), as its result page, badge and card lead with; the other answer rides on the row
+    as ``other_answer``. When the skill leads, the row's answer, reason (naming the
+    skill), score and critical / high counts are the skill's, so the decision and
+    severity filters and the answer mix match it; Certified never shows beside it.
+    The skill row for that repo is dropped (``drop_skill_rows``; the community tab keeps
+    every scan). A repo whose collection is cached but has no skill row listed is found
+    through the skill cache (``cached_collection_repos``, one MGET). Cache-only, no
+    scans; a repo listed only as a skill keeps its row."""
+    github_rows = {(r.full_name or "").lower(): r for r in rows if r.surface == "github"}
+    if not github_rows:
+        return rows
+    from src.api.public_scan_router import (
+        cached_collection_repos,
+        skill_collection_line,
+        skill_lead_reason,
+        skill_leads,
+    )
+
+    # Repos listed both as a skill and as a plain repo, plus repos whose skill cache
+    # holds a multi-skill result (the same helper the badge reads through).
     skill_rows = {(r.full_name or "").lower(): r for r in rows
-                  if r.surface == "openclaw" and (r.full_name or "").lower() in github_names}
-    if not skill_rows:
-        return rows
-    from src.api.public_scan_router import _skill_collection_data
-
-    replaced: dict[int, CatalogRow] = {}  # id(original skill row) -> collection-scored copy
-    superseded: set[str] = set()
-    for key, srow in skill_rows.items():
-        if "/" not in key:
+                  if r.surface == "openclaw" and (r.full_name or "").lower() in github_rows}
+    candidates = set(skill_rows) | await cached_collection_repos(
+        [r.full_name or "" for k, r in github_rows.items() if k not in skill_rows])
+    lines: dict[str, tuple[dict, str]] = {}  # lower full_name -> (line, skill page)
+    for key in sorted(candidates):
+        if key.count("/") != 1:
             continue
-        owner, repo = (srow.full_name or "").split("/", 1)
-        coll = await _skill_collection_data(owner, repo)
-        if coll is None:
+        src_row = skill_rows.get(key) or github_rows[key]
+        owner, repo = (src_row.full_name or "").split("/", 1)
+        # The one rule every surface uses (a graded multi-skill collection only).
+        line = await skill_collection_line(owner, repo)
+        if line is None or line.get("trust_score") is None:
             continue
-        superseded.add(key)
-        f = coll.get("findings") or {}
-        update: dict[str, Any] = {
-            "trust_score": coll.get("trust_score", srow.trust_score),
-            "critical": f.get("critical", srow.critical),
-            "high": f.get("high", srow.high),
-        }
-        if update["trust_score"] is not None:
-            # The collection's own answer, as its page leads with (model_copy does not
-            # re-run the validator, so the skill row's answer would otherwise stay).
-            from src.scanner.verdict import decide
-
-            d = decide(coll)
-            update["decision"], update["decision_reason"] = d.decision, d.reason
-        replaced[id(srow)] = srow.model_copy(update=update)
-    if not superseded:
+        srow = skill_rows.get(key)
+        lines[key] = (line, (srow.page_path if srow else None)
+                      or f"/check/skill/{owner}/{repo}")
+    if not lines:
         return rows
-    return [replaced.get(id(r), r) for r in rows
-            if not (r.surface == "github" and (r.full_name or "").lower() in superseded)]
+    out: list[CatalogRow] = []
+    for r in rows:
+        key = (r.full_name or "").lower()
+        if key not in lines:
+            out.append(r)
+            continue
+        if r.surface == "openclaw":
+            if not drop_skill_rows:
+                out.append(r)
+            continue
+        if r.surface != "github":
+            out.append(r)
+            continue
+        line, skill_path = lines[key]
+        # Copies: cached rows are shared across requests and never mutated.
+        if skill_leads(r.decision if r.trust_score is not None else None, line):
+            out.append(r.model_copy(update={
+                "trust_score": line["trust_score"],
+                "decision": line["decision"],
+                "decision_reason": skill_lead_reason(line),
+                "critical": line.get("critical"),
+                "high": line.get("high"),
+                "certified_mark": False,
+                "other_answer": CatalogOtherAnswer(
+                    subject="repository", decision=r.decision, trust_score=r.trust_score,
+                    page_path=r.page_path or f"/check/{r.full_name}"),
+            }))
+        else:
+            out.append(r.model_copy(update={"other_answer": CatalogOtherAnswer(
+                subject="skill", decision=line["decision"],
+                trust_score=line["trust_score"], page_path=skill_path)}))
+    return out
 
 
 async def _catalog_view(
@@ -1616,7 +1665,10 @@ async def _catalog_view(
     # except the dedicated 'community' tab (which shows them all, below).
     if community and surface != "community":
         rows = merged
-    rows = await _lead_with_skill_collections(rows)
+    if surface != "openclaw":
+        # The Skills tab lists the skill rows themselves (each skill page leads with the
+        # skill's own answer), so a collection is not folded into its repo row there.
+        rows = await _repo_leads_skill_collections(rows)
 
     # Static rows are already categorized at build time (cached). Only categorize the
     # small community set here, and merge its counts onto the cached static counts.
@@ -1632,7 +1684,9 @@ async def _catalog_view(
 
     filtered = rows
     if surface == "community":
-        filtered = community  # the 'community' tab = every on-demand scan, any surface
+        # The 'community' tab = every on-demand scan, any surface; a skill collection's
+        # repo row leads with the worse answer there too (its skill scan stays listed).
+        filtered = await _repo_leads_skill_collections(community, drop_skill_rows=False)
     elif surface:
         filtered = [r for r in filtered if r.surface == surface]
     else:
@@ -1742,13 +1796,13 @@ async def _catalog_view(
 async def browse_listed_rows(db: AsyncSession) -> list[CatalogRow]:
     """Every row the all-kinds Browse list holds before any filter: the launch corpus
     with the live (community) scans merged in, one row per page (``_supersede``), a
-    skill collection's plain GitHub row dropped (``_lead_with_skill_collections``), and
+    skill collection's skill row dropped (``_repo_leads_skill_collections``), and
     x402 left out. ``GET /public/scan-catalog?decision=<d>`` counts these rows by
     ``decision``, so the admin dashboard counts the same set and its totals equal the
     site's (Home / Browse answer mix). Mirrors ``_catalog_view`` with no filters."""
     community = await _community_rows(db)
     merged, _listed, _dropped = _supersede(_get_catalog(), community)
-    rows = await _lead_with_skill_collections(merged)
+    rows = await _repo_leads_skill_collections(merged)
     return [r for r in rows if r.surface != "x402"]
 
 
@@ -1941,7 +1995,7 @@ async def _answer_mix(catalog: dict[str, Any], community: list[CatalogRow]) -> d
     ``?grade=certified``. ``x402_scored`` (paid x402 endpoints) is never in
     ``tools_checked``."""
     merged, _listed, _dropped = await asyncio.to_thread(_supersede, catalog, community)
-    rows = await _lead_with_skill_collections(merged)
+    rows = await _repo_leads_skill_collections(merged)
     mix = {"safe": 0, "review": 0, "do_not_connect": 0}
     certified = 0
     for r in rows:

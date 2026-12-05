@@ -1,6 +1,6 @@
-"""A GitHub repo that is a collection of agent skills leads with the collection result
-(its worst skill) on the result page, badge, card, OG and in Browse, so every surface
-shows one number for it. Browse lists it once, and case-only duplicate rows collapse."""
+"""The cached skill-collection result of a GitHub repo, and Browse listing such a repo
+once, as its repo row led by the worse of the two answers
+(``test_skill_collection_repo_leads``). Case-only duplicate rows collapse."""
 from __future__ import annotations
 
 import pytest
@@ -56,17 +56,21 @@ def _row(surface, full, score):
 
 
 @pytest.mark.asyncio
-async def test_browse_lists_a_collection_once_with_the_collection_score(monkeypatch):
+async def test_browse_lists_a_collection_once_as_its_repo_row(monkeypatch):
     async def coll(owner, repo):
         return _COLL if f"{owner}/{repo}".lower() == "anthropics/skills" else None
     monkeypatch.setattr(psr, "_skill_collection_data", coll)
     rows = [_row("github", "anthropics/skills", 90), _row("openclaw", "anthropics/skills", 64),
             _row("github", "other/repo", 80), _row("openclaw", "solo/skill", 70),
             _row("github", "solo/skill", 75)]
-    out = await scr._lead_with_skill_collections(rows)
+    out = await scr._repo_leads_skill_collections(rows)
     names = [(r.surface, r.full_name, r.trust_score) for r in out]
-    assert ("github", "anthropics/skills", 90) not in names
-    assert ("openclaw", "anthropics/skills", 67) in names
+    # One row, the repo's; its skills' Review is worse than the repo's Safe, so it leads.
+    assert ("github", "anthropics/skills", 67) in names
+    assert not any(s == "openclaw" and n == "anthropics/skills" for s, n, _ in names)
+    lead = next(r for r in out if r.full_name == "anthropics/skills")
+    assert lead.decision == "review"
+    assert (lead.other_answer.subject, lead.other_answer.trust_score) == ("repository", 90)
     assert ("github", "solo/skill", 75) in names  # not a collection: both rows stay
     assert rows[1].trust_score == 64  # cached rows are not mutated
 
@@ -80,7 +84,7 @@ async def test_no_overlap_means_no_cache_reads(monkeypatch):
         return None
     monkeypatch.setattr(psr, "_skill_collection_data", coll)
     rows = [_row("openclaw", f"o/s{i}", 50) for i in range(50)] + [_row("github", "x/y", 1)]
-    assert await scr._lead_with_skill_collections(rows) == rows
+    assert await scr._repo_leads_skill_collections(rows) == rows
     assert calls == []
 
 
