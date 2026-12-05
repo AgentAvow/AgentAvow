@@ -35,6 +35,7 @@ from src.api.rate_limit import (
 from src.config import settings
 from src.database import get_db
 from src.install_activity import install_activity
+from src.package_names import canonical_package_name
 from src.scanner.behavioral import slots as _behavioral_slots
 from src.scanner.categories import (
     DETECTION_CATEGORIES,
@@ -1299,6 +1300,8 @@ async def _capture_community_scan(
         if _score is not None else None
     )
     surface = (surface or "github").lower()
+    # One stored row per PyPI project, whatever spelling the scan was asked with.
+    repo = canonical_package_name(surface, repo)
     if surface in ("github", "openclaw"):
         # GitHub owner/repo names are case-insensitive: reuse an existing row's casing
         # so "Chris221/x" and "chris221/x" update one row instead of making two.
@@ -2276,6 +2279,7 @@ async def package_badge(
         raise HTTPException(404, "Unknown package surface")
     if not name or len(name) > 214 or ".." in name or any(c.isspace() for c in name):
         raise HTTPException(400, "Invalid package name")
+    name = canonical_package_name(surface, name)
     # Forward the query options the badge renderer takes (metric, style, theme, …).
     # Called directly (not through FastAPI), so unset options take their declared
     # defaults here rather than arriving as Query() markers.
@@ -2318,6 +2322,7 @@ async def package_card(
         raise HTTPException(404, "Unknown package surface")
     if not name or len(name) > 214 or ".." in name or any(c.isspace() for c in name):
         raise HTTPException(400, "Invalid package name")
+    name = canonical_package_name(surface, name)
     return await scan_card(owner=surface, repo=name, style=style, theme=theme, db=db)
 
 
@@ -2338,6 +2343,7 @@ async def package_verdict(
         raise HTTPException(404, "Unknown package surface")
     if not name or len(name) > 214 or ".." in name or any(c.isspace() for c in name):
         raise HTTPException(400, "Invalid package name")
+    name = canonical_package_name(surface, name)
     return await scan_verdict(owner=surface, repo=name, db=db)
 
 
@@ -2397,6 +2403,9 @@ async def scan_package_endpoint(
     name = (name or "").strip().strip("/")
     if not name or len(name) > 214 or any(c in name for c in ("..", " ", "\t")):
         raise HTTPException(400, "Invalid package name")
+    # One spelling per PyPI project (PEP 503): typing_extensions and typing-extensions
+    # share one cache entry, one stored row and one answer.
+    name = canonical_package_name(surface, name)
     # A HF coordinate is org/model — exactly one slash; npm scopes (@x/y) also allow one.
     if surface == "huggingface" and name.count("/") != 1:
         raise HTTPException(400, "Hugging Face coordinate must be 'org/model'")

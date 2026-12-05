@@ -42,7 +42,7 @@ from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,6 +52,7 @@ from src.api import page_meta
 from src.api.rate_limit import rate_limit_reads
 from src.config import settings
 from src.database import get_db
+from src.package_names import canonical_package_name
 
 logger = logging.getLogger(__name__)
 
@@ -303,6 +304,12 @@ async def _community_row(db: AsyncSession, coord: Coord) -> Any:
     if coord.surface in ("github", "openclaw"):
         q = q.where(func.lower(CommunityScan.owner) == coord.owner.lower(),
                     func.lower(CommunityScan.repo) == coord.repo.lower())
+    elif coord.surface == "pypi":
+        # Any spelling of the project (PEP 503), so a row stored under another spelling
+        # before names were normalised still opens its one page.
+        q = q.where(CommunityScan.owner == coord.owner,
+                    func.lower(func.regexp_replace(CommunityScan.repo, "[-_.]+", "-", "g"))
+                    == canonical_package_name("pypi", coord.repo))
     else:
         q = q.where(CommunityScan.owner == coord.owner, CommunityScan.repo == coord.repo)
     q = q.order_by(CommunityScan.last_scanned_at.desc()).limit(1)
@@ -992,10 +999,16 @@ async def repo_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -
 
 @router.get("/pkg/{surface}/{name:path}", include_in_schema=False)
 async def package_page(surface: str, name: str,
-                       db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+                       db: AsyncSession = Depends(get_db)) -> Response:
     """/check/pkg/<registry>/<name> for crawlers, from the stored result."""
     s = (surface or "").lower()
     n = (name or "").strip("/")
+    canon = canonical_package_name(s, n)
+    if s == "pypi" and n and canon != n:
+        # One page per PyPI project (PEP 503): other spellings redirect to it.
+        return RedirectResponse(f"/check/pkg/pypi/{canon}",
+                                status_code=301,
+                                headers={"Cache-Control": "public, max-age=86400"})
     coord = Coord(s, s, n) if s in _PKG_SURFACES and n else None
     return await _respond(db, coord, f"/check/pkg/{surface}/{name}")
 
