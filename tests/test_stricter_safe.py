@@ -386,11 +386,17 @@ def test_redecide_skips_skills_and_clears_the_certified_grade(monkeypatch):
 @pytest.mark.asyncio
 async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypatch):
     from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
 
     from scripts.redecide_stricter_safe import community_moves
     from src.config import settings
-    from src.database import async_session
     from src.models import CommunityScan
+
+    # An engine of this test's own, on this test's event loop (the app's pooled engine
+    # may hold connections opened on another test's loop).
+    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    async_session = async_sessionmaker(engine, expire_on_commit=False)
 
     monkeypatch.setattr(settings, "scanner_certified_grade_gate", True)
     dep_reason = "no critical or high findings in its code (dependencies: 1 critical advisory)"
@@ -410,12 +416,12 @@ async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypat
                                  decision="safe", decision_reason=reason,
                                  page_snapshot=snap))
         await db.commit()
-    moves, _ = await community_moves(apply=False, batch=1)
+    moves, _ = await community_moves(apply=False, batch=1, session_factory=async_session)
     assert sorted(m["name"] for m in moves) == ["o/dep", "o/thin"]
     async with async_session() as db:
         assert {r.decision for r in (await db.execute(select(CommunityScan))).scalars()} \
             == {"safe"}  # a dry run writes nothing
-    await community_moves(apply=True, batch=1)
+    await community_moves(apply=True, batch=1, session_factory=async_session)
     async with async_session() as db:
         got = {r.repo: (r.decision, r.decision_reason, r.grade)
                for r in (await db.execute(select(CommunityScan))).scalars()}
@@ -424,3 +430,4 @@ async def test_redecide_community_rows_streams_commits_and_uncertifies(monkeypat
     assert got["thin"] == ("review", "too little code to check: 3 files read", "B")
     assert got["skill"][0] == "safe" and got["big"] == ("safe", "nothing found in 300 files",
                                                         "A+")
+    await engine.dispose()
