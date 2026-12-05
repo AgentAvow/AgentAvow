@@ -46,6 +46,11 @@ def current() -> dict[str, dict[str, str]]:
 
 
 def main() -> int:
+    # The same findings-only labels the test reads (test_attack_sets._findings_only):
+    # the thin-coverage rule is set aside for these few-file synthetic packages.
+    sys.path.insert(0, str(HERE.parents[1]))
+    from src.scanner import verdict
+    verdict.THIN_COVERAGE_FILES = 0
     now = current()
     if "--write" in sys.argv:
         EXPECTED.write_text(json.dumps(now, indent=2, sort_keys=True) + "\n")

@@ -1616,16 +1616,23 @@ def _next_step(decision: _Decision, mode: str, verb: str, cap: str, advisories: 
     the reason and what to check first; Do not connect → don't, see the report."""
     act = "install" if installable else "connect"
     if decision.decision == "safe":
-        # Thin coverage reads Safe now that the verdict follows decide(), so key the
-        # capped-score note off the decision's own reason, not the old "limited" mode.
-        thin = mode == "limited" or "little code to inspect" in decision.reason
+        # A live MCP server with few tools reads Safe on a capped score ("limited").
+        thin = mode == "limited"
         tail = f" The score is {cap}, a confidence limit, not a finding." if thin else ""
         return f"Safe to connect: {act} it as usual.{tail}"
     if decision.decision == "do_not_connect":
         return (f"Do not connect or install it ({decision.reason}). The full report has the "
                 f"evidence: {_WEB_BASE}{report_path}. If you need what it does, pick an "
                 "alternative and scan that first.")
-    if mode == "vulnerable":
+    from src.scanner.verdict import THIN_REASON_PREFIX
+    if decision.reason.startswith(THIN_REASON_PREFIX):
+        check = ("the scan read too little code to judge it; read its source yourself, or "
+                 f"check an alternative, before you {verb} it")
+    elif decision.reason.startswith(("a dependency it ships has",
+                                     "dependencies it ships have")):
+        check = (f"upgrade that dependency to a fixed release, or confirm the vulnerable "
+                 f"code is not reachable in your use, before you {verb} it")
+    elif mode == "vulnerable":
         fix = _highest_fix(advisories)
         check = (f"upgrade to {fix} or later before you {verb} it; the advisories list the "
                  "fixed releases" if fix else

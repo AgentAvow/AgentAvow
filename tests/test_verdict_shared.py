@@ -23,14 +23,15 @@ def _data(score, items=None, no_blocking=None, files=None):
     "data,exp_safe,exp_reason",
     [
         # safe: >= bar and no blocking findings -> clean
-        (_data(82, no_blocking=True, files=4), True, "clean"),
+        # fewer than 8 files is too little code to check: Review (2026-12-04)
+        (_data(82, no_blocking=True, files=4), False, "thin_coverage"),
         (_data(SAFE_BAR, no_blocking=True, files=20), True, "clean"),
         # blocking findings floor the verdict even when the score is high
         (_data(90, [{"severity": "critical"}], no_blocking=False, files=50), False, "blocking_findings"),
         (_data(45, [{"severity": "high"}], no_blocking=False, files=50), False, "blocking_findings"),
         # Since 2026-10-08 the verdict follows decide(): a clean result is safe even under
-        # the old 81 bar (thin coverage reads Safe with its reason; Kenne's decision).
-        (_data(74, no_blocking=True, files=3), True, "clean"),
+        # the old 81 bar; thin coverage reads Review since 2026-12-04.
+        (_data(74, no_blocking=True, files=3), False, "thin_coverage"),
         (_data(78, no_blocking=True, files=40), True, "clean"),
         (_data(70, no_blocking=True), True, "clean"),  # no files_scanned
         # Review without a finding: score under 51 (weak signals) or deprecated

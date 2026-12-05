@@ -198,6 +198,31 @@ def is_malicious(vuln: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 
+# Ecosystems whose version ranges ``incident_history`` can read (PEP 440 / semver). An
+# OS package (Debian, Alpine) or Go pseudo-version is never second-guessed here.
+_RANGE_READABLE_ECOSYSTEMS = frozenset({"npm", "PyPI", "crates.io"})
+
+
+def pinned_version_is_fixed(detail: dict, dep: Dep) -> bool:
+    """True when the hydrated advisory can be read against the pinned version and says
+    that version is not affected (it is at or past the fix). OSV's own match is kept
+    whenever the record cannot be read (no ranges for this package, unparseable
+    versions, an id-only record that failed to hydrate) or the ecosystem is not one
+    whose ranges we parse: never drop an advisory on a guess."""
+    if dep.ecosystem not in _RANGE_READABLE_ECOSYSTEMS or not dep.version:
+        return False
+    if not isinstance(detail, dict) or not detail.get("affected"):
+        return False
+    from src.scanner.incident_history import advisory_affects, advisory_readable
+
+    try:
+        if not advisory_readable(detail, dep.ecosystem, dep.version, dep.name):
+            return False
+        return not advisory_affects(detail, dep.ecosystem, dep.version, dep.name)
+    except Exception:  # noqa: BLE001 — a malformed record keeps OSV's answer
+        return False
+
+
 def summarize_osv(
     deps: list[Dep],
     batch_results: list[dict],
@@ -233,8 +258,10 @@ def summarize_osv(
             seen.add((dep_key, vid))
 
             detail = vuln_details.get(vid, {"id": vid})
-            severity = severity_for_vuln(detail)
             mal = is_malicious(detail)
+            if not mal and pinned_version_is_fixed(detail, dep):
+                continue  # the pinned version already has the fix: not affected
+            severity = severity_for_vuln(detail)
             if mal:
                 malicious.append(vid)
                 severity = "critical"

@@ -79,6 +79,11 @@ def test_note_moves_neither_score_nor_answer(monkeypatch):
     assert with_note.trust_score == without.trust_score
     assert with_note.category_scores == without.category_scores
     assert with_note.certified == without.certified
+    # a two-file skill is too little code to check (Review, 2026-12-04) either way; with
+    # that rule set aside, the note still leaves the answer Safe
+    assert _answer(with_note) == _answer(without) == "review"
+    from src.scanner import verdict
+    monkeypatch.setattr(verdict, "THIN_COVERAGE_FILES", 0)
     assert _answer(with_note) == _answer(without) == "safe"
     for count in ("critical_count", "high_count", "medium_count"):
         assert getattr(with_note, count) == getattr(without, count)

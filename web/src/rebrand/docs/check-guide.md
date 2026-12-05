@@ -59,13 +59,12 @@ another or count against the fresh-scan limit), and once it finishes you get the
 Every result leads with one answer and the one condition that triggered it (`decision` and
 `decision_reason` in the response):
 
-- **Safe to connect** (`safe`, short label *Safe*) — nothing blocking found, e.g. "nothing found in 340 files".
-  A clean scan of very little code also reads Safe, with the reason "nothing found; little code to
-  inspect" (or, for a remote MCP server, "tool definitions clean; server code not inspected"), and its
-  score stays capped at 74 or 82 (5 more if the repo has tests).
+- **Safe to connect** (`safe`, short label *Safe*) — nothing blocking found, e.g. "nothing found in 340 files"
+  (or, for a remote MCP server, "tool definitions clean; server code not inspected").
 - **Review before you connect** (`review`, *Review*) — a hardcoded credential, a high finding in the code or the
-  sandbox, any other published advisory affecting the version scanned, a deprecated package, a score under 51, or a scan
-  that couldn't read what it exists to read.
+  sandbox, any other published advisory affecting the version scanned, a deprecated package, a score under 51, a scan
+  that couldn't read what it exists to read, a critical known vulnerability in a dependency it ships, or too
+  little code to check (fewer than 8 files read, e.g. "too little code to check: 3 files read").
 - **Do not connect** (`do_not_connect`, *Don't connect*) — a critical finding (other than a hardcoded credential,
   which on its own reads Review), a planted credential leaving the sandbox, a critical sandbox finding, a known-malicious package or dependency, or a
   published advisory affecting the version scanned with a CVSS score of 9.0 or more.
