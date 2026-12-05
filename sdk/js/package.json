@@ -1,11 +1,16 @@
 {
   "name": "agentavow-trust",
-  "version": "0.4.4",
-  "description": "AgentAvow for JavaScript: a framework-agnostic gate that decides safe / review / do_not_connect for any tool, MCP server or package from AgentAvow's signed scan results (Ed25519 JWS verified offline), with adapters for Flue, the Vercel AI SDK, the Claude Agent SDK and the OpenAI Agents SDK, plus Trust Score v2 envelope verification. Formerly agentgraph-trust.",
+  "version": "0.4.5",
+  "description": "Check if an MCP server, npm/PyPI package or agent skill is safe to connect: Safe to connect, Review before you connect or Do not connect, with a signed 0-100 trust score. CLI plus agent gates for the Vercel AI SDK, Claude Agent SDK, OpenAI Agents SDK and Flue.",
   "type": "module",
   "license": "MIT",
   "author": "AgentAvow",
   "homepage": "https://agentavow.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AgentAvow/AgentAvow.git",
+    "directory": "sdk/js"
+  },
   "main": "index.js",
   "exports": {
     ".": "./index.js",
@@ -57,7 +62,6 @@
   },
   "keywords": [
     "agentavow",
-    "agentgraph",
     "trust-score",
     "ed25519",
     "jcs",
@@ -73,7 +77,17 @@
     "cloudflare-workers",
     "webcrypto",
     "claude-agent-sdk",
-    "openai-agents"
+    "openai-agents",
+    "security",
+    "security-scanner",
+    "mcp-security",
+    "mcp-server",
+    "agent-skills",
+    "prompt-injection",
+    "supply-chain-security",
+    "cli",
+    "claude-code",
+    "codex"
   ],
   "bin": {
     "agentavow-trust": "bin/cli.js"

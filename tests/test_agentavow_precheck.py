@@ -388,7 +388,10 @@ def test_withheld_string_entry_from_the_previous_version_still_counts(hook, monk
 def test_cache_is_written_atomically(hook, monkeypatch, capsys):
     _run(hook, monkeypatch, capsys, [_mcp("a", "https://mcp.example.com/mcp")],
          lambda t, force=False: _ok(92, "safe", 0))
-    assert [p.name for p in hook.CACHE.parent.iterdir()] == ["scanned.json"]
+    names = sorted(p.name for p in hook.CACHE.parent.iterdir())
+    # No temp file left over; beside the grades sit the denied-servers memory and the
+    # local key its MAC (and every marker's) is made with.
+    assert names == ["allow.key", "gate-denied.json", "scanned.json"]
 
 
 def test_nothing_to_scan_shows_the_intro_once_and_makes_no_request(hook, monkeypatch, capsys):
@@ -832,6 +835,7 @@ def test_still_checking_gives_up_after_a_day(hook, monkeypatch, capsys):
     _run_raw(hook, monkeypatch, capsys, targets, scan)
     cache = json.loads(hook.CACHE.read_text())
     cache["a"]["pending_since"] -= hook.PENDING_MAX_AGE + 1
+    cache["a"] = hook.seal_marker(cache["a"])  # as if a day passed: still the hook's own
     hook.CACHE.write_text(json.dumps(cache))
     out = _run_raw(hook, monkeypatch, capsys, targets, scan)
     assert "not checked: check timed out" in out["systemMessage"]

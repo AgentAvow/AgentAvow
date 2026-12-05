@@ -69,11 +69,13 @@ from __future__ import annotations
 import base64
 import datetime
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
 import pathlib
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -99,6 +101,17 @@ MARKER_SKEW = 300  # seconds of clock skew allowed on a marker's time (gate: the
 DENIED_FILE_NAME = "gate-denied.json"
 DENIED_MEMORY_MAX_AGE = 30 * 24 * 3600
 DENIED_MEMORY_MAX_IDS = 500
+# Markers and the denied-server memory carry a local MAC (HMAC-SHA256 under the allow
+# key, the gate's agentavow_pretool_gate.ALLOW_KEY_NAME; same labels and encoding as the
+# gate's seal_marker / _seal_denied). A marker without a valid MAC is graded again; so
+# is every marked server while the memory file is missing or fails its own MAC, which
+# this hook then rewrites whole. This raises the bar for the agent's own tool calls; it
+# does not stop other software running as the same user, which can read the key too.
+ALLOW_KEY_NAME = "allow.key"
+MARKER_MAC_LABEL = b"agentavow-marker-v1"
+DENIED_MAC_LABEL = b"agentavow-denied-v1"
+DENIED_FILE_MAC_LABEL = b"agentavow-denied-file-v1"
+DENIED_FORMAT = 2  # 1: 0.1.49, no MACs
 META_KEY = "_agentavow"  # cache entry holding hook state; never treated as a server name
 # Direct dependencies graded per session start; the rest follow next time. The public
 # scan routes allow 20 requests/min per IP, and the server pass runs first, so 8 keeps
@@ -1166,7 +1179,7 @@ def _dep_lines_and_graded(cache: dict, deps: list[dict], now: float, started: fl
             unscannable_reason = unscannable_reason.replace("Not scannable: ", "")[:120]
         except _QueuedError:
             # Not graded yet; the API queued it. Ask again in a few minutes, not next week.
-            cache[t["name"]] = {"id": t["id"], "retry_after": now + RETRY_QUEUED}
+            cache[t["name"]] = seal_marker({"id": t["id"], "retry_after": now + RETRY_QUEUED})
             queued += 1
             continue
         except urllib.error.HTTPError as e:
@@ -1177,8 +1190,9 @@ def _dep_lines_and_graded(cache: dict, deps: list[dict], now: float, started: fl
         except Exception:
             continue  # transient; next session
         if r is None:
-            cache[t["name"]] = {"id": t["id"], "retry_after": now + RETRY_UNSCANNABLE,
-                                "reason": unscannable_reason}
+            cache[t["name"]] = seal_marker({"id": t["id"],
+                                            "retry_after": now + RETRY_UNSCANNABLE,
+                                            "reason": unscannable_reason})
             why = f" ({unscannable_reason})" if unscannable_reason else ""
             lines.append(f"➖ dependency '{t['pkg']}' ({_dep_coord(t)}): not scanned — "
                          f"AgentAvow couldn't grade it{why}. Neither safe nor unsafe.")
@@ -2510,9 +2524,11 @@ def _is_cached(entry: object, target_id: str, now: float) -> bool:
     """A graded target is cached as a record ({"id", "approved_at", "jws", verdict, ...})
     and stays cached while its signed grade verifies, is fresh, and the gate has not
     reported its definitions drifted. An unscannable
-    one is cached as {"id", "retry_after"} until that time passes; a retry_after further
-    out than RETRY_UNSCANNABLE was not written by this hook and is graded again. A
-    withheld URL is
+    one is cached as {"id", "retry_after", "mac"} until that time passes; a retry_after
+    further out than RETRY_UNSCANNABLE, or a marker whose local MAC does not verify (a
+    0.1.49 marker included), was not written by this hook and is graded again. So is a
+    marker while the denied-server memory is missing or fails its MAC, or names this id
+    at all. A withheld URL is
     cached as its id string. A bare id string for a graded target was written by a
     version before the gate existed and carries no verdict, so it is graded once more."""
     if isinstance(entry, str):
@@ -2521,9 +2537,13 @@ def _is_cached(entry: object, target_id: str, now: float) -> bool:
         return False
     if "approved_at" in entry:
         return not _drifted(entry) and not _stale(entry, now)
-    if target_id in _denied_memory(now):
+    if not marker_authentic(entry, _allow_key(create=False)):
+        return False
+    memory = _denied_state(now)
+    if not memory["intact"] or target_id in memory["raw"]:
         # A marker over a server AgentAvow denied on a verified grade (this session or
-        # an earlier one) never stands in for a grade: graded again.
+        # an earlier one), or one the memory can no longer vouch for, never stands in
+        # for a grade: graded again.
         return False
     try:
         until = float(entry.get("retry_after") or 0)
@@ -2532,37 +2552,125 @@ def _is_cached(entry: object, target_id: str, now: float) -> bool:
     return now < until <= now + RETRY_UNSCANNABLE + MARKER_SKEW
 
 
+def _allow_key(create: bool) -> bytes | None:
+    """The machine's random allow key (the gate's _allow_key: same file, same rules), or
+    None. With ``create`` a missing or malformed key is replaced by a fresh one (0600)."""
+    path = CACHE.with_name(ALLOW_KEY_NAME)
+    try:
+        text = path.read_text(encoding="ascii").strip()
+        if re.fullmatch(r"[0-9a-f]{64}", text):
+            return bytes.fromhex(text)
+    except Exception:
+        pass
+    if not create:
+        return None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(secrets.token_hex(32) + "\n")
+        os.replace(tmp, path)
+        return bytes.fromhex(path.read_text(encoding="ascii").strip())
+    except Exception:
+        return None
+
+
+def _canonical(obj: object) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
+def _local_mac(key: bytes, label: bytes, obj: object) -> str:
+    return hmac.new(key, label + b"\0" + _canonical(obj), hashlib.sha256).hexdigest()
+
+
+def _mac_ok(key: bytes | None, label: bytes, obj: object, got: object) -> bool:
+    if key is None or not isinstance(got, str):
+        return False
+    try:
+        want = _local_mac(key, label, obj)
+    except (TypeError, ValueError):
+        return False
+    return hmac.compare_digest(got.encode("ascii", "replace"), want.encode("ascii"))
+
+
+def _unsealed(entry: dict) -> dict:
+    return {k: v for k, v in entry.items() if k != "mac"}
+
+
+def seal_marker(entry: dict, key: bytes | None = None) -> dict:
+    """A marker with its local MAC (the gate checks it before honouring the marker)."""
+    body = _unsealed(entry)
+    key = key if key is not None else _allow_key(create=True)
+    return body if key is None else dict(body, mac=_local_mac(key, MARKER_MAC_LABEL, body))
+
+
+def marker_authentic(entry: dict, key: bytes | None) -> bool:
+    return _mac_ok(key, MARKER_MAC_LABEL, _unsealed(entry), entry.get("mac"))
+
+
+def _seal_denied(rid: str, entry: dict, key: bytes | None) -> dict:
+    body = _unsealed(entry)
+    return body if key is None else dict(
+        body, mac=_local_mac(key, DENIED_MAC_LABEL, [rid, body]))
+
+
 def _denied_file() -> pathlib.Path:
     return CACHE.with_name(DENIED_FILE_NAME)
 
 
-def _denied_memory(now: float) -> dict:
-    """{id: details} for the ids denied on a verified grade, seen within
-    DENIED_MEMORY_MAX_AGE (and not dated in the future)."""
+def _denied_state(now: float) -> dict:
+    """The denied-server memory as read and checked (the gate's _denied_state): ``raw``
+    every well-formed entry as stored, ``deny`` the ids that deny (an entry whose MAC
+    verifies, seen within DENIED_MEMORY_MAX_AGE and not dated in the future; or one
+    whose MAC does not verify, whatever its dates), ``stale`` verified entries out of
+    that window, ``intact`` whether the file is there and its own MAC verifies."""
+    state: dict = {"raw": {}, "deny": {}, "stale": set(), "intact": False}
     try:
         data = json.loads(_denied_file().read_text())
     except Exception:
-        return {}
+        return state
     ids = data.get("denied") if isinstance(data, dict) else None
     if not isinstance(ids, dict):
-        return {}
-    kept = {}
+        return state
+    key = _allow_key(create=False)
     for rid, entry in ids.items():
-        seen = entry.get("seen_at") if isinstance(entry, dict) else None
-        if isinstance(seen, bool) or not isinstance(seen, (int, float)):
+        if not isinstance(rid, str) or not isinstance(entry, dict):
             continue
-        if isinstance(rid, str) and now - DENIED_MEMORY_MAX_AGE <= seen <= now + MARKER_SKEW:
-            kept[rid] = entry
-    return kept
+        state["raw"][rid] = entry
+        if not _mac_ok(key, DENIED_MAC_LABEL, [rid, _unsealed(entry)], entry.get("mac")):
+            state["deny"][rid] = {"unverified": True}
+            continue
+        seen = entry.get("seen_at")
+        if (not isinstance(seen, bool) and isinstance(seen, (int, float))
+                and now - DENIED_MEMORY_MAX_AGE <= seen <= now + MARKER_SKEW):
+            state["deny"][rid] = entry
+        else:
+            state["stale"].add(rid)
+    state["intact"] = (data.get("v") == DENIED_FORMAT and len(state["raw"]) == len(ids)
+                       and _mac_ok(key, DENIED_FILE_MAC_LABEL, ids, data.get("mac")))
+    return state
+
+
+def _denied_memory(now: float) -> dict:
+    """{id: details} for the ids that deny (see _denied_state)."""
+    return _denied_state(now)["deny"]
 
 
 def _sync_denied_memory(cache: dict, now: float) -> None:
     """Bring the denied-server memory up to date with the grades about to be saved: a
-    verified Do not connect is remembered; a verified grade signed after the remembered
-    deny that is not Do not connect clears it. Only records that claim Do not connect or
-    whose id is remembered are verified, so a save stays cheap."""
-    memory = _denied_memory(now)
-    changed = False
+    verified Do not connect is remembered (with its MAC); a verified grade signed after
+    the remembered deny that is not Do not connect clears it, and any verified grade
+    clears an entry whose MAC does not verify. Only records that claim Do not connect
+    or whose id is on file are verified, so a save stays cheap. Entries nothing here
+    verified are kept as stored, so one whose MAC fails keeps denying. The file is
+    rewritten whole, with its own MAC, whenever it is missing or fails that MAC: every
+    server with a marker was graded again first (see _is_cached)."""
+    state = _denied_state(now)
+    memory = dict(state["raw"])
+    changed = not state["intact"]
+    key = _allow_key(create=True)
     for entry in cache.values():
         if not isinstance(entry, dict) or "approved_at" not in entry:
             continue
@@ -2574,30 +2682,38 @@ def _sync_denied_memory(cache: dict, now: float) -> None:
         view = verified_view(entry, now)
         if view is None:
             continue
-        old = memory.get(rid)
+        old = state["deny"].get(rid)
+        verified_old = isinstance(old, dict) and not old.get("unverified")
         if view["decision"] == "do_not_connect":
-            if (isinstance(old, dict) and old.get("signed_at") == view["signed_at"]
+            if (verified_old and old.get("signed_at") == view["signed_at"]
                     and now - old.get("seen_at", 0) < 24 * 3600):
                 continue
-            memory[rid] = {k: view.get(k) for k in ("score", "tier", "report_url",
-                                                    "decision_reason")}
-            memory[rid].update(signed_at=view["signed_at"], seen_at=now)
+            fresh = {k: view.get(k) for k in ("score", "tier", "report_url",
+                                              "decision_reason")}
+            fresh.update(signed_at=view["signed_at"], seen_at=now)
+            memory[rid] = _seal_denied(rid, fresh, key)
             changed = True
-        elif isinstance(old, dict):
-            remembered = old.get("signed_at")
+        elif rid in memory:
+            remembered = old.get("signed_at") if verified_old else None
             if not isinstance(remembered, (int, float)) or view["signed_at"] > remembered:
                 del memory[rid]
                 changed = True
     if not changed:
         return
     if len(memory) > DENIED_MEMORY_MAX_IDS:
-        newest = sorted(memory, key=lambda k: memory[k].get("seen_at", 0), reverse=True)
+        def seen(k):
+            s = memory[k].get("seen_at", 0)
+            return s if isinstance(s, (int, float)) and not isinstance(s, bool) else 0
+        newest = sorted(memory, key=seen, reverse=True)
         memory = {k: memory[k] for k in newest[:DENIED_MEMORY_MAX_IDS]}
+    data: dict = {"v": DENIED_FORMAT, "denied": memory}
+    if key is not None:
+        data["mac"] = _local_mac(key, DENIED_FILE_MAC_LABEL, memory)
     try:
         path = _denied_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"v": 1, "denied": memory}))
+        tmp.write_text(json.dumps(data))
         os.replace(tmp, path)
     except Exception:
         pass
@@ -2629,8 +2745,10 @@ def _pending(cache: dict, t: dict, entry: object, now: float, asked: bool,
     if isinstance(entry, dict) and entry.get("id") == t["id"] and "approved_at" in entry:
         return ""
     coord = _target_coord(t)
+    # Only a marker this hook wrote (its MAC verifies) carries its count forward.
     prior = entry if (isinstance(entry, dict) and entry.get("id") == t["id"]
-                      and "pending_since" in entry) else {}
+                      and "pending_since" in entry
+                      and marker_authentic(entry, _allow_key(create=False))) else {}
     try:
         since = float(prior.get("pending_since") or now)
         tries = int(prior.get("tries") or 0)
@@ -2640,13 +2758,13 @@ def _pending(cache: dict, t: dict, entry: object, now: float, asked: bool,
         since, tries = now, 0
     tries += 1 if asked else 0
     if tries >= PENDING_MAX_TRIES or now - since >= PENDING_MAX_AGE:
-        cache[t["name"]] = {"id": t["id"], "retry_after": now + RETRY_UNSCANNABLE,
-                            "reason": "check timed out"}
+        cache[t["name"]] = seal_marker({"id": t["id"], "retry_after": now + RETRY_UNSCANNABLE,
+                                        "reason": "check timed out"})
         lines.append(f"➖ MCP '{t['name']}' ({coord}): not checked: check timed out — "
                      "AgentAvow had no answer after several session starts; it is checked "
                      "again in a week. Scan it on demand at https://agentavow.com/check.")
         return "timed_out"
-    cache[t["name"]] = {"id": t["id"], "pending_since": since, "tries": tries}
+    cache[t["name"]] = seal_marker({"id": t["id"], "pending_since": since, "tries": tries})
     lines.append(f"⏳ MCP '{t['name']}' ({coord}): still being checked — AgentAvow had no "
                  "answer within this session start's time limit; its answer shows next "
                  "session. Until then its tools run without a grade.")
@@ -2736,12 +2854,12 @@ def _main() -> None:
                               and "approved_at" in entry):
                         # AgentAvow unreachable: marked, so the gate knows it could not be
                         # graded (fail-open with a note) rather than never configured.
-                        cache[t["name"]] = {"id": t["id"], "unreachable_at": now}
+                        cache[t["name"]] = seal_marker({"id": t["id"], "unreachable_at": now})
                     continue  # fail-open; no answer, so never cached as graded
                 results[t["id"]] = answer
         result = results[t["id"]]
         if result is None:
-            cache[t["name"]] = {"id": t["id"], "retry_after": now + RETRY_UNSCANNABLE}
+            cache[t["name"]] = seal_marker({"id": t["id"], "retry_after": now + RETRY_UNSCANNABLE})
             lines.append(f"➖ MCP '{t['name']}' ({coord}): not scanned — AgentAvow "
                          "couldn't read it (it may need sign-in).")
             continue

@@ -1497,7 +1497,8 @@ def main() -> None:
             continue  # transient: say nothing about this one (fail-open)
         lines.append(_line(t, r, pc))
         if r is None:
-            cache[t["name"]] = {"id": t["id"], "retry_after": now + pc.RETRY_UNSCANNABLE}
+            cache[t["name"]] = pc.seal_marker({"id": t["id"],
+                                               "retry_after": now + pc.RETRY_UNSCANNABLE})
         else:
             cache[t["name"]] = pc._record(t, r, now)
         needs_decision = needs_decision or _needs_decision(r)

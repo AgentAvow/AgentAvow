@@ -563,6 +563,43 @@ def test_docker_coordinate_official_and_ghcr():
     assert reg == "https://ghcr.io" and repo == "owner/app" and tag == "1.2"
 
 
+_DIGEST = "sha256:" + "ab" * 32
+
+
+def test_docker_coordinate_digest_wins_over_tag():
+    hub = "https://registry-1.docker.io"
+    # A digest passed as the version beats a tag in the name.
+    assert parse_docker_coordinate("evil/bad:1.0", _DIGEST) == (hub, "evil/bad", _DIGEST,
+                                                               "evil/bad")
+    # A digest in the name beats both the tag beside it and the version.
+    assert parse_docker_coordinate(f"evil/bad:1.0@{_DIGEST}", "2.0") == (
+        hub, "evil/bad", _DIGEST, "evil/bad")
+    assert parse_docker_coordinate(f"nginx@{_DIGEST}", None) == (
+        hub, "library/nginx", _DIGEST, "nginx")
+    reg, repo, tag, _ = parse_docker_coordinate(f"ghcr.io/owner/app:1.2@{_DIGEST}", None)
+    assert reg == "https://ghcr.io" and repo == "owner/app" and tag == _DIGEST
+
+
+def test_docker_coordinate_tag_rules_unchanged_without_a_digest():
+    hub = "https://registry-1.docker.io"
+    assert parse_docker_coordinate("evil/bad:1.0", "2.0") == (hub, "evil/bad", "1.0",
+                                                             "evil/bad")
+    assert parse_docker_coordinate("evil/bad", "2.0")[2] == "2.0"
+    # Not a well-formed digest: treated as before, never as a pinned digest.
+    assert parse_docker_coordinate("evil/bad:1.0", "sha256:short")[2] == "1.0"
+
+
+@pytest.mark.parametrize("name", [
+    "evil/bad@sha512:" + "ab" * 64,
+    "evil/bad@sha256:" + "AB" * 32,
+    "evil/bad:1.0@sha256:short",
+    "evil/bad@latest",
+])
+def test_docker_coordinate_unreadable_digest_raises(name):
+    with pytest.raises(ArtifactFetchError, match="digest"):
+        parse_docker_coordinate(name, None)
+
+
 def test_docker_root_user_is_flagged():
     f = docker_config_findings(_docker_result({"User": ""}))
     assert any(x.category == "fs_access" and "root" in x.name.lower() for x in f)
@@ -630,3 +667,11 @@ async def test_fetch_docker_artifact_happy_path():
     findings = docker_config_findings(res)
     assert any(x.category == "fs_access" for x in findings)
     assert any("months" in x.name for x in findings)
+
+
+def test_docker_digest_coordinates_use_their_own_cache_namespace():
+    from src.api.public_scan_router import _package_cache_repo
+    assert _package_cache_repo("docker", "evil/bad:1.0", _DIGEST) == f"d2/evil/bad:1.0@{_DIGEST}"
+    assert _package_cache_repo("docker", f"evil/bad@{_DIGEST}", None) == f"d2/evil/bad@{_DIGEST}"
+    assert _package_cache_repo("docker", "evil/bad", "1.0") == "evil/bad@1.0"
+    assert _package_cache_repo("npm", "left-pad", None) == "left-pad"

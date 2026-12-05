@@ -1,0 +1,12 @@
+# Test modules that need Postgres or Redis but don't request the `db` fixture
+# (they reach the services through the app's own session, a client fixture or Redis).
+# tests/conftest.py marks every test in these files `integration`; `make test-unit`
+# skips them. One repo-relative path per line. See #412.
+# Entries are a module path (every test in it) or a pytest node id (that test only).
+
+# Idempotency middleware stores its records in Redis.
+tests/test_idempotency_key.py
+# Opens its own engine on DATABASE_URL.
+tests/test_admin_viewer.py::test_set_admin_viewer_script
+# The stats route queries the app's database session directly.
+tests/test_developer_hub.py::test_developer_hub_stats

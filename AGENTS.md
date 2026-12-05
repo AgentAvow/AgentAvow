@@ -15,7 +15,7 @@ them in passing.
 - `migrations/` Alembic migrations (`alembic.ini` at the root).
 - `web/` React + TypeScript + Vite frontend, with prerendered public pages (`web/scripts/prerender.mjs`). Current site pages live under `web/src/rebrand/`.
 - `plugins/agentavow-trust/` the Claude Code plugin (MIT). `.claude-plugin/marketplace.json` at the root lists it. `plugins/langchain-trust/` is the LangChain plugin.
-- `integrations/` the claude-code hook scripts, plus litellm, opa (policy tested in CI) and openai-plugin.
+- `integrations/` the claude-code hook scripts, plus docker-mcp-gateway (an interceptor for the Docker MCP Gateway), litellm, opa (policy tested in CI) and openai-plugin.
 - `sdk/` SDKs and packages: `js/` (npm gate, tested in CI), `python/`, `mcp-server/`, `bridges/`, and others. See `sdk/PUBLISHING.md`.
 - `docs/standards/` open specs and conformance vectors (Apache-2.0 / CC BY 4.0; see `CONTRIBUTING.md`). Each vector folder has `generate.mjs` and `verify.mjs`.
 - `docs/adr/` architecture decision records: decisions already made. Read the index before proposing to change a core layer.
@@ -58,6 +58,12 @@ pytest tests/ -v              # env: DATABASE_URL, REDIS_URL, DEBUG=true
   (`tests/test_doc_parity.py`, which checks that the commands and paths on this page
   exist) and the web typecheck. It needs no database. Run it before every push. The
   full suite is still `make test`.
+- **`make test-unit`** runs only the tests that need no Postgres or Redis
+  (`pytest -m "not integration" -n auto`), in under a minute on a many-core box.
+  `tests/conftest.py` marks a test `integration` when it uses the `db` fixture or is
+  listed in `tests/integration_modules.txt`. When a test fails in the unit run only
+  because it reaches the database or Redis another way, add its module or node id to
+  that file. Don't move it out of its file. `REDIS_URL`, if set, must still name Redis db 15.
 - The Makefile wraps these with a `.venv` (`make setup`, `make lint`, `make test`,
   `make migrate`); pass `VENV=.venv312` (or any other venv) to use a different one.
   Its `db-start` target uses Homebrew services, so it is macOS-only.

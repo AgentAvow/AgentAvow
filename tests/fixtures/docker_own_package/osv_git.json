@@ -1,0 +1,668 @@
+[
+ {
+  "affected": [
+   {
+    "database_specific": {
+     "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2025/12/GHSA-5cgr-j3jf-jw3v/GHSA-5cgr-j3jf-jw3v.json"
+    },
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "mcp-server-git",
+     "purl": "pkg:pypi/mcp-server-git"
+    },
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2025.9.25"
+       }
+      ],
+      "type": "ECOSYSTEM"
+     }
+    ],
+    "versions": [
+     "0.2.0",
+     "0.3.0",
+     "0.4.0",
+     "0.4.1",
+     "0.5.0",
+     "0.5.1",
+     "0.6.0",
+     "0.6.1",
+     "0.6.2",
+     "2025.1.14",
+     "2025.7.1"
+    ]
+   }
+  ],
+  "aliases": [
+   "CVE-2025-68143",
+   "PYSEC-2026-1621"
+  ],
+  "database_specific": {
+   "cwe_ids": [
+    "CWE-22"
+   ],
+   "github_reviewed": true,
+   "github_reviewed_at": "2025-12-17T19:49:54Z",
+   "nvd_published_at": "2025-12-17T23:16:04Z",
+   "severity": "MODERATE"
+  },
+  "details": "In mcp-server-git versions prior to 2025.9.25, the git_init tool accepted arbitrary filesystem paths and created Git repositories without validating the target location. Unlike other tools which required an existing repository, git_init could operate on any directory accessible to the server process, making those directories eligible for subsequent git operations. The tool was removed entirely, as the server is intended to operate on existing repositories only. Users are advised to upgrade to 2025.9.25 or newer to remediate this issue.\n\nThank you to https://hackerone.com/yardenporat for disclosure, @0dd for contributing the fix.",
+  "id": "GHSA-5cgr-j3jf-jw3v",
+  "modified": "2026-07-07T17:56:32.114633173Z",
+  "published": "2025-12-17T19:49:54Z",
+  "references": [
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-5cgr-j3jf-jw3v"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-68143"
+   },
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/commit/eac56e7bcde48fb64d5a973924d05d69a7d876e6"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   }
+  ],
+  "schema_version": "1.9.0",
+  "severity": [
+   {
+    "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:H/SI:H/SA:H",
+    "type": "CVSS_V4"
+   }
+  ],
+  "summary": "mcp-server-git's unrestricted git_init tool allows repository creation at arbitrary filesystem locations"
+ },
+ {
+  "affected": [
+   {
+    "database_specific": {
+     "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2025/12/GHSA-9xwc-hfwc-8w59/GHSA-9xwc-hfwc-8w59.json"
+    },
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "mcp-server-git",
+     "purl": "pkg:pypi/mcp-server-git"
+    },
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2025.12.18"
+       }
+      ],
+      "type": "ECOSYSTEM"
+     }
+    ],
+    "versions": [
+     "0.2.0",
+     "0.3.0",
+     "0.4.0",
+     "0.4.1",
+     "0.5.0",
+     "0.5.1",
+     "0.6.0",
+     "0.6.1",
+     "0.6.2",
+     "2025.1.14",
+     "2025.11.25",
+     "2025.7.1",
+     "2025.9.25"
+    ]
+   }
+  ],
+  "aliases": [
+   "CVE-2025-68144",
+   "PYSEC-2026-1622"
+  ],
+  "database_specific": {
+   "cwe_ids": [
+    "CWE-88"
+   ],
+   "github_reviewed": true,
+   "github_reviewed_at": "2025-12-17T22:50:29Z",
+   "nvd_published_at": "2025-12-17T23:16:04Z",
+   "severity": "MODERATE"
+  },
+  "details": "In mcp-server-git versions prior to 2025.12.18, the git_diff and git_checkout functions passed user-controlled arguments directly to git CLI commands without sanitization. Flag-like values (e.g., `--output=/path/to/file` for `git_diff`) would be interpreted as command-line options rather than git refs, enabling arbitrary file overwrites. The fix adds validation that rejects arguments starting with - and verifies the argument resolves to a valid git ref via rev_parse before execution. Users are advised to update to 2025.12.18 resolve this issue.\n\nThank you to https://hackerone.com/yardenporat for reporting.",
+  "id": "GHSA-9xwc-hfwc-8w59",
+  "modified": "2026-07-07T17:56:33.750487025Z",
+  "published": "2025-12-17T22:50:29Z",
+  "references": [
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-9xwc-hfwc-8w59"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-68144"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   }
+  ],
+  "schema_version": "1.9.0",
+  "severity": [
+   {
+    "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:N/SI:H/SA:L",
+    "type": "CVSS_V4"
+   }
+  ],
+  "summary": " mcp-server-git argument injection in git_diff and git_checkout functions allows overwriting local files"
+ },
+ {
+  "affected": [
+   {
+    "database_specific": {
+     "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2025/12/GHSA-j22h-9j4x-23w5/GHSA-j22h-9j4x-23w5.json"
+    },
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "mcp-server-git",
+     "purl": "pkg:pypi/mcp-server-git"
+    },
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2025.12.18"
+       }
+      ],
+      "type": "ECOSYSTEM"
+     }
+    ],
+    "versions": [
+     "0.2.0",
+     "0.3.0",
+     "0.4.0",
+     "0.4.1",
+     "0.5.0",
+     "0.5.1",
+     "0.6.0",
+     "0.6.1",
+     "0.6.2",
+     "2025.1.14",
+     "2025.11.25",
+     "2025.7.1",
+     "2025.9.25"
+    ]
+   }
+  ],
+  "aliases": [
+   "CVE-2025-68145",
+   "PYSEC-2026-1623"
+  ],
+  "database_specific": {
+   "cwe_ids": [
+    "CWE-22"
+   ],
+   "github_reviewed": true,
+   "github_reviewed_at": "2025-12-17T22:50:38Z",
+   "nvd_published_at": "2025-12-17T23:16:04Z",
+   "severity": "MODERATE"
+  },
+  "details": "In mcp-server-git versions prior to 2025.12.18, when the server is started with the --repository flag to restrict operations to a specific repository path, it did not validate that repo_path arguments in subsequent tool calls were actually within that configured path. This could allow tool calls to operate on other repositories accessible to the server process. The fix adds path validation that resolves both the configured repository and the requested path (following symlinks) and verifies the requested path is within the allowed repository before executing any git operations. Users are advised to upgrade to 2025.12.18 to remediate this issue.\n\nThank you to https://hackerone.com/yardenporat for reporting.",
+  "id": "GHSA-j22h-9j4x-23w5",
+  "modified": "2026-07-07T17:57:22.550538418Z",
+  "published": "2025-12-17T22:50:38Z",
+  "references": [
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-j22h-9j4x-23w5"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-68145"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   }
+  ],
+  "schema_version": "1.9.0",
+  "severity": [
+   {
+    "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:H/SI:H/SA:N",
+    "type": "CVSS_V4"
+   }
+  ],
+  "summary": "mcp-server-git has missing path validation when using --repository flag"
+ },
+ {
+  "affected": [
+   {
+    "database_specific": {
+     "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/02/GHSA-vjqx-cfc4-9h6v/GHSA-vjqx-cfc4-9h6v.json"
+    },
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "mcp-server-git",
+     "purl": "pkg:pypi/mcp-server-git"
+    },
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2026.1.14"
+       }
+      ],
+      "type": "ECOSYSTEM"
+     }
+    ],
+    "versions": [
+     "0.2.0",
+     "0.3.0",
+     "0.4.0",
+     "0.4.1",
+     "0.5.0",
+     "0.5.1",
+     "0.6.0",
+     "0.6.1",
+     "0.6.2",
+     "2025.1.14",
+     "2025.11.25",
+     "2025.12.18",
+     "2025.7.1",
+     "2025.9.25"
+    ]
+   }
+  ],
+  "aliases": [
+   "CVE-2026-27735",
+   "PYSEC-2026-2630"
+  ],
+  "database_specific": {
+   "cwe_ids": [
+    "CWE-22"
+   ],
+   "github_reviewed": true,
+   "github_reviewed_at": "2026-02-26T15:16:57Z",
+   "nvd_published_at": "2026-02-26T00:16:25Z",
+   "severity": "MODERATE"
+  },
+  "details": "In `mcp-server-git` versions prior to 2026.1.14, the `git_add` tool did not validate that file paths provided in the files argument were within the repository boundaries. The tool used GitPython's `repo.index.add(`, which did not enforce working-tree boundary checks for relative paths. As a result, relative paths containing `../` sequences that resolved outside the repository were accepted and staged into the Git index, potentially allowing sensitive files to be exfiltrated via subsequent commit and push operations. The fix in PR #3164 switches to `repo.git.add()`, which delegates to the Git CLI and properly rejects out-of-tree paths. Users are advised to upgrade to 2026.1.14 or newer to remediate this issue.\n\nmcp-server-git thanks https://hackerone.com/0dd-g for reporting and contributing the fix.",
+  "id": "GHSA-vjqx-cfc4-9h6v",
+  "modified": "2026-07-13T16:42:29.302272097Z",
+  "published": "2026-02-26T15:16:57Z",
+  "references": [
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-vjqx-cfc4-9h6v"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-27735"
+   },
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/pull/3164"
+   },
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/commit/862e717ff714987bd5577318df09858e14883863"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   }
+  ],
+  "schema_version": "1.9.0",
+  "severity": [
+   {
+    "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:H/SI:H/SA:N",
+    "type": "CVSS_V4"
+   }
+  ],
+  "summary": "mcp-server-git : Path traversal in git_add allows staging files outside repository boundaries"
+ },
+ {
+  "affected": [
+   {
+    "database_specific": {
+     "source": "https://github.com/pypa/advisory-database/blob/main/vulns/mcp-server-git/PYSEC-2026-1621.yaml"
+    },
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "mcp-server-git",
+     "purl": "pkg:pypi/mcp-server-git"
+    },
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2025.9.25"
+       }
+      ],
+      "type": "ECOSYSTEM"
+     }
+    ],
+    "versions": [
+     "0.2.0",
+     "0.3.0",
+     "0.4.0",
+     "0.4.1",
+     "0.5.0",
+     "0.5.1",
+     "0.6.0",
+     "0.6.1",
+     "0.6.2",
+     "2025.1.14",
+     "2025.7.1"
+    ]
+   }
+  ],
+  "aliases": [
+   "CVE-2025-68143",
+   "GHSA-5cgr-j3jf-jw3v"
+  ],
+  "details": "In mcp-server-git versions prior to 2025.9.25, the git_init tool accepted arbitrary filesystem paths and created Git repositories without validating the target location. Unlike other tools which required an existing repository, git_init could operate on any directory accessible to the server process, making those directories eligible for subsequent git operations. The tool was removed entirely, as the server is intended to operate on existing repositories only. Users are advised to upgrade to 2025.9.25 or newer to remediate this issue.\n\nThank you to https://hackerone.com/yardenporat for disclosure, @0dd for contributing the fix.",
+  "id": "PYSEC-2026-1621",
+  "modified": "2026-07-07T17:47:03.417893940Z",
+  "published": "2026-07-07T16:03:13.168871Z",
+  "references": [
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-5cgr-j3jf-jw3v"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-68143"
+   },
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/commit/eac56e7bcde48fb64d5a973924d05d69a7d876e6"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://pypi.org/project/mcp-server-git"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://github.com/advisories/GHSA-5cgr-j3jf-jw3v"
+   }
+  ],
+  "schema_version": "1.7.5",
+  "severity": [
+   {
+    "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:H/SI:H/SA:H",
+    "type": "CVSS_V4"
+   }
+  ],
+  "summary": "mcp-server-git's unrestricted git_init tool allows repository creation at arbitrary filesystem locations"
+ },
+ {
+  "affected": [
+   {
+    "database_specific": {
+     "source": "https://github.com/pypa/advisory-database/blob/main/vulns/mcp-server-git/PYSEC-2026-1622.yaml"
+    },
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "mcp-server-git",
+     "purl": "pkg:pypi/mcp-server-git"
+    },
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2025.12.18"
+       }
+      ],
+      "type": "ECOSYSTEM"
+     }
+    ],
+    "versions": [
+     "0.2.0",
+     "0.3.0",
+     "0.4.0",
+     "0.4.1",
+     "0.5.0",
+     "0.5.1",
+     "0.6.0",
+     "0.6.1",
+     "0.6.2",
+     "2025.1.14",
+     "2025.11.25",
+     "2025.7.1",
+     "2025.9.25"
+    ]
+   }
+  ],
+  "aliases": [
+   "CVE-2025-68144",
+   "GHSA-9xwc-hfwc-8w59"
+  ],
+  "details": "In mcp-server-git versions prior to 2025.12.18, the git_diff and git_checkout functions passed user-controlled arguments directly to git CLI commands without sanitization. Flag-like values (e.g., `--output=/path/to/file` for `git_diff`) would be interpreted as command-line options rather than git refs, enabling arbitrary file overwrites. The fix adds validation that rejects arguments starting with - and verifies the argument resolves to a valid git ref via rev_parse before execution. Users are advised to update to 2025.12.18 resolve this issue.\n\nThank you to https://hackerone.com/yardenporat for reporting.",
+  "id": "PYSEC-2026-1622",
+  "modified": "2026-07-07T17:47:03.460233612Z",
+  "published": "2026-07-07T16:03:13.214568Z",
+  "references": [
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-9xwc-hfwc-8w59"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-68144"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://pypi.org/project/mcp-server-git"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://github.com/advisories/GHSA-9xwc-hfwc-8w59"
+   }
+  ],
+  "schema_version": "1.7.5",
+  "severity": [
+   {
+    "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:N/SI:H/SA:L",
+    "type": "CVSS_V4"
+   }
+  ],
+  "summary": " mcp-server-git argument injection in git_diff and git_checkout functions allows overwriting local files"
+ },
+ {
+  "affected": [
+   {
+    "database_specific": {
+     "source": "https://github.com/pypa/advisory-database/blob/main/vulns/mcp-server-git/PYSEC-2026-1623.yaml"
+    },
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "mcp-server-git",
+     "purl": "pkg:pypi/mcp-server-git"
+    },
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2025.12.18"
+       }
+      ],
+      "type": "ECOSYSTEM"
+     }
+    ],
+    "versions": [
+     "0.2.0",
+     "0.3.0",
+     "0.4.0",
+     "0.4.1",
+     "0.5.0",
+     "0.5.1",
+     "0.6.0",
+     "0.6.1",
+     "0.6.2",
+     "2025.1.14",
+     "2025.11.25",
+     "2025.7.1",
+     "2025.9.25"
+    ]
+   }
+  ],
+  "aliases": [
+   "CVE-2025-68145",
+   "GHSA-j22h-9j4x-23w5"
+  ],
+  "details": "In mcp-server-git versions prior to 2025.12.18, when the server is started with the --repository flag to restrict operations to a specific repository path, it did not validate that repo_path arguments in subsequent tool calls were actually within that configured path. This could allow tool calls to operate on other repositories accessible to the server process. The fix adds path validation that resolves both the configured repository and the requested path (following symlinks) and verifies the requested path is within the allowed repository before executing any git operations. Users are advised to upgrade to 2025.12.18 to remediate this issue.\n\nThank you to https://hackerone.com/yardenporat for reporting.",
+  "id": "PYSEC-2026-1623",
+  "modified": "2026-07-07T17:47:03.465526759Z",
+  "published": "2026-07-07T16:03:13.261637Z",
+  "references": [
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-j22h-9j4x-23w5"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-68145"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://pypi.org/project/mcp-server-git"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://github.com/advisories/GHSA-j22h-9j4x-23w5"
+   }
+  ],
+  "schema_version": "1.7.5",
+  "severity": [
+   {
+    "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:H/SI:H/SA:N",
+    "type": "CVSS_V4"
+   }
+  ],
+  "summary": "mcp-server-git has missing path validation when using --repository flag"
+ },
+ {
+  "affected": [
+   {
+    "database_specific": {
+     "source": "https://github.com/pypa/advisory-database/blob/main/vulns/mcp-server-git/PYSEC-2026-2630.yaml"
+    },
+    "package": {
+     "ecosystem": "PyPI",
+     "name": "mcp-server-git",
+     "purl": "pkg:pypi/mcp-server-git"
+    },
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2026.1.14"
+       }
+      ],
+      "type": "ECOSYSTEM"
+     }
+    ],
+    "versions": [
+     "0.2.0",
+     "0.3.0",
+     "0.4.0",
+     "0.4.1",
+     "0.5.0",
+     "0.5.1",
+     "0.6.0",
+     "0.6.1",
+     "0.6.2",
+     "2025.1.14",
+     "2025.11.25",
+     "2025.12.18",
+     "2025.7.1",
+     "2025.9.25"
+    ]
+   }
+  ],
+  "aliases": [
+   "CVE-2026-27735",
+   "GHSA-vjqx-cfc4-9h6v"
+  ],
+  "details": "In `mcp-server-git` versions prior to 2026.1.14, the `git_add` tool did not validate that file paths provided in the files argument were within the repository boundaries. The tool used GitPython's `repo.index.add(`, which did not enforce working-tree boundary checks for relative paths. As a result, relative paths containing `../` sequences that resolved outside the repository were accepted and staged into the Git index, potentially allowing sensitive files to be exfiltrated via subsequent commit and push operations. The fix in PR #3164 switches to `repo.git.add()`, which delegates to the Git CLI and properly rejects out-of-tree paths. Users are advised to upgrade to 2026.1.14 or newer to remediate this issue.\n\nmcp-server-git thanks https://hackerone.com/0dd-g for reporting and contributing the fix.",
+  "id": "PYSEC-2026-2630",
+  "modified": "2026-07-13T16:32:13.804937383Z",
+  "published": "2026-07-13T14:36:39.269283Z",
+  "references": [
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-vjqx-cfc4-9h6v"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-27735"
+   },
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/pull/3164"
+   },
+   {
+    "type": "WEB",
+    "url": "https://github.com/modelcontextprotocol/servers/commit/862e717ff714987bd5577318df09858e14883863"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://github.com/modelcontextprotocol/servers"
+   },
+   {
+    "type": "PACKAGE",
+    "url": "https://pypi.org/project/mcp-server-git"
+   },
+   {
+    "type": "ADVISORY",
+    "url": "https://github.com/advisories/GHSA-vjqx-cfc4-9h6v"
+   }
+  ],
+  "schema_version": "1.7.5",
+  "severity": [
+   {
+    "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:H/SI:H/SA:N",
+    "type": "CVSS_V4"
+   }
+  ],
+  "summary": "mcp-server-git : Path traversal in git_add allows staging files outside repository boundaries"
+ }
+]

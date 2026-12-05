@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -54,6 +55,8 @@ def _platform_key(monkeypatch):
     monkeypatch.setattr(signing, "_private_key", Ed25519PrivateKey.generate())
     monkeypatch.setattr(signing, "_catalog_key", None)
     monkeypatch.setattr(settings, "catalog_signing_key_p256", None)
+    monkeypatch.setattr(signing, "_trust_v2_key", None)
+    monkeypatch.setattr(settings, "trust_v2_signing_key_ed25519", None)
     yield
     monkeypatch.setattr(signing, "_catalog_key", None)
 
@@ -284,3 +287,34 @@ def test_gen_catalog_key_output_loads(capsys):
     assert jwk == signing.p256_jwk_for(key.public_key(), ES_KID)
     assert f"# RFC 7638 thumbprint: {signing.jwk_thumbprint(jwk)}" in out
     assert "PRIVATE KEY" not in out  # no PEM unless --pem
+
+
+# ── Dedicated Trust Score v2 key ─────────────────────────────────────────────
+
+
+def _jwks_kids(client):
+    return {k["kid"] for k in client.get("/.well-known/jwks.json").json()["keys"]}
+
+
+def test_no_trust_v2_key_means_no_trust_v2_method(client):
+    for host in ("agentgraph.co", "agentavow.com"):
+        doc = client.get("/.well-known/did.json", headers={"host": host}).json()
+        assert not any(m["id"].endswith("#trust-v2-2026") for m in doc["verificationMethod"])
+
+
+def test_trust_v2_key_in_jwks_is_also_a_did_assertion_method(client, monkeypatch):
+    """Every Ed25519 signing key in the JWKS must resolve through the DID's
+    assertionMethod, or DID-based verifiers reject Trust Score v2 envelopes."""
+    seed = base64.b64encode(os.urandom(32)).decode()
+    monkeypatch.setattr(settings, "trust_v2_signing_key_ed25519", seed)
+    monkeypatch.setattr(signing, "_trust_v2_key", None)
+    v2_jwk = signing.get_trust_v2_jwks()[0]
+    assert v2_jwk["kid"] == "trust-v2-2026"
+    assert "trust-v2-2026" in _jwks_kids(client)
+    for host in ("agentgraph.co", "agentavow.com"):
+        doc = client.get("/.well-known/did.json", headers={"host": host}).json()
+        v2_id = f"{doc['id']}#trust-v2-2026"
+        method = next(m for m in doc["verificationMethod"] if m["id"] == v2_id)
+        assert method["publicKeyJwk"]["x"] == v2_jwk["x"]
+        assert v2_id in doc["assertionMethod"]
+        assert v2_id not in doc["authentication"], "v2 key is assertion-only"

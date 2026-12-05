@@ -98,12 +98,12 @@ Grades older than 30 days are re-checked: the gate does not rely on them and ask
 every call to that server until the next session start grades it again. That holds
 offline too; offline, the gate asks.
 
-When the session start cannot grade a server, it leaves an unsigned placeholder in
+When the session start cannot grade a server, it leaves a placeholder in
 place of a grade. The gate allows the server's tools and skills (with the one-line note) only while
 that placeholder looks like one the session start has just written: recent, not dated
-in the future, for the URL the config names, and never in place of a "Do not connect"
-answer. Any other placeholder is treated as not yet graded: the gate asks and the next
-session start grades the server.
+in the future, for the URL the config names, carrying a valid local MAC (below), and
+never in place of a "Do not connect" answer. Any other placeholder is treated as not
+yet graded: the gate asks and the next session start grades the server.
 
 A verified "Do not connect" is remembered across sessions, in
 `~/.cache/agentavow/gate-denied.json` beside the grades. A server on that list keeps
@@ -115,9 +115,21 @@ and the grade makes the gate ask, never allow silently. A server
 the session start grades with no grade or placeholder on file at all asks too, for
 its tools and its skills alike.
 
-What the check protects against: edits to the grades file by the agent, and corruption.
-It does not protect against other software running on this machine as you, which can
-also read the allow key.
+Since 0.1.50 the placeholders and that file are checked too. Each placeholder, each
+entry in `gate-denied.json` and the file as a whole carry a MAC (HMAC-SHA256) made with
+the local allow key. A placeholder whose MAC does not verify is not yet graded. An
+entry whose MAC does not verify keeps refusing its server until AgentAvow grades it
+again. While a placeholder is on file and `gate-denied.json` is missing, unreadable or
+fails its MAC, or holds an entry for that server dated more than 30 days back or in
+the future, the gate asks, and the next session start grades the server again rather
+than trusting the placeholder; it then rewrites the file. After updating from 0.1.49,
+placeholders written before the update are graded once more, and remembered servers
+keep being refused until their next verified grade, which rewrites them with a MAC.
+
+What the check protects against: edits to the grades file, the placeholders and the
+remembered refusals by the agent, and corruption. It raises the bar for the agent's
+own tool calls; it does not protect against other software running on this machine as
+you, which can also read the allow key.
 
 It fails open when AgentAvow cannot be reached. It stops within 8 seconds, and if
 anything goes wrong it allows the call and says nothing.

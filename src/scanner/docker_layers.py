@@ -104,6 +104,15 @@ _DIST_INFO_RE = re.compile(
     r"(?:^|/)(?:site|dist)-packages/([A-Za-z0-9_.]+?)-([^/-]+)\.dist-info/METADATA$",
 )
 _NPM_MANIFEST_RE = re.compile(r"(?:^|/)node_modules/((?:@[^/]+/)?[^/@][^/]*)/package\.json$")
+_DIST_SIDE_RE = re.compile(
+    r"^(.*(?:site|dist)-packages/[A-Za-z0-9_.]+?-[^/-]+\.dist-info)/"
+    r"(entry_points\.txt|direct_url\.json)$",
+)
+_HIDDEN_LOCK_RE = re.compile(r"(?:^|/)node_modules/\.package-lock\.json$")
+_NPM_REGISTRY_PREFIX = "https://registry.npmjs.org/"
+_PYPI_FILES_HOST = "files.pythonhosted.org"
+_GH_URL_RE = re.compile(r"https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.IGNORECASE)
+_MAX_SIDE_BYTES = 64 * 1024
 
 
 @dataclass
@@ -117,6 +126,16 @@ class ImagePackage:
     kind: str = "os"
     source: str | None = None
     source_version: str | None = None
+    # Language packages only (used to tell which package the image runs, and whether
+    # its version is a registry release): where it is installed, whether it came from
+    # the registry (npm: ``_resolved`` / ``_integrity`` or a lockfile ``resolved`` URL
+    # on registry.npmjs.org; PyPI: no ``direct_url.json``, or one naming a
+    # files.pythonhosted.org archive), its console scripts / bins, and the repository
+    # URLs its own metadata names.
+    path: str | None = None
+    registry: bool | None = None
+    bins: tuple = ()
+    urls: tuple = ()
 
 
 @dataclass
@@ -221,8 +240,9 @@ def package_from_path(path: str) -> ImagePackage | None:
     return ImagePackage("PyPI", m.group(1).replace("_", "-"), m.group(2), "lang")
 
 
-def parse_npm_manifest(raw: bytes) -> ImagePackage | None:
-    """``name`` + ``version`` of an installed npm package's ``package.json``."""
+def parse_npm_manifest(raw: bytes, path: str | None = None) -> ImagePackage | None:
+    """``name`` + ``version`` of an installed npm package's ``package.json`` (plus its
+    directory, bins, and whether npm recorded a registry download for it)."""
     try:
         doc = json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
@@ -232,7 +252,64 @@ def parse_npm_manifest(raw: bytes) -> ImagePackage | None:
     name, version = doc.get("name"), doc.get("version")
     if not isinstance(name, str) or not isinstance(version, str) or not name or not version:
         return None
-    return ImagePackage("npm", name, version, "lang")
+    resolved = doc.get("_resolved")
+    registry = (isinstance(resolved, str) and resolved.startswith(_NPM_REGISTRY_PREFIX)) \
+        or (not isinstance(resolved, str) and isinstance(doc.get("_integrity"), str))
+    b = doc.get("bin")
+    bins = ((name.rsplit("/", 1)[-1],) if isinstance(b, str)
+            else tuple(k for k in b if isinstance(k, str)) if isinstance(b, dict) else ())
+    return ImagePackage("npm", name, version, "lang",
+                        path=posixpath.dirname(path) if path else None,
+                        registry=True if registry else None, bins=bins)
+
+
+def parse_lock_registry(raw: bytes, lock_path: str) -> set:
+    """Package directories an npm lockfile (``package-lock.json`` / the hidden
+    ``node_modules/.package-lock.json``) says were downloaded from the npm registry."""
+    try:
+        doc = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return set()
+    pkgs = doc.get("packages") if isinstance(doc, dict) else None
+    if not isinstance(pkgs, dict):
+        return set()
+    base = posixpath.dirname(lock_path)
+    if _HIDDEN_LOCK_RE.search(lock_path):
+        base = posixpath.dirname(base)
+    out = set()
+    for key, ent in pkgs.items():
+        if (isinstance(key, str) and key and isinstance(ent, dict)
+                and isinstance(ent.get("resolved"), str)
+                and ent["resolved"].startswith(_NPM_REGISTRY_PREFIX)):
+            out.add(posixpath.normpath(posixpath.join(base, key)) if base else key)
+    return out
+
+
+def parse_entry_points(text: str) -> tuple:
+    """Console-script names from a dist-info ``entry_points.txt``."""
+    out, on = [], False
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("["):
+            on = t == "[console_scripts]"
+            continue
+        if on and "=" in t and not t.startswith("#"):
+            out.append(t.split("=", 1)[0].strip())
+    return tuple(n for n in out if n)
+
+
+def direct_url_is_registry(raw: bytes) -> bool:
+    """A ``direct_url.json`` that names a wheel / sdist on files.pythonhosted.org (pip
+    records one for some registry installs); a local directory, VCS or editable
+    install is not a registry release."""
+    try:
+        doc = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return False
+    if not isinstance(doc, dict) or "archive_info" not in doc:
+        return False
+    url = str(doc.get("url") or "")
+    return url.startswith(f"https://{_PYPI_FILES_HOST}/")
 
 
 def normalize_member(name: str) -> str | None:
@@ -322,6 +399,9 @@ class _WalkState:
     apk: list = field(default_factory=list)
     apk_seen: bool = False
     lang: dict = field(default_factory=dict)          # (eco, name) -> ImagePackage
+    dist_side: dict = field(default_factory=dict)     # dist-info dir -> {"bins", "direct"}
+    dist_urls: dict = field(default_factory=dict)     # dist-info dir -> (github urls)
+    lock_registry: set = field(default_factory=set)   # npm package dirs from the registry
     stopped: str | None = None
 
 
@@ -402,13 +482,35 @@ def walk_layer(path: str, gzipped: bool, st: _WalkState) -> str | None:
                         st.apk_seen = True
                         st.apk.extend(parse_apk_installed(raw.decode("utf-8", "replace")))
                     continue
+                side = _DIST_SIDE_RE.search(p)
+                if side:
+                    raw = _read(tf, member, _MAX_SIDE_BYTES)
+                    ent = st.dist_side.setdefault(side.group(1), {})
+                    if side.group(2) == "entry_points.txt":
+                        ent["bins"] = parse_entry_points(
+                            raw.decode("utf-8", "replace")) if raw else ()
+                    else:
+                        ent["direct"] = "registry" if raw and direct_url_is_registry(raw) \
+                            else "other"
+                    continue
                 pkg = package_from_path(p)
                 if pkg is not None:
+                    pkg.path = posixpath.dirname(p)
+                    raw = _read(tf, member, MAX_MANIFEST_BYTES)
+                    if raw:
+                        head = raw.decode("utf-8", "replace").split("\n\n", 1)[0]
+                        st.dist_urls[pkg.path] = tuple(dict.fromkeys(
+                            m.group(0) for m in _GH_URL_RE.finditer(head)))[:5]
                     st.lang.setdefault(("PyPI", pkg.name.lower()), pkg)
+                    continue
+                if _HIDDEN_LOCK_RE.search(p):
+                    raw = _read(tf, member, MAX_DB_BYTES)
+                    if raw:
+                        st.lock_registry |= parse_lock_registry(raw, p)
                     continue
                 if _NPM_MANIFEST_RE.search(p):
                     raw = _read(tf, member, MAX_MANIFEST_BYTES)
-                    npm = parse_npm_manifest(raw) if raw else None
+                    npm = parse_npm_manifest(raw, p) if raw else None
                     if npm is not None:
                         st.lang.setdefault(("npm", f"{npm.name}@{npm.version}"), npm)
                     continue
@@ -443,6 +545,14 @@ def _finish(st: _WalkState, scan: LayerScan) -> None:
         if len(scan.files) >= MAX_APP_FILES:
             break
         scan.files[p] = _make_file(p, raw)
+    for pkg in st.lang.values():
+        if pkg.ecosystem == "PyPI" and pkg.path:
+            side = st.dist_side.get(pkg.path) or {}
+            pkg.bins = tuple(side.get("bins") or ())
+            pkg.urls = st.dist_urls.get(pkg.path, ())
+            pkg.registry = side.get("direct", "registry") == "registry"
+        elif pkg.ecosystem == "npm" and pkg.path and pkg.path in st.lock_registry:
+            pkg.registry = True
     os_pkgs = st.dpkg or st.apk
     seen: set = set()
     for pkg in list(os_pkgs) + list(st.lang.values()):

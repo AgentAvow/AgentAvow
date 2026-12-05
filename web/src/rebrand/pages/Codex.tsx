@@ -247,6 +247,7 @@ export default function RebrandCodex() {
             <code className="block px-2.5 py-2 font-mono text-[14.5px] text-text [overflow-wrap:anywhere]">{codexCmd(AGENTAVOW_MCP)}</code>
           </div>
           <p className="mt-2.5 text-[14px] text-text-muted">The skill and the <code className={code}>config.toml</code> setup are in the <a href={rp('/rebrand/docs/codex')} className={textLink}>Codex setup guide →</a></p>
+          <p className="mt-2 text-[14px] text-text-muted">Adding MCP servers by hand? <a href={rp('/rebrand/docs/codex-mcp-add')} className={textLink}>Codex MCP setup: codex mcp add, config.toml, and checking a server first →</a></p>
 
           <h3 className="mt-10 text-[21px] font-bold tracking-tight">Why developers can trust the answer</h3>
           <div className="grid gap-[7px] mt-3 text-[14.5px] text-text-muted max-w-[68ch]">
