@@ -3,7 +3,8 @@
  * lists it beside /sitemap-tools.xml).
  *
  * The page list is web/sitemap-pages.json. Each page's <lastmod> is the date of the last
- * git commit that touched any of its source files, so it moves only when the page does.
+ * git commit that touched any of its source files, following first parents (so a merged
+ * branch counts on the day it reached main). It moves only when the page does.
  * The prod build runs in a git checkout (scripts/deploy-prod.sh pulls, then
  * `npm run build`), so the history is there. With no git, or a shallow clone where every
  * file would get the same date, a page goes out without <lastmod> rather than with a wrong
@@ -30,7 +31,7 @@ export function pageDates(config) {
   const usable = git(['rev-parse', '--is-shallow-repository']) === 'false'
   const dates = {}
   for (const page of config.pages) {
-    const date = usable ? git(['log', '-1', '--format=%cs', '--', ...page.sources]) : null
+    const date = usable ? git(['log', '-1', '--first-parent', '--format=%cs', '--', ...page.sources]) : null
     dates[page.path] = /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? date : ''
   }
   return dates

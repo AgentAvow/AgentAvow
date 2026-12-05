@@ -76,7 +76,7 @@ def test_indexnow_lastmod_is_the_last_commit_on_the_page_sources() -> None:
     assert list(urls) == [CONFIG["site"] + p["path"] for p in CONFIG["pages"]]
     page = next(p for p in CONFIG["pages"] if p["path"] == "/codex")
     assert urls["https://agentavow.com/codex"] == _git(
-        "log", "-1", "--format=%cs", "--", *page["sources"])
+        "log", "-1", "--first-parent", "--format=%cs", "--", *page["sources"])
     assert all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) for d in urls.values())
 
 

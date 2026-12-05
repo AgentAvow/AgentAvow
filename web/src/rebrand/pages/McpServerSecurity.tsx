@@ -70,20 +70,21 @@ const NS = 'Not stated'
 const COMPARE: [string, string, string, string, string][] = [
   ['How you run it', 'Website, API, MCP connector, or the Claude Code and Codex plugins. A check needs no install.', 'Python CLI or a REST API server you run', 'CLI you run on your machine (uvx or a binary); a background mode reports to Snyk Evo', 'GitHub app, CLI, firewall, and a hosted MCP server'],
   ['Account', 'None', 'None stated; optional keys for Cisco AI Defense, an LLM provider and VirusTotal', 'Snyk API token', 'Sign-in for its hosted MCP server'],
-  ['What it checks', 'MCP servers by URL or package, GitHub repos, npm, PyPI, crates, Docker and Hugging Face packages, agent skills, A2A agent cards', 'MCP tools, prompts, resources and server instructions; MCP server source code; PyPI packages', 'The agents, MCP servers and skills installed on your machine', 'Open source dependencies: npm, PyPI, cargo, Maven, NuGet, RubyGems, Go modules and more'],
-  ['Tool descriptions (poisoning, injection)', 'Yes', 'Yes: YARA rules, LLM analysis and the Cisco AI Defense API', 'Yes: prompt injection, tool poisoning, tool shadowing, toxic flows', NS],
+  ['What it checks', 'MCP servers by URL or package, GitHub repos, npm, PyPI, crates, Docker and Hugging Face packages, agent skills, A2A agent cards', 'MCP tools, prompts, resources and server instructions; MCP server source code; PyPI and npm packages', 'The agents, MCP servers and skills installed on your machine', 'Open source dependencies: npm, PyPI, cargo, Maven, NuGet, RubyGems, Go modules and more'],
+  ['Tool descriptions (poisoning, injection)', 'Yes', 'Yes: YARA rules, LLM analysis and the Cisco AI Defense API', 'Yes: prompt injection, untrusted content, private data and destructive capabilities', NS],
   ['Agent skills', 'Yes', NS, 'Yes', NS],
-  ['Packages and dependencies', 'Known-malicious records, OSV vulnerabilities, install hooks', 'Python dependency CVEs (pip-audit); PyPI packages run in a Docker sandbox; VirusTotal for bundled binaries', 'Malware payloads in skills', 'Yes: vulnerabilities and malware'],
-  ['Runs the tool to watch it', 'Yes, for packages, repos and skills: a gVisor sandbox with fake credentials', 'Yes, for PyPI packages (Docker sandbox)', NS, NS],
+  ['Packages and dependencies', 'Known-malicious records, OSV vulnerabilities, install hooks', 'Python dependency CVEs (pip-audit); PyPI and npm package scans (Docker-sandboxed by default); VirusTotal for bundled binaries', 'Malicious code and suspicious downloads in skills', 'Yes: vulnerabilities and malware'],
+  ['Runs the tool to watch it', 'Yes, in a gVisor sandbox with fake credentials, when the sandbox has run for that version', 'No: “package code is never executed” (PyPI); npm scans parse sources, and local mode never runs the package’s JavaScript', NS, NS],
   ['Changes after approval (rug-pull)', 'Yes: signed tool definition digest; watches alert on change; the Claude Code plugin asks before a changed server is called', NS, NS, NS],
   ['Signed result you can verify offline', 'Yes: Ed25519, checked against public keys', NS, NS, NS],
-  ['Where the analysis runs', 'AgentAvow’s servers', 'Your machine, plus the optional APIs you configure', 'Your machine and Snyk’s Agent Scan API', NS],
+  ['Where the analysis runs', 'AgentAvow’s servers', 'Your machine, plus the optional APIs you configure', 'Your machine and Snyk’s Agent Scan API', 'Socket’s servers: its MCP server queries Socket’s dependency scores'],
   ['License', 'Hosted service; the Claude Code plugin is MIT', 'Apache-2.0', 'Apache-2.0', 'Socket MCP server: MIT'],
 ]
 
 const SOURCES: [string, string][] = [
   ['Cisco mcp-scanner README', 'https://github.com/cisco-ai-defense/mcp-scanner'],
   ['Snyk Agent Scan README', 'https://github.com/snyk/agent-scan'],
+  ['Cisco npm scanning docs', 'https://github.com/cisco-ai-defense/mcp-scanner/blob/main/docs/npm-scanning.md'],
   ['Socket MCP README', 'https://github.com/SocketDev/socket-mcp'],
   ['Socket docs', 'https://docs.socket.dev/docs/getting-started'],
 ]
