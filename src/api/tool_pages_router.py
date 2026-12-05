@@ -41,7 +41,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -305,11 +305,11 @@ async def _community_row(db: AsyncSession, coord: Coord) -> Any:
         q = q.where(func.lower(CommunityScan.owner) == coord.owner.lower(),
                     func.lower(CommunityScan.repo) == coord.repo.lower())
     elif coord.surface == "pypi":
-        # Any spelling of the project (PEP 503), so a row stored under another spelling
-        # before names were normalised still opens its one page.
+        # Rows are stored under the PEP 503 name (_capture_community_scan;
+        # scripts/merge_pypi_spellings.py moved the older ones), so this stays an
+        # equality on the indexed (surface, owner, repo) key.
         q = q.where(CommunityScan.owner == coord.owner,
-                    func.lower(func.regexp_replace(CommunityScan.repo, "[-_.]+", "-", "g"))
-                    == canonical_package_name("pypi", coord.repo))
+                    CommunityScan.repo == canonical_package_name("pypi", coord.repo))
     else:
         q = q.where(CommunityScan.owner == coord.owner, CommunityScan.repo == coord.repo)
     q = q.order_by(CommunityScan.last_scanned_at.desc()).limit(1)
@@ -998,7 +998,7 @@ async def repo_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -
 
 
 @router.get("/pkg/{surface}/{name:path}", include_in_schema=False)
-async def package_page(surface: str, name: str,
+async def package_page(surface: str, name: str, request: Request,
                        db: AsyncSession = Depends(get_db)) -> Response:
     """/check/pkg/<registry>/<name> for crawlers, from the stored result."""
     s = (surface or "").lower()
@@ -1006,7 +1006,8 @@ async def package_page(surface: str, name: str,
     canon = canonical_package_name(s, n)
     if s == "pypi" and n and canon != n:
         # One page per PyPI project (PEP 503): other spellings redirect to it.
-        return RedirectResponse(f"/check/pkg/pypi/{canon}",
+        qs = f"?{request.url.query}" if request.url.query else ""  # keeps ?version=
+        return RedirectResponse(f"/check/pkg/pypi/{canon}{qs}",
                                 status_code=301,
                                 headers={"Cache-Control": "public, max-age=86400"})
     coord = Coord(s, s, n) if s in _PKG_SURFACES and n else None

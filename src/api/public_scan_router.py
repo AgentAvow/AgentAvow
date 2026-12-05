@@ -371,10 +371,28 @@ async def _get_entity_trust(repo: str, db: AsyncSession) -> dict | None:
     }
 
 
+def _cache_keys(owner: str, repo: str) -> list[str]:
+    """The cache names to read for a coordinate, in order. A PyPI package is keyed by
+    its PEP 503 name (``src/package_names.py``); entries written under another spelling
+    before that are still read, so a cache-only route (verdict.json, a badge) does not
+    miss or cold-scan while they live (7 days)."""
+    if owner != "pypi":
+        return [repo]
+    return list(dict.fromkeys((canonical_package_name("pypi", repo), repo)))
+
+
+async def _cache_read(prefix: str, owner: str, repo: str) -> dict | None:
+    from src import cache
+    for key in _cache_keys(owner, repo):
+        data = await cache.get(f"{prefix}{owner}/{key}")
+        if data is not None:
+            return data
+    return None
+
+
 async def _get_cached(owner: str, repo: str) -> dict | None:
     """Check Redis cache for a previous scan result."""
-    from src import cache
-    return await cache.get(f"{_CACHE_PREFIX}{owner}/{repo}")
+    return await _cache_read(_CACHE_PREFIX, owner, repo)
 
 
 async def _set_cached(owner: str, repo: str, data: dict) -> None:
@@ -384,14 +402,14 @@ async def _set_cached(owner: str, repo: str, data: dict) -> None:
     is too low to run a fresh scan — a last-known-good grade beats erroring.
     """
     from src import cache
+    repo = _cache_keys(owner, repo)[0]
     await cache.set(f"{_CACHE_PREFIX}{owner}/{repo}", data, ttl=_CACHE_TTL)
     await cache.set(f"{_STALE_CACHE_PREFIX}{owner}/{repo}", data, ttl=_STALE_CACHE_TTL)
 
 
 async def _get_stale_cached(owner: str, repo: str) -> dict | None:
     """Read the long-lived stale scan copy (for graceful degradation)."""
-    from src import cache
-    return await cache.get(f"{_STALE_CACHE_PREFIX}{owner}/{repo}")
+    return await _cache_read(_STALE_CACHE_PREFIX, owner, repo)
 
 
 async def _cached_scan_response(
@@ -2279,7 +2297,6 @@ async def package_badge(
         raise HTTPException(404, "Unknown package surface")
     if not name or len(name) > 214 or ".." in name or any(c.isspace() for c in name):
         raise HTTPException(400, "Invalid package name")
-    name = canonical_package_name(surface, name)
     # Forward the query options the badge renderer takes (metric, style, theme, …).
     # Called directly (not through FastAPI), so unset options take their declared
     # defaults here rather than arriving as Query() markers.
@@ -2322,7 +2339,6 @@ async def package_card(
         raise HTTPException(404, "Unknown package surface")
     if not name or len(name) > 214 or ".." in name or any(c.isspace() for c in name):
         raise HTTPException(400, "Invalid package name")
-    name = canonical_package_name(surface, name)
     return await scan_card(owner=surface, repo=name, style=style, theme=theme, db=db)
 
 
@@ -2343,7 +2359,6 @@ async def package_verdict(
         raise HTTPException(404, "Unknown package surface")
     if not name or len(name) > 214 or ".." in name or any(c.isspace() for c in name):
         raise HTTPException(400, "Invalid package name")
-    name = canonical_package_name(surface, name)
     return await scan_verdict(owner=surface, repo=name, db=db)
 
 
@@ -2403,16 +2418,17 @@ async def scan_package_endpoint(
     name = (name or "").strip().strip("/")
     if not name or len(name) > 214 or any(c in name for c in ("..", " ", "\t")):
         raise HTTPException(400, "Invalid package name")
-    # One spelling per PyPI project (PEP 503): typing_extensions and typing-extensions
-    # share one cache entry, one stored row and one answer.
-    name = canonical_package_name(surface, name)
     # A HF coordinate is org/model — exactly one slash; npm scopes (@x/y) also allow one.
     if surface == "huggingface" and name.count("/") != 1:
         raise HTTPException(400, "Hugging Face coordinate must be 'org/model'")
 
+    # The signed subject is the coordinate exactly as the caller spelled it (a gate
+    # compares the two). Only the keys are PEP 503 for PyPI: typing_extensions and
+    # typing-extensions share one cache entry, one stored row and one answer
+    # (_cache_keys, _capture_community_scan).
     full = f"{surface}:{name}" + (f"@{version}" if version else "")
     cache_owner = surface
-    cache_repo = _package_cache_repo(surface, name, version)
+    cache_repo = _package_cache_repo(surface, canonical_package_name(surface, name), version)
 
     async def _signed_response(data: dict, *, cached: bool) -> PublicScanResponse:
         """Sandbox block first, so a signed observation can be folded into the score
@@ -4504,7 +4520,7 @@ async def scan_checks(
     watchers = await db.scalar(
         select(safunc.count()).select_from(ToolWatch).where(
             ToolWatch.owner == owner,
-            ToolWatch.repo == repo,
+            ToolWatch.repo == canonical_package_name(owner, repo),
             ToolWatch.active.is_(True),
         )
     ) or 0

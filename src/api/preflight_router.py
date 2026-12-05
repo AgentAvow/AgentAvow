@@ -540,7 +540,10 @@ async def drift_pkg(surface: str, name: str, quiet: bool = Query(False),
     """Signed score/definition drift timeline for a package (npm/pypi/crates/…).
     ``quiet=1`` answers 200 with an empty history instead of 404 when there is none."""
     surface = surface.lower()
-    full_name = f"{surface}:{name}"
+    # History is stored under the PEP 503 name for PyPI (one timeline per project); the
+    # signed subject stays the name as asked.
+    from src.package_names import canonical_package_name
+    full_name = f"{surface}:{canonical_package_name(surface, name)}"
     return await _drift_payload(full_name, f"{surface}:{name}", db, quiet=quiet)
 
 

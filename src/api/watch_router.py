@@ -252,6 +252,9 @@ async def add_watch(
             )
     if not owner or not repo:
         raise HTTPException(status_code=400, detail="owner and repo are required")
+    # One watch per PyPI project, whatever the spelling (PEP 503), as the stored row.
+    from src.package_names import canonical_package_name
+    repo = canonical_package_name(surface, repo)
 
     existing = (
         await db.execute(
