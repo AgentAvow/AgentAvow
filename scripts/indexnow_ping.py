@@ -6,8 +6,11 @@ https://api.indexnow.org/indexnow, which shares them with every IndexNow engine.
 
 Each URL's lastmod is worked out the way web/scripts/sitemap.mjs writes it into
 /sitemap-pages.xml at build time: the date of the last git commit that touched any of
-the page's source files. The deploy script insists this checkout matches the branch it
-deploys, so both see the same history. Tool pages (/sitemap-tools.xml) are not pinged.
+the page's source files, following first parents so a merged branch counts on the date
+it reached main. The dates match the build's only when this checkout is at the commit
+prod built: deploy-prod.sh checks that its own copy matches the deployed branch, not the
+whole checkout, so run it from an up-to-date checkout of that branch. Tool pages
+(/sitemap-tools.xml) are not pinged.
 
 The key is public by design: search engines confirm it by fetching
 https://agentavow.com/<key>.txt, served from web/public/<key>.txt.
@@ -85,7 +88,10 @@ def page_lastmods(config: dict | None = None) -> dict[str, str]:
     usable = _git("rev-parse", "--is-shallow-repository") == "false"
     urls: dict[str, str] = {}
     for page in config["pages"]:
-        date = _git("log", "-1", "--format=%cs", "--", *page["sources"]) if usable else None
+        date = (
+            _git("log", "-1", "--first-parent", "--format=%cs", "--", *page["sources"])
+            if usable else None
+        )
         urls[f"{config['site']}{page['path']}"] = (
             date if date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else ""
         )

@@ -57,6 +57,12 @@
       ]
     },
     {
+      "path": "/mcp-server-security",
+      "sources": [
+        "web/src/rebrand/pages/McpServerSecurity.tsx"
+      ]
+    },
+    {
       "path": "/teams",
       "sources": [
         "web/src/rebrand/pages/Teams.tsx"
