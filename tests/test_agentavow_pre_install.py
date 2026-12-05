@@ -1000,3 +1000,56 @@ def test_a_checkout_in_a_bracketed_list_still_does_not_ask(hook, monkeypatch, ca
     checkout.mkdir(parents=True)
     cmd = f'cd /tmp && python3 -c \'for cwd in ["{checkout}", None]: print(cwd)\''
     assert _run(mod, monkeypatch, capsys, _bash(cmd), lambda *a, **k: None) == {}
+
+
+# ── 0.1.52: a Review that rests only on too little code to check is a quiet note ────
+
+def test_thin_coverage_review_server_is_a_quiet_note(hook, monkeypatch, capsys):
+    mod, _ = hook
+    out = _run(mod, monkeypatch, capsys, _bash("claude mcp add tiny https://tiny.example/mcp"),
+               lambda t, force=False: _ok(74, "needs review", 0, decision="review",
+                                          review_kind="thin_coverage",
+                                          decision_reason="too little code to check: "
+                                                          "3 files read"))
+    assert "permissionDecision" not in out["hookSpecificOutput"]
+    assert ("ℹ️ MCP 'tiny' (https://tiny.example/mcp): Review before you connect — too "
+            "little code to check: 3 files read · AgentAvow 74/100") in out["systemMessage"]
+    assert "⚠️" not in out["systemMessage"]
+
+
+def test_thin_coverage_review_package_is_a_quiet_note(hook, monkeypatch, capsys):
+    mod, pc = hook
+    out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install chalk", {
+        "chalk": _pkg("review", "too little code to check: 4 files read", 74,
+                      review_kind="thin_coverage")})
+    msg = out["systemMessage"]
+    assert "permissionDecision" not in out.get("hookSpecificOutput", {})
+    assert msg.splitlines()[1].startswith(
+        "ℹ️ npm package 'chalk': Review before you connect — too little code to check: "
+        "4 files read · AgentAvow 74/100. That is about how much code there was to read, "
+        "not a finding. The install goes ahead.")
+
+
+@pytest.mark.parametrize("reason,kind", [
+    ("a dependency it ships has a critical known vulnerability: lodash 4.17.20 (GHSA-1)", ""),
+    ("one high finding in its code: eval of input", ""),
+    # a class with no Review beside it, or an unknown class, changes nothing
+    ("one high finding in its code: eval of input", "something_else"),
+])
+def test_any_other_review_keeps_its_warning_line(hook, monkeypatch, capsys, reason, kind):
+    mod, pc = hook
+    out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install x",
+                       {"x": _pkg("review", reason, 88, review_kind=kind)})
+    assert out["systemMessage"].splitlines()[1].startswith(
+        f"⚠️ npm package 'x': Review before you connect — {reason}")
+    assert "permissionDecision" not in out.get("hookSpecificOutput", {})
+
+
+def test_review_kind_is_read_only_beside_a_review(hook):
+    _, pc = hook
+    base = {"trust_score": 74, "findings": {"items": []},
+            "decision_reason": "too little code to check: 3 files read",
+            "review_kind": "thin_coverage"}
+    assert pc._verdict({**base, "decision": "review"})["review_kind"] == "thin_coverage"
+    assert pc._verdict({**base, "decision": "do_not_connect"})["review_kind"] == ""
+    assert pc._verdict({**base, "decision": "safe"})["review_kind"] == ""

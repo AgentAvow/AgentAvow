@@ -20,6 +20,8 @@ not connect" — then the 0-100 score (" · Certified" when the tool carries the
                        any, still runs). Review is a note, never a prompt: a legitimate
                        server with little to inspect must not get the prompt a poisoned
                        one gets.
+                       A Review whose only reason is too little code to check (the
+                       API's review_kind "thin_coverage") reads as a quiet ℹ️ note.
   • anything else   -> silent, exit 0 (fail-open). A hook bug can never block a command.
 
 A command that names AgentAvow's own folder (~/.cache/agentavow: the grades, the
@@ -54,7 +56,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.51"
+__version__ = "0.1.52"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -646,6 +648,9 @@ def _package_line(t: dict, r: dict, pc) -> str | None:
     if _is_deprecation_only(r):
         return (f"📦 {coord}: deprecated by its maintainer — not a security finding, but "
                 f"consider a maintained alternative. {url}")
+    if _thin_coverage_only(r, pc):
+        return (f"ℹ️ {coord}: {pc._answer(r)}. That is about how much code there was to "
+                f"read, not a finding. The install goes ahead. Report: {url}")
     if d == "review":
         return f"⚠️ {coord}: {pc._answer(r)}. The install goes ahead. Report: {url}"
     return f"⛔ {coord}: {pc._answer(r)}. Report: {url}"
@@ -898,6 +903,14 @@ DECISION_PHRASES = {
 }
 
 
+def _thin_coverage_only(r: dict | None, pc) -> bool:
+    """Review only because too little code was read (the API's ``review_kind``
+    "thin_coverage", Kenne 2026-12-04): a quiet note at install time, never a prompt.
+    Any other Review keeps its warning line."""
+    return (r is not None and pc._dval(r) == "review"
+            and r.get("review_kind") == "thin_coverage")
+
+
 def _needs_decision(r: dict | None) -> bool:
     """Ask the person only on "Do not connect". Review before you connect (a high
     finding, an advisory, …) and an unscannable target are reported, not prompted."""
@@ -910,7 +923,8 @@ def _line(t: dict, r: dict | None, pc) -> str:
         return (f"➖ MCP '{t['name']}' ({coord}): not scanned — AgentAvow couldn't read it "
                 "(it may need sign-in). That is neither safe nor unsafe.")
     sandbox = f"; {r['sandbox']}" if r.get("sandbox") else ""
-    return (f"{pc._flag(r)} MCP '{t['name']}' ({coord}): {pc._answer(r)}{sandbox}. "
+    flag = "ℹ️" if _thin_coverage_only(r, pc) else pc._flag(r)
+    return (f"{flag} MCP '{t['name']}' ({coord}): {pc._answer(r)}{sandbox}. "
             f"Report: {_report_url(t, pc)}")
 
 

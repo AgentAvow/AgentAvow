@@ -84,7 +84,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.51"
+__version__ = "0.1.52"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -1545,6 +1545,11 @@ def _verdict(data: dict) -> dict:
         "decision": decision,
         "decision_reason": decision_reason,
         "decision_final": decision_final,
+        # The API's machine-readable class of a Review that rests on coverage, not a
+        # finding: "thin_coverage" (too little code to check), else "". The install check
+        # shows that Review as a quiet note. Unsigned: it only ever changes wording, and
+        # only beside a (signed) Review.
+        "review_kind": (str(data.get("review_kind") or "") if decision == "review" else ""),
         # The Certified MARK (the API's display rule: Safe to connect, final, score >= 81,
         # not thin), never the raw provenance gate; a response without it shows no mark.
         "certified": data.get("certified_mark") is True,
@@ -1587,6 +1592,7 @@ def _with_signed_decision(verdict: dict, target: dict) -> dict:
                verdict="safe" if decision == "safe" else "needs review")
     if decision != verdict.get("decision"):
         out["decision_reason"] = str(scan.get("decisionReason") or "")
+        out["review_kind"] = ""  # the served class described another answer
     return out
 
 
