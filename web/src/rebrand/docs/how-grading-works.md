@@ -14,6 +14,8 @@ AgentAvow answers one question: **is this tool safe for your agent to connect to
 
 The reason always rides next to the phrase: "one high finding: undeclared network call", "nothing found in 1,200 files", "too little code to check: 3 files read", "a planted credential left the sandbox". The API returns it as `decision_reason`.
 
+A GitHub repo that holds agent skills has two answers: its own code's, and its skills' (the answer of its worst skill). Its page, badge and card lead with the worse of the two, with a reason that names the skill ("its skill pdf: one high finding: …"), and show the other as a second line. A tie keeps the repo's own. The API returns the leading answer as `effective_decision` / `effective_reason`; `decision` stays the repo's own signed answer.
+
 The rule, in the order it is checked (the first match wins):
 
 1. **Do not connect** — a canary credential left the [sandbox](./behavioral-sandbox.md); this version is a known-malicious package (malware advisory), from an OpenSSF MAL record or a GitHub advisory for embedded malicious code; a known-malicious dependency; a blocking critical finding in the code (shipped, installed, a defect — never a capability) other than a hardcoded credential; any other critical sandbox finding; a published advisory (CVE or GHSA) that affects the scanned version with a CVSS score of 9.0 or more. The score is the number the advisory's publisher gives (for a GitHub advisory, the higher of its CVSS v4 and v3 scores); when no number is given, the advisory's own severity label decides, and only "critical" counts.

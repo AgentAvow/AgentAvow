@@ -206,6 +206,9 @@ class ToolPage:
     sibling_line: str = ""
     # The skill page a skill-led repo page links (its lead reason names that skill).
     skill_link: str = ""
+    # On a skill-led repo page: the top findings of its skills (critical and high first),
+    # so the findings shown include what the leading answer rests on.
+    skill_items: list[dict] = field(default_factory=list)
     # A sandbox surface whose cached sandbox state can't be read: the stored answer may
     # not be the one the React page shows (it folds in the sandbox run).
     sandbox_unknown: bool = False
@@ -790,6 +793,8 @@ def _finding_html(i: dict) -> str:
     note = ""
     if i.get("shipped") is False:
         note = " <span class=\"sub\">(test or example code, scored at a fraction)</span>"
+    elif _is_dependency(i):
+        note = " <span class=\"sub\">(in a dependency)</span>"
     return f'<li class="finding"><span class="sev">{sev}</span>{name}{where}{note}</li>'
 
 
@@ -820,8 +825,63 @@ async def _apply_skill_collection(page: ToolPage, other: Coord) -> None:
         page.score = line["trust_score"]
         page.sibling, page.sibling_line = own, "The repository itself"
         page.skill_link = skill.coord.path
+        page.skill_items = await _skill_top_items(coord.owner, coord.repo)
         return
     page.sibling, page.sibling_line = skill, "Its skill"
+
+
+_SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+SKILL_FINDINGS = 5
+
+
+async def _skill_top_items(owner: str, repo: str) -> list[dict]:
+    """The skill collection's top findings (cache-only), critical and high first, each
+    with its skill file and line, never a snippet (``page_snapshot``'s fields)."""
+    from src.api.public_scan_router import _skill_collection_data, page_snapshot
+
+    try:
+        coll = await _skill_collection_data(owner, repo)
+        if not isinstance(coll, dict):
+            return []
+        f = coll.get("findings") if isinstance(coll.get("findings"), dict) else {}
+        items = sorted((i for i in (f.get("items") or []) if isinstance(i, dict)),
+                       key=lambda i: _SEV_RANK.get(str(i.get("severity") or "").lower(), 9))
+        snap = page_snapshot({"findings": {"items": items}}) or {}
+        return list(snap.get("items") or [])[:SKILL_FINDINGS]
+    except Exception:  # noqa: BLE001 — the page stands without them
+        logger.debug("skill findings lookup failed for %s/%s", owner, repo, exc_info=True)
+        return []
+
+
+def _counts_html(page: ToolPage, items: list[dict]) -> str:
+    """The count line above the findings. The headline critical / high counts are the
+    tool's OWN shipped code; dependency advisories are counted apart, so a list of high
+    dependency findings never sits under "0 high" unexplained (docker nginx, 12-05)."""
+    total = page.findings_count
+    if not total:
+        return ""
+    own = []
+    if page.critical is not None:
+        own.append(f"{page.critical} critical")
+    if page.high is not None:
+        own.append(f"{page.high} high")
+    parts = []
+    if own:
+        parts.append(f"In its own code: {', '.join(own)} (what ships, not tests or "
+                     "examples).")
+    dep = [i for i in items if _is_dependency(i)]
+    dep_ch = sum(1 for i in dep
+                 if str(i.get("severity") or "").lower() in ("critical", "high"))
+    if dep_ch:
+        parts.append(f"{dep_ch} of the critical or high findings below "
+                     f"{'is' if dep_ch == 1 else 'are'} in dependencies it uses, "
+                     "not in its own code.")
+    parts.append(f"{total:,} finding{'' if total == 1 else 's'} in all.")
+    return f"<p>{_esc(' '.join(parts))}</p>"
+
+
+def _is_dependency(i: dict) -> bool:
+    return str(i.get("category") or "").lower() == "dependency"
 
 
 def _sibling_html(page: ToolPage) -> str:
@@ -875,17 +935,17 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
 
     items = (snap.get("items") or [])[:TOP_FINDINGS]
     total = page.findings_count
-    parts.append("<h2>Top findings</h2>")
-    counts = []
-    if page.critical is not None:
-        counts.append(f"{page.critical} critical")
-    if page.high is not None:
-        counts.append(f"{page.high} high")
-    if total is not None:
-        counts.append(f"{total} in all")
-    if counts and total:
-        parts.append(f"<p>{_esc(', '.join(counts))} (critical and high count what ships, "
-                     "not tests or examples).</p>")
+    if page.skill_items:
+        # The skill's answer leads: show what it rests on, then the repo's own list.
+        parts.append("<h2>Top findings in its skills</h2>")
+        parts.append("<ul>" + "".join(_finding_html(i) for i in page.skill_items)
+                     + "</ul>")
+        if page.skill_link:
+            parts.append(f'<p><a href="{_esc(page.skill_link)}">Every finding in its '
+                         "skills</a></p>")
+    parts.append("<h2>The repository's own findings</h2>" if page.skill_link
+                 else "<h2>Top findings</h2>")
+    parts.append(_counts_html(page, items))
     if items:
         parts.append("<ul>" + "".join(_finding_html(i) for i in items) + "</ul>")
     elif total == 0:

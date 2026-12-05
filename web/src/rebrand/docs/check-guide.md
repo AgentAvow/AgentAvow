@@ -11,7 +11,9 @@ No account, no install. Paste any of these into the check box, or hit the API di
 - a GitHub repo — `github.com/owner/repo` or `owner/repo`
 - an MCP server, an npm, PyPI or crates package, a Hugging Face model, or a Docker image
 - an Agent Skill (`skill:owner/repo`); a repo holding many skills is checked skill by skill, and its result is
-  the worst of them
+  the worst of them. When you check that repo itself (`owner/repo`), its page, badge and gates lead with the
+  worse of the repo's own answer and its skills' answer, naming the skill (`effective_decision` in the API);
+  the repo's own answer is the second line
 - an A2A Agent Card: its URL (`https://agent.example.com/.well-known/agent-card.json`) or `a2a:` and the
   agent's base URL. We read the card only, not the agent's code: its interface URLs, its auth schemes, the
   skill text an orchestrating model reads, and whether the card's own signature verifies
