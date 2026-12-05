@@ -166,6 +166,18 @@ export const DECISIONS: readonly DecisionPhrase[] = [
   { value: 'do_not_connect', phrase: 'Do not connect', label: "Don't connect", color: '#EF4444', colorText: '#B91C1C' },
 ]
 
+/** How severe each answer is: Do not connect > Review > Safe; no answer ranks below
+ * Safe. Twin of DECISION_SEVERITY in src/scanner/verdict.py. */
+export const DECISION_SEVERITY: Readonly<Record<DecisionValue, number>> = { safe: 1, review: 2, do_not_connect: 3 }
+
+/** The worse of two stored answers (ties and no-answers keep `a`). Twin of
+ * `worse_decision` in src/scanner/verdict.py: a skill collection's answer leads its
+ * repo's when `worseDecision(repo, skill) !== repo` (owner decision 2026-12-04). */
+export function worseDecision(a: string | null | undefined, b: string | null | undefined): string | null | undefined {
+  const sev = (v: string | null | undefined) => (v && Object.hasOwn(DECISION_SEVERITY, v) ? DECISION_SEVERITY[v as DecisionValue] : 0)
+  return sev(b) > sev(a) ? b : a
+}
+
 export const REVIEW_PHRASE = 'Review before you connect'
 export const CERTIFIED_SUFFIX = ' · Certified'
 

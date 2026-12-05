@@ -129,15 +129,19 @@ def uncertified_grade(grade: object, score: object, critical: object) -> object:
 BATCH = 200
 
 
-async def community_moves(apply: bool, batch: int = BATCH) -> tuple[list[dict], list[dict]]:
+async def community_moves(apply: bool, batch: int = BATCH,
+                          session_factory=None) -> tuple[list[dict], list[dict]]:
     """Stream Safe ``community_scans`` rows (``yield_per``) on one session and write the
     moves on another, committing every ``batch`` updates, so a long pass never holds
-    one transaction or every row in memory."""
+    one transaction or every row in memory. ``session_factory`` defaults to the app's
+    ``async_session`` (a test passes its own, bound to its event loop)."""
     from sqlalchemy import select, update
     from sqlalchemy.orm import undefer
 
-    from src.database import async_session
     from src.models import CommunityScan
+
+    if session_factory is None:
+        from src.database import async_session as session_factory
 
     moves: list[dict] = []
     rescan: list[dict] = []
@@ -145,7 +149,7 @@ async def community_moves(apply: bool, batch: int = BATCH) -> tuple[list[dict], 
     q = (select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
          .where(CommunityScan.decision == DECISION_SAFE)
          .execution_options(yield_per=batch))
-    async with async_session() as reader, async_session() as writer:
+    async with session_factory() as reader, session_factory() as writer:
         result = await reader.stream_scalars(q)
         async for r in result:
             if (r.surface or "").lower() == "mcp":
