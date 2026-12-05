@@ -54,7 +54,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.49"
+__version__ = "0.1.50"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -1415,7 +1415,8 @@ def main() -> None:
             continue  # transient: say nothing about this one (fail-open)
         lines.append(_line(t, r, pc))
         if r is None:
-            cache[t["name"]] = {"id": t["id"], "retry_after": now + pc.RETRY_UNSCANNABLE}
+            cache[t["name"]] = pc.seal_marker({"id": t["id"],
+                                               "retry_after": now + pc.RETRY_UNSCANNABLE})
         else:
             cache[t["name"]] = pc._record(t, r, now)
         needs_decision = needs_decision or _needs_decision(r)
