@@ -2596,6 +2596,47 @@
         "title": "CatalogFinding",
         "type": "object"
       },
+      "CatalogOtherAnswer": {
+        "description": "The second answer a GitHub repo row carries when the repo is a graded collection\nof agent skills (owner decision 2026-12-04, option A: the worse answer leads). When\nthe repo's own answer leads, this is its skill's (\"Its skill: ...\"); when the skill's\nworse answer leads, this is the repository's own (\"The repository itself: ...\").",
+        "properties": {
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "page_path": {
+            "title": "Page Path",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "trust_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trust Score"
+          }
+        },
+        "required": [
+          "subject",
+          "page_path"
+        ],
+        "title": "CatalogOtherAnswer",
+        "type": "object"
+      },
       "CatalogResponse": {
         "properties": {
           "limit": {
@@ -2861,6 +2902,16 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "other_answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CatalogOtherAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "page_path": {
             "anyOf": [
@@ -11005,6 +11056,28 @@
             "title": "Directory Ready",
             "type": "boolean"
           },
+          "effective_decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Decision"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Reason"
+          },
           "gates": {
             "items": {
               "$ref": "#/components/schemas/Gate"
@@ -12123,6 +12196,28 @@
               }
             ],
             "title": "Deprecation"
+          },
+          "effective_decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Decision"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Reason"
           },
           "entity_trust": {
             "anyOf": [
@@ -56130,7 +56225,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}": {
       "get": {
-        "description": "Scan a GitHub repo and return the three-phrase answer, trust score, tier and\nfindings, with a signed JWS attestation (see ``_public_scan_repo``). A repo that is\na collection of agent skills also carries ``skill_collection``: the collection's\nanswer (its worst skill), which the result page, badge and card lead with.",
+        "description": "Scan a GitHub repo and return the three-phrase answer, trust score, tier and\nfindings, with a signed JWS attestation (see ``_public_scan_repo``). A repo that is\na collection of agent skills also carries ``skill_collection``: the collection's\nanswer (its worst skill), with ``lead_reason`` naming the skill. The fields above\nstay the repo's own signed scan; on the result page, badge and card the WORSE of the\ntwo answers leads and the other is a second line (owner decision 2026-12-04). Also\non a 202 (still checking), so the skill's answer shows while the repo scan runs.",
         "operationId": "public_scan_api_v1_public_scan__owner___repo__get",
         "parameters": [
           {
@@ -56479,7 +56574,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/collection": {
       "get": {
-        "description": "The skill-collection lead for a GitHub repo, from cache only.\n\nThe Check page asks this before requesting the repo scan, so a known skill\ncollection redirects to its collection page at once instead of waiting on a\nfull repo code scan. 404 when the repo isn't a graded collection (yet).",
+        "description": "The skill-collection answer for a GitHub repo, from cache only: the\ncollection's own answer (its worst skill), the reason naming that skill, and a link\nto its skill page. The worse of this and the repo's own answer leads on every\nsurface; the other is a second line. 404 when the repo isn't a graded collection\n(yet).",
         "operationId": "scan_skill_collection_api_v1_public_scan__owner___repo__collection_get",
         "parameters": [
           {

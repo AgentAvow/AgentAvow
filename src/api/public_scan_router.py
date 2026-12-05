@@ -260,9 +260,16 @@ class PublicScanResponse(BaseModel):
     # Display list of the served tools (name, declared annotations, digest, source).
     # Unsigned — the signed per-tool digests are tool_digests above.
     tool_list: list[dict] = []
-    # A repo that is a collection of agent skills leads with the collection result
-    # (its worst skill). The repo's own code scan stays in the fields above.
+    # A repo that is a collection of agent skills: the collection's own answer (its
+    # worst skill). The worse of it and the repo's answer above leads on the site.
     skill_collection: dict | None = None
+    # The answer a gate should act on (unsigned, additive): the worse of ``decision``
+    # (the repo's own, which the signed attestation covers) and its skill collection's
+    # (``verdict.worse_decision``, owner decision 2026-12-04). Equal to ``decision`` for
+    # a repo that is not a graded skill collection. Clients read this when present,
+    # else ``decision``.
+    effective_decision: str | None = None
+    effective_reason: str | None = None
     tool_drift: dict | None = None  # digest diff vs the previous scan (rug-pull signal)
     jws: str  # Signed attestation (EdDSA, RFC 7515)
     algorithm: str = "EdDSA"
@@ -3117,16 +3124,32 @@ async def public_scan(
     """Scan a GitHub repo and return the three-phrase answer, trust score, tier and
     findings, with a signed JWS attestation (see ``_public_scan_repo``). A repo that is
     a collection of agent skills also carries ``skill_collection``: the collection's
-    answer (its worst skill), which the result page, badge and card lead with."""
+    answer (its worst skill), with ``lead_reason`` naming the skill. The fields above
+    stay the repo's own signed scan; on the result page, badge and card the WORSE of the
+    two answers leads and the other is a second line (owner decision 2026-12-04). Also
+    on a 202 (still checking), so the skill's answer shows while the repo scan runs."""
     resp = await _public_scan_repo(owner, repo, request, force, behavioral, db, wait=wait)
-    if isinstance(resp, JSONResponse):
-        return resp  # 202: still checking
     try:
-        coll = await _skill_collection_data(owner, repo)
-        if coll is not None:
-            resp.skill_collection = _skill_collection_summary(owner, repo, coll)
+        line = await skill_collection_line(owner, repo)
     except Exception:  # noqa: BLE001
         logger.debug("skill_collection attach failed for %s/%s", owner, repo, exc_info=True)
+        line = None
+    if isinstance(resp, JSONResponse):
+        # 202 (still checking): the cached collection answer rides along, so a Do not
+        # connect skill shows while the repo's own check runs.
+        if line is not None and resp.status_code == 202:
+            body = json.loads(resp.body)
+            body["skill_collection"] = line
+            body["effective_decision"], body["effective_reason"] = effective_of(
+                None, None, line)
+            headers = {k: v for k, v in resp.headers.items()
+                       if k.lower() not in ("content-length", "content-type")}
+            return JSONResponse(status_code=202, content=body, headers=headers)
+        return resp
+    if line is not None:
+        resp.skill_collection = line
+    resp.effective_decision, resp.effective_reason = effective_of(
+        resp.decision, resp.decision_reason, line)
     return resp
 
 
@@ -3614,10 +3637,18 @@ async def _mark_for_cached(scan_data: dict | None,
 async def _skill_collection_data(owner: str, repo: str) -> dict | None:
     """The cached multi-skill collection result for a GitHub repo (the same applied
     data /check/skill/<owner>/<repo> shows), or None when the repo isn't a graded
-    collection. Cache-only: a repo page, badge or card never starts a skill scan."""
+    collection. Cache-only: a repo page, badge or card never starts a skill scan.
+
+    GitHub names are case-insensitive but the skill cache is keyed by the casing of
+    the URL that ran the scan, so the lookup tries the name as given, then lower-cased
+    (``collection_cache_keys``); Browse finds collections through the same keys."""
     try:
+        data = None
+        for key in collection_cache_keys(f"{owner}/{repo}"):
+            data = await _get_cached("skill", key) or await _get_stale_cached("skill", key)
+            if data is not None:
+                break
         key = f"{owner}/{repo}"
-        data = await _get_cached("skill", key) or await _get_stale_cached("skill", key)
         if not isinstance(data, dict) or not (data.get("surface_detail") or {}).get("collection"):
             return None
         probe = {**data, "repo_full_name": key, "surface_kind": "skill"}
@@ -3629,10 +3660,127 @@ async def _skill_collection_data(owner: str, repo: str) -> dict | None:
         return None
 
 
+async def skill_collection_line(owner: str, repo: str) -> dict | None:
+    """The one rule for the skill line every surface shows under a repo's own answer
+    ("Its skill: ..."): the repo is a graded collection of agent skills (a cached
+    multi-skill result), and the line is that collection's answer. None otherwise,
+    single-skill repos included. Cache-only. Used by the repo scan response, the
+    ``/collection`` route, Browse and the crawler tool pages."""
+    coll = await _skill_collection_data(owner, repo)
+    if coll is None:
+        return None
+    line = _skill_collection_summary(owner, repo, coll)
+    # The reason the page shows when this answer leads (it names the skill).
+    line["lead_reason"] = skill_lead_reason(line)
+    return line
+
+
+def collection_cache_keys(full_name: str) -> list[str]:
+    """The skill-cache names to try for a repo, in order: as given, then lower-cased."""
+    return list(dict.fromkeys((full_name, full_name.lower())))
+
+
+async def cached_collection_repos(full_names: list[str]) -> set[str]:
+    """The lower-case ``owner/repo`` names among ``full_names`` that have a cached
+    multi-skill collection result (fresh or stale skill cache). One Redis MGET per 500
+    keys, so Browse can find collections with no skill row listed; empty on any Redis
+    failure. Cache-only."""
+    from src.cache import _PREFIX
+    from src.redis_client import get_redis
+
+    # (lower name, a name to try) for every casing ``_skill_collection_data`` tries.
+    pairs = sorted({(n.lower(), k) for n in full_names
+                    if n and n.count("/") == 1 and all(n.split("/"))
+                    for k in collection_cache_keys(n)})
+    if not pairs:
+        return set()
+    out: set[str] = set()
+    try:
+        r = get_redis()
+        for i in range(0, len(pairs), 250):
+            chunk = pairs[i:i + 250]
+            keys = [f"{_PREFIX}{p}skill/{name}" for _low, name in chunk
+                    for p in (_CACHE_PREFIX, _STALE_CACHE_PREFIX)]
+            vals = await r.mget(keys)
+            for j, (low, _name) in enumerate(chunk):
+                if low in out:
+                    continue
+                for raw in vals[2 * j:2 * j + 2]:
+                    if raw is None:
+                        continue
+                    try:
+                        data = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(data, dict) and (data.get("surface_detail") or {}).get(
+                            "collection"):
+                        out.add(low)
+                        break
+    except Exception:  # noqa: BLE001 — the repo rows stand as they are
+        logger.debug("cached collection lookup failed", exc_info=True)
+    return out
+
+
+def skill_leads(repo_decision: str | None, line: dict | None) -> bool:
+    """Option A (owner decision 2026-12-04): a skill collection's answer leads its
+    repo's only when it is worse (``verdict.worse_decision``); a tie keeps the repo."""
+    from src.scanner.verdict import worse_decision
+
+    if not line or line.get("trust_score") is None or not line.get("decision"):
+        return False
+    return worse_decision(repo_decision, line["decision"]) != repo_decision
+
+
+def skill_lead_reason(line: dict) -> str:
+    """The leading reason when the skill's answer leads: it names the skill."""
+    name = str(line.get("worst_skill") or "").rstrip("/").rsplit("/", 1)[-1]
+    reason = line.get("decision_reason") or ""
+    return f"its skill {name}: {reason}" if name else f"one of its skills: {reason}"
+
+
+def effective_of(decision: str | None, reason: str | None,
+                 line: dict | None) -> tuple[str | None, str | None]:
+    """(effective_decision, effective_reason): the collection's answer and the reason
+    naming its skill when it is worse than ``decision`` (``skill_leads``), else the
+    repo's own. The one rule every gate reads."""
+    if skill_leads(decision, line):
+        return line["decision"], line.get("lead_reason") or skill_lead_reason(line)
+    return decision, reason
+
+
+async def effective_answer(owner: str, repo: str, decision: str | None,
+                           reason: str | None) -> tuple[str | None, str | None]:
+    """``effective_of`` with the cached collection line looked up (cache-only)."""
+    try:
+        line = await skill_collection_line(owner, repo)
+    except Exception:  # noqa: BLE001 — the repo's answer stands
+        logger.debug("effective answer lookup failed for %s/%s", owner, repo, exc_info=True)
+        line = None
+    return effective_of(decision, reason, line)
+
+
+async def skill_lead_over(owner: str, repo: str, repo_decision: str | None) -> dict | None:
+    """The collection line when it leads over ``repo_decision`` (see ``skill_leads``),
+    with ``lead_reason`` set; None when the repo's own answer leads. Cache-only."""
+    try:
+        line = await skill_collection_line(owner, repo)
+    except Exception:  # noqa: BLE001 — the repo's answer stands
+        logger.debug("skill lead lookup failed for %s/%s", owner, repo, exc_info=True)
+        return None
+    if not skill_leads(repo_decision, line):
+        return None
+    return line
+
+
 def _skill_collection_summary(owner: str, repo: str, data: dict) -> dict:
     sd = data.get("surface_detail") or {}
     dec = _decide(data)
+    f = data.get("findings") if isinstance(data.get("findings"), dict) else {}
     return {
+        "critical": int(f.get("critical") or 0),
+        "high": int(f.get("high") or 0),
+        "medium": int(f.get("medium") or 0),
+        "not_checked": len(_coverage_gap_notes(data)),
         "trust_score": data.get("trust_score"),
         "decision": dec.decision,
         "decision_final": dec.final,
@@ -3727,15 +3875,10 @@ async def scan_badge(
         score = scan_data.get("trust_score") if scan_data else None
         score_type = "Scan"
     else:
-        # No entity — a skill collection leads with its worst skill; else the
-        # security scan score.
-        coll = await _skill_collection_data(owner, repo)
+        # No entity — the repo's own security scan (a skill collection's answer
+        # is on its skill page; the repo's answer leads here, owner 2026-12-04).
         cached = await _get_cached(owner, repo)
-        if coll is not None:
-            score = coll.get("trust_score")
-            score_type = "Scan"
-            scan_data = coll
-        elif cached:
+        if cached:
             score = cached["trust_score"]
             score_type = "Scan"
             scan_data = cached
@@ -3762,6 +3905,12 @@ async def scan_badge(
         certified = False
 
     not_checked = len(_coverage_gap_notes(scan_data or {}))
+    if owner.lower() not in _PKG_BADGE_SURFACES:
+        # A skill collection whose answer is worse than the repo's leads (option A).
+        lead = await skill_lead_over(owner, repo, decision if score is not None else None)
+        if lead is not None:
+            score, decision, certified = lead["trust_score"], lead["decision"], False
+            not_checked = lead.get("not_checked") or 0
     if style != "classic":
         return await _avow_badge_response(
             owner, repo, style=style, theme=theme, score=score, certified=certified,
@@ -3828,13 +3977,10 @@ async def scan_card(
     else:
         entity_trust = await _get_entity_trust(full_name, db)
         cached = await _get_cached(owner, repo)
-        coll = await _skill_collection_data(owner, repo)
-        scan_data = coll if coll is not None else cached
+        scan_data = cached  # the repo's own scan, also for a skill collection
         if entity_trust and entity_trust.get("composite_score") is not None:
             score = entity_trust["composite_score"]
             composite = True
-        elif coll is not None:
-            score = coll.get("trust_score")
         elif cached:
             score = cached["trust_score"]
         else:
@@ -3848,6 +3994,12 @@ async def scan_card(
     decision, mark = await _badge_view(scan_data, score, (owner, repo))
     cert = bool(mark and not composite and score is not None)
     not_checked = len(_coverage_gap_notes(scan_data or {}))
+    if not is_pkg:
+        # A skill collection whose answer is worse than the repo's leads (option A).
+        lead = await skill_lead_over(owner, repo, decision if score is not None else None)
+        if lead is not None:
+            score, decision, cert = lead["trust_score"], lead["decision"], False
+            not_checked = lead.get("not_checked") or 0
 
     if style in ("card", "card-stacked"):
         # The same renderer, adoption source and cache headers as badge?style=card.
@@ -4243,17 +4395,17 @@ async def _github_stars(owner: str, repo: str) -> int | None:
 
 @router.get("/{owner}/{repo}/collection", dependencies=[Depends(rate_limit_reads)])
 async def scan_skill_collection(owner: str, repo: str) -> dict:
-    """The skill-collection lead for a GitHub repo, from cache only.
-
-    The Check page asks this before requesting the repo scan, so a known skill
-    collection redirects to its collection page at once instead of waiting on a
-    full repo code scan. 404 when the repo isn't a graded collection (yet)."""
+    """The skill-collection answer for a GitHub repo, from cache only: the
+    collection's own answer (its worst skill), the reason naming that skill, and a link
+    to its skill page. The worse of this and the repo's own answer leads on every
+    surface; the other is a second line. 404 when the repo isn't a graded collection
+    (yet)."""
     if not all(c.isalnum() or c in "-_." for c in owner + repo) or not owner or not repo:
         raise HTTPException(status_code=404, detail="Not a skill collection")
-    coll = await _skill_collection_data(owner, repo)
-    if not coll:
+    line = await skill_collection_line(owner, repo)
+    if line is None:
         raise HTTPException(status_code=404, detail="Not a skill collection")
-    return _skill_collection_summary(owner, repo, coll)
+    return line
 
 
 @router.get("/{owner}/{repo}/checks", dependencies=[Depends(rate_limit_reads)])
@@ -4815,8 +4967,8 @@ async def scan_og_image(
         score = entity_trust["composite_score"]
         grade = entity_trust["grade"]
     else:
-        # A skill collection leads with its worst skill (same as page/badge/card).
-        cached = await _skill_collection_data(owner, repo) or await _get_cached(owner, repo)
+        # The repo's own scan, also for a skill collection (same as page/badge/card).
+        cached = await _get_cached(owner, repo)
         if cached:
             score = cached["trust_score"]
             grade = cached.get("grade") or _display_grade(
@@ -4839,6 +4991,12 @@ async def scan_og_image(
     # the tool carries the mark; the score + tier ride underneath as evidence.
     _decision = _badge_decision(scan_data, score) if grade != "?" else None
     _cert = bool(scan_data) and await _mark_for_cached(scan_data, (owner, repo))
+    # A skill collection whose answer is worse than the repo's leads (option A).
+    lead = await skill_lead_over(owner, repo, _decision)
+    if lead is not None:
+        score, _decision, _cert = lead["trust_score"], lead["decision"], False
+        critical, high, medium = lead["critical"], lead["high"], lead["medium"]
+        grade = _display_grade(score, False, critical)
     verdict = (_decision_for(_decision).phrase + (" · Certified" if _cert else "")
                if _decision else "Not yet scanned")
 
