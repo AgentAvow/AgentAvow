@@ -56730,7 +56730,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/verdict.json": {
       "get": {
-        "description": "The minimal CORS-open verdict for the embeddable widget's offline verify:\nthe signed JWS attestation + coordinate + score + report link. The widget fetches\nthis cross-origin, then recomputes the Ed25519 signature in-browser against the\npublic JWKS — so the check runs on the visitor's machine, not ours.",
+        "description": "The minimal CORS-open verdict for the embeddable widget's offline verify:\nthe signed JWS attestation + coordinate + score + report link. The widget fetches\nthis cross-origin, then recomputes the Ed25519 signature in-browser against the\npublic JWKS — so the check runs on the visitor's machine, not ours.\n\n``decision`` / ``decision_reason`` are the tool's own signed answer.\n``effective_decision`` / ``effective_reason`` are the answer to gate on: for a\nGitHub repo that is a collection of agent skills, the WORSE of the repo's own answer\nand its skills' answer (the reason then names the skill), as the scan API, the\nresult page and the badge lead with; otherwise the same as ``decision``. They are\nunsigned and only ever tighten the signed answer; the JWS is unchanged.",
         "operationId": "scan_verdict_api_v1_public_scan__owner___repo__verdict_json_get",
         "parameters": [
           {
