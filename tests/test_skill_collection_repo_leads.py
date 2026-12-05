@@ -374,14 +374,18 @@ def test_preflight_effective_and_no_certified_beside_a_worse_skill(monkeypatch):
 async def test_registry_snippet_effective(monkeypatch):
     from src.api import preflight_router as pr
     monkeypatch.setattr(pr, "_sign", lambda *a, **k: "jws")
-    monkeypatch.setattr(pr, "_cache_get", AsyncMock(return_value={"data": dict(_REPO)}))
+    monkeypatch.setattr(pr, "_cache_get", AsyncMock(return_value={"data": {
+        **_REPO, "certified": {"eligible": True}}}))
     monkeypatch.setattr(pr, "_skill_line", AsyncMock(return_value={
         "decision": "do_not_connect", "trust_score": 30, "lead_reason": "its skill bad: x"}))
     out = await pr.registry_snippet("acme", "skills")
     assert out["effective_decision"] == "do_not_connect"
     subj = out["server_json_meta"]["_meta"][pr._META_KEY]["com.agentavow/trust"][
         "credentialSubject"]
-    assert subj["certified"] is False and '"certified": false' in out["snippet"]
+    # The credential mirrors the signed eligibility, untouched; the skill-led
+    # suppression is a separate unsigned field.
+    assert subj["certified"] is True
+    assert out["certified_shown"] is False
 
 
 # --- Browse ------------------------------------------------------------------------
@@ -555,6 +559,26 @@ async def test_cached_collection_repos_reads_the_real_cache_keys():
                   "public_scan:skill/single/skill"):
             await cache.invalidate(k)
     assert got == {"cacheonly/coll", "stale/coll"}
+
+
+@pytest.mark.asyncio
+async def test_collection_lookup_is_case_insensitive_for_badge_and_browse(monkeypatch):
+    """A skill scan cached under the lower-case name is found for a row or badge that
+    uses GitHub's own casing, through the same keys in both places."""
+    from src import cache
+    monkeypatch.setattr(psr, "_cached_behavioral_for", AsyncMock(return_value=None))
+    await cache.set("public_scan:skill/mixed/case", dict(_COLL))
+    try:
+        assert await psr.cached_collection_repos(["Mixed/Case"]) == {"mixed/case"}
+        data = await psr._skill_collection_data("Mixed", "Case")
+        assert data is not None and data["trust_score"] == 30
+        out = await scr._repo_leads_skill_collections([_row("github", "Mixed/Case", 90)])
+        assert out[0].decision == "do_not_connect"
+        assert out[0].other_answer.subject == "repository"
+    finally:
+        await cache.invalidate("public_scan:skill/mixed/case")
+    assert psr.collection_cache_keys("A/B") == ["A/B", "a/b"]
+    assert psr.collection_cache_keys("a/b") == ["a/b"]
 
 
 @pytest.mark.asyncio

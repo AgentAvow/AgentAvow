@@ -421,16 +421,17 @@ async def registry_snippet(owner: str, repo: str):
     from src.scanner.verdict import decide
     dec = decide(data)
     eff, eff_reason = effective_of(dec.decision, dec.reason, await _skill_line(owner, repo))
-    if eff != dec.decision:
-        # A worse skill answer leads: no Certified claim beside it (the signed proof
-        # below still covers the repo's own scan, unchanged).
-        meta["_meta"][_META_KEY]["com.agentavow/trust"]["credentialSubject"]["certified"] = False
     return {
         "server_json_meta": meta,
         # The answer to gate on (unsigned): the worse of the repo's own and its skill
         # collection's (PR #560).
         "effective_decision": eff,
         "effective_reason": eff_reason,
+        # Whether to show the Certified mark beside the effective answer (unsigned):
+        # never when a worse skill answer leads. ``credentialSubject.certified`` above
+        # mirrors the signed eligibility of the repo's own scan and is left as is.
+        "certified_shown": bool((data.get("certified") or {}).get("eligible"))
+        and eff == dec.decision,
         "snippet": json.dumps(meta, indent=2),
         "note": "Merge this _meta block into your server.json. The attestation JWS is "
                 "self-verifying: recompute the score offline and check the EdDSA signature "

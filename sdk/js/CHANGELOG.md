@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.4.5 (unreleased; prepared 2026-12-04)
+## 0.4.6 (unreleased)
+
+- `gate`: reads the API's new `effective_decision` / `effective_reason` (the worse of a GitHub repo's own answer and its skill collection's). Unsigned, so it only tightens: `do_not_connect` blocks with the reason naming the skill, `review` routes through `onReview`; it never loosens a signed `decision`. New optional `Grade` fields `effectiveDecision` / `effectiveReason` (a Grade built without them still works); an older API response without the fields behaves as before.
+- The User-Agent / `clientInfo` version now reads 0.4.6.
+
+## 0.4.5 (released 2026-12-04)
 
 - Listing metadata only, no code change. The npm description says it is a CLI that checks whether a tool is safe to connect; `repository` and `bugs` now link the npm page to GitHub; keywords add security, scanner, MCP, agent-skill, Claude Code and Codex terms and drop `agentgraph`.
 - The User-Agent / `clientInfo` version now reads 0.4.5.
-- `gate`: reads the API's new `effective_decision` / `effective_reason` (the worse of a GitHub repo's own answer and its skill collection's). Unsigned, so it only tightens: `do_not_connect` blocks with the reason naming the skill, `review` routes through `onReview`; it never loosens a signed `decision`. New optional `Grade` fields `effectiveDecision` / `effectiveReason` (a Grade built without them still works); an older API response without the fields behaves as before.
 
-## 0.4.4 (unreleased; prepared 2026-11-19)
+## 0.4.4 (released 2026-11-19)
 
 - `gate`: a published advisory against the installed version with a CVSS base score of 9.0 or more (or, with no numeric score, its own `critical` label) now answers `do_not_connect` when the response carries no signed `decision`, as the API does since 2026-11-18. Before, the gate read every such advisory as `review`. The reason names the advisory by its CVE id (else its own id), with the CVSS score and fixed release when listed: `critical known vulnerability CVE-… affects this version (CVSS 9.8; fixed in 2.0.1)`. Below 9.0 a numeric score outranks a `critical` label (`review`, unchanged). The advisories are read from `advisories` / `incident_history.advisories` (`affects_scanned_version: true`) and the MCP card's `advisories_affecting_version`. The hit only runs when the response carries no signed `decision` (a signed one stays the answer), and like an unsigned API `do_not_connect` it applies whatever `policy.blockOn` says, `blockOn: []` included. The advisories are unsigned, so they can tighten a verified grade that has no signed decision, never loosen it.
 - New optional `Grade` field `advisories` (a Grade built by 0.4.3, without it, still works with `deriveDecision`); new exports `advisoryIsCritical`, `advisoryName`, `CRITICAL_CVSS`.

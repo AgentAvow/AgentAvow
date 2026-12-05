@@ -259,21 +259,27 @@ async def test_re_verify_no_store_headers_on_success(client):
 
 @pytest.mark.asyncio
 async def test_re_verify_does_not_trigger_fresh_scan(client):
-    """Re-verify must be read-only: never calls scan_repo."""
-    # If scan_repo gets imported/called, this mock would need patching.
-    # Instead we verify that _get_cached is the only data source.
+    """Re-verify must be read-only: every scan entry point raises if it is reached, so a
+    pass proves no scan ran (PR #560 added only a cache-only skill-collection read)."""
+    no_scan = AsyncMock(side_effect=AssertionError("re-verify started a scan"))
     with patch(
         "src.api.public_scan_router._get_cached",
         new=AsyncMock(return_value=_fresh_cached_scan()),
-    ) as get_cached_mock:
+    ) as get_cached_mock, \
+            patch("src.api.public_scan_router.public_scan", new=no_scan), \
+            patch("src.api.public_scan_router._public_scan_repo", new=no_scan), \
+            patch("src.api.public_scan_router._fresh_scan", new=no_scan), \
+            patch("src.scanner.scan.scan_repo", new=no_scan), \
+            patch("src.scanner.scan.scan_skill", new=no_scan):
         resp = await client.post(
             RE_VERIFY_URL,
             json={"repo": "owner/r", "action_class": "reversible"},
         )
 
     assert resp.status_code == 200
+    no_scan.assert_not_called()
     # One read of the repo's cached scan; the only other reads are the cache-only skill
-    # collection lookup (PR #560: the effective answer), never a scan.
+    # collection lookup (the effective answer).
     calls = [c.args for c in get_cached_mock.await_args_list]
     assert calls.count(("owner", "r")) == 1
     assert all(a == ("owner", "r") or a[0] == "skill" for a in calls)

@@ -3637,10 +3637,18 @@ async def _mark_for_cached(scan_data: dict | None,
 async def _skill_collection_data(owner: str, repo: str) -> dict | None:
     """The cached multi-skill collection result for a GitHub repo (the same applied
     data /check/skill/<owner>/<repo> shows), or None when the repo isn't a graded
-    collection. Cache-only: a repo page, badge or card never starts a skill scan."""
+    collection. Cache-only: a repo page, badge or card never starts a skill scan.
+
+    GitHub names are case-insensitive but the skill cache is keyed by the casing of
+    the URL that ran the scan, so the lookup tries the name as given, then lower-cased
+    (``collection_cache_keys``); Browse finds collections through the same keys."""
     try:
+        data = None
+        for key in collection_cache_keys(f"{owner}/{repo}"):
+            data = await _get_cached("skill", key) or await _get_stale_cached("skill", key)
+            if data is not None:
+                break
         key = f"{owner}/{repo}"
-        data = await _get_cached("skill", key) or await _get_stale_cached("skill", key)
         if not isinstance(data, dict) or not (data.get("surface_detail") or {}).get("collection"):
             return None
         probe = {**data, "repo_full_name": key, "surface_kind": "skill"}
@@ -3667,6 +3675,11 @@ async def skill_collection_line(owner: str, repo: str) -> dict | None:
     return line
 
 
+def collection_cache_keys(full_name: str) -> list[str]:
+    """The skill-cache names to try for a repo, in order: as given, then lower-cased."""
+    return list(dict.fromkeys((full_name, full_name.lower())))
+
+
 async def cached_collection_repos(full_names: list[str]) -> set[str]:
     """The lower-case ``owner/repo`` names among ``full_names`` that have a cached
     multi-skill collection result (fresh or stale skill cache). One Redis MGET per 500
@@ -3675,19 +3688,23 @@ async def cached_collection_repos(full_names: list[str]) -> set[str]:
     from src.cache import _PREFIX
     from src.redis_client import get_redis
 
-    names = sorted({n.lower(): n for n in full_names
-                    if n and n.count("/") == 1 and all(n.split("/"))}.items())
-    if not names:
+    # (lower name, a name to try) for every casing ``_skill_collection_data`` tries.
+    pairs = sorted({(n.lower(), k) for n in full_names
+                    if n and n.count("/") == 1 and all(n.split("/"))
+                    for k in collection_cache_keys(n)})
+    if not pairs:
         return set()
     out: set[str] = set()
     try:
         r = get_redis()
-        for i in range(0, len(names), 250):
-            chunk = names[i:i + 250]
-            keys = [f"{_PREFIX}{p}skill/{orig}" for _low, orig in chunk
+        for i in range(0, len(pairs), 250):
+            chunk = pairs[i:i + 250]
+            keys = [f"{_PREFIX}{p}skill/{name}" for _low, name in chunk
                     for p in (_CACHE_PREFIX, _STALE_CACHE_PREFIX)]
             vals = await r.mget(keys)
-            for j, (low, _orig) in enumerate(chunk):
+            for j, (low, _name) in enumerate(chunk):
+                if low in out:
+                    continue
                 for raw in vals[2 * j:2 * j + 2]:
                     if raw is None:
                         continue
