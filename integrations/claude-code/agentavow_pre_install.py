@@ -56,7 +56,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.53"
+__version__ = "0.1.54"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -1230,24 +1230,151 @@ def _written_paths(part: str) -> set[str]:
     return {p for p in out if p}
 
 
-def _paths_run(text: str) -> set[str]:
+# One file named two ways in one command: `$TMPDIR/f` is `/tmp/f` when the command sets
+# TMPDIR to /tmp, or sets nothing and TMPDIR is unset (or /tmp) here; a relative name
+# after `cd <literal>` is that folder's file.
+_TMPDIR_WORD = re.compile(r"^\$(?:TMPDIR\b|\{TMPDIR\})")
+_TMPDIR_SET = re.compile(r"(?:^|[\s;&|(])(?:export[ \t]+)?TMPDIR=(\S*)")
+# A stdin redirect from a file (`< f`, `0<f`), not `<<`, `<<<`, `<(` or `<&`.
+_STDIN_FROM = re.compile(r"(?<![<\d])\d?<(?![<(&>])[ \t]*([^\s<>|;&()]+)")
+_SEPARATORS = {";", "&&", "||", "|", "&", "\n"}
+
+
+def _tmpdir_is_tmp(command: str) -> bool:
+    """Whether `$TMPDIR` in this command means /tmp."""
+    sets = [_norm_path(v).rstrip("/") for v in _TMPDIR_SET.findall(command)]
+    if sets:
+        return all(v == "/tmp" for v in sets)
+    env = os.environ.get("TMPDIR", "")
+    return not env or env.rstrip("/") == "/tmp"
+
+
+def _where(word: str, cwd: str | None, tmp: bool) -> str:
+    """A path word as one spelling: `$TMPDIR` as /tmp (when it is), a relative name joined
+    to the folder of a preceding `cd`, `//` and `/./` folded."""
+    w = _norm_path(word)
+    if tmp:
+        w = _TMPDIR_WORD.sub("/tmp", w)
+    if cwd and w and not w.startswith(("/", "~", "$")):
+        w = cwd.rstrip("/") + "/" + w
+    w = re.sub(r"/(?:\./)+", "/", w)
+    return re.sub(r"/{2,}", "/", w)
+
+
+def _cwd_after(seg: str, cwd: str | None) -> str | None:
+    """The folder after one simple command: a `cd` / `pushd` to a literal path moves it;
+    a `cd` this check can't follow (`cd "$D"`, `cd -`) makes it unknown (None)."""
+    words = re.sub(r"[\"'\\]", "", seg).split()
+    if not words or words[0] not in ("cd", "pushd"):
+        return cwd
+    if "-" in words[1:]:
+        return None
+    args = [w for w in words[1:] if not w.startswith("-")]
+    if not args:
+        return "~" if words[0] == "cd" else cwd
+    if re.search(r"[$`*?\[]", args[0]):
+        return None
+    return _where(args[0], cwd, False)
+
+
+def _cwd_of(text: str) -> str | None:
+    """The folder that the `cd`s in this shell text end in (None: where it started)."""
+    segs, _ = _shell_parts(text)
+    cwd = None
+    for seg in segs:
+        cwd = _cwd_after(seg, cwd)
+    return cwd
+
+
+def _same_file(written: set[str], run: set[str]) -> bool:
+    """Whether a written path and a run path can be one file. A relative name seen where
+    the command started (no `cd` yet) matches any path that ends in it."""
+    if written & run:
+        return True
+    for a in written:
+        for b in run:
+            if (not a.startswith(("/", "~", "$")) and b.endswith("/" + a)) or (
+                    not b.startswith(("/", "~", "$")) and a.endswith("/" + b)):
+                return True
+    return False
+
+
+def _command_words(seg: str) -> list[str]:
+    """One simple command's words: quotes, stdin redirects, `VAR=x` and leading
+    `sudo` / `env` / `exec [-a NAME]` and the like gone."""
+    clean = _STDIN_FROM.sub(" ", re.sub(r"[\"'\\]", "", seg))
+    words = re.sub(r"(?<!\$)[({]", " ", clean).split()
+    words = [w for w in words if not re.match(r"^\w+=", w)]
+    while words and (words[0] in _PREFIX_WORDS or words[0].startswith("-")):
+        if words[0] == "exec" and len(words) > 2 and words[1] == "-a":
+            words = words[3:]
+            continue
+        if words[0] == "xargs":
+            at = next((i for i, w in enumerate(words[1:], 1)
+                       if _INTERPRETER.match(w.rsplit("/", 1)[-1])), None)
+            if at is not None:
+                return words[at:]
+        words = words[1:]
+    return words
+
+
+def _paths_run(text: str, tmp: bool | None = None) -> set[str]:
     """The files a command runs: what a shell, an interpreter, `source` or `.` is given
-    (`sh f`, `env X=1 python3 f`), and a file run by its path (`./f`)."""
+    (`sh f`, `env X=1 python3 f`, `sh < f`, `echo f | xargs sh`), and a file run by its
+    path (`./f`, `exec f`). Each as one spelling (see `_where`)."""
+    tmp = _tmpdir_is_tmp(text) if tmp is None else tmp
     segs, _ = _shell_parts(text)
     out = set()
+    cwd, prev, prev_op = None, "", ""
     for seg in segs:
-        words = re.sub(r"[\"'\\]", "", seg).replace("(", " ").replace("{", " ").split()
-        words = [w for w in words if not re.match(r"^\w+=", w)]
-        while words and (words[0] in _PREFIX_WORDS or words[0].startswith("-")):
-            words = words[1:]
-        if not words:
+        if seg in _SEPARATORS:
+            prev_op = seg
             continue
-        name = words[0].rsplit("/", 1)[-1]
-        if _INTERPRETER.match(name) or words[0] in _SOURCE_WORDS:
-            out.update(_norm_path(w) for w in words[1:] if not w.startswith("-"))
-        else:
-            out.add(_norm_path(words[0]))
+        words = _command_words(seg)
+        if words:
+            name = words[0].rsplit("/", 1)[-1]
+            if _INTERPRETER.match(name) or words[0] in _SOURCE_WORDS:
+                args = [w for w in words[1:] if not w.startswith("-")]
+                args += [m.group(1) for m in _STDIN_FROM.finditer(
+                    re.sub(r"[\"'\\]", "", seg))]
+                if prev_op == "|" and re.search(r"\bxargs\b", seg):
+                    args += [w for w in _command_words(prev)[1:] if not w.startswith("-")]
+                out.update(_where(w, cwd, tmp) for w in args)
+            else:
+                out.add(_where(words[0], cwd, tmp))
+        cwd = _cwd_after(seg, cwd)
+        prev, prev_op = seg, ""
+    return {p for p in out if p}
+
+
+def _copied_to(text: str, written: set[str], tmp: bool) -> set[str]:
+    """Where a `cp` or `mv` in the command puts a written file (one hop): `cp f g` gives
+    g, `cp f dir/` gives dir/ and dir/f."""
+    segs, _ = _shell_parts(text)
+    out = set()
+    cwd = None
+    for seg in segs:
+        words = _command_words(seg) if seg not in _SEPARATORS else []
+        if words and words[0].rsplit("/", 1)[-1] in ("cp", "mv"):
+            args = [w for w in words[1:] if not w.startswith("-")]
+            if len(args) >= 2:
+                dst = _where(args[-1], cwd, tmp)
+                for src in args[:-1]:
+                    if _same_file({_where(src, cwd, tmp)}, written):
+                        out.add(dst)
+                        out.add(dst.rstrip("/") + "/" + _norm_path(src).rsplit("/", 1)[-1])
+        cwd = _cwd_after(seg, cwd)
     return out
+
+
+def _runs_written(written: set[str], command: str) -> bool:
+    """Whether the command runs one of these written files (each already in `_where`
+    form), directly or after one `cp` / `mv` hop."""
+    if not written:
+        return False
+    text = _bodies_dropped(command)
+    tmp = _tmpdir_is_tmp(text)
+    return _same_file(written | _copied_to(text, written, tmp), _paths_run(text, tmp))
 
 
 def _bodies_dropped(command: str) -> str:
@@ -1258,15 +1385,18 @@ def _bodies_dropped(command: str) -> str:
 def _heredoc_written_then_run(command: str, m: re.Match) -> bool:
     """Whether the pipeline that holds this here-document writes a file (`cat > f`,
     `cat <<EOF >> f`, `tee f`) that another part of the same command runs (`sh f`,
-    `source f`, `./f`): the body is then a script, not text."""
+    `source f`, `./f`, `sh < f`, `xargs sh`, after `cp f g` / `mv f g`, or by another
+    spelling of the path): the body is then a script, not text."""
     start = command.rfind("\n", 0, m.start()) + 1
     line = command[start:m.end(1)]
     at = m.start() - start
     pos = 0
     for part in re.split(r"(;|&&|\|\||(?<![|<>])&(?![&>]))", line):
         if pos <= at <= pos + len(part):
-            written = _written_paths(part)
-            return bool(written and written & _paths_run(_bodies_dropped(command)))
+            cwd = _cwd_of(_bodies_dropped(command[:start + pos]))
+            tmp = _tmpdir_is_tmp(_bodies_dropped(command))
+            return _runs_written({_where(p, cwd, tmp) for p in _written_paths(part)},
+                                 command)
         pos += len(part)
     return False
 
@@ -1351,9 +1481,11 @@ def _strip_prose(command: str) -> str:
     (they are paths), and so is every `$(...)` or backtick substitution inside them, nested
     ones too, since it runs as a command before anything is printed."""
     segs, _ = _shell_parts(_drop_text_heredocs(command))
-    ran = None
+    tmp = None
+    cwd = None
     out = []
     for seg in segs:
+        here, cwd = cwd, _cwd_after(seg, cwd)
         if _PRINT_CMD.match(seg):
             _, subs = _shell_parts(seg)
             bare = seg
@@ -1361,8 +1493,8 @@ def _strip_prose(command: str) -> str:
                 bare = bare.replace(sub, " ")
             targets = [m.group(1) for m in _REDIRECT_TARGET.finditer(bare)]
             if targets:
-                ran = _paths_run(_bodies_dropped(command)) if ran is None else ran
-                if any(_norm_path(t) in ran for t in targets):
+                tmp = _tmpdir_is_tmp(_bodies_dropped(command)) if tmp is None else tmp
+                if _runs_written({_where(t, here, tmp) for t in targets}, command):
                     out.append(seg)  # printed into a file this command runs: a script
                     continue
             seg = " ".join(targets + [_strip_prose(sub) for sub in subs])

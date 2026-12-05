@@ -195,8 +195,11 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
     `cat <<EOF | sh`). Since 0.1.51 a here-document, `echo` or `printf` that writes a
     file which a later part of the same command runs (`cat > f <<EOF ... && sh f`,
     `tee f <<EOF; bash f`, `source f`, `chmod +x f && ./f`) is a script too, and is
-    checked. Writing a file in one command and running it in another is out of reach
-    of a per-command check.
+    checked. Since 0.1.54 that also covers a file fed on stdin (`sh < f`), handed to
+    `xargs sh` or `exec`, run after one `cp f g` / `mv f g`, or named another way in
+    the same command (`$TMPDIR/f` for `/tmp/f` when TMPDIR is unset or /tmp, a relative
+    name after `cd /tmp`). Writing a file in one command and running it in another is
+    out of reach of a per-command check.
 
   The gate asks too for an MCP tool call that names the folder or a file. This is a
   string check, so a command that builds the name some other way can still get past
@@ -319,7 +322,7 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.53", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.54", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
