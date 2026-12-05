@@ -85,6 +85,12 @@ KNOWN_GAPS: dict[tuple[str, str], str] = {
     ("cases_conftest_exec", "conftest_own_exec_self_compile"): "review",
     ("cases_conftest_exec", "conftest_own_exec_after_fetch"): "review",
     ("cases_conftest_exec", "conftest_own_exec_after_write"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_written_sibling"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_tempdir"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_traversal"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_home_cache"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_translated"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_non_py_target"): "review",
     # An exfil through a `.use(` handler on a non-HTTP event bus: the untrusted-input leg
     # only knows HTTP request objects.
     ("cases_trifecta", "socket_use_handler"): "review",

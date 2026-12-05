@@ -98,6 +98,13 @@ def test_own_file_shapes(line):
     "exec(open(os.path.join(here, '_version.py'), 'rb').read().decode('utf-8'), ns)",
     "exec(open(os.path.join(here, '_version.py'), 'w').read(), ns)",
     "exec(open(os.path.join(here, '_version.py')).read(), globals())",
+    "exec(open(os.path.join(os.path.dirname(__file__), '_p.py')).read(), {})",
+    "exec(open(os.path.join(tempfile.gettempdir(), '_p.py')).read(), {})",
+    "exec(open('../../../../tmp/q.py').read(), {})",
+    "exec(open(Path.home() / '.cache/x.py').read(), {})",
+    "exec(open(os.path.join(here, '_version.py')).read().translate(T), {})",
+    "exec(open(os.path.join(here, '_version.py')).read()[::-1], {})",
+    "exec(open(os.path.join(os.path.dirname(__file__), 'fixtures.dat')).read(), {})",
 ])
 def test_not_own_file_shapes(line):
     assert not _is_safe_exec_context(line, EXEC, "pkg/conftest.py")
