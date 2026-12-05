@@ -9254,6 +9254,7 @@ async def _removed_version_answer(result: ScanResult, eco: str, surface: str, na
     vulns = await ih.fetch_osv_vulns(surface, name) or []
     osv_eco = ih._OSV_ECOSYSTEM.get(eco)
     exact = ih.exact_version_incidents(vulns, version, osv_eco, name)
+    exact += [i for i in ih.all_version_incidents(vulns, osv_eco, name) if i not in exact]
     existed = (bool(probe.get("published_before"))
                or ih.any_record_lists_version(vulns, version, osv_eco, name))
     inc = ih.summarize_incidents(vulns, version, osv_eco, name)
@@ -9282,6 +9283,64 @@ async def _removed_version_answer(result: ScanResult, eco: str, surface: str, na
     result.files_scanned = 0
     result.total_scannable_files = 0
     result.artifact_scan = {"version": version, "removed_from_registry": True}
+    result.coverage_gaps = {**(result.coverage_gaps or {}), "version_removed": True}
+    result.trust_score = _calculate_trust_score(result)
+    result.category_scores = _calculate_category_scores(result)
+    result.certified = False
+    return True
+
+
+REMOVED_PACKAGE_NAME = ("Removed from the registry, and a malware record covers every "
+                        "version of it")
+REMOVED_PACKAGE_VERSION_NAME = ("Removed from the registry, and a malware record covers "
+                                "this version")
+
+
+async def _removed_package_answer(result: ScanResult, eco: str, surface: str, name: str,
+                                  version: str | None) -> bool:
+    """Fill ``result`` for a package the registry no longer serves at all (a malware
+    takedown) when a compromise record (an OSV MAL- / CWE-506 GHSA, or our own
+    known-malicious list) covers it: a critical finding citing it, so the answer is Do not
+    connect instead of "not found". With a version, the record must list that version or
+    cover every version; without one, only a record covering every version counts.
+    True when it answered; otherwise the caller keeps the not-found error."""
+    from src.scanner import incident_history as ih
+    from src.scanner.artifact_fetch import package_gone
+
+    if not await package_gone(eco, name):
+        return False
+    vulns = await ih.fetch_osv_vulns(surface, name) or []
+    osv_eco = ih._OSV_ECOSYSTEM.get(eco)
+    every = ih.all_version_incidents(vulns, osv_eco, name)
+    if version:
+        ids = ih.exact_version_incidents(vulns, version, osv_eco, name)
+        ids += [i for i in every if i not in ids]
+        what = REMOVED_PACKAGE_VERSION_NAME
+    else:
+        # No version asked: only a record that covers every version answers, never one
+        # a fixed release closes.
+        ids = every
+        what = REMOVED_PACKAGE_NAME
+    if not ids:
+        return False
+    shown = ", ".join(ids[:3])
+    coord = f"{name}@{version}" if version else name
+    result.findings = [Finding(
+        category="known_vulnerability",
+        name=f"{what} ({shown})",
+        severity="critical", file_path="registry metadata", line_number=0,
+        snippet=f"{coord}: no longer served by the registry; listed in {shown}"[:300],
+        remediation=("Remove this package from your dependencies and lockfiles. Rotate any "
+                     "credentials a machine that installed it could reach."))]
+    inc = ih.summarize_incidents(vulns, version, osv_eco, name)
+    # Every version is gone and a compromise record names the package (and the version,
+    # when one was asked for): the package itself is the known-malicious one.
+    inc["current_version_affected"] = True
+    result.incident_history = inc
+    result.files_scanned = 0
+    result.total_scannable_files = 0
+    result.artifact_scan = {"version": version, "removed_from_registry": True,
+                            "package_removed": True}
     result.coverage_gaps = {**(result.coverage_gaps or {}), "version_removed": True}
     result.trust_score = _calculate_trust_score(result)
     result.category_scores = _calculate_category_scores(result)
@@ -9391,6 +9450,15 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
                 except Exception:  # noqa: BLE001 — fail-open: keep the plain error
                     logger.debug("removed-version answer failed for %s:%s@%s",
                                  eco, name, version, exc_info=True)
+        # A package the registry removed entirely after a reported compromise answers
+        # Do not connect, not "not found".
+        if eco in ("npm", "pypi") and str(exc).startswith("not found: "):
+            try:
+                if await _removed_package_answer(result, eco, surface, name, version):
+                    return result
+            except Exception:  # noqa: BLE001 — fail-open: keep the plain error
+                logger.debug("removed-package answer failed for %s:%s", eco, name,
+                             exc_info=True)
         result.error = str(exc)
         return result
     except Exception as exc:  # noqa: BLE001 — fail-open is mandatory
@@ -9440,7 +9508,8 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         from src.scanner.incident_history import fetch_incident_history
         _ver = (result.artifact_scan or {}).get("version") or version
         result.incident_history = await fetch_incident_history(surface, name, _ver)
-        _osv_checked = (result.incident_history or {}).get("checked") is True
+        _osv_checked = ((result.incident_history or {}).get("checked") is True
+                        and not (result.incident_history or {}).get("osv_failed"))
         result.findings = result.findings + _own_advisory_findings(
             name, _ver, (result.incident_history or {}).get("advisories") or [])
     except Exception:

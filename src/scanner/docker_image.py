@@ -251,6 +251,9 @@ async def check_image_vulnerabilities(
                     seen.add(vid)
                     ids.append(vid)
         details = await _hydrate(ids, client, deadline) if ids else {}
+        # Our own known-malicious list, read like OSV MAL- records (known_malicious).
+        from src.scanner import known_malicious
+        batch, details = known_malicious.inject_batch(deps, batch, details)
         label = f"image packages ({base['os']})" if base["os"] else "image packages"
         findings, summary = reduce_image_vulns(deps, batch, details, label=label)
         summary.update(base)
@@ -259,6 +262,20 @@ async def check_image_vulnerabilities(
     except Exception as exc:  # noqa: BLE001 — fail-open
         logger.warning("image OSV check failed (fail-open): %s", exc)
         return [], {**base, "ok": False, "error": "vulnerability lookup failed"}
+
+
+def known_list_image_findings(packages: list[ImagePackage],
+                              os_release: dict) -> tuple[list[dict], dict]:
+    """The image's packages checked against our own known-malicious list only, with no
+    OSV answer and no network. Used when the OSV check failed or timed out."""
+    from src.scanner import known_malicious
+
+    deps, _ = image_deps(packages, os_release)
+    if not deps:
+        return [], {"malicious": [], "counts": {}}
+    batch, details = known_malicious.inject_batch(deps, [{} for _ in deps], {})
+    findings, summary = reduce_image_vulns(deps, batch, details, label="image packages")
+    return findings, {"malicious": summary["malicious"], "counts": summary["counts"]}
 
 
 # ---------------------------------------------------------------------------------------
@@ -971,7 +988,9 @@ async def _osv_vulns(surface: str, name: str) -> list | None:
     if got is not None:
         return got
     vulns = await fetch_osv_vulns(surface, name)
-    return _cache_put(key, vulns) if vulns is not None else None
+    if vulns is None or getattr(vulns, "osv_failed", False):
+        return vulns  # a partial answer (OSV down, our list only) is never cached
+    return _cache_put(key, vulns)
 
 
 async def _registry_doc(surface: str, name: str, client: httpx.AsyncClient) -> dict | None:
@@ -1264,6 +1283,20 @@ async def apply_docker_image_extras(result, fetched) -> None:
                         timeout=_VULN_TIME_BUDGET + 1)
                 except asyncio.TimeoutError:
                     findings, vulns = [], {"ok": False, "error": "vulnerability lookup timed out"}
+                if not vulns.get("ok"):
+                    # Our known-malicious list is local: it still applies with OSV down.
+                    # The failure stays disclosed in the image summary (ok False, error).
+                    lf, ls = known_list_image_findings(image["packages"],
+                                                       image.get("os_release") or {})
+                    if ls["malicious"]:
+                        result.findings = result.findings + [Finding(**f) for f in lf]
+                        result.supply_chain = {
+                            "ok": False, "advisory": False, "scored": True,
+                            "source": "image", "unique_vulns": len(lf),
+                            "counts": ls["counts"], "malicious": ls["malicious"],
+                            "error": vulns.get("error"),
+                        }
+                        vulns = {**vulns, "malicious": ls["malicious"]}
                 if vulns.get("ok"):
                     result.findings = result.findings + [Finding(**f) for f in findings]
                     counts = vulns.get("counts") or {}

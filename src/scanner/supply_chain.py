@@ -246,7 +246,9 @@ def summarize_osv(
             name = f"{kind}: {dep.name}@{dep.version} ({vid})"
             remediation = (
                 "Remove this package immediately — it is flagged as malicious "
-                "(OpenSSF MAL advisory)."
+                + ("(AgentAvow known-malicious list)."
+                   if vid.upper().startswith("MAL-AGENTAVOW-")
+                   else "(OpenSSF MAL advisory).")
                 if mal
                 else f"Upgrade {dep.name} out of the {vid} affected range."
             )
@@ -263,6 +265,15 @@ def summarize_osv(
                 "reachability": "direct" if getattr(dep, "direct", True) else "transitive",
             })
     return findings, counts, malicious
+
+
+def known_list_findings(deps: list[Dep]) -> tuple[list[dict], dict[str, int], list[str]]:
+    """Findings from our own known-malicious list alone, with no OSV answer and no
+    network (``known_malicious``). Used when the OSV lookup failed."""
+    from src.scanner import known_malicious
+
+    batch, details = known_malicious.inject_batch(deps, [{} for _ in deps], {})
+    return summarize_osv(deps, batch, details)
 
 
 # ---------------------------------------------------------------------------
@@ -610,6 +621,9 @@ async def analyze_supply_chain(
                     vuln_ids.append(vid)
 
         details = await _osv_hydrate(vuln_ids, client) if vuln_ids else {}
+        # Our own known-malicious list, read like OSV MAL- records (known_malicious).
+        from src.scanner import known_malicious
+        batch, details = known_malicious.inject_batch(deps, batch, details)
         findings, counts, malicious = summarize_osv(deps, batch, details)
         result.findings.extend(findings)
         result.counts = counts
@@ -642,6 +656,15 @@ async def analyze_supply_chain(
             "Supply-chain OSV pipeline failed for %s/%s (fail-open to regex): %s",
             owner, repo, exc,
         )
+        # Our known-malicious list is local data: it still applies with OSV down. The
+        # failure itself stays disclosed (ok False, error set).
+        if not result.malicious:
+            lf, lc, lm = known_list_findings(deps)
+            if lm:
+                result.findings.extend(lf)
+                for k, v in lc.items():
+                    result.counts[k] = result.counts.get(k, 0) + v
+                result.malicious = lm
     finally:
         if owns_client and client is not None:
             await client.aclose()
