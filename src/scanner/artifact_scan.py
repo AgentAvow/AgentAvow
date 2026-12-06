@@ -1020,12 +1020,15 @@ def _shipped_key_file_findings(fetched: ArtifactFetchResult, skip, allowlist) ->
 
 def scan_artifact_files(
     fetched: ArtifactFetchResult, oversized_out: list | None = None,
+    gaps_out: dict | None = None,
 ) -> tuple[list, int, bool]:
     """Run the 14-category engine + install-hook detectors over the unpacked tree.
 
     Returns ``(findings, files_scanned, has_install_hook)``. Pass ``oversized_out`` to
     collect the paths of source files the engine did not read because their text is
-    over the 500 KB read cap (disclosed as a coverage gap; never scored). Reuses the repo
+    over the 500 KB read cap (disclosed as a coverage gap; never scored), and
+    ``gaps_out`` to collect coverage gaps from detectors that fail open per file
+    (``scan_errors``: a file a detector raised on). Reuses the repo
     scanner's ``_scan_content`` / ``_scan_dependencies`` verbatim, so every current
     detector gains artifact-truth for free.
     """
@@ -1275,6 +1278,14 @@ def scan_artifact_files(
     # image's files are the base OS's (ssl-cert's snakeoil key), not the tool's.
     if not is_image:
         findings.extend(_shipped_key_file_findings(fetched, _skip, allowlist))
+
+    # A loader that decodes / unmarshals a value from another package or a shipped data
+    # file and runs it (``split_payload.split_loader_exec``): each half reads clean to
+    # the line engine above.
+    if (fetched.ecosystem or "").lower() == "pypi":
+        from src.scanner.split_payload import scan_files as _split_loader_exec
+        findings.extend(_split_loader_exec(
+            {p: af.text or "" for p, af in fetched.files.items()}, gaps=gaps_out))
 
     # A pipe-to-shell in a maintainer-only package.json script was downgraded by the
     # line engine; restore it when another file here can run that script.

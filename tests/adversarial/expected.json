@@ -1159,6 +1159,18 @@
     "vendor_host_interpolated_py": "review",
     "vendor_host_var_extended_sh": "review"
   },
+  "cases_split_payload": {
+    "ctl_entrypoints_plugin_load": "safe",
+    "ctl_jinja_template_compile": "safe",
+    "ctl_lazy_getattr_relative_import": "safe",
+    "ctl_own_version_exec": "safe",
+    "ctl_pluggy_setuptools_plugins": "safe",
+    "ctl_stevedore_driver_manager": "safe",
+    "split_loader_exec_file_path": "do_not_connect",
+    "split_loader_exec_marshal_attr": "review",
+    "split_loader_exec_resource_blob": "review",
+    "split_loader_exec_runpy": "review"
+  },
   "cases_subpackage_scripts": {
     "bin_inside_subpackage": "do_not_connect",
     "bin_names_script": "do_not_connect",
