@@ -80,14 +80,17 @@ def test_do_not_connect_leads_with_the_phrase_and_reason(follows):
     assert "npm install x" not in text
 
 
-def test_thin_coverage_reads_safe_with_its_reason(follows):
+def test_thin_coverage_reads_review_with_its_reason(follows):
     # Since the binary verdict follows decide() (2026-10-08), decision and verdict agree
-    # for thin coverage too, so both flag settings lead with the phrase.
+    # for thin coverage too, so both flag settings lead with the phrase. Thin coverage
+    # reads Review since 2026-12-04.
     first = _first(THIN)
-    assert first.startswith("✅ Safe to connect — nothing found; little code to inspect. "
-                            "x · npm: trust 74/100.")
-    # The capped-score explanation rides on the Next line (not repeated here).
-    assert "capped because" in _next(THIN)
+    assert first.startswith("⚠️ Review before you connect — too little code to check: "
+                            "3 files read. x · npm: trust 74/100.")
+    # The capped-score explanation rides on the headline block; the Next line says what
+    # to do about too little code.
+    assert "capped because there's little code to inspect (3 files)" in first
+    assert "too little code to judge it" in _next(THIN)
 
 
 def test_api_decision_fields_are_preferred_over_recomputing(follows):
@@ -115,7 +118,7 @@ def test_flag_defaults_to_always_leading_with_the_phrase():
 # ── structuredContent ─────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("data,decision,verdict", [
-    (CERTIFIED, "safe", "safe"), (THIN, "safe", "safe"),
+    (CERTIFIED, "safe", "safe"), (THIN, "review", "needs_review"),
     (REVIEW, "review", "needs_review"), (BLOCK, "do_not_connect", "needs_review"),
 ])
 def test_struct_verdict_agrees_with_the_decision(follows, data, decision, verdict):
@@ -220,12 +223,12 @@ def test_card_thin_coverage_leads_with_the_phrase():
     sc = _struct(THIN)
     for flag in (False, True):  # decision and verdict agree, so the flag no longer matters
         out = _render(sc, flag)
-        assert "Safe to connect" in out["lead"]["html"]
-        assert "little code to inspect" in out["lead"]["html"]
+        assert "Review before you connect" in out["lead"]["html"]
+        assert "too little code to check" in out["lead"]["html"]
 
 
 def test_card_without_decision_falls_back_to_the_old_wording():
-    for data, pill in ((CERTIFIED, "✓ CERTIFIED"), (REVIEW, "⚠ REVIEW"), (THIN, "✓ SAFE")):
+    for data, pill in ((CERTIFIED, "✓ CERTIFIED"), (REVIEW, "⚠ REVIEW"), (THIN, "◍ LIMITED")):
         sc = _struct(data)
         for k in ("decision", "decision_final", "decision_reason"):
             sc.pop(k)
@@ -251,8 +254,9 @@ def test_next_line_per_decision():
     assert _next(CERTIFIED, "npm install x") == "**Next:** Safe to connect: install it as usual."
     assert _next(CERTIFIED) == "**Next:** Safe to connect: connect it as usual."
     thin = _next(THIN)
-    assert thin.startswith("**Next:** Safe to connect: connect it as usual. The score is "
-                           "capped because there's little code to inspect (3 files)")
+    assert thin == ("**Next:** Review before you connect (too little code to check: 3 files "
+                    "read): the scan read too little code to judge it; read its source "
+                    "yourself, or check an alternative, before you use it.")
     review = _next(REVIEW)
     assert review.startswith("**Next:** Review before you connect (one high finding in its "
                              "code: unsafe eval call): read the findings above")

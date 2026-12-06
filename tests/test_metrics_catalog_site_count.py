@@ -16,7 +16,7 @@ from src.jobs import metrics_daily
 from tests.test_catalog_one_row_per_page import LIVE, _corpus, _live
 
 # A live GitHub scan of a repo the corpus lists as a skill collection: Browse shows the
-# skill row only (``_lead_with_skill_collections``); /flagged-stat counts both.
+# repo row only (``_repo_leads_skill_collections``); /flagged-stat counts both.
 COMMUNITY = [*LIVE, _live("github", "ArcReel/ArcReel", 70, decision="review")]
 
 
@@ -86,4 +86,6 @@ async def test_why_the_older_counts_were_larger(catalog):
 async def test_browse_listed_rows_leave_out_x402(catalog):
     rows = await m.browse_listed_rows(None)
     assert rows and all(r.surface != "x402" for r in rows)
-    assert not any(r.surface == "github" and r.full_name == "ArcReel/ArcReel" for r in rows)
+    # A skill collection is listed once, as its repo row (the repo's answer leads).
+    assert any(r.surface == "github" and r.full_name == "ArcReel/ArcReel" for r in rows)
+    assert not any(r.surface == "openclaw" and r.full_name == "ArcReel/ArcReel" for r in rows)

@@ -11,9 +11,11 @@ API dict, and fails when:
 * a ``review`` rests only on capability findings or files the consumer never installs;
 * a package with a human-recorded ``expect`` lands on a different label;
 
-Thin coverage (nothing found in fewer than 8 files) reads ``safe`` with the reason
-"nothing found; little code to inspect" (decided 2026-10-08, follow-up #19); the
-report lists those packages separately.
+Thin coverage (fewer than 8 files read) reads ``review`` with the reason "too little
+code to check: N files read" (Kenne, 2026-12-04; it read ``safe`` from 2026-10-08,
+follow-up #19). That review rests on coverage, not on a finding, so the "review must
+rest on an installed defect" check does not apply to it; the report lists those
+packages separately.
 
 A package whose manifest entry carries a reviewed ``known_fp`` (an open false-positive
 class left for a later decision, with its label) is reported under "Known false
@@ -66,12 +68,10 @@ SEVERITIES = ("critical", "high", "medium", "low", "info")
 # OSV / provenance deltas noted above).
 # ---------------------------------------------------------------------------
 
-# decide()'s thin-coverage reason: nothing found in fewer than 8 files. Since
-# 2026-10-08 (#19) it reads safe; the report lists these packages separately.
-THIN_COVERAGE_REASON = "nothing found; little code to inspect"
-# ...and at zero files read (a metapackage whose code ships in a dependency).
-THIN_NO_CODE_REASON = "nothing found; no code to inspect"
-THIN_REASONS = (THIN_COVERAGE_REASON, THIN_NO_CODE_REASON)
+# decide()'s thin-coverage reason: fewer than 8 files read ("too little code to check:
+# 3 files read", "...: no files read"). Since 2026-12-04 it reads review; the report
+# lists these packages separately.
+THIN_REASON_PREFIX = "too little code to check"
 
 
 @dataclass
@@ -80,6 +80,7 @@ class Decision:
     reasons: list[str] = field(default_factory=list)
     reason_findings: list = field(default_factory=list)   # Finding objects behind it
     reason: str = ""                             # decide()'s one-line decision_reason
+    coverage: bool = False                       # a review on thin coverage, not a finding
 
 
 def api_dict(result) -> dict:
@@ -109,7 +110,9 @@ def real_decide(result) -> Decision:
                    and f.severity in ("critical", "high", "medium")][:5]
     else:
         why = []
-    return Decision(d.decision, [d.reason] + [_reason(f) for f in why], why, d.reason)
+    coverage = d.decision == "review" and d.reason.startswith(THIN_REASON_PREFIX)
+    return Decision(d.decision, [d.reason] + [_reason(f) for f in why], why, d.reason,
+                    coverage)
 
 
 DECIDE = real_decide
@@ -226,7 +229,7 @@ def summarize(entry: dict, result, decision: Decision) -> dict:
         "not_installed": not_installed,
         "rules": dict(sorted(rules.items())),
         "_reasons": decision.reasons,
-        "_reason_ok": (bool(decision.reason_findings) and reason_ok)
+        "_reason_ok": (decision.coverage or (bool(decision.reason_findings) and reason_ok))
                       if decision.label == "review" else True,
         "_findings": findings,
     }
@@ -258,9 +261,9 @@ def gate(manifest: dict, results: dict[str, dict]) -> list[str]:
 
 
 def _is_thin(r: dict) -> bool:
-    """Safe on thin coverage: nothing found, little code to inspect."""
-    # A Safe reason may end with what was not read ("; 1 file over 500 KB was not read").
-    return r.get("label") == "safe" and str(r.get("reason") or "").startswith(THIN_REASONS)
+    """Review on thin coverage: too little code to check (fewer than 8 files)."""
+    return (r.get("label") == "review"
+            and str(r.get("reason") or "").startswith(THIN_REASON_PREFIX))
 
 
 def public(r: dict) -> dict:
@@ -328,8 +331,8 @@ def report(manifest: dict, results: dict[str, dict], failures: list[str],
     out += [f"- {f}" for f in failures]
     thin = sorted((r for r in rs if _is_thin(r)), key=lambda r: r["id"])
     if thin:
-        out += ["", f"## Safe on thin coverage ({len(thin)}; nothing found, fewer than 8 "
-                "files)", "", "| Package | Files scanned | Score |", "|---|---|---|"]
+        out += ["", f"## Review on thin coverage ({len(thin)}; fewer than 8 files)", "",
+                "| Package | Files scanned | Score |", "|---|---|---|"]
         out += [f"| {r['id']} | {r['files_scanned']} | {r['score']} |" for r in thin]
     known = [(e, results[e["id"]]) for e in manifest["packages"]
              if e.get("known_fp") and e["id"] in results]

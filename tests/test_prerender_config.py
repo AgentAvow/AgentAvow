@@ -19,6 +19,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import gen_spa_routes as g  # noqa: E402
 
+from tests._sitemap_pages import pages_sitemap_text  # noqa: E402
+
 NGINX = (ROOT / "nginx/nginx.conf").read_text()
 ENTRY = (ROOT / "web/src/prerender-entry.tsx").read_text()
 SCRIPT = (ROOT / "web/scripts/prerender.mjs").read_text()
@@ -66,9 +68,9 @@ def test_pages_never_overwrite_the_shell_or_collide_with_it():
 
 def test_prerendered_routes_are_real_routes_in_the_sitemap():
     known = [g.to_regex(p) for p in g.route_paths(g.APP.read_text())]
-    sitemap = (ROOT / "web/public/sitemap.xml").read_text()
+    sitemap = pages_sitemap_text()
     routes = _prerendered_routes()
-    assert len(routes) == 17  # /badge, /submit became redirects (11-11); /codex added (11-18)
+    assert len(routes) == 18  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04)
     for route in routes:
         assert any(re.match(p, route) for p in known), route
         assert f"<loc>https://agentavow.com{route if route != '/' else ''}" in sitemap, route
@@ -149,7 +151,7 @@ def test_every_public_page_is_in_the_sitemap():
     web/public must all be listed."""
     import re
 
-    sitemap = (ROOT / "web/public/sitemap.xml").read_text()
+    sitemap = pages_sitemap_text()
     docs = (ROOT / "web/src/rebrand/pages/Docs.tsx").read_text()
     for slug in re.findall(r"\{ slug: '([\w-]+)'", docs):
         assert f"<loc>https://agentavow.com/docs/{slug}</loc>" in sitemap, slug

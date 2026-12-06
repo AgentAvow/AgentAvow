@@ -12,7 +12,9 @@ Every result leads with one of three answers, in `decision`, with the reason in 
 | `review` | Review before you connect | require approval, or allow with limits |
 | `do_not_connect` | Do not connect | deny |
 
-**Do not connect** means a critical finding other than a hardcoded credential (that alone reads Review), a planted credential leaving the sandbox, a critical sandbox finding, a known-malicious package or dependency, or a published advisory on this version with a CVSS score of 9.0 or more. **Review before you connect** means a hardcoded credential, a high finding (code or sandbox), any other published advisory on this version, a deprecated package, a score under 51, or a scan that couldn't read what it exists to read. A clean scan of very little code reads **Safe to connect**, and its reason says so. Adoption is never an input. `decision_final: false` means the sandbox is still running and the answer may still move to Review. The full rule is in [How scoring works](./how-grading-works.md#the-answer-three-phrases). Certified rides beside the answer, never instead of it: read `certified_mark`, which is true only beside Safe to connect (a final sandbox result, a score of 81 or more, enough code inspected). `certified.eligible` alone can sit beside Review, so don't gate on it.
+**Do not connect** means a critical finding other than a hardcoded credential (that alone reads Review), a planted credential leaving the sandbox, a critical sandbox finding, a known-malicious package or dependency, or a published advisory on this version with a CVSS score of 9.0 or more. **Review before you connect** means a hardcoded credential, a high finding (code or sandbox), any other published advisory on this version, a deprecated package, a score under 51, a scan that couldn't read what it exists to read, a critical known vulnerability in a dependency it ships, or too little code to check (fewer than 8 files). Adoption is never an input. `decision_final: false` means the sandbox is still running and the answer may still move to Review.
+
+**A repo that holds agent skills** has two answers: its own code's, and its skills' (the worst skill's). Its page, badge and card lead with the worse of the two, and the API says so in `effective_decision` / `effective_reason` (the reason then names the skill). Gate on `effective_decision`, falling back to `decision` when it is absent: `decision` stays the repo's own signed answer, and `effective_decision` is unsigned and only ever stricter. The scan response and `verdict.json` both carry it. The full rule is in [How scoring works](./how-grading-works.md#the-answer-three-phrases). Certified rides beside the answer, never instead of it: read `certified_mark`, which is true only beside Safe to connect (a final sandbox result, a score of 81 or more, enough code inspected). `certified.eligible` alone can sit beside Review, so don't gate on it.
 
 ## What the score tells a machine to do
 
@@ -60,8 +62,11 @@ Check a tool's answer **before** your agent connects it. The client SDKs — `ag
 import { TrustClient } from 'agentavow-trust'
 const client = new TrustClient('https://agentavow.com')
 const r = await client.checkRepo('owner', 'repo')
-if (r.decision === 'do_not_connect') throw new Error(`Do not connect: ${r.decision_reason}`)
-if (r.decision === 'review') await confirmWithUser(`Review before you connect: ${r.decision_reason}`)
+// A repo's skills can make its answer worse: read the effective answer first.
+const answer = r.effective_decision ?? r.decision
+const why = r.effective_reason ?? r.decision_reason
+if (answer === 'do_not_connect') throw new Error(`Do not connect: ${why}`)
+if (answer === 'review') await confirmWithUser(`Review before you connect: ${why}`)
 // then apply the recommended posture for r.trust_tier (rate limit / token cap / confirmation)
 ```
 
@@ -292,7 +297,7 @@ GET /api/v1/public/scan/skill/{owner}/{repo}                 # OpenClaw skill
 GET /api/v1/public/scan/{owner}/{repo}/adoption              # the second score
 ```
 
-Read `decision` / `decision_reason` to decide (`trust_score` / `trust_tier` underneath for throttling), and `jws` (the signed attestation) to prove the decision later. The scan response also carries `tool_description` (what the tool is), `package_coordinate` (the registry name a repo maps to), and `coverage{}` (surface, scan depth, artifact digest, DB snapshots). The **adoption** endpoint returns the independent-reliance headline separately — it never moves the trust score. Results cache for an hour; add `?force=true` to re-scan. Don't trust our word for it — **recompute the verdict** from `coverage{}` and check the signature against our public JWKS (see **Verify an attestation**).
+Read `effective_decision` / `effective_reason` to decide, falling back to `decision` / `decision_reason` when they are absent (`trust_score` / `trust_tier` underneath for throttling). For a repo that holds agent skills, `effective_decision` is the worse of the repo's own answer and its skills' answer; `decision` stays the repo's own signed answer. Read `jws` (the signed attestation) to prove the decision later. The scan response also carries `tool_description` (what the tool is), `package_coordinate` (the registry name a repo maps to), and `coverage{}` (surface, scan depth, artifact digest, DB snapshots). The **adoption** endpoint returns the independent-reliance headline separately — it never moves the trust score. Results cache for an hour; add `?force=true` to re-scan. Don't trust our word for it — **recompute the verdict** from `coverage{}` and check the signature against our public JWKS (see **Verify an attestation**).
 
 ## Catch the rug-pull after you've shipped
 

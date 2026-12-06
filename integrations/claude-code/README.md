@@ -88,7 +88,8 @@ digest the signed attestation carries, and when no verified grade is on file for
 server the pre-check grades, or the grade is older than 30 days (grades older than 30
 days are re-checked; offline, the gate asks). **Allow**, silently, in every other case: a
 server the pre-check could not grade at this session start (a one-line note; an old or
-out-of-shape placeholder asks instead), a stdio server (verdict only), any error or
+out-of-shape placeholder, one without a valid local MAC, or one beside a missing or
+edited `gate-denied.json` asks instead), a stdio server (verdict only), any error or
 timeout. The check protects against edits by the agent and against corruption, not
 against other software running on this machine as you, which can also read the allow
 key.

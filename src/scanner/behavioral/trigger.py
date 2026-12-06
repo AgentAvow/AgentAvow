@@ -48,7 +48,8 @@ def scan_cache_coords(surface: str, owner: str, repo: str) -> tuple[str, str]:
     scan for a catalog / watch coordinate — the same keys the public endpoints use."""
     s = (surface or "github").lower()
     if s in ("npm", "pypi", "docker", "crates", "huggingface"):
-        return s, repo
+        from src.package_names import canonical_package_name
+        return s, canonical_package_name(s, repo)
     if s == "openclaw":
         return "skill", f"{owner}/{repo}"
     if s == "mcp":

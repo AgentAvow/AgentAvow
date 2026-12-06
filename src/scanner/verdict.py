@@ -4,7 +4,8 @@ ONE source of truth for the binary verdict and its machine-readable reason, so t
 public API JSON (`PublicScanResponse`) and the MCP connector (`mcp_streamable`) can
 never disagree about whether a target is "safe to connect" or why.
 
-Pure functions over a scan-result dict — no imports, no I/O, no side effects. The dict
+Pure functions over a scan-result dict — no I/O, no side effects (one setting,
+``scanner_review_high_dependency_advisories``, is read lazily by ``decide()``). The dict
 shape is the same whether it comes straight from the scanner (API) or round-trips
 through the public JSON (MCP), so both callers get identical answers.
 
@@ -263,9 +264,19 @@ def verdict_label(safe: bool) -> str:
 #                                               failure, an agent-instruction file over
 #                                               the cap, a file a skill links, a model's
 #                                               custom code)
-#   safe            "Safe to connect"           otherwise, including thin static
-#                                               coverage with nothing found (the reason
-#                                               says so; decided 2026-10-08, #19)
+#                                               , a critical known vulnerability in a
+#                                               runtime dependency it ships (dev-only
+#                                               dependencies are never queried; a high one
+#                                               only with
+#                                               ``scanner_review_high_dependency_advisories``);
+#                                               too little code to check (fewer than 8
+#                                               files read; Kenne, 2026-12-04)
+#   safe            "Safe to connect"           otherwise. A live MCP server, an A2A card
+#                                               and an x402 listing are read in full by what
+#                                               they are (tool definitions, the card, the
+#                                               listing), so a small file count there is not
+#                                               thin coverage; their reasons say what was
+#                                               not seen.
 #
 # Derived from the APPLIED data (after ``_apply_behavioral_score``; ``behavioral`` is the
 # block as returned to users) so the phrase and the score agree. Adoption is never an
@@ -285,16 +296,36 @@ DECISION_SAFE = "safe"
 DECISION_REVIEW = "review"
 DECISION_DO_NOT_CONNECT = "do_not_connect"
 DECISION_VALUES = (DECISION_SAFE, DECISION_REVIEW, DECISION_DO_NOT_CONNECT)
+# How severe each answer is: Do not connect > Review > Safe. No answer (None, or an
+# unknown value) ranks below Safe. TS twin: DECISION_SEVERITY in gradeSystem.ts.
+DECISION_SEVERITY = {DECISION_SAFE: 1, DECISION_REVIEW: 2, DECISION_DO_NOT_CONNECT: 3}
+
+
+def worse_decision(a: str | None, b: str | None) -> str | None:
+    """The worse of two stored answers (a max over DECISION_SEVERITY, no new logic).
+    On a tie, or when neither is an answer, ``a`` wins. A skill collection's answer
+    leads its repo's when ``worse_decision(repo, skill)`` is not ``repo`` (owner
+    decision 2026-12-04). TS twin: ``worseDecision`` in gradeSystem.ts."""
+    sa, sb = DECISION_SEVERITY.get(a or "", 0), DECISION_SEVERITY.get(b or "", 0)
+    return b if sb > sa else a
 
 REVIEW_SCORE_FLOOR = 51  # below this, accumulated findings alone mean "review"
-THIN_COVERAGE_FILES = 8  # fewer static files than this, with nothing found = thin
+THIN_COVERAGE_FILES = 8  # fewer static files than this = too little code to check
 PENDING_SUFFIX = "; sandbox still running"
 # Pending because every sandbox slot is busy (``behavioral.state == "queued"``), not
 # because a run is going. Past the pending age limit the API stops saying pending.
 QUEUED_SUFFIX = "; waiting for a sandbox slot"
-THIN_REASON = "nothing found; little code to inspect"
-# Thin coverage at zero files: the package was read and held no code to scan.
-THIN_REASON_NO_CODE = "nothing found; no code to inspect"
+# Thin coverage reads Review (Kenne, 2026-12-04; before that it read Safe with
+# "nothing found; little code to inspect", #19): a few files read is not enough to call a
+# tool safe. ``thin_reason(files)`` names the count.
+THIN_REASON_PREFIX = "too little code to check"
+# ``Decision.kind`` / the API's ``review_kind`` for that Review.
+REVIEW_KIND_THIN = "thin_coverage"
+# Thin coverage at zero files: the package was read and held no code to scan (a
+# metapackage whose code ships in a dependency, an image read only to its config).
+THIN_REASON_NO_CODE = "too little code to check: no files read"
+# A container image whose layers gave no app files to read: only its config was read.
+THIN_REASON_IMAGE_CONFIG = "too little code to check: only the image config was read"
 # A live MCP server scan reads the served tool definitions only (files = tools).
 THIN_REASON_REMOTE_MCP = "tool definitions clean; server code not inspected"
 # A remote MCP server whose tools/list could not be read (error, timeout, transport
@@ -325,6 +356,97 @@ CODE_UNREAD_REASON = "the scan could not read the code"
 # A published package over the download cap (pymupdf's 65 MB wheels, 11-12): nothing was
 # read, so it reads Review with the size, never an error page. Padding past the cap is cheap.
 PACKAGE_TOO_LARGE_REASON = "the package is over our 50 MB download limit, so its code was not read"
+
+
+def thin_reason(files: int) -> str:
+    """``too little code to check: 3 files read`` (``no files read`` at zero)."""
+    if files <= 0:
+        return THIN_REASON_NO_CODE
+    return f"{THIN_REASON_PREFIX}: {files:,} file{'' if files == 1 else 's'} read"
+
+
+# A known vulnerability in a runtime dependency the tool ships reads Review (Kenne,
+# 2026-12-04). Critical always; high only when the setting
+# ``scanner_review_high_dependency_advisories`` is on (off by default). Only the
+# supply-chain pass's findings count (``Vulnerable dependency: <name>@<version> (<id>)``):
+# they come from production lockfiles with dev-only dependencies left out, and an
+# advisory whose fix the pinned version already has is dropped there. The legacy regex
+# check names no version or advisory and is never a decision input.
+DEP_VULN_PREFIX = "Vulnerable dependency: "
+
+
+def review_high_dependency_advisories() -> bool:
+    """The ``scanner_review_high_dependency_advisories`` setting (False when settings
+    cannot be read: a CLI or test without the app config)."""
+    try:
+        from src.config import settings
+        return bool(getattr(settings, "scanner_review_high_dependency_advisories", False))
+    except Exception:  # noqa: BLE001 — a missing config never makes the answer stricter
+        return False
+
+
+def _dep_vuln_parts(i: dict) -> tuple[str, str, str] | None:
+    """(name, version, advisory id) of a supply-chain dependency advisory, else None."""
+    name = str(i.get("name") or "")
+    if not name.startswith(DEP_VULN_PREFIX):
+        return None
+    try:
+        coord, vid = name[len(DEP_VULN_PREFIX):].rsplit(" (", 1)
+        pkg, version = coord.rsplit("@", 1)
+    except ValueError:
+        return None
+    vid = vid[:-1] if vid.endswith(")") else vid
+    pkg, version, vid = pkg.strip(), version.strip(), vid.strip()
+    if not (pkg and version and vid):
+        return None
+    return pkg, version, vid
+
+
+def is_shipped_dependency_vuln(i: dict, severities: tuple[str, ...] = ("critical",)) -> bool:
+    """A known vulnerability at ``severities`` in a runtime dependency the tool ships:
+    a supply-chain dependency advisory (named with version and advisory id), not a
+    capability, not known-malicious (that is Do not connect), not tagged as outside what
+    the consumer installs (``shipped`` / ``installed`` False)."""
+    if not isinstance(i, dict) or i.get("category") != "dependency":
+        return False
+    if i.get("kind") == "capability" or _is_malicious_item(i):
+        return False
+    if i.get("shipped") is False or i.get("installed") is False:
+        return False
+    if str(i.get("severity") or "").lower() not in severities:
+        return False
+    return _dep_vuln_parts(i) is not None
+
+
+def _dep_vuln_severities(high: bool | None = None) -> tuple[str, ...]:
+    if high is None:
+        high = review_high_dependency_advisories()
+    return ("critical", "high") if high else ("critical",)
+
+
+def dependency_vuln_reason(items: list, severity: str) -> str:
+    """``a dependency it ships has a critical known vulnerability: lodash 4.17.20
+    (GHSA-…)`` for the listed advisories at ``severity`` (one dependency named, with up
+    to two advisory ids; the rest counted)."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for i in items:
+        parts = _dep_vuln_parts(i)
+        if parts is None:
+            continue
+        ids = groups.setdefault((parts[0], parts[1]), [])
+        if parts[2] not in ids:
+            ids.append(parts[2])
+    if not groups:
+        return ""
+    (pkg, version), ids = next(iter(groups.items()))
+    shown = ", ".join(ids[:2]) + (f" and {len(ids) - 2} more" if len(ids) > 2 else "")
+    lead = f"{pkg} {version} ({shown})"
+    if len(groups) == 1:
+        noun = (f"a {severity} known vulnerability" if len(ids) == 1
+                else f"{severity} known vulnerabilities")
+        return f"a dependency it ships has {noun}: {lead}"
+    return (f"{len(groups):,} dependencies it ships have {severity} known vulnerabilities, "
+            f"including {lead}")
 
 
 def package_too_large_reason(mb: int) -> str:
@@ -385,12 +507,16 @@ class Decision:
     ``final`` (False while the sandbox is still running), ``reason`` (one short
     sentence naming the single triggering condition)."""
 
-    __slots__ = ("decision", "final", "reason")
+    __slots__ = ("decision", "final", "reason", "kind")
 
-    def __init__(self, decision: str, final: bool, reason: str) -> None:
+    def __init__(self, decision: str, final: bool, reason: str, kind: str = "") -> None:
         self.decision = decision
         self.final = final
         self.reason = reason
+        # A machine-readable class for a Review that rests on coverage rather than a
+        # finding: ``thin_coverage`` (too little code to check), else "". The API
+        # returns it as ``review_kind``; it is not part of ``as_dict`` or equality.
+        self.kind = kind
 
     def as_dict(self) -> dict:
         """The three unsigned API fields."""
@@ -467,6 +593,91 @@ def _surface_is(data: dict, surface: str) -> bool:
         if isinstance(block, dict) and block.get("surface") == surface:
             return True
     return False
+
+
+def _exact_int(v: object) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+# ``coverage.skill_repo`` counts that must all be 0 for the exemption
+# (``scan.repo_skill_layout``): nothing but housekeeping outside the skill's folder,
+# every file of the skill and every file SKILL.md names read, no symlink, no submodule,
+# no path the repo's own scan config excludes, and the whole skill graded as the skill
+# scan grades it (SKILL.md and every member, scripts included).
+SKILL_REPO_ZERO_KEYS = ("files_outside", "skill_files_unread", "symlinks", "submodules",
+                        "owner_excludes", "skill_ungraded")
+
+
+def single_skill_repo_read_in_full(data: dict) -> bool:
+    """A GitHub repo scan of a repo that is ONE Agent Skill, read in full, with nothing
+    found at medium or above (Kenne, 2026-12-05): like a skill checked on its own
+    (surface ``openclaw``), its small file count is not thin coverage. Strict: any
+    missing or odd field reads False. All of:
+
+    * ``coverage.surface`` is ``github`` (a repo scan, not a package it maps to);
+    * ``coverage.skill_repo`` (``scan.repo_skill_layout``, signed with ``coverage``)
+      says the tree holds exactly one SKILL.md, nothing but repo housekeeping sits
+      outside the skill's folder (read or not), every file of the skill and every file
+      SKILL.md names was read, and the tree has no symlink, no submodule and no path
+      the repo's own scan config excludes (``SKILL_REPO_ZERO_KEYS``);
+    * that SKILL.md was read (it is in ``tool_digests``) and no other SKILL.md was;
+    * every selected file was read: ``files_scanned`` is at least 1 and equals
+      ``total_scannable_files``, the scan is not ``sampled`` and ``coverage_gaps`` is
+      empty;
+    * nothing at medium or above: the findings counts are all zero and no listed
+      finding is medium or above (capabilities aside).
+
+    The TS twin is ``singleSkillRepoReadInFull`` in gradeSystem.ts."""
+    if not isinstance(data, dict):
+        return False
+    cov = data.get("coverage")
+    if not isinstance(cov, dict) or cov.get("surface") != "github":
+        return False
+    sd = data.get("surface_detail")
+    if isinstance(sd, dict) and sd.get("surface") not in (None, "github"):
+        return False
+    lay = cov.get("skill_repo")
+    if not isinstance(lay, dict):
+        return False
+    md = lay.get("skill_md")
+    if not isinstance(md, str) or not md:
+        return False
+    if _exact_int(lay.get("skill_mds")) != 1:
+        return False
+    if any(_exact_int(lay.get(k)) != 0 for k in SKILL_REPO_ZERO_KEYS):
+        return False
+    digests = data.get("tool_digests")
+    if not isinstance(digests, dict) or md not in digests:
+        return False
+    if any(isinstance(k, str) and k != md and k.lower().endswith("skill.md") for k in digests):
+        return False
+    meta = data.get("metadata")
+    if not isinstance(meta, dict):
+        return False
+    files = _exact_int(meta.get("files_scanned"))
+    if files is None or files < 1 or _exact_int(meta.get("total_scannable_files")) != files:
+        return False
+    if meta.get("sampled") is not False:
+        return False
+    gaps = data.get("coverage_gaps")
+    if gaps is not None and gaps != {}:
+        return False
+    findings = data.get("findings")
+    if not isinstance(findings, dict):
+        return False
+    for k in ("critical", "critical_all", "high", "high_all", "medium"):
+        if k in findings and _exact_int(findings.get(k)) != 0:
+            return False
+    items = findings.get("items")
+    if items is not None and not isinstance(items, list):
+        return False
+    for i in items or []:
+        if not isinstance(i, dict):
+            return False
+        if (str(i.get("severity") or "").lower() in ("critical", "high", "medium")
+                and i.get("kind") != "capability"):
+            return False
+    return True
 
 
 def _is_remote_mcp(data: dict) -> bool:
@@ -567,7 +778,10 @@ def finding_decides(i: dict) -> bool:
     """Whether a listed finding is an input to the decision: a blocking critical/high
     (static code, install hook, known-malicious dependency, own advisory) or a sandbox
     critical/high (``sandbox: True``). Dependency advisories, mediums, lows and
-    capabilities are not. Used to list the findings that decided the answer first."""
+    capabilities are not. Used to list the findings that decided the answer first.
+    A critical advisory on a dependency it ships can decide Review once nothing above
+    it does; it is left out here so the list still leads with a finding in the tool's
+    own code, and it sorts right after them anyway (shipped, critical)."""
     if not isinstance(i, dict):
         return False
     if str(i.get("severity") or "").lower() not in ("critical", "high"):
@@ -772,9 +986,13 @@ def _first(items: list, pred) -> dict | None:
     return None
 
 
-def decide(data: dict) -> Decision:
-    """The three-phrase decision for a scan result (see the table above). Pure; never
-    raises on odd shapes (an unreadable field reads as absent)."""
+def decide(data: dict, review_high_deps: bool | None = None) -> Decision:
+    """The three-phrase decision for a scan result (see the table above). Pure apart
+    from one setting; never raises on odd shapes (an unreadable field reads as absent).
+
+    ``review_high_deps``: whether a high known vulnerability in a shipped dependency
+    reads Review (critical always does). None reads the
+    ``scanner_review_high_dependency_advisories`` setting (off by default)."""
     data = data if isinstance(data, dict) else {}
     score = _int(data.get("trust_score"))
     findings = data.get("findings") if isinstance(data.get("findings"), dict) else {}
@@ -810,9 +1028,10 @@ def decide(data: dict) -> Decision:
         advisories += [a for a in affecting if isinstance(a, dict)]
     adv_note = ("; " + known_vulnerability_phrase(advisories)) if advisories else ""
 
-    def done(decision: str, reason: str, names_advisory: bool = False) -> Decision:
+    def done(decision: str, reason: str, names_advisory: bool = False,
+             kind: str = "") -> Decision:
         return Decision(decision, not pending,
-                        reason + ("" if names_advisory else adv_note) + suffix)
+                        reason + ("" if names_advisory else adv_note) + suffix, kind)
 
     # Dependency advisories are never decision inputs, but the totals beside the reason
     # count them; a reason that counts findings names them too, so the two never seem
@@ -961,8 +1180,39 @@ def decide(data: dict) -> Decision:
     if _int(gap.get("card_signature_unverified")) > 0:
         return done(DECISION_REVIEW, CARD_SIGNATURE_UNVERIFIED_REASON)
 
-    found =any(sev(i) in ("critical", "high", "medium") and i.get("kind") != "capability"
+    # A known vulnerability in a runtime dependency the tool ships (Kenne, 2026-12-04):
+    # critical always, high only with the setting on. Named by dependency and id.
+    for level in _dep_vuln_severities(review_high_deps):
+        hits = [i for i in items if is_shipped_dependency_vuln(i, (level,))]
+        if hits:
+            return done(DECISION_REVIEW, dependency_vuln_reason(hits, level))
+
+    found = any(sev(i) in ("critical", "high", "medium") and i.get("kind") != "capability"
                 and i.get("installed") is not False for i in items)
+    a2a, x402 = _surface_is(data, "a2a"), _surface_is(data, "x402")
+    remote_mcp = _is_remote_mcp(data)
+    # An Agent Skill (surface ``openclaw``) is read in full: SKILL.md, every file it
+    # links and its scripts. Like an A2A card, a small file count is not thin coverage
+    # (an instruction-only skill is one or two files by design).
+    skill = _surface_is(data, "openclaw")
+    # A GitHub repo that is one skill, read in full, with nothing found at medium or
+    # above, is the same (Kenne, 2026-12-05): see ``single_skill_repo_read_in_full``.
+    skill_repo = not found and single_skill_repo_read_in_full(data)
+
+    # Too little code to check (0 <= files < 8) reads Review, whatever was found below
+    # high (Kenne, 2026-12-04; it read Safe from 2026-10-08, #19). Zero files (a
+    # metapackage whose code ships in a dependency, an image read only to its config)
+    # says no files were read. A live MCP server (its tool definitions are what we read;
+    # an unread or partly read tool list is Review above), an A2A card and an x402
+    # listing are not code scans, and a skill is read in full, so their file counts are
+    # not thin coverage. So is a GitHub repo that is one skill, read in full, with
+    # nothing found at medium or above. An image with no app files says only its config
+    # was read.
+    if (files_known and 0 <= files < THIN_COVERAGE_FILES
+            and not (a2a or x402 or remote_mcp or skill or skill_repo)):
+        if files == 0 and _surface_is(data, "docker"):
+            return done(DECISION_REVIEW, THIN_REASON_IMAGE_CONFIG, kind=REVIEW_KIND_THIN)
+        return done(DECISION_REVIEW, thin_reason(files), kind=REVIEW_KIND_THIN)
 
     # ── safe ──────────────────────────────────────────────────────────────────────
     # A Safe reason ends with what the scan could not check (wording only).
@@ -974,18 +1224,14 @@ def decide(data: dict) -> Decision:
     if deps:
         noun = "advisory" if dep_c + dep_h == 1 else "advisories"
         return safe(f"no critical or high findings in its code (dependencies: {deps} {noun})")
-    if _surface_is(data, "a2a"):
+    if a2a:
         return safe(A2A_FOUND_REASON if found else A2A_CLEAN_REASON)
-    if _surface_is(data, "x402"):
+    if x402:
         return safe(X402_FOUND_REASON if found else X402_CLEAN_REASON)
-    # Thin coverage (0 <= files < 8, nothing found) reads Safe and says so in the reason
-    # (Kenne, 2026-10-08, #19). The 74 / 82 evidence cap on the score still shows it.
-    # Zero files (a metapackage whose code ships in a dependency, an image read only to
-    # its config) is the thinnest case and says there was no code at all.
-    if files_known and 0 <= files < THIN_COVERAGE_FILES and not found:
-        if _is_remote_mcp(data):
-            return safe(THIN_REASON_REMOTE_MCP)
-        return safe(THIN_REASON if files > 0 else THIN_REASON_NO_CODE)
+    # A live MCP server with few tools and nothing found: the reason says the server's
+    # code was not inspected.
+    if files_known and 0 <= files < THIN_COVERAGE_FILES and remote_mcp and not found:
+        return safe(THIN_REASON_REMOTE_MCP)
     # A critical / high that does not decide (tests, CI, docs, a file the artifact does
     # not ship) is still listed with that severity: say where it is, so the reason never
     # reads "no critical or high findings" beside a listed high. Wording only.

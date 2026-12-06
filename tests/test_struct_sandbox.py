@@ -32,16 +32,18 @@ def test_verdict_reason_names_the_sandbox_and_deprecation():
     assert verdict_reason({"trust_score": 67, "findings": {"items": []},
                            "deprecation": "no longer supported",
                            "metadata": {"files_scanned": 1}}) == "deprecated"
-    # A clean thin-coverage result is safe since 2026-10-08 (verdict follows decide()).
+    # A clean thin-coverage result reads Review since 2026-12-04 (verdict follows decide()).
     assert verdict_reason({"trust_score": 70, "findings": {"items": []},
-                           "metadata": {"files_scanned": 1}}) == "clean"
+                           "metadata": {"files_scanned": 1}}) == "thin_coverage"
+    assert verdict_reason({"trust_score": 70, "findings": {"items": []},
+                           "metadata": {"files_scanned": 40}}) == "clean"
 
 
 def test_a_high_sandbox_finding_blocks_safe_even_at_a_high_score():
     data = dict(EXA, trust_score=95)
     assert is_safe(data) is False
-    clean = dict(EXA, trust_score=95, behavioral=dict(EXA["behavioral"], findings=[],
-                                                       unexpected_egress=[]))
+    clean = dict(EXA, trust_score=95, metadata={"files_scanned": 40},
+                 behavioral=dict(EXA["behavioral"], findings=[], unexpected_egress=[]))
     assert is_safe(clean) is True
 
 

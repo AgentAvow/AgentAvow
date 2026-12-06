@@ -146,6 +146,7 @@ const RebrandClaudeCode = lazyWithReload(() => import('./rebrand/pages/ClaudeCod
 const RebrandCodex = lazyWithReload(() => import('./rebrand/pages/Codex'))
 const RebrandGet = lazyWithReload(() => import('./rebrand/pages/Get'))
 const RebrandTeams = lazyWithReload(() => import('./rebrand/pages/Teams'))
+const RebrandMcpServerSecurity = lazyWithReload(() => import('./rebrand/pages/McpServerSecurity'))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -309,6 +310,7 @@ function AppRoutes() {
           <Route path="codex" element={<RebrandCodex />} />
           <Route path="get" element={<RebrandGet />} />
           <Route path="teams" element={<RebrandTeams />} />
+          <Route path="mcp-server-security" element={<RebrandMcpServerSecurity />} />
           <Route path="legal" element={<RebrandLegal />} />
           <Route path="legal/:section" element={<RebrandLegal />} />
           <Route path="*" element={<RebrandNotFound />} />

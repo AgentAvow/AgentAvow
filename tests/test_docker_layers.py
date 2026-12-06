@@ -371,13 +371,20 @@ def test_known_malicious_language_package_is_kept_and_named():
     assert has_released_fix(details["MAL-2026-1"], deps[0]) is True
 
 
-def test_dependency_findings_never_decide_but_malicious_does():
+def test_critical_image_package_reads_review_and_malicious_does_not_connect():
+    """An image ships its OS packages: a critical one with a released fix reads Review
+    (2026-12-04); a high one does not decide (the setting is off by default)."""
     from src.scanner.verdict import decide
 
     base = {"trust_score": 70, "findings": {"items": [
         {"category": "dependency", "severity": "critical", "shipped": True,
          "name": "Vulnerable dependency: openssl@1 (DEBIAN-CVE-1)"}]}}
-    assert decide(base).decision == "safe"
+    assert (decide(base).decision, decide(base).reason) == (
+        "review", "a dependency it ships has a critical known vulnerability: "
+                  "openssl 1 (DEBIAN-CVE-1)")
+    high = {"trust_score": 70, "findings": {"items": [
+        {**base["findings"]["items"][0], "severity": "high"}]}}
+    assert decide(high, review_high_deps=False).decision == "safe"
     mal = {"trust_score": 70, "findings": {"items": [
         {"category": "dependency", "severity": "critical", "shipped": True,
          "name": "Known-malicious package: evil@1.0.0 (MAL-2026-1)"}]}}

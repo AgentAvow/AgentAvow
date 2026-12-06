@@ -65,20 +65,23 @@ else TIER="Blocked"; fi
 PHRASE_SAFE="Safe to connect"
 PHRASE_REVIEW="Review before you connect"
 PHRASE_DO_NOT_CONNECT="Do not connect"
-# The API's decision (src/scanner/verdict.decide); an older response without it falls
-# back to the same rule over the counts it does carry.
+# The answer to gate on: `effective_decision` (the worse of the repo's own answer and
+# its skill collection's, PR #560) when present, else the API's decision
+# (src/scanner/verdict.decide); an older response without either falls back to the
+# same rule over the counts it does carry.
 DECISION=$(jq -r '
+  .effective_decision //
   .decision //
   (if (.findings.critical // 0) > 0 then "do_not_connect"
    elif (.findings.high // 0) > 0 then "review"
    elif (.trust_score // 0) < 51 then "review"
    else "safe" end)
 ' /tmp/ag_scan.json)
-DECISION_REASON=$(jq -r '.decision_reason // ""' /tmp/ag_scan.json)
+DECISION_REASON=$(jq -r '.effective_reason // .decision_reason // ""' /tmp/ag_scan.json)
 DECISION_FINAL=$(jq -r 'if .decision_final == false then "false" else "true" end' /tmp/ag_scan.json)
 # The Certified MARK (eligible AND Safe AND final AND score >= 81 AND not thin), never the
 # raw provenance gate; an older response without the field shows no mark (fail closed).
-CERTIFIED=$(jq -r 'if .certified_mark == true then "true" else "false" end' /tmp/ag_scan.json)
+CERTIFIED=$(jq -r 'if .certified_mark == true and ((.effective_decision // .decision) == (.decision // .effective_decision)) then "true" else "false" end' /tmp/ag_scan.json)
 case "${DECISION}" in
   safe) PHRASE="${PHRASE_SAFE}" ;;
   do_not_connect) PHRASE="${PHRASE_DO_NOT_CONNECT}" ;;
@@ -86,6 +89,24 @@ case "${DECISION}" in
 esac
 HEADLINE="${PHRASE}"
 if [ "${CERTIFIED}" = "true" ]; then HEADLINE="${HEADLINE} · Certified"; fi
+# A skill collection whose answer is worse than the repo's (PR #560): the effective
+# answer is the skill's, with its own reason and score. The trust score and tier below
+# stay the repository's, so they are printed under "The repository itself", never as
+# if they belonged to the skill's answer.
+SKILL_LED=$(jq -r 'if (.effective_decision // null) != null and .decision != null
+  and .effective_decision != .decision then "true" else "false" end' /tmp/ag_scan.json)
+if [ "${SKILL_LED}" = "true" ]; then
+  SKILL_SCORE=$(jq -r '.skill_collection.trust_score // empty' /tmp/ag_scan.json)
+  SKILL_URL=$(jq -r '.skill_collection.report_url // empty' /tmp/ag_scan.json)
+  case "$(jq -r '.decision' /tmp/ag_scan.json)" in
+    safe) REPO_PHRASE="${PHRASE_SAFE}" ;;
+    do_not_connect) REPO_PHRASE="${PHRASE_DO_NOT_CONNECT}" ;;
+    *) REPO_PHRASE="${PHRASE_REVIEW}" ;;
+  esac
+  REPO_REASON=$(jq -r '.decision_reason // ""' /tmp/ag_scan.json)
+  SKILL_NOTE="its skills' answer${SKILL_SCORE:+, trust score ${SKILL_SCORE}/100}${SKILL_URL:+: ${SKILL_URL}}"
+  REPO_LINE="The repository itself: ${REPO_PHRASE}${REPO_REASON:+ — ${REPO_REASON}}"
+fi
 # One-line summary: the API's own if present, else derived from the scan result.
 SUMMARY=$(jq -r '
   .summary //
@@ -156,12 +177,28 @@ elif [ "${B_PENDING}" = "true" ]; then
 fi
 
 echo "${HEADLINE}${DECISION_REASON:+ — ${DECISION_REASON}}"
-echo "Trust score: ${SCORE}/100 (tier: ${TIER})"
+if [ "${SKILL_LED}" = "true" ]; then
+  echo "(${SKILL_NOTE})"
+  echo "${REPO_LINE}"
+  echo "Repository trust score: ${SCORE}/100 (tier: ${TIER})"
+else
+  echo "Trust score: ${SCORE}/100 (tier: ${TIER})"
+fi
 echo "Findings: ${CRITICAL} critical, ${HIGH} high, ${MEDIUM} medium, ${LOW} low"
 if [ -n "${SANDBOX_LINE}" ]; then
   echo "${SANDBOX_LINE}"
 fi
 echo "::endgroup::"
+
+SCORE_LABEL="Trust score"
+SKILL_LED_BLOCK=""
+if [ "${SKILL_LED}" = "true" ]; then
+  SCORE_LABEL="Repository trust score"
+  SKILL_LED_BLOCK="(${SKILL_NOTE})
+
+**${REPO_LINE}**
+"
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Build the PR comment body
@@ -170,8 +207,7 @@ COMMENT_BODY="## AgentAvow Trust Scan
 
 ### ${HEADLINE}
 ${DECISION_REASON:+${DECISION_REASON}
-}
-**Trust score ${SCORE}/100** (tier: ${TIER}) — ${SUMMARY}
+}${SKILL_LED_BLOCK}**${SCORE_LABEL} ${SCORE}/100** (tier: ${TIER}) — ${SUMMARY}
 
 **Adoption:** ![Adoption](${BADGE_URL}?metric=adoption) — how widely the tool is relied on (stars or downloads); it never changes the answer.
 
@@ -263,4 +299,8 @@ if [ "${FAIL_ON_BEHAVIORAL}" = "true" ] && [ "${B_SEVERE}" -gt 0 ]; then
   exit 1
 fi
 
-echo "AgentAvow Trust Scan complete. ${HEADLINE} · ${SCORE}/100"
+if [ "${SKILL_LED}" = "true" ]; then
+  echo "AgentAvow Trust Scan complete. ${HEADLINE} (its skills) · repository ${SCORE}/100"
+else
+  echo "AgentAvow Trust Scan complete. ${HEADLINE} · ${SCORE}/100"
+fi

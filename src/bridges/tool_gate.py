@@ -470,12 +470,24 @@ def _certified_mark_of(data: dict) -> bool:
     return certified_mark(data)
 
 
+_DECISION_RANK = {"safe": 1, "review": 2, "do_not_connect": 3}
+
+
 def _decision_of(data: dict) -> tuple[str, str, bool]:
     """(decision, reason, final) from a public scan response: the API's own fields,
-    else the shared rule (``src.scanner.verdict.decide``) when importable, else ""."""
+    else the shared rule (``src.scanner.verdict.decide``) when importable, else "".
+
+    A repo that holds agent skills also carries ``effective_decision`` /
+    ``effective_reason``: the worse of its own answer and its skills' answer (the
+    reason names the skill). It is unsigned, so it is read tighten-only: it replaces
+    ``decision`` only when it is worse."""
     dec = data.get("decision")
     if isinstance(dec, str) and dec in DECISION_PHRASES:
-        return dec, str(data.get("decision_reason") or ""), data.get("decision_final") is not False
+        reason = str(data.get("decision_reason") or "")
+        eff = data.get("effective_decision")
+        if isinstance(eff, str) and _DECISION_RANK.get(eff, 0) > _DECISION_RANK.get(dec, 0):
+            dec, reason = eff, str(data.get("effective_reason") or reason)
+        return dec, reason, data.get("decision_final") is not False
     try:
         from src.scanner.verdict import decide
     except Exception:  # noqa: BLE001 — standalone install: no local rule

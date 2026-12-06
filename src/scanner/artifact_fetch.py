@@ -1649,6 +1649,28 @@ def is_version_missing_error(eco: str, message: str) -> bool:
     return False
 
 
+async def package_gone(eco: str, name: str, *,
+                       client: httpx.AsyncClient | None = None) -> bool:
+    """True only when the registry answers 404 for the package itself (every version
+    removed, as PyPI does for a malware takedown). Any other error is False: unknown,
+    not gone."""
+    if eco not in ("npm", "pypi") or not name:
+        return False
+    url = f"{NPM_REGISTRY}/{name}" if eco == "npm" else PYPI_JSON.format(name=name)
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=_HTTP_TIMEOUT)
+    try:
+        await _get_json(url, client)
+        return False
+    except ArtifactFetchError as exc:
+        return str(exc).startswith("not found: ")
+    except (httpx.HTTPError, ValueError):
+        return False
+    finally:
+        if own:
+            await client.aclose()
+
+
 async def probe_removed_version(eco: str, name: str, version: str, *,
                                 client: httpx.AsyncClient | None = None) -> dict | None:
     """Is ``name`` a real package whose ``version`` the registry no longer serves?

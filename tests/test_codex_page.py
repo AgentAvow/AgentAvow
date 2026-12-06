@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests._sitemap_pages import pages_sitemap_text
+
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 REBRAND = WEB / "src" / "rebrand"
@@ -87,7 +89,7 @@ def test_route_is_wired() -> None:
     assert '<Route path="codex" element={<RebrandCodex />} />' in app
     entry = (WEB / "src" / "prerender-entry.tsx").read_text()
     assert "'/codex': <Codex />," in entry
-    sitemap = (WEB / "public" / "sitemap.xml").read_text()
+    sitemap = pages_sitemap_text()
     assert "<loc>https://agentavow.com/codex</loc>" in sitemap
     llms = (WEB / "public" / "llms.txt").read_text()
     assert "(https://agentavow.com/codex)" in llms

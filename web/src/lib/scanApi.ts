@@ -23,8 +23,9 @@ export async function fetchPublicScan(
   return getScan(`/public/scan/${owner}/${repo}${force ? '?force=true' : ''}`)
 }
 
-/** Cache-only: is this GitHub repo a graded skill collection? Resolves to null
- * when it isn't (404) or the lookup fails, so callers fall back to the repo scan. */
+/** Cache-only: the skill-collection answer of a GitHub repo (its worst skill), shown as
+ * a second line under the repo's own answer. Resolves to null when the repo isn't a
+ * graded collection (404) or the lookup fails. */
 export async function fetchSkillCollectionLead(
   owner: string,
   repo: string,

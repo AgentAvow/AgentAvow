@@ -134,3 +134,12 @@ def signed_answer(pc, path: str, params: dict, data):
         "trustTier": v["tier"], "toolDigests": v["tool_digests"], "targetId": target,
         "issuedAt": rfc3339(time.time())}}
     return dict(data, jws=sign_payload(payload))
+
+
+def sealed_marker(gate, entry: dict) -> dict:
+    """A marker as the 0.1.50 pre-check leaves it: sealed with the local MAC (under the
+    test's own allow key, in the test's cache folder), beside an intact denied-servers
+    memory (an empty one is written when there is none)."""
+    if not gate.denied_file().exists():
+        gate._save_denied({}, True)
+    return gate.seal_marker(entry)
