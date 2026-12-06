@@ -34,7 +34,8 @@ stored grade is kept (the Certified mark needs 8 files, so it never comes back h
 
 Dry run by default: it prints what would move and writes nothing. ``--apply`` writes
 the community rows (one UPDATE per row, guarded on the row still reading Review with the
-same reason) and rewrites each changed launch file atomically. Run on the host, one-off
+same reason, not re-scanned since it was read, and its snapshot still proving the
+exemption) and rewrites each changed launch file atomically. Run on the host, one-off
 container, nice 19:
 
     python3 scripts/redecide_single_skill_repos.py --dry-run [--json-out /tmp/x.json]
@@ -59,6 +60,7 @@ from redecide_stricter_safe import _LAUNCH_SOURCES, BATCH, stored_answer  # noqa
 from src.scanner.verdict import (  # noqa: E402
     DECISION_REVIEW,
     DECISION_SAFE,
+    SKILL_REPO_ZERO_KEYS,
     THIN_REASON_IMAGE_CONFIG,
     THIN_REASON_PREFIX,
     decide,
@@ -81,8 +83,7 @@ def rebuilt_scan(layout: dict, files: int, score: int) -> dict:
     """The scan ``decide()`` reads, rebuilt from a stored layout whose ``read_in_full``
     the capture already proved (gaps empty, nothing medium or above, the SKILL.md read,
     every selected file read)."""
-    lay = {k: layout.get(k) for k in ("skill_mds", "skill_md", "files_read_outside",
-                                      "skill_files_unread")}
+    lay = {k: layout.get(k) for k in ("skill_mds", "skill_md", *SKILL_REPO_ZERO_KEYS)}
     return {"trust_score": score,
             "findings": {"items": [], "critical": 0, "high": 0, "medium": 0},
             "metadata": {"files_scanned": files, "total_scannable_files": files,
@@ -172,6 +173,7 @@ async def community_moves(apply: bool, batch: int = BATCH,
         async for r in result:
             snap = r.page_snapshot if isinstance(r.page_snapshot, dict) else {}
             rows.append({"id": r.id, "name": r.full_name, "reason": r.decision_reason,
+                         "scanned_at": r.last_scanned_at,
                          "score": r.trust_score, "files": snap.get("files_scanned"),
                          "layout": snap.get("skill_repo"),
                          "item_paths": [i.get("file_path") for i in snap.get("items") or []
@@ -199,7 +201,11 @@ async def community_moves(apply: bool, batch: int = BATCH,
                     update(CommunityScan)
                     .where(CommunityScan.id == r["id"],
                            CommunityScan.decision == DECISION_REVIEW,
-                           CommunityScan.decision_reason == r["reason"])
+                           CommunityScan.decision_reason == r["reason"],
+                           # not re-scanned since it was read, and still proven
+                           CommunityScan.last_scanned_at == r["scanned_at"],
+                           CommunityScan.page_snapshot[
+                               ("skill_repo", "read_in_full")].astext == "true")
                     .values(decision=new[0], decision_reason=new[1]))
                 pending += 1
                 if pending >= batch:

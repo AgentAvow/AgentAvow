@@ -599,6 +599,14 @@ def _exact_int(v: object) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+# ``coverage.skill_repo`` counts that must all be 0 for the exemption
+# (``scan.repo_skill_layout``): nothing but housekeeping outside the skill's folder,
+# every file of the skill and every file SKILL.md names read, no symlink, no submodule,
+# and no path the repo's own scan config excludes.
+SKILL_REPO_ZERO_KEYS = ("files_outside", "skill_files_unread", "symlinks", "submodules",
+                        "owner_excludes")
+
+
 def single_skill_repo_read_in_full(data: dict) -> bool:
     """A GitHub repo scan of a repo that is ONE Agent Skill, read in full, with nothing
     found at medium or above (Kenne, 2026-12-05): like a skill checked on its own
@@ -607,8 +615,10 @@ def single_skill_repo_read_in_full(data: dict) -> bool:
 
     * ``coverage.surface`` is ``github`` (a repo scan, not a package it maps to);
     * ``coverage.skill_repo`` (``scan.repo_skill_layout``, signed with ``coverage``)
-      says the tree holds exactly one SKILL.md, no file was read outside the skill's
-      folder, and every file of the skill was read;
+      says the tree holds exactly one SKILL.md, nothing but repo housekeeping sits
+      outside the skill's folder (read or not), every file of the skill and every file
+      SKILL.md names was read, and the tree has no symlink, no submodule and no path
+      the repo's own scan config excludes (``SKILL_REPO_ZERO_KEYS``);
     * that SKILL.md was read (it is in ``tool_digests``) and no other SKILL.md was;
     * every selected file was read: ``files_scanned`` is at least 1 and equals
       ``total_scannable_files``, the scan is not ``sampled`` and ``coverage_gaps`` is
@@ -631,8 +641,9 @@ def single_skill_repo_read_in_full(data: dict) -> bool:
     md = lay.get("skill_md")
     if not isinstance(md, str) or not md:
         return False
-    if (_exact_int(lay.get("skill_mds")) != 1 or _exact_int(lay.get("files_read_outside")) != 0
-            or _exact_int(lay.get("skill_files_unread")) != 0):
+    if _exact_int(lay.get("skill_mds")) != 1:
+        return False
+    if any(_exact_int(lay.get(k)) != 0 for k in SKILL_REPO_ZERO_KEYS):
         return False
     digests = data.get("tool_digests")
     if not isinstance(digests, dict) or md not in digests:

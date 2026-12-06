@@ -51,8 +51,8 @@ def _skill_repo(score=82, files=2, items=(), skill_md="SKILL.md", layout=None, m
                 gaps=None, digests=None, **extra):
     """A GitHub repo scan of a repo that is one Agent Skill (``coverage.skill_repo``),
     read in full unless a field says otherwise."""
-    lay = {"skill_mds": 1, "skill_md": skill_md, "files_read_outside": 0,
-           "skill_files_unread": 0}
+    lay = {"skill_mds": 1, "skill_md": skill_md, "files_outside": 0,
+           "skill_files_unread": 0, "symlinks": 0, "submodules": 0, "owner_excludes": 0}
     lay.update(layout or {})
     data = _scan(score, files, items, **extra)
     data["findings"].update({"critical": 0, "high": 0, "medium": 0})
@@ -150,8 +150,18 @@ CASES = [
      _skill_repo(82, 4, layout={"skill_mds": 2, "skill_md": None}), "review", True,
      "too little code to check: 4 files read"),
     ("thin_github_skill_plus_code_is_review",
-     _skill_repo(82, 4, skill_md="skills/a/SKILL.md", layout={"files_read_outside": 2}),
+     _skill_repo(82, 4, skill_md="skills/a/SKILL.md", layout={"files_outside": 2}),
      "review", True, "too little code to check: 4 files read"),
+    ("thin_github_skill_symlink_is_review", _skill_repo(82, 2, layout={"symlinks": 1}),
+     "review", True, "too little code to check: 2 files read"),
+    ("thin_github_skill_submodule_is_review", _skill_repo(82, 2, layout={"submodules": 1}),
+     "review", True, "too little code to check: 2 files read"),
+    ("thin_github_skill_owner_excludes_is_review",
+     _skill_repo(82, 2, layout={"owner_excludes": 1}),
+     "review", True, "too little code to check: 2 files read"),
+    ("thin_github_skill_layout_missing_a_count_is_review",
+     _skill_repo(82, 2, layout={"symlinks": None}),
+     "review", True, "too little code to check: 2 files read"),
     ("thin_github_skill_text_unread_is_review",
      _skill_repo(82, 2, layout={"skill_files_unread": 3}), "review", True,
      "too little code to check: 2 files read"),
@@ -173,8 +183,8 @@ CASES = [
      "too little code to check: 2 files read"),
     ("thin_github_skill_package_surface_is_review",
      _skill_repo(82, 2, coverage={"surface": "npm", "skill_repo": {
-         "skill_mds": 1, "skill_md": "SKILL.md", "files_read_outside": 0,
-         "skill_files_unread": 0}}),
+         "skill_mds": 1, "skill_md": "SKILL.md", "files_outside": 0,
+         "skill_files_unread": 0, "symlinks": 0, "submodules": 0, "owner_excludes": 0}}),
      "review", True, "too little code to check: 2 files read"),
     ("thin_github_skill_no_layout_is_review",
      _skill_repo(82, 2, coverage={"surface": "github"}), "review", True,

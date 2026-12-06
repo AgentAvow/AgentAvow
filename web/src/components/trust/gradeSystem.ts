@@ -408,6 +408,9 @@ function stripMalPrefix(name: unknown): string {
 const isRemoteMcp = (data: Obj): boolean =>
   asObj(data.coverage).surface === 'mcp' || asObj(data.surface_detail).surface === 'mcp'
 
+// `coverage.skill_repo` counts that must all be 0 (twin of SKILL_REPO_ZERO_KEYS).
+export const SKILL_REPO_ZERO_KEYS = ['files_outside', 'skill_files_unread', 'symlinks', 'submodules', 'owner_excludes']
+
 /** A GitHub repo scan of a repo that is ONE Agent Skill, read in full, with nothing
  * found at medium or above (Kenne, 2026-12-05): not thin coverage, like a skill checked
  * on its own. Strict: any missing or odd field reads false. Byte-for-byte twin of
@@ -423,8 +426,8 @@ export function singleSkillRepoReadInFull(input: unknown): boolean {
   if (!isObj(lay)) return false
   const md = lay.skill_md
   if (typeof md !== 'string' || !md) return false
-  if (!(isInt(lay.skill_mds) && lay.skill_mds === 1) || !(isInt(lay.files_read_outside) && lay.files_read_outside === 0)
-    || !(isInt(lay.skill_files_unread) && lay.skill_files_unread === 0)) return false
+  if (!(isInt(lay.skill_mds) && lay.skill_mds === 1)) return false
+  if (SKILL_REPO_ZERO_KEYS.some((k) => !(isInt(lay[k]) && lay[k] === 0))) return false
   const digests = data.tool_digests
   if (!isObj(digests) || !Object.prototype.hasOwnProperty.call(digests, md)) return false
   if (Object.keys(digests).some((k) => k !== md && k.toLowerCase().endsWith('skill.md'))) return false

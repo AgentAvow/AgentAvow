@@ -665,6 +665,10 @@ async def _fetch_repo_tree(
             body = resp.json()
             if meta_out is not None and isinstance(body.get("sha"), str):
                 meta_out["tree_sha"] = body["sha"]
+            if meta_out is not None:
+                meta_out["submodules"] = sum(
+                    1 for it in body.get("tree", []) or []
+                    if isinstance(it, dict) and it.get("type") == "commit")
             return (
                 _tree_blobs(body.get("tree", []), _oversized),
                 bool(body.get("truncated")),
@@ -10569,34 +10573,75 @@ def files_read_digest(text_hashes: dict[str, str]) -> str | None:
     return "sha256:" + h.hexdigest()
 
 
-# Files at the top of a skill's folder that are about the repo, not part of the skill
-# an agent loads (unless SKILL.md links one): README, LICENSE, CHANGELOG and the like.
+# Repo housekeeping a GitHub single-skill repo may hold beside the skill without it
+# counting as other code or as an unread part of the skill (unless SKILL.md links it):
+# README / LICENSE / CHANGELOG-type files at the top of the repo or of the skill's
+# folder, anything under the root ``.github/`` folder, and raster images. Everything
+# else in the tree, read or not, counts (an ALLOWLIST: a binary, a file in a skipped
+# folder, an extensionless tool, a C source all count).
 _SKILL_REPO_DOC_STEMS = _SKILL_DOC_NAMES | frozenset({
-    "contributing", "code_of_conduct", "security", "changes", "history"})
+    "contributing", "code_of_conduct", "security", "changes", "history", "privacy",
+    "terms", ".gitignore", ".gitattributes", ".editorconfig"})
+_SKILL_REPO_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico"})
+# A path-like token in SKILL.md: has a slash or a dot (``scripts/run``, ``../tools/x.c``,
+# ``ref.md``); kept only when it names a file in the tree.
+_SKILL_REPO_REF_RE = re.compile(r"(?<![\w/.:-])((?:\.{1,2}/|/)?[\w.-]*[\w-](?:/[\w.-]+)*)")
+
+
+def _skill_repo_housekeeping(path: str, folder: str) -> bool:
+    if path.startswith(".github/"):
+        return True
+    base = path.rsplit("/", 1)[-1].lower()
+    if posixpath.splitext(base)[1] in _SKILL_REPO_IMAGE_EXTS:
+        return True
+    stem = base.split(".", 1)[0] if not base.startswith(".") else base
+    top = "/" not in path or (folder and path.startswith(folder + "/")
+                              and "/" not in path[len(folder) + 1:])
+    return bool(top) and stem in _SKILL_REPO_DOC_STEMS
+
+
+def _skill_repo_refs(text: str, folder: str, tree: set[str]) -> set[str]:
+    """Every tree file SKILL.md names by path: markdown links, inline paths, any
+    extension or none, resolved against the skill's folder and the repo root."""
+    out: set[str] = set()
+    for m in _SKILL_REPO_REF_RE.finditer(text or ""):
+        raw = m.group(1)
+        if "/" not in raw and "." not in raw:
+            continue
+        raw = raw.lstrip("/")
+        for c in ([posixpath.normpath(f"{folder}/{raw}")] if folder else []) + [
+                posixpath.normpath(raw)]:
+            if c in tree:
+                out.add(c)
+    return out
 
 
 def repo_skill_layout(
-    tree_paths: list[str], read_paths: set[str] | list[str], texts: dict[str, str],
+    tree_items: list, read_paths: set[str] | list[str], texts: dict[str, str],
+    owner_excludes: int = 0, submodules: int = 0,
 ) -> dict | None:
     """``coverage.skill_repo`` for a GitHub repo scan: whether the repo is ONE Agent
     Skill and whether the repo scan read all of it. None when the tree holds no SKILL.md.
 
-    * ``skill_mds``: every file the skill scan would take for a SKILL.md (a path ending
-      in ``skill.md``), over-cap ones and skipped folders included;
-    * with exactly one: ``skill_md`` (its path), ``files_read_outside`` (files read
-      outside the skill's folder: code that is not the skill) and ``skill_files_unread``
-      (files that make up the skill but were not read: every file SKILL.md links, and in
-      its folder every markdown file, script, hook manifest and source file, the way
-      the skill scan collects a skill, minus README/LICENSE-type files at the folder's
-      top that SKILL.md does not link). The repo scan does not read markdown other than
-      SKILL.md, so a skill that keeps its instructions in linked files counts them here.
+    ``tree_items`` is the whole listed tree (dicts with ``path`` and git ``mode``,
+    over-cap blobs included), ``read_paths`` the files the scan read and ``texts``
+    their contents. Recorded:
 
-    ``tree_paths`` is the whole listed tree (over-cap blobs included), ``read_paths``
-    the files the scan read and ``texts`` their contents (SKILL.md's links are read
-    from it). Pure; ``verdict.single_skill_repo_read_in_full`` reads the result."""
+    * ``skill_mds``: every path ending in ``skill.md``, wherever it sits;
+    * with exactly one, also ``skill_md`` (its path) and:
+      ``files_outside``: files outside the skill's folder, read or not, other than
+      repo housekeeping (``_skill_repo_housekeeping``);
+      ``skill_files_unread``: files of the skill not read: every file in its folder
+      other than housekeeping, and every tree file SKILL.md names, wherever it sits;
+      ``symlinks``: symlinks anywhere in the tree (what one points at is not read);
+      ``submodules``: submodules (their code is not in the tree);
+      ``owner_excludes``: paths the repo's own scan config excludes from the scan.
+
+    Pure; ``verdict.single_skill_repo_read_in_full`` reads the result."""
     from src.scanner.skill_collection import skill_dir
 
-    paths = list(dict.fromkeys(p for p in tree_paths if isinstance(p, str) and p))
+    items = [it for it in tree_items or [] if isinstance(it, dict) and it.get("path")]
+    paths = list(dict.fromkeys(str(it["path"]) for it in items))
     mds = [p for p in paths if p.lower().endswith("skill.md")]
     if not mds:
         return None
@@ -10606,39 +10651,32 @@ def repo_skill_layout(
     md = mds[0]
     folder = skill_dir(md)
     read = set(read_paths)
+    tree = set(paths)
 
     def in_folder(p: str) -> bool:
         return not folder or p.startswith(folder + "/")
 
-    text = texts.get(md)
-    part: set[str] = {md}
-    if text is not None:
-        part.update(_extract_skill_refs(text, folder, paths))
-    script_ext = (".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".ps1")
-    for p in paths:
-        if p in part or not in_folder(p):
-            continue
-        rel = p[len(folder) + 1:] if folder else p
-        base = rel.rsplit("/", 1)[-1].lower()
-        if "/" not in rel and base.split(".", 1)[0] in _SKILL_REPO_DOC_STEMS:
-            continue
-        if (base.endswith((".md", ".markdown") + script_ext)
-                or base in ("hooks.json", "plugin.json", ".mcp.json")
-                or _skill_extensionless(base) or _is_source_file(p)):
-            part.add(p)
+    refs = _skill_repo_refs(texts.get(md) or "", folder, tree)
+    part = {md} | refs | {p for p in paths if in_folder(p)
+                          and not _skill_repo_housekeeping(p, folder)}
     out["skill_md"] = md
-    out["files_read_outside"] = sum(1 for p in read if not in_folder(p))
+    out["files_outside"] = sum(1 for p in paths if not in_folder(p)
+                               and not _skill_repo_housekeeping(p, folder))
     out["skill_files_unread"] = sum(1 for p in part if p not in read)
+    out["symlinks"] = sum(1 for it in items if str(it.get("mode") or "") == "120000")
+    out["submodules"] = int(submodules)
+    out["owner_excludes"] = int(owner_excludes)
     return out
 
 
 def _finish_repo_coverage(
     result: ScanResult, gaps: dict, tree_sha: str | None, text_hashes: dict[str, str],
-    tree_paths: list[str] | None = None, texts: dict[str, str] | None = None,
+    tree_items: list | None = None, texts: dict[str, str] | None = None,
+    owner_excludes: int = 0, submodules: int = 0,
 ) -> None:
     """Fold the repo scan's coverage gaps + read scope into the result. Disclosure only:
     nothing here touches the score, ``sampled`` or the Certified checks. With
-    ``tree_paths`` (the whole listed tree), a repo holding a SKILL.md also gets
+    ``tree_items`` (the whole listed tree), a repo holding a SKILL.md also gets
     ``coverage.skill_repo`` (``repo_skill_layout``), which ``decide()`` reads."""
     dep_unread = gaps.pop("_dep_unread", None) or set()
     if dep_unread:
@@ -10659,8 +10697,9 @@ def _finish_repo_coverage(
     digest = files_read_digest(text_hashes)
     if digest:
         result.coverage["files_read_digest"] = digest
-    if tree_paths is not None:
-        layout = repo_skill_layout(tree_paths, set(text_hashes), texts or {})
+    if tree_items is not None:
+        layout = repo_skill_layout(tree_items, set(text_hashes), texts or {},
+                                   owner_excludes=owner_excludes, submodules=submodules)
         if layout is not None:
             result.coverage["skill_repo"] = layout
 
@@ -11142,10 +11181,9 @@ async def scan_repo(
         # and record what was selected but not read, so silence never reads as clean.
         _finish_repo_coverage(
             result, gaps, _repo_meta.get("tree_sha"), repo_text_hashes,
-            tree_paths=[str(it.get("path")) for it in
-                        [*tree, *(_repo_meta.get("oversized") or [])]
-                        if isinstance(it, dict) and it.get("path")],
-            texts=repo_texts)
+            tree_items=[*tree, *(_repo_meta.get("oversized") or [])],
+            texts=repo_texts, owner_excludes=len(user_excludes),
+            submodules=int(_repo_meta.get("submodules") or 0))
 
         # Dedupe before scoring: a repo scan grades BOTH the repo tree and the (same)
         # published artifact source, so an identical detection at the same site was

@@ -1376,9 +1376,12 @@ def page_snapshot(data: dict) -> dict | None:
         cov = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
         layout = cov.get("skill_repo")
         if isinstance(layout, dict):
-            from src.scanner.verdict import single_skill_repo_read_in_full
-            kept = {k: layout[k] for k in ("skill_mds", "skill_md", "files_read_outside",
-                                           "skill_files_unread") if k in layout}
+            from src.scanner.verdict import (
+                SKILL_REPO_ZERO_KEYS,
+                single_skill_repo_read_in_full,
+            )
+            kept = {k: layout[k] for k in ("skill_mds", "skill_md", *SKILL_REPO_ZERO_KEYS)
+                    if k in layout}
             if isinstance(kept.get("skill_md"), str):
                 kept["skill_md"] = kept["skill_md"][:512]
             snap["skill_repo"] = {**kept,
