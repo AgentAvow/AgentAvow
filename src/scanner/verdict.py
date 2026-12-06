@@ -595,6 +595,91 @@ def _surface_is(data: dict, surface: str) -> bool:
     return False
 
 
+def _exact_int(v: object) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+# ``coverage.skill_repo`` counts that must all be 0 for the exemption
+# (``scan.repo_skill_layout``): nothing but housekeeping outside the skill's folder,
+# every file of the skill and every file SKILL.md names read, no symlink, no submodule,
+# no path the repo's own scan config excludes, and the whole skill graded as the skill
+# scan grades it (SKILL.md and every member, scripts included).
+SKILL_REPO_ZERO_KEYS = ("files_outside", "skill_files_unread", "symlinks", "submodules",
+                        "owner_excludes", "skill_ungraded")
+
+
+def single_skill_repo_read_in_full(data: dict) -> bool:
+    """A GitHub repo scan of a repo that is ONE Agent Skill, read in full, with nothing
+    found at medium or above (Kenne, 2026-12-05): like a skill checked on its own
+    (surface ``openclaw``), its small file count is not thin coverage. Strict: any
+    missing or odd field reads False. All of:
+
+    * ``coverage.surface`` is ``github`` (a repo scan, not a package it maps to);
+    * ``coverage.skill_repo`` (``scan.repo_skill_layout``, signed with ``coverage``)
+      says the tree holds exactly one SKILL.md, nothing but repo housekeeping sits
+      outside the skill's folder (read or not), every file of the skill and every file
+      SKILL.md names was read, and the tree has no symlink, no submodule and no path
+      the repo's own scan config excludes (``SKILL_REPO_ZERO_KEYS``);
+    * that SKILL.md was read (it is in ``tool_digests``) and no other SKILL.md was;
+    * every selected file was read: ``files_scanned`` is at least 1 and equals
+      ``total_scannable_files``, the scan is not ``sampled`` and ``coverage_gaps`` is
+      empty;
+    * nothing at medium or above: the findings counts are all zero and no listed
+      finding is medium or above (capabilities aside).
+
+    The TS twin is ``singleSkillRepoReadInFull`` in gradeSystem.ts."""
+    if not isinstance(data, dict):
+        return False
+    cov = data.get("coverage")
+    if not isinstance(cov, dict) or cov.get("surface") != "github":
+        return False
+    sd = data.get("surface_detail")
+    if isinstance(sd, dict) and sd.get("surface") not in (None, "github"):
+        return False
+    lay = cov.get("skill_repo")
+    if not isinstance(lay, dict):
+        return False
+    md = lay.get("skill_md")
+    if not isinstance(md, str) or not md:
+        return False
+    if _exact_int(lay.get("skill_mds")) != 1:
+        return False
+    if any(_exact_int(lay.get(k)) != 0 for k in SKILL_REPO_ZERO_KEYS):
+        return False
+    digests = data.get("tool_digests")
+    if not isinstance(digests, dict) or md not in digests:
+        return False
+    if any(isinstance(k, str) and k != md and k.lower().endswith("skill.md") for k in digests):
+        return False
+    meta = data.get("metadata")
+    if not isinstance(meta, dict):
+        return False
+    files = _exact_int(meta.get("files_scanned"))
+    if files is None or files < 1 or _exact_int(meta.get("total_scannable_files")) != files:
+        return False
+    if meta.get("sampled") is not False:
+        return False
+    gaps = data.get("coverage_gaps")
+    if gaps is not None and gaps != {}:
+        return False
+    findings = data.get("findings")
+    if not isinstance(findings, dict):
+        return False
+    for k in ("critical", "critical_all", "high", "high_all", "medium"):
+        if k in findings and _exact_int(findings.get(k)) != 0:
+            return False
+    items = findings.get("items")
+    if items is not None and not isinstance(items, list):
+        return False
+    for i in items or []:
+        if not isinstance(i, dict):
+            return False
+        if (str(i.get("severity") or "").lower() in ("critical", "high", "medium")
+                and i.get("kind") != "capability"):
+            return False
+    return True
+
+
 def _is_remote_mcp(data: dict) -> bool:
     """A live MCP server scan (``scan_mcp``): only the served tool definitions were
     read, no server code. Marked ``coverage.surface == "mcp"`` (or the same in
@@ -1110,6 +1195,9 @@ def decide(data: dict, review_high_deps: bool | None = None) -> Decision:
     # links and its scripts. Like an A2A card, a small file count is not thin coverage
     # (an instruction-only skill is one or two files by design).
     skill = _surface_is(data, "openclaw")
+    # A GitHub repo that is one skill, read in full, with nothing found at medium or
+    # above, is the same (Kenne, 2026-12-05): see ``single_skill_repo_read_in_full``.
+    skill_repo = not found and single_skill_repo_read_in_full(data)
 
     # Too little code to check (0 <= files < 8) reads Review, whatever was found below
     # high (Kenne, 2026-12-04; it read Safe from 2026-10-08, #19). Zero files (a
@@ -1117,9 +1205,11 @@ def decide(data: dict, review_high_deps: bool | None = None) -> Decision:
     # says no files were read. A live MCP server (its tool definitions are what we read;
     # an unread or partly read tool list is Review above), an A2A card and an x402
     # listing are not code scans, and a skill is read in full, so their file counts are
-    # not thin coverage. An image with no app files says only its config was read.
+    # not thin coverage. So is a GitHub repo that is one skill, read in full, with
+    # nothing found at medium or above. An image with no app files says only its config
+    # was read.
     if (files_known and 0 <= files < THIN_COVERAGE_FILES
-            and not (a2a or x402 or remote_mcp or skill)):
+            and not (a2a or x402 or remote_mcp or skill or skill_repo)):
         if files == 0 and _surface_is(data, "docker"):
             return done(DECISION_REVIEW, THIN_REASON_IMAGE_CONFIG, kind=REVIEW_KIND_THIN)
         return done(DECISION_REVIEW, thin_reason(files), kind=REVIEW_KIND_THIN)
