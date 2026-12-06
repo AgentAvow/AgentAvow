@@ -14,6 +14,7 @@ scanner ``Finding``s. The live fetch (``scan_skill`` in scan.py) is separate.
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import re
 
@@ -177,6 +178,8 @@ class SkillScanResult:
         # What this pass selected but could not cover (``encoded_text_unread``,
         # ``bytecode_unread``); merged into the scan's coverage_gaps by the caller.
         self.coverage_gaps: dict = {}
+        # Files the shared engine raised on (no engine findings): see analyze_skill.
+        self.grading_failed: set[str] = set()
 
 
 # Map an OpenClaw / Claude skill `allowed-tools` grant to the shared capability
@@ -301,8 +304,36 @@ def _tool_list(raw) -> list[str]:
     return out
 
 
+# Files whose text the shared engine raised on during one ``analyze_skill`` call
+# (``_scan_text`` fails open with no findings): recorded, so a caller that needs the
+# whole skill graded can tell (``SkillScanResult.grading_failed``).
+_GRADING_FAILED: contextvars.ContextVar[set | None] = contextvars.ContextVar(
+    "skill_grading_failed", default=None)
+
+
 def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
                   tree_paths: list[str] | None = None) -> SkillScanResult:
+    """``_analyze_skill`` plus ``grading_failed``: the files (real paths) the shared
+    engine raised on, which got no engine findings."""
+    token = _GRADING_FAILED.set(set())
+    try:
+        result = _analyze_skill(files, skill_md_path, tree_paths)
+        failed = _GRADING_FAILED.get() or set()
+    finally:
+        _GRADING_FAILED.reset(token)
+    real: set[str] = set()
+    for where in failed:
+        if where in files:
+            real.add(where)
+            continue
+        owners = [p for p in files if where.startswith(p)]
+        real.add(max(owners, key=len) if owners else where)
+    result.grading_failed = real
+    return result
+
+
+def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
+                   tree_paths: list[str] | None = None) -> SkillScanResult:
     """Grade a skill's files. ``files`` maps path -> text for SKILL.md + scripts +
     hook manifests. ``tree_paths``: every path in the repo tree (files that are not
     fetched included), for the bytecode check. Pure + deterministic."""
@@ -800,6 +831,9 @@ def _scan_text(text: str, where: str, *, whole_skill_md: bool = True) -> list:
     try:
         findings, _pos, _sup = _scan_content(text, where, skill_body_prose=whole_skill_md)
     except Exception:
+        failed = _GRADING_FAILED.get()
+        if failed is not None:
+            failed.add(where)
         return []
     # Only this file is in view: a maintainer-script downgrade stands only when no
     # reachable install script runs a local file (npm_scripts).

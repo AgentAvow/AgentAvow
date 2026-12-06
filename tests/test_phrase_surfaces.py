@@ -181,8 +181,9 @@ def test_local_cli_human_line_leads_with_phrase_and_certified(tmp_path):
     buf = io.StringIO()
     _print_human(result, stream=buf)
     line = [ln for ln in buf.getvalue().splitlines() if "Verdict" in ln][0]
-    # one file is thin coverage: eligible, but no Certified mark on the headline
-    assert "Safe to connect — " in line and "Certified —" not in line
+    # one file is too little code to check: Review, and no Certified mark (2026-12-04)
+    assert "Review before you connect — too little code to check: 1 file read" in line
+    assert "Certified" not in line
     for i in range(9):
         (tmp_path / f"m{i}.py").write_text(f"def f{i}():\n    return {i}\n")
     result = scan_local(str(tmp_path))

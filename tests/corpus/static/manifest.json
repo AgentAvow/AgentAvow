@@ -3018,8 +3018,8 @@
    "also": [
     "scope-sample"
    ],
-   "expect": "safe",
-   "expect_reason": "Scope sample."
+   "expect": "review",
+   "expect_reason": "Scope sample. 4 files read: too little code to check reads review since 2026-12-04."
   },
   {
    "ecosystem": "npm",

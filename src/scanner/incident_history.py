@@ -480,6 +480,27 @@ def summarize_incidents(vulns: list[dict], version: str | None = None,
     }
 
 
+def all_version_incidents(vulns: list[dict], eco: str | None, name: str | None) -> list[str]:
+    """Ids of compromise records (MAL- or CWE-506 GHSA, not withdrawn) whose entry for
+    this package covers every version: an ``introduced: 0`` range with no ``fixed`` or
+    ``last_affected`` event."""
+    out: list[str] = []
+    if not eco or not name:
+        return out
+    for v in vulns or []:
+        if not isinstance(v, dict) or not _is_incident(v) or v.get("withdrawn"):
+            continue
+        for aff in _own_entries(v, eco, name):
+            for rng in aff.get("ranges") or []:
+                evs = [e for e in (rng or {}).get("events") or [] if isinstance(e, dict)]
+                if any(e.get("introduced") == "0" for e in evs) and not any(
+                        "fixed" in e or "last_affected" in e for e in evs):
+                    vid = str(v.get("id") or "")
+                    if vid and vid not in out:
+                        out.append(vid)
+    return out
+
+
 def exact_version_incidents(vulns: list[dict], version: str | None, eco: str | None,
                             name: str | None) -> list[str]:
     """Ids of compromise records (MAL- or CWE-506 GHSA) that list ``version`` itself in
@@ -516,20 +537,25 @@ def any_record_lists_version(vulns: list[dict], version: str | None, eco: str | 
 
 
 async def fetch_osv_vulns(surface: str, name: str) -> list[dict] | None:
-    """Every OSV record for the package, or None when OSV can't be read (fail-open)."""
+    """Every OSV record for the package, plus our own known-malicious list's records for
+    it (``known_malicious``, read like OSV ``MAL-`` records). None when OSV can't be read
+    and the list doesn't name the package (fail-open)."""
+    from src.scanner import known_malicious
+
     eco = _OSV_ECOSYSTEM.get((surface or "").lower())
     if not eco or not name:
         return None
+    vulns: list[dict] | None
     try:
         async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
             resp = await client.post(
                 OSV_QUERY_URL, json={"package": {"name": name, "ecosystem": eco}},
             )
             resp.raise_for_status()
-            vulns = resp.json().get("vulns") or []
+            vulns = [v for v in (resp.json().get("vulns") or []) if isinstance(v, dict)]
     except (httpx.HTTPError, ValueError, KeyError, AttributeError):
-        return None
-    return [v for v in vulns if isinstance(v, dict)]
+        vulns = None
+    return known_malicious.merge_package_vulns(eco, name, vulns)
 
 
 async def fetch_incident_history(
@@ -543,6 +569,8 @@ async def fetch_incident_history(
     if vulns is None or not eco:
         return {"checked": False}
     summary = summarize_incidents(vulns, version, eco, name)
+    if getattr(vulns, "osv_failed", False):
+        summary["osv_failed"] = True  # only our own list answered; disclosed by the caller
     # The package's own (non-MAL) advisories ride along; scan.py turns the ones that
     # affect the scanned version into findings. Not part of the never-scored history.
     every = summarize_advisories(vulns, eco, version, name, limit=None)

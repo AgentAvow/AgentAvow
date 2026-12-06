@@ -98,8 +98,10 @@ class GatewayDecision(BaseModel):
     decision_reason: str  # why the gateway allowed / blocked (answer, then tier policy)
     # The tool's three-phrase headline from its scan, UNSIGNED and outside the gateway's
     # signed payload: {decision: safe|review|do_not_connect, decision_final,
-    # decision_reason}. Display it ("Review before you connect: one high finding: …").
-    # ``allowed`` is false whenever this answer trips ``fail_on``.
+    # decision_reason, effective_decision, effective_reason}. Display it ("Review
+    # before you connect: one high finding: …"). ``allowed`` is false whenever the
+    # effective answer (the worse of the repo's and its skill collection's) trips
+    # ``fail_on``.
     scan_decision: dict = {}
     recommended_limits: dict
     category_scores: dict = {}
@@ -251,10 +253,15 @@ async def gateway_check(
 
     # Enforcement decision: the tool's answer first (a Do not connect tool is denied
     # whatever its score or tier), then the tier floor.
-    answer = scan_result.decision
+    # The effective answer: the worse of the repo's own and its skill collection's
+    # (PR #560); an older or non-collection result carries the repo's decision only.
+    answer = getattr(scan_result, "effective_decision", None) or scan_result.decision
+    answer_reason = (getattr(scan_result, "effective_reason", None)
+                     if getattr(scan_result, "effective_decision", None)
+                     else None) or scan_result.decision_reason
     if answer in deny_on:
         allowed = False
-        reason = f"{_answer_label(answer)}: {scan_result.decision_reason}"
+        reason = f"{_answer_label(answer)}: {answer_reason}"
     else:
         allowed = _tier_meets_minimum(tier, request.min_tier)
         reason = f"Tier {tier} meets minimum {request.min_tier}" if allowed else (
@@ -300,7 +307,9 @@ async def gateway_check(
         decision_reason=reason,
         scan_decision={"decision": scan_result.decision,
                        "decision_final": scan_result.decision_final,
-                       "decision_reason": scan_result.decision_reason},
+                       "decision_reason": scan_result.decision_reason,
+                       "effective_decision": answer,
+                       "effective_reason": answer_reason},
         recommended_limits=limits,
         category_scores=category_scores,
         external_signals=external_signals,
@@ -497,6 +506,11 @@ async def gateway_re_verify(
     else:
         _dec = decide(cached)
         answer, answer_reason = _dec.decision, _dec.reason
+    # The effective answer (PR #560): a cached skill collection worse than the repo's
+    # own answer is what the boundary checks.
+    from src.api.public_scan_router import effective_answer
+    answer, answer_reason = await effective_answer(owner, repo, answer, answer_reason)
+    answer_reason = answer_reason or ""
 
     if scan_age > max_scan_age:
         verified = False

@@ -166,6 +166,18 @@ export const DECISIONS: readonly DecisionPhrase[] = [
   { value: 'do_not_connect', phrase: 'Do not connect', label: "Don't connect", color: '#EF4444', colorText: '#B91C1C' },
 ]
 
+/** How severe each answer is: Do not connect > Review > Safe; no answer ranks below
+ * Safe. Twin of DECISION_SEVERITY in src/scanner/verdict.py. */
+export const DECISION_SEVERITY: Readonly<Record<DecisionValue, number>> = { safe: 1, review: 2, do_not_connect: 3 }
+
+/** The worse of two stored answers (ties and no-answers keep `a`). Twin of
+ * `worse_decision` in src/scanner/verdict.py: a skill collection's answer leads its
+ * repo's when `worseDecision(repo, skill) !== repo` (owner decision 2026-12-04). */
+export function worseDecision(a: string | null | undefined, b: string | null | undefined): string | null | undefined {
+  const sev = (v: string | null | undefined) => (v && Object.hasOwn(DECISION_SEVERITY, v) ? DECISION_SEVERITY[v as DecisionValue] : 0)
+  return sev(b) > sev(a) ? b : a
+}
+
 export const REVIEW_PHRASE = 'Review before you connect'
 export const CERTIFIED_SUFFIX = ' · Certified'
 
@@ -180,9 +192,19 @@ export const THIN_COVERAGE_FILES = 8
 export const PENDING_SUFFIX = '; sandbox still running'
 /** Pending because every sandbox slot is busy (`behavioral.state === 'queued'`). */
 export const QUEUED_SUFFIX = '; waiting for a sandbox slot'
-export const THIN_REASON = 'nothing found; little code to inspect'
+// Thin coverage reads Review (Kenne, 2026-12-04): twin of THIN_REASON_PREFIX /
+// THIN_REASON_NO_CODE / thin_reason() in src/scanner/verdict.py.
+export const THIN_REASON_PREFIX = 'too little code to check'
 /** Thin coverage at zero files: the package was read and held no code to scan. */
-export const THIN_REASON_NO_CODE = 'nothing found; no code to inspect'
+export const THIN_REASON_NO_CODE = 'too little code to check: no files read'
+/** A container image whose layers gave no app files: only its config was read. */
+export const THIN_REASON_IMAGE_CONFIG = 'too little code to check: only the image config was read'
+
+/** `too little code to check: 3 files read` (`no files read` at zero). */
+export function thinReason(files: number): string {
+  if (files <= 0) return THIN_REASON_NO_CODE
+  return `${THIN_REASON_PREFIX}: ${fmtInt(files)} file${files === 1 ? '' : 's'} read`
+}
 // An unread MCP tool list reads Review (Kenne, 10-20); twin of TOOL_LIST_UNREAD_REASON.
 export const TOOL_LIST_UNREAD_REASON = "the server's tool list could not be read"
 // A tool list read only in part reads Review too; twin of TOOL_LIST_PAGED_REASON.
@@ -386,6 +408,50 @@ function stripMalPrefix(name: unknown): string {
 const isRemoteMcp = (data: Obj): boolean =>
   asObj(data.coverage).surface === 'mcp' || asObj(data.surface_detail).surface === 'mcp'
 
+// `coverage.skill_repo` counts that must all be 0 (twin of SKILL_REPO_ZERO_KEYS).
+export const SKILL_REPO_ZERO_KEYS = ['files_outside', 'skill_files_unread', 'symlinks', 'submodules', 'owner_excludes', 'skill_ungraded']
+
+/** A GitHub repo scan of a repo that is ONE Agent Skill, read in full, with nothing
+ * found at medium or above (Kenne, 2026-12-05): not thin coverage, like a skill checked
+ * on its own. Strict: any missing or odd field reads false. Byte-for-byte twin of
+ * `single_skill_repo_read_in_full` in src/scanner/verdict.py. */
+export function singleSkillRepoReadInFull(input: unknown): boolean {
+  if (!isObj(input)) return false
+  const data = input
+  const cov = data.coverage
+  if (!isObj(cov) || cov.surface !== 'github') return false
+  const sd = data.surface_detail
+  if (isObj(sd) && sd.surface !== undefined && sd.surface !== null && sd.surface !== 'github') return false
+  const lay = cov.skill_repo
+  if (!isObj(lay)) return false
+  const md = lay.skill_md
+  if (typeof md !== 'string' || !md) return false
+  if (!(isInt(lay.skill_mds) && lay.skill_mds === 1)) return false
+  if (SKILL_REPO_ZERO_KEYS.some((k) => !(isInt(lay[k]) && lay[k] === 0))) return false
+  const digests = data.tool_digests
+  if (!isObj(digests) || !Object.prototype.hasOwnProperty.call(digests, md)) return false
+  if (Object.keys(digests).some((k) => k !== md && k.toLowerCase().endsWith('skill.md'))) return false
+  const meta = data.metadata
+  if (!isObj(meta)) return false
+  const files = meta.files_scanned
+  if (!isInt(files) || files < 1 || !(isInt(meta.total_scannable_files) && meta.total_scannable_files === files)) return false
+  if (meta.sampled !== false) return false
+  const gaps = data.coverage_gaps
+  if (gaps !== undefined && gaps !== null && !(isObj(gaps) && Object.keys(gaps).length === 0)) return false
+  const findings = data.findings
+  if (!isObj(findings)) return false
+  for (const k of ['critical', 'critical_all', 'high', 'high_all', 'medium']) {
+    if (k in findings && !(isInt(findings[k]) && findings[k] === 0)) return false
+  }
+  const items = findings.items
+  if (items !== undefined && items !== null && !Array.isArray(items)) return false
+  for (const i of (Array.isArray(items) ? items : [])) {
+    if (!isObj(i)) return false
+    if (['critical', 'high', 'medium'].includes(String(i.severity || '').toLowerCase()) && i.kind !== 'capability') return false
+  }
+  return true
+}
+
 const isMaliciousItem = (i: Obj) => i.kind !== 'capability' && String(i.name ?? '').toLowerCase().includes('malicious')
 
 function isBlockingItem(i: Obj): boolean {
@@ -453,8 +519,61 @@ function countPhrase(n: number, severity: string, label: string | null, where = 
   return `${n} ${severity} findings${where}` + (label ? `, including ${label}` : '')
 }
 
-// A vulnerable-dependency finding: counted in the totals, never a decision input (a
-// known-malicious one is).
+// A known vulnerability in a runtime dependency the tool ships reads Review (critical
+// always; high only with the server setting, passed here as `reviewHighDeps`). Only the
+// supply-chain findings named `Vulnerable dependency: <name>@<version> (<id>)` count.
+// Twin of is_shipped_dependency_vuln / dependency_vuln_reason in src/scanner/verdict.py.
+const DEP_VULN_PREFIX = 'Vulnerable dependency: '
+
+function depVulnParts(i: Obj): [string, string, string] | null {
+  const name = String(i.name ?? '')
+  if (!name.startsWith(DEP_VULN_PREFIX)) return null
+  const rest = name.slice(DEP_VULN_PREFIX.length)
+  const open = rest.lastIndexOf(' (')
+  if (open < 0) return null
+  const coord = rest.slice(0, open)
+  let vid = rest.slice(open + 2)
+  const at = coord.lastIndexOf('@')
+  if (at < 0) return null
+  if (vid.endsWith(')')) vid = vid.slice(0, -1)
+  const pkg = coord.slice(0, at).trim()
+  const version = coord.slice(at + 1).trim()
+  vid = vid.trim()
+  if (!pkg || !version || !vid) return null
+  return [pkg, version, vid]
+}
+
+export function isShippedDependencyVuln(i: Obj, severities: string[] = ['critical']): boolean {
+  if (i.category !== 'dependency' || i.kind === 'capability' || isMaliciousItem(i)) return false
+  if (i.shipped === false || i.installed === false) return false
+  if (!severities.includes(String(i.severity ?? '').toLowerCase())) return false
+  return depVulnParts(i) !== null
+}
+
+export function dependencyVulnReason(items: Obj[], severity: string): string {
+  const groups = new Map<string, { pkg: string; version: string; ids: string[] }>()
+  for (const i of items) {
+    const parts = depVulnParts(i)
+    if (!parts) continue
+    const key = JSON.stringify([parts[0], parts[1]])
+    let g = groups.get(key)
+    if (!g) { g = { pkg: parts[0], version: parts[1], ids: [] }; groups.set(key, g) }
+    if (!g.ids.includes(parts[2])) g.ids.push(parts[2])
+  }
+  const first = groups.values().next().value
+  if (!first) return ''
+  const shown = first.ids.slice(0, 2).join(', ') + (first.ids.length > 2 ? ` and ${first.ids.length - 2} more` : '')
+  const lead = `${first.pkg} ${first.version} (${shown})`
+  if (groups.size === 1) {
+    const noun = first.ids.length === 1 ? `a ${severity} known vulnerability` : `${severity} known vulnerabilities`
+    return `a dependency it ships has ${noun}: ${lead}`
+  }
+  return `${fmtInt(groups.size)} dependencies it ships have ${severity} known vulnerabilities, including ${lead}`
+}
+
+// A vulnerable-dependency finding: counted in the totals; a shipped critical one (high
+// with the setting) decides Review above, any other never does (a known-malicious one
+// is Do not connect).
 const isDependencyAdvisory = (i: Obj) =>
   i.category === 'dependency' && i.kind !== 'capability' && !isMaliciousItem(i)
 
@@ -579,8 +698,10 @@ export function coverageGapSuffix(input: unknown): string {
 }
 
 /** The three-phrase decision for a scan result (API response JSON). Byte-identical twin
- * of `decide()` in src/scanner/verdict.py. Never throws. */
-export function decide(input: unknown): Decision {
+ * of `decide()` in src/scanner/verdict.py. Never throws. `reviewHighDeps` mirrors the
+ * server's `scanner_review_high_dependency_advisories` setting (off by default); the
+ * API's own `decision` is what surfaces show (`decisionOf`). */
+export function decide(input: unknown, opts: { reviewHighDeps?: boolean } = {}): Decision {
   const data = asObj(input)
   const score = toInt(data.trust_score)
   const findings = asObj(data.findings)
@@ -711,28 +832,42 @@ export function decide(input: unknown): Decision {
     if (toInt(gap.card_signature_unverified) > 0) return done('review', CARD_SIGNATURE_UNVERIFIED_REASON)
   }
 
+  // A known vulnerability in a runtime dependency the tool ships (Kenne, 2026-12-04).
+  for (const level of opts.reviewHighDeps ? ['critical', 'high'] : ['critical']) {
+    const hits = items.filter((i) => isShippedDependencyVuln(i, [level]))
+    if (hits.length) return done('review', dependencyVulnReason(hits, level))
+  }
+
   const found = items.some((i) => ['critical', 'high', 'medium'].includes(sev(i))
     && i.kind !== 'capability' && i.installed !== false)
+  const a2a = asObj(data.coverage).surface === 'a2a' || asObj(data.surface_detail).surface === 'a2a'
+  const x402 = asObj(data.coverage).surface === 'x402' || asObj(data.surface_detail).surface === 'x402'
+  const remoteMcp = isRemoteMcp(data)
+  // An Agent Skill (surface `openclaw`) is read in full: never thin coverage.
+  const skill = asObj(data.coverage).surface === 'openclaw' || asObj(data.surface_detail).surface === 'openclaw'
+  // So is a GitHub repo that is one skill, read in full, with nothing found at medium
+  // or above (Kenne, 2026-12-05).
+  const skillRepo = !found && singleSkillRepoReadInFull(data)
+  const docker = asObj(data.coverage).surface === 'docker' || asObj(data.surface_detail).surface === 'docker'
 
-  // safe — thin coverage (0 <= files < 8, nothing found) reads Safe and says so in the
-  // reason (decided 2026-10-08, #19); the 74 / 82 score cap still shows it. Zero files
-  // (a metapackage whose code ships in a dependency) says there was no code at all.
-  // A Safe reason ends with what the scan could not check (wording only).
+  // Too little code to check (0 <= files < 8) reads Review (Kenne, 2026-12-04). A live
+  // MCP server, an A2A card and an x402 listing are not code scans: not thin coverage.
+  if (filesKnown && files >= 0 && files < THIN_COVERAGE_FILES && !(a2a || x402 || remoteMcp || skill || skillRepo)) {
+    if (files === 0 && docker) return done('review', THIN_REASON_IMAGE_CONFIG)
+    return done('review', thinReason(files))
+  }
+
+  // safe — a Safe reason ends with what the scan could not check (wording only).
   const gaps = coverageGapSuffix(data)
   const safe = (reason: string): Decision => done('safe', reason + gaps)
   if (deps) {
     const noun = depC + depH === 1 ? 'advisory' : 'advisories'
     return safe(`no critical or high findings in its code (dependencies: ${deps} ${noun})`)
   }
-  if (asObj(data.coverage).surface === 'a2a' || asObj(data.surface_detail).surface === 'a2a') {
-    return safe(found ? A2A_FOUND_REASON : A2A_CLEAN_REASON)
-  }
-  if (asObj(data.coverage).surface === 'x402' || asObj(data.surface_detail).surface === 'x402') {
-    return safe(found ? X402_FOUND_REASON : X402_CLEAN_REASON)
-  }
-  if (filesKnown && files >= 0 && files < THIN_COVERAGE_FILES && !found) {
-    if (isRemoteMcp(data)) return safe(THIN_REASON_REMOTE_MCP)
-    return safe(files > 0 ? THIN_REASON : THIN_REASON_NO_CODE)
+  if (a2a) return safe(found ? A2A_FOUND_REASON : A2A_CLEAN_REASON)
+  if (x402) return safe(found ? X402_FOUND_REASON : X402_CLEAN_REASON)
+  if (filesKnown && files >= 0 && files < THIN_COVERAGE_FILES && remoteMcp && !found) {
+    return safe(THIN_REASON_REMOTE_MCP)
   }
   // A critical / high that does not decide (tests, CI, docs, a file the artifact does
   // not ship) is still listed with that severity: say where it is (twin of verdict.py).

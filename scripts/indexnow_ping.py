@@ -1,8 +1,16 @@
 """Tell IndexNow search engines (Bing, Yandex, Seznam, Naver) which pages changed.
 
 Run at the end of scripts/deploy-prod.sh, from the machine that ran the deploy. It
-reads the sitemap URLs from web/public/sitemap.xml and POSTs them to
+takes the page URLs from web/sitemap-pages.json and POSTs them to
 https://api.indexnow.org/indexnow, which shares them with every IndexNow engine.
+
+Each URL's lastmod is worked out the way web/scripts/sitemap.mjs writes it into
+/sitemap-pages.xml at build time: the date of the last git commit that touched any of
+the page's source files, following first parents so a merged branch counts on the date
+it reached main. The dates match the build's only when this checkout is at the commit
+prod built: deploy-prod.sh checks that its own copy matches the deployed branch, not the
+whole checkout, so run it from an up-to-date checkout of that branch. Tool pages
+(/sitemap-tools.xml) are not pinged.
 
 The key is public by design: search engines confirm it by fetching
 https://agentavow.com/<key>.txt, served from web/public/<key>.txt.
@@ -22,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -31,7 +40,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PUBLIC = ROOT / "web" / "public"
-SITEMAP = PUBLIC / "sitemap.xml"
+PAGES = ROOT / "web" / "sitemap-pages.json"
 HOST = "agentavow.com"
 ENDPOINT = "https://api.indexnow.org/indexnow"
 TIMEOUT_SECONDS = 10
@@ -59,6 +68,34 @@ def read_sitemap(text: str) -> dict[str, str]:
         if loc.startswith(f"https://{HOST}/"):
             urls[loc] = (url.findtext(f"{SITEMAP_NS}lastmod") or "").strip()
     return urls
+
+
+def _git(*args: str) -> str | None:
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed git arguments, no shell
+            ["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def page_lastmods(config: dict | None = None) -> dict[str, str]:
+    """URL -> lastmod for every page in web/sitemap-pages.json, in order: the date of the
+    last commit touching any of its sources ("" with no git or a shallow clone), the same
+    rule as web/scripts/sitemap.mjs."""
+    config = config if config is not None else json.loads(PAGES.read_text())
+    usable = _git("rev-parse", "--is-shallow-repository") == "false"
+    urls: dict[str, str] = {}
+    for page in config["pages"]:
+        date = (
+            _git("log", "-1", "--first-parent", "--format=%cs", "--", *page["sources"])
+            if usable else None
+        )
+        urls[f"{config['site']}{page['path']}"] = (
+            date if date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else ""
+        )
+    return {url: d for url, d in urls.items() if url.startswith(f"https://{HOST}/")}
 
 
 def changed(current: dict[str, str], previous: dict[str, str]) -> list[str]:
@@ -103,7 +140,7 @@ def run(argv: list[str] | None = None, result: dict | None = None) -> str:
     args = _parser().parse_args(argv)
 
     key = find_key()
-    current = read_sitemap(SITEMAP.read_text())
+    current = page_lastmods()
     previous: dict[str, str] = {}
     if args.changed_only and args.state.exists():
         previous = json.loads(args.state.read_text())

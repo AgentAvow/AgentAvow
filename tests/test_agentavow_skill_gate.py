@@ -17,7 +17,13 @@ import time
 
 import pytest
 
-from tests._signed_grades import scan_block, sign_payload, sign_record, use_test_key
+from tests._signed_grades import (
+    scan_block,
+    sealed_marker,
+    sign_payload,
+    sign_record,
+    use_test_key,
+)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
@@ -293,6 +299,7 @@ def test_unscannable_or_pending_entry_behaves_like_the_tool_gate(gate, monkeypat
     now = time.time()
     for entry in ({"id": URL, "retry_after": now + 3600}, {"id": URL, "pending_since": now},
                   {"id": URL, "unreachable_at": now - 60}):
+        entry = sealed_marker(gate, entry)  # as the 0.1.50 session start writes it
         for session in ("a", "b"):
             _cache(gate, {"docs": entry})
             skill = _run(gate, monkeypatch, capsys, _skill_call("docs:pdf", session))

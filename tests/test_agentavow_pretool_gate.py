@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from tests._signed_grades import sign_record, use_test_key
+from tests._signed_grades import sealed_marker, sign_record, use_test_key
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
@@ -256,7 +256,8 @@ def test_server_agentavow_could_not_grade_allows_and_notes_once_per_session(
     monkeypatch.setattr(gate, "_server_config",
                         lambda name: {"type": "http", "url": "https://mcp.other.com/mcp"})
     gate.CACHE.write_text(json.dumps(
-        {"other": {"id": "https://mcp.other.com/mcp", **marker(time.time())}}))
+        {"other": sealed_marker(gate, {"id": "https://mcp.other.com/mcp",
+                                       **marker(time.time())})}))
     first = _run(gate, monkeypatch, capsys, _call("other"))
     second = _run(gate, monkeypatch, capsys, _call("other"))
     third = _run(gate, monkeypatch, capsys, _call("other", session="s2"))
@@ -349,6 +350,7 @@ def test_marker_over_a_denied_grade_in_a_new_session_denies(gate, monkeypatch, c
 
 def test_a_newer_verified_safe_grade_clears_the_memory(gate, monkeypatch, capsys):
     _other_config(gate, monkeypatch)
+    gate._save_denied({}, True)  # the session start that stored the grade wrote it
     gate.CACHE.write_text(json.dumps({"other": _denied_record()}))
     assert _decision(_run(gate, monkeypatch, capsys, _call("other")))[0] == "deny"
     # An OLDER safe grade does not undo the remembered deny.
@@ -362,7 +364,8 @@ def test_a_newer_verified_safe_grade_clears_the_memory(gate, monkeypatch, capsys
     gate.CACHE.write_text(json.dumps({"other": sign_record(older, time.time() + 60)}))
     assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s2")))[0] is None
     assert OTHER not in gate._denied_memory()
-    gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, "retry_after": time.time() + 600}}))
+    gate.CACHE.write_text(json.dumps(
+        {"other": sealed_marker(gate, {"id": OTHER, "retry_after": time.time() + 600})}))
     assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s3")))[0] is None
 
 
@@ -389,11 +392,16 @@ def test_the_allow_line_still_allows_a_remembered_deny(gate, monkeypatch, capsys
 def test_the_memory_is_bounded_in_time(gate, monkeypatch, capsys):
     _other_config(gate, monkeypatch)
     now = time.time()
-    gate.denied_file().write_text(json.dumps({"v": 1, "denied": {
-        OTHER: {"score": 88, "tier": "trusted", "signed_at": now - 40 * DAY,
-                "seen_at": now - 31 * DAY}}}))
-    assert gate._denied_memory() == {}
-    gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, "retry_after": now + 600}}))
+    key = gate._allow_key(create=True)
+    old = {"score": 88, "tier": "trusted", "signed_at": now - 40 * DAY, "seen_at": now - 31 * DAY}
+    gate._save_denied({OTHER: gate._seal_denied(OTHER, old, key)}, True)
+    assert gate._denied_memory() == {}  # an old verified deny no longer denies by itself
+    # ...but a marker beside it is not relied on (0.1.50): asked, and graded again.
+    gate.CACHE.write_text(json.dumps(
+        {"other": sealed_marker(gate, {"id": OTHER, "retry_after": now + 600})}))
+    assert _decision(_run(gate, monkeypatch, capsys, _call("other")))[0] == "ask"
+    # With the entry gone through a verified grade, a marker is honoured again.
+    gate._save_denied({}, True)
     assert _decision(_run(gate, monkeypatch, capsys, _call("other")))[0] is None
 
 

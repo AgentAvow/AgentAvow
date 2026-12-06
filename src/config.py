@@ -266,6 +266,10 @@ class Settings(BaseSettings):
     # example/test vulns from false-flipping a healthy package to F while still
     # letting real supply-chain risk (especially MAL) move the grade.
     scanner_osv_advisory: bool = False
+    # A critical known vulnerability in a runtime dependency a tool ships reads "Review
+    # before you connect" (src/scanner/verdict.py decide()). With this on, a high one
+    # does too. Off by default (owner decision, 2026-12-04).
+    scanner_review_high_dependency_advisories: bool = False
     # Max lockfile + workflow files fetched per scan for the supply-chain pass.
     scanner_supply_chain_max_lockfiles: int = 8
     scanner_supply_chain_max_workflows: int = 12

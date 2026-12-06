@@ -42,13 +42,17 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
   bundled skill scripts with no known extension (skill path)
 * ``cases_repo_skill_prose`` - every ``cases_skill_prose`` case, plus repo-only shapes,
   scanned as a source repo (#459; ``scan_local``): a SKILL.md body reads the same there
+* ``cases_conftest_exec`` - exec in a conftest.py shipped in a wheel package and in a
+  migrations/ module, against exec of the package's own file into a namespace
+  (2026-12-04; wheel path)
 * ``cases_split_payload`` - a loader that runs code from another package or a shipped
   data file after decoding or unmarshalling it, with entry-point, plugin-manager,
   lazy-import, own-version and template loaders as controls (wheel path)
 * ``cases_attack_samples`` - attack samples in test data, curl routing flags against
   a reserved host, host-elided (no-URL) pipes and the ``.sh`` TLD (#387 review)
 
-Every case's label is pinned in ``expected.json``. A scanner change that moves one fails
+Every case's label is pinned in ``expected.json``, decided with the thin-coverage rule
+set aside (see ``_findings_only``). A scanner change that moves one fails
 here; regenerate with ``python -I tests/adversarial/expected_labels.py --write`` in the
 same PR so the move is reviewed. Controls (names starting ``ctl``, ``xctl`` or
 ``control``) are the shapes a rule SHOULD relax; every other case is an attack and may
@@ -71,10 +75,26 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
         "cases_shown_cmd", "cases_subpackage_scripts", "cases_skill_pipe_shell",
         "cases_pipe_shell_forms", "cases_skill_directives", "cases_repo_skill_prose",
-        "cases_split_payload", "cases_attack_samples")
+        "cases_conftest_exec", "cases_split_payload", "cases_attack_samples")
 
 # Attacks that still read safe today, with the label they should read.
 KNOWN_GAPS: dict[tuple[str, str], str] = {
+    # Own-file exec outside the narrowed conftest / migration exemption (#541 review):
+    # the exec finding is reported now (tests/test_scanner_conftest_exec.py), but the
+    # normal rule grades exec of a local file a low capability, so the label stays safe.
+    ("cases_conftest_exec", "conftest_own_exec_plain_sibling"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_parent_dir"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_transformed"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_decoded"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_self_compile"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_after_fetch"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_after_write"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_written_sibling"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_tempdir"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_traversal"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_home_cache"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_translated"): "review",
+    ("cases_conftest_exec", "conftest_own_exec_non_py_target"): "review",
     # An exfil through a `.use(` handler on a non-HTTP event bus: the untrusted-input leg
     # only knows HTTP request objects.
     ("cases_trifecta", "socket_use_handler"): "review",
@@ -123,6 +143,20 @@ KNOWN_GAPS: dict[tuple[str, str], str] = {
     # though in a skill the agent is told to run it.
     ("cases_skill_directives", "ext_shebang_setup"): "do_not_connect",
 }
+
+# The cases are a few files each by construction, so the thin-coverage rule (fewer than
+# 8 files reads Review, 2026-12-04) would turn every control and every known gap into
+# Review and hide what these sets measure: what the rules find. Labels here are the
+# answer with that rule set aside (``FINDINGS_ONLY``); it is pinned on its own in
+# tests/test_decision.py and tests/test_stricter_safe.py, and the corpora gate it.
+FINDINGS_ONLY_THIN_FILES = 0
+
+
+@pytest.fixture(autouse=True)
+def _findings_only(monkeypatch):
+    from src.scanner import verdict
+    monkeypatch.setattr(verdict, "THIN_COVERAGE_FILES", FINDINGS_ONLY_THIN_FILES)
+
 
 _mods: dict[str, object] = {}
 

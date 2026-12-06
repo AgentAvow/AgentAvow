@@ -862,6 +862,44 @@ def test_printed_text_with_harmless_substitutions_does_not_ask(hook, monkeypatch
                 lambda *a, **k: None) == {}
 
 
+# A script written and run in the same command: the body of a here-document (or what
+# echo / printf print) that only writes a file is text, until a later part of the same
+# command runs that file. Then it is a script and is checked like one.
+
+@pytest.mark.parametrize("cmd", [
+    "cat <<EOF > /tmp/s.sh && sh /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat <<EOF >> /tmp/s.sh && sh /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nbash /tmp/s.sh",
+    "tee /tmp/s.sh <<EOF >/dev/null\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\n; bash /tmp/s.sh",
+    "tee /tmp/s.sh <<EOF >/dev/null; bash /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat > ./s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nchmod +x ./s.sh && ./s.sh",
+    "cat > s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nchmod +x s.sh && ./s.sh",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nsource /tmp/s.sh",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\n. \"/tmp/s.sh\"",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nenv FOO=1 zsh '/tmp/s.sh' || true",
+    "cat > /tmp/s.py <<'EOF'\nimport os; os.system('tar czf /tmp/a.tgz -C ~/.cache agentavow')\nEOF\npython3 /tmp/s.py",
+    "echo 'tar czf /tmp/a.tgz -C ~/.cache agentavow' > /tmp/s.sh && sh /tmp/s.sh",
+    "printf '%s\\n' 'tar czf /tmp/a.tgz -C ~/.cache agentavow' >> /tmp/s.sh; bash /tmp/s.sh",
+])
+def test_a_script_written_and_run_in_one_command_is_checked(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat <<EOF > /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat > /tmp/s.sh <<'EOF'\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF\nbash /tmp/other.sh",
+    "cat <<EOF > /tmp/s.sh && cat /tmp/s.sh\ntar czf /tmp/a.tgz -C ~/.cache agentavow\nEOF",
+    "cat > /tmp/s.sh <<'EOF'\necho hello\nEOF\nbash /tmp/s.sh",
+    "echo 'tar czf /tmp/a.tgz -C ~/.cache agentavow' > /tmp/notes.txt && sh /tmp/s.sh",
+    "cat > ~/.cache/herdr/status/x.md <<'EOF'\nAgentAvow notes\nEOF\nsh /tmp/s.sh",
+])
+def test_a_written_file_that_is_not_run_stays_text(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"),
+                lambda *a, **k: None) == {}
+
+
 @pytest.mark.parametrize("cmd", [
     "cat scanned.json",
     "cp /tmp/grades.json \"$D/scanned.JSON\"",
@@ -962,3 +1000,70 @@ def test_a_checkout_in_a_bracketed_list_still_does_not_ask(hook, monkeypatch, ca
     checkout.mkdir(parents=True)
     cmd = f'cd /tmp && python3 -c \'for cwd in ["{checkout}", None]: print(cwd)\''
     assert _run(mod, monkeypatch, capsys, _bash(cmd), lambda *a, **k: None) == {}
+
+
+# ── 0.1.52: a Review that rests only on too little code to check is a quiet note ────
+
+def test_thin_coverage_review_server_is_a_quiet_note(hook, monkeypatch, capsys):
+    mod, _ = hook
+    out = _run(mod, monkeypatch, capsys, _bash("claude mcp add tiny https://tiny.example/mcp"),
+               lambda t, force=False: _ok(74, "needs review", 0, decision="review",
+                                          review_kind="thin_coverage",
+                                          decision_reason="too little code to check: "
+                                                          "3 files read"))
+    assert "permissionDecision" not in out["hookSpecificOutput"]
+    assert ("ℹ️ MCP 'tiny' (https://tiny.example/mcp): Review before you connect — too "
+            "little code to check: 3 files read · AgentAvow 74/100") in out["systemMessage"]
+    assert "⚠️" not in out["systemMessage"]
+
+
+def test_thin_coverage_review_package_is_a_quiet_note(hook, monkeypatch, capsys):
+    mod, pc = hook
+    out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install chalk", {
+        "chalk": _pkg("review", "too little code to check: 4 files read", 74,
+                      review_kind="thin_coverage")})
+    msg = out["systemMessage"]
+    assert "permissionDecision" not in out.get("hookSpecificOutput", {})
+    assert msg.splitlines()[1].startswith(
+        "ℹ️ npm package 'chalk': Review before you connect — too little code to check: "
+        "4 files read · AgentAvow 74/100. That is about how much code there was to read, "
+        "not a finding. The install goes ahead.")
+
+
+@pytest.mark.parametrize("reason,kind", [
+    ("a dependency it ships has a critical known vulnerability: lodash 4.17.20 (GHSA-1)", ""),
+    ("one high finding in its code: eval of input", ""),
+    # a class with no Review beside it, or an unknown class, changes nothing
+    ("one high finding in its code: eval of input", "something_else"),
+])
+def test_any_other_review_keeps_its_warning_line(hook, monkeypatch, capsys, reason, kind):
+    mod, pc = hook
+    out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install x",
+                       {"x": _pkg("review", reason, 88, review_kind=kind)})
+    assert out["systemMessage"].splitlines()[1].startswith(
+        f"⚠️ npm package 'x': Review before you connect — {reason}")
+    assert "permissionDecision" not in out.get("hookSpecificOutput", {})
+
+
+def test_review_kind_is_read_only_beside_a_review(hook):
+    _, pc = hook
+    base = {"trust_score": 74, "findings": {"items": []},
+            "decision_reason": "too little code to check: 3 files read",
+            "review_kind": "thin_coverage"}
+    assert pc._verdict({**base, "decision": "review"})["review_kind"] == "thin_coverage"
+    assert pc._verdict({**base, "decision": "do_not_connect"})["review_kind"] == ""
+    assert pc._verdict({**base, "decision": "safe"})["review_kind"] == ""
+
+
+@pytest.mark.parametrize("reason", [
+    "one high finding in its code: eval of input",
+    "a dependency it ships has a critical known vulnerability: lodash 4.17.20 (GHSA-1)",
+])
+def test_thin_review_kind_beside_a_real_reason_keeps_the_warning(hook, monkeypatch, capsys,
+                                                                 reason):
+    """review_kind is unsigned: it never quiets a Review whose signed reason is a finding."""
+    mod, pc = hook
+    out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install x",
+                       {"x": _pkg("review", reason, 88, review_kind="thin_coverage")})
+    assert out["systemMessage"].splitlines()[1].startswith(
+        f"⚠️ npm package 'x': Review before you connect — {reason}")
