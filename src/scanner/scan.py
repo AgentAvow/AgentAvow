@@ -10294,6 +10294,52 @@ def _skill_extensionless(base: str) -> bool:
     return bool(base) and "." not in base and base not in _SKILL_DOC_NAMES
 
 
+_SKILL_SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".ps1")
+_SKILL_HOOK_NAMES = ("hooks.json", "plugin.json", ".mcp.json")
+
+
+def skill_member(p: str, skill_md_path: str, skill_dir: str) -> bool:
+    """Whether a tree file is one the skill scan reads as part of the skill in its
+    folder: markdown, a script, a hook manifest or an extensionless file."""
+    if skill_dir and not (p == skill_md_path or p.startswith(skill_dir + "/")):
+        return False
+    base = p.rsplit("/", 1)[-1].lower()
+    return ((p.lower().endswith((".md",) + _SKILL_SCRIPT_EXT)) or base in _SKILL_HOOK_NAMES
+            or _skill_extensionless(base))
+
+
+def single_skill_extra_paths(blobs: list[str], read: set[str] | dict,
+                             texts: dict[str, str]) -> tuple[str | None, list[str], int]:
+    """For a repo holding exactly one SKILL.md (any path ending ``skill.md``): the
+    files the skill scan (``_grade_skill_at``) reads as part of that skill that the repo
+    scan did not, referenced files first, and how many fall past the skill scan's file
+    cap. ``(None, [], 0)`` otherwise, or when SKILL.md itself was not read."""
+    mds = [p for p in blobs if p.lower().endswith("skill.md")]
+    if len(mds) != 1 or mds[0] not in texts:
+        return None, [], 0
+    md = mds[0]
+    folder = md.rsplit("/", 1)[0] if "/" in md else ""
+    referenced = _extract_skill_refs(texts[md], folder, blobs)
+    in_dir = [p for p in blobs if p != md and skill_member(p, md, folder)]
+    wanted = list(dict.fromkeys(referenced + in_dir))
+    past_cap = len(wanted[_SKILL_MAX_FILES:])
+    return md, [p for p in wanted[:_SKILL_MAX_FILES] if p not in read], past_cap
+
+
+def grade_single_skill_extra(md: str, md_text: str, extra: dict[str, str],
+                             tree_paths: list[str]) -> list:
+    """Findings on ``extra`` (files of the one skill a repo holds that the repo scan
+    does not read on its own: its markdown and extensionless files), graded the way
+    the skill scan grades them. Only findings located in ``extra`` are kept: SKILL.md
+    and the files the repo scan read are graded by the repo scan."""
+    from src.scanner.skill_scan import analyze_skill
+
+    if not extra:
+        return []
+    res = analyze_skill({md: md_text, **extra}, skill_md_path=md, tree_paths=tree_paths)
+    return [f for f in res.findings if f.file_path in extra]
+
+
 async def _grade_skill_at(
     owner: str, repo: str, token: str | None, ref: str | None, blobs: list[str],
     skill_md_path: str, tree_info: dict | None = None,
@@ -10310,15 +10356,8 @@ async def _grade_skill_at(
     result = ScanResult(repo=f"skill:{owner}/{repo}", stars=0, description="", framework="")
     try:
         skill_dir = skill_md_path.rsplit("/", 1)[0] if "/" in skill_md_path else ""
-        script_ext = (".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".ps1")
-        hook_names = ("hooks.json", "plugin.json", ".mcp.json")
-
         def _in_skill(p: str) -> bool:
-            if skill_dir and not (p == skill_md_path or p.startswith(skill_dir + "/")):
-                return False
-            base = p.rsplit("/", 1)[-1].lower()
-            return ((p.lower().endswith((".md",) + script_ext)) or base in hook_names
-                    or _skill_extensionless(base))
+            return skill_member(p, skill_md_path, skill_dir)
 
         # Fetch SKILL.md FIRST so we can follow its references (progressive
         # disclosure): a deep referenced file is exactly where injection hides.
@@ -11024,6 +11063,37 @@ async def scan_repo(
             gaps["fetch_failed"] = fetch_failed
         if scan_errors:
             gaps["scan_errors"] = scan_errors
+        # A repo that holds exactly one Agent Skill: also read the files the skill scan
+        # reads as part of that skill (the markdown SKILL.md links or keeps in its
+        # folder, extensionless tools), graded as the skill scan grades them, so the
+        # skill is read in full here too. Counted as files read (selected and read);
+        # one that would not download is disclosed as a failed fetch.
+        _tree_paths = [str(it.get("path")) for it in tree
+                       if isinstance(it, dict) and it.get("path")]
+        _md, _extra_paths, _ = single_skill_extra_paths(_tree_paths, repo_texts, repo_texts)
+        if _md and _extra_paths:
+            async def _fetch_extra(path: str) -> tuple[str, str | None]:
+                try:
+                    async with sem:
+                        return path, await asyncio.wait_for(
+                            _fetch_file_content(owner, repo, path, token, ref=ref),
+                            timeout=per_file_timeout)
+                except (asyncio.TimeoutError, Exception):
+                    return path, None
+
+            _extra: dict[str, str] = {}
+            for path, text in await asyncio.gather(*(_fetch_extra(p) for p in _extra_paths)):
+                if text is None:
+                    gaps["fetch_failed"] = int(gaps.get("fetch_failed") or 0) + 1
+                elif text:
+                    _extra[path] = text
+            result.findings.extend(grade_single_skill_extra(
+                _md, repo_texts[_md], _extra, _tree_paths))
+            for path, text in _extra.items():
+                repo_texts[path] = text
+                repo_text_hashes[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            result.files_scanned += len(_extra)
+            result.total_scannable_files += len(_extra)
         # Oversized source files: scan head + tail and disclose (see _scan_oversized_text).
         # Added before the cross-file restores below, so a finding lowered per file in a
         # window gets the same restore as one in a file read whole. (Passes that lower
