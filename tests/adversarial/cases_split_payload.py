@@ -14,7 +14,7 @@ Controls (``ctl_``) are the legit loader shapes the rule must leave alone: entry
 (``ep.load()``), a pluggy setuptools-plugin load, a stevedore driver manager, a lazy
 ``__getattr__`` shim importing its own submodule, an exec of the package's own
 ``_version.py`` into a dict, an in-process template compile, an aliased decoder used only
-for data, and a same-file helper that returns an in-process template.
+for data, a same-file helper that returns an in-process template, and values a\nthird-party object's methods return (``sock.recv()``, ``client.get()``).
 
 Run from a repo export:
     cd <tree> && python -I tests/adversarial/cases_split_payload.py [case ...]
@@ -243,6 +243,33 @@ CASES = {
             "    ns = {}\n"
             "    exec(compile(source(name), '<generated>', 'exec'), ns)\n"
             "    return ns[name], jinja2.__name__\n"
+        ),
+    }),
+    # Bytes a third-party socket object returns (``sock.recv()``) are computed at run
+    # time, not defined by that package: no other-package origin. The one-line
+    # decode-and-exec stays with the line engine's existing rule.
+    "ctl_socket_recv_exec_scope": wheel({
+        "demo/worker.py": (
+            "import base64\n\n"
+            "import demo_transport\n\n\n"
+            "def serve(addr):\n"
+            "    sock = demo_transport.connect(addr)\n"
+            "    exec(base64.b64decode(sock.recv(4096)), {})\n"
+        ),
+    }),
+    # A value a third-party client returns (``client.get()``) is not data that package
+    # defines: no other-package origin, so no split_loader_exec finding.
+    "ctl_client_get_value": wheel({
+        "demo/runner.py": (
+            "import base64\n\n"
+            "import demo_kv\n\n\n"
+            "def run(key):\n"
+            "    client = demo_kv.Client()\n"
+            "    raw = client.get(key)\n"
+            "    src = base64.b64decode(raw)\n"
+            "    ns = {}\n"
+            "    exec(src, ns)\n"
+            "    return ns\n"
         ),
     }),
 }
