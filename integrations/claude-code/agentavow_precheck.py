@@ -84,7 +84,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.53"
+__version__ = "0.1.54"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -1510,7 +1510,11 @@ def _why(r: dict) -> str:
 
 
 def _answer(r: dict) -> str:
-    """'Review before you connect — one high finding: … · AgentAvow 85/100'."""
+    """'Review before you connect — one high finding: … · AgentAvow 85/100'. When the
+    answer is a skill's (the effective answer), the score is labelled as the repository's
+    own: '… · the repository's own score is 90/100'."""
+    if r.get("decision_from_skills"):
+        return f"{_headline(r)}{_why(r)} · the repository's own score is {r.get('score')}/100"
     return f"{_headline(r)}{_why(r)} · AgentAvow {r.get('score')}/100"
 
 
@@ -1551,7 +1555,12 @@ def _verdict(data: dict) -> dict:
         # tightened the same way (effective_answer); None when absent or unknown.
         "effective_decision": (data.get("effective_decision")
                                if data.get("effective_decision") in _DECISIONS else None),
-        "effective_reason": str(data.get("effective_reason") or ""),
+        "effective_reason": (data["effective_reason"]
+                             if isinstance(data.get("effective_reason"), str) else ""),
+        # The effective answer set the decision (it was stricter than the API's own):
+        # the score is then the repository's, not the skill's (see _answer).
+        "decision_from_skills": (data.get("decision") in DECISION_PHRASES
+                                 and decision != data.get("decision")),
         # The API's machine-readable class of a Review that rests on coverage, not a
         # finding: "thin_coverage" (too little code to check), else "". The install check
         # shows that Review as a quiet note. Unsigned: it only ever changes wording, and
@@ -1597,7 +1606,8 @@ def _with_signed_decision(verdict: dict, target: dict) -> dict:
     decision, reason = effective_answer(scan["decision"], str(scan.get("decisionReason") or ""),
                                         verdict)
     out = dict(verdict, decision=decision, decision_final=bool(scan.get("decisionFinal")),
-               verdict="safe" if decision == "safe" else "needs review")
+               verdict="safe" if decision == "safe" else "needs review",
+               decision_from_skills=decision != scan["decision"])
     if decision != verdict.get("decision"):
         out["decision_reason"] = reason
         out["review_kind"] = ""  # the served class described another answer
@@ -2330,6 +2340,10 @@ def verified_view(record: object, now: float | None = None) -> dict | None:
                 decision_reason=reason,
                 decision_final=bool(scan.get("decisionFinal")),
                 verdict="safe" if decision == "safe" else "needs review",
+                # True when the unsigned effective answer (a skill the repo holds) set the
+                # decision: the score and tier stay the repository's own, and the wording
+                # says so (never the repo's score shown as the skill's).
+                decision_from_skills=decision != scan["decision"],
                 tier=str(scan.get("trustTier") or ""),
                 signed_at=signed_at)
     try:
@@ -2696,8 +2710,9 @@ def _sync_denied_memory(cache: dict, now: float) -> None:
     verified Do not connect is remembered (with its MAC); a verified grade signed after
     the remembered deny that is not Do not connect clears it, and any verified grade
     clears an entry whose MAC does not verify. Only records that claim Do not connect
-    or whose id is on file are verified, so a save stays cheap. Entries nothing here
-    verified are kept as stored, so one whose MAC fails keeps denying. The file is
+    (as their decision or their effective one) or whose id is on file are verified, so
+    a save stays cheap. Entries nothing here verified are kept as stored, so one whose
+    MAC fails keeps denying. The file is
     rewritten whole, with its own MAC, whenever it is missing or fails that MAC: every
     server with a marker was graded again first (see _is_cached)."""
     state = _denied_state(now)
@@ -2710,7 +2725,8 @@ def _sync_denied_memory(cache: dict, now: float) -> None:
         rid = entry.get("id")
         if not isinstance(rid, str):
             continue
-        if entry.get("decision") != "do_not_connect" and rid not in memory:
+        if ("do_not_connect" not in (entry.get("decision"), entry.get("effective_decision"))
+                and rid not in memory):
             continue
         view = verified_view(entry, now)
         if view is None:
@@ -2722,7 +2738,7 @@ def _sync_denied_memory(cache: dict, now: float) -> None:
                     and now - old.get("seen_at", 0) < 24 * 3600):
                 continue
             fresh = {k: view.get(k) for k in ("score", "tier", "report_url",
-                                              "decision_reason")}
+                                              "decision_reason", "decision_from_skills")}
             fresh.update(signed_at=view["signed_at"], seen_at=now)
             memory[rid] = _seal_denied(rid, fresh, key)
             changed = True

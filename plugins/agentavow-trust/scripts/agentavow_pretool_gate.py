@@ -128,7 +128,7 @@ import time
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.53"
+__version__ = "0.1.54"
 
 CACHE = pathlib.Path.home() / ".cache" / "agentavow" / "scanned.json"
 META_KEY = "_agentavow"  # cache entry holding hook state; never a server name
@@ -919,6 +919,10 @@ def verified_view(record: object, now: float | None = None) -> dict | None:
                 decision_reason=reason,
                 decision_final=bool(scan.get("decisionFinal")),
                 verdict="safe" if decision == "safe" else "needs review",
+                # True when the unsigned effective answer (a skill the repo holds) set the
+                # decision: the score and tier stay the repository's own, and the wording
+                # says so (never the repo's score shown as the skill's).
+                decision_from_skills=decision != scan["decision"],
                 tier=str(scan.get("trustTier") or ""),
                 signed_at=signed_at)
     try:
@@ -1407,7 +1411,8 @@ def _remember_denied(record: dict) -> None:
             and old.get("signed_at") == signed_at
             and now - old.get("seen_at", 0) < 24 * 3600):
         return  # already remembered today; no write on every call
-    entry = {k: record.get(k) for k in ("score", "tier", "report_url", "decision_reason")}
+    entry = {k: record.get(k) for k in ("score", "tier", "report_url", "decision_reason",
+                                        "decision_from_skills")}
     entry.update(signed_at=signed_at, seen_at=now)
     key = _allow_key(create=True)
     denied = dict(state["raw"])
@@ -1472,10 +1477,16 @@ def _deny_reason(name: str, tool: str, record: dict, extra: str = "",
     tier = record.get("tier") or "blocked"
     why = f" — {record['decision_reason']}" if record.get("decision_reason") else ""
     stopped = stopped or f"'{tool}' was not run."
+    if record.get("decision_from_skills"):
+        # The answer is a skill's (the unsigned effective answer); the signed score and
+        # tier are the repository's own, so they are never shown as the skill's.
+        scored = (f"MCP '{name}': that answer is for a skill it holds; the repository's "
+                  f"own score is {record.get('score')}/100 (tier {tier}); ")
+    else:
+        scored = f"MCP '{name}' scored {record.get('score')}/100 (tier {tier}); "
     # Never " · Certified" here: the mark only ever sits beside Safe to connect.
     return ("deny", (f"AgentAvow: {DECISION_PHRASES['do_not_connect']}{why}. "
-                     f"MCP '{name}' scored {record.get('score')}/100 (tier {tier}); "
-                     f"{stopped}{extra} Report: {report}\n"
+                     f"{scored}{stopped}{extra} Report: {report}\n"
                      + allow_instructions(name)),
             allow_message(name, record))
 
