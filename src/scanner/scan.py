@@ -10308,36 +10308,39 @@ def skill_member(p: str, skill_md_path: str, skill_dir: str) -> bool:
             or _skill_extensionless(base))
 
 
-def single_skill_extra_paths(blobs: list[str], read: set[str] | dict,
-                             texts: dict[str, str]) -> tuple[str | None, list[str], int]:
-    """For a repo holding exactly one SKILL.md (any path ending ``skill.md``): the
-    files the skill scan (``_grade_skill_at``) reads as part of that skill that the repo
-    scan did not, referenced files first, and how many fall past the skill scan's file
-    cap. ``(None, [], 0)`` otherwise, or when SKILL.md itself was not read."""
-    mds = [p for p in blobs if p.lower().endswith("skill.md")]
-    if len(mds) != 1 or mds[0] not in texts:
-        return None, [], 0
-    md = mds[0]
+# The signed read rule a repo holding one Agent Skill adds to ``coverage.selection``.
+REPO_SKILL_SELECTION_RULE = (
+    f"one Agent Skill: SKILL.md, the files it links and the markdown, scripts, hook "
+    f"manifests and extensionless files in its folder, first {_SKILL_MAX_FILES} by "
+    f"link order then path")
+
+_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
+
+
+def single_skill_members(blobs: list[str], md: str, md_text: str) -> tuple[list[str], list[str]]:
+    """The files the skill scan (``_grade_skill_at``) takes as part of the skill whose
+    SKILL.md is ``md``: (``wanted``, ``referenced``), referenced files first, SKILL.md
+    itself not included. The first ``_SKILL_MAX_FILES`` are read."""
     folder = md.rsplit("/", 1)[0] if "/" in md else ""
-    referenced = _extract_skill_refs(texts[md], folder, blobs)
+    referenced = _extract_skill_refs(md_text, folder, blobs)
     in_dir = [p for p in blobs if p != md and skill_member(p, md, folder)]
-    wanted = list(dict.fromkeys(referenced + in_dir))
-    past_cap = len(wanted[_SKILL_MAX_FILES:])
-    return md, [p for p in wanted[:_SKILL_MAX_FILES] if p not in read], past_cap
+    return list(dict.fromkeys(referenced + in_dir)), referenced
 
 
-def grade_single_skill_extra(md: str, md_text: str, extra: dict[str, str],
-                             tree_paths: list[str]) -> list:
-    """Findings on ``extra`` (files of the one skill a repo holds that the repo scan
-    does not read on its own: its markdown and extensionless files), graded the way
-    the skill scan grades them. Only findings located in ``extra`` are kept: SKILL.md
-    and the files the repo scan read are graded by the repo scan."""
-    from src.scanner.skill_scan import analyze_skill
-
-    if not extra:
-        return []
-    res = analyze_skill({md: md_text, **extra}, skill_md_path=md, tree_paths=tree_paths)
-    return [f for f in res.findings if f.file_path in extra]
+def merge_skill_findings(existing: list, new: list) -> list:
+    """``existing`` plus the skill pass's ``new`` findings, one per (file, line,
+    category, name): a duplicate keeps the more severe of the two."""
+    out = list(existing)
+    index = {(f.file_path, f.line_number, f.category, f.name): i for i, f in enumerate(out)}
+    for f in new:
+        key = (f.file_path, f.line_number, f.category, f.name)
+        i = index.get(key)
+        if i is None:
+            index[key] = len(out)
+            out.append(f)
+        elif _SEV_RANK.get(f.severity, 0) > _SEV_RANK.get(out[i].severity, 0):
+            out[i] = f
+    return out
 
 
 async def _grade_skill_at(
@@ -10627,16 +10630,34 @@ _SKILL_REPO_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".
 _SKILL_REPO_REF_RE = re.compile(r"(?<![\w/.:-])((?:\.{1,2}/|/)?[\w.-]*[\w-](?:/[\w.-]+)*)")
 
 
+_SKILL_REPO_DOC_EXTS = frozenset({"", ".md", ".txt", ".rst"})
+# Repo-maintenance paths under the root ``.github/`` folder (lower-case prefixes / names).
+_SKILL_REPO_GITHUB_DIRS = (".github/workflows/", ".github/issue_template/",
+                           ".github/pull_request_template/")
+_SKILL_REPO_GITHUB_FILES = frozenset({
+    ".github/funding.yml", ".github/funding.yaml", ".github/codeowners",
+    ".github/dependabot.yml", ".github/dependabot.yaml",
+    ".github/pull_request_template.md", ".github/pull_request_template.txt"})
+
+
 def _skill_repo_housekeeping(path: str, folder: str) -> bool:
-    if path.startswith(".github/"):
+    """Repo housekeeping beside a GitHub repo's one skill (see ``repo_skill_layout``).
+    In a nested skill's folder only its README/LICENSE-type files and images; for the
+    rest of the repo (or a skill at the root), README/LICENSE-type files at the top,
+    repo-maintenance files under ``.github/``, and, for a root skill, images."""
+    low = path.lower()
+    base = low.rsplit("/", 1)[-1]
+    ext = posixpath.splitext(base)[1]
+    stem = base if base.startswith(".") else base.split(".", 1)[0]
+    doc = stem in _SKILL_REPO_DOC_STEMS and ext in _SKILL_REPO_DOC_EXTS
+    image = ext in _SKILL_REPO_IMAGE_EXTS
+    if folder and path.startswith(folder + "/"):
+        return image or (doc and "/" not in path[len(folder) + 1:])
+    if not folder and image:
         return True
-    base = path.rsplit("/", 1)[-1].lower()
-    if posixpath.splitext(base)[1] in _SKILL_REPO_IMAGE_EXTS:
+    if low.startswith(_SKILL_REPO_GITHUB_DIRS) or low in _SKILL_REPO_GITHUB_FILES:
         return True
-    stem = base.split(".", 1)[0] if not base.startswith(".") else base
-    top = "/" not in path or (folder and path.startswith(folder + "/")
-                              and "/" not in path[len(folder) + 1:])
-    return bool(top) and stem in _SKILL_REPO_DOC_STEMS
+    return doc and "/" not in path
 
 
 def _skill_repo_refs(text: str, folder: str, tree: set[str]) -> set[str]:
@@ -10657,7 +10678,7 @@ def _skill_repo_refs(text: str, folder: str, tree: set[str]) -> set[str]:
 
 def repo_skill_layout(
     tree_items: list, read_paths: set[str] | list[str], texts: dict[str, str],
-    owner_excludes: int = 0, submodules: int = 0,
+    owner_excludes: int = 0, submodules: int = 0, skill_graded: set[str] | None = None,
 ) -> dict | None:
     """``coverage.skill_repo`` for a GitHub repo scan: whether the repo is ONE Agent
     Skill and whether the repo scan read all of it. None when the tree holds no SKILL.md.
@@ -10674,13 +10695,21 @@ def repo_skill_layout(
       other than housekeeping, and every tree file SKILL.md names, wherever it sits;
       ``symlinks``: symlinks anywhere in the tree (what one points at is not read);
       ``submodules``: submodules (their code is not in the tree);
-      ``owner_excludes``: paths the repo's own scan config excludes from the scan.
+      ``owner_excludes``: paths the repo's own scan config excludes from the scan;
+      ``skill_ungraded``: SKILL.md and the skill-scan members of the skill
+      (``single_skill_members``) that the repo scan's skill pass did not grade
+      (``skill_graded``: the files ``analyze_skill`` graded; None when it did not run).
+
+    An empty file and a ``.gitkeep`` hold nothing to read and are not counted.
 
     Pure; ``verdict.single_skill_repo_read_in_full`` reads the result."""
     from src.scanner.skill_collection import skill_dir
 
     items = [it for it in tree_items or [] if isinstance(it, dict) and it.get("path")]
     paths = list(dict.fromkeys(str(it["path"]) for it in items))
+    empty = {str(it["path"]) for it in items
+             if (it.get("size") == 0 and str(it.get("mode") or "") != "120000")
+             or str(it["path"]).lower().rsplit("/", 1)[-1] == ".gitkeep"}
     mds = [p for p in paths if p.lower().endswith("skill.md")]
     if not mds:
         return None
@@ -10695,13 +10724,18 @@ def repo_skill_layout(
     def in_folder(p: str) -> bool:
         return not folder or p.startswith(folder + "/")
 
-    refs = _skill_repo_refs(texts.get(md) or "", folder, tree)
-    part = {md} | refs | {p for p in paths if in_folder(p)
+    md_text = texts.get(md) or ""
+    refs = _skill_repo_refs(md_text, folder, tree) - empty
+    part = {md} | refs | {p for p in paths if in_folder(p) and p not in empty
                           and not _skill_repo_housekeeping(p, folder)}
     out["skill_md"] = md
-    out["files_outside"] = sum(1 for p in paths if not in_folder(p)
+    out["files_outside"] = sum(1 for p in paths if not in_folder(p) and p not in empty
                                and not _skill_repo_housekeeping(p, folder))
     out["skill_files_unread"] = sum(1 for p in part if p not in read)
+    members = {md} | set(single_skill_members(
+        [p for p in paths if p in tree], md, md_text)[0])
+    graded = skill_graded or set()
+    out["skill_ungraded"] = sum(1 for p in members if p not in graded and p not in empty)
     out["symlinks"] = sum(1 for it in items if str(it.get("mode") or "") == "120000")
     out["submodules"] = int(submodules)
     out["owner_excludes"] = int(owner_excludes)
@@ -10711,7 +10745,7 @@ def repo_skill_layout(
 def _finish_repo_coverage(
     result: ScanResult, gaps: dict, tree_sha: str | None, text_hashes: dict[str, str],
     tree_items: list | None = None, texts: dict[str, str] | None = None,
-    owner_excludes: int = 0, submodules: int = 0,
+    owner_excludes: int = 0, submodules: int = 0, skill_graded: set[str] | None = None,
 ) -> None:
     """Fold the repo scan's coverage gaps + read scope into the result. Disclosure only:
     nothing here touches the score, ``sampled`` or the Certified checks. With
@@ -10738,9 +10772,13 @@ def _finish_repo_coverage(
         result.coverage["files_read_digest"] = digest
     if tree_items is not None:
         layout = repo_skill_layout(tree_items, set(text_hashes), texts or {},
-                                   owner_excludes=owner_excludes, submodules=submodules)
+                                   owner_excludes=owner_excludes, submodules=submodules,
+                                   skill_graded=skill_graded)
         if layout is not None:
             result.coverage["skill_repo"] = layout
+        if skill_graded is not None:
+            result.coverage["selection"] = (
+                f"{result.coverage['selection']}; {REPO_SKILL_SELECTION_RULE}")
 
 
 async def scan_repo(
@@ -11063,15 +11101,28 @@ async def scan_repo(
             gaps["fetch_failed"] = fetch_failed
         if scan_errors:
             gaps["scan_errors"] = scan_errors
-        # A repo that holds exactly one Agent Skill: also read the files the skill scan
-        # reads as part of that skill (the markdown SKILL.md links or keeps in its
-        # folder, extensionless tools), graded as the skill scan grades them, so the
-        # skill is read in full here too. Counted as files read (selected and read);
-        # one that would not download is disclosed as a failed fetch.
+        # A repo that holds exactly one Agent Skill (one path ending ``skill.md``, read):
+        # grade that skill as the skill scan does. Read the files the skill scan takes
+        # as part of it that this pass did not select (the markdown SKILL.md links or
+        # keeps in its folder, extensionless tools), then run ``analyze_skill`` over
+        # SKILL.md and every member read (scripts this pass read included) and merge
+        # its findings. ``skill_graded`` (the files it graded) feeds coverage.skill_repo.
+        skill_graded: set[str] | None = None
         _tree_paths = [str(it.get("path")) for it in tree
                        if isinstance(it, dict) and it.get("path")]
-        _md, _extra_paths, _ = single_skill_extra_paths(_tree_paths, repo_texts, repo_texts)
-        if _md and _extra_paths:
+        _mds = [p for p in _tree_paths + [str(it.get("path")) for it in
+                                          (_repo_meta.get("oversized") or [])
+                                          if isinstance(it, dict)]
+                if p.lower().endswith("skill.md")]
+        if len(_mds) == 1 and _mds[0] in repo_texts:
+            from src.scanner.skill_scan import analyze_skill
+
+            _md = _mds[0]
+            _wanted, _refs = single_skill_members(_tree_paths, _md, repo_texts[_md])
+            _selected = {it["path"] for it in scan_files}
+            _todo = [p for p in _wanted[:_SKILL_MAX_FILES]
+                     if p not in repo_texts and p not in _selected]
+
             async def _fetch_extra(path: str) -> tuple[str, str | None]:
                 try:
                     async with sem:
@@ -11081,19 +11132,37 @@ async def scan_repo(
                 except (asyncio.TimeoutError, Exception):
                     return path, None
 
-            _extra: dict[str, str] = {}
-            for path, text in await asyncio.gather(*(_fetch_extra(p) for p in _extra_paths)):
+            _unread: set[str] = {p for p in _wanted[:_SKILL_MAX_FILES]
+                                 if p in _selected and p not in repo_texts}
+            for path, text in await asyncio.gather(*(_fetch_extra(p) for p in _todo)):
                 if text is None:
                     gaps["fetch_failed"] = int(gaps.get("fetch_failed") or 0) + 1
-                elif text:
-                    _extra[path] = text
-            result.findings.extend(grade_single_skill_extra(
-                _md, repo_texts[_md], _extra, _tree_paths))
-            for path, text in _extra.items():
+                    _unread.add(path)
+                    continue
                 repo_texts[path] = text
                 repo_text_hashes[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
-            result.files_scanned += len(_extra)
-            result.total_scannable_files += len(_extra)
+                result.files_scanned += 1
+                result.total_scannable_files += 1
+            _past = _wanted[_SKILL_MAX_FILES:]
+            if _past:
+                gaps["over_file_cap"] = int(gaps.get("over_file_cap") or 0) + len(_past)
+                gaps.setdefault("file_cap", _SKILL_MAX_FILES + 1)
+            _n_refs = sum(1 for p in _refs if p in _unread or p in _past)
+            if _n_refs:
+                gaps["skill_refs_unread"] = int(gaps.get("skill_refs_unread") or 0) + _n_refs
+            _files = {_md: repo_texts[_md], **{p: repo_texts[p] for p in
+                                               _wanted[:_SKILL_MAX_FILES] if p in repo_texts}}
+            try:
+                _skill = analyze_skill(_files, skill_md_path=_md)
+            except Exception:  # noqa: BLE001 — fail-open: no exemption without it
+                logger.warning("scan_repo: skill pass failed for %s/%s", owner, repo,
+                               exc_info=True)
+            else:
+                result.findings = merge_skill_findings(result.findings, _skill.findings)
+                for _k, _v in (_skill.coverage_gaps or {}).items():
+                    gaps[_k] = (int(gaps.get(_k) or 0) + int(_v)
+                                if isinstance(_v, int) and not isinstance(_v, bool) else _v)
+                skill_graded = set(_files)
         # Oversized source files: scan head + tail and disclose (see _scan_oversized_text).
         # Added before the cross-file restores below, so a finding lowered per file in a
         # window gets the same restore as one in a file read whole. (Passes that lower
@@ -11253,7 +11322,7 @@ async def scan_repo(
             result, gaps, _repo_meta.get("tree_sha"), repo_text_hashes,
             tree_items=[*tree, *(_repo_meta.get("oversized") or [])],
             texts=repo_texts, owner_excludes=len(user_excludes),
-            submodules=int(_repo_meta.get("submodules") or 0))
+            submodules=int(_repo_meta.get("submodules") or 0), skill_graded=skill_graded)
 
         # Dedupe before scoring: a repo scan grades BOTH the repo tree and the (same)
         # published artifact source, so an identical detection at the same site was

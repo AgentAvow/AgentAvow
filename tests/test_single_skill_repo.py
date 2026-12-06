@@ -30,11 +30,13 @@ def _layout(tree, read=None, texts=None, modes=None, **kw):
         sel, _total, _sampled = scanmod._select_scan_files(items)
         read = [it["path"] for it in sel]
     texts = texts or {}
+    # the skill pass graded everything unless a test says otherwise
+    kw.setdefault("skill_graded", set(tree))
     return repo_skill_layout(items, set(read), {p: texts.get(p, "x") for p in read}, **kw)
 
 
 ZERO = {"files_outside": 0, "skill_files_unread": 0, "symlinks": 0, "submodules": 0,
-        "owner_excludes": 0}
+        "owner_excludes": 0, "skill_ungraded": 0}
 
 
 def _exempt(lay, files=1) -> bool:
@@ -138,6 +140,53 @@ def test_owner_excludes_and_submodules_disqualify():
     assert _exempt(_layout(["SKILL.md"]))
 
 
+@pytest.mark.parametrize("tree", [
+    # a housekeeping NAME with a code or binary extension is a file like any other
+    ["skill/SKILL.md", "README.exe"],
+    ["skill/SKILL.md", "version.so"],
+    ["skill/SKILL.md", "security.py"],
+    ["skill/SKILL.md", "LICENSE.sh"],
+    # agent-facing or runnable files under .github are outside the skill
+    ["skill/SKILL.md", ".github/copilot-instructions.md"],
+    ["skill/SKILL.md", ".github/prompts/p.prompt.md"],
+    ["skill/SKILL.md", ".github/actions/a/action.yml"],
+    ["skill/SKILL.md", ".github/bin/run"],
+    # images outside a nested skill's folder count
+    ["skill/SKILL.md", "assets/x.png"],
+])
+def test_outside_files_that_are_not_housekeeping_count(tree):
+    lay = _layout(tree)
+    assert lay["files_outside"] == 1 and not _exempt(lay), lay
+
+
+def test_repo_maintenance_files_are_housekeeping():
+    tree = ["skill/SKILL.md", "README.md", "LICENSE", "SECURITY.md", "CHANGELOG.txt",
+            ".gitignore", ".github/workflows/ci.yml", ".github/ISSUE_TEMPLATE/bug.md",
+            ".github/PULL_REQUEST_TEMPLATE.md", ".github/FUNDING.yml",
+            ".github/CODEOWNERS", ".github/dependabot.yml", "skill/logo.png",
+            "skill/README.md"]
+    assert _layout(tree) == {"skill_mds": 1, "skill_md": "skill/SKILL.md", **ZERO}
+
+
+def test_a_skill_under_github_is_not_housekeeping():
+    tree = [".github/skills/x/SKILL.md", ".github/skills/x/notes.md"]
+    lay = _layout(tree)
+    assert lay["skill_files_unread"] == 1 and not _exempt(lay)
+
+
+def test_empty_files_and_gitkeep_are_inert():
+    items = _items(["skill/SKILL.md", "skill/notes.md", "out/.gitkeep", "empty.py"])
+    items[1]["size"] = items[3]["size"] = 0
+    lay = repo_skill_layout(items, {"skill/SKILL.md"}, {"skill/SKILL.md": "x"},
+                            skill_graded={"skill/SKILL.md"})
+    assert lay == {"skill_mds": 1, "skill_md": "skill/SKILL.md", **ZERO}
+
+
+def test_a_member_the_skill_pass_did_not_grade_counts():
+    lay = _layout(["SKILL.md", "run.sh"], skill_graded={"SKILL.md"})
+    assert lay["skill_ungraded"] == 1 and not _exempt(lay, 2)
+
+
 def test_a_collection_records_only_the_count():
     tree = ["skills/a/SKILL.md", "skills/b/SKILL.md", "templates/SKILL.md"]
     assert _layout(tree) == {"skill_mds": 3}
@@ -154,8 +203,16 @@ def test_finish_repo_coverage_records_the_layout():
     r = scanmod.ScanResult(repo="o/r", stars=0, description="", framework="")
     scanmod._finish_repo_coverage(r, {}, "abc", {"SKILL.md": "h"},
                                   tree_items=_items(["SKILL.md", "README.md"]),
-                                  texts={"SKILL.md": "hi"})
+                                  texts={"SKILL.md": "hi"},
+                                  skill_graded={"SKILL.md", "README.md"})
     assert r.coverage["skill_repo"] == {"skill_mds": 1, "skill_md": "SKILL.md", **ZERO}
+    assert r.coverage["selection"].endswith(scanmod.REPO_SKILL_SELECTION_RULE)
+    # the skill pass did not run: the skill is not graded as a skill, no exemption
+    r1 = scanmod.ScanResult(repo="o/r", stars=0, description="", framework="")
+    scanmod._finish_repo_coverage(r1, {}, "abc", {"SKILL.md": "h"},
+                                  tree_items=_items(["SKILL.md"]), texts={"SKILL.md": "hi"})
+    assert r1.coverage["skill_repo"]["skill_ungraded"] == 1
+    assert r1.coverage["selection"] == scanmod.REPO_SELECTION_RULE
     r2 = scanmod.ScanResult(repo="o/r", stars=0, description="", framework="")
     scanmod._finish_repo_coverage(r2, {}, None, {"a.py": "h"}, tree_items=_items(["a.py"]))
     assert "skill_repo" not in r2.coverage

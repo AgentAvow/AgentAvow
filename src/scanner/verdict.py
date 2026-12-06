@@ -602,9 +602,10 @@ def _exact_int(v: object) -> int | None:
 # ``coverage.skill_repo`` counts that must all be 0 for the exemption
 # (``scan.repo_skill_layout``): nothing but housekeeping outside the skill's folder,
 # every file of the skill and every file SKILL.md names read, no symlink, no submodule,
-# and no path the repo's own scan config excludes.
+# no path the repo's own scan config excludes, and the whole skill graded as the skill
+# scan grades it (SKILL.md and every member, scripts included).
 SKILL_REPO_ZERO_KEYS = ("files_outside", "skill_files_unread", "symlinks", "submodules",
-                        "owner_excludes")
+                        "owner_excludes", "skill_ungraded")
 
 
 def single_skill_repo_read_in_full(data: dict) -> bool:

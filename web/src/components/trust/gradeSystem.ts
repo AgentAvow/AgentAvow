@@ -409,7 +409,7 @@ const isRemoteMcp = (data: Obj): boolean =>
   asObj(data.coverage).surface === 'mcp' || asObj(data.surface_detail).surface === 'mcp'
 
 // `coverage.skill_repo` counts that must all be 0 (twin of SKILL_REPO_ZERO_KEYS).
-export const SKILL_REPO_ZERO_KEYS = ['files_outside', 'skill_files_unread', 'symlinks', 'submodules', 'owner_excludes']
+export const SKILL_REPO_ZERO_KEYS = ['files_outside', 'skill_files_unread', 'symlinks', 'submodules', 'owner_excludes', 'skill_ungraded']
 
 /** A GitHub repo scan of a repo that is ONE Agent Skill, read in full, with nothing
  * found at medium or above (Kenne, 2026-12-05): not thin coverage, like a skill checked
