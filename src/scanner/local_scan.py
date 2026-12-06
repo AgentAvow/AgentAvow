@@ -367,6 +367,10 @@ def decision_for_result(result: ScanResult) -> Decision:
         "incident_history": getattr(result, "incident_history", None) or {},
         "supply_chain": getattr(result, "supply_chain", None) or {},
         "coverage_gaps": result.coverage_gaps or {},
+        # The surface (a live MCP server's tool definitions, an A2A card, an x402
+        # listing) decides whether a small file count is thin coverage.
+        "coverage": getattr(result, "coverage", None) or {},
+        "surface_detail": getattr(result, "artifact_scan", None) or {},
     })
 
 

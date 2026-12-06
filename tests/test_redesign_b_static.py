@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests._sitemap_pages import pages_sitemap_text
+
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web" / "src" / "rebrand"
 NGINX = (ROOT / "nginx" / "nginx.conf").read_text()
-SITEMAP = (ROOT / "web" / "public" / "sitemap.xml").read_text()
+SITEMAP = pages_sitemap_text()
 GET = (WEB / "pages" / "Get.tsx").read_text()
 DEV = (WEB / "pages" / "ForDevelopers.tsx").read_text()
 LAYOUT = (WEB / "RebrandLayout.tsx").read_text()

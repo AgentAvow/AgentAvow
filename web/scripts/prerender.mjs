@@ -23,6 +23,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadEnv } from 'vite'
+import { writePagesSitemap } from './sitemap.mjs'
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const DIST = path.join(WEB, 'dist')
@@ -186,6 +187,15 @@ async function renderPages(entry, template) {
 
 async function main() {
   await rm(OUT, { recursive: true, force: true })
+
+  // The pages sitemap, dated from git (scripts/sitemap.mjs). CI's shallow checkout has
+  // no history, so undated pages are a note there, not a problem.
+  try {
+    const undated = writePagesSitemap(DIST)
+    console.log(`prerender: wrote dist/sitemap-pages.xml${undated ? ` (${undated} page(s) without lastmod: no git history)` : ''}`)
+  } catch (err) {
+    warn(`sitemap-pages.xml not written: ${err?.message ?? err}`)
+  }
 
   // Before cutover the rebrand lives under /rebrand and these paths are legacy pages.
   if (loadEnv('production', WEB, 'VITE_').VITE_CUTOVER !== 'true') {

@@ -280,15 +280,15 @@ const SOCIAL: [string, string, string][] = [
 type FooterLink = [label: string, to: string]
 
 const FOOTER: [heading: string, links: FooterLink[]][] = [
-  ['Explore', [['Browse', '/rebrand/browse'], ['Trust Index', '/rebrand/index'], ['Certified', '/rebrand/certified'], ['API sandbox', '/rebrand/sandbox']]],
+  ['Explore', [['Browse', '/rebrand/browse'], ['MCP server security', '/rebrand/mcp-server-security'], ['Trust Index', '/rebrand/index'], ['Certified', '/rebrand/certified'], ['API sandbox', '/rebrand/sandbox']]],
   ['Build', [['For developers', '/rebrand/for-developers'], ['Badges', '/rebrand/for-developers#badge'], ['Check a private repo', '/rebrand/for-developers#private'], ['Preflight', '/rebrand/preflight'], ['API', '/api/v1/redoc'], ['Verify a result', '/rebrand/docs/verify-attestations'], ['Verify keys', '/.well-known/jwks.json']]],
-  ['About', [['How it works', '/rebrand/how-it-works'], ['Research', '/rebrand/research'], ['FAQ', '/rebrand/faq'], ['Community', '/feed'], ['Feedback', 'https://github.com/AgentAvow/AgentAvow/issues/new'], ['Terms', '/rebrand/legal/terms'], ['Privacy', '/rebrand/legal/privacy']]],
+  ['About', [['How it works', '/rebrand/how-it-works'], ['Research', '/rebrand/research'], ['FAQ', '/rebrand/faq'], ['Feedback', 'https://github.com/AgentAvow/AgentAvow/issues/new'], ['Terms', '/rebrand/legal/terms'], ['Privacy', '/rebrand/legal/privacy']]],
 ]
 
 function FooterAnchor({ label, to }: { label: string; to: string }) {
   const cls = 'block py-1 text-[14px] text-text-muted hover:text-text transition-colors'
   if (to.startsWith('/rebrand')) return <Link to={rp(to)} className={cls}>{label}</Link>
-  // API docs and keys open in a new tab; /feed is a full-page load into the community site.
+  // API docs and keys open in a new tab; any other non-/rebrand path is a full-page load.
   const external = to.startsWith('http') || to.startsWith('/api') || to.startsWith('/.well-known')
   return (
     <a href={to} className={cls} {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}>

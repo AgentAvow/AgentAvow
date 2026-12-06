@@ -52,7 +52,7 @@ const DISQUALIFIERS: [string, string][] = [
   ['A known-malicious dependency', 'A dependency flagged malicious (MAL) costs 70 points and the answer is Do not connect. No exceptions.'],
   ['Unverified build provenance', 'The most common reason a good tool isn’t Certified: it publishes no cryptographic build attestation, so we can’t prove the artifact came from the source you claim.'],
   ['Sampled or partial coverage', 'If we couldn’t scan the whole tree, we won’t certify what we didn’t see.'],
-  ['Any answer but Safe to connect', 'A deprecation, an advisory against this version, a high finding or a sandbox catch makes the answer Review, and the mark comes off until it reads Safe again. So does a score under 81, a sandbox run still in progress, or too little code to inspect.'],
+  ['Any answer but Safe to connect', 'A deprecation, an advisory against this version, a high finding, a sandbox catch, a dependency it ships with a critical known vulnerability, or too little code to check (fewer than 8 files) makes the answer Review, and the mark comes off until it reads Safe again. So does a score under 81 or a sandbox run still in progress. A repo whose skills read worse than its own code leads with the skills’ answer, and the mark never shows beside it.'],
 ]
 
 interface Certified { eligible: boolean; checks: Record<string, boolean> }

@@ -251,6 +251,10 @@ test('policy decisions, table-driven', { skip }, () => {
     ['API decision do_not_connect tightens', { score: 92, extra: { decision: 'do_not_connect' } }, {}, 'do_not_connect', false, 'finding'],
     ['API decision review tightens', { score: 92, extra: { decision: 'review' } }, {}, 'review', false, 'finding'],
     ['API decision safe does not loosen', { score: 30, extra: { decision: 'safe' } }, {}, 'review', false, 'low_score'],
+    // A Safe repo whose skill collection is worse (effective_decision, unsigned): tightens only.
+    ['effective do_not_connect (skill) tightens', { score: 92, extra: { decision: 'safe', effective_decision: 'do_not_connect', effective_reason: 'its skill pdf: one critical finding' } }, {}, 'do_not_connect', false, 'finding'],
+    ['effective review (skill) tightens', { score: 92, extra: { decision: 'safe', effective_decision: 'review' } }, {}, 'review', false, 'finding'],
+    ['effective safe does not loosen', { score: 92, extra: { decision: 'review', effective_decision: 'safe' } }, {}, 'review', false, 'finding'],
   ];
   for (const [label, fields, policy, decision, allowed, outcome] of rows) {
     const d = mod.deriveDecision(verified(scanJson(fields)), mod.resolvePolicy(policy));

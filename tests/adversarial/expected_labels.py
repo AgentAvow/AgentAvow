@@ -20,7 +20,7 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
         "cases_shown_cmd", "cases_subpackage_scripts", "cases_skill_pipe_shell",
         "cases_pipe_shell_forms", "cases_skill_directives", "cases_repo_skill_prose",
-        "cases_attack_samples")
+        "cases_conftest_exec", "cases_attack_samples")
 
 
 def load(name: str):
@@ -46,6 +46,11 @@ def current() -> dict[str, dict[str, str]]:
 
 
 def main() -> int:
+    # The same findings-only labels the test reads (test_attack_sets._findings_only):
+    # the thin-coverage rule is set aside for these few-file synthetic packages.
+    sys.path.insert(0, str(HERE.parents[1]))
+    from src.scanner import verdict
+    verdict.THIN_COVERAGE_FILES = 0
     now = current()
     if "--write" in sys.argv:
         EXPECTED.write_text(json.dumps(now, indent=2, sort_keys=True) + "\n")

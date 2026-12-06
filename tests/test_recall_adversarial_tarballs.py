@@ -165,6 +165,15 @@ def _build_tarball(dest: Path, files: dict[str, str]) -> bytes:
     return dest.read_bytes()
 
 
+@pytest.fixture(autouse=True)
+def _findings_only(monkeypatch):
+    """These hand-built tarballs are a few files each: label them with the thin-coverage
+    rule (fewer than 8 files reads Review, 2026-12-04) set aside, so the control still
+    shows that the relaxed rule does not flag it (as tests/adversarial does)."""
+    from src.scanner import verdict
+    monkeypatch.setattr(verdict, "THIN_COVERAGE_FILES", 0)
+
+
 def _decide(raw: bytes):
     fetched = npm_result_from_tarball("adv-case", "1.0.0", raw)
     result = ScanResult(repo="npm:adv-case", stars=0, description="", framework="")

@@ -733,4 +733,6 @@ async def test_repo_big_agents_md_reads_review_and_openapi_is_display_only(monke
         {"path": "skills/x/notes.md", "type": "blob", "size": big}], fail=set())
     r = await scanmod.scan_repo("owner/repo", token="x")
     assert r.coverage_gaps == {"oversized_files": 2}
-    assert _decided(r)[0] == "safe"
+    # display-only gaps never decide; the fixture repo is a few files, so the answer is
+    # the thin-coverage Review (2026-12-04), not an unread-file Review
+    assert _decided(r)[1].startswith("too little code to check")

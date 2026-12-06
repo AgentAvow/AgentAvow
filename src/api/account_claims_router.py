@@ -85,6 +85,9 @@ def _claim_coord(surface: str, owner: str, repo: str) -> tuple[str, str, str] | 
         # package name incl. npm scoped @scope/name
         if not repo or not re.fullmatch(r"@?[\w.-]+(?:/[\w.-]+)?", repo):
             return None
+        # One claim per PyPI project, whatever the spelling (PEP 503).
+        from src.package_names import canonical_package_name
+        repo = canonical_package_name(s, repo)
         return (s, repo, f"{s}:{repo}")
     if s == "mcp":
         try:
