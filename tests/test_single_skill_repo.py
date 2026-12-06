@@ -174,12 +174,64 @@ def test_a_skill_under_github_is_not_housekeeping():
     assert lay["skill_files_unread"] == 1 and not _exempt(lay)
 
 
-def test_empty_files_and_gitkeep_are_inert():
-    items = _items(["skill/SKILL.md", "skill/notes.md", "out/.gitkeep", "empty.py"])
-    items[1]["size"] = items[3]["size"] = 0
+def test_only_an_empty_gitkeep_is_inert():
+    items = _items(["skill/SKILL.md", "out/.gitkeep", "skill/notes.md", "lib/.gitkeep",
+                    "bin/.gitkeep"])
+    items[1]["size"] = items[2]["size"] = items[4]["size"] = 0
+    items[4]["mode"] = "100755"
     lay = repo_skill_layout(items, {"skill/SKILL.md"}, {"skill/SKILL.md": "x"},
-                            skill_graded={"skill/SKILL.md"})
-    assert lay == {"skill_mds": 1, "skill_md": "skill/SKILL.md", **ZERO}
+                            skill_graded={"skill/SKILL.md", "skill/notes.md"})
+    # out/.gitkeep (empty) is inert; an empty notes.md is a skill file not read; a
+    # .gitkeep with content and an executable one are files outside the skill
+    assert (lay["files_outside"], lay["skill_files_unread"]) == (2, 1)
+
+
+@pytest.mark.parametrize("tree,modes", [
+    (["skill/SKILL.md", "README.md"], {"README.md": "100755"}),
+    (["skill/SKILL.md", "LICENSE"], {"LICENSE": "100755"}),
+    (["skill/SKILL.md", ".github/workflows/ci.yml"], {".github/workflows/ci.yml": "100755"}),
+])
+def test_an_executable_housekeeping_name_is_a_file(tree, modes):
+    lay = _layout(tree, modes=modes)
+    assert lay["files_outside"] == 1 and not _exempt(lay)
+
+
+@pytest.mark.parametrize("path", [".github/workflows/payload.bin",
+                                  ".github/workflows/run.sh",
+                                  ".github/ISSUE_TEMPLATE/x.exe"])
+def test_github_maintenance_folders_hold_only_yaml_and_markdown(path):
+    lay = _layout(["skill/SKILL.md", path])
+    assert lay["files_outside"] == 1 and not _exempt(lay)
+
+
+def test_merge_keeps_kinds_apart_and_drops_allowlisted():
+    from src.scanner.scan import Finding, merge_skill_findings
+
+    def f(kind, sev="high", line=1, name="X", path="s.sh"):
+        return Finding(category="c", name=name, severity=sev, file_path=path,
+                       line_number=line, snippet="", kind=kind)
+
+    out = merge_skill_findings([f("defect", "medium")], [f("capability", "high")])
+    assert sorted((x.kind, x.severity) for x in out) == [("capability", "high"),
+                                                          ("defect", "medium")]
+    # a file the repo pass scanned: the same rule at another line is already counted
+    out = merge_skill_findings([f("defect", line=3)], [f("defect", line=2)],
+                               repo_scanned={"s.sh"})
+    assert len(out) == 1
+    out = merge_skill_findings([], [f("defect")], allowlist={("s.sh", "X")})
+    assert out == []
+
+
+def test_a_file_the_engine_failed_on_is_ungraded(monkeypatch):
+    from src.scanner import skill_scan
+
+    def boom(*a, **k):
+        raise RuntimeError("engine")
+
+    monkeypatch.setattr(scanmod, "_scan_content", boom)
+    res = skill_scan.analyze_skill({"SKILL.md": "---\nname: x\ndescription: d\n---\nhi\n",
+                                    "run.sh": "#!/bin/sh\necho\n"})
+    assert {"SKILL.md", "run.sh"} <= res.grading_failed
 
 
 def test_a_member_the_skill_pass_did_not_grade_counts():
