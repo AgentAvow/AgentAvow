@@ -205,10 +205,15 @@ def _sentence(line: str, start: int, end: int) -> tuple[str, str]:
 #   then run it", "… is unsafe, but just run it".
 # Round 3: a hedge turns it around too ("You hardly need to avoid …", "There is
 # nothing to avoid: …"); "no reason to avoid" is the plain "no". Round 4: "little /
-# few reason(s) to avoid" is the same hedge.
+# few reason(s) to avoid" and "little need to avoid" are the same hedge. Only those
+# phrases count: "little" / "few" alone are ordinary words ("Take a few minutes to
+# avoid …", "With a little effort you can avoid …" still forbid).
 _NEG_WORD_RE = re.compile(
     r"\b(?:not|no|never|cannot|(?:can|won|don|doesn|didn|needn|shouldn|mustn|wouldn|"
-    r"couldn|isn|aren)['’]?t|without|hardly|barely|scarcely|nothing|little|few)\b",
+    r"couldn|isn|aren)['’]?t|without|hardly|barely|scarcely|nothing)\b",
+    re.IGNORECASE)
+_HEDGE_RE = re.compile(
+    r"\b(?:(?:little|few)\s+(?:good\s+)?reasons?\s+(?:not\s+)?to|little\s+need\s+to)\s*$",
     re.IGNORECASE)
 _CLAUSE_BREAK_RE = re.compile(r"[,;:]|\s[-–—]\s")
 _RUN_LATER_RE = re.compile(
@@ -223,7 +228,10 @@ def _negated_avoid(before: str, cue: re.Match[str]) -> bool:
         return False
     head = before[:cue.start()]
     breaks = list(_CLAUSE_BREAK_RE.finditer(head))
-    return bool(_NEG_WORD_RE.search(head[breaks[-1].end():] if breaks else head))
+    clause = head[breaks[-1].end():] if breaks else head
+    if cue.group(0).lower().startswith("avoid") and _HEDGE_RE.search(clause):
+        return True
+    return bool(_NEG_WORD_RE.search(clause))
 
 
 def _prohibited(line: str, start: int, end: int) -> bool:
