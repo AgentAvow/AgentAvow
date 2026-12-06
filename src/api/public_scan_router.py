@@ -1358,7 +1358,7 @@ def page_snapshot(data: dict) -> dict | None:
             items.append(item)
         meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
         files = meta.get("files_scanned")
-        return {
+        snap: dict = {
             "tool_description": str(data.get("tool_description") or "")[:300],
             "items": items,
             "files_scanned": files if isinstance(files, int) and not isinstance(files, bool)
@@ -1369,6 +1369,21 @@ def page_snapshot(data: dict) -> dict | None:
             "package_version": str(data["package_version"])[:100]
             if data.get("package_version") else None,
         }
+        # A GitHub repo holding a SKILL.md: the skill layout the scan recorded and
+        # whether the repo is one skill read in full (verdict.single_skill_repo_
+        # read_in_full), so a stored row can be re-decided without a re-scan
+        # (scripts/redecide_single_skill_repos.py).
+        cov = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
+        layout = cov.get("skill_repo")
+        if isinstance(layout, dict):
+            from src.scanner.verdict import single_skill_repo_read_in_full
+            kept = {k: layout[k] for k in ("skill_mds", "skill_md", "files_read_outside",
+                                           "skill_files_unread") if k in layout}
+            if isinstance(kept.get("skill_md"), str):
+                kept["skill_md"] = kept["skill_md"][:512]
+            snap["skill_repo"] = {**kept,
+                                  "read_in_full": single_skill_repo_read_in_full(data)}
+        return snap
     except Exception:  # noqa: BLE001
         logger.debug("page snapshot failed", exc_info=True)
         return None

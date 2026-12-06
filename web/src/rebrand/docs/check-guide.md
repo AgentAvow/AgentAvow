@@ -66,7 +66,8 @@ Every result leads with one answer and the one condition that triggered it (`dec
 - **Review before you connect** (`review`, *Review*) — a hardcoded credential, a high finding in the code or the
   sandbox, any other published advisory affecting the version scanned, a deprecated package, a score under 51, a scan
   that couldn't read what it exists to read, a critical known vulnerability in a dependency it ships, or too
-  little code to check (fewer than 8 files read, e.g. "too little code to check: 3 files read").
+  little code to check (fewer than 8 files read, e.g. "too little code to check: 3 files read"; not for a skill,
+  on OpenClaw or as its own GitHub repo, read in full).
 - **Do not connect** (`do_not_connect`, *Don't connect*) — a critical finding (other than a hardcoded credential,
   which on its own reads Review), a planted credential leaving the sandbox, a critical sandbox finding, a known-malicious package or dependency, or a
   published advisory affecting the version scanned with a CVSS score of 9.0 or more.

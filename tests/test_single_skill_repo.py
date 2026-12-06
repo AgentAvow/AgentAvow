@@ -1,0 +1,284 @@
+"""A GitHub repo that is one Agent Skill, read in full, is not thin coverage (Kenne,
+2026-12-05), like a skill checked on its own (surface ``openclaw``).
+
+The decision table cases live in ``tests/test_decision.py`` (shared with the TS twin);
+this file covers the layout the repo scan records (``coverage.skill_repo``), the page
+snapshot that keeps it, and the one-off re-decide script for stored rows.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from src.scanner import scan as scanmod
+from src.scanner.scan import repo_skill_layout
+from src.scanner.verdict import decide, single_skill_repo_read_in_full
+
+
+def _layout(tree, read, texts=None):
+    return repo_skill_layout(tree, set(read), texts or {})
+
+
+# ── the layout the repo scan records ─────────────────────────────────────────────
+
+def test_no_skill_md_records_nothing():
+    assert _layout(["README.md", "src/a.py"], ["src/a.py"]) is None
+
+
+def test_root_skill_read_in_full():
+    tree = ["SKILL.md", "README.md", "LICENSE", ".gitignore", "assets/logo.png"]
+    assert _layout(tree, ["SKILL.md"]) == {
+        "skill_mds": 1, "skill_md": "SKILL.md", "files_read_outside": 0,
+        "skill_files_unread": 0}
+
+
+def test_root_skill_with_its_scripts_read():
+    tree = ["SKILL.md", "README.md", "scripts/run.py", "scripts/setup.sh"]
+    got = _layout(tree, ["SKILL.md", "scripts/run.py", "scripts/setup.sh"])
+    assert (got["files_read_outside"], got["skill_files_unread"]) == (0, 0)
+
+
+def test_skill_text_the_repo_scan_does_not_read_is_unread():
+    """Linked reference files and other markdown in the skill's folder are what an agent
+    reads; the repo scan reads no markdown but SKILL.md, so they count as unread."""
+    tree = ["README.md", "LICENSE", "skills/audit/SKILL.md", "skills/audit/HUNTING.md",
+            "skills/audit/RECON.md", "skills/audit/check.cjs"]
+    text = "See [hunting](HUNTING.md) and RECON.md."
+    got = _layout(tree, ["skills/audit/SKILL.md", "skills/audit/check.cjs"],
+                  {"skills/audit/SKILL.md": text})
+    assert got["skill_files_unread"] == 2 and got["files_read_outside"] == 0
+
+
+def test_examples_folder_of_a_root_skill_is_part_of_it():
+    tree = ["SKILL.md", "README.md", "install.sh", "examples/a.md"]
+    assert _layout(tree, ["SKILL.md", "install.sh"])["skill_files_unread"] == 1
+
+
+def test_root_readme_the_skill_links_is_part_of_it():
+    tree = ["SKILL.md", "README.md"]
+    got = _layout(tree, ["SKILL.md"], {"SKILL.md": "Read README.md first."})
+    assert got["skill_files_unread"] == 1
+
+
+def test_code_outside_a_nested_skill_is_counted():
+    tree = ["skills/x/SKILL.md", "skills/x/eval.md", "scripts/build.py",
+            ".codex-plugin/plugin.json"]
+    got = _layout(tree, ["skills/x/SKILL.md", "scripts/build.py",
+                         ".codex-plugin/plugin.json"])
+    assert got["files_read_outside"] == 2 and got["skill_files_unread"] == 1
+
+
+def test_a_collection_records_only_the_count():
+    tree = ["skills/a/SKILL.md", "skills/b/SKILL.md", "templates/SKILL.md"]
+    assert _layout(tree, tree) == {"skill_mds": 3}
+
+
+def test_a_skill_file_not_read_is_unread():
+    """A script the scan did not read (over the cap, in a skipped folder, a failed
+    fetch) is part of the skill and unread."""
+    tree = ["SKILL.md", "dist/run.js", "scripts/big.py"]
+    assert _layout(tree, ["SKILL.md"])["skill_files_unread"] == 2
+
+
+def test_finish_repo_coverage_records_the_layout():
+    r = scanmod.ScanResult(repo="o/r", stars=0, description="", framework="")
+    scanmod._finish_repo_coverage(r, {}, "abc", {"SKILL.md": "h"},
+                                  tree_paths=["SKILL.md", "README.md"],
+                                  texts={"SKILL.md": "hi"})
+    assert r.coverage["skill_repo"] == {"skill_mds": 1, "skill_md": "SKILL.md",
+                                        "files_read_outside": 0, "skill_files_unread": 0}
+    r2 = scanmod.ScanResult(repo="o/r", stars=0, description="", framework="")
+    scanmod._finish_repo_coverage(r2, {}, None, {"a.py": "h"}, tree_paths=["a.py"])
+    assert "skill_repo" not in r2.coverage
+
+
+def _repo_scan(layout, files=2, items=(), **over):
+    data = {"trust_score": 82,
+            "findings": {"items": list(items), "critical": 0, "high": 0, "medium": 0},
+            "metadata": {"files_scanned": files, "total_scannable_files": files,
+                         "sampled": False},
+            "coverage": {"surface": "github", "skill_repo": layout},
+            "tool_digests": {layout.get("skill_md") or "SKILL.md": "sha256:x"},
+            "coverage_gaps": {}}
+    data.update(over)
+    return data
+
+
+def test_layout_to_answer_end_to_end():
+    """The layout the scan records, fed to decide(): one skill read in full reads Safe;
+    the same repo with its linked text unread or code outside the skill stays Review."""
+    ok = _layout(["SKILL.md", "README.md", "scripts/run.py"], ["SKILL.md", "scripts/run.py"])
+    d = decide(_repo_scan(ok))
+    assert (d.decision, d.reason) == ("safe", "nothing found in 2 files")
+    unread = _layout(["SKILL.md", "ref.md"], ["SKILL.md"])
+    assert decide(_repo_scan(unread, 1)).decision == "review"
+    outside = _layout(["s/SKILL.md", "app.py"], ["s/SKILL.md", "app.py"])
+    assert decide(_repo_scan(outside)).kind == "thin_coverage"
+    many = _layout(["a/SKILL.md", "b/SKILL.md"], ["a/SKILL.md", "b/SKILL.md"])
+    assert decide(_repo_scan(many)).decision == "review"
+
+
+def test_unread_or_oversized_reads_review_before_the_thin_rule():
+    """An oversized agent file or an unread linked skill file reads Review on its own
+    reason before the thin rule, exemption or not."""
+    lay = {"skill_mds": 1, "skill_md": "SKILL.md", "files_read_outside": 0,
+           "skill_files_unread": 0}
+    d = decide(_repo_scan(lay, coverage_gaps={"oversized_agent_files": 1}))
+    assert d.decision == "review" and "too little code" not in d.reason
+    d = decide(_repo_scan(lay, coverage_gaps={"fetch_failed": 1}))
+    assert d.reason == "too little code to check: 2 files read"
+
+
+def test_openclaw_unchanged():
+    d = decide({"trust_score": 82, "findings": {"items": []},
+                "metadata": {"files_scanned": 1}, "coverage": {"surface": "openclaw"}})
+    assert (d.decision, d.reason) == ("safe", "nothing found in 1 file")
+    assert single_skill_repo_read_in_full({"coverage": {"surface": "openclaw"}}) is False
+
+
+def test_page_snapshot_keeps_the_layout():
+    from src.api.public_scan_router import page_snapshot
+
+    lay = {"skill_mds": 1, "skill_md": "SKILL.md", "files_read_outside": 0,
+           "skill_files_unread": 0}
+    snap = page_snapshot(_repo_scan(lay))
+    assert snap["skill_repo"] == {**lay, "read_in_full": True}
+    snap = page_snapshot(_repo_scan({**lay, "skill_files_unread": 1}))
+    assert snap["skill_repo"]["read_in_full"] is False
+    assert "skill_repo" not in page_snapshot({"trust_score": 90, "metadata": {}})
+
+
+# ── the one-off re-decide script ─────────────────────────────────────────────────
+
+LAY = {"skill_mds": 1, "skill_md": "SKILL.md", "files_read_outside": 0,
+       "skill_files_unread": 0}
+
+
+def test_script_classifies_stored_rows():
+    from scripts.redecide_single_skill_repos import (
+        MOVE,
+        NO_SKILL,
+        RESCAN,
+        STAY,
+        classify,
+    )
+
+    thin2 = "too little code to check: 2 files read"
+    assert classify("review", thin2, 2, 82, {**LAY, "read_in_full": True}) == (
+        MOVE, ("safe", "nothing found in 2 files"))
+    assert classify("review", thin2, 2, 82, {**LAY, "read_in_full": False})[0] == STAY
+    # no layout stored: a SKILL.md in its digests or findings asks for a re-scan
+    assert classify("review", thin2, 2, 82, None, ["SKILL.md"])[0] == RESCAN
+    assert classify("review", thin2, 2, 82, None, ["skills/a/SKILL.md"])[0] == RESCAN
+    assert classify("review", thin2, 2, 82, None, ["src/a.py"])[0] == NO_SKILL
+    # a note appended to the reason cannot be rebuilt: re-scan
+    noted = thin2 + "; known vulnerability: GHSA-x"
+    assert classify("review", noted, 2, 82, {**LAY, "read_in_full": True})[0] == RESCAN
+    # the count is read from the reason when the snapshot kept none
+    assert classify("review", thin2, None, 82, {**LAY, "read_in_full": True})[0] == MOVE
+    assert classify("review", "too little code to check: fewer than 8 files read", None,
+                    82, None, ["SKILL.md"])[0] == RESCAN
+    # never touched: other answers, other reasons, an image read only to its config
+    assert classify("safe", "nothing found in 2 files", 2, 82, LAY) == ("", None)
+    assert classify("review", "one high finding in its code: x", 2, 70, LAY) == ("", None)
+    assert classify("review", "too little code to check: only the image config was read",
+                    0, 80, None, ["SKILL.md"]) == ("", None)
+
+
+def test_script_launch_rows_dry_run_then_apply(tmp_path):
+    from scripts.redecide_single_skill_repos import launch_moves
+
+    thin = "too little code to check: 2 files read"
+    rows = [
+        {"full_name": "o/skill", "trust_score": 82, "files_scanned": 2, "decision": "review",
+         "decision_reason": thin, "skill_repo": {**LAY, "read_in_full": True}},
+        {"full_name": "o/old", "trust_score": 82, "files_scanned": 2, "decision": "review",
+         "decision_reason": thin, "tool_digests": {"SKILL.md": "x"}},
+        {"full_name": "o/lib", "trust_score": 82, "files_scanned": 2, "decision": "review",
+         "decision_reason": thin},
+    ]
+    path = tmp_path / "npm-agents-results.json"
+    path.write_text(json.dumps({"results": rows}))
+    got = launch_moves(tmp_path, apply=False)
+    assert [m["name"] for m in got["move"]] == ["o/skill"]
+    assert [m["name"] for m in got["needs_rescan"]] == ["o/old"]
+    assert [m["name"] for m in got["no_skill"]] == ["o/lib"]
+    assert json.loads(path.read_text())["results"][0]["decision"] == "review"  # dry run
+    launch_moves(tmp_path, apply=True)
+    after = json.loads(path.read_text())["results"]
+    assert (after[0]["decision"], after[0]["decision_reason"]) == (
+        "safe", "nothing found in 2 files")
+    assert after[1]["decision"] == "review" and after[2]["decision"] == "review"
+
+
+@pytest.mark.integration  # reads and writes community_scans + scan_history (Postgres)
+@pytest.mark.asyncio
+async def test_script_community_rows_dry_run_then_apply():
+    import uuid
+
+    from sqlalchemy import delete, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from scripts.redecide_single_skill_repos import community_moves
+    from src.config import settings
+    from src.models import CommunityScan, ScanHistory
+
+    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    async_session = async_sessionmaker(engine, expire_on_commit=False)
+    thin = "too little code to check: 2 files read"
+    owner = f"o-{uuid.uuid4().hex[:8]}"
+    rows = [
+        ("github", "skill", "review", thin,
+         {"files_scanned": 2, "items": [], "skill_repo": {**LAY, "read_in_full": True}}),
+        ("github", "coll", "review", thin,
+         {"files_scanned": 2, "items": [], "skill_repo": {"skill_mds": 2,
+                                                          "read_in_full": False}}),
+        ("github", "old", "review", thin, {"files_scanned": 2, "items": []}),
+        ("github", "lib", "review", thin, {"files_scanned": 2, "items": []}),
+        ("openclaw", "sk", "review", thin,
+         {"files_scanned": 2, "items": [], "skill_repo": {**LAY, "read_in_full": True}}),
+        ("github", "safe", "safe", "nothing found in 2 files", {"files_scanned": 2}),
+    ]
+    mine = CommunityScan.owner == owner
+    async with async_session() as db:
+        for surface, name, dec, reason, snap in rows:
+            db.add(CommunityScan(surface=surface, owner=owner, repo=name,
+                                 full_name=f"{owner}/{name}", trust_score=82, grade="B",
+                                 critical=0, high=0, decision=dec, decision_reason=reason,
+                                 page_snapshot=snap))
+        db.add(ScanHistory(surface="github", owner=owner, repo="old",
+                           full_name=f"{owner}/old", trust_score=82,
+                           tool_digests={"skills/old/SKILL.md": "sha256:x"}))
+        await db.commit()
+    try:
+        got = await community_moves(apply=False, batch=1, session_factory=async_session)
+
+        def names(kind):
+            return sorted(m["name"] for m in got[kind] if m["name"].startswith(owner + "/"))
+
+        assert names("move") == [f"{owner}/skill"]
+        assert names("stay") == [f"{owner}/coll"]
+        assert names("needs_rescan") == [f"{owner}/old"]
+        assert names("no_skill") == [f"{owner}/lib"]
+        async with async_session() as db:
+            assert {r.decision for r in (await db.execute(
+                select(CommunityScan).where(mine, CommunityScan.surface == "github")
+            )).scalars()} == {"review", "safe"}
+            assert (await db.execute(select(CommunityScan.decision).where(
+                mine, CommunityScan.repo == "skill"))).scalar_one() == "review"  # dry run
+        await community_moves(apply=True, batch=1, session_factory=async_session)
+        async with async_session() as db:
+            after = {(r.surface, r.repo): (r.decision, r.decision_reason, r.grade)
+                     for r in (await db.execute(select(CommunityScan).where(mine))).scalars()}
+    finally:
+        async with async_session() as db:
+            await db.execute(delete(CommunityScan).where(mine))
+            await db.execute(delete(ScanHistory).where(ScanHistory.owner == owner))
+            await db.commit()
+        await engine.dispose()
+    assert after[("github", "skill")] == ("safe", "nothing found in 2 files", "B")
+    for name in ("coll", "old", "lib"):
+        assert after[("github", name)] == ("review", thin, "B")
+    assert after[("openclaw", "sk")][0] == "review"

@@ -10569,11 +10569,77 @@ def files_read_digest(text_hashes: dict[str, str]) -> str | None:
     return "sha256:" + h.hexdigest()
 
 
+# Files at the top of a skill's folder that are about the repo, not part of the skill
+# an agent loads (unless SKILL.md links one): README, LICENSE, CHANGELOG and the like.
+_SKILL_REPO_DOC_STEMS = _SKILL_DOC_NAMES | frozenset({
+    "contributing", "code_of_conduct", "security", "changes", "history"})
+
+
+def repo_skill_layout(
+    tree_paths: list[str], read_paths: set[str] | list[str], texts: dict[str, str],
+) -> dict | None:
+    """``coverage.skill_repo`` for a GitHub repo scan: whether the repo is ONE Agent
+    Skill and whether the repo scan read all of it. None when the tree holds no SKILL.md.
+
+    * ``skill_mds``: every file the skill scan would take for a SKILL.md (a path ending
+      in ``skill.md``), over-cap ones and skipped folders included;
+    * with exactly one: ``skill_md`` (its path), ``files_read_outside`` (files read
+      outside the skill's folder: code that is not the skill) and ``skill_files_unread``
+      (files that make up the skill but were not read: every file SKILL.md links, and in
+      its folder every markdown file, script, hook manifest and source file, the way
+      the skill scan collects a skill, minus README/LICENSE-type files at the folder's
+      top that SKILL.md does not link). The repo scan does not read markdown other than
+      SKILL.md, so a skill that keeps its instructions in linked files counts them here.
+
+    ``tree_paths`` is the whole listed tree (over-cap blobs included), ``read_paths``
+    the files the scan read and ``texts`` their contents (SKILL.md's links are read
+    from it). Pure; ``verdict.single_skill_repo_read_in_full`` reads the result."""
+    from src.scanner.skill_collection import skill_dir
+
+    paths = list(dict.fromkeys(p for p in tree_paths if isinstance(p, str) and p))
+    mds = [p for p in paths if p.lower().endswith("skill.md")]
+    if not mds:
+        return None
+    out: dict = {"skill_mds": len(mds)}
+    if len(mds) != 1:
+        return out
+    md = mds[0]
+    folder = skill_dir(md)
+    read = set(read_paths)
+
+    def in_folder(p: str) -> bool:
+        return not folder or p.startswith(folder + "/")
+
+    text = texts.get(md)
+    part: set[str] = {md}
+    if text is not None:
+        part.update(_extract_skill_refs(text, folder, paths))
+    script_ext = (".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".ps1")
+    for p in paths:
+        if p in part or not in_folder(p):
+            continue
+        rel = p[len(folder) + 1:] if folder else p
+        base = rel.rsplit("/", 1)[-1].lower()
+        if "/" not in rel and base.split(".", 1)[0] in _SKILL_REPO_DOC_STEMS:
+            continue
+        if (base.endswith((".md", ".markdown") + script_ext)
+                or base in ("hooks.json", "plugin.json", ".mcp.json")
+                or _skill_extensionless(base) or _is_source_file(p)):
+            part.add(p)
+    out["skill_md"] = md
+    out["files_read_outside"] = sum(1 for p in read if not in_folder(p))
+    out["skill_files_unread"] = sum(1 for p in part if p not in read)
+    return out
+
+
 def _finish_repo_coverage(
     result: ScanResult, gaps: dict, tree_sha: str | None, text_hashes: dict[str, str],
+    tree_paths: list[str] | None = None, texts: dict[str, str] | None = None,
 ) -> None:
     """Fold the repo scan's coverage gaps + read scope into the result. Disclosure only:
-    nothing here touches the score, ``sampled`` or the Certified checks."""
+    nothing here touches the score, ``sampled`` or the Certified checks. With
+    ``tree_paths`` (the whole listed tree), a repo holding a SKILL.md also gets
+    ``coverage.skill_repo`` (``repo_skill_layout``), which ``decide()`` reads."""
     dep_unread = gaps.pop("_dep_unread", None) or set()
     if dep_unread:
         gaps["dependency_files_unread"] = len(dep_unread)
@@ -10593,6 +10659,10 @@ def _finish_repo_coverage(
     digest = files_read_digest(text_hashes)
     if digest:
         result.coverage["files_read_digest"] = digest
+    if tree_paths is not None:
+        layout = repo_skill_layout(tree_paths, set(text_hashes), texts or {})
+        if layout is not None:
+            result.coverage["skill_repo"] = layout
 
 
 async def scan_repo(
@@ -11070,7 +11140,12 @@ async def scan_repo(
         # A "nothing found" answer covers only what was read: pin WHAT was read (the
         # git tree listed, the selection rule, a digest of the exact file texts read)
         # and record what was selected but not read, so silence never reads as clean.
-        _finish_repo_coverage(result, gaps, _repo_meta.get("tree_sha"), repo_text_hashes)
+        _finish_repo_coverage(
+            result, gaps, _repo_meta.get("tree_sha"), repo_text_hashes,
+            tree_paths=[str(it.get("path")) for it in
+                        [*tree, *(_repo_meta.get("oversized") or [])]
+                        if isinstance(it, dict) and it.get("path")],
+            texts=repo_texts)
 
         # Dedupe before scoring: a repo scan grades BOTH the repo tree and the (same)
         # published artifact source, so an identical detection at the same site was

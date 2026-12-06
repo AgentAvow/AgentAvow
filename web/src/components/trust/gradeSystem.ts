@@ -408,6 +408,47 @@ function stripMalPrefix(name: unknown): string {
 const isRemoteMcp = (data: Obj): boolean =>
   asObj(data.coverage).surface === 'mcp' || asObj(data.surface_detail).surface === 'mcp'
 
+/** A GitHub repo scan of a repo that is ONE Agent Skill, read in full, with nothing
+ * found at medium or above (Kenne, 2026-12-05): not thin coverage, like a skill checked
+ * on its own. Strict: any missing or odd field reads false. Byte-for-byte twin of
+ * `single_skill_repo_read_in_full` in src/scanner/verdict.py. */
+export function singleSkillRepoReadInFull(input: unknown): boolean {
+  if (!isObj(input)) return false
+  const data = input
+  const cov = data.coverage
+  if (!isObj(cov) || cov.surface !== 'github') return false
+  const sd = data.surface_detail
+  if (isObj(sd) && sd.surface !== undefined && sd.surface !== null && sd.surface !== 'github') return false
+  const lay = cov.skill_repo
+  if (!isObj(lay)) return false
+  const md = lay.skill_md
+  if (typeof md !== 'string' || !md) return false
+  if (!(isInt(lay.skill_mds) && lay.skill_mds === 1) || !(isInt(lay.files_read_outside) && lay.files_read_outside === 0)
+    || !(isInt(lay.skill_files_unread) && lay.skill_files_unread === 0)) return false
+  const digests = data.tool_digests
+  if (!isObj(digests) || !Object.prototype.hasOwnProperty.call(digests, md)) return false
+  if (Object.keys(digests).some((k) => k !== md && k.toLowerCase().endsWith('skill.md'))) return false
+  const meta = data.metadata
+  if (!isObj(meta)) return false
+  const files = meta.files_scanned
+  if (!isInt(files) || files < 1 || !(isInt(meta.total_scannable_files) && meta.total_scannable_files === files)) return false
+  if (meta.sampled !== false) return false
+  const gaps = data.coverage_gaps
+  if (gaps !== undefined && gaps !== null && !(isObj(gaps) && Object.keys(gaps).length === 0)) return false
+  const findings = data.findings
+  if (!isObj(findings)) return false
+  for (const k of ['critical', 'critical_all', 'high', 'high_all', 'medium']) {
+    if (k in findings && !(isInt(findings[k]) && findings[k] === 0)) return false
+  }
+  const items = findings.items
+  if (items !== undefined && items !== null && !Array.isArray(items)) return false
+  for (const i of (Array.isArray(items) ? items : [])) {
+    if (!isObj(i)) return false
+    if (['critical', 'high', 'medium'].includes(String(i.severity || '').toLowerCase()) && i.kind !== 'capability') return false
+  }
+  return true
+}
+
 const isMaliciousItem = (i: Obj) => i.kind !== 'capability' && String(i.name ?? '').toLowerCase().includes('malicious')
 
 function isBlockingItem(i: Obj): boolean {
@@ -801,11 +842,14 @@ export function decide(input: unknown, opts: { reviewHighDeps?: boolean } = {}):
   const remoteMcp = isRemoteMcp(data)
   // An Agent Skill (surface `openclaw`) is read in full: never thin coverage.
   const skill = asObj(data.coverage).surface === 'openclaw' || asObj(data.surface_detail).surface === 'openclaw'
+  // So is a GitHub repo that is one skill, read in full, with nothing found at medium
+  // or above (Kenne, 2026-12-05).
+  const skillRepo = !found && singleSkillRepoReadInFull(data)
   const docker = asObj(data.coverage).surface === 'docker' || asObj(data.surface_detail).surface === 'docker'
 
   // Too little code to check (0 <= files < 8) reads Review (Kenne, 2026-12-04). A live
   // MCP server, an A2A card and an x402 listing are not code scans: not thin coverage.
-  if (filesKnown && files >= 0 && files < THIN_COVERAGE_FILES && !(a2a || x402 || remoteMcp || skill)) {
+  if (filesKnown && files >= 0 && files < THIN_COVERAGE_FILES && !(a2a || x402 || remoteMcp || skill || skillRepo)) {
     if (files === 0 && docker) return done('review', THIN_REASON_IMAGE_CONFIG)
     return done('review', thinReason(files))
   }

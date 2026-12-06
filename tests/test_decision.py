@@ -47,6 +47,22 @@ def _scan(score=92, files=120, items=(), crit=None, high=None, **extra):
             "metadata": {"files_scanned": files}, **extra}
 
 
+def _skill_repo(score=82, files=2, items=(), skill_md="SKILL.md", layout=None, meta=None,
+                gaps=None, digests=None, **extra):
+    """A GitHub repo scan of a repo that is one Agent Skill (``coverage.skill_repo``),
+    read in full unless a field says otherwise."""
+    lay = {"skill_mds": 1, "skill_md": skill_md, "files_read_outside": 0,
+           "skill_files_unread": 0}
+    lay.update(layout or {})
+    data = _scan(score, files, items, **extra)
+    data["findings"].update({"critical": 0, "high": 0, "medium": 0})
+    data["metadata"].update({"total_scannable_files": files, "sampled": False, **(meta or {})})
+    data.setdefault("coverage", {"surface": "github", "skill_repo": lay})
+    data["tool_digests"] = digests if digests is not None else {skill_md: "sha256:x"}
+    data["coverage_gaps"] = gaps if gaps is not None else {}
+    return data
+
+
 def _bev(findings=(), **kw):
     return {"ran": True, "findings": list(findings), "attestation": {"jws": "x"}, **kw}
 
@@ -115,6 +131,57 @@ CASES = [
                                                       file_path="SKILL.md")], high=1,
                                            coverage={"surface": "openclaw"}),
      "review", True, "one high finding in instructions it gives agents: reads your SSH keys"),
+    # a GitHub repo that is one skill, read in full, with nothing found at medium or
+    # above, is not thin coverage either (Kenne, 2026-12-05)
+    ("thin_github_single_skill_root_stays_safe", _skill_repo(82, 2), "safe", True,
+     "nothing found in 2 files"),
+    ("thin_github_single_skill_nested_stays_safe",
+     _skill_repo(84, 3, [_f("low", "fs read", kind="capability")],
+                 skill_md="skills/audit/SKILL.md"),
+     "safe", True, "nothing found in 3 files"),
+    ("thin_github_single_skill_medium_is_review",
+     _skill_repo(80, 2, [_f("medium", "Weak hash")]), "review", True,
+     "too little code to check: 2 files read"),
+    ("thin_github_single_skill_medium_count_is_review",
+     {**_skill_repo(80, 2), "findings": {"items": [], "critical": 0, "high": 0,
+                                         "medium": 1}},
+     "review", True, "too little code to check: 2 files read"),
+    ("thin_github_skill_collection_is_review",
+     _skill_repo(82, 4, layout={"skill_mds": 2, "skill_md": None}), "review", True,
+     "too little code to check: 4 files read"),
+    ("thin_github_skill_plus_code_is_review",
+     _skill_repo(82, 4, skill_md="skills/a/SKILL.md", layout={"files_read_outside": 2}),
+     "review", True, "too little code to check: 4 files read"),
+    ("thin_github_skill_text_unread_is_review",
+     _skill_repo(82, 2, layout={"skill_files_unread": 3}), "review", True,
+     "too little code to check: 2 files read"),
+    ("thin_github_skill_md_not_read_is_review", _skill_repo(82, 2, digests={}),
+     "review", True, "too little code to check: 2 files read"),
+    ("thin_github_skill_second_skill_md_read_is_review",
+     _skill_repo(82, 2, digests={"SKILL.md": "a", "x/SKILL.md": "b"}),
+     "review", True, "too little code to check: 2 files read"),
+    ("thin_github_skill_sampled_is_review", _skill_repo(82, 2, meta={"sampled": True}),
+     "review", True, "too little code to check: 2 files read"),
+    ("thin_github_skill_selected_not_read_is_review",
+     _skill_repo(82, 2, meta={"total_scannable_files": 3}), "review", True,
+     "too little code to check: 2 files read"),
+    ("thin_github_skill_no_total_is_review",
+     _skill_repo(82, 2, meta={"total_scannable_files": None}), "review", True,
+     "too little code to check: 2 files read"),
+    ("thin_github_skill_any_gap_is_review",
+     _skill_repo(82, 2, gaps={"oversized_files": 1}), "review", True,
+     "too little code to check: 2 files read"),
+    ("thin_github_skill_package_surface_is_review",
+     _skill_repo(82, 2, coverage={"surface": "npm", "skill_repo": {
+         "skill_mds": 1, "skill_md": "SKILL.md", "files_read_outside": 0,
+         "skill_files_unread": 0}}),
+     "review", True, "too little code to check: 2 files read"),
+    ("thin_github_skill_no_layout_is_review",
+     _skill_repo(82, 2, coverage={"surface": "github"}), "review", True,
+     "too little code to check: 2 files read"),
+    ("thin_github_skill_odd_layout_is_review",
+     _skill_repo(82, 2, layout={"skill_files_unread": "0"}), "review", True,
+     "too little code to check: 2 files read"),
     # an image with no app files: only its config was read
     ("docker_config_only", _scan(80, 0, coverage={"surface": "docker"}), "review", True,
      "too little code to check: only the image config was read"),
