@@ -20,6 +20,7 @@ from src.catalog_growth import state as st
 from src.catalog_growth.__main__ import run_job
 from src.catalog_growth.http import Fetcher
 from src.catalog_growth.index import CatalogIndex, add_community, add_corpus
+from tests._sitemap_pages import pages_sitemap_text
 
 NOW = datetime(2026, 11, 12, 12, 0, tzinfo=timezone.utc)
 
@@ -566,7 +567,7 @@ def test_catalog_growth_never_touches_search_surfaces():
         assert word not in code
     # Tool pages are not in the sitemap at all today: a discovered tool cannot reach
     # search through it.
-    sitemap = (root / "web" / "public" / "sitemap.xml").read_text()
+    sitemap = pages_sitemap_text()
     locs = [loc for loc in sitemap.split("<loc>")[1:]]
     assert not [x for x in locs if "/check/" in x.split("</loc>")[0]]
 

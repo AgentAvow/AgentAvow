@@ -22,9 +22,12 @@ def test_offer_sits_directly_under_the_answer_on_every_result():
     body = page[page.index("export function ResultPage("):]
     answer = body.index("<AnswerCard ")
     offer = body.index("<InstallOffer ")
-    # Nothing but a comment between the answer card and the offer.
+    # Nothing but a comment between the answer card and the offer, except the one slot
+    # that belongs to the answer itself: a skill collection's other answer
+    # (``afterAnswer``, PR #560), which reads as part of the answer and must sit right
+    # under it. It renders nothing on every other result.
     between = body[body.index("\n", answer) + 1: offer]
-    assert re.fullmatch(r"\s*\{/\*[^*]*\*/\}\s*", between), between
+    assert re.fullmatch(r"\s*(\{props\.afterAnswer\}\s*)?\{/\*[^*]*\*/\}\s*", between), between
     # The chooser further down stays.
     assert body.index("<NextSteps ") > offer
     assert "<AgentAvowChooser " in page

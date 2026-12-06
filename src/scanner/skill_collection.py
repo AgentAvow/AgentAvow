@@ -103,6 +103,8 @@ def build_collection_result(repo_id: str, graded: list[tuple[str, object]], tota
             "metadata": {"files_scanned": r.files_scanned},
             # A skill whose linked file could not be read reads Review (verdict.py).
             "coverage_gaps": getattr(r, "coverage_gaps", None) or {},
+            # A skill is read in full: its file count is never thin coverage.
+            "coverage": getattr(r, "coverage", None) or {"surface": "openclaw"},
         })
         skills.append({
             "path": skill_dir(md),

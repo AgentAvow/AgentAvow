@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.corpus.run_static_corpus import THIN_REASONS
+from scripts.corpus.run_static_corpus import THIN_REASON_PREFIX
 from src.scanner.artifact_fetch import ArtifactFetchResult, _make_file
 from src.scanner.artifact_scan import scan_artifact_files
 from src.scanner.scan import (
@@ -145,9 +145,13 @@ def test_no_known_good_package_is_do_not_connect_in_the_snapshot():
         exp = _CORPUS_MANIFEST.get(pid, {}).get("expect")
         if exp:
             assert r["label"] == exp, (pid, r["label"], exp)
-        # Thin coverage reads safe with its reason (decided 2026-10-08, #19), never review.
-        if r.get("reason") in THIN_REASONS:
-            assert r["label"] == "safe", pid
+        # Thin coverage (fewer than 8 files read) reads review with its reason (Kenne,
+        # 2026-12-04), and never safe.
+        files = r.get("files_scanned")
+        if str(r.get("reason") or "").startswith(THIN_REASON_PREFIX):
+            assert r["label"] == "review", pid
+        if isinstance(files, int) and files < 8:
+            assert r.get("label") != "safe", pid
 
 
 @pytest.mark.parametrize("pid", _SUBSET)

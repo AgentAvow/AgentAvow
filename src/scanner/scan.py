@@ -665,6 +665,10 @@ async def _fetch_repo_tree(
             body = resp.json()
             if meta_out is not None and isinstance(body.get("sha"), str):
                 meta_out["tree_sha"] = body["sha"]
+            if meta_out is not None:
+                meta_out["submodules"] = sum(
+                    1 for it in body.get("tree", []) or []
+                    if isinstance(it, dict) and it.get("type") == "commit")
             return (
                 _tree_blobs(body.get("tree", []), _oversized),
                 bool(body.get("truncated")),
@@ -9339,6 +9343,7 @@ async def _removed_version_answer(result: ScanResult, eco: str, surface: str, na
     vulns = await ih.fetch_osv_vulns(surface, name) or []
     osv_eco = ih._OSV_ECOSYSTEM.get(eco)
     exact = ih.exact_version_incidents(vulns, version, osv_eco, name)
+    exact += [i for i in ih.all_version_incidents(vulns, osv_eco, name) if i not in exact]
     existed = (bool(probe.get("published_before"))
                or ih.any_record_lists_version(vulns, version, osv_eco, name))
     inc = ih.summarize_incidents(vulns, version, osv_eco, name)
@@ -9367,6 +9372,64 @@ async def _removed_version_answer(result: ScanResult, eco: str, surface: str, na
     result.files_scanned = 0
     result.total_scannable_files = 0
     result.artifact_scan = {"version": version, "removed_from_registry": True}
+    result.coverage_gaps = {**(result.coverage_gaps or {}), "version_removed": True}
+    result.trust_score = _calculate_trust_score(result)
+    result.category_scores = _calculate_category_scores(result)
+    result.certified = False
+    return True
+
+
+REMOVED_PACKAGE_NAME = ("Removed from the registry, and a malware record covers every "
+                        "version of it")
+REMOVED_PACKAGE_VERSION_NAME = ("Removed from the registry, and a malware record covers "
+                                "this version")
+
+
+async def _removed_package_answer(result: ScanResult, eco: str, surface: str, name: str,
+                                  version: str | None) -> bool:
+    """Fill ``result`` for a package the registry no longer serves at all (a malware
+    takedown) when a compromise record (an OSV MAL- / CWE-506 GHSA, or our own
+    known-malicious list) covers it: a critical finding citing it, so the answer is Do not
+    connect instead of "not found". With a version, the record must list that version or
+    cover every version; without one, only a record covering every version counts.
+    True when it answered; otherwise the caller keeps the not-found error."""
+    from src.scanner import incident_history as ih
+    from src.scanner.artifact_fetch import package_gone
+
+    if not await package_gone(eco, name):
+        return False
+    vulns = await ih.fetch_osv_vulns(surface, name) or []
+    osv_eco = ih._OSV_ECOSYSTEM.get(eco)
+    every = ih.all_version_incidents(vulns, osv_eco, name)
+    if version:
+        ids = ih.exact_version_incidents(vulns, version, osv_eco, name)
+        ids += [i for i in every if i not in ids]
+        what = REMOVED_PACKAGE_VERSION_NAME
+    else:
+        # No version asked: only a record that covers every version answers, never one
+        # a fixed release closes.
+        ids = every
+        what = REMOVED_PACKAGE_NAME
+    if not ids:
+        return False
+    shown = ", ".join(ids[:3])
+    coord = f"{name}@{version}" if version else name
+    result.findings = [Finding(
+        category="known_vulnerability",
+        name=f"{what} ({shown})",
+        severity="critical", file_path="registry metadata", line_number=0,
+        snippet=f"{coord}: no longer served by the registry; listed in {shown}"[:300],
+        remediation=("Remove this package from your dependencies and lockfiles. Rotate any "
+                     "credentials a machine that installed it could reach."))]
+    inc = ih.summarize_incidents(vulns, version, osv_eco, name)
+    # Every version is gone and a compromise record names the package (and the version,
+    # when one was asked for): the package itself is the known-malicious one.
+    inc["current_version_affected"] = True
+    result.incident_history = inc
+    result.files_scanned = 0
+    result.total_scannable_files = 0
+    result.artifact_scan = {"version": version, "removed_from_registry": True,
+                            "package_removed": True}
     result.coverage_gaps = {**(result.coverage_gaps or {}), "version_removed": True}
     result.trust_score = _calculate_trust_score(result)
     result.category_scores = _calculate_category_scores(result)
@@ -9476,6 +9539,15 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
                 except Exception:  # noqa: BLE001 — fail-open: keep the plain error
                     logger.debug("removed-version answer failed for %s:%s@%s",
                                  eco, name, version, exc_info=True)
+        # A package the registry removed entirely after a reported compromise answers
+        # Do not connect, not "not found".
+        if eco in ("npm", "pypi") and str(exc).startswith("not found: "):
+            try:
+                if await _removed_package_answer(result, eco, surface, name, version):
+                    return result
+            except Exception:  # noqa: BLE001 — fail-open: keep the plain error
+                logger.debug("removed-package answer failed for %s:%s", eco, name,
+                             exc_info=True)
         result.error = str(exc)
         return result
     except Exception as exc:  # noqa: BLE001 — fail-open is mandatory
@@ -9525,7 +9597,8 @@ async def scan_package(surface: str, name: str, version: str | None = None) -> S
         from src.scanner.incident_history import fetch_incident_history
         _ver = (result.artifact_scan or {}).get("version") or version
         result.incident_history = await fetch_incident_history(surface, name, _ver)
-        _osv_checked = (result.incident_history or {}).get("checked") is True
+        _osv_checked = ((result.incident_history or {}).get("checked") is True
+                        and not (result.incident_history or {}).get("osv_failed"))
         result.findings = result.findings + _own_advisory_findings(
             name, _ver, (result.incident_history or {}).get("advisories") or [])
     except Exception:
@@ -10306,6 +10379,72 @@ def _skill_extensionless(base: str) -> bool:
     return bool(base) and "." not in base and base not in _SKILL_DOC_NAMES
 
 
+_SKILL_SCRIPT_EXT = (".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".ps1")
+_SKILL_HOOK_NAMES = ("hooks.json", "plugin.json", ".mcp.json")
+
+
+def skill_member(p: str, skill_md_path: str, skill_dir: str) -> bool:
+    """Whether a tree file is one the skill scan reads as part of the skill in its
+    folder: markdown, a script, a hook manifest or an extensionless file."""
+    if skill_dir and not (p == skill_md_path or p.startswith(skill_dir + "/")):
+        return False
+    base = p.rsplit("/", 1)[-1].lower()
+    return ((p.lower().endswith((".md",) + _SKILL_SCRIPT_EXT)) or base in _SKILL_HOOK_NAMES
+            or _skill_extensionless(base))
+
+
+# The signed read rule a repo holding one Agent Skill adds to ``coverage.selection``.
+REPO_SKILL_SELECTION_RULE = (
+    f"one Agent Skill: SKILL.md, the files it links and the markdown, scripts, hook "
+    f"manifests and extensionless files in its folder, first {_SKILL_MAX_FILES} by "
+    f"link order then path")
+
+_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
+
+
+def single_skill_members(blobs: list[str], md: str, md_text: str) -> tuple[list[str], list[str]]:
+    """The files the skill scan (``_grade_skill_at``) takes as part of the skill whose
+    SKILL.md is ``md``: (``wanted``, ``referenced``), referenced files first, SKILL.md
+    itself not included. The first ``_SKILL_MAX_FILES`` are read."""
+    folder = md.rsplit("/", 1)[0] if "/" in md else ""
+    referenced = _extract_skill_refs(md_text, folder, blobs)
+    in_dir = [p for p in blobs if p != md and skill_member(p, md, folder)]
+    return list(dict.fromkeys(referenced + in_dir)), referenced
+
+
+def merge_skill_findings(existing: list, new: list, repo_scanned: set[str] | None = None,
+                         allowlist: set[tuple[str, str]] | None = None) -> list:
+    """``existing`` (the repo pass) plus the skill pass's ``new`` findings.
+
+    * A finding the global allowlist suppresses is dropped, as the repo pass drops it.
+    * In a file the repo pass already scanned with the shared engine, a finding of the
+      same file, category, name and kind is already counted, whatever its line (the
+      skill pass grades SKILL.md's description on its own, so its line differs).
+    * Otherwise one per (file, line, category, name, kind); a duplicate keeps the more
+      severe. ``kind`` is in the key, so a capability never replaces a defect."""
+    def kind(f) -> str:
+        return str(getattr(f, "kind", "") or "")
+
+    out = list(existing)
+    index = {(f.file_path, f.line_number, f.category, f.name, kind(f)): i
+             for i, f in enumerate(out)}
+    seen = {(f.file_path, f.category, f.name, kind(f)) for f in out}
+    scanned = repo_scanned or set()
+    for f in new:
+        if allowlist and _is_allowlisted(f.file_path, f.name, allowlist):
+            continue
+        if f.file_path in scanned and (f.file_path, f.category, f.name, kind(f)) in seen:
+            continue
+        key = (f.file_path, f.line_number, f.category, f.name, kind(f))
+        i = index.get(key)
+        if i is None:
+            index[key] = len(out)
+            out.append(f)
+        elif _SEV_RANK.get(f.severity, 0) > _SEV_RANK.get(out[i].severity, 0):
+            out[i] = f
+    return out
+
+
 async def _grade_skill_at(
     owner: str, repo: str, token: str | None, ref: str | None, blobs: list[str],
     skill_md_path: str, tree_info: dict | None = None,
@@ -10322,15 +10461,8 @@ async def _grade_skill_at(
     result = ScanResult(repo=f"skill:{owner}/{repo}", stars=0, description="", framework="")
     try:
         skill_dir = skill_md_path.rsplit("/", 1)[0] if "/" in skill_md_path else ""
-        script_ext = (".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".ps1")
-        hook_names = ("hooks.json", "plugin.json", ".mcp.json")
-
         def _in_skill(p: str) -> bool:
-            if skill_dir and not (p == skill_md_path or p.startswith(skill_dir + "/")):
-                return False
-            base = p.rsplit("/", 1)[-1].lower()
-            return ((p.lower().endswith((".md",) + script_ext)) or base in hook_names
-                    or _skill_extensionless(base))
+            return skill_member(p, skill_md_path, skill_dir)
 
         # Fetch SKILL.md FIRST so we can follow its references (progressive
         # disclosure): a deep referenced file is exactly where injection hides.
@@ -10585,11 +10717,148 @@ def files_read_digest(text_hashes: dict[str, str]) -> str | None:
     return "sha256:" + h.hexdigest()
 
 
+# Repo housekeeping a GitHub single-skill repo may hold beside the skill without it
+# counting as other code or as an unread part of the skill (unless SKILL.md links it):
+# README / LICENSE / CHANGELOG-type files at the top of the repo or of the skill's
+# folder, anything under the root ``.github/`` folder, and raster images. Everything
+# else in the tree, read or not, counts (an ALLOWLIST: a binary, a file in a skipped
+# folder, an extensionless tool, a C source all count).
+_SKILL_REPO_DOC_STEMS = _SKILL_DOC_NAMES | frozenset({
+    "contributing", "code_of_conduct", "security", "changes", "history", "privacy",
+    "terms", ".gitignore", ".gitattributes", ".editorconfig"})
+_SKILL_REPO_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico"})
+# A path-like token in SKILL.md: has a slash or a dot (``scripts/run``, ``../tools/x.c``,
+# ``ref.md``); kept only when it names a file in the tree.
+_SKILL_REPO_REF_RE = re.compile(r"(?<![\w/.:-])((?:\.{1,2}/|/)?[\w.-]*[\w-](?:/[\w.-]+)*)")
+
+
+_SKILL_REPO_DOC_EXTS = frozenset({"", ".md", ".txt", ".rst"})
+# Repo-maintenance paths under the root ``.github/`` folder (lower-case prefixes / names).
+_SKILL_REPO_GITHUB_DIRS = (".github/workflows/", ".github/issue_template/",
+                           ".github/pull_request_template/")
+_SKILL_REPO_GITHUB_FILES = frozenset({
+    ".github/funding.yml", ".github/funding.yaml", ".github/codeowners",
+    ".github/dependabot.yml", ".github/dependabot.yaml",
+    ".github/pull_request_template.md", ".github/pull_request_template.txt"})
+
+
+def _skill_repo_housekeeping(path: str, folder: str, mode: str = "") -> bool:
+    """Repo housekeeping beside a GitHub repo's one skill (see ``repo_skill_layout``).
+    In a nested skill's folder only its README/LICENSE-type files and images; for the
+    rest of the repo (or a skill at the root), README/LICENSE-type files at the top,
+    repo-maintenance files under ``.github/`` (YAML or markdown in workflows/ and the
+    issue / PR templates), and, for a root skill, images. An executable or a symlink is
+    never housekeeping."""
+    if mode in ("100755", "120000"):
+        return False
+    low = path.lower()
+    base = low.rsplit("/", 1)[-1]
+    ext = posixpath.splitext(base)[1]
+    stem = base if base.startswith(".") else base.split(".", 1)[0]
+    doc = stem in _SKILL_REPO_DOC_STEMS and ext in _SKILL_REPO_DOC_EXTS
+    image = ext in _SKILL_REPO_IMAGE_EXTS
+    if folder and path.startswith(folder + "/"):
+        return image or (doc and "/" not in path[len(folder) + 1:])
+    if not folder and image:
+        return True
+    if low in _SKILL_REPO_GITHUB_FILES or (
+            low.startswith(_SKILL_REPO_GITHUB_DIRS) and ext in (".yml", ".yaml", ".md")):
+        return True
+    return doc and "/" not in path
+
+
+def _skill_repo_refs(text: str, folder: str, tree: set[str]) -> set[str]:
+    """Every tree file SKILL.md names by path: markdown links, inline paths, any
+    extension or none, resolved against the skill's folder and the repo root."""
+    out: set[str] = set()
+    for m in _SKILL_REPO_REF_RE.finditer(text or ""):
+        raw = m.group(1)
+        if "/" not in raw and "." not in raw:
+            continue
+        raw = raw.lstrip("/")
+        for c in ([posixpath.normpath(f"{folder}/{raw}")] if folder else []) + [
+                posixpath.normpath(raw)]:
+            if c in tree:
+                out.add(c)
+    return out
+
+
+def repo_skill_layout(
+    tree_items: list, read_paths: set[str] | list[str], texts: dict[str, str],
+    owner_excludes: int = 0, submodules: int = 0, skill_graded: set[str] | None = None,
+) -> dict | None:
+    """``coverage.skill_repo`` for a GitHub repo scan: whether the repo is ONE Agent
+    Skill and whether the repo scan read all of it. None when the tree holds no SKILL.md.
+
+    ``tree_items`` is the whole listed tree (dicts with ``path`` and git ``mode``,
+    over-cap blobs included), ``read_paths`` the files the scan read and ``texts``
+    their contents. Recorded:
+
+    * ``skill_mds``: every path ending in ``skill.md``, wherever it sits;
+    * with exactly one, also ``skill_md`` (its path) and:
+      ``files_outside``: files outside the skill's folder, read or not, other than
+      repo housekeeping (``_skill_repo_housekeeping``);
+      ``skill_files_unread``: files of the skill not read: every file in its folder
+      other than housekeeping, and every tree file SKILL.md names, wherever it sits;
+      ``symlinks``: symlinks anywhere in the tree (what one points at is not read);
+      ``submodules``: submodules (their code is not in the tree);
+      ``owner_excludes``: paths the repo's own scan config excludes from the scan;
+      ``skill_ungraded``: SKILL.md and the skill-scan members of the skill
+      (``single_skill_members``) that the repo scan's skill pass did not grade
+      (``skill_graded``: the files ``analyze_skill`` graded; None when it did not run).
+
+    An empty ``.gitkeep`` holds nothing to read and is not counted.
+
+    Pure; ``verdict.single_skill_repo_read_in_full`` reads the result."""
+    from src.scanner.skill_collection import skill_dir
+
+    items = [it for it in tree_items or [] if isinstance(it, dict) and it.get("path")]
+    paths = list(dict.fromkeys(str(it["path"]) for it in items))
+    modes = {str(it["path"]): str(it.get("mode") or "") for it in items}
+    empty = {str(it["path"]) for it in items
+             if it.get("size") == 0 and modes[str(it["path"])] == "100644"
+             and str(it["path"]).lower().rsplit("/", 1)[-1] == ".gitkeep"}
+    mds = [p for p in paths if p.lower().endswith("skill.md")]
+    if not mds:
+        return None
+    out: dict = {"skill_mds": len(mds)}
+    if len(mds) != 1:
+        return out
+    md = mds[0]
+    folder = skill_dir(md)
+    read = set(read_paths)
+    tree = set(paths)
+
+    def in_folder(p: str) -> bool:
+        return not folder or p.startswith(folder + "/")
+
+    md_text = texts.get(md) or ""
+    refs = _skill_repo_refs(md_text, folder, tree) - empty
+    part = {md} | refs | {p for p in paths if in_folder(p) and p not in empty
+                          and not _skill_repo_housekeeping(p, folder, modes[p])}
+    out["skill_md"] = md
+    out["files_outside"] = sum(1 for p in paths if not in_folder(p) and p not in empty
+                               and not _skill_repo_housekeeping(p, folder, modes[p]))
+    out["skill_files_unread"] = sum(1 for p in part if p not in read)
+    members = {md} | set(single_skill_members(
+        [p for p in paths if p in tree], md, md_text)[0])
+    graded = skill_graded or set()
+    out["skill_ungraded"] = sum(1 for p in members if p not in graded and p not in empty)
+    out["symlinks"] = sum(1 for it in items if str(it.get("mode") or "") == "120000")
+    out["submodules"] = int(submodules)
+    out["owner_excludes"] = int(owner_excludes)
+    return out
+
+
 def _finish_repo_coverage(
     result: ScanResult, gaps: dict, tree_sha: str | None, text_hashes: dict[str, str],
+    tree_items: list | None = None, texts: dict[str, str] | None = None,
+    owner_excludes: int = 0, submodules: int = 0, skill_graded: set[str] | None = None,
 ) -> None:
     """Fold the repo scan's coverage gaps + read scope into the result. Disclosure only:
-    nothing here touches the score, ``sampled`` or the Certified checks."""
+    nothing here touches the score, ``sampled`` or the Certified checks. With
+    ``tree_items`` (the whole listed tree), a repo holding a SKILL.md also gets
+    ``coverage.skill_repo`` (``repo_skill_layout``), which ``decide()`` reads."""
     dep_unread = gaps.pop("_dep_unread", None) or set()
     if dep_unread:
         gaps["dependency_files_unread"] = len(dep_unread)
@@ -10609,6 +10878,15 @@ def _finish_repo_coverage(
     digest = files_read_digest(text_hashes)
     if digest:
         result.coverage["files_read_digest"] = digest
+    if tree_items is not None:
+        layout = repo_skill_layout(tree_items, set(text_hashes), texts or {},
+                                   owner_excludes=owner_excludes, submodules=submodules,
+                                   skill_graded=skill_graded)
+        if layout is not None:
+            result.coverage["skill_repo"] = layout
+        if skill_graded is not None:
+            result.coverage["selection"] = (
+                f"{result.coverage['selection']}; {REPO_SKILL_SELECTION_RULE}")
 
 
 async def scan_repo(
@@ -10931,6 +11209,87 @@ async def scan_repo(
             gaps["fetch_failed"] = fetch_failed
         if scan_errors:
             gaps["scan_errors"] = scan_errors
+        # A small repo that holds exactly one Agent Skill and nothing else (fewer than
+        # 8 files read, so it would read "too little code to check"; one path ending
+        # ``skill.md``, read; no file outside the skill's folder but repo housekeeping;
+        # no symlink, submodule or scan exclusion): grade that skill as the skill scan
+        # does, so the thin-coverage exemption can hold
+        # (``verdict.single_skill_repo_read_in_full``). Read the files the skill scan
+        # takes as part of it that this pass did not select, run ``analyze_skill`` over
+        # SKILL.md and every member read (scripts included) and merge its findings.
+        # Deliberately limited to these candidates: a repo with 8 or more files read, or
+        # one that cannot be exempt, is scanned exactly as before (no skill pass, no
+        # ``coverage.skill_repo``). Whether larger repos should get the skill checks is
+        # an open product question.
+        from src.scanner.verdict import THIN_COVERAGE_FILES
+
+        skill_graded: set[str] | None = None
+        skill_candidate = result.files_scanned < THIN_COVERAGE_FILES
+        _skill_items = [*tree, *(_repo_meta.get("oversized") or [])]
+        _tree_paths = [str(it.get("path")) for it in tree
+                       if isinstance(it, dict) and it.get("path")]
+        _pre = repo_skill_layout(_skill_items, set(repo_text_hashes), repo_texts,
+                                 owner_excludes=len(user_excludes),
+                                 submodules=int(_repo_meta.get("submodules") or 0),
+                                 ) if skill_candidate else None
+        if (_pre is not None and _pre.get("skill_mds") == 1
+                and _pre.get("skill_md") in repo_texts
+                and all(_pre.get(k) == 0 for k in ("files_outside", "symlinks",
+                                                   "submodules", "owner_excludes"))):
+            from src.scanner.skill_scan import analyze_skill
+
+            _md = str(_pre["skill_md"])
+            _repo_scanned = set(repo_texts)
+            _wanted, _refs = single_skill_members(_tree_paths, _md, repo_texts[_md])
+            _selected = {it["path"] for it in scan_files}
+            _todo = [p for p in _wanted[:_SKILL_MAX_FILES]
+                     if p not in repo_texts and p not in _selected]
+
+            async def _fetch_extra(path: str) -> tuple[str, str | None]:
+                try:
+                    async with sem:
+                        return path, await asyncio.wait_for(
+                            _fetch_file_content(owner, repo, path, token, ref=ref),
+                            timeout=per_file_timeout)
+                except (asyncio.TimeoutError, Exception):
+                    return path, None
+
+            _unread: set[str] = {p for p in _wanted[:_SKILL_MAX_FILES]
+                                 if p in _selected and p not in repo_texts}
+            for path, text in await asyncio.gather(*(_fetch_extra(p) for p in _todo)):
+                if text is None:
+                    gaps["fetch_failed"] = int(gaps.get("fetch_failed") or 0) + 1
+                    _unread.add(path)
+                    continue
+                repo_texts[path] = text
+                repo_text_hashes[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                result.files_scanned += 1
+                result.total_scannable_files += 1
+            _past = _wanted[_SKILL_MAX_FILES:]
+            if _past:
+                # The skill scan's limit (SKILL.md + _SKILL_MAX_FILES), as the skill:
+                # route names it; the repo's own cap cannot apply under 8 files read.
+                gaps["over_file_cap"] = len(_past)
+                gaps["file_cap"] = _SKILL_MAX_FILES + 1
+            _n_refs = sum(1 for p in _refs if p in _unread or p in _past)
+            if _n_refs:
+                gaps["skill_refs_unread"] = int(gaps.get("skill_refs_unread") or 0) + _n_refs
+            _files = {_md: repo_texts[_md], **{p: repo_texts[p] for p in
+                                               _wanted[:_SKILL_MAX_FILES] if p in repo_texts}}
+            try:
+                _skill = analyze_skill(_files, skill_md_path=_md)
+            except Exception:  # noqa: BLE001 — fail-open: nothing graded, no exemption
+                logger.warning("scan_repo: skill pass failed for %s/%s", owner, repo,
+                               exc_info=True)
+                skill_graded = set()
+            else:
+                result.findings = merge_skill_findings(
+                    result.findings, _skill.findings, repo_scanned=_repo_scanned,
+                    allowlist=allowlist)
+                for _k, _v in (_skill.coverage_gaps or {}).items():
+                    gaps[_k] = (int(gaps.get(_k) or 0) + int(_v)
+                                if isinstance(_v, int) and not isinstance(_v, bool) else _v)
+                skill_graded = set(_files) - set(_skill.grading_failed)
         # Oversized source files: scan head + tail and disclose (see _scan_oversized_text).
         # Added before the cross-file restores below, so a finding lowered per file in a
         # window gets the same restore as one in a file read whole. (Passes that lower
@@ -11086,7 +11445,11 @@ async def scan_repo(
         # A "nothing found" answer covers only what was read: pin WHAT was read (the
         # git tree listed, the selection rule, a digest of the exact file texts read)
         # and record what was selected but not read, so silence never reads as clean.
-        _finish_repo_coverage(result, gaps, _repo_meta.get("tree_sha"), repo_text_hashes)
+        _finish_repo_coverage(
+            result, gaps, _repo_meta.get("tree_sha"), repo_text_hashes,
+            tree_items=_skill_items if skill_candidate else None,
+            texts=repo_texts, owner_excludes=len(user_excludes),
+            submodules=int(_repo_meta.get("submodules") or 0), skill_graded=skill_graded)
 
         # Dedupe before scoring: a repo scan grades BOTH the repo tree and the (same)
         # published artifact source, so an identical detection at the same site was

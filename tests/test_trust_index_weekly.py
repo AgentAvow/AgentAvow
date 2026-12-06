@@ -368,8 +368,11 @@ async def test_counted_decorator_skips_the_example_cards_reads_only(fake_redis):
 def test_page_keys_match_the_catalog():
     assert tool_checks.repo_key({"owner": "Acme", "repo": "Tool"}) == "/check/acme/tool"
     assert tool_checks.skill_key({"owner": "a", "repo": "b"}) == "/check/skill/a/b"
+    # one key per PyPI project (PEP 503), as the catalog's page path
     assert tool_checks.package_key({"surface": "python", "name": "Requests"}) == \
-        "/check/pkg/pypi/Requests"
+        "/check/pkg/pypi/requests"
+    assert tool_checks.package_key({"surface": "pypi", "name": "typing_extensions"}) == \
+        "/check/pkg/pypi/typing-extensions"
     assert tool_checks.mcp_key({"endpoint": "https://mcp.example.com/mcp?token=x"}) == \
         "/check/mcp?endpoint=https%3A%2F%2Fmcp.example.com%2Fmcp"
     row = _row("Acme/Tool", decision="safe")

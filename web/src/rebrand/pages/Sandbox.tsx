@@ -169,6 +169,14 @@ export default function RebrandSandbox() {
             token behind the scenes on your first run — it expires in 15 minutes and is rate-limited
             to 10 requests per minute. No email, no password, no account.
           </p>
+          <h2 className="mt-6 text-[16px] font-bold">What you can try here</h2>
+          <p className="mt-2 text-text-muted leading-relaxed">
+            Three read-only calls. Check a tool fetches the signed safety score for a known repo, the same result a
+            public caller gets. Browse catalog lists recently scanned tools across MCP servers, npm, PyPI, agent skills
+            and x402. Platform stats returns the aggregate scan numbers: how many tools were scanned and how many carry
+            findings. Each example shows its curl command, so you can copy it and make the same call from your own
+            terminal. When you&apos;re ready for more, the developer docs cover the full API.
+          </p>
         </div>
       </Reveal>
 

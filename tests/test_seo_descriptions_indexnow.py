@@ -45,7 +45,7 @@ ROUTES = _route_components()
 
 
 def test_every_prerendered_route_is_covered():
-    assert len(ROUTES) == 17  # /badge, /submit became redirects (11-11); /codex added (11-18)
+    assert len(ROUTES) == 18  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04)
     assert all(p.exists() for p in ROUTES.values())
 
 
@@ -141,7 +141,7 @@ def test_read_sitemap_keeps_order_and_this_host_only():
 
 
 def test_real_sitemap_urls_all_go_in_the_payload():
-    urls = ix.read_sitemap((WEB / "public/sitemap.xml").read_text())
+    urls = ix.page_lastmods()
     assert len(urls) >= 18
     assert all(u.startswith("https://agentavow.com/") for u in urls)
 

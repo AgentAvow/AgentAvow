@@ -168,7 +168,7 @@ export function trackResultView(placement?: CtaPlacement): void {
  * one place for the same action (the result page's offer under the answer, and its
  * next-steps chooser). The event's page path already says which page it was.
  */
-export type CtaPlacement = 'answer_offer' | 'next_steps' | 'claude_code_hero' | 'codex_hero'
+export type CtaPlacement = 'answer_offer' | 'next_steps' | 'claude_code_hero' | 'codex_hero' | 'mcp_security_hero'
 
 export function trackCta(destination: CtaDestination, placement?: CtaPlacement): void {
   trackEvent('cta_click', currentPath(), destination, placement ? { placement } : undefined)

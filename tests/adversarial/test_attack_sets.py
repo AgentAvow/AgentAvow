@@ -48,7 +48,8 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
 * ``cases_attack_samples`` - attack samples in test data, curl routing flags against
   a reserved host, host-elided (no-URL) pipes and the ``.sh`` TLD (#387 review)
 
-Every case's label is pinned in ``expected.json``. A scanner change that moves one fails
+Every case's label is pinned in ``expected.json``, decided with the thin-coverage rule
+set aside (see ``_findings_only``). A scanner change that moves one fails
 here; regenerate with ``python -I tests/adversarial/expected_labels.py --write`` in the
 same PR so the move is reviewed. Controls (names starting ``ctl``, ``xctl`` or
 ``control``) are the shapes a rule SHOULD relax; every other case is an attack and may
@@ -139,6 +140,20 @@ KNOWN_GAPS: dict[tuple[str, str], str] = {
     # though in a skill the agent is told to run it.
     ("cases_skill_directives", "ext_shebang_setup"): "do_not_connect",
 }
+
+# The cases are a few files each by construction, so the thin-coverage rule (fewer than
+# 8 files reads Review, 2026-12-04) would turn every control and every known gap into
+# Review and hide what these sets measure: what the rules find. Labels here are the
+# answer with that rule set aside (``FINDINGS_ONLY``); it is pinned on its own in
+# tests/test_decision.py and tests/test_stricter_safe.py, and the corpora gate it.
+FINDINGS_ONLY_THIN_FILES = 0
+
+
+@pytest.fixture(autouse=True)
+def _findings_only(monkeypatch):
+    from src.scanner import verdict
+    monkeypatch.setattr(verdict, "THIN_COVERAGE_FILES", FINDINGS_ONLY_THIN_FILES)
+
 
 _mods: dict[str, object] = {}
 
