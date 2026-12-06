@@ -900,7 +900,7 @@ def test_a_written_file_that_is_not_run_stays_text(hook, monkeypatch, capsys, cm
                 lambda *a, **k: None) == {}
 
 
-# More ways to run a file written in the same command (0.1.54): fed on stdin
+# More ways to run a file written in the same command (0.1.56): fed on stdin
 # (`sh < f`), the same path spelled another way (`$TMPDIR/f`, or a relative name after
 # `cd /tmp`), handed to `xargs sh` or `exec`, or run after one `cp` / `mv` hop.
 
