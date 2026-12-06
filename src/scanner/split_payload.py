@@ -14,6 +14,12 @@ Signal, within one function (or the module body):
     AND (a decoder, OR a shipped non-.py file, OR marshal / pickle)
     AND an exec-class sink.
 
+"Another package" means data that package DEFINES (``from y import BLOB``, ``y.BLOB``,
+``getattr(y, "BLOB")``) or its files and resources (``y.__file__`` / ``y.__path__``
+joins, ``importlib.resources``, ``pkgutil.get_data``). A value returned by a method on
+that package's objects (``sock.recv()``, ``client.get()``, ``resp.content``) or by its
+functions is computed at run time and is not an origin; other rules still see it.
+
 Any one alone is ordinary Python. Import aliases are resolved first (``from base64
 import b64decode as d``, ``import codecs as c``), and a call to a module-level function
 of the same file carries what that function returns (one level: a helper's summary never
@@ -94,6 +100,16 @@ _RESOURCE_MODS = {"importlib.resources", "resources", "importlib_resources", "pk
 _PATH_SINKS = {"runpy.run_path", "run_path"}
 _CODE_SINKS = {"exec", "eval", "types.FunctionType", "FunctionType", "builtins.exec",
                "builtins.eval"}
+# Methods that keep a value's other-package origin: they transform data or paths the
+# package defines or ships (str / bytes methods, pathlib and importlib.resources
+# traversal, file readers). Any other method called on something from another package
+# returns a value computed at run time (``sock.recv()``, ``client.get()``): no origin.
+_DATA_METHODS = {
+    "decode", "encode", "strip", "lstrip", "rstrip", "replace", "join", "split",
+    "splitlines", "format", "lower", "upper", "translate", "removeprefix",
+    "removesuffix", "hex", "joinpath", "with_name", "with_suffix", "resolve",
+    "absolute", "open", "read", "read_bytes", "read_text", "readlines",
+} | _READERS | _DECODERS
 _FILE_EXT_RE = re.compile(r"\.([A-Za-z0-9_]{1,8})$")
 # Data-file extensions a payload hides in. A closed list: a dotted module name
 # ("html.parser"), a native library ("libc.so.6", "x.dll") or a script for another
@@ -215,7 +231,29 @@ class _Analyzer:
             out |= self.taint(k.value)
         return out
 
-    def _call_taint(self, node: ast.Call) -> set[str]:  # noqa: C901
+    def _call_taint(self, node: ast.Call) -> set[str]:
+        """Taint of a call's value. A call made ON something from another package (its
+        function, class or object: ``sock.recv()``, ``client.get()``, ``y.load()``)
+        returns a value that package computed at run time, not one it defines, so the
+        other-package origin does not pass through it. Only the package's defined data
+        (``from y import BLOB``, ``y.BLOB``, ``getattr(y, "BLOB")``) and its files and
+        resources count; data and path methods on those (``.decode()``,
+        ``.joinpath()``, ``.read()``) keep it (#544 review, 12-06)."""
+        out = self._call_taint_inner(node)
+        if _XPKG not in out or (isinstance(node.func, ast.Name)
+                                and node.func.id in self.returns):
+            return out
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr in _DATA_METHODS:
+                return out
+            callee = self.taint(node.func.value)
+        else:
+            callee = self.taint(node.func)
+        if _XPKG in callee and _XPKG not in self._args_taint(node):
+            out = out - {_XPKG}
+        return out
+
+    def _call_taint_inner(self, node: ast.Call) -> set[str]:  # noqa: C901
         fname = self._name(node.func)
         last = fname.rsplit(".", 1)[-1] if fname else (
             node.func.attr if isinstance(node.func, ast.Attribute) else "")
@@ -238,6 +276,13 @@ class _Analyzer:
                     a0.values[0], ast.Constant) and str(a0.values[0].value).startswith("."):
                 return set()     # relative: the package's own submodule
             return args - {_BLOBNAME}
+        if fname == "getattr" and len(node.args) >= 2:
+            # getattr(y, "BLOB") is y.BLOB; getattr(y, name) is dynamic dispatch.
+            a1 = node.args[1]
+            base = self.taint(node.args[0])
+            if not (isinstance(a1, ast.Constant) and isinstance(a1.value, str)):
+                base.discard(_XPKG)
+            return base | self.taint(a1)
         if last in {"dumps", "dump"}:
             return {_ROUNDTRIP}
         if fname in _LOADERS:
