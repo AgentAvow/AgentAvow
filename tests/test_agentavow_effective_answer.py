@@ -219,7 +219,7 @@ def test_gate_denies_a_signed_safe_repo_whose_skill_is_do_not_connect(gate):
     assert reason.startswith(f"AgentAvow: Do not connect — {SKILL_WHY}.")
     # The repo's signed score is labelled as the repository's, never shown as the skill's.
     assert "MCP 'srv' scored 90/100" not in reason
-    assert "that answer is for a skill it holds; the repository's own score is 90/100" in reason
+    assert "that answer is for a skill it holds; its own score is 90/100" in reason
     assert "'ask' was not run." in reason and REPORT in reason
 
 
@@ -310,7 +310,7 @@ def test_install_check_uses_the_effective_answer_fresh_and_cached(tmp_path, monk
         assert hso["permissionDecision"] == "ask"
         msg = hso["permissionDecisionReason"]
         assert f"⛔ npm package 'skilly': Do not connect — {SKILL_WHY}" in msg
-        assert "the repository's own score is 90/100" in msg
+        assert "its own score is 90/100" in msg
         assert "AgentAvow 90/100" not in msg
     assert len(calls) == 1  # the second answer came from the signed cached grade
     stored = next(v for v in json.loads(pc.CACHE.read_text()).values()
@@ -379,7 +379,7 @@ def test_denied_memory_keeps_a_skill_deny_and_its_label(gate, tmp_path, monkeypa
     out = gate._remembered_deny("srv", "ask", {URL}, None)
     assert out[0] == "deny"
     assert out[1].startswith(f"AgentAvow: Do not connect — {SKILL_WHY}.")
-    assert "the repository's own score is 90/100" in out[1]
+    assert "its own score is 90/100" in out[1]
 
     # A later signed grade that is safe with no stricter effective answer clears it.
     later = _signed_cached("safe", "nothing found", 90, "verified")

@@ -1480,8 +1480,8 @@ def _deny_reason(name: str, tool: str, record: dict, extra: str = "",
     if record.get("decision_from_skills"):
         # The answer is a skill's (the unsigned effective answer); the signed score and
         # tier are the repository's own, so they are never shown as the skill's.
-        scored = (f"MCP '{name}': that answer is for a skill it holds; the repository's "
-                  f"own score is {record.get('score')}/100 (tier {tier}); ")
+        scored = (f"MCP '{name}': that answer is for a skill it holds; its own "
+                  f"score is {record.get('score')}/100 (tier {tier}); ")
     else:
         scored = f"MCP '{name}' scored {record.get('score')}/100 (tier {tier}); "
     # Never " · Certified" here: the mark only ever sits beside Safe to connect.

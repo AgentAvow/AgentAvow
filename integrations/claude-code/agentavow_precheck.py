@@ -1512,9 +1512,9 @@ def _why(r: dict) -> str:
 def _answer(r: dict) -> str:
     """'Review before you connect — one high finding: … · AgentAvow 85/100'. When the
     answer is a skill's (the effective answer), the score is labelled as the repository's
-    own: '… · the repository's own score is 90/100'."""
+    own: '… · its own score is 90/100'."""
     if r.get("decision_from_skills"):
-        return f"{_headline(r)}{_why(r)} · the repository's own score is {r.get('score')}/100"
+        return f"{_headline(r)}{_why(r)} · its own score is {r.get('score')}/100"
     return f"{_headline(r)}{_why(r)} · AgentAvow {r.get('score')}/100"
 
 
