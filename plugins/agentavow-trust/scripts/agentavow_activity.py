@@ -51,7 +51,7 @@ try:  # fail-open: a broken sibling must not print a traceback; main() then does
 except Exception:
     _redact = None
 
-__version__ = "0.1.47"
+__version__ = "0.1.55"
 
 ACTIVITY_DIR = pathlib.Path.home() / ".cache" / "agentavow" / "activity"
 

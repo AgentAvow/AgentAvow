@@ -1,4 +1,4 @@
-"""Tests for the activity log's recorder entry point and its hook wiring (plugin 0.1.47)."""
+"""Tests for the activity log's recorder entry point and its hook wiring (plugin 0.1.55)."""
 from __future__ import annotations
 
 import importlib.util
