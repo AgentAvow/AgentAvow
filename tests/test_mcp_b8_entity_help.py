@@ -111,7 +111,7 @@ async def test_entity_tool_non_404_error_still_raises_to_generic_handler(monkeyp
         )
 
     monkeypatch.setattr(mod, "_get", _get_500)
-    out = await mod._call_tool("verify_trust", {"entity_id": "x"})
+    out = await mod._call_tool("verify_trust", {"entity_id": "12345678-1234-5678-1234-567812345678"})
     text = _text_of(out)
     assert "No AgentAvow entity" not in text  # not the friendly path
     assert "error" in text.lower()

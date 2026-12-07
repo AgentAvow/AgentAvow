@@ -224,3 +224,212 @@ async def test_crash_logging_resumes_after_the_window(monkeypatch, bumps, caplog
     logs = [r.getMessage() for r in caplog.records if "crashed" in r.getMessage()]
     assert len(logs) == 2
     assert "mcp_streamable.py" in logs[0]  # the stack frames are there
+
+
+# --- diagnostics: per-status and per-tool splits, a failure log line -----------------
+
+def _status_err(code: int, detail=None):
+    async def _get(path, params=None):
+        req = httpx.Request("GET", "http://internal/api" + path)
+        body = {"json": {"detail": detail}} if detail is not None else {}
+        raise httpx.HTTPStatusError(
+            "status", request=req, response=httpx.Response(code, request=req, **body),
+        )
+    return _get
+
+
+def _text_of(out) -> str:
+    return out.content[0].text if hasattr(out, "content") else out[0].text
+
+
+@pytest.fixture
+def no_failure_log_window(monkeypatch):
+    monkeypatch.setattr(mod, "_last_failure_log", 0.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code,detail", [
+    (400, "Invalid repo name"),
+    (422, [{"loc": ["query", "wait"], "msg": "bad", "type": "x"}]),  # request validation
+])
+async def test_unusable_input_is_bad_input_not_an_upstream_error(monkeypatch, bumps, code, detail):
+    monkeypatch.setattr(mod, "_get", _status_err(code, detail))
+    out = await mod._call_tool("scan_repo", {"repo": "octo/hello"})
+    assert _reasons(bumps) == ["bad_input"]
+    assert bumps.count("mcp:result:error") == 1
+    text = _text_of(out)
+    assert "Check the name or coordinates" in text and "Try again shortly" not in text
+    if isinstance(detail, str):
+        assert detail in text
+    # not a failure: no status counter
+    assert not any(b.startswith("mcp:result:upstream_status:") for b in bumps)
+
+
+@pytest.mark.asyncio
+async def test_422_with_the_apis_one_line_detail_stays_not_gradable(monkeypatch, bumps):
+    monkeypatch.setattr(mod, "_get", _status_err(422, "endpoint did not answer"))
+    await mod._call_tool("scan_mcp_server", {"endpoint_url": "https://x.example/mcp"})
+    assert _reasons(bumps) == ["not_gradable"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detail,label", [
+    ("Scan rate limit exceeded — sign in for a higher limit, or retry shortly.", "429"),
+    ("AgentAvow is briefly at global fresh-scan capacity — retry shortly.", "429_global"),
+])
+async def test_rate_limit_counts_rate_limited_with_its_scope(monkeypatch, bumps, detail, label):
+    monkeypatch.setattr(mod, "_get", _status_err(429, detail))
+    out = await mod._call_tool("scan_package", {"registry": "npm", "name": "chalk"})
+    assert _reasons(bumps) == ["rate_limited"]
+    assert f"mcp:result:upstream_status:{label}" in bumps
+    assert f"mcp:result:upstream_status:{label}:other" in bumps
+    assert "(429)" in _text_of(out)  # the reply text is unchanged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code,label", [(500, "500"), (502, "502"), (418, "other")])
+async def test_upstream_errors_are_counted_by_bounded_status(monkeypatch, bumps, code, label):
+    monkeypatch.setattr(mod, "_get", _status_err(code, "x"))
+    await mod._call_tool("scan_repo", {"repo": "octo/hello"})
+    assert _reasons(bumps) == ["upstream_error"]
+    statuses = [b for b in bumps if b.startswith("mcp:result:upstream_status:")]
+    assert statuses == [f"mcp:result:upstream_status:{label}",
+                        f"mcp:result:upstream_status:{label}:other"]
+    assert set(s.split(":")[3] for s in statuses) <= set(mod.UPSTREAM_STATUS_LABELS)
+
+
+@pytest.mark.asyncio
+async def test_errors_are_split_by_tool(monkeypatch, bumps):
+    monkeypatch.setattr(mod, "_get", _status(404))
+    await mod._call_tool("scan_package", {"registry": "npm", "name": "nope"})
+    assert "mcp:result:error_tool:scan_package:not_found" in bumps
+    assert "mcp:result:error_tool:scan_package:not_found:other" in bumps
+
+
+@pytest.mark.asyncio
+async def test_tool_split_names_only_tools_we_serve(bumps):
+    token = mod._TOOL.set(SECRET)
+    try:
+        await mod._bump_error("timeout")
+    finally:
+        mod._TOOL.reset(token)
+    assert "mcp:result:error_tool:unlisted:timeout" in bumps
+    assert not any(SECRET in b for b in bumps)
+
+
+@pytest.mark.asyncio
+async def test_failure_log_names_tool_and_status_only_and_is_rate_limited(
+        monkeypatch, bumps, no_failure_log_window, caplog):
+    monkeypatch.setattr(mod, "_get", _status_err(502, f"Scan error: {SECRET} exploded"))
+    with caplog.at_level(logging.WARNING, logger=mod.logger.name):
+        for _ in range(3):
+            await mod._call_tool("scan_repo", {"repo": SECRET})
+    assert _reasons(bumps) == ["upstream_error"] * 3
+    logs = [r.getMessage() for r in caplog.records if "failed:" in r.getMessage()]
+    assert logs == ["mcp tool scan_repo failed: upstream_error (status 502)"]
+
+
+@pytest.mark.asyncio
+async def test_timeout_is_logged_and_still_scanning_is_not(
+        monkeypatch, bumps, no_failure_log_window, caplog):
+    async def _checking(path, params=None):
+        raise mod.ScanStillChecking("still checking", request=httpx.Request("GET", "http://i"))
+
+    monkeypatch.setattr(mod, "_get", _checking)
+    with caplog.at_level(logging.WARNING, logger=mod.logger.name):
+        await mod._call_tool("scan_repo", {"repo": "octo/hello"})
+    assert not [r for r in caplog.records if "failed:" in r.getMessage()]
+
+    async def _slow(path, params=None):
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(mod, "_get", _slow)
+    with caplog.at_level(logging.WARNING, logger=mod.logger.name):
+        await mod._call_tool("scan_repo", {"repo": "octo/hello"})
+    assert [r.getMessage() for r in caplog.records if "failed:" in r.getMessage()] == [
+        "mcp tool scan_repo failed: timeout (status -)"]
+
+
+# --- entity tools: a non-UUID id is an unknown id, not "not gradable" -----------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,args", [
+    ("verify_trust", {"entity_id": "octo/hello"}),
+    ("check_interaction_safety", {"target_entity_id": "Some Agent",
+                                  "interaction_type": "delegate"}),
+    ("get_trust_badge", {"entity_id": "not-a-uuid"}),
+])
+async def test_entity_tools_answer_a_non_uuid_like_an_unknown_id(monkeypatch, bumps, tool, args):
+    calls = []
+
+    async def _get(path, params=None):
+        calls.append(path)
+        raise AssertionError("the API is not called for a non-UUID id")
+
+    monkeypatch.setattr(mod, "_get", _get)
+    out = await mod._call_tool(tool, args)
+    assert calls == []
+    assert "No AgentAvow entity is registered" in _text_of(out)
+    assert "mcp:result:error" not in bumps  # like the 404 path: guidance, not an error
+
+
+@pytest.mark.asyncio
+async def test_entity_tools_still_call_the_api_for_a_uuid(monkeypatch, bumps):
+    async def _get(path, params=None):
+        return {"score": 0.5}
+
+    monkeypatch.setattr(mod, "_get", _get)
+    out = await mod._call_tool(
+        "verify_trust", {"entity_id": "12345678-1234-5678-1234-567812345678"})
+    assert "50/100" in _text_of(out)
+
+
+# --- the name lookup is bounded --------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_slow_name_lookup_gives_up_within_its_budget(monkeypatch):
+    import asyncio
+
+    async def _slow(path, params=None):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(mod, "_get", _slow)
+    monkeypatch.setattr(mod, "_NAME_LOOKUP_TIMEOUT_S", 0.05)
+    assert await mod._resolve_mcp_name("DeepWiki") == (None, [])
+
+
+# --- dashboard: failures vs "can't answer that" --------------------------------------
+
+@pytest.mark.asyncio
+async def test_dashboard_failures_sum_only_failure_reasons(monkeypatch):
+    import src.api.metrics_dashboard_router as md
+
+    counts = {
+        "mcp:result:error_reason:not_gradable": 25,
+        "mcp:result:error_reason:bad_input": 3,
+        "mcp:result:error_reason:timeout": 4,
+        "mcp:result:error_reason:upstream_error": 9,
+        "mcp:result:error_reason:rate_limited": 2,
+        "mcp:result:error_reason:timeout:claude-code": 3,
+        "mcp:result:error_reason:not_found:claude-code": 7,
+        "mcp:result:error_tool:scan_repo:upstream_error": 9,
+        "mcp:result:upstream_status:502": 6,
+        "mcp:result:upstream_status:other": 3,
+    }
+
+    async def _read(name, day_strs):
+        return {"d": counts.get(name, 0)}
+
+    monkeypatch.setattr(md, "_read_daily_counter", _read)
+    out = await md._mcp_error_detail(["d"], ["claude", "claude-code"])
+    assert out["failures_window"] == 4 + 9 + 2
+    assert out["failures_by_surface"] == {"claude": 0, "claude-code": 3}
+    assert out["errors_by_tool"] == {"scan_repo": {"upstream_error": 9}}
+    assert out["upstream_status"]["502"] == 6 and out["upstream_status"]["other"] == 3
+    assert set(out["upstream_status"]) == set(mod.UPSTREAM_STATUS_LABELS)
+
+
+def test_failure_reasons_are_error_reasons_and_exclude_cant_answer():
+    assert set(mod.FAILURE_REASONS) <= set(mod.ERROR_REASONS)
+    for r in ("not_found", "not_gradable", "still_scanning", "signin_no_source", "bad_input"):
+        assert r not in mod.FAILURE_REASONS

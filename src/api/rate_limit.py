@@ -382,11 +382,19 @@ async def enforce_fresh_scan_limit(request: Request) -> None:
 
     ip = _get_client_ip(request)
     per_ip_limit = settings.rate_limit_fresh_scans_per_minute
+    ip_key = f"freshscan:{ip}"
+    internal = _internal_call(request)
+    if internal:
+        # An MCP tool call for one end user: their own bucket, and the vendor-proxy
+        # multiplier the read and scan limits already get (every claude.ai / ChatGPT
+        # user arrives from a handful of egress addresses, which otherwise shared one
+        # 10/min fresh-scan bucket). The global cap below still applies.
+        per_ip_limit = _mcp_limit(per_ip_limit, internal[1])
+        ip_key = f"freshscan:mcp:{ip}"
     entity_id = _get_entity_id(request)
     effective_ip_limit = per_ip_limit * 3 if entity_id else per_ip_limit
 
     # Per-IP cap first — a spammy IP is rejected without consuming a global slot.
-    ip_key = f"freshscan:{ip}"
     if not await _limiter.check(ip_key, effective_ip_limit):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

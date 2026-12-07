@@ -90,3 +90,22 @@ async def test_ordinary_requests_keep_the_ordinary_buckets(token, recorder):
     assert ("read:198.51.100.4", settings.rate_limit_reads_per_minute) in recorder
     assert ("scan:198.51.100.4", settings.rate_limit_scans_per_minute) in recorder
     assert not any(":mcp:" in k for k, _ in recorder)
+
+
+@pytest.mark.asyncio
+async def test_fresh_scan_limit_is_per_mcp_user_with_the_egress_multiplier(token, recorder,
+                                                                            monkeypatch):
+    async def _bump(*a, **k):
+        return None
+
+    monkeypatch.setattr("src.api.metrics_dashboard_router.bump_metric", _bump)
+    base = settings.rate_limit_fresh_scans_per_minute
+    await rl.enforce_fresh_scan_limit(_req(_internal(ip="34.1.2.3", surface="claude")))
+    await rl.enforce_fresh_scan_limit(_req(_internal(ip="203.0.113.9", surface="claude-code")))
+    await rl.enforce_fresh_scan_limit(_req(client_ip="198.51.100.4"))
+    assert ("freshscan:mcp:34.1.2.3", base * rl._SHARED_EGRESS_MULTIPLIER) in recorder
+    assert ("freshscan:mcp:203.0.113.9", base) in recorder
+    assert ("freshscan:198.51.100.4", base) in recorder
+    # the global cap is unchanged and shared by everyone
+    glob = settings.rate_limit_global_fresh_scans_per_minute
+    assert recorder.count(("freshscan:global", glob)) == 3

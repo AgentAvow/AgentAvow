@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from urllib.parse import quote
 
 import httpx
@@ -345,13 +346,30 @@ def _norm_name(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
 
 
+_NAME_LOOKUP_TIMEOUT_S = 15.0
+
+
+def _is_entity_id(value: object) -> bool:
+    """True for a UUID, the only shape /entities/{id}/trust accepts. Anything else would
+    come back as a request-validation 422, so it is answered like an unknown id."""
+    try:
+        uuid.UUID(str(value or "").strip())
+    except ValueError:
+        return False
+    return True
+
+
 async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
     """A connector/server NAME (not a URL) → its endpoint URL from the AgentAvow catalog
     of scanned MCP servers. Returns (url, candidates): url when there is one clear
     match (exact normalized name, or a single hit); otherwise None and up to five
     candidates so the person can pick."""
     try:
-        data = await _get("/public/scan-catalog", params={"surface": "mcp", "q": name, "limit": 8})
+        # Bounded: the scan that follows has its own budget, and the whole call must stay
+        # under nginx's 120 s /mcp read timeout.
+        data = await asyncio.wait_for(
+            _get("/public/scan-catalog", params={"surface": "mcp", "q": name, "limit": 8}),
+            timeout=_NAME_LOOKUP_TIMEOUT_S)
     except Exception:
         return None, []
     rows = [r for r in (data.get("rows") or []) if isinstance(r, dict) and r.get("endpoint_url")]
@@ -488,7 +506,7 @@ async def _answer_from_source(
         if e.response.status_code == 503:
             await _bump_s("signin:source_pending")
             return _text(_source_pending_help(src, host))
-        await _bump_error("source_failed")
+        await _bump_error("source_failed", e.response.status_code)
         return _text(_source_failed_help(src, host))
     rescan = force and _schedule_rescan(path, None)
     await _bump_s("signin:source_answer")
@@ -619,18 +637,97 @@ ERROR_REASONS = (
     "timeout",           # the scan API did not answer in time
     "upstream_error",    # any other HTTP status from the scan API
     "crashed",           # an unexpected exception inside the tool handler
+    "bad_input",         # 400, or a 422 request-validation error: the input was unusable
+    "rate_limited",      # 429: a rate limit of the scan API refused the call
 )
+# The reasons that are a failure on our side (or upstream of it), as opposed to a normal
+# "can't answer that" (not found, not gradable, still scanning, no source, bad input).
+# The dashboard's ``failures`` figure is the sum of these.
+FAILURE_REASONS = ("source_failed", "timeout", "upstream_error", "crashed", "rate_limited")
+# HTTP statuses the per-status counter (``result:upstream_status:<label>``) names for an
+# upstream_error or rate_limited answer; any other status is counted as "other".
+# "429_global" is the global fresh-scan cap (every caller shares it), "429" a per-caller
+# limit.
+UPSTREAM_STATUS_LABELS = ("401", "403", "405", "408", "409", "410", "413", "429",
+                          "429_global", "500", "502", "504", "other")
 _CRASH_LOG_EVERY_S = 60.0
 _last_crash_log = 0.0
+_FAILURE_LOG_EVERY_S = 60.0
+_last_failure_log = 0.0
+# The tool being served, for the per-tool error split (set in _run_tool).
+_TOOL: contextvars.ContextVar[str] = contextvars.ContextVar("agentavow_mcp_tool", default="")
 
 
-async def _bump_error(reason: str) -> None:
-    """Count one tool-call error, overall and by reason (each also per surface).
+def _tool_label(name: str) -> str:
+    """A tool name from the list we serve, else "unlisted" (never caller-chosen text)."""
+    return name if name in _TOOL_NAMES else "unlisted"
+
+
+def _status_label(status: int | None, detail: str = "") -> str:
+    """Bounded label for an HTTP status (see UPSTREAM_STATUS_LABELS)."""
+    if status == 429 and "global" in (detail or "").lower():
+        return "429_global"
+    label = str(status) if status is not None else "other"
+    return label if label in UPSTREAM_STATUS_LABELS else "other"
+
+
+async def _bump_error(reason: str, status: int | None = None, detail: str = "") -> None:
+    """Count one tool-call error, overall and by reason, by tool and reason, and (for an
+    upstream_error / rate_limited answer) by HTTP status; each also per surface. A failure
+    reason is also logged, rate-limited, with the tool name and status only.
     Best-effort, like every counter here."""
     if reason not in ERROR_REASONS:
         reason = "upstream_error"
     await _bump_s("result:error")
     await _bump_s(f"result:error_reason:{reason}")
+    tool = _tool_label(_TOOL.get())
+    await _bump_s(f"result:error_tool:{tool}:{reason}")
+    label = _status_label(status, detail) if status is not None else None
+    if reason in ("upstream_error", "rate_limited"):
+        label = label or "other"
+        await _bump_s(f"result:upstream_status:{label}")
+    if reason in FAILURE_REASONS and reason != "crashed":  # a crash has _log_crash
+        _log_failure(tool, reason, label)
+
+
+def _log_failure(tool: str, reason: str, status: str | None) -> None:
+    """One log line for a failed tool call: the tool name (from our list), the reason code
+    and the HTTP status label. Never the arguments, the target or the error text. At most
+    one line per ``_FAILURE_LOG_EVERY_S``; the counters still count every failure."""
+    global _last_failure_log
+    now = time.monotonic()
+    if _last_failure_log and now - _last_failure_log < _FAILURE_LOG_EVERY_S:
+        return
+    _last_failure_log = now
+    try:
+        logger.warning("mcp tool %s failed: %s (status %s)", _tool_label(tool), reason,
+                       status or "-")
+    except Exception:  # noqa: BLE001 — logging never breaks a tool call
+        pass
+
+
+def _status_reason(code: int, detail: object) -> str:
+    """The error reason for an HTTP status from the scan API. A 422 whose detail is not
+    a list is FastAPI's request validation (bad input), not a target the scanner reached
+    and could not grade."""
+    if code == 404:
+        return "not_found"
+    if code == 503:
+        return "still_scanning"
+    if code == 422:
+        return "bad_input" if isinstance(detail, list) else "not_gradable"
+    if code == 400:
+        return "bad_input"
+    if code == 429:
+        return "rate_limited"
+    return "upstream_error"
+
+
+def _raw_detail(e: httpx.HTTPStatusError) -> object:
+    try:
+        return e.response.json().get("detail")
+    except Exception:
+        return None
 
 
 def _log_crash(tool: str, exc: BaseException) -> None:
@@ -2760,6 +2857,7 @@ async def _run_tool(
         return _text(f"Unknown tool: {name}")
     await _bump_s("calls:total")
     await _bump(f"tool:{name}")
+    _TOOL.set(name)
     # Hand-run checks: every tool call except the about_agentavow overview (not a
     # check) and calls from owner / test machines. The Start here card reads this.
     if name != "about_agentavow" and not _is_owner_call():
@@ -2891,6 +2989,8 @@ async def _run_tool(
         if name == "verify_trust":
             eid = arguments["entity_id"]
             min_trust = float(arguments.get("min_trust", 0.3))
+            if not _is_entity_id(eid):
+                return _text(_no_entity_help(f"entity id '{eid}'"))
             try:
                 d = await _get(f"/entities/{eid}/trust")
             except httpx.HTTPStatusError as e:
@@ -2908,6 +3008,8 @@ async def _run_tool(
         if name == "check_interaction_safety":
             eid = arguments["target_entity_id"]
             itype = arguments["interaction_type"]
+            if not _is_entity_id(eid):
+                return _text(_no_entity_help(f"target entity id '{eid}'"))
             try:
                 d = await _get(f"/entities/{eid}/trust")
             except httpx.HTTPStatusError as e:
@@ -2952,6 +3054,8 @@ async def _run_tool(
             return _text("\n".join(lines))
         if name == "get_trust_badge":
             eid = arguments["entity_id"]
+            if not _is_entity_id(eid):
+                return _text(_no_entity_help(f"entity id '{eid}'"))
             try:
                 d = await _get(f"/entities/{eid}/trust")
             except httpx.HTTPStatusError as e:
@@ -2988,8 +3092,16 @@ async def _run_tool(
         return _text(msg)
     except httpx.HTTPStatusError as e:
         code = e.response.status_code
-        await _bump_error({404: "not_found", 503: "still_scanning",
-                           422: "not_gradable"}.get(code, "upstream_error"))
+        raw = _raw_detail(e)
+        reason = _status_reason(code, raw)
+        await _bump_error(reason, code, raw if isinstance(raw, str) else "")
+        if reason == "bad_input":
+            # The input itself was refused (an invalid name, a non-https URL, ...):
+            # retrying will not help, so say what to fix instead of "try again".
+            detail = _api_error_detail(e)
+            return _text("AgentAvow could not use that input"
+                         + (f" ({detail})" if detail else "")
+                         + ". Check the name or coordinates and try again.")
         if code == 404:
             return _text("Not found — check the target coordinates and try again.")
         if code == 503:

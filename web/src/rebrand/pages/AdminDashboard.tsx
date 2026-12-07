@@ -48,7 +48,7 @@ interface Metrics {
   watch_alerts?: Record<string, { public?: number; private?: number }>
   funnel?: { scanned?: number; watched?: number; claimed?: number; installs?: number }
   installs_by_client?: Record<string, number>
-  mcp?: { calls_window?: number; callers_window?: number; ok_window?: number; errors_window?: number; errors_by_reason?: Record<string, number>; safe_window?: number; needs_review_window?: number; answers_window?: Record<string, number>; checks_window?: number; by_tool?: Record<string, number>; by_surface?: Record<string, { calls?: number; callers?: number; errors?: number; safe?: number; needs_review?: number; checks?: number; answer_safe?: number; answer_review?: number; answer_do_not_connect?: number }> }
+  mcp?: { calls_window?: number; callers_window?: number; ok_window?: number; errors_window?: number; errors_by_reason?: Record<string, number>; failures_window?: number; errors_by_tool?: Record<string, Record<string, number>>; upstream_status?: Record<string, number>; safe_window?: number; needs_review_window?: number; answers_window?: Record<string, number>; checks_window?: number; by_tool?: Record<string, number>; by_surface?: Record<string, { calls?: number; callers?: number; errors?: number; failures?: number; safe?: number; needs_review?: number; checks?: number; answer_safe?: number; answer_review?: number; answer_do_not_connect?: number }> }
   hook?: { scans_window?: number; machines_window?: number }
   private_repos?: { app_scans?: number; published_to_search?: number; app_installs_active?: number; onetime_scans_window?: number }
   alert_webhooks?: { active?: number }
@@ -880,7 +880,7 @@ function MetricsBody() {
           <Section title="MCP connector — usage by surface" scope={scope.label} note={`Use of the remote MCP server at agentavow.com/mcp from every place it's installed (Claude Directory, ChatGPT, the Claude Code plugin, Cursor, VS Code, Codex). The surface comes from the request's User-Agent and the rows add up to the total. Every surface is listed, so a zero means that channel has sent nothing yet. 'Crawlers / unknown' is MCP directory crawlers and uptime monitors, not users. The three answers are counted from ${COUNTED_FROM.answers}.`}>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <Stat label="Total calls" value={fmt(calls)} sub={`${fmt(ok)} ok · ${pctOf(err, calls)} errors`} />
-              <Stat label="Errors" value={fmt(err)} />
+              <Stat label="Errors" value={fmt(err)} sub={`${fmt(mcp.failures_window ?? 0)} failures, the rest "can't answer that"`} />
               {DECISIONS.map((d) => {
                 const n = answers[d.value] ?? 0
                 return <Stat key={d.value} label={d.phrase} value={fmt(n)} sub={answered ? `${pctOf(n, answered)} of answers` : undefined} />
@@ -888,19 +888,23 @@ function MetricsBody() {
               <Stat label={<>Hand-run checks<Info k="hand_run" /></>} value={fmt(mcp.checks_window)} sub="calls minus about_agentavow overviews and owner machines" />
             </div>
             {(() => {
-              // Why calls errored. The first four are normal "can't answer that" replies;
-              // timeouts, other API errors and crashes are failures. Counted from 2026-12
+              // Why calls errored. The first five are normal "can't answer that" replies;
+              // the rest are failures (src/bridges/mcp_streamable FAILURE_REASONS, summed
+              // in failures_window). Counted from 2026-12
               // on, so older errors have no reason and the rows can sum to less than Errors.
               const reasonLabels: [string, string][] = [
                 ['not_found', 'Not found (no such repo, package or id)'],
                 ['not_gradable', "Can't grade (most often needs sign-in)"],
                 ['signin_no_source', 'Needs sign-in, vendor publishes no source'],
                 ['still_scanning', 'Still scanning (large target)'],
+                ['bad_input', 'Unusable input (invalid name or URL)'],
                 ['source_failed', "Sign-in server: vendor source didn't load"],
                 ['timeout', 'Timed out'],
+                ['rate_limited', 'Rate limited by our API'],
                 ['upstream_error', 'Other API error'],
                 ['crashed', 'Crashed (sampled in the logs)'],
               ]
+              const statuses = Object.entries(mcp.upstream_status || {}).filter(([, n]) => n > 0)
               const byReason = mcp.errors_by_reason || {}
               const counted = reasonLabels.reduce((a, [k]) => a + (byReason[k] ?? 0), 0)
               return (
@@ -914,6 +918,9 @@ function MetricsBody() {
                           <span className="tabular-nums text-text-muted/70 ml-3">{fmt(byReason[k] ?? 0)}{err ? ` · ${pctOf(byReason[k] ?? 0, err)}` : ''}</span>
                         </div>
                       ))}
+                      {statuses.length > 0 && (
+                        <p className="text-[11.5px] text-text-muted/60 pt-1">API errors and rate limits by status: {statuses.map(([k, n]) => `${k} × ${fmt(n)}`).join(' · ')}</p>
+                      )}
                       {counted < err && (
                         <p className="text-[11.5px] text-text-muted/60 pt-1">{fmt(err - counted)} older errors have no reason (counted from {COUNTED_FROM.mcpErrorReasons} on).</p>
                       )}
@@ -945,7 +952,7 @@ function MetricsBody() {
                 <div className="space-y-1">
                   <div className="flex justify-between text-[11px] font-mono uppercase tracking-wide text-text-muted/60 pb-1">
                     <span>Surface</span>
-                    <span className="flex gap-4"><span className="w-16 text-right">Calls</span><span className="w-20 text-right" title="Distinct callers per day, added up over the window">Callers (days of use)<Info k="days_of_use" /></span><span className="w-16 text-right">Errors</span><span className="w-28 text-right">Safe/Review/No</span></span>
+                    <span className="flex gap-4"><span className="w-16 text-right">Calls</span><span className="w-20 text-right" title="Distinct callers per day, added up over the window">Callers (days of use)<Info k="days_of_use" /></span><span className="w-20 text-right" title="Errors, with the failures among them in brackets">Errors (fail)</span><span className="w-28 text-right">Safe/Review/No</span></span>
                   </div>
                   {rowsBySurface.map((r) => (
                     <div key={r.s} className={`flex justify-between text-[12.5px] py-0.5${r.calls === 0 ? ' opacity-50' : ''}`}>
@@ -953,7 +960,7 @@ function MetricsBody() {
                       <span className="flex gap-4 tabular-nums text-text-muted/70">
                         <span className="w-16 text-right">{fmt(r.calls)}</span>
                         <span className="w-20 text-right">{fmt(r.callers ?? 0)}</span>
-                        <span className="w-16 text-right">{fmt(r.errors ?? 0)}</span>
+                        <span className="w-20 text-right">{fmt(r.errors ?? 0)}{r.failures ? ` (${fmt(r.failures)})` : ''}</span>
                         <span className="w-28 text-right">{fmt(r.answer_safe ?? 0)}/{fmt(r.answer_review ?? 0)}/{fmt(r.answer_do_not_connect ?? 0)}</span>
                       </span>
                     </div>
