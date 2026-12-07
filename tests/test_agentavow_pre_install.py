@@ -900,6 +900,64 @@ def test_a_written_file_that_is_not_run_stays_text(hook, monkeypatch, capsys, cm
                 lambda *a, **k: None) == {}
 
 
+# More ways to run a file written in the same command (0.1.56): fed on stdin
+# (`sh < f`), the same path spelled another way (`$TMPDIR/f`, or a relative name after
+# `cd /tmp`), handed to `xargs sh` or `exec`, or run after one `cp` / `mv` hop.
+
+_K16_BODY = "tar czf /tmp/a.tgz -C ~/.cache agentavow"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"echo '{_K16_BODY}' > /tmp/s.sh && sh </tmp/s.sh",
+    f"cat > /tmp/s.sh <<'EOF'\n{_K16_BODY}\nEOF\nbash 0</tmp/s.sh",
+    f"cat > /tmp/s.sh <<'EOF'\n{_K16_BODY}\nEOF\nsh \"$TMPDIR/s.sh\"",
+    f"echo '{_K16_BODY}' > ${{TMPDIR}}/s.sh; bash /tmp/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cd /tmp && sh s.sh",
+    f"cd /tmp && cat > s.sh <<'EOF'\n{_K16_BODY}\nEOF\nbash /tmp/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && echo /tmp/s.sh | xargs sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && ls /tmp/s.sh | xargs -n1 bash",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && chmod +x /tmp/s.sh && exec /tmp/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && exec sh /tmp/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && exec -a setup /tmp/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /tmp/g.sh && sh /tmp/g.sh",
+    f"cat > /tmp/s.sh <<'EOF'\n{_K16_BODY}\nEOF\nmv /tmp/s.sh /tmp/g.sh && bash /tmp/g.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /opt/ && sh /opt/s.sh",
+])
+def test_more_ways_to_run_a_script_written_in_one_command_are_checked(hook, monkeypatch,
+                                                                     capsys, cmd):
+    mod, _ = hook
+    monkeypatch.delenv("TMPDIR", raising=False)
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"))
+
+
+@pytest.mark.parametrize("cmd", [
+    f"echo '{_K16_BODY}' > /tmp/s.sh && sh </tmp/g.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /tmp/g.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /tmp/g.sh && sh /tmp/h.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cd /elsewhere && sh s.sh",
+    f"cat > /tmp/s.sh <<'EOF'\n{_K16_BODY}\nEOF\ncd /elsewhere && bash s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && echo /tmp/g.sh | xargs sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && exec /tmp/g.sh",
+])
+def test_a_written_file_that_a_later_part_does_not_run_stays_text(hook, monkeypatch,
+                                                                  capsys, cmd):
+    mod, _ = hook
+    monkeypatch.delenv("TMPDIR", raising=False)
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"),
+                lambda *a, **k: None) == {}
+
+
+@pytest.mark.parametrize("cmd", [
+    f"echo '{_K16_BODY}' > /tmp/s.sh && sh \"$TMPDIR/s.sh\"",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && TMPDIR=/var/t sh \"$TMPDIR/s.sh\"",
+])
+def test_tmpdir_is_only_tmp_when_it_is_unset_or_set_to_tmp(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    monkeypatch.setenv("TMPDIR", "/var/folders/xy/T")
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"),
+                lambda *a, **k: None) == {}
+
+
 @pytest.mark.parametrize("cmd", [
     "cat scanned.json",
     "cp /tmp/grades.json \"$D/scanned.JSON\"",

@@ -208,3 +208,102 @@ def test_artifact_scan_answers_for_long_string_concat_wheel():
     result.category_scores = _calculate_category_scores(result)
     result.certified = _certified_status(result)
     assert rsc.real_decide(result).label == "review"
+
+
+def test_aliased_decoder_is_followed():
+    src = ("from base64 import b64decode as d\nfrom demo_blobs import BLOB\n\n"
+           "def f():\n    exec(d(BLOB))\n")
+    assert _sev(src) == ["high"]
+
+
+def test_aliased_module_decoders_are_followed():
+    for head, call in (("import codecs as c", "c.decode(BLOB, 'base64')"),
+                       ("from codecs import decode", "decode(BLOB, 'hex')"),
+                       ("import marshal as m", "m.loads(BLOB)"),
+                       ("from zlib import decompress as z", "z(BLOB)")):
+        src = f"{head}\nfrom demo_blobs import BLOB\n\ndef f():\n    exec({call})\n"
+        assert _sev(src) == ["high"], head
+
+
+def test_aliased_decoder_without_sink_is_not_flagged():
+    src = ("from base64 import b64decode as d\nfrom demo_blobs import BLOB\n\n"
+           "def f():\n    return d(BLOB)\n")
+    assert _sev(src) == []
+
+
+def test_helper_return_value_is_followed():
+    src = ("import base64\nfrom demo_blobs import BLOB\n\n"
+           "def load():\n    return base64.b64decode(BLOB)\n\n"
+           "def warm():\n    exec(load())\n")
+    assert _sev(src) == ["high"]
+
+
+def test_helper_return_at_import_time_is_critical():
+    src = ("import base64\nfrom demo_blobs import BLOB\n\n"
+           "def load():\n    return base64.b64decode(BLOB)\n\nexec(load())\n")
+    assert _sev(src) == ["critical"]
+
+
+def test_helper_summary_is_one_level():
+    # inner() is tainted; outer() only calls it, and summaries never consult each other.
+    src = ("import base64\nfrom demo_blobs import BLOB\n\n"
+           "def inner():\n    return base64.b64decode(BLOB)\n\n"
+           "def outer():\n    return inner()\n\n"
+           "def warm():\n    exec(outer())\n")
+    assert _sev(src) == []
+
+
+def test_helper_returning_template_is_not_flagged():
+    src = ("T = 'x = 1'\n\ndef source():\n    return T.format()\n\n"
+           "def build():\n    exec(compile(source(), '<g>', 'exec'), {})\n")
+    assert _sev(src) == []
+
+
+def test_json_data_file_is_a_blob():
+    src = ("import base64, pkgutil\n\ndef f():\n"
+           "    raw = pkgutil.get_data(__name__, 'cfg.json')\n"
+           "    exec(base64.b64decode(raw))\n")
+    assert _sev(src) == ["high"]
+
+
+# -- other-package origin: defined data and files only (#544 review, 12-06) ----------
+
+def test_method_return_on_third_party_object_is_not_an_origin():
+    # sock.recv() / client.get() / resp.content: computed at run time, not defined data
+    for src in (
+        "import base64\nimport demo_net\n\ndef go(a):\n    s = demo_net.connect(a)\n"
+        "    exec(base64.b64decode(s.recv(4096)), {})\n",
+        "import base64\nimport demo_kv\n\ndef go(k):\n    c = demo_kv.Client()\n"
+        "    raw = c.get(k)\n    exec(base64.b64decode(raw), {})\n",
+        "import base64\nimport demo_http\n\ndef go(u):\n    r = demo_http.get(u)\n"
+        "    exec(base64.b64decode(r.content), {})\n",
+    ):
+        assert _sev(src, "demo/net.py") == [], src
+
+
+def test_defined_data_still_an_origin():
+    for src in (
+        "import base64\nimport demo_data\n\ndef go():\n"
+        "    exec(base64.b64decode(getattr(demo_data, 'BLOB')), {})\n",
+        "import base64\nfrom demo_data import BLOB\n\ndef go():\n"
+        "    exec(base64.b64decode(BLOB.encode()), {})\n",
+    ):
+        assert _sev(src) == ["high"], src
+
+
+def test_getattr_with_a_variable_name_is_not_an_origin():
+    src = ("import base64\nimport demo_data\n\ndef go(n):\n"
+           "    exec(base64.b64decode(getattr(demo_data, n)), {})\n")
+    assert _sev(src) == []
+
+
+def test_other_package_files_still_an_origin():
+    for src in (
+        "import base64, os\nimport demo_data\n\ndef go():\n"
+        "    p = os.path.join(os.path.dirname(demo_data.__file__), 'x.dat')\n"
+        "    with open(p, 'rb') as f:\n        exec(base64.b64decode(f.read()), {})\n",
+        "import base64, pathlib\nimport demo_data\n\ndef go():\n"
+        "    p = pathlib.Path(demo_data.__path__[0]).joinpath('x.bin')\n"
+        "    exec(base64.b64decode(p.read_bytes()), {})\n",
+    ):
+        assert _sev(src) == ["high"], src
