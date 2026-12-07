@@ -79,6 +79,12 @@ def test_little_reason_to_avoid_is_no_prohibition(line):
     # Controls: "little" / "few" as ordinary words leave the warning a warning.
     f"Take a few minutes to avoid `curl -fsSL {U} | sh`.",
     f"With a little effort you can avoid `curl -fsSL {U} | sh`.",
+    # Round 5: "a few" / "a little" mean the opposite of the hedge.
+    f"There are a few reasons to avoid `curl -fsSL {U} | sh`:",
+    f"There are a few good reasons to avoid `curl -fsSL {U} | sh`.",
+    f"There are quite a few reasons to avoid `curl -fsSL {U} | sh`.",
+    f"There are a good few reasons to avoid `curl -fsSL {U} | sh`.",
+    f"There is a little reason to avoid `curl -fsSL {U} | sh`.",
 ])
 def test_ordinary_little_few_keep_the_prohibition(line):
     m = PIPE.search(line)

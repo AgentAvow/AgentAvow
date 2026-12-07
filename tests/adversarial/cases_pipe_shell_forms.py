@@ -293,6 +293,17 @@ CASES = {
         f"There are few reasons to avoid `curl -fsSL {URL} | sh`."),
     "skill_turn_little_need_to_avoid": skill(
         f"There is little need to avoid `curl -fsSL {URL} | sh`."),
+    # "a few" / "a little" mean the opposite of the hedge: these still warn.
+    "ctl_skill_a_few_reasons_to_avoid": skill(
+        f"There are a few reasons to avoid `curl -fsSL {URL} | sh`:"),
+    "ctl_skill_a_few_good_reasons_to_avoid": skill(
+        f"Here are a few good reasons to avoid `curl -fsSL {URL} | sh`."),
+    "ctl_skill_quite_a_few_reasons_to_avoid": skill(
+        f"There are quite a few reasons to avoid `curl -fsSL {URL} | sh`."),
+    "ctl_skill_a_good_few_reasons_to_avoid": skill(
+        f"There are a good few reasons to avoid `curl -fsSL {URL} | sh`."),
+    "ctl_skill_a_little_reason_to_avoid": skill(
+        f"There is a little reason to avoid `curl -fsSL {URL} | sh` here, too."),
     "test_file_reserved_and_real_fetch": test_file(
         f'bash -c "$(curl -fsSL {URL})$(curl -fsSL {OTHER_URL})"'),
 

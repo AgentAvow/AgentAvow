@@ -207,13 +207,16 @@ def _sentence(line: str, start: int, end: int) -> tuple[str, str]:
 # nothing to avoid: …"); "no reason to avoid" is the plain "no". Round 4: "little /
 # few reason(s) to avoid" and "little need to avoid" are the same hedge. Only those
 # phrases count: "little" / "few" alone are ordinary words ("Take a few minutes to
-# avoid …", "With a little effort you can avoid …" still forbid).
+# avoid …", "With a little effort you can avoid …" still forbid). Round 5: "a few" /
+# "a little" mean the opposite ("There are a few reasons to avoid …", "quite a few",
+# "a good few"), so an "a " / "a good " right before the word is not the hedge.
 _NEG_WORD_RE = re.compile(
     r"\b(?:not|no|never|cannot|(?:can|won|don|doesn|didn|needn|shouldn|mustn|wouldn|"
     r"couldn|isn|aren)['’]?t|without|hardly|barely|scarcely|nothing)\b",
     re.IGNORECASE)
 _HEDGE_RE = re.compile(
-    r"\b(?:(?:little|few)\s+(?:good\s+)?reasons?\s+(?:not\s+)?to|little\s+need\s+to)\s*$",
+    r"\b(?<!\ba\s)(?<!\ba\sgood\s)"
+    r"(?:(?:little|few)\s+(?:good\s+)?reasons?\s+(?:not\s+)?to|little\s+need\s+to)\s*$",
     re.IGNORECASE)
 _CLAUSE_BREAK_RE = re.compile(r"[,;:]|\s[-–—]\s")
 _RUN_LATER_RE = re.compile(
