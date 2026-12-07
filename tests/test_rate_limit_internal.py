@@ -103,9 +103,27 @@ async def test_fresh_scan_limit_is_per_mcp_user_with_the_egress_multiplier(token
     await rl.enforce_fresh_scan_limit(_req(_internal(ip="34.1.2.3", surface="claude")))
     await rl.enforce_fresh_scan_limit(_req(_internal(ip="203.0.113.9", surface="claude-code")))
     await rl.enforce_fresh_scan_limit(_req(client_ip="198.51.100.4"))
-    assert ("freshscan:mcp:34.1.2.3", base * rl._SHARED_EGRESS_MULTIPLIER) in recorder
+    glob = settings.rate_limit_global_fresh_scans_per_minute
+    capped = min(base * rl._SHARED_EGRESS_MULTIPLIER, max(1, glob // 2))
+    assert ("freshscan:mcp:34.1.2.3", capped) in recorder
     assert ("freshscan:mcp:203.0.113.9", base) in recorder
     assert ("freshscan:198.51.100.4", base) in recorder
     # the global cap is unchanged and shared by everyone
     glob = settings.rate_limit_global_fresh_scans_per_minute
     assert recorder.count(("freshscan:global", glob)) == 3
+
+
+@pytest.mark.asyncio
+async def test_one_mcp_caller_can_never_take_the_whole_global_fresh_scan_cap(
+        token, recorder, monkeypatch):
+    """The multiplier follows the end user's User-Agent, which anyone can set, so one
+    MCP caller stays below half the global cap."""
+    async def _bump(*a, **k):
+        return None
+
+    monkeypatch.setattr("src.api.metrics_dashboard_router.bump_metric", _bump)
+    monkeypatch.setattr(settings, "rate_limit_fresh_scans_per_minute", 10)
+    monkeypatch.setattr(settings, "rate_limit_global_fresh_scans_per_minute", 20)
+    await rl.enforce_fresh_scan_limit(_req(_internal(ip="34.1.2.3", surface="chatgpt")))
+    limits = [lim for key, lim in recorder if key == "freshscan:mcp:34.1.2.3"]
+    assert limits == [10]

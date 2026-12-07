@@ -384,6 +384,25 @@ async def test_entity_tools_still_call_the_api_for_a_uuid(monkeypatch, bumps):
     assert "50/100" in _text_of(out)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelling", [
+    " 12345678-1234-5678-1234-567812345678 ",
+    "{12345678-1234-5678-1234-567812345678}",
+    "urn:uuid:12345678-1234-5678-1234-567812345678",
+    "12345678123456781234567812345678",
+])
+async def test_entity_ids_reach_the_api_in_canonical_form(monkeypatch, bumps, spelling):
+    seen = []
+
+    async def _get(path, params=None):
+        seen.append(path)
+        return {"score": 0.5}
+
+    monkeypatch.setattr(mod, "_get", _get)
+    await mod._call_tool("verify_trust", {"entity_id": spelling})
+    assert seen == ["/entities/12345678-1234-5678-1234-567812345678/trust"]
+
+
 # --- the name lookup is bounded --------------------------------------------------------
 
 @pytest.mark.asyncio

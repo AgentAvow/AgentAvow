@@ -349,14 +349,15 @@ def _norm_name(s: str) -> str:
 _NAME_LOOKUP_TIMEOUT_S = 15.0
 
 
-def _is_entity_id(value: object) -> bool:
-    """True for a UUID, the only shape /entities/{id}/trust accepts. Anything else would
-    come back as a request-validation 422, so it is answered like an unknown id."""
+def _entity_uuid(value: object) -> str | None:
+    """The id in the canonical UUID form /entities/{id}/trust accepts, or None. Anything
+    else would come back as a request-validation 422, so it is answered like an unknown
+    id. Normalised (strips spaces, braces, ``urn:uuid:``; adds dashes) so an accepted
+    spelling never reaches the API in a form it rejects."""
     try:
-        uuid.UUID(str(value or "").strip())
+        return str(uuid.UUID(str(value or "").strip()))
     except ValueError:
-        return False
-    return True
+        return None
 
 
 async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
@@ -2989,8 +2990,10 @@ async def _run_tool(
         if name == "verify_trust":
             eid = arguments["entity_id"]
             min_trust = float(arguments.get("min_trust", 0.3))
-            if not _is_entity_id(eid):
+            uid = _entity_uuid(eid)
+            if uid is None:
                 return _text(_no_entity_help(f"entity id '{eid}'"))
+            eid = uid
             try:
                 d = await _get(f"/entities/{eid}/trust")
             except httpx.HTTPStatusError as e:
@@ -3008,8 +3011,10 @@ async def _run_tool(
         if name == "check_interaction_safety":
             eid = arguments["target_entity_id"]
             itype = arguments["interaction_type"]
-            if not _is_entity_id(eid):
+            uid = _entity_uuid(eid)
+            if uid is None:
                 return _text(_no_entity_help(f"target entity id '{eid}'"))
+            eid = uid
             try:
                 d = await _get(f"/entities/{eid}/trust")
             except httpx.HTTPStatusError as e:
@@ -3054,8 +3059,10 @@ async def _run_tool(
             return _text("\n".join(lines))
         if name == "get_trust_badge":
             eid = arguments["entity_id"]
-            if not _is_entity_id(eid):
+            uid = _entity_uuid(eid)
+            if uid is None:
                 return _text(_no_entity_help(f"entity id '{eid}'"))
+            eid = uid
             try:
                 d = await _get(f"/entities/{eid}/trust")
             except httpx.HTTPStatusError as e:

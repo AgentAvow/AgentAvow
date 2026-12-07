@@ -393,6 +393,13 @@ async def enforce_fresh_scan_limit(request: Request) -> None:
         ip_key = f"freshscan:mcp:{ip}"
     entity_id = _get_entity_id(request)
     effective_ip_limit = per_ip_limit * 3 if entity_id else per_ip_limit
+    if internal:
+        # The surface (and so the multiplier) comes from the end user's User-Agent, which
+        # anyone can set. Keep one MCP caller below half the global cap so it can never
+        # use up every fresh scan for everyone else.
+        effective_ip_limit = min(
+            effective_ip_limit,
+            max(1, settings.rate_limit_global_fresh_scans_per_minute // 2))
 
     # Per-IP cap first — a spammy IP is rejected without consuming a global slot.
     if not await _limiter.check(ip_key, effective_ip_limit):
