@@ -18,9 +18,12 @@ it, and stops calls to a server that's already connected, unless you allow that 
 
 The servers your other plugins bring are checked too. In a folder with nothing of its own
 (no project, or your home folder), the hook says once a day what your own servers read,
-for example "AgentAvow: your 3 tools are fine — all Safe to connect." If that changes
-during the day (say you add a server that reads Do not connect), it says so again, and a
-server that reads Do not connect is named in every session-start summary.
+for example "AgentAvow: your 3 tools are fine — all Safe to connect." If that line
+changes during the day (say you add a server that reads Do not connect), it is shown
+again. A connected server that reads Do not connect is never left out: when a session
+start reports something else, its line ends "Still connected: '<name>' Do not connect —
+<reason>", and in a project folder where nothing is new that line is shown on its own,
+once a day.
 
 Check whether a tool is safe before your agent connects to it. AgentAvow scans an MCP
 server, a package, or a GitHub repo and returns one of three answers with its reason,

@@ -1149,3 +1149,25 @@ def test_claude_code_names_a_do_not_connect_server_added_the_same_day(tmp_path):
     msg = json.loads(s.precheck(start))["systemMessage"]
     assert msg.startswith("AgentAvow: your 2 tools: 1 Safe, 0 Review, 1 Don't connect")
     assert "(needs attention: 'evil' Do not connect" in msg
+
+
+def test_claude_code_project_folder_names_a_do_not_connect_server_added(tmp_path):
+    """Claude Code, in a project with dependencies: nothing is new after `claude mcp add`
+    of a Do not connect server, and the next start still names it, once a day."""
+    from tests.test_agentavow_claude_pins import _bash, _claude_payload, _Session
+
+    home = tmp_path / "home"
+    (home / ".cache" / "agentavow").mkdir(parents=True)
+    servers = {"good": {"type": "http", "url": "https://good.example.com/mcp"}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    s = _Session(home)
+    (s.project / "package.json").write_text(json.dumps({"dependencies": {"leftpad": "^1.0.0"}}))
+    start = _claude_payload(s, "SessionStart", source="startup")
+    assert "checked 1 MCP server" in json.loads(s.precheck(start))["systemMessage"]
+    assert "systemMessage" not in json.loads(s.precheck(start))
+    s.pre_install(_bash(s, "claude mcp add evil -- npx -y badpkg"))
+    servers["evil"] = {"type": "stdio", "command": "npx", "args": ["-y", "badpkg"], "env": {}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    msg = json.loads(s.precheck(start))["systemMessage"]
+    assert msg.startswith("AgentAvow: Still connected: 'evil' Do not connect")
+    assert "systemMessage" not in json.loads(s.precheck(start))

@@ -919,3 +919,32 @@ def test_summary_about_a_new_server_still_names_a_do_not_connect_one(hook, monke
     assert ("Still connected: 'bad' Do not connect — a critical finding (checked earlier)."
             in msg)
     assert hook._still_connected({}, [old], []) == ""
+
+
+def test_still_connected_names_several_servers_and_drops_checked_earlier_on_a_recheck(hook):
+    a, b = _mcp("a", "https://a.example/mcp"), _mcp("b", "https://b.example/mcp")
+    cache = _seed_graded(hook, [a, b], [("do_not_connect", 20, "a critical finding"),
+                                        ("do_not_connect", 10, "known-malicious")])
+    assert hook._still_connected(cache, [a, b], []) == (
+        " Still connected: 2 servers that read Do not connect ('a', 'b'), checked earlier.")
+    assert hook._still_connected(cache, [a, b], [], {"b"}) == (
+        " Still connected: 2 servers that read Do not connect ('a', 'b').")
+    assert hook._still_connected(cache, [a], [], {"a"}) == (
+        " Still connected: 'a' Do not connect — a critical finding.")
+    assert hook._still_connected(cache, [a, b], [("a", {})]) == (
+        " Still connected: 'b' Do not connect — known-malicious (checked earlier).")
+
+
+def test_install_count_only_message_also_names_a_do_not_connect_server(hook, monkeypatch,
+                                                                       capsys):
+    bad = _mcp("bad", "https://bad.example/mcp")
+    cache = _seed_graded(hook, [bad], [("do_not_connect", 20, "a critical finding")])
+    cache[hook.META_KEY][hook.INSTALL_STATS_KEY] = {"count": 2, "flagged": 0}
+    hook.CACHE.write_text(json.dumps(cache))
+    monkeypatch.setattr(hook, "_is_cached", lambda entry, tid, now: True)
+    out = _run_raw(hook, monkeypatch, capsys, [bad],
+                   lambda t, force=False: pytest.fail("no request expected"))
+    assert out["systemMessage"] == (
+        "AgentAvow: Since the last session AgentAvow checked 2 package installs — all Safe "
+        "to connect. Still connected: 'bad' Do not connect — a critical finding "
+        "(checked earlier).")

@@ -1426,11 +1426,13 @@ _LEGEND = ("Legend: each line leads with one of three answers and its reason. âœ
 
 
 def _quiet_context(cache: dict, targets: list[dict], deps: list[dict],
-                   not_read: list[str] | None = None) -> None:
+                   not_read: list[str] | None = None, message: str = "") -> None:
     """Nothing new since the last start: say nothing to the person (no systemMessage),
     but give Claude the full graded list so "show the AgentAvow pre-check" answers from
     the same rules as the summary instead of guessing from the cache file. ``not_read``:
-    what a cap left unread this start, named at the end of that list."""
+    what a cap left unread this start, named at the end of that list. ``message``: a
+    line for the person (a server that still reads Do not connect), shown as the
+    systemMessage; Claude's context is the same either way."""
     try:
         earlier = _previously_graded(cache, targets, deps, []) + list(not_read or [])
     except Exception:
@@ -1442,8 +1444,11 @@ def _quiet_context(cache: dict, targets: list[dict], deps: list[dict],
         "AgentAvow unless the user asks about it. If they ask for the pre-check, this is the "
         "complete current list:\n" + "\n".join(earlier) + "\n" + _LEGEND
         + " Full reports: https://agentavow.com/check")
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                             "additionalContext": context}}))
+    out: dict = {"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                        "additionalContext": context}}
+    if message:
+        out = {"systemMessage": message, **out}
+    print(json.dumps(out))
 
 
 def _servers_elsewhere(here: list[dict]) -> int:
@@ -2621,14 +2626,10 @@ FINE_SHOWN_KEY = "fine_shown_day"  # meta: the day the "your N tools" line was l
 FINE_MARKS_KEY = "fine_shown_marks"
 
 
-def _show_fine_once_a_day(cache: dict, targets: list[dict], now: float) -> bool:
-    """In a folder with nothing of its own, say once a day what the person's own tools
-    read, instead of the intro line or silence. Shown to the person only; recorded in
-    the cache so the same line never repeats that day (and is skipped if the cache
-    can't be written); a different line is shown. No request. True when shown."""
-    msg = _fine_message(cache, targets)
-    if not msg:
-        return False
+def _mark_shown_today(cache: dict, msg: str, now: float) -> bool:
+    """Record ``msg`` as shown today (FINE_MARKS_KEY) and save the cache. False when
+    this exact line was already shown today, or the cache can't be written (then it
+    is not shown, so it can never nag)."""
     day = time.strftime("%Y-%m-%d", time.localtime(now))
     mark = hashlib.sha256(msg.encode("utf-8")).hexdigest()[:16]
     meta = cache.get(META_KEY) if isinstance(cache.get(META_KEY), dict) else {}
@@ -2640,7 +2641,31 @@ def _show_fine_once_a_day(cache: dict, targets: list[dict], now: float) -> bool:
         return False
     cache[META_KEY] = dict(meta, **{FINE_SHOWN_KEY: day,
                                     FINE_MARKS_KEY: {"day": day, "marks": marks + [mark]}})
-    if not _save_cache(cache):
+    return _save_cache(cache)
+
+
+def _mark_named_in(summary: str, cache: dict, targets: list[dict], now: float) -> None:
+    """When ``summary`` (shown now) names every server here that reads Do not connect,
+    record the quiet start's "Still connected" line as shown today, so the next start
+    with nothing new does not repeat what the person just read."""
+    still = _still_connected(cache, targets, [])
+    if not still:
+        return
+    names = [t["name"] for t in targets
+             if isinstance(cache.get(t["name"]), dict)
+             and cache[t["name"]].get("id") == t["id"] and "score" in cache[t["name"]]
+             and _dval(cache[t["name"]]) == "do_not_connect"]
+    if all(f"'{n}'" in summary for n in names):
+        _mark_shown_today(cache, "AgentAvow:" + still, now)
+
+
+def _show_fine_once_a_day(cache: dict, targets: list[dict], now: float) -> bool:
+    """In a folder with nothing of its own, say once a day what the person's own tools
+    read, instead of the intro line or silence. Shown to the person only; recorded in
+    the cache so the same line never repeats that day (and is skipped if the cache
+    can't be written); a different line is shown. No request. True when shown."""
+    msg = _fine_message(cache, targets)
+    if not msg or not _mark_shown_today(cache, msg, now):
         return False
     earlier = _previously_graded(cache, targets, [], [])
     print(json.dumps({
@@ -2659,12 +2684,14 @@ def _show_fine_once_a_day(cache: dict, targets: list[dict], now: float) -> bool:
 
 
 def _still_connected(cache: dict, targets: list[dict],
-                     graded: list[tuple[str, dict]]) -> str:
+                     graded: list[tuple[str, dict]], rechecked: set | None = None) -> str:
     """' Still connected: 'x' Do not connect â€” <reason> (checked earlier).' for the
-    servers of this session that read Do not connect on a grade from an earlier start
-    and were not reported again this time, so a summary about something else never
-    leaves them out. Empty when there are none."""
+    servers of this session that read Do not connect and were not reported again this
+    time, so a summary about something else never leaves them out. ``rechecked``: names
+    re-checked this start with the same answer; for those "(checked earlier)" is left
+    off. Empty when there are none."""
     named = {n for n, _ in graded}
+    rechecked = rechecked or set()
     hits = []
     for t in targets:
         if t["name"] in named:
@@ -2677,9 +2704,11 @@ def _still_connected(cache: dict, targets: list[dict],
         return ""
     if len(hits) == 1:
         name, e = hits[0]
-        return f" Still connected: '{name}' {_headline(e)}{_why(e)} (checked earlier)."
+        when = "" if name in rechecked else " (checked earlier)"
+        return f" Still connected: '{name}' {_headline(e)}{_why(e)}{when}."
+    when = "" if any(n in rechecked for n, _ in hits) else ", checked earlier"
     return (f" Still connected: {len(hits)} servers that read Do not connect ("
-            + ", ".join(f"'{n}'" for n, _ in hits) + "), checked earlier.")
+            + ", ".join(f"'{n}'" for n, _ in hits) + f"){when}.")
 
 
 def _waiting_clause(pending: int, timed_out: int, alone: bool) -> str:
@@ -3040,6 +3069,7 @@ def _main() -> None:
     lines: list[str] = []
     graded: list[tuple[str, dict]] = []  # (server name, verdict) for the summary line
     pending = timed_out = 0  # servers still being checked / given up on, this session
+    rechecked: set[str] = set()  # re-checked this start, same answer as before
     for t in targets:
         entry = cache.get(t["name"])
         if _is_cached(entry, t["id"], now):
@@ -3086,6 +3116,7 @@ def _main() -> None:
             continue
         cache[t["name"]] = _record(t, result, now)
         if refresh and _dval(result) == _dval(entry):
+            rechecked.add(t["name"])
             continue  # routine re-check, same answer: nothing to say
         graded.append((t["name"], result))
         changed = ("its skills changed since the last grade; re-checked: "
@@ -3113,19 +3144,26 @@ def _main() -> None:
 
     _save_cache(cache)
     try:
-        still = _still_connected(cache, targets, graded)
+        still = _still_connected(cache, targets, graded, rechecked)
     except Exception:
         still = ""
     if not lines:
         if install_clause:
             _print_install_only((install_clause + still).strip())
             return
+        message = ""
         try:
-            if not deps and not _NOT_READ and _show_fine_once_a_day(cache, targets, now):
-                return
+            if not deps and not _NOT_READ and _fine_message(cache, targets):
+                # The "your N tools" line names the worst server; it governs here.
+                if _show_fine_once_a_day(cache, targets, now):
+                    return
+            elif still and _mark_shown_today(cache, "AgentAvow:" + still, now):
+                # A project folder (or a capped read): nothing new, but a connected server
+                # reads Do not connect. Said once a day per wording, never left unsaid.
+                message = "AgentAvow:" + still
         except Exception:
             pass
-        _quiet_context(cache, targets, deps, list(_NOT_READ))
+        _quiet_context(cache, targets, deps, list(_NOT_READ), message)
         return
     lines += _NOT_READ  # what a cap left unread, named (never silent)
 
@@ -3153,6 +3191,10 @@ def _main() -> None:
         + "\n".join(lines)
         + "\n" + _LEGEND + " Full reports: https://agentavow.com/check"
     )
+    try:
+        _mark_named_in(summary, cache, targets, now)
+    except Exception:
+        pass
     print(json.dumps({
         "systemMessage": summary,
         "hookSpecificOutput": {

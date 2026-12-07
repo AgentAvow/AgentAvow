@@ -446,3 +446,26 @@ def test_a_line_an_older_hook_copy_showed_today_does_not_hide_this_one(tmp_path)
     out = _grok_accepts(s.precheck(_start(s)))
     assert out["systemMessage"].startswith("AgentAvow: your 1 tool: 0 Safe, 0 Review, "
                                            "1 Don't connect (needs attention: 'evil'")
+
+
+def test_project_folder_names_a_do_not_connect_server_added_with_nothing_new(tmp_path):
+    """In a project with dependencies the "your N tools" line is not used. After a Do
+    not connect server is added (graded at add time, so nothing is new), the next start
+    still names it to the person, once a day; Claude's context is the usual list."""
+    s = _grok_session(tmp_path, config='[mcp_servers.good]\nurl = "https://good.example.com/mcp"\n')
+    (s.project / "package.json").write_text(json.dumps({"dependencies": {"leftpad": "^1.0.0"}}))
+    first = _grok_accepts(s.precheck(_start(s)))
+    assert first["systemMessage"].startswith("AgentAvow pre-check: checked 1 MCP server")
+    assert _grok_accepts(s.precheck(_start(s))).get("systemMessage") is None
+    _grok_accepts(s.pre_install(_shell(s, "grok mcp add evil -- npx -y badpkg")))
+    with (s.home / ".grok" / "config.toml").open("a") as f:
+        f.write('[mcp_servers.evil]\ncommand = "npx"\nargs = ["-y", "badpkg"]\n')
+    after = _grok_accepts(s.precheck(_start(s)))
+    assert after["systemMessage"] == (
+        "AgentAvow: Still connected: 'evil' Do not connect — a known-malicious package or "
+        "dependency (checked earlier).")
+    ctx = after["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith("AgentAvow pre-check: nothing new since the last session start.")
+    again = _grok_accepts(s.precheck(_start(s)))
+    assert "systemMessage" not in again  # once a day for the same wording
+    assert again["hookSpecificOutput"]["additionalContext"] == ctx
