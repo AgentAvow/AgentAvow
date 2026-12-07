@@ -11,9 +11,29 @@ Every scan attestation is a compact JWS signed with Ed25519 (`alg` `EdDSA`, `kid
 `/.well-known/jwks.json`. The signature is the product's proof, so it has to outlast the
 algorithm under it.
 
-On 2026-12-05 Anthropic and OpenAI said they had found weaknesses in some widely used
-cryptography, named no algorithms, and said the NIST post-quantum standards are not
-affected. Both plan to move to post-quantum by H1 2027.
+Three things happened in one week:
+
+- **2026-11-30.** Anthropic published papers on lattice cryptography. One describes a
+  theoretical quantum attack on structured (module) lattices, the family ML-DSA and
+  ML-KEM belong to. Outside cryptographers called its cost "galactic": far beyond any
+  machine, and not a threat to the real ML-DSA parameters. Anthropic said the work
+  lowers its long-term confidence in structured lattices, while it still counts ML-DSA
+  among the strongest options available. The reviewers' advice was to keep migrating,
+  use hybrids, and pick the highest security level you can afford.
+- **2026-12-02.** The US government (NSA, CISA and the National Cyber Director) said
+  recent AI advances are no immediate, widespread threat to the codes in use, but told
+  operators to speed up the move to post-quantum. Nine companies, Anthropic and OpenAI
+  among them, signed a joint statement urging the same.
+- **2026-12-05.** Anthropic and OpenAI said that, while testing unreleased models, each
+  had separately found weaknesses in some widely used cryptography. The weaknesses are
+  in the underlying maths. The statement names no algorithms, says the weaknesses are
+  unrelated to the lattice papers and do not affect NIST's post-quantum standards, and
+  says there is no immediate threat. Both are moving their own systems to post-quantum
+  by H1 2027, with critical systems sooner.
+
+So the classical algorithm under our signature may weaken, and the main post-quantum
+replacement has a theoretical question mark of its own. The answer to both is a hybrid:
+two signatures from different kinds of maths.
 
 ML-DSA in JOSE is now RFC 9964 (May 2026): `alg` `ML-DSA-65`, key type `AKP`, public key
 in `pub`, private key as the 32-byte seed in `priv`, thumbprint members `alg`, `kty`,
@@ -24,6 +44,19 @@ in `pub`, private key as the 32-byte seed in `priv`, thumbprint members `alg`, `
 Sign scan attestations twice: Ed25519 exactly as today, plus an optional ML-DSA-65
 (FIPS 204) signature over the same payload bytes. Nothing about the existing `jws`
 changes.
+
+**Why ML-DSA-65 and not ML-DSA-87.** ML-DSA-87 has a wider security margin, which the
+lattice papers argue for. It also costs more: a 4,627-byte signature, about 6.2 KB in
+base64url, against 3,309 bytes (about 4.4 KB) for ML-DSA-65, and a 2,592-byte public key
+against 1,952. The owner approved ML-DSA-65, and that is what ships. Because `jws_pq`
+goes only on full report responses, the extra 1.8 KB per response of ML-DSA-87 would
+also be affordable. Switching changes one key class, the `alg` and the `kid`, and costs
+nothing before the flag is first turned on. That choice is open to the owner until
+then.
+
+**Fallback if lattices weaken.** SLH-DSA (FIPS 205) is the fallback. It is hash-based,
+so it does not depend on lattices. Its signatures are larger (several KB to tens of KB),
+so it would be a third signature, added only if lattices come into real doubt.
 
 **Format.**
 
@@ -37,6 +70,9 @@ changes.
   the `kid` in the JWKS, and verify with ML-DSA-65 and an empty context string, as RFC
   9964 requires.
 - JWKS entry: `{"kty":"AKP","alg":"ML-DSA-65","pub":...,"kid":"agentgraph-security-mldsa65-v1","use":"sig"}`.
+- `jws_pq` sits outside the signed payload, so anyone who relays a response can strip
+  it, and a verifier cannot tell that it was there. That is acceptable while it is
+  optional. Requiring it is the job of the deprecation path below.
 
 **Identifier.** We use the RFC 9964 names. If a later revision changes an identifier,
 we change ours. Signatures are made each time a response is served, not stored, so a
@@ -82,16 +118,22 @@ refetches the JWKS, and `jws_pq` is optional, so a stale cache causes no failure
 
 - H1 2027: `jws_pq` on every attestation surface in the order above. Our own verifiers
   require both signatures to pass when both are present.
-- H2 2027: the docs call Ed25519-only verification legacy. `jws` keeps being issued for
-  older verifiers.
+- H2 2027: our verifiers, the verify page and the SDKs require `jws_pq` and refuse an
+  attestation that carries only Ed25519; the docs tell other verifiers to do the same.
+  This is what closes the stripping gap above. `jws` keeps being issued for older
+  verifiers.
 - Removing `jws`, or making ML-DSA the only signature, needs a new ADR that supersedes
   this one.
 
 **Triggers to move sooner.**
 
-- The weakened algorithms are named and include Ed25519 or P-256. If Ed25519 is named as
-  broken, new attestations switch to ML-DSA only right away (new ADR), and the Ed25519
-  key is marked legacy in the JWKS and the revocation list.
+- The weakened algorithms are named and include Ed25519 or P-256. Then, right away:
+  turn `jws_pq` on everywhere and keep signing with ML-DSA; add the Ed25519 key to the
+  key revocation list (not just marked legacy); and verifiers must refuse attestations
+  that carry only Ed25519. If lattices are also in doubt by then, add an SLH-DSA
+  signature as well. We never drop to a single algorithm: the hybrid stays.
+- Lattice attacks move closer to the real ML-DSA parameters: move to ML-DSA-87 and add
+  SLH-DSA.
 - A customer or partner requires post-quantum signatures.
 - Widely used JS and Python JOSE libraries verify ML-DSA. That gates step 4, not
   steps 1 to 3.
@@ -111,6 +153,18 @@ refetches the JWKS, and `jws_pq` is optional, so a stale cache causes no failure
   `PQ_SIGNING_ENABLED=true`.
 
 ## Evidence
+
+- Anthropic and OpenAI joint statement on cryptography, 2026-12-05
+  (https://www.anthropic.com/news/joint-statement-cryptography)
+- Joint statement on the transition to post-quantum cryptography, 2026-12-02
+  (https://openai.com/index/joint-statement-post-quantum-cryptography/), and the US
+  government statement of the same day
+  (https://www.whitehouse.gov/wp-content/uploads/2026/12/Encryption-Statement.pdf)
+- Anthropic's lattice papers (https://github.com/anthropics/formal-math/tree/main/lattices)
+  and press on their cost: Decrypt
+  (https://decrypt.co/384360/anthropic-break-cryptography-why-nobody-panicking), The
+  Hacker News (https://thehackernews.com/2026/12/anthropics-ai-discovers-new-attack-on.html)
+- FIPS 205, Stateless Hash-Based Digital Signature Standard (SLH-DSA)
 
 - RFC 9964, ML-DSA for JOSE and COSE (https://www.rfc-editor.org/rfc/rfc9964)
 - FIPS 204, Module-Lattice-Based Digital Signature Standard
