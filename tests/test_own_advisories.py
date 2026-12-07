@@ -146,3 +146,19 @@ def test_finding_snippet_without_a_range_is_unchanged():
             "affects_scanned_version": True}]
     (f,) = _own_advisory_findings("pkg", "1.0.0", adv)
     assert f.snippet == "pkg@1.0.0: GHSA-x"
+
+
+def test_finding_snippet_shows_the_cvss_worked_out_from_the_vector():
+    scored = {**GHSA, "severity": [
+        {"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"}]}
+    affected = summarize_advisories([scored], "PyPI", "2025.7.1")
+    (f,) = _own_advisory_findings("mcp-server-git", "2025.7.1", affected)
+    assert f.snippet == ("mcp-server-git@2025.7.1: GHSA-5cgr-j3jf-jw3v, CVE-2025-68143, "
+                         "PYSEC-2026-1621 · affected <2025.9.25 · CVSS 6.1")
+
+
+def test_finding_snippet_prefers_the_stated_cvss():
+    adv = [{"id": "GHSA-x", "aliases": [], "severity": "high", "fixed_in": None,
+            "cvss": 8.1, "cvss_calculated": 9.8, "affects_scanned_version": True}]
+    (f,) = _own_advisory_findings("pkg", "1.0.0", adv)
+    assert f.snippet == "pkg@1.0.0: GHSA-x · CVSS 8.1"

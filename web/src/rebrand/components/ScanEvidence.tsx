@@ -12,7 +12,7 @@ import { rp } from '../basePath'
  */
 
 type Capability = { capability?: string; label?: string; count?: number; files?: string[] }
-type Advisory = { id?: string; aliases?: string[]; summary?: string; severity?: string; fixed_in?: string | null; last_affected?: string | null; affected_ranges?: string[]; affects_scanned_version?: boolean }
+type Advisory = { id?: string; aliases?: string[]; summary?: string; severity?: string; fixed_in?: string | null; last_affected?: string | null; affected_ranges?: string[]; cvss?: number | null; cvss_calculated?: number | null; cvss_vector?: string | null; affects_scanned_version?: boolean }
 type ScanLike = {
   repo?: string
   jws?: string
@@ -111,13 +111,24 @@ function clearedBy(a: Advisory): string {
   return "doesn't affect this version"
 }
 
+/** The CVSS score to show: the stated (or GitHub) score, else the one worked out from
+ * the advisory's v3 vector. Display only; the decision reads `cvss` alone. */
+function advisoryCvssLabel(a: Advisory): string {
+  const ok = (v: unknown): v is number => typeof v === 'number' && v > 0 && v <= 10
+  const c = ok(a.cvss) ? a.cvss : ok(a.cvss_calculated) ? a.cvss_calculated : null
+  return c === null ? '' : `CVSS ${(Math.floor(c * 10 + 0.5) / 10).toFixed(1)}`
+}
+
 /** The mono line under an advisory: ids, then the versions it affects (">=0.8.0,
- * <0.13.3", "all versions"), then the fix, on open and cleared rows alike. A range
+ * <0.13.3", "all versions"), then the CVSS score, then the fix, on open and cleared
+ * rows alike. A range
  * already says how far it reaches, so "affected up to X" is not repeated after it. */
 function advisoryMeta(a: Advisory): string {
   const ranges = (a.affected_ranges ?? []).filter(Boolean)
   const parts = [`${a.id ?? ''}${a.aliases?.length ? ` · ${a.aliases.join(', ')}` : ''}`]
   if (ranges.length) parts.push(`affected ${ranges.join('; ')}`)
+  const cvss = advisoryCvssLabel(a)
+  if (cvss) parts.push(cvss)
   if (a.affects_scanned_version) {
     if (a.fixed_in) parts.push(`fixed in ${a.fixed_in}`)
   } else if (!(ranges.length && !a.fixed_in && a.last_affected)) {

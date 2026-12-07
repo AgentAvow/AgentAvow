@@ -10091,6 +10091,7 @@ def _drop_inventory_copies(result, pkg_name: str, advisories: list[dict]) -> Non
 def _own_advisory_findings(name: str, version: str | None, advisories: list[dict]) -> list:
     """A published advisory (GHSA / PYSEC / CVE) against the package ITSELF that affects
     the scanned version: a known, current vulnerability in exactly what you'd install."""
+    from src.scanner.cvss import advisory_cvss_label
     out = []
     for a in advisories:
         if not a.get("affects_scanned_version"):
@@ -10099,6 +10100,9 @@ def _own_advisory_findings(name: str, version: str | None, advisories: list[dict
         ids = ", ".join([a.get("id") or ""] + list(a.get("aliases") or [])[:2]).strip(", ")
         ranges = a.get("affected_ranges") or []
         affected = f" · affected {ranges[0]}" if ranges else ""
+        shown = advisory_cvss_label(a)
+        if shown:
+            affected += f" · {shown}"
         out.append(Finding(
             category="known_vulnerability",
             name=("Published advisory affects this version: "

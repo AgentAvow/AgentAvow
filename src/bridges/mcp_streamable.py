@@ -1946,6 +1946,9 @@ def _scan_struct(
              "severity": a.get("severity"), "cvss": _advisory_cvss(a),
              "fixed_in": a.get("fixed_in"),
              "affected_ranges": list(a.get("affected_ranges") or [])[:3],
+             "cvss_vector": (a.get("cvss_vector")[:200]
+                             if isinstance(a.get("cvss_vector"), str) else None),
+             "cvss_calculated": _advisory_cvss({"cvss": a.get("cvss_calculated")}),
              "summary": (a.get("summary") or "")[:160]}
             for a in (data.get("advisories") or []) if a.get("affects_scanned_version")
         ][:10],
