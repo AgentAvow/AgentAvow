@@ -141,7 +141,7 @@ async def og_check(
             description = (
                 f"Check the security posture of {full_name} on AgentAvow. "
                 "Safe to connect, Review before you connect, or Do not connect, "
-                "with a signed trust score you can verify offline and an adoption score."
+                "with a signed trust score you can verify offline, plus an adoption score."
             )
             return HTMLResponse(
                 content=_render_og_html(title, description, image_url, canonical_url),

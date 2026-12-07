@@ -2,7 +2,7 @@
 
 Codex can ask AgentAvow whether an MCP server, package or repo is safe to connect. It
 gets back **Safe to connect**, **Review before you connect** or **Do not connect**, with
-the reason and a signed 0-100 trust score.
+the reason, a signed 0-100 trust score and an adoption score.
 
 ## Add the connector
 
