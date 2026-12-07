@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.agentavow/agentavow-trust",
   "title": "AgentAvow Trust",
-  "description": "Is this MCP server, package or skill safe to connect? Signed 0-100 trust score, verify offline.",
+  "description": "Is this MCP server, package or skill safe to connect? Signed trust score plus adoption score.",
   "websiteUrl": "https://agentavow.com",
   "repository": {
     "url": "https://github.com/AgentAvow/agentavow-trust-mcp",
