@@ -286,6 +286,55 @@ def _last_affected(vuln: dict, eco: str | None = None, name: str | None = None) 
     return best[1] if best else None
 
 
+_MAX_AFFECTED_RANGES = 3
+_MAX_LISTED_VERSIONS = 5
+
+
+def _range_stretches(rng: dict) -> list[str]:
+    """The stretches of one OSV range as short strings: ">=0.8.0, <0.13.3",
+    "<=1.40.12", "all versions" (introduced 0, never closed). Only SEMVER and
+    ECOSYSTEM ranges are read; a GIT range names commits, not releases."""
+    if (rng.get("type") or "").upper() not in ("SEMVER", "ECOSYSTEM"):
+        return []
+    out: list[str] = []
+    start: str | None = None
+    open_ = False
+    for ev in rng.get("events") or []:
+        if not isinstance(ev, dict):
+            continue
+        if "introduced" in ev:
+            start, open_ = str(ev["introduced"]), True
+        elif open_ and ("fixed" in ev or "last_affected" in ev):
+            upper = (f"<{ev['fixed']}" if "fixed" in ev
+                     else f"<={ev['last_affected']}")
+            out.append(upper if start in (None, "0") else f">={start}, {upper}")
+            start, open_ = None, False
+    if open_:
+        out.append("all versions" if start in (None, "0") else f">={start}")
+    return out
+
+
+def _affected_ranges(vuln: dict, eco: str | None = None, name: str | None = None) -> list[str]:
+    """This package's affected versions as short display strings, in record order.
+    An entry with no readable range but an explicit ``versions`` list is shown as
+    "versions: a, b, c" (first five, then "+N more"). Display only: the decision is
+    made by ``advisory_affects``."""
+    out: list[str] = []
+    for aff in _affected_entries(vuln, eco, name):
+        stretches = [s for r in (aff.get("ranges") or []) if isinstance(r, dict)
+                     for s in _range_stretches(r)]
+        if not stretches:
+            versions = [str(v) for v in (aff.get("versions") or [])]
+            if versions:
+                shown = ", ".join(versions[:_MAX_LISTED_VERSIONS])
+                extra = len(versions) - _MAX_LISTED_VERSIONS
+                stretches = [f"versions: {shown}" + (f" +{extra} more" if extra > 0 else "")]
+        for s in stretches:
+            if s not in out:
+                out.append(s)
+    return out
+
+
 _SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
@@ -393,6 +442,7 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
             "cvss": osv_numeric_cvss(v),
             "fixed_in": _fixed_in(v, eco, name, version),
             "last_affected": _last_affected(v, eco, name),
+            "ranges": _affected_ranges(v, eco, name),
             "affects": advisory_affects(v, eco, version, name),
             "readable": advisory_readable(v, eco, version, name),
             # Only a live record that names this package can leave a flaw unanswered: a
@@ -416,6 +466,9 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
         affects = any(r["affects"] for r in recs)
         pool = [r for r in recs if r["affects"]] if affects else recs
         cvss = [r["cvss"] for r in recs if r["cvss"] is not None]
+        ranges: list[str] = []
+        for r in recs:  # GHSA and PYSEC copies of one flaw usually repeat the range
+            ranges += [s for s in r["ranges"] if s not in ranges]
         out.append({
             "id": primary,
             "aliases": sorted(i for i in ids if i and i != primary)[:5],
@@ -425,6 +478,8 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
             "cvss": max(cvss) if cvss else None,
             "fixed_in": _highest_version(eco, [r["fixed_in"] for r in pool]),
             "last_affected": _highest_version(eco, [r["last_affected"] for r in pool]),
+            # Display only (">=0.8.0, <0.13.3", "all versions"); never read by a decision.
+            "affected_ranges": ranges[:_MAX_AFFECTED_RANGES],
             "affects_scanned_version": affects,
         })
         # Not affected only because no record's range could be read: never "clean".

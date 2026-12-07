@@ -260,3 +260,91 @@ def test_decision_for_a_version_covered_by_a_malware_ghsa():
                                 name="event-stream")
     assert decide({"trust_score": 90, "findings": [],
                    "incident_history": clean}).decision != "do_not_connect"
+
+
+# affected_ranges: display-only strings of the versions an advisory covers, so a report
+# can say which versions are hit, not only "fixed in". Never an input to a decision.
+
+def _adv(vid, affected, aliases=()):
+    return {"id": vid, "aliases": list(aliases), "affected": affected}
+
+
+def _rng(*events, kind="ECOSYSTEM"):
+    return {"ranges": [{"type": kind, "events": list(events)}]}
+
+
+def _ranges(vulns, eco="PyPI", version="1.0.0", name=None):
+    from src.scanner.incident_history import summarize_advisories
+    return [a["affected_ranges"] for a in summarize_advisories(vulns, eco, version, name)]
+
+
+def test_affected_range_introduced_and_fixed():
+    v = _adv("GHSA-a", [_rng({"introduced": "0.8.0"}, {"fixed": "0.13.3"})])
+    assert _ranges([v]) == [[">=0.8.0, <0.13.3"]]
+
+
+def test_affected_range_introduced_zero_with_fix_reads_below_the_fix():
+    v = _adv("GHSA-a", [_rng({"introduced": "0"}, {"fixed": "2.0.1"})])
+    assert _ranges([v]) == [["<2.0.1"]]
+
+
+def test_affected_range_last_affected():
+    v = _adv("GHSA-53gh-p8jc-7rg8", [_rng({"introduced": "0"}, {"last_affected": "1.40.12"})])
+    assert _ranges([v]) == [["<=1.40.12"]]
+    v = _adv("GHSA-b", [_rng({"introduced": "1.40.3"}, {"last_affected": "1.40.12"})])
+    assert _ranges([v]) == [[">=1.40.3, <=1.40.12"]]
+
+
+def test_affected_range_introduced_zero_only_is_all_versions():
+    v = _adv("GHSA-a", [_rng({"introduced": "0"})])
+    assert _ranges([v]) == [["all versions"]]
+    v = _adv("GHSA-b", [_rng({"introduced": "3.1.0"})])
+    assert _ranges([v]) == [[">=3.1.0"]]
+
+
+def test_affected_range_multiple_stretches_in_one_range():
+    v = _adv("GHSA-a", [_rng({"introduced": "0"}, {"fixed": "2.0.1"},
+                             {"introduced": "2025.9.24"})])
+    assert _ranges([v]) == [["<2.0.1", ">=2025.9.24"]]
+
+
+def test_affected_range_explicit_versions_list_capped_at_five():
+    v = _adv("GHSA-a", [{"versions": ["1.0.0", "1.0.1"]}])
+    assert _ranges([v]) == [["versions: 1.0.0, 1.0.1"]]
+    v = _adv("GHSA-b", [{"versions": [f"1.0.{i}" for i in range(7)]}])
+    assert _ranges([v]) == [["versions: 1.0.0, 1.0.1, 1.0.2, 1.0.3, 1.0.4 +2 more"]]
+
+
+def test_affected_range_ignores_git_ranges_and_other_packages():
+    git = {"ranges": [{"type": "GIT", "events": [{"introduced": "abc"}, {"fixed": "def"}]}]}
+    other = {"package": {"ecosystem": "PyPI", "name": "other-pkg"},
+             **_rng({"introduced": "0"}, {"fixed": "9.9.9"})}
+    mine = {"package": {"ecosystem": "PyPI", "name": "my-pkg"},
+            **_rng({"introduced": "1.0.0"}, {"fixed": "1.2.0"})}
+    v = _adv("GHSA-a", [git, other, mine])
+    assert _ranges([v], name="my-pkg") == [[">=1.0.0, <1.2.0"]]
+
+
+def test_affected_range_merged_across_alias_group_without_duplicates():
+    ghsa = _adv("GHSA-a", [_rng({"introduced": "0"}, {"fixed": "1.2.0"})], aliases=["PYSEC-1"])
+    pysec = _adv("PYSEC-1", [_rng({"introduced": "0"}, {"fixed": "1.2.0"}),
+                             _rng({"introduced": "2.0.0"}, {"fixed": "2.0.3"})],
+                 aliases=["GHSA-a"])
+    out = _ranges([pysec, ghsa])
+    assert out == [["<1.2.0", ">=2.0.0, <2.0.3"]]
+    assert _ranges([ghsa, pysec]) == out  # independent of OSV's order
+
+
+def test_affected_ranges_capped_at_three():
+    v = _adv("GHSA-a", [_rng({"introduced": f"{i}.0.0"}, {"fixed": f"{i}.0.5"})
+                        for i in range(1, 6)])
+    assert _ranges([v]) == [[">=1.0.0, <1.0.5", ">=2.0.0, <2.0.5", ">=3.0.0, <3.0.5"]]
+
+
+def test_affected_ranges_do_not_change_the_decision_fields():
+    v = _adv("GHSA-a", [_rng({"introduced": "0.8.0"}, {"fixed": "0.13.3"})])
+    from src.scanner.incident_history import summarize_advisories
+    (a,) = summarize_advisories([v], "PyPI", "0.9.0")
+    assert a["affects_scanned_version"] is True and a["fixed_in"] == "0.13.3"
+    (b,) = summarize_advisories([v], "PyPI", "0.13.3")
+    assert b["affects_scanned_version"] is False and b["affected_ranges"] == [">=0.8.0, <0.13.3"]

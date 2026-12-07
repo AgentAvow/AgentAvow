@@ -132,3 +132,17 @@ def test_last_affected_picks_the_highest_bound_and_is_none_with_a_fix():
     ]}]}
     assert summarize_advisories([adv], "PyPI", "3.0")[0]["last_affected"] == "2.10"
     assert summarize_advisories([GHSA], "PyPI", "2026.8.18")[0]["last_affected"] is None
+
+
+def test_finding_snippet_names_the_affected_range():
+    affected = summarize_advisories([GHSA, PYSEC_DUP], "PyPI", "2025.7.1")
+    (f,) = _own_advisory_findings("mcp-server-git", "2025.7.1", affected)
+    assert f.snippet == ("mcp-server-git@2025.7.1: GHSA-5cgr-j3jf-jw3v, CVE-2025-68143, "
+                         "PYSEC-2026-1621 · affected <2025.9.25")
+
+
+def test_finding_snippet_without_a_range_is_unchanged():
+    adv = [{"id": "GHSA-x", "aliases": [], "severity": "high", "fixed_in": None,
+            "affects_scanned_version": True}]
+    (f,) = _own_advisory_findings("pkg", "1.0.0", adv)
+    assert f.snippet == "pkg@1.0.0: GHSA-x"
