@@ -205,6 +205,22 @@ export function thinReason(files: number): string {
   if (files <= 0) return THIN_REASON_NO_CODE
   return `${THIN_REASON_PREFIX}: ${fmtInt(files)} file${files === 1 ? '' : 's'} read`
 }
+// The same Review for a published package read from its artifact (not a GitHub repo)
+// whose scan also met files over 500 KB
+// not read in full: the code ships as a few large bundled files. Twin of BUNDLED_REASON_PREFIX /
+// bundled_reason() / is_thin_reason() in src/scanner/verdict.py.
+export const BUNDLED_REASON_PREFIX = 'code ships as a few large bundled files'
+
+/** `code ships as a few large bundled files: 6 files read, 2 over 500 KB not fully read`. */
+export function bundledReason(files: number, oversized: number): string {
+  return `${BUNDLED_REASON_PREFIX}: ${fmtInt(files)} file${files === 1 ? '' : 's'} read, ` +
+    `${fmtInt(oversized)} over 500 KB not fully read`
+}
+
+/** True for either wording of the thin-coverage Review reason. */
+export function isThinReason(reason: string): boolean {
+  return reason.startsWith(THIN_REASON_PREFIX) || reason.startsWith(BUNDLED_REASON_PREFIX)
+}
 // An unread MCP tool list reads Review (Kenne, 10-20); twin of TOOL_LIST_UNREAD_REASON.
 export const TOOL_LIST_UNREAD_REASON = "the server's tool list could not be read"
 // A tool list read only in part reads Review too; twin of TOOL_LIST_PAGED_REASON.
@@ -854,6 +870,12 @@ export function decide(input: unknown, opts: { reviewHighDeps?: boolean } = {}):
   // MCP server, an A2A card and an x402 listing are not code scans: not thin coverage.
   if (filesKnown && files >= 0 && files < THIN_COVERAGE_FILES && !(a2a || x402 || remoteMcp || skill || skillRepo)) {
     if (files === 0 && docker) return done('review', THIN_REASON_IMAGE_CONFIG)
+    // A package (not a repo) whose scan also met files over 500 KB not read in full: the
+    // code ships as a few large bundled files. Same Review; only the words differ.
+    const oversized = toInt(gap.oversized_files)
+    // Read from a published package's artifact (coverage.scan_depth "artifact"), not a repo.
+    const fromPackage = asObj(data.coverage).scan_depth === 'artifact'
+    if (files > 0 && oversized > 0 && fromPackage) return done('review', bundledReason(files, oversized))
     return done('review', thinReason(files))
   }
 

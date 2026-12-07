@@ -47,6 +47,10 @@ def _scan(score=92, files=120, items=(), crit=None, high=None, **extra):
             "metadata": {"files_scanned": files}, **extra}
 
 
+# A published package read from its artifact (``coverage.scan_depth`` "artifact").
+_PKG = {"surface": "npm", "scan_depth": "artifact"}
+
+
 def _skill_repo(score=82, files=2, items=(), skill_md="SKILL.md", layout=None, meta=None,
                 gaps=None, digests=None, **extra):
     """A GitHub repo scan of a repo that is one Agent Skill (``coverage.skill_repo``),
@@ -661,6 +665,29 @@ CASES = [
      "not read before the time limit; and 1 more coverage gap"),
     ("gap_thin", _scan(74, 3, coverage_gaps={"package_skipped": 4}), "review", True,
      "too little code to check: 3 files read"),
+    # a package with a few files and some over 500 KB not read in full: the code ships as a
+    # few large bundled files (npm/mcp-remote 0.14.3: 6 files, 2 dist/ chunks over 500 KB). Same
+    # Review; only the words differ.
+    ("thin_bundled_files", _scan(82, 6, coverage=_PKG, coverage_gaps={"oversized_files": 2}), "review", True,
+     "code ships as a few large bundled files: 6 files read, 2 over 500 KB not fully read"),
+    ("thin_bundled_one_file", _scan(82, 1, coverage=_PKG, coverage_gaps={"oversized_files": 1}), "review",
+     True, "code ships as a few large bundled files: 1 file read, 1 over 500 KB not fully "
+     "read"),
+    ("thin_no_gap_keeps_thin_reason", _scan(82, 6, coverage=_PKG, coverage_gaps={"oversized_files": 0}),
+     "review", True, "too little code to check: 6 files read"),
+    # a GitHub repo's big blobs are often specs or docs: the plain thin reason stays
+    ("thin_github_repo_oversized_keeps_thin_reason",
+     _scan(82, 3, coverage={"surface": "github", "scan_depth": "repo-only"},
+           coverage_gaps={"oversized_files": 2}),
+     "review", True, "too little code to check: 3 files read"),
+    ("thin_no_coverage_block_keeps_thin_reason", _scan(82, 3, coverage_gaps={"oversized_files": 2}),
+     "review", True, "too little code to check: 3 files read"),
+    ("eight_files_oversized_not_bundled", _scan(92, 8, coverage=_PKG, coverage_gaps={"oversized_files": 2}),
+     "safe", True, "nothing found in 8 files; 2 files over 500 KB were not fully read"),
+    ("docker_zero_files_oversized_unchanged",
+     _scan(80, 0, coverage={"surface": "docker", "scan_depth": "artifact"},
+           coverage_gaps={"oversized_files": 1}),
+     "review", True, "too little code to check: only the image config was read"),
     ("gap_deps_advisory_lookup", _scan(92, 50, coverage_gaps={
         "dependency_files_unread": 1, "advisory_lookup": "failed"}), "safe", True,
      "nothing found in 50 files; 1 dependency file could not be read; the vulnerability "
@@ -1217,3 +1244,16 @@ def test_ts_certified_mark_twin_is_byte_identical():
         pytest.skip("node lacks type stripping")
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == [[c[2], c[3]] for c in MARK_CASES]
+
+
+def test_bundled_reason_keeps_thin_coverage_kind():
+    """The bundled-files wording is the same thin-coverage Review: same decision, same
+    ``review_kind``, so the install check's quiet note still applies."""
+    from src.scanner.verdict import REVIEW_KIND_THIN, is_thin_reason
+    d = decide(_scan(82, 6, coverage=_PKG, coverage_gaps={"oversized_files": 2}))
+    assert d.decision == "review" and d.kind == REVIEW_KIND_THIN
+    assert d.reason.startswith("code ships as a few large bundled files: ")
+    assert is_thin_reason(d.reason)
+    plain = decide(_scan(82, 6))
+    assert plain.kind == REVIEW_KIND_THIN and plain.reason == "too little code to check: 6 files read"
+    assert decide(_scan(92, 8, coverage=_PKG, coverage_gaps={"oversized_files": 2})).decision == "safe"
