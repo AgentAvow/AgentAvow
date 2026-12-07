@@ -2970,7 +2970,10 @@ async def _run_tool(
             )
         return _text(f"Unknown tool: {name}")
     except httpx.TimeoutException as exc:
-        await _bump_error("timeout")
+        # A 202 "still checking" answer is raised as a timeout so it shares the retry
+        # text, but it is not one: count it with the 503 still-scanning answers.
+        await _bump_error("still_scanning" if isinstance(exc, ScanStillChecking)
+                          else "timeout")
         msg = ("That scan is taking longer than usual (large target). AgentAvow caps and "
                "caches scans — try again in a moment and it should come back quickly.")
         if name == "scan_repo" and isinstance(getattr(exc, "body", None), dict):
