@@ -42,6 +42,12 @@ ask, so Do not connect is a deny whose reason says what was found, links the rep
 says how to go ahead anyway; a step that names AgentAvow's own files is a deny too.
 Review, Safe and not-scannable stay notes, exactly as in Claude Code. Claude Code's
 output is unchanged (tests/test_agentavow_claude_pins.py).
+
+In Grok Build (which also runs this plugin's hooks): its shell tool
+(run_terminal_command) and edit tools (write, search_replace) are read as Bash, Write and
+Edit; ``grok mcp add`` is read like ``claude mcp add``, and a write to a
+``.grok/config.toml`` is read for ``[mcp_servers.<name>]`` tables. Grok Build can ask,
+so the answers are Claude Code's, sent in Grok's shape (top-level decision and reason).
 """
 from __future__ import annotations
 
@@ -56,7 +62,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.56"
+__version__ = "0.1.58"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -91,6 +97,9 @@ def _precheck():
 # --------------------------------------------------------------------------- #
 _MCP_ADD = re.compile(r"\bclaude\s+mcp\s+add(?:-json)?\b")
 _CODEX_MCP_ADD = re.compile(r"\bcodex\s+mcp\s+add\b")
+# Grok Build: `grok mcp add [--transport http|sse] [-e K=V] [--header H] <name>
+# <url | -- command…>`, the same shape `claude mcp add` takes.
+_GROK_MCP_ADD = re.compile(r"\bgrok\s+mcp\s+add\b")
 # `codex mcp add` flags whose NEXT token is their value (codex-cli 0.169).
 _CODEX_VALUE_FLAGS = {"--env", "--url", "--bearer-token-env-var", "--oauth-client-id",
                       "--oauth-client-secret", "--oauth-client-registration",
@@ -191,11 +200,13 @@ def _servers_from_codex_patch(patch: str, pc) -> list[tuple[str, dict]]:
     return out  # main() checks the first SERVER_CAP and names the rest
 
 
-def _server_from_mcp_add(command: str) -> tuple[str, dict] | None:
+def _server_from_mcp_add(command: str, pattern: re.Pattern = _MCP_ADD
+                         ) -> tuple[str, dict] | None:
     """``claude mcp add [flags] <name> <url-or-command> [args…]`` or
     ``claude mcp add-json <name> '<json>'`` -> (name, config) in the mcpServers shape
-    the precheck already understands. None when the command is something else."""
-    m = _MCP_ADD.search(command)
+    the precheck already understands. None when the command is something else.
+    ``pattern``: _GROK_MCP_ADD reads Grok Build's `grok mcp add` the same way."""
+    m = pattern.search(command)
     if not m:
         return None
     try:
@@ -854,19 +865,26 @@ def _targets_for(payload: dict, pc) -> list[dict]:
         elif tool == "apply_patch":
             found.extend(_servers_from_codex_patch(_command_text(inp), pc))
     elif tool == "Bash":
-        hit = _server_from_mcp_add(str(inp.get("command") or ""))
+        command = str(inp.get("command") or "")
+        hit = _server_from_mcp_add(command, _GROK_MCP_ADD) if pc._in_grok() else None
+        hit = hit or _server_from_mcp_add(command)
         if hit:
             found.append(hit)
     elif tool in ("Write", "Edit", "MultiEdit"):
         path = str(inp.get("file_path") or "")
-        if not path.endswith(".mcp.json"):
+        grok_toml = pc._in_grok() and path.replace("\\", "/").endswith(".grok/config.toml")
+        if not path.endswith(".mcp.json") and not grok_toml:
             return []
         texts = [str(inp.get("content") or ""), str(inp.get("new_string") or "")]
         for e in inp.get("edits") or []:
             if isinstance(e, dict):
                 texts.append(str(e.get("new_string") or ""))
         for t in texts:
-            if t:
+            if t and grok_toml:  # Grok Build's own config: [mcp_servers.<name>] tables
+                servers = (pc._codex_server_map(pc._toml_load(t))
+                           or pc._codex_server_map(pc._mini_toml(t)))
+                found.extend(servers.items())
+            elif t:
                 found.extend(_servers_from_mcp_json(t))
     out: list[dict] = []
     for name, cfg in found:
@@ -1567,7 +1585,22 @@ def _touches_own_files(payload: dict) -> bool:
     return False
 
 
-def _ask_about_allow_list(codex: bool = False) -> None:
+def grok_shape(out: dict) -> dict:
+    """The same answer in Grok Build's own shape: the decision and its reason as
+    top-level ``decision`` / ``reason`` (Grok Build accepts "ask" and "deny"), the note
+    for the model left in ``hookSpecificOutput.additionalContext``, ``systemMessage``
+    (shown to the person) unchanged."""
+    out = json.loads(json.dumps(out))
+    hso = out.get("hookSpecificOutput")
+    if isinstance(hso, dict) and "permissionDecision" in hso:
+        out["decision"] = hso.pop("permissionDecision")
+        out["reason"] = hso.pop("permissionDecisionReason", "")
+        if set(hso) <= {"hookEventName"}:
+            out.pop("hookSpecificOutput")
+    return out
+
+
+def _ask_about_allow_list(codex: bool = False, grok: bool = False) -> None:
     reason = ("AgentAvow: this reads or changes AgentAvow's own files (~/.cache/agentavow: "
               "the grades, the list of servers you allowed past a Do not connect answer, "
               "and the key behind its confirmation codes). Only approve it if you asked "
@@ -1579,9 +1612,10 @@ def _ask_about_allow_list(codex: bool = False) -> None:
                   "so AgentAvow stopped it. If you asked for this yourself, do it in your "
                   "own terminal outside Codex, or switch AgentAvow's hooks off in Codex "
                   "(/hooks) for this session.")
-    print(json.dumps({"systemMessage": reason, "hookSpecificOutput": {
+    out = {"systemMessage": reason, "hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny" if codex else "ask",
-        "permissionDecisionReason": reason}}))
+        "permissionDecisionReason": reason}}
+    print(json.dumps(grok_shape(out) if grok else out))
 
 
 def codex_deny_reason(body: str, targets: list[dict], pkg_lines: list[str],
@@ -1608,22 +1642,29 @@ def main() -> None:
         payload = json.load(sys.stdin)
     except Exception:
         return
-    if not isinstance(payload, dict) or payload.get("hook_event_name") not in (None, "PreToolUse"):
+    if not isinstance(payload, dict):
         return
     try:
-        codex = _precheck().detect_host(payload) == "codex"
+        host = _precheck().detect_host(payload)
+        if host == "grok":  # camelCase keys and Grok's own tool names, as Claude's
+            payload = _precheck().normalize_payload(payload, host)
     except Exception:
-        codex = False
+        host = "claude"
+        if "hookEventName" in payload:
+            return  # fail-open: a Grok Build payload that could not be read
+    if payload.get("hook_event_name") not in (None, "PreToolUse"):
+        return
+    codex = host == "codex"
     try:
         if _touches_own_files(payload):
-            _ask_about_allow_list(codex)
+            _ask_about_allow_list(codex, grok=host == "grok")
             return
     except Exception:
         pass
     try:
         pc = _precheck()
         pc.UA_PRODUCT = "agentavow-preinstall"  # count install-time checks separately
-        if codex:
+        if codex or host == "grok":
             pc._set_host(payload)
             pc._set_session_cwd(payload)
         targets = _targets_for(payload, pc)
@@ -1706,7 +1747,7 @@ def main() -> None:
         out["hookSpecificOutput"]["permissionDecision"] = "ask"
         out["hookSpecificOutput"]["permissionDecisionReason"] = (
             body + f"\nAgentAvow says: {said}. Continue anyway?")
-    print(json.dumps(out))
+    print(json.dumps(grok_shape(out) if host == "grok" else out))
 
 
 if __name__ == "__main__":

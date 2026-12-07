@@ -54,6 +54,9 @@ In Codex (which runs this same plugin's hooks), the servers come from Codex's ow
 ``[mcp_servers.<name>]`` in ~/.codex/config.toml ($CODEX_HOME), each ``.codex/config.toml``
 of a project you trusted, and the servers your enabled Codex plugins bring. Codex is
 recognised from the hook payload (see detect_host); everything else is Claude Code.
+In Grok Build (which also runs this plugin's hooks), the servers in ~/.grok/config.toml
+($GROK_HOME) and each project .grok/config.toml are read first, then the Claude Code
+sources above, which Grok Build also loads.
 
 Design guarantees (deliberate):
   • OPT-IN — nothing runs unless YOU install this hook. AgentAvow's MCP server never
@@ -84,7 +87,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.56"
+__version__ = "0.1.58"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -498,13 +501,19 @@ def _inside(path: object, root: pathlib.Path) -> bool:
 
 
 def detect_host(payload: object) -> str:
-    """"codex" when the hook payload or environment can only come from Codex: a
+    """"grok" for Grok Build: its payload carries the camelCase ``hookEventName`` key
+    (Claude Code and Codex send only ``hook_event_name``), and it sets GROK_HOOK_EVENT
+    on every hook. "codex" when the hook payload or environment can only come from Codex: a
     ``turn_id`` (Codex adds it to every tool hook; Claude Code never sends one), a
     transcript under the Codex home, or a plugin root (PLUGIN_ROOT, which Codex sets
     beside CLAUDE_PLUGIN_ROOT) under the Codex home. "claude" otherwise."""
     forced = os.environ.get(HOST_ENV, "").strip().lower()
-    if forced in ("codex", "claude"):
+    if forced in ("codex", "claude", "grok"):
         return forced
+    if isinstance(payload, dict) and isinstance(payload.get("hookEventName"), str):
+        return "grok"
+    if os.environ.get(GROK_EVENT_ENV, "").strip():
+        return "grok"
     home = _codex_home()
     if isinstance(payload, dict):
         if isinstance(payload.get("turn_id"), str) and payload["turn_id"]:
@@ -526,6 +535,106 @@ def _set_host(payload: object) -> None:
 
 def _in_codex() -> bool:
     return _HOST == "codex"
+
+
+# --------------------------------------------------------------------------- #
+# Grok Build (xAI) running this same plugin
+# --------------------------------------------------------------------------- #
+# Grok Build loads a Claude Code plugin's hooks/hooks.json and sets CLAUDE_PLUGIN_ROOT.
+# Its payload keys are camelCase (with snake_case copies of most), its tool names are
+# its own (run_terminal_command, search_replace, write; an MCP tool is
+# "<server>__<tool>"), and its MCP servers live in ~/.grok/config.toml ($GROK_HOME) and
+# each .grok/config.toml from the git root down to the session folder, as
+# [mcp_servers.<name>]. It reads one JSON object from a hook's stdout and does accept
+# "ask". Source: github.com/xai-org/grok-build, crates/codegen/xai-grok-hooks.
+GROK_EVENT_ENV = "GROK_HOOK_EVENT"  # set by Grok Build on every hook it runs
+_GROK_EVENTS = {"pre_tool_use": "PreToolUse", "session_start": "SessionStart"}
+_GROK_TOOLS = {"run_terminal_command": "Bash", "write": "Write",
+               "search_replace": "Edit", "hashline_edit": "Edit"}
+_CAMEL_KEYS = (("sessionId", "session_id"), ("toolName", "tool_name"),
+               ("toolInput", "tool_input"), ("toolUseId", "tool_use_id"),
+               ("transcriptPath", "transcript_path"), ("permissionMode", "permission_mode"),
+               ("workspaceRoot", "workspace_root"))
+
+
+def _in_grok() -> bool:
+    return _HOST == "grok"
+
+
+def grok_tool_name(name: object) -> object:
+    """A Grok Build tool name in Claude Code's spelling: its shell and edit tools by
+    their Claude names, and an MCP tool "<server>__<tool>" (one ``__``; Grok refuses
+    names with two) as "mcp__<server>__<tool>". Anything else is returned as it is."""
+    if not isinstance(name, str):
+        return name
+    if name in _GROK_TOOLS:
+        return _GROK_TOOLS[name]
+    head, sep, tail = name.partition("__")
+    if sep and head and tail and "__" not in tail:
+        return f"mcp__{name}"
+    return name
+
+
+def normalize_payload(payload: object, host: str | None = None) -> object:
+    """The hook payload with snake_case keys filled in from camelCase ones where only the
+    camelCase key is present, and, when ``host`` is "grok", the tool name in Claude
+    Code's spelling (see grok_tool_name). A Claude Code or Codex payload has no
+    camelCase keys and comes back equal to what was passed in."""
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    for camel, snake in _CAMEL_KEYS:
+        if camel in out and snake not in out:
+            out[snake] = out[camel]
+    event = out.get("hookEventName")
+    if "hook_event_name" not in out and isinstance(event, str):
+        out["hook_event_name"] = _GROK_EVENTS.get(event, event)
+    if not out.get("cwd") and isinstance(out.get("workspace_root"), str):
+        out["cwd"] = out["workspace_root"]
+    if host == "grok" and "tool_name" in out:
+        out["tool_name"] = grok_tool_name(out["tool_name"])
+    return out
+
+
+def _grok_home() -> pathlib.Path:
+    """$GROK_HOME, else ~/.grok (where Grok Build keeps config.toml)."""
+    raw = os.environ.get("GROK_HOME", "").strip()
+    return pathlib.Path(raw).expanduser() if raw else pathlib.Path.home() / ".grok"
+
+
+def grok_servers() -> dict[str, tuple[dict, str]]:
+    """{name: (server table, scope)} for the MCP servers in Grok Build's own config:
+    ``[mcp_servers.<name>]`` in $GROK_HOME/config.toml ("user") and each
+    ``.grok/config.toml`` from the git root down to the session folder ("project";
+    nearer wins). A server switched off (``enabled = false``, or named in the user
+    config's ``disabled_mcp_servers``) is left out. Never raises."""
+    out: dict[str, tuple[dict, str]] = {}
+    disabled: set = set()
+    try:
+        user_path = _grok_home() / "config.toml"
+        user_cfg = _read_toml(user_path)
+        off = user_cfg.get("disabled_mcp_servers")
+        disabled = {n for n in off if isinstance(n, str)} if isinstance(off, list) else set()
+        layers = [(user_cfg, "user")]
+        cwd = _cwd()
+        try:
+            cwd = cwd.resolve()
+        except Exception:
+            pass
+        chain = [cwd, *cwd.parents]
+        root = next((d for d in chain if (d / ".git").exists()), None)
+        upto = chain[:chain.index(root) + 1] if root is not None else [cwd]
+        for d in reversed(upto):
+            path = d / ".grok" / "config.toml"
+            if path.is_file() and os.path.realpath(path) != os.path.realpath(user_path):
+                layers.append((_read_toml(path), "project"))
+        for cfg, scope in layers:
+            for name, server in _codex_server_map(cfg).items():
+                out[name] = (server, scope)
+    except Exception:
+        pass
+    return {k: v for k, v in out.items()
+            if v[0].get("enabled") is not False and k not in disabled}
 
 
 def _toml_load(text: str) -> dict:
@@ -748,10 +857,18 @@ def _targets() -> list[dict]:
     scope (``~/.claude.json`` → ``projects[cwd].mcpServers``), and project scope
     (``./.mcp.json``, ``./.claude/settings*.json``). Servers configured for other
     projects are graded when those projects are opened (see _servers_elsewhere), so
-    the summary matches the list the person can see. In Codex: _codex_targets()."""
+    the summary matches the list the person can see. In Codex: _codex_targets(). In
+    Grok Build: its own config.toml servers first (they win a name clash there), then
+    the Claude Code sources below, which Grok Build also loads."""
     if _in_codex():
         return _codex_targets()
     seen: dict[str, dict] = {}
+    if _in_grok():
+        for name, (server, scope) in grok_servers().items():
+            t = _resolve_target(name, server) if name != META_KEY else None
+            if t:
+                t["scope"] = scope
+                seen[name] = t
     data = _read_json(pathlib.Path.home() / ".claude.json")
     if isinstance(data, dict):
         _take(data.get("mcpServers"), seen, "user")
@@ -1876,8 +1993,9 @@ UA_PRODUCT = "agentavow-precheck"
 
 
 def _user_agent() -> str:
-    # In Codex: "(plugin; codex)", so AgentAvow can count Codex installs apart.
-    host = "; codex" if _in_codex() else ""
+    # In Codex: "(plugin; codex)", so AgentAvow can count Codex installs apart (Grok
+    # Build: "; grok").
+    host = "; codex" if _in_codex() else "; grok" if _in_grok() else ""
     return f"{UA_PRODUCT}/{__version__} ({_install_source()}{host})"
 
 
@@ -2382,6 +2500,14 @@ def _intro_message() -> str:
                 "and again at your next session start; open a project and its direct "
                 "dependencies are checked too. To check any tool right now, ask Codex "
                 '"is <tool> safe?" or open https://agentavow.com/check.')
+    if _in_grok():
+        return ("AgentAvow: nothing to grade here yet — no MCP servers it can grade and no "
+                "package.json, requirements.txt, pyproject.toml or Cargo.toml in this folder. "
+                "Add a server (for example `grok mcp add --transport http <name> <https url>` "
+                "or `grok mcp add <name> -- npx <package>`) and it is checked before it is "
+                "added and again at your next session start; open a project and its direct "
+                "dependencies are checked too. To check any tool right now, ask Grok "
+                '"is <tool> safe?" or open https://agentavow.com/check.')
     how = (
         "run /agentavow-trust:scan <MCP URL | npm or pypi package | owner/repo>"
         if _install_source() == "plugin"
@@ -2837,11 +2963,15 @@ def _main() -> None:
         payload = json.load(sys.stdin)  # the SessionStart payload: ``cwd`` is the session folder
     except Exception:
         payload = None
+    _set_host(payload)
+    try:
+        payload = normalize_payload(payload, _HOST)
+    except Exception:
+        pass
     try:
         _set_session_cwd(payload)
     except Exception:
         pass
-    _set_host(payload)
 
     try:
         targets = _targets()

@@ -104,11 +104,11 @@ def test_plugin_registers_both_hooks_with_short_timeouts():
                         .read_text())["hooks"]
     for cfg in (hooks, manual):
         gate = cfg["PreToolUse"][0]
-        assert gate["matcher"] == "mcp__.*"
+        assert gate["matcher"] == "mcp__.*|.+__.+"  # Grok Build: <server>__<tool>
         assert gate["hooks"][0]["timeout"] <= 10
         assert "agentavow_pretool_gate.py" in gate["hooks"][0]["command"]
         assert "agentavow_precheck.py" in cfg["SessionStart"][0]["hooks"][0]["command"]
-        assert cfg["SessionStart"][0]["matcher"] == "startup|resume|clear"
+        assert cfg["SessionStart"][0]["matcher"] == "startup|resume|clear|new|load"
         install = cfg["PreToolUse"][1]
         assert install["matcher"] == "Bash|Write|Edit|MultiEdit"
         assert install["hooks"][0]["timeout"] <= 20

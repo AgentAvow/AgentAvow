@@ -256,6 +256,24 @@ the step and says why, with the report and how to go ahead anyway (run it yourse
 your own terminal outside Codex, or switch AgentAvow's hooks off in `/hooks`). Review
 before you connect is still a one-line note.
 
+## Works in Grok Build too
+
+Grok Build (xAI) loads this plugin's hooks as they are:
+
+```
+grok plugin marketplace add AgentAvow/AgentAvow
+grok plugin install agentavow-trust --trust
+```
+
+There the session-start check reads the servers in `~/.grok/config.toml` (`$GROK_HOME`)
+and each project `.grok/config.toml`, then the Claude Code config Grok Build also loads.
+The install check watches `grok mcp add` (and `claude mcp add`), writes to
+`.grok/config.toml` or `.mcp.json`, and the package installs listed above. Grok Build
+can ask, so the answers are the ones Claude Code gives: Do not connect stops the call,
+with the report and the per-server allow line (shown only to you), and a changed tool
+definition asks first. To switch the hooks off for a session, open `/hooks`, select
+them and press Space. Grok Build has no Skill tool, so the skill gate does not run there.
+
 ## The sandbox result in the line
 
 AgentAvow runs every npm and PyPI package it grades in an isolated gVisor sandbox on its own
@@ -322,7 +340,7 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.56", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.58", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
