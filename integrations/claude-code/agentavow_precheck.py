@@ -502,8 +502,9 @@ def _inside(path: object, root: pathlib.Path) -> bool:
 
 def detect_host(payload: object) -> str:
     """"grok" for Grok Build: its payload carries the camelCase ``hookEventName`` key
-    (Claude Code and Codex send only ``hook_event_name``), and it sets GROK_HOOK_EVENT
-    on every hook. "codex" when the hook payload or environment can only come from Codex: a
+    (Claude Code and Codex send only ``hook_event_name``). GROK_HOOK_EVENT alone is not
+    enough: it can be inherited by a Claude Code session started from Grok.
+    "codex" when the hook payload or environment can only come from Codex: a
     ``turn_id`` (Codex adds it to every tool hook; Claude Code never sends one), a
     transcript under the Codex home, or a plugin root (PLUGIN_ROOT, which Codex sets
     beside CLAUDE_PLUGIN_ROOT) under the Codex home. "claude" otherwise."""
@@ -511,9 +512,7 @@ def detect_host(payload: object) -> str:
     if forced in ("codex", "claude", "grok"):
         return forced
     if isinstance(payload, dict) and isinstance(payload.get("hookEventName"), str):
-        return "grok"
-    if os.environ.get(GROK_EVENT_ENV, "").strip():
-        return "grok"
+        return "grok"  # the payload alone decides: GROK_HOOK_EVENT can leak into Claude
     home = _codex_home()
     if isinstance(payload, dict):
         if isinstance(payload.get("turn_id"), str) and payload["turn_id"]:
@@ -547,7 +546,6 @@ def _in_codex() -> bool:
 # each .grok/config.toml from the git root down to the session folder, as
 # [mcp_servers.<name>]. It reads one JSON object from a hook's stdout and does accept
 # "ask". Source: github.com/xai-org/grok-build, crates/codegen/xai-grok-hooks.
-GROK_EVENT_ENV = "GROK_HOOK_EVENT"  # set by Grok Build on every hook it runs
 _GROK_EVENTS = {"pre_tool_use": "PreToolUse", "session_start": "SessionStart"}
 _GROK_TOOLS = {"run_terminal_command": "Bash", "write": "Write",
                "search_replace": "Edit", "hashline_edit": "Edit"}

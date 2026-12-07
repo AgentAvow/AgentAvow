@@ -138,8 +138,9 @@ def test_grok_payloads_are_recognised_and_others_are_not(tmp_path):
         assert pc.detect_host(claude) == "claude"
         assert pc.detect_host(dict(claude, turn_id="t1")) == "codex"
         assert pc.detect_host(None) == "claude"
-    with _env(s.home, {"GROK_HOOK_EVENT": "session_start"}):
-        assert pc.detect_host({}) == "grok"
+    with _env(s.home, {"GROK_HOOK_EVENT": "session_start"}):  # env alone is not Grok
+        assert pc.detect_host({}) == "claude"
+        assert pc.detect_host({"hook_event_name": "PreToolUse"}) == "claude"
     with _env(s.home, {"AGENTAVOW_HOST": "grok"}):
         assert pc.detect_host({"hook_event_name": "SessionStart"}) == "grok"
     with _env(s.home, {"AGENTAVOW_HOST": "claude"}):
@@ -386,3 +387,22 @@ def test_claude_shaped_input_gives_the_same_output_as_before():
     pinned before Grok Build support was added."""
     want = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert pinned_outputs() == want
+
+
+def test_claude_payload_with_grok_env_set_still_gets_claude_output(tmp_path):
+    """GROK_HOOK_EVENT inherited by a Claude Code session must not switch the answer to
+    Grok's shape (Claude Code would read it as no decision and fail open)."""
+    s = _Session(tmp_path / "home", env={"GROK_HOOK_EVENT": "x"})
+    (s.home / ".cache" / "agentavow").mkdir(parents=True)
+    (s.home / ".cache" / "agentavow" / "allow.key").write_text(ALLOW_KEY + "\n")
+    claude = {"session_id": "11111111-2222-4333-8444-555555555555", "cwd": str(s.project),
+              "hook_event_name": "PreToolUse", "tool_name": "Bash",
+              "tool_input": {"command": "cat ~/.cache/agentavow/allowed-servers.txt"},
+              "permission_mode": "default", "tool_use_id": "toolu_01"}
+    out = json.loads(s.pre_install(claude))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert "decision" not in out
+    gate_out = json.loads(s.gate_call(dict(claude, tool_name="mcp__fs__read_file",
+                                           tool_input={"path": "~/.cache/agentavow/allow.key"})))
+    assert gate_out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert "decision" not in gate_out
