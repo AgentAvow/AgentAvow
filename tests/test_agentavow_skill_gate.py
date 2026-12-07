@@ -596,7 +596,7 @@ def test_skill_matcher_runs_the_gate():
                          (ROOT / "integrations" / "claude-code" / "settings.hooks.json",
                           "agentavow_pretool_gate.py")):
         pre = json.loads(path.read_text())["hooks"]["PreToolUse"]
-        skill = [e for e in pre if e["matcher"] == "Skill"]
+        skill = [e for e in pre if e.get("matcher") == "Skill"]
         assert len(skill) == 1
         assert script in skill[0]["hooks"][0]["command"]
         assert skill[0]["hooks"][0]["timeout"] <= 10
