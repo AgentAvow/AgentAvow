@@ -18,7 +18,9 @@ it, and stops calls to a server that's already connected, unless you allow that 
 
 The servers your other plugins bring are checked too. In a folder with nothing of its own
 (no project, or your home folder), the hook says once a day what your own servers read,
-for example "AgentAvow: your 3 tools are fine — all Safe to connect."
+for example "AgentAvow: your 3 tools are fine — all Safe to connect." If that changes
+during the day (say you add a server that reads Do not connect), it says so again, and a
+server that reads Do not connect is named in every session-start summary.
 
 Check whether a tool is safe before your agent connects to it. AgentAvow scans an MCP
 server, a package, or a GitHub repo and returns one of three answers with its reason,
@@ -390,8 +392,8 @@ if needed), prints one line to your terminal, and sends nothing.
 The first time the hook finds nothing to scan (no MCP servers it can grade and no
 manifest), it shows one line saying so and how to scan a tool on demand. That line is
 shown once per machine, is recorded in the same file, and makes no request. The "your N
-tools are fine" line is built from the same file, at most once a day, and makes no
-request either.
+tools are fine" line is built from the same file, once a day (again the same day only
+when what it says has changed), and makes no request either.
 
 If the network is down or anything unexpected happens, every hook prints nothing and
 exits cleanly. The session-start hook cannot stop a session from starting. The gate

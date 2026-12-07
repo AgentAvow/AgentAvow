@@ -2582,45 +2582,64 @@ def _fine_message(cache: dict, targets: list[dict]) -> str:
     """'AgentAvow: your 3 tools are fine — all Safe to connect. …' for a session in a
     folder with nothing of its own (no project servers, no dependencies) whose servers
     (your user-scope servers and the ones your plugins bring) were all graded earlier.
-    Empty when any server here belongs to the project, or none has a grade yet."""
+    Every server here is counted: one without a grade on file for it reads "not
+    checked", never left out. Empty when any server here belongs to the project, or
+    none has a grade yet."""
     if not targets or any(t.get("scope") not in ("user", "plugin") for t in targets):
         return ""
     graded = []
+    unchecked = 0
     for t in targets:
         e = cache.get(t["name"])
         if isinstance(e, dict) and e.get("id") == t["id"] and "score" in e:
             graded.append((t["name"], e))
+        else:
+            unchecked += 1
     if not graded:
         return ""
-    n = len(graded)
+    n = len(graded) + unchecked
     tools = f"{n} tool{'' if n == 1 else 's'}"
     tail = (" Open a project folder and its direct dependencies are checked too. "
             "Ask for the AgentAvow pre-check for details.")
     worst = _worst(graded)
-    if not worst:
+    not_checked = f", {unchecked} not checked" if unchecked else ""
+    if not worst and not unchecked:
         return (f"AgentAvow: your {tools} {'is' if n == 1 else 'are'} fine — "
                 f"{'Safe' if n == 1 else 'all Safe'} to connect." + tail)
+    if not worst:
+        return f"AgentAvow: your {tools}: {_counts(graded)}{not_checked}." + tail
     name, r = worst
-    return (f"AgentAvow: your {tools}: {_counts(graded)} "
+    return (f"AgentAvow: your {tools}: {_counts(graded)}{not_checked} "
             f"(needs attention: '{name}' {_headline(r)}{_why(r)})." + tail)
 
 
 FINE_SHOWN_KEY = "fine_shown_day"  # meta: the day the "your N tools" line was last shown
+# meta: {"day": "<day>", "marks": [<fingerprint of each line shown that day>]}. The line
+# is shown once a day per distinct line, so one that changed since it was shown today (a
+# server added, a grade moved, or another copy of this hook showed a different list) is
+# shown again rather than kept back.
+FINE_MARKS_KEY = "fine_shown_marks"
 
 
 def _show_fine_once_a_day(cache: dict, targets: list[dict], now: float) -> bool:
     """In a folder with nothing of its own, say once a day what the person's own tools
     read, instead of the intro line or silence. Shown to the person only; recorded in
-    the cache so it never repeats that day (and is skipped if the cache can't be
-    written). No request. True when shown."""
+    the cache so the same line never repeats that day (and is skipped if the cache
+    can't be written); a different line is shown. No request. True when shown."""
     msg = _fine_message(cache, targets)
     if not msg:
         return False
     day = time.strftime("%Y-%m-%d", time.localtime(now))
+    mark = hashlib.sha256(msg.encode("utf-8")).hexdigest()[:16]
     meta = cache.get(META_KEY) if isinstance(cache.get(META_KEY), dict) else {}
-    if meta.get(FINE_SHOWN_KEY) == day:
+    shown = meta.get(FINE_MARKS_KEY)
+    marks = (shown.get("marks") if isinstance(shown, dict) and shown.get("day") == day
+             else None)
+    marks = [m for m in marks if isinstance(m, str)][-20:] if isinstance(marks, list) else []
+    if mark in marks:
         return False
-    cache[META_KEY] = dict(meta, **{FINE_SHOWN_KEY: day})
+    cache[META_KEY] = dict(meta, **{FINE_SHOWN_KEY: day,
+                                    FINE_MARKS_KEY: {"day": day, "marks": marks + [mark]}})
     if not _save_cache(cache):
         return False
     earlier = _previously_graded(cache, targets, [], [])
@@ -2637,6 +2656,30 @@ def _show_fine_once_a_day(cache: dict, targets: list[dict], now: float) -> bool:
         },
     }))
     return True
+
+
+def _still_connected(cache: dict, targets: list[dict],
+                     graded: list[tuple[str, dict]]) -> str:
+    """' Still connected: 'x' Do not connect — <reason> (checked earlier).' for the
+    servers of this session that read Do not connect on a grade from an earlier start
+    and were not reported again this time, so a summary about something else never
+    leaves them out. Empty when there are none."""
+    named = {n for n, _ in graded}
+    hits = []
+    for t in targets:
+        if t["name"] in named:
+            continue
+        e = cache.get(t["name"])
+        if (isinstance(e, dict) and e.get("id") == t["id"] and "score" in e
+                and _dval(e) == "do_not_connect"):
+            hits.append((t["name"], e))
+    if not hits:
+        return ""
+    if len(hits) == 1:
+        name, e = hits[0]
+        return f" Still connected: '{name}' {_headline(e)}{_why(e)} (checked earlier)."
+    return (f" Still connected: {len(hits)} servers that read Do not connect ("
+            + ", ".join(f"'{n}'" for n, _ in hits) + "), checked earlier.")
 
 
 def _waiting_clause(pending: int, timed_out: int, alone: bool) -> str:
@@ -2656,13 +2699,14 @@ def _waiting_clause(pending: int, timed_out: int, alone: bool) -> str:
 
 def _summary(graded: list[tuple[str, dict]], elsewhere: int = 0, deps: str = "",
              servers_present: bool = True, server_news: bool = True,
-             pending: int = 0, timed_out: int = 0) -> str:
+             pending: int = 0, timed_out: int = 0, still: str = "") -> str:
     """One line a person can act on: how many servers were graded, how many are safe,
     and the one that needs attention most, then the dependency clause. Shown as the
     hook's systemMessage and relayed by Claude at the top of its first reply.
     ``elsewhere`` = servers configured for other projects, mentioned so nothing looks
     silently skipped. ``servers_present`` False = this project has no MCP servers and
-    the line is about dependencies only."""
+    the line is about dependencies only. ``still``: the _still_connected clause, so a
+    server that reads Do not connect is named even when the news is about others."""
     n = len(graded)
     tail = (f" {elsewhere} more MCP server{'' if elsewhere == 1 else 's'} configured for other "
             "projects, checked when you open them." if elsewhere else "")
@@ -2671,14 +2715,14 @@ def _summary(graded: list[tuple[str, dict]], elsewhere: int = 0, deps: str = "",
                 + " Ask for the AgentAvow pre-check for details." + tail)
     if not n and not server_news:
         # Every server was already graded; only dependencies are new this time.
-        return ("AgentAvow pre-check: MCP servers unchanged." + deps
+        return ("AgentAvow pre-check: MCP servers unchanged." + still + deps
                 + " Ask for the AgentAvow pre-check for details." + tail)
     if not n and (pending or timed_out):
         return ("AgentAvow pre-check: " + _waiting_clause(pending, timed_out, True) + "."
-                + deps + " Ask for the AgentAvow pre-check for details." + tail)
+                + still + deps + " Ask for the AgentAvow pre-check for details." + tail)
     if not n:
         return ("AgentAvow pre-check: a configured MCP server could not be scanned; "
-                "ask for the AgentAvow pre-check for details." + deps + tail)
+                "ask for the AgentAvow pre-check for details." + still + deps + tail)
     parts = [f"AgentAvow pre-check: checked {n} MCP server{'' if n == 1 else 's'} — "
              + _counts(graded)]
     worst = _worst(graded)
@@ -2687,7 +2731,7 @@ def _summary(graded: list[tuple[str, dict]], elsewhere: int = 0, deps: str = "",
         parts.append(f" (needs attention: '{name}' {_headline(r)}{_why(r)})")
     if pending or timed_out:
         parts.append("; " + _waiting_clause(pending, timed_out, False))
-    parts.append("." + deps + " Ask for the AgentAvow pre-check for details." + tail)
+    parts.append("." + still + deps + " Ask for the AgentAvow pre-check for details." + tail)
     return "".join(parts)
 
 
@@ -3068,9 +3112,13 @@ def _main() -> None:
             pass  # fail-open: the dependency pass can never break the server report
 
     _save_cache(cache)
+    try:
+        still = _still_connected(cache, targets, graded)
+    except Exception:
+        still = ""
     if not lines:
         if install_clause:
-            _print_install_only(install_clause.strip())
+            _print_install_only((install_clause + still).strip())
             return
         try:
             if not deps and not _NOT_READ and _show_fine_once_a_day(cache, targets, now):
@@ -3087,7 +3135,7 @@ def _main() -> None:
         elsewhere = 0
     summary = _summary(graded, elsewhere, dep_clause, servers_present=bool(targets),
                        server_news=bool(server_lines), pending=pending,
-                       timed_out=timed_out) + install_clause
+                       timed_out=timed_out, still=still) + install_clause
     try:
         earlier = _previously_graded(cache, targets, deps, lines)
     except Exception:
