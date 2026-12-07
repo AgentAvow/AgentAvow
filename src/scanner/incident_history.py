@@ -21,6 +21,8 @@ from collections import OrderedDict
 import httpx
 from packaging.version import InvalidVersion, Version
 
+from src.scanner.cvss import v3_base_score
+
 OSV_QUERY_URL = "https://api.osv.dev/v1/query"
 _HTTP_TIMEOUT = 8.0
 
@@ -340,8 +342,9 @@ _SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 
 def osv_numeric_cvss(v: dict) -> float | None:
     """A numeric CVSS base score an OSV record's publisher states outright (a
-    ``severity[].score`` that is a plain number). A vector string is not scored here:
-    without a full calculator the advisory's own severity label stands in instead."""
+    ``severity[].score`` that is a plain number). The decision reads this one. A vector
+    string is scored by ``osv_calculated_cvss`` for display only; without a stated
+    number the advisory's own severity label decides instead."""
     best = None
     for sev in v.get("severity") or [] if isinstance(v, dict) else []:
         raw = sev.get("score") if isinstance(sev, dict) else None
@@ -350,6 +353,36 @@ def osv_numeric_cvss(v: dict) -> float | None:
         except (TypeError, ValueError):
             continue
         if 0 < n <= 10 and (best is None or n > best):
+            best = n
+    return best
+
+
+def osv_cvss_vector(v: dict) -> str | None:
+    """The record's first CVSS v3 vector (``CVSS:3.1/AV:N/...``), else its first CVSS v4
+    vector, else None. v3 comes first because only a v3 vector can be scored here."""
+    found: dict[str, str] = {}
+    for sev in v.get("severity") or [] if isinstance(v, dict) else []:
+        if not isinstance(sev, dict):
+            continue
+        kind = str(sev.get("type") or "").upper()
+        raw = sev.get("score")
+        if kind in ("CVSS_V3", "CVSS_V4") and isinstance(raw, str) \
+                and raw.strip().startswith("CVSS:") and kind not in found:
+            found[kind] = raw.strip()[:200]
+    return found.get("CVSS_V3") or found.get("CVSS_V4")
+
+
+def osv_calculated_cvss(v: dict) -> float | None:
+    """The CVSS v3 base score worked out from the record's v3 vector (FIRST formula),
+    or None when it has none. Display only: the decision reads ``cvss`` (the number the
+    publisher states, or the GitHub advisory's), never this. A band guess such as
+    ``supply_chain._cvss_score`` is not a CVSS score and never lands here."""
+    best = None
+    for sev in v.get("severity") or [] if isinstance(v, dict) else []:
+        if not isinstance(sev, dict) or str(sev.get("type") or "").upper() != "CVSS_V3":
+            continue
+        n = v3_base_score(str(sev.get("score") or ""))
+        if n is not None and (best is None or n > best):
             best = n
     return best
 
@@ -440,6 +473,8 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
             "severity": _SEVERITY.get(str((v.get("database_specific") or {})
                                           .get("severity") or "").upper()),
             "cvss": osv_numeric_cvss(v),
+            "cvss_vector": osv_cvss_vector(v),
+            "cvss_calculated": osv_calculated_cvss(v),
             "fixed_in": _fixed_in(v, eco, name, version),
             "last_affected": _last_affected(v, eco, name),
             "ranges": _affected_ranges(v, eco, name),
@@ -466,6 +501,10 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
         affects = any(r["affects"] for r in recs)
         pool = [r for r in recs if r["affects"]] if affects else recs
         cvss = [r["cvss"] for r in recs if r["cvss"] is not None]
+        calculated = [r["cvss_calculated"] for r in recs if r["cvss_calculated"] is not None]
+        vectors = [r["cvss_vector"] for r in recs if r["cvss_vector"]]
+        vector = next((x for x in vectors if not x.startswith("CVSS:4")),
+                      vectors[0] if vectors else None)
         ranges: list[str] = []
         for r in recs:  # GHSA and PYSEC copies of one flaw usually repeat the range
             ranges += [s for s in r["ranges"] if s not in ranges]
@@ -476,6 +515,11 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
             "severity": max((r["severity"] for r in recs if r["severity"]),
                             key=lambda x: _SEVERITY_RANK.get(x, 0), default="medium"),
             "cvss": max(cvss) if cvss else None,
+            # Display only, like affected_ranges: the vector as published (v3 first,
+            # else v4) and the v3 base score worked out from it. The decision keeps
+            # reading ``cvss`` alone, so a computed score never moves an answer.
+            "cvss_vector": vector,
+            "cvss_calculated": max(calculated) if calculated else None,
             "fixed_in": _highest_version(eco, [r["fixed_in"] for r in pool]),
             "last_affected": _highest_version(eco, [r["last_affected"] for r in pool]),
             # Display only (">=0.8.0, <0.13.3", "all versions"); never read by a decision.
