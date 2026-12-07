@@ -10018,12 +10018,16 @@ async def _apply_image_own_package_advisories(result, fetched,
     label can only add findings). The matching inventory ``dependency`` finding is then
     dropped, so one advisory is counted once. A lookup that doesn't complete within the
     deadline is disclosed (``advisory_lookup``), never read as clean. No package found:
-    nothing changes."""
+    no finding changes, and ``image.server_packages`` is set to ``[]`` so the report
+    can say it couldn't tell which package the image runs (older results lack the key)."""
     from src.scanner.docker_image import own_packages, own_packages_history
     from src.scanner.incident_history import advisory_order, merge_advisories
 
     owned = own_packages(fetched)
     if not owned:
+        if isinstance(result.artifact_scan, dict) and isinstance(
+                result.artifact_scan.get("image"), dict):
+            result.artifact_scan["image"]["server_packages"] = []
         return
     cfg = ((getattr(fetched, "packaged_manifest", None) or {}).get("docker") or {}).get(
         "config") or {}
