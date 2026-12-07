@@ -947,6 +947,64 @@ def test_a_written_file_that_a_later_part_does_not_run_stays_text(hook, monkeypa
                 lambda *a, **k: None) == {}
 
 
+# Path forms 0.1.59 follows (Kenne's #579 review): `..` in a path, copies that take more
+# than one hop or go through `install` / `ln`, and a `cd` that only lasts until the end
+# of its subshell.
+
+@pytest.mark.parametrize("cmd", [
+    f"echo '{_K16_BODY}' > /tmp/s.sh && sh /tmp/x/../s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cd /tmp/x && sh ../s.sh",
+    f"cd /tmp/x && echo '{_K16_BODY}' > ../s.sh && bash /tmp/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cd /opt/a/.. && cd .. && sh tmp/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /tmp/g.sh && mv /tmp/g.sh /tmp/h.sh"
+    " && sh /tmp/h.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && install -m 755 /tmp/s.sh /usr/local/bin/s"
+    " && /usr/local/bin/s",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && ln -s /tmp/s.sh /tmp/l.sh && bash /tmp/l.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /tmp/g.sh && ln -sf /tmp/g.sh /opt/"
+    " && sh /opt/g.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp -t /opt /tmp/s.sh && sh /opt/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && (cd /elsewhere && true) && cd /tmp && sh s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && (cd /tmp && sh s.sh)",
+    f"(cd /tmp && echo '{_K16_BODY}' > s.sh) && bash /tmp/s.sh",
+])
+def test_more_path_forms_of_a_written_script_are_followed(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    monkeypatch.delenv("TMPDIR", raising=False)
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"))
+
+
+@pytest.mark.parametrize("cmd", [
+    f"echo '{_K16_BODY}' > /tmp/s.sh && sh /tmp/x/../g.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cd /opt/x && sh ../s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /tmp/g.sh && mv /tmp/g.sh /tmp/h.sh"
+    " && sh /tmp/i.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && install -m 755 /tmp/s.sh /usr/local/bin/s",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && ln -s /tmp/s.sh /tmp/l.sh && bash /tmp/m.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && (cd /tmp) && cd /elsewhere && sh s.sh",
+    f"cd /elsewhere && (cd /tmp && echo '{_K16_BODY}' > s.sh) && sh s.sh",
+])
+def test_those_path_forms_stay_text_when_the_written_file_is_not_run(hook, monkeypatch,
+                                                                      capsys, cmd):
+    mod, _ = hook
+    monkeypatch.delenv("TMPDIR", raising=False)
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"),
+                lambda *a, **k: None) == {}
+
+
+@pytest.mark.parametrize("word,cwd,want", [
+    ("a/b/../c", None, "a/c"),
+    ("/tmp/../../s.sh", None, "/s.sh"),
+    ("../s.sh", None, "../s.sh"),
+    ("../s.sh", "/tmp/x", "/tmp/s.sh"),
+    ("~/../s.sh", None, "~/../s.sh"),
+    ("$HOME/../s.sh", None, "$HOME/../s.sh"),
+])
+def test_where_folds_dot_dot_only_inside_what_the_word_names(hook, word, cwd, want):
+    mod, _ = hook
+    assert mod._where(word, cwd, False) == want
+
+
 @pytest.mark.parametrize("cmd", [
     f"echo '{_K16_BODY}' > /tmp/s.sh && sh \"$TMPDIR/s.sh\"",
     f"echo '{_K16_BODY}' > /tmp/s.sh && TMPDIR=/var/t sh \"$TMPDIR/s.sh\"",
