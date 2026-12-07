@@ -26,4 +26,4 @@ new record that supersedes the old one and set the old one's status to
 | [0006](0006-api-contract.md) | The OpenAPI document is committed; CI fails when it is stale or breaks a client; routes stay under `/api/v1` | Accepted |
 | [0007](0007-idempotency-key.md) | An optional `Idempotency-Key` makes retried POST and PATCH writes safe; never required, fails closed only for keyed requests | Accepted |
 | [0008](0008-signed-scan-decision.md) | The scan decision, its phrase and the client's target id are signed inside the scan attestation | Proposed |
-| [0009](0009-post-quantum-signatures.md) | Attestations get an optional ML-DSA-65 (post-quantum) signature beside the unchanged Ed25519 one; off until the owner turns it on | Accepted |
+| [0009](0009-post-quantum-signatures.md) | Attestations get an optional ML-DSA-87 (post-quantum) signature beside the unchanged Ed25519 one; off until the owner turns it on | Accepted |

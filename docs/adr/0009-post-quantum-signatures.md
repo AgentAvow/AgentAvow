@@ -35,24 +35,30 @@ So the classical algorithm under our signature may weaken, and the main post-qua
 replacement has a theoretical question mark of its own. The answer to both is a hybrid:
 two signatures from different kinds of maths.
 
-ML-DSA in JOSE is now RFC 9964 (May 2026): `alg` `ML-DSA-65`, key type `AKP`, public key
+ML-DSA in JOSE is now RFC 9964 (May 2026): `alg` `ML-DSA-87`, key type `AKP`, public key
 in `pub`, private key as the 32-byte seed in `priv`, thumbprint members `alg`, `kty`,
 `pub`. pyca `cryptography` signs and verifies ML-DSA in its PyPI wheels from 48.0.
 
 ## Decision
 
-Sign scan attestations twice: Ed25519 exactly as today, plus an optional ML-DSA-65
+Sign scan attestations twice: Ed25519 exactly as today, plus an optional ML-DSA-87
 (FIPS 204) signature over the same payload bytes. Nothing about the existing `jws`
 changes.
 
-**Why ML-DSA-65 and not ML-DSA-87.** ML-DSA-87 has a wider security margin, which the
-lattice papers argue for. It also costs more: a 4,627-byte signature, about 6.2 KB in
-base64url, against 3,309 bytes (about 4.4 KB) for ML-DSA-65, and a 2,592-byte public key
-against 1,952. The owner approved ML-DSA-65, and that is what ships. Because `jws_pq`
-goes only on full report responses, the extra 1.8 KB per response of ML-DSA-87 would
-also be affordable. Switching changes one key class, the `alg` and the `kid`, and costs
-nothing before the flag is first turned on. That choice is open to the owner until
-then.
+**Why ML-DSA-87 and not ML-DSA-65.** ML-DSA-87 is the highest FIPS 204 level. After
+the lattice papers, the outside advice is to use a hybrid and the highest level you can
+afford, and the owner chose ML-DSA-87 on 2026-12-07, before the flag was ever turned
+on.
+
+The cost is size:
+
+| | Signature | Public key |
+|---|---|---|
+| ML-DSA-87 | 4,627 bytes (about 6.2 KB in base64url) | 2,592 bytes (about 3.5 KB in base64url) |
+| ML-DSA-65 | 3,309 bytes (about 4.4 KB) | 1,952 bytes (about 2.6 KB) |
+
+That is about 1.8 KB more per response than ML-DSA-65. It is affordable because
+`jws_pq` goes only on full report responses.
 
 **Fallback if lattices weaken.** SLH-DSA (FIPS 205) is the fallback. It is hash-based,
 so it does not depend on lattices. Its signatures are larger (several KB to tens of KB),
@@ -62,14 +68,14 @@ so it would be a third signature, added only if lattices come into real doubt.
 
 - New response field `jws_pq`: a compact JWS with a detached payload (RFC 7515
   Appendix F), `<protected>..<signature>`.
-- Protected header: `{"alg":"ML-DSA-65","kid":"agentgraph-security-mldsa65-v1"}`.
+- Protected header: `{"alg":"ML-DSA-87","kid":"agentgraph-security-mldsa87-v1"}`.
 - Signing input: the `jws_pq` protected header, a dot, and the payload segment of `jws`.
   The payload is the same RFC 8785 bytes the Ed25519 signature covers, so it is not sent
   twice.
 - To verify: put the middle segment of `jws` between the two dots of `jws_pq`, look up
-  the `kid` in the JWKS, and verify with ML-DSA-65 and an empty context string, as RFC
+  the `kid` in the JWKS, and verify with ML-DSA-87 and an empty context string, as RFC
   9964 requires.
-- JWKS entry: `{"kty":"AKP","alg":"ML-DSA-65","pub":...,"kid":"agentgraph-security-mldsa65-v1","use":"sig"}`.
+- JWKS entry: `{"kty":"AKP","alg":"ML-DSA-87","pub":...,"kid":"agentgraph-security-mldsa87-v1","use":"sig"}`.
 - `jws_pq` sits outside the signed payload, so anyone who relays a response can strip
   it, and a verifier cannot tell that it was there. That is acceptable while it is
   optional. Requiring it is the job of the deprecation path below.
@@ -81,7 +87,7 @@ JWKS cache period (one hour).
 
 **Key handling.**
 
-- The private key lives only in `PQ_SIGNING_KEY_MLDSA65` (base64 of the 32-byte seed),
+- The private key lives only in `PQ_SIGNING_KEY_MLDSA87` (base64 of the 32-byte seed),
   in `.env.secrets` on the prod host and its Parameter Store copy.
 - `scripts/gen_pq_signing_key.py --env-file <path>` makes the key and writes it straight
   into that file with mode 0600. It refuses to overwrite a key that is already there. It
@@ -94,8 +100,8 @@ the JWKS, the revocation list and every response stay byte-for-byte as they are 
 
 **Size.**
 
-- An ML-DSA-65 signature is 3,309 bytes, about 4.4 KB in base64url. The public key is
-  1,952 bytes, about 2.6 KB in the JWKS.
+- An ML-DSA-87 signature is 4,627 bytes, about 6.2 KB in base64url. The public key is
+  2,592 bytes, about 3.5 KB in the JWKS.
 - `jws_pq` goes only on full attestation and report responses.
 - It stays out of `/mcp` tool replies, badges, webhooks and the CI actions' outputs. The
   pinned `/mcp` tool list does not change.
@@ -132,8 +138,8 @@ refetches the JWKS, and `jws_pq` is optional, so a stale cache causes no failure
   key revocation list (not just marked legacy); and verifiers must refuse attestations
   that carry only Ed25519. If lattices are also in doubt by then, add an SLH-DSA
   signature as well. We never drop to a single algorithm: the hybrid stays.
-- Lattice attacks move closer to the real ML-DSA parameters: move to ML-DSA-87 and add
-  SLH-DSA.
+- Lattice attacks move closer to the real ML-DSA parameters: add an SLH-DSA signature
+  (we already use the highest ML-DSA level).
 - A customer or partner requires post-quantum signatures.
 - Widely used JS and Python JOSE libraries verify ML-DSA. That gates step 4, not
   steps 1 to 3.
@@ -144,7 +150,7 @@ refetches the JWKS, and `jws_pq` is optional, so a stale cache causes no failure
   entries are untouched.
 - `cryptography` is now a direct dependency (`>=48`, the first release with ML-DSA in
   its wheels). Before this it came only through `PyJWT[crypto]`.
-- Full scan responses grow by about 4.4 KB when the flag is on. Anyone adding `jws_pq`
+- Full scan responses grow by about 6.2 KB when the flag is on. Anyone adding `jws_pq`
   to a new surface has to keep it off `/mcp` replies and badges, unless a later ADR says
   otherwise.
 - Do not put `jws_pq` inside the signed payload. Do not change the `jws` header or
