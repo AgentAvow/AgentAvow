@@ -1132,14 +1132,22 @@
     "vendor_host_var_extended_sh": "review"
   },
   "cases_split_payload": {
+    "ctl_alias_decoder_no_exec": "safe",
+    "ctl_client_get_value": "review",
     "ctl_entrypoints_plugin_load": "safe",
+    "ctl_helper_returns_template": "safe",
     "ctl_jinja_template_compile": "safe",
     "ctl_lazy_getattr_relative_import": "safe",
     "ctl_own_version_exec": "safe",
     "ctl_pluggy_setuptools_plugins": "safe",
+    "ctl_socket_recv_exec_scope": "review",
     "ctl_stevedore_driver_manager": "safe",
+    "split_loader_exec_decoder_alias": "review",
     "split_loader_exec_file_path": "do_not_connect",
+    "split_loader_exec_helper_return": "review",
+    "split_loader_exec_json_blob": "review",
     "split_loader_exec_marshal_attr": "review",
+    "split_loader_exec_module_alias": "review",
     "split_loader_exec_resource_blob": "review",
     "split_loader_exec_runpy": "review"
   },
