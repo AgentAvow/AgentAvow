@@ -76,6 +76,20 @@ async def test_timeout_counts_as_timeout(monkeypatch, bumps):
 
 
 @pytest.mark.asyncio
+async def test_still_checking_202_counts_as_still_scanning(monkeypatch, bumps):
+    async def _checking(path, params=None):
+        req = httpx.Request("GET", "http://internal/api" + path)
+        raise mod.ScanStillChecking("still checking", request=req)
+
+    monkeypatch.setattr(mod, "_get", _checking)
+    out = await mod._call_tool("scan_repo", {"repo": "octo/hello"})
+    assert _reasons(bumps) == ["still_scanning"]
+    # the user-facing text is unchanged: same "try again in a moment" answer
+    text = out.content[0].text if hasattr(out, "content") else out[0].text
+    assert "try again in a moment" in text
+
+
+@pytest.mark.asyncio
 async def test_crash_is_counted_and_logged_without_arguments(monkeypatch, bumps, caplog):
     async def _boom(path, params=None):
         raise RuntimeError(f"failed for {SECRET} at {path}")
