@@ -1264,7 +1264,11 @@ def _where(word: str, cwd: str | None, tmp: bool) -> str:
 
 def _fold_dots(w: str) -> str:
     """`a/b/../c` as `a/c`, and `/..` as `/`. A `..` that steps out of what the word
-    names (a leading `..`, or one after `~` or `$VAR`) stays as it is."""
+    names (a leading `..`, or one after `~` or `$VAR`) stays as it is.
+
+    Known limit: `..` is folded as text, not through symlinks. When `b` is a symlink,
+    the shell's `a/b/../c` may be another file than `a/c`. That is rare in a written-
+    then-run command, so this check accepts the gap."""
     if ".." not in w.split("/"):
         return w
     out: list[str] = []
@@ -1298,7 +1302,12 @@ def _cwd_after(seg: str, cwd: str | None) -> str | None:
 
 def _cwd_step(seg: str, cwd: str | None, stack: list) -> str | None:
     """`_cwd_after` with subshells: a `cd` inside `( ... )` moves the folder only until
-    the `)`. `stack` holds the folder at each open `(` and is updated in place."""
+    the `)`. `stack` holds the folder at each open `(` and is updated in place.
+
+    The `(` / `)` counting assumes a `$( ... )` never spans segments. A `$(` in one
+    segment and its `)` after a later `&&` would pop the stack early. That is safe today
+    only because `_shell_parts` keeps each `$( ... )` whole, inside one segment. Keep it
+    that way, or count `$(` here, if `_shell_parts` changes."""
     s = seg.strip()
     while s.startswith("(") and not s.startswith("(("):
         stack.append(cwd)
@@ -1398,6 +1407,7 @@ def _paths_run(text: str, tmp: bool | None = None) -> set[str]:
 _COPY_TOOLS = ("cp", "mv", "install", "ln")
 # Options of those tools that take the next word as their value.
 _COPY_VALUE_OPTS = {"-m", "-o", "-g", "-S", "--mode", "--owner", "--group", "--suffix"}
+_COPY_VALUE_LETTERS = set("mogS")
 
 
 def _copy_args(words: list[str]) -> tuple[list[str], str | None]:
@@ -1416,6 +1426,16 @@ def _copy_args(words: list[str]) -> tuple[list[str], str | None]:
             dst = w.split("=", 1)[1] + "/"
         elif w in _COPY_VALUE_OPTS:
             skip = True
+        elif re.match(r"^-[A-Za-z]", w):
+            # A short-flag cluster (`-vt DIR`, `-Dm 755`, `-t/opt`), read as getopt reads
+            # it: the first letter that takes a value takes the rest of the word, or the
+            # next word when nothing follows it. `t` is the target folder.
+            for i, ch in enumerate(w[1:], 1):
+                if ch == "t" or ch in _COPY_VALUE_LETTERS:
+                    val = w[i + 1:] or next(it, None)
+                    if ch == "t":
+                        dst = val + "/" if val else None
+                    break
         elif not w.startswith("-"):
             args.append(w)
     if dst is None:
@@ -1431,8 +1451,13 @@ def _copied_to(text: str, written: set[str], tmp: bool) -> set[str]:
     gives dir/ and dir/f."""
     segs, _ = _shell_parts(text)
     known, out = set(written), set()
-    for _ in range(8):
-        found = set()
+    copies = sum(1 for seg in segs if seg not in _SEPARATORS
+                 and (cw := _command_words(seg)) and cw[0].rsplit("/", 1)[-1] in _COPY_TOOLS)
+    # A hop found in a pass counts at once, so a chain written in order resolves in one
+    # pass. More passes only follow copies written before their source; each pass that
+    # finds something new uses up at least one copy, so `copies` passes are enough.
+    for _ in range(max(1, copies)):
+        grew = False
         cwd, stack = None, []
         for seg in segs:
             words = _command_words(seg) if seg not in _SEPARATORS else []
@@ -1442,14 +1467,14 @@ def _copied_to(text: str, written: set[str], tmp: bool) -> set[str]:
                     dst = _where(dst_word, cwd, tmp)
                     for src in srcs:
                         if _same_file({_where(src, cwd, tmp)}, known):
-                            found.add(dst)
-                            found.add(dst.rstrip("/") + "/"
-                                      + _norm_path(src).rsplit("/", 1)[-1])
+                            new = {dst, dst.rstrip("/") + "/"
+                                   + _norm_path(src).rsplit("/", 1)[-1]}
+                            grew = grew or not new <= known
+                            known |= new
+                            out |= new
             cwd = _cwd_step(seg, cwd, stack)
-        if found <= known:
+        if not grew:
             break
-        known |= found
-        out |= found
     return out
 
 

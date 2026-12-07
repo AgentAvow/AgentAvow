@@ -1183,3 +1183,67 @@ def test_thin_review_kind_beside_a_real_reason_keeps_the_warning(hook, monkeypat
                        {"x": _pkg("review", reason, 88, review_kind="thin_coverage")})
     assert out["systemMessage"].splitlines()[1].startswith(
         f"⚠️ npm package 'x': Review before you connect — {reason}")
+
+
+# ── 0.1.59: longer copy chains and combined copy flags in the write-then-run check ──
+
+def _chain(hops: int) -> str:
+    cps = " && ".join(f"cp /tmp/a{i} /tmp/a{i + 1}" for i in range(hops))
+    return f"{cps} && sh /tmp/a{hops}"
+
+
+@pytest.mark.parametrize("hops", [1, 8, 9, 12])
+def test_a_long_copy_chain_is_followed_to_the_end(hops):
+    mod = _load()
+    assert mod._runs_written({"/tmp/a0"}, _chain(hops))
+
+
+def test_a_broken_copy_chain_is_not_followed():
+    mod = _load()
+    cmd = _chain(12).replace("cp /tmp/a5 /tmp/a6", "cp /tmp/zz /tmp/a6")
+    assert not mod._runs_written({"/tmp/a0"}, cmd)
+
+
+def test_a_copy_chain_written_out_of_order_is_still_followed():
+    mod = _load()
+    cmd = ("cp /tmp/a2 /tmp/a3 && cp /tmp/a1 /tmp/a2 && cp /tmp/a0 /tmp/a1 && "
+           "cp /tmp/a2 /tmp/a3 && sh /tmp/a3")
+    assert mod._runs_written({"/tmp/a0"}, cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp -vt /opt/d /tmp/a0 && sh /opt/d/a0",
+    "install -Dt /opt/d /tmp/a0 && sh /opt/d/a0",
+    "ln -sft /opt/d /tmp/a0 && sh /opt/d/a0",
+    "cp -t/opt/d /tmp/a0 && sh /opt/d/a0",
+    "install -D /tmp/a0 /opt/d/b && sh /opt/d/b",
+    "install -Dm 755 /tmp/a0 /opt/b && sh /opt/b",
+    "cp -v /tmp/a0 /opt/b && sh /opt/b",
+])
+def test_combined_copy_flags_still_find_the_copy(cmd):
+    mod = _load()
+    assert mod._runs_written({"/tmp/a0"}, cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp -vt /opt/d /tmp/zz && sh /opt/d/zz",
+    "install -Dt /opt/d /tmp/zz && sh /opt/d/a0",
+    "cp -v /tmp/zz /opt/b && sh /opt/b",
+])
+def test_combined_copy_flags_do_not_invent_a_copy(cmd):
+    mod = _load()
+    assert not mod._runs_written({"/tmp/a0"}, cmd)
+
+
+@pytest.mark.parametrize("words,expected", [
+    (["cp", "-vt", "/opt/d", "/tmp/a0"], (["/tmp/a0"], "/opt/d/")),
+    (["install", "-Dt", "/opt/d", "/tmp/a0"], (["/tmp/a0"], "/opt/d/")),
+    (["ln", "-sft", "/opt/d", "/tmp/a0"], (["/tmp/a0"], "/opt/d/")),
+    (["install", "-D", "/tmp/a0", "/opt/b"], (["/tmp/a0"], "/opt/b")),
+    (["install", "-Dm", "755", "/tmp/a0", "/opt/b"], (["/tmp/a0"], "/opt/b")),
+    (["ln", "-sS", ".bak", "/tmp/a0", "/opt/b"], (["/tmp/a0"], "/opt/b")),
+    (["cp", "-v", "/tmp/a0", "/opt/b"], (["/tmp/a0"], "/opt/b")),
+])
+def test_copy_args_reads_short_flag_clusters(words, expected):
+    mod = _load()
+    assert mod._copy_args(words) == expected
