@@ -735,8 +735,8 @@ def is_loopback_url(url: str) -> bool:
     return ip.is_loopback or ip.is_unspecified
 
 
-def _is_ed25519_seed(value: str) -> bool:
-    """Same decoding as src/signing.py: base64.b64decode, then 32 bytes."""
+def _is_32_byte_seed(value: str) -> bool:
+    """An Ed25519 or ML-DSA seed: same decoding as src/signing.py, base64 then 32 bytes."""
     try:
         return len(base64.b64decode(value)) == 32
     except (ValueError, TypeError):
@@ -765,9 +765,9 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
         ("ATTESTATION_SIGNING_KEY_ED25519", s.attestation_signing_key_ed25519),
         ("TRUST_V2_SIGNING_KEY_ED25519", s.trust_v2_signing_key_ed25519),
     ):
-        if value and not _is_ed25519_seed(value):
+        if value and not _is_32_byte_seed(value):
             problems.append(f"{name}: must be a base64-encoded 32-byte Ed25519 seed")
-    if s.pq_signing_key_mldsa65 and not _is_ed25519_seed(s.pq_signing_key_mldsa65):
+    if s.pq_signing_key_mldsa65 and not _is_32_byte_seed(s.pq_signing_key_mldsa65):
         problems.append("PQ_SIGNING_KEY_MLDSA65: must be a base64-encoded 32-byte ML-DSA seed")
 
     if s.environment == "production" and s.debug:

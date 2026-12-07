@@ -5,7 +5,9 @@ printed: the script appends ``PQ_SIGNING_KEY_MLDSA65=<base64 seed>`` straight to
 env file you name, and prints only the public JWK and its RFC 7638 thumbprint.
 
 It refuses to run if the file already holds a ``PQ_SIGNING_KEY_MLDSA65``: replacing a
-published key is a rotation (new kid, revocation entry), not a re-run.
+published key is a rotation (new kid, revocation entry), not a re-run. A symlinked
+file is written through to its target; a dangling link is refused. It refuses to run
+as root unless ``--force``, since a root-owned secrets file breaks docker compose.
 
 Run it on the prod host from the repo checkout. The backend image has the right
 ``cryptography`` (>= 48), so the one command is::
@@ -67,16 +69,42 @@ def thumbprint(jwk: dict) -> str:
     return _b64url(hashlib.sha256(canon).digest())
 
 
+class RefusedError(Exception):
+    """The script will not write: the message says why. Exit code 2."""
+
+
+def real_target(env_file: Path) -> Path:
+    """The file to write: *env_file*, or the file a symlink points at.
+
+    A dangling link is refused. Writing next to it would replace the link with a
+    file holding only the new key, and the next deploy would lose every secret
+    (in docker, a link can point outside the mounted directory).
+    """
+    if env_file.is_symlink():
+        try:
+            return env_file.resolve(strict=True)
+        except (FileNotFoundError, RuntimeError):
+            raise RefusedError(
+                f"{env_file} is a symlink whose target does not exist here; "
+                "run the script where the target is reachable, or pass the target path"
+            ) from None
+    return env_file
+
+
 def write_key(env_file: Path) -> dict:
     """Generate a key, append it to *env_file* atomically, return the public JWK.
 
-    Raises ``FileExistsError`` if the file already sets the key. A new file is
-    created with mode 0600; an existing file keeps its mode.
+    A symlink is followed and its target is written; the link stays. Raises
+    ``RefusedError`` if the file already sets the key or is a dangling link. A
+    new file is created with mode 0600; an existing file keeps its mode, and its
+    owner where the process may set it.
     """
-    text = env_file.read_text(encoding="utf-8") if env_file.exists() else ""
+    target = real_target(env_file)
+    exists = target.exists()
+    text = target.read_text(encoding="utf-8") if exists else ""
     if _EXISTING.search(text):
-        raise FileExistsError(f"{env_file} already sets {ENV_NAME}; refusing to replace it")
-    mode = (env_file.stat().st_mode & 0o777) if env_file.exists() else 0o600
+        raise RefusedError(f"{env_file} already sets {ENV_NAME}; refusing to replace it")
+    st = target.stat() if exists else None
 
     key = MLDSA65PrivateKey.generate()
     seed_b64 = base64.b64encode(key.private_bytes_raw()).decode("ascii")
@@ -88,14 +116,20 @@ def write_key(env_file: Path) -> dict:
         f"{ENV_NAME}={seed_b64}\n"
     )
 
-    fd, tmp = tempfile.mkstemp(dir=env_file.parent, prefix=".pqkey-", text=True)
+    # Next to the real target, so os.replace stays on one filesystem.
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".pqkey-", text=True)
     try:
-        os.fchmod(fd, mode)
+        os.fchmod(fd, (st.st_mode & 0o777) if st else 0o600)
+        if st is not None:
+            try:
+                os.fchown(fd, st.st_uid, st.st_gid)
+            except PermissionError:
+                pass  # not root and not the owner: the file ends up ours, mode kept
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, env_file)
+        os.replace(tmp, target)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -108,17 +142,26 @@ def main(argv: list[str] | None = None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--env-file", required=True, type=Path,
                     help="secrets env file to append the key to (e.g. .env.secrets)")
+    ap.add_argument("--force", action="store_true",
+                    help="run as root anyway (the file keeps its owner where possible)")
     args = ap.parse_args(argv)
 
+    if hasattr(os, "geteuid") and os.geteuid() == 0 and not args.force:
+        print("error: running as root. A new file would be root-owned and unreadable by "
+              "docker compose. Run as the deploy user (the docker command in --help passes "
+              "--user), or pass --force.", file=sys.stderr)
+        return 2
     try:
         jwk = write_key(args.env_file)
-    except FileExistsError as exc:
+    except RefusedError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    mode = args.env_file.stat().st_mode & 0o777
-    print(f"Wrote {ENV_NAME} to {args.env_file} (mode {mode:o}). The key is not shown.")
+    target = real_target(args.env_file)
+    mode = target.stat().st_mode & 0o777
+    shown = args.env_file if target == args.env_file else f"{args.env_file} -> {target}"
+    print(f"Wrote {ENV_NAME} to {shown} (mode {mode:o}). The key is not shown.")
     if mode & 0o077:
-        print(f"warning: {args.env_file} is readable by group or others; consider chmod 600",
+        print(f"warning: {target} is readable by group or others; consider chmod 600",
               file=sys.stderr)
     print()
     print(f"Public JWK (kid {KID}), published in /.well-known/jwks.json once enabled:")

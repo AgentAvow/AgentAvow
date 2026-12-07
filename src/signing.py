@@ -300,7 +300,7 @@ def get_pq_signing_key() -> MLDSA65PrivateKey:
         if len(seed) != 32:
             raise ValueError("wrong length")
         _pq_key = MLDSA65PrivateKey.from_seed_bytes(seed)
-    except (ValueError, TypeError):
+    except Exception:  # noqa: BLE001 — includes UnsupportedAlgorithm from the backend
         # ``from None``: the chained error could quote the bad input.
         raise RuntimeError(
             "PQ_SIGNING_KEY_MLDSA65 must be a base64-encoded 32-byte ML-DSA seed"
@@ -330,8 +330,9 @@ def get_pq_jwk() -> dict | None:
         return None
     try:
         return pq_jwk_for(get_pq_signing_key().public_key())
-    except RuntimeError as exc:
-        logger.error("Post-quantum key not published: %s", exc)
+    except Exception as exc:  # noqa: BLE001 — the JWKS must keep serving
+        # The type only: a message could carry key material.
+        logger.error("Post-quantum key not published (%s)", type(exc).__name__)
         return None
 
 
@@ -359,14 +360,14 @@ def create_pq_jws(jws: str) -> str | None:
     parts = jws.split(".") if isinstance(jws, str) else []
     if len(parts) != 3 or not parts[1]:
         return None
-    try:
-        key = get_pq_signing_key()
-    except RuntimeError as exc:
-        logger.error("Post-quantum signature skipped: %s", exc)
-        return None
     header = ('{"alg":"' + PQ_ALG + '","kid":"' + PQ_KID + '"}').encode()
     h_b64 = _b64url(header)
-    sig = key.sign((h_b64 + "." + parts[1]).encode())
+    try:
+        sig = get_pq_signing_key().sign((h_b64 + "." + parts[1]).encode())
+    except Exception as exc:  # noqa: BLE001 — a PQ failure must never fail a scan response
+        # The type only: a message could carry key material.
+        logger.error("Post-quantum signature skipped (%s)", type(exc).__name__)
+        return None
     return h_b64 + ".." + _b64url(sig)
 
 

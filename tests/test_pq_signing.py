@@ -226,6 +226,41 @@ def test_a_bad_key_with_the_flag_on_is_skipped_and_never_logged(monkeypatch, cap
     assert bad not in caplog.text and "short-secret-value" not in caplog.text
 
 
+class _BrokenKey:
+    def sign(self, data):
+        raise RuntimeError("backend exploded: secret-looking-detail")
+
+    def public_key(self):
+        from cryptography.exceptions import UnsupportedAlgorithm
+        raise UnsupportedAlgorithm("no ML-DSA in this backend")
+
+
+def test_a_failing_sign_still_returns_the_normal_response(monkeypatch, caplog):
+    jws = _jws()
+    baseline = _served(_package_response("o/r", _data(), jws, False))
+    _pq_on(monkeypatch)
+    monkeypatch.setattr(signing, "_pq_key", _BrokenKey())
+    with caplog.at_level(logging.DEBUG):
+        body = _served(_package_response("o/r", _data(), jws, False))
+        assert signing.get_pq_jwk() is None
+    assert body == baseline
+    assert b"jws_pq" not in body
+    assert "secret-looking-detail" not in caplog.text
+    assert "RuntimeError" in caplog.text and "UnsupportedAlgorithm" in caplog.text
+
+
+def test_an_unsupported_backend_when_loading_the_key_is_skipped(monkeypatch):
+    from cryptography.exceptions import UnsupportedAlgorithm
+
+    def _no_mldsa(seed):
+        raise UnsupportedAlgorithm("ML-DSA not supported")
+
+    _pq_on(monkeypatch)
+    monkeypatch.setattr(signing.MLDSA65PrivateKey, "from_seed_bytes", _no_mldsa)
+    assert signing.create_pq_jws(_jws()) is None
+    assert signing.get_pq_jwk() is None
+
+
 def test_create_pq_jws_ignores_a_non_jws(monkeypatch):
     _pq_on(monkeypatch)
     assert signing.create_pq_jws("jws") is None
@@ -304,6 +339,36 @@ def test_key_script_creates_a_private_file(tmp_path):
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".pqkey-")]
 
 
+def test_key_script_writes_through_a_live_symlink(tmp_path):
+    real_dir = tmp_path / "secrets"
+    real_dir.mkdir()
+    target = real_dir / "env.secrets"
+    target.write_text("GITHUB_TOKEN=abc\n")
+    os.chmod(target, 0o640)
+    link = tmp_path / ".env.secrets"
+    link.symlink_to(target)
+
+    out = _run_script(link)
+    assert out.returncode == 0, out.stderr
+    assert link.is_symlink() and link.resolve() == target.resolve()
+    text = target.read_text()
+    assert text.startswith("GITHUB_TOKEN=abc\n") and "PQ_SIGNING_KEY_MLDSA65=" in text
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert not [p for p in real_dir.iterdir() if p.name.startswith(".pqkey-")]
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".pqkey-")]
+
+
+def test_key_script_refuses_a_dangling_symlink(tmp_path):
+    link = tmp_path / ".env.secrets"
+    link.symlink_to(tmp_path / "elsewhere" / "env.secrets")
+
+    out = _run_script(link)
+    assert out.returncode == 2
+    assert "symlink" in out.stderr
+    assert link.is_symlink() and not link.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".env.secrets"]
+
+
 # --- /mcp stays without it ------------------------------------------------------
 
 def test_mcp_tool_list_and_scan_struct_never_carry_jws_pq(monkeypatch):
@@ -320,3 +385,19 @@ def test_mcp_tool_list_and_scan_struct_never_carry_jws_pq(monkeypatch):
     struct = mcp._scan_struct(data, "o/r", "github", "/check/o/r", "/api/v1/public/scan/o/r",
                               None)
     assert "jws_pq" not in json.dumps(struct)
+
+
+def test_key_script_refuses_root_without_force(tmp_path, monkeypatch, capsys):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gen_pq_signing_key", ROOT / "scripts" / "gen_pq_signing_key.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod.os, "geteuid", lambda: 0)
+    env_file = tmp_path / ".env.secrets"
+    assert mod.main(["--env-file", str(env_file)]) == 2
+    assert "root" in capsys.readouterr().err
+    assert not env_file.exists()
+    assert mod.main(["--env-file", str(env_file), "--force"]) == 0
+    assert "PQ_SIGNING_KEY_MLDSA65=" in env_file.read_text()
