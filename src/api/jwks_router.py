@@ -89,7 +89,7 @@ def jwks_keys() -> list[dict]:
     catalog_jwk = get_catalog_es256_jwk()
     if catalog_jwk is not None:
         keys.append(catalog_jwk)
-    # ML-DSA-65 key for the optional post-quantum ``jws_pq`` (ADR 0009); only
+    # ML-DSA-87 key for the optional post-quantum ``jws_pq`` (ADR 0009); only
     # when PQ_SIGNING_ENABLED and its key are set, so the default JWKS is unchanged.
     pq_jwk = get_pq_jwk()
     if pq_jwk is not None:

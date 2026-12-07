@@ -12283,7 +12283,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional ML-DSA-65 (FIPS 204, JOSE alg ML-DSA-65, RFC 9964) signature over the same payload as jws, as a detached-payload compact JWS '<protected>..<signature>'. Insert the payload segment of jws between the dots and verify against the AKP key with this kid in the JWKS. Omitted when post-quantum signing is off.",
+            "description": "Optional ML-DSA-87 (FIPS 204, JOSE alg ML-DSA-87, RFC 9964) signature over the same payload as jws, as a detached-payload compact JWS '<protected>..<signature>'. Insert the payload segment of jws between the dots and verify against the AKP key with this kid in the JWKS. Omitted when post-quantum signing is off.",
             "title": "Jws Pq"
           },
           "key_id": {

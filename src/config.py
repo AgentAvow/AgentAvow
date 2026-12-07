@@ -176,12 +176,12 @@ class Settings(BaseSettings):
     catalog_signing_key_p256: str | None = None
 
     # OPTIONAL post-quantum second signature on scan attestations (ADR 0009):
-    # ML-DSA-65 (FIPS 204, JOSE alg "ML-DSA-65" per RFC 9964). Both settings are
+    # ML-DSA-87 (FIPS 204, JOSE alg "ML-DSA-87" per RFC 9964). Both settings are
     # needed; with the flag off or no key, the JWKS and every response are
     # byte-for-byte unchanged. The key is base64 of the 32-byte ML-DSA seed, written
     # by scripts/gen_pq_signing_key.py straight into .env.secrets. Never log it.
     pq_signing_enabled: bool = False
-    pq_signing_key_mldsa65: str | None = None
+    pq_signing_key_mldsa87: str | None = None
 
     # SSO
     sso_enabled: bool = False  # Must be explicitly enabled; mock impl is not safe
@@ -767,8 +767,8 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
     ):
         if value and not _is_32_byte_seed(value):
             problems.append(f"{name}: must be a base64-encoded 32-byte Ed25519 seed")
-    if s.pq_signing_key_mldsa65 and not _is_32_byte_seed(s.pq_signing_key_mldsa65):
-        problems.append("PQ_SIGNING_KEY_MLDSA65: must be a base64-encoded 32-byte ML-DSA seed")
+    if s.pq_signing_key_mldsa87 and not _is_32_byte_seed(s.pq_signing_key_mldsa87):
+        problems.append("PQ_SIGNING_KEY_MLDSA87: must be a base64-encoded 32-byte ML-DSA seed")
 
     if s.environment == "production" and s.debug:
         problems.append("DEBUG: must be false when ENVIRONMENT=production")
@@ -791,8 +791,8 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
             warnings.append("JWT_SECRET is shorter than 32 characters")
         if not s.attestation_signing_key_ed25519:
             warnings.append("ATTESTATION_SIGNING_KEY_ED25519 is not set")
-        if s.pq_signing_enabled and not s.pq_signing_key_mldsa65:
-            warnings.append("PQ_SIGNING_ENABLED is true but PQ_SIGNING_KEY_MLDSA65 is not set;"
+        if s.pq_signing_enabled and not s.pq_signing_key_mldsa87:
+            warnings.append("PQ_SIGNING_ENABLED is true but PQ_SIGNING_KEY_MLDSA87 is not set;"
                             " no post-quantum signatures are issued")
 
     for w in warnings:

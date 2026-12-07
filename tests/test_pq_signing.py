@@ -1,8 +1,8 @@
-"""Optional post-quantum (ML-DSA-65) signature beside the Ed25519 one (ADR 0009).
+"""Optional post-quantum (ML-DSA-87) signature beside the Ed25519 one (ADR 0009).
 
 (a) Flag off, or no key: the JWKS, the revocation list and scan responses are what
     they were before; the Ed25519 ``jws`` never changes.
-(b) Flag on with a key: ``jws_pq`` is an ML-DSA-65 signature over the payload of
+(b) Flag on with a key: ``jws_pq`` is an ML-DSA-87 signature over the payload of
     ``jws`` that verifies against the AKP key served in the JWKS.
 (c) The key script writes the key to a file and never prints it.
 Pure unit tests: no database, no network.
@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -53,14 +53,14 @@ def _keys(monkeypatch):
     monkeypatch.setattr(settings, "catalog_signing_key_p256", None)
     monkeypatch.setattr(settings, "trust_v2_signing_key_ed25519", None)
     monkeypatch.setattr(settings, "pq_signing_enabled", False)
-    monkeypatch.setattr(settings, "pq_signing_key_mldsa65", None)
+    monkeypatch.setattr(settings, "pq_signing_key_mldsa87", None)
     yield
     monkeypatch.setattr(signing, "_pq_key", None)
 
 
 def _pq_on(monkeypatch, key: str = SEED_B64) -> None:
     monkeypatch.setattr(settings, "pq_signing_enabled", True)
-    monkeypatch.setattr(settings, "pq_signing_key_mldsa65", key)
+    monkeypatch.setattr(settings, "pq_signing_key_mldsa87", key)
     monkeypatch.setattr(signing, "_pq_key", None)
 
 
@@ -116,7 +116,7 @@ def test_off_or_keyless_changes_nothing(monkeypatch, enabled, key):
     baseline_body = _served(_package_response("o/r", _data(), jws, False))
 
     monkeypatch.setattr(settings, "pq_signing_enabled", enabled)
-    monkeypatch.setattr(settings, "pq_signing_key_mldsa65", key)
+    monkeypatch.setattr(settings, "pq_signing_key_mldsa87", key)
     assert not signing.pq_signing_active()
     assert signing.create_pq_jws(jws) is None
     assert signing.get_pq_jwk() is None
@@ -154,7 +154,7 @@ def test_ed25519_jws_is_untouched_when_pq_is_on(monkeypatch):
     assert resp.jws == on
 
 
-# --- (b) on means a valid ML-DSA-65 signature ----------------------------------
+# --- (b) on means a valid ML-DSA-87 signature ----------------------------------
 
 def test_pq_signature_verifies_against_the_served_jwks(monkeypatch):
     _pq_on(monkeypatch)
@@ -166,19 +166,20 @@ def test_pq_signature_verifies_against_the_served_jwks(monkeypatch):
     h, empty, s = jws_pq.split(".")
     assert empty == ""  # detached payload: not sent twice
     header = json.loads(_b64d(h))
-    assert header == {"alg": "ML-DSA-65", "kid": "agentgraph-security-mldsa65-v1"}
-    assert len(_b64d(s)) == 3309
+    assert header == {"alg": "ML-DSA-87", "kid": "agentgraph-security-mldsa87-v1"}
+    assert len(_b64d(s)) == 4627  # ML-DSA-87 (FIPS 204)
 
     jwk = next(k for k in _served_jwks()["keys"] if k["kid"] == header["kid"])
-    assert jwk["kty"] == "AKP" and jwk["alg"] == "ML-DSA-65" and jwk["use"] == "sig"
+    assert jwk["kty"] == "AKP" and jwk["alg"] == "ML-DSA-87" and jwk["use"] == "sig"
     assert "priv" not in jwk
     pub = signing.pq_public_key_from_jwk(jwk)
     assert signing.verify_pq_jws(jws_pq, jws, pub) == header
     # Independently of the helper: header segment + "." + payload segment of jws.
     pub.verify(_b64d(s), f"{h}.{jws.split('.')[1]}".encode())
     # The key really is the configured seed.
-    expected = MLDSA65PrivateKey.from_seed_bytes(SEED).public_key().public_bytes_raw()
+    expected = MLDSA87PrivateKey.from_seed_bytes(SEED).public_key().public_bytes_raw()
     assert _b64d(jwk["pub"]) == expected
+    assert len(_b64d(jwk["pub"])) == 2592  # ML-DSA-87 public key
 
 
 def test_pq_signature_fails_on_another_payload(monkeypatch):
@@ -189,7 +190,7 @@ def test_pq_signature_fails_on_another_payload(monkeypatch):
     other = signing.create_jws(b'{"other":true}')
     with pytest.raises(InvalidSignature):
         signing.verify_pq_jws(jws_pq, other, pub)
-    wrong_key = MLDSA65PrivateKey.generate().public_key()
+    wrong_key = MLDSA87PrivateKey.generate().public_key()
     with pytest.raises(InvalidSignature):
         signing.verify_pq_jws(jws_pq, jws, wrong_key)
 
@@ -256,7 +257,7 @@ def test_an_unsupported_backend_when_loading_the_key_is_skipped(monkeypatch):
         raise UnsupportedAlgorithm("ML-DSA not supported")
 
     _pq_on(monkeypatch)
-    monkeypatch.setattr(signing.MLDSA65PrivateKey, "from_seed_bytes", _no_mldsa)
+    monkeypatch.setattr(signing.MLDSA87PrivateKey, "from_seed_bytes", _no_mldsa)
     assert signing.create_pq_jws(_jws()) is None
     assert signing.get_pq_jwk() is None
 
@@ -271,10 +272,10 @@ def test_create_pq_jws_ignores_a_non_jws(monkeypatch):
 
 def test_pq_key_format_is_checked_at_startup_without_echoing_it():
     secret = base64.b64encode(b"not-thirty-two-bytes").decode()
-    s = load_settings(_env_file=None, debug=True, pq_signing_key_mldsa65=secret)
+    s = load_settings(_env_file=None, debug=True, pq_signing_key_mldsa87=secret)
     with pytest.raises(ConfigError) as exc:
         validate_startup(s)
-    assert "PQ_SIGNING_KEY_MLDSA65" in str(exc.value)
+    assert "PQ_SIGNING_KEY_MLDSA87" in str(exc.value)
     assert secret not in str(exc.value)
 
 
@@ -288,9 +289,9 @@ def test_pq_flag_without_key_warns_in_production():
     }
     assert validate_startup(load_settings(_env_file=None, **prod)) == []
     warned = validate_startup(load_settings(_env_file=None, **prod, pq_signing_enabled=True))
-    assert any("PQ_SIGNING_KEY_MLDSA65" in w for w in warned)
+    assert any("PQ_SIGNING_KEY_MLDSA87" in w for w in warned)
     ok = load_settings(_env_file=None, **prod, pq_signing_enabled=True,
-                       pq_signing_key_mldsa65=SEED_B64)
+                       pq_signing_key_mldsa87=SEED_B64)
     assert validate_startup(ok) == []
 
 
@@ -314,7 +315,7 @@ def test_key_script_writes_the_key_and_prints_only_the_public_half(tmp_path, mon
     lines = env_file.read_text().splitlines()
     assert lines[0] == "GITHUB_TOKEN=abc"
     seed_b64 = next(ln.split("=", 1)[1] for ln in lines
-                    if ln.startswith("PQ_SIGNING_KEY_MLDSA65="))
+                    if ln.startswith("PQ_SIGNING_KEY_MLDSA87="))
     assert len(base64.b64decode(seed_b64)) == 32
     assert seed_b64 not in out.stdout and seed_b64 not in out.stderr
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
@@ -352,7 +353,7 @@ def test_key_script_writes_through_a_live_symlink(tmp_path):
     assert out.returncode == 0, out.stderr
     assert link.is_symlink() and link.resolve() == target.resolve()
     text = target.read_text()
-    assert text.startswith("GITHUB_TOKEN=abc\n") and "PQ_SIGNING_KEY_MLDSA65=" in text
+    assert text.startswith("GITHUB_TOKEN=abc\n") and "PQ_SIGNING_KEY_MLDSA87=" in text
     assert stat.S_IMODE(target.stat().st_mode) == 0o640
     assert not [p for p in real_dir.iterdir() if p.name.startswith(".pqkey-")]
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".pqkey-")]
@@ -400,4 +401,4 @@ def test_key_script_refuses_root_without_force(tmp_path, monkeypatch, capsys):
     assert "root" in capsys.readouterr().err
     assert not env_file.exists()
     assert mod.main(["--env-file", str(env_file), "--force"]) == 0
-    assert "PQ_SIGNING_KEY_MLDSA65=" in env_file.read_text()
+    assert "PQ_SIGNING_KEY_MLDSA87=" in env_file.read_text()

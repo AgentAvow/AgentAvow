@@ -1,10 +1,10 @@
-"""Generate the ML-DSA-65 post-quantum signing key and write it into a secrets file.
+"""Generate the ML-DSA-87 post-quantum signing key and write it into a secrets file.
 
 ADR 0009. The key signs the optional ``jws_pq`` on scan attestations. It is never
-printed: the script appends ``PQ_SIGNING_KEY_MLDSA65=<base64 seed>`` straight to the
+printed: the script appends ``PQ_SIGNING_KEY_MLDSA87=<base64 seed>`` straight to the
 env file you name, and prints only the public JWK and its RFC 7638 thumbprint.
 
-It refuses to run if the file already holds a ``PQ_SIGNING_KEY_MLDSA65``: replacing a
+It refuses to run if the file already holds a ``PQ_SIGNING_KEY_MLDSA87``: replacing a
 published key is a rotation (new kid, revocation entry), not a re-run. A symlinked
 file is written through to its target; a dangling link is refused. It refuses to run
 as root unless ``--force``, since a root-owned secrets file breaks docker compose.
@@ -39,11 +39,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
 
-ENV_NAME = "PQ_SIGNING_KEY_MLDSA65"
-KID = "agentgraph-security-mldsa65-v1"  # must equal src.signing.PQ_KID
-ALG = "ML-DSA-65"
+ENV_NAME = "PQ_SIGNING_KEY_MLDSA87"
+KID = "agentgraph-security-mldsa87-v1"  # must equal src.signing.PQ_KID
+ALG = "ML-DSA-87"
 _EXISTING = re.compile(rf"^\s*(export\s+)?{ENV_NAME}\s*=\s*\S", re.MULTILINE)
 
 
@@ -51,7 +51,7 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def public_jwk(key: MLDSA65PrivateKey) -> dict:
+def public_jwk(key: MLDSA87PrivateKey) -> dict:
     """RFC 9964 AKP public JWK, same members as src.signing.pq_jwk_for."""
     return {
         "kty": "AKP",
@@ -106,12 +106,12 @@ def write_key(env_file: Path) -> dict:
         raise RefusedError(f"{env_file} already sets {ENV_NAME}; refusing to replace it")
     st = target.stat() if exists else None
 
-    key = MLDSA65PrivateKey.generate()
+    key = MLDSA87PrivateKey.generate()
     seed_b64 = base64.b64encode(key.private_bytes_raw()).decode("ascii")
     if text and not text.endswith("\n"):
         text += "\n"
     text += (
-        "# Post-quantum (ML-DSA-65) attestation key, ADR 0009."
+        "# Post-quantum (ML-DSA-87) attestation key, ADR 0009."
         " Written by scripts/gen_pq_signing_key.py.\n"
         f"{ENV_NAME}={seed_b64}\n"
     )

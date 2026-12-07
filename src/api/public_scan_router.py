@@ -279,7 +279,7 @@ class PublicScanResponse(BaseModel):
     effective_reason: str | None = None
     tool_drift: dict | None = None  # digest diff vs the previous scan (rug-pull signal)
     jws: str  # Signed attestation (EdDSA, RFC 7515)
-    # Optional post-quantum signature (ADR 0009): ML-DSA-65 over the same payload as
+    # Optional post-quantum signature (ADR 0009): ML-DSA-87 over the same payload as
     # ``jws``, as ``<protected>..<signature>`` (RFC 7515 detached payload; put the
     # middle segment of ``jws`` between the dots). Present only when the server has
     # PQ signing switched on; absent (not null) otherwise, so the response is unchanged.
@@ -287,7 +287,7 @@ class PublicScanResponse(BaseModel):
         default=None,
         exclude_if=lambda v: v is None,
         description=(
-            "Optional ML-DSA-65 (FIPS 204, JOSE alg ML-DSA-65, RFC 9964) signature over "
+            "Optional ML-DSA-87 (FIPS 204, JOSE alg ML-DSA-87, RFC 9964) signature over "
             "the same payload as jws, as a detached-payload compact JWS "
             "'<protected>..<signature>'. Insert the payload segment of jws between the "
             "dots and verify against the AKP key with this kid in the JWKS. Omitted "
