@@ -7069,16 +7069,19 @@ def _scan_content(
         prose_lines=(lambda: _string_state()[0]) if file_lang == "python" else None))
 
     # Published indicators of a known malware campaign (src/scanner/known_campaigns.py):
-    # a C2 host, the loader's key or its stager, in plain or encoded form. Critical in
-    # code that ships; a test / doc / infra file gets the usual downgrade unless it is
-    # payload-shaped there (an artifact's runtime can import it).
+    # a C2 URL, the loader's key or its stager, in the loader's own (often encoded)
+    # form. Critical in code that ships; a test / doc / infra file gets the usual
+    # downgrade unless it is payload-shaped there (an artifact's runtime can import it).
+    # A value written as text (a blocklist, IOC or rule file, a comment, an agent
+    # instruction) is a medium mention, never blocking.
     from src.scanner.known_campaigns import campaign_hits
     from src.scanner.known_campaigns import remediation as campaign_remediation
-    for hit in campaign_hits(content):
-        name = hit.campaign.finding_name
+    for hit in campaign_hits(content, file_path):
+        name = hit.campaign.finding_name if hit.strong else hit.campaign.mention_name
         if _is_allowlisted(file_path, name, allowlist):
             continue
-        c_sev, c_payload = _graded("defect", "critical", True)
+        c_sev, c_payload = (_graded("defect", "critical", True) if hit.strong
+                            else ("medium", False))
         findings.append(Finding(
             category="dynamic_remote_load",
             name=name,

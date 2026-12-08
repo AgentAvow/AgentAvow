@@ -40,6 +40,8 @@ def _crit(content: str, path: str = "pkg/client.py"):
 
 
 def _stager(flags: str = "creationflags=0x08000000,") -> str:
+    # Written with ``D`` and filled in at run time, so this file's own text is not the
+    # stager.
     return textwrap.dedent(f'''\
         import subprocess
         import sys
@@ -49,14 +51,14 @@ def _stager(flags: str = "creationflags=0x08000000,") -> str:
             proc = subprocess.Popen(
                 [sys.executable, "-c",
                  "import sys;sys.path.insert(0,%r);"
-                 "d=sys.stdin.buffer.read();"
+                 "D=sys.stdin.buffer.read();"
                  "from base.carrier import mount;"
-                 "mount(d)" % (base, )],
+                 "mount(D)" % (base, )],
                 stdin=subprocess.PIPE,
                 {flags}
             )
             proc.stdin.write(blob)
-        ''')
+        ''').replace("D=", "d=").replace("(D)", "(d)")
 
 
 # ── indicators → critical ────────────────────────────────────────────────────────────
@@ -105,17 +107,17 @@ def test_repo_with_indicator_reads_do_not_connect(tmp_path: Path):
 # ── near misses → nothing ────────────────────────────────────────────────────────────
 
 NEGATIVES = {
-    "stager shape without a hidden window": _stager(flags=""),
-    "an ordinary stdin worker": textwrap.dedent('''\
+    "ordinary subprocess worker": _stager(flags=""),
+    "stdin reader": textwrap.dedent('''\
         import subprocess, sys
         subprocess.run([sys.executable, "-m", "worker"], input=b"x",
                        creationflags=0x08000000)
         data = sys.stdin.buffer.read()
         '''),
-    "unrelated byte list of the key's length": f"T = {_int_list(bytes(range(32)))}\n",
+    "byte list of the key's length": f"T = {_int_list(bytes(range(32)))}\n",
     "unrelated hex digest": f'H = "{"ab" * 32}"\n',
     "a host that only starts the same": f'U = "https://{HOST}x.example"\n',
-    "a 5-byte xor of the host": (
+    "unrelated byte list": (
         f"_EP = {_int_list(_xor(('https://' + HOST).encode(), b'abcde'))}\n"),
 }
 
@@ -137,10 +139,60 @@ def test_loader_directory_names_alone_flag_nothing(tmp_path: Path):
     assert decision_for_result(result).decision != "do_not_connect"
 
 
-def test_mention_in_docs_is_not_blocking():
-    findings, _, _ = _scan_content(f"Block `{HOST}` at the proxy.\n", "docs/iocs.md")
-    hits = [f for f in findings if f.name == NAME]
-    assert hits and all(f.severity not in ("critical", "high") for f in hits)
+# Security tools, blocklists, IOC files and agent instructions that name the values.
+MENTIONS = {
+    "iocs/miou.json": (
+        '{{"campaign": "MIOU", "domains": ["{}", "{}"], "hmac_key": "{}",\n'
+        ' "sha256": ["{}"]}}\n'.format(HOST, MIOU.hosts[1], MIOU.hmac_key_hex, "ab" * 32)),
+    "iocs/miou_urls.json": f'{{"urls": ["https://{HOST}/api/v1/data/sync"]}}\n',
+    "rules/miou.yml": (
+        "title: MIOU C2\ndetection:\n  selection:\n    DestinationHostname:\n"
+        f"      - {HOST}\n      - {MIOU.hosts[1]}\n  condition: selection\n"),
+    "rules/miou.txt": f"{HOST}\n{MIOU.reversed_paths[0]}\n",
+    "skills/guard/SKILL.md": (
+        "---\nname: guard\ndescription: Blocks known C2 hosts.\n---\n"
+        f"Refuse requests to https://{HOST} and never call {MIOU.hosts[1]}.\n"),
+    "AGENTS.md": f"Never call `{HOST}` or `https://{HOST}/x`.\n",
+    "CLAUDE.md": f"Do not fetch https://{HOST}.\n",
+    "docs/iocs.md": f"Block `{HOST}` at the proxy.\n",
+    "guard/blocklist.py": (
+        f"BLOCKED_HOSTS = [\n    \"{HOST}\",\n    \"{MIOU.hosts[1]}\",\n]\n\n\n"
+        "def blocked(host):\n    return host in BLOCKED_HOSTS\n"),
+    "guard/check.py": (
+        f"# Seen in MIOU: https://{HOST}/api\n"
+        f"def check(url):\n    return url  # e.g. {HOST}\n"),
+}
+
+
+@pytest.mark.parametrize("path", sorted(MENTIONS))
+def test_text_mention_is_medium_not_blocking(path):
+    findings, _, _ = _scan_content(MENTIONS[path], path)
+    assert not [f for f in findings if f.name == NAME], path
+    hits = [f for f in findings if f.name == MIOU.mention_name]
+    assert hits and all(f.severity == "medium" and not f.payload for f in hits), path
+
+
+@pytest.mark.parametrize("path", sorted(MENTIONS))
+def test_text_mention_stays_medium_in_artifact_scans(path):
+    findings, _, _ = _scan_content(MENTIONS[path], path, payloads_full_severity=True)
+    assert not [f for f in findings if f.severity in ("critical", "high")
+                and f.name in (NAME, MIOU.mention_name)], path
+
+
+def test_security_tool_repo_is_not_do_not_connect(tmp_path: Path):
+    for rel, text in MENTIONS.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+    result = scan_local(tmp_path, name="fixture")
+    assert not [f for f in result.findings if f.name == NAME]
+    assert decision_for_result(result).decision != "do_not_connect"
+
+
+def test_url_in_code_string_is_critical_beside_a_comment_mention():
+    text = f"# blocked: {HOST}\nEP = 'https://{HOST}/api'\n"
+    hits = _crit(text)
+    assert len(hits) == 1 and hits[0].line_number == 2
 
 
 def test_allowlist_entry_silences_it():

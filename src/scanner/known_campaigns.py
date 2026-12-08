@@ -4,21 +4,27 @@
 campaigns ship as GitHub repositories that are forked hundreds of times under new names,
 so a name list cannot keep up; what the copies share is the loader code. This module
 matches the indicators a public write-up published for such a campaign, in the forms the
-loader actually carries them:
+loader carries them:
 
-- plain text: a C2 host name, the loader's hard-coded HMAC key (forward, byte-reversed or
-  string-reversed hex), or its API paths stored reversed;
+- in code: a C2 URL (a C2 host with a scheme, path or port) in a string, the loader's
+  hard-coded HMAC key (forward, byte-reversed or string-reversed hex) or its reversed
+  API paths;
 - the HMAC key split into several hex string pieces in one file;
 - a C2 host or the key stored as a list of byte values, a ``b"\\x.."`` literal, a hex
-  string or a base64 string, plain or XOR'd with a key of 1 to 4 bytes;
+  string or a base64 string, plain or XOR'd with a short repeating key;
 - the stager: a child interpreter started with no window whose ``-c`` code adds a path,
   reads its whole payload from standard input and hands it to a function it imports from
-  a package module (the published form, statement for statement).
+  a package module.
 
-Each indicator is a specific value (a registered domain, a 256-bit key, an exact code
-shape). Generic directory names (``base/``, ``kernel/``, ``runtime/``) the loader also
-uses are not indicators here. ``scan._scan_content`` turns a hit into one critical
-finding per file, which reads Do not connect.
+Each indicator is a specific value (a registered domain, a 256-bit key, a code shape).
+Generic directory names (``base/``, ``kernel/``, ``runtime/``) the loader also uses are
+not indicators here. ``scan._scan_content`` turns a hit into one critical finding per
+file, which reads Do not connect.
+
+Security tools, blocklists and agent instructions that name these values are not flagged
+as the campaign: a value written as text (in a data, rule, config, doc or agent
+instruction file, in a comment, or a bare host name in a list) is reported as a medium
+mention, which does not decide the answer.
 
 The indicator strings are stored packed (XOR'd with a 9-byte key) so this file, and a
 scan of this repository, do not themselves carry them.
@@ -30,9 +36,10 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 FINDING_NAME = "Known malware campaign indicator ({label})"
+MENTION_NAME = "Mention of a known malware campaign indicator ({label})"
 
 _PACK_KEY = b"agentavow"
 
@@ -54,6 +61,10 @@ class Campaign:
     @property
     def finding_name(self) -> str:
         return FINDING_NAME.format(label=self.label)
+
+    @property
+    def mention_name(self) -> str:
+        return MENTION_NAME.format(label=self.label)
 
     def key_hex_variants(self) -> tuple[str, ...]:
         """The key as forward hex, byte-reversed hex and string-reversed hex."""
@@ -102,7 +113,21 @@ class Hit:
     campaign: Campaign
     line_number: int  # 1-based
     indicator: str  # what matched, in words
+    # True for the loader's own forms (critical); False for a value written as text
+    # (a blocklist, an IOC file, a comment, an agent instruction): a medium mention.
+    strong: bool = True
 
+
+# Files whose text is data, rules, config or prose, not code that runs.
+_TEXT_EXTS = frozenset({
+    ".json", ".jsonl", ".yml", ".yaml", ".txt", ".csv", ".tsv", ".toml", ".ini", ".cfg",
+    ".conf", ".xml", ".rules", ".rule", ".yar", ".yara", ".md", ".mdx", ".mdc",
+    ".markdown", ".rst", ".adoc", ".html", ".htm",
+})
+_TEXT_NAMES = frozenset({".cursorrules", ".windsurfrules"})
+# What the line holds before a match when the match sits in a comment.
+_COMMENT_PREFIX_RE = re.compile(
+    r"^\s*(?:\*|/\*|<!--|--|;|rem\s)|(?:^|\s)(?:#|//)", re.IGNORECASE)
 
 # A list / tuple of byte values (decimal or 0x..), 15 or more of them.
 _BYTE = r"(?:0[xX][0-9a-fA-F]{1,2}|\d{1,3})"
@@ -114,8 +139,7 @@ _BLOB_RE = re.compile(r"""['"`]([A-Za-z0-9+/]{16,}={0,2})['"`]""")
 # A quoted hex-only string of 4 or more characters (a piece of a split key).
 _HEX_PIECE_RE = re.compile(r"""['"`]([0-9a-fA-F]{4,})['"`]""")
 # The stager as ``-c`` code: insert a path, read stdin into ``d``, import a function from
-# a package module and call it on ``d``. Between statements only the quotes, ``+`` and
-# whitespace of adjacent string pieces may sit.
+# a package module and call it on ``d`` (one string or adjacent string pieces).
 _JOIN = r"""[\s"'+]*"""
 _STAGER_RE = re.compile(
     rf"sys\.path\.insert\(\s*0\s*,[^;]{{0,200}};{_JOIN}d\s*=\s*sys\.stdin\.buffer\.read\(\)"
@@ -126,8 +150,8 @@ _NO_WINDOW_RE = re.compile(r"\b0x0*8000000\b|\bCREATE_NO_WINDOW\b")
 
 
 def _periodic_xor_match(data: bytes, target: bytes) -> bool:
-    """``data`` is ``target`` XOR'd with a repeating key of 1 to 4 bytes (all-zero
-    included: ``data == target``)."""
+    """``data`` is ``target`` XOR'd with a short repeating key (all-zero included:
+    ``data == target``)."""
     if len(data) != len(target):
         return False
     for period in (1, 2, 3, 4):
@@ -143,31 +167,61 @@ def _line_of(content: str, pos: int) -> int:
 
 def _host_re(hosts: tuple[str, ...]) -> re.Pattern[str]:
     alts = "|".join(re.escape(h) for h in hosts)
-    return re.compile(rf"(?<![A-Za-z0-9-])(?:{alts})(?![A-Za-z0-9-])", re.IGNORECASE)
+    return re.compile(
+        rf"(?P<scheme>https?://)?(?<![A-Za-z0-9-])(?P<host>{alts})(?![A-Za-z0-9-])"
+        r"""(?P<rest>/[^\s'"`]+|:\d+)?""",
+        re.IGNORECASE)
 
 
 _HOST_RES = {c.id: _host_re(c.hosts) for c in CAMPAIGNS}
 
 
-def _plain_hit(c: Campaign, content: str) -> Hit | None:
-    m = _HOST_RES[c.id].search(content)
-    if m:
-        return Hit(c, _line_of(content, m.start()), f"C2 host {m.group().lower()}")
+def _is_text_file(file_path: str) -> bool:
+    name = file_path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    dot = name.rfind(".")
+    return name in _TEXT_NAMES or (dot > 0 and name[dot:] in _TEXT_EXTS)
+
+
+def _in_code_string(content: str, pos: int) -> bool:
+    """The text at ``pos`` sits in a quoted string on a line that is not a comment."""
+    line_start = content.rfind("\n", 0, pos) + 1
+    prefix = content[line_start:pos]
+    return (not _COMMENT_PREFIX_RE.search(prefix)
+            and any(q in prefix for q in ("'", '"', "`")))
+
+
+def _plain_hit(c: Campaign, content: str, file_path: str) -> Hit | None:
+    """The first plain-text indicator in the loader's own form (a C2 URL, the key or a
+    reversed path in a code string), else the first one written as text (a mention)."""
+    code_file = not _is_text_file(file_path)
+    found: list[tuple[int, str, bool]] = []
+    for m in _HOST_RES[c.id].finditer(content):
+        url = bool(m.group("scheme") or m.group("rest"))
+        strong = code_file and url and _in_code_string(content, m.start())
+        found.append((m.start(), f"C2 host {m.group('host').lower()}", strong))
+        if strong:
+            break
     low = content.lower()
     for v in c.key_hex_variants():
         for chunk in (v[:32], v[32:]):
             pos = low.find(chunk)
             if pos >= 0:
-                return Hit(c, _line_of(content, pos), "loader HMAC key")
+                found.append((pos, "loader HMAC key",
+                              code_file and _in_code_string(content, pos)))
     for p in c.reversed_paths:
         pos = content.find(p)
         if pos >= 0:
-            return Hit(c, _line_of(content, pos), "reversed C2 API path")
-    return None
+            found.append((pos, "reversed C2 API path",
+                          code_file and _in_code_string(content, pos)))
+    if not found:
+        return None
+    pos, what, is_strong = min([f for f in found if f[2]] or found)
+    return Hit(c, _line_of(content, pos), what, strong=is_strong)
 
 
-def _split_key_hit(c: Campaign, content: str) -> Hit | None:
-    """The key split into several hex string pieces (joined in file order)."""
+def _split_key_hit(c: Campaign, content: str, file_path: str) -> Hit | None:
+    """The key split across several hex string pieces (joined in file order). A key
+    inside one piece is ``_plain_hit``'s."""
     pieces = list(_HEX_PIECE_RE.finditer(content))
     if len(pieces) < 2:
         return None
@@ -180,30 +234,43 @@ def _split_key_hit(c: Campaign, content: str) -> Hit | None:
     for v in c.key_hex_variants():
         for chunk in (v[:32], v[32:]):
             pos = joined.find(chunk)
-            if pos >= 0:
-                idx = max(i for i, s in enumerate(starts) if s <= pos)
-                return Hit(c, _line_of(content, pieces[idx].start()),
-                           "loader HMAC key (split into pieces)")
+            if pos < 0:
+                continue
+            first = max(i for i, s in enumerate(starts) if s <= pos)
+            last = max(i for i, s in enumerate(starts) if s < pos + len(chunk))
+            if first == last:
+                continue
+            start = pieces[first].start()
+            return Hit(c, _line_of(content, start), "loader HMAC key (split into pieces)",
+                       strong=(not _is_text_file(file_path)
+                               and _in_code_string(content, start + 1)))
     return None
 
 
-def _candidate_blobs(content: str):
-    """(position, bytes) for each byte list, escaped bytes literal, hex or base64
-    string in the file."""
+def _candidate_blobs(content: str, lengths: set[int]):
+    """(position, bytes, is_hex) for each byte list, escaped bytes literal, hex or
+    base64 string in the file whose decoded length is one of ``lengths`` (checked
+    before anything is decoded)."""
     for m in _INT_LIST_RE.finditer(content):
+        body = m.group(1)
+        if body.count(",") + 1 not in lengths:
+            continue
         vals = [int(t, 16) if t[:2].lower() == "0x" else int(t)
-                for t in re.split(r"\s*,\s*", m.group(1).strip())]
+                for t in re.split(r"\s*,\s*", body.strip())]
         if all(v <= 255 for v in vals):
-            yield m.start(), bytes(vals)
+            yield m.start(), bytes(vals), False
     for m in _ESCAPED_BYTES_RE.finditer(content):
-        yield m.start(), bytes.fromhex(m.group(1).replace("\\x", ""))
+        if len(m.group(1)) // 4 in lengths:
+            yield m.start(), bytes.fromhex(m.group(1).replace("\\x", "")), False
     for m in _BLOB_RE.finditer(content):
         s = m.group(1)
-        if len(s) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", s):
-            yield m.start(), bytes.fromhex(s)
-        if len(s) % 4 == 0:
+        if (len(s) % 2 == 0 and len(s) // 2 in lengths
+                and re.fullmatch(r"[0-9a-fA-F]+", s)):
+            yield m.start(), bytes.fromhex(s), True
+        pad = len(s) - len(s.rstrip("="))
+        if len(s) % 4 == 0 and len(s) // 4 * 3 - pad in lengths:
             try:
-                yield m.start(), base64.b64decode(s, validate=True)
+                yield m.start(), base64.b64decode(s, validate=True), False
             except (binascii.Error, ValueError):
                 pass
 
@@ -211,10 +278,11 @@ def _candidate_blobs(content: str):
 def _encoded_hit(c: Campaign, content: str) -> Hit | None:
     targets = c.byte_targets()
     lengths = {len(t) for _, t in targets}
-    for pos, data in _candidate_blobs(content):
-        if len(data) not in lengths:
-            continue
+    for pos, data, is_hex in _candidate_blobs(content, lengths):
         for what, target in targets:
+            # A plain hex string of the key is the plain key (``_plain_hit``).
+            if is_hex and data == target:
+                continue
             if _periodic_xor_match(data, target):
                 return Hit(c, _line_of(content, pos), what)
     return None
@@ -230,19 +298,30 @@ def _stager_hit(c: Campaign, content: str) -> Hit | None:
                "hidden stager that runs a payload read from stdin")
 
 
-def campaign_hits(content: str) -> list[Hit]:
-    """At most one hit per campaign: the first indicator found in the file text."""
+def campaign_hits(content: str, file_path: str = "") -> list[Hit]:
+    """At most one hit per campaign: the first indicator in the loader's own form, else
+    the first one written as text (``Hit.strong`` False)."""
     out: list[Hit] = []
     for c in CAMPAIGNS:
-        for check in (_plain_hit, _split_key_hit, _encoded_hit, _stager_hit):
-            hit = check(c, content)
-            if hit is not None:
-                out.append(hit)
-                break
+        hits = [_plain_hit(c, content, file_path), _split_key_hit(c, content, file_path)]
+        if not any(h is not None and h.strong for h in hits):
+            # The encoded forms and the stager quoted in a data or doc file are text.
+            code_file = not _is_text_file(file_path)
+            for h in (_encoded_hit(c, content), _stager_hit(c, content)):
+                if h is not None:
+                    hits.append(h if code_file else replace(h, strong=False))
+        found = [h for h in hits if h is not None]
+        if found:
+            out.append(next((h for h in found if h.strong), found[0]))
     return out
 
 
 def remediation(hit: Hit) -> str:
+    if not hit.strong:
+        return (f"This file names a published indicator of the {hit.campaign.label} "
+                f"malware campaign ({hit.indicator}) as text (a blocklist, rule, note or "
+                "instruction), not as code that contacts it. Check that nothing in the "
+                f"tool connects to it. Source: {hit.campaign.source}")
     return (f"This file carries a published indicator of the {hit.campaign.label} malware "
             f"campaign ({hit.indicator}). Code like this runs a loader as soon as the "
             "server starts, before any tool is called. Do not install, run or connect "
