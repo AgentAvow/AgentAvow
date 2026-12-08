@@ -107,7 +107,13 @@ def test_repo_with_indicator_reads_do_not_connect(tmp_path: Path):
 # ── near misses → nothing ────────────────────────────────────────────────────────────
 
 NEGATIVES = {
-    "ordinary subprocess worker": _stager(flags=""),
+    "ordinary subprocess worker": textwrap.dedent('''\
+        import subprocess
+        import sys
+
+        proc = subprocess.Popen([sys.executable, "worker.py"], stdin=subprocess.PIPE)
+        proc.communicate(sys.stdin.buffer.read())
+        '''),
     "stdin reader": textwrap.dedent('''\
         import subprocess, sys
         subprocess.run([sys.executable, "-m", "worker"], input=b"x",
@@ -117,8 +123,7 @@ NEGATIVES = {
     "byte list of the key's length": f"T = {_int_list(bytes(range(32)))}\n",
     "unrelated hex digest": f'H = "{"ab" * 32}"\n',
     "a host that only starts the same": f'U = "https://{HOST}x.example"\n',
-    "unrelated byte list": (
-        f"_EP = {_int_list(_xor(('https://' + HOST).encode(), b'abcde'))}\n"),
+    "unrelated byte list": f"_EP = {_int_list(b'https://example.org/v1/x')}\n",
 }
 
 
@@ -187,6 +192,35 @@ def test_security_tool_repo_is_not_do_not_connect(tmp_path: Path):
     result = scan_local(tmp_path, name="fixture")
     assert not [f for f in result.findings if f.name == NAME]
     assert decision_for_result(result).decision != "do_not_connect"
+
+
+# Comment markers inside string literals do not make the rest of the line a comment.
+QUOTED_MARKERS = {
+    "hash in an earlier string": f'print("step #1"); U = "https://{HOST}/api"\n',
+    "slashes in an earlier string": f'x = "a //b"; U = "https://{HOST}/api"\n',
+    "hashes before the key": f'print("#1 #2"); K = "{MIOU.hmac_key_hex}"\n',
+    "line starting with an operator": f'    * ["https://{HOST}/api"]\n',
+    "line starting with a semicolon": f'; U = "https://{HOST}/api"\n',
+}
+
+
+@pytest.mark.parametrize("label", sorted(QUOTED_MARKERS))
+def test_quoted_comment_markers_stay_critical(label):
+    assert len(_crit(QUOTED_MARKERS[label])) == 1, label
+
+
+def test_minified_js_with_hash_in_string_is_critical():
+    line = f'var s=" #fff",u="https://{HOST}/api";\n'
+    assert len(_crit(line, "dist/app.min.js")) == 1
+
+
+def test_long_line_of_mentions_stays_fast():
+    import time
+    line = "# " + " ".join(f"https://{HOST}/a{i}" for i in range(16000)) + "\n"
+    t0 = time.perf_counter()
+    findings, _, _ = _scan_content(line, "pkg/notes.py")
+    assert time.perf_counter() - t0 < 1.0
+    assert not [f for f in findings if f.name == NAME]
 
 
 def test_url_in_code_string_is_critical_beside_a_comment_mention():

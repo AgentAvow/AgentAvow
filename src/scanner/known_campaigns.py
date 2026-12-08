@@ -21,10 +21,9 @@ Generic directory names (``base/``, ``kernel/``, ``runtime/``) the loader also u
 not indicators here. ``scan._scan_content`` turns a hit into one critical finding per
 file, which reads Do not connect.
 
-Security tools, blocklists and agent instructions that name these values are not flagged
-as the campaign: a value written as text (in a data, rule, config, doc or agent
-instruction file, in a comment, or a bare host name in a list) is reported as a medium
-mention, which does not decide the answer.
+Security tools that name these values in blocklists, IOC or rule files and agent
+instructions are not flagged as the campaign; such a mention is reported as a medium
+finding that does not decide the answer.
 
 The indicator strings are stored packed (XOR'd with a 9-byte key) so this file, and a
 scan of this repository, do not themselves carry them.
@@ -35,6 +34,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import bisect
 import re
 from dataclasses import dataclass, replace
 
@@ -122,12 +122,18 @@ class Hit:
 _TEXT_EXTS = frozenset({
     ".json", ".jsonl", ".yml", ".yaml", ".txt", ".csv", ".tsv", ".toml", ".ini", ".cfg",
     ".conf", ".xml", ".rules", ".rule", ".yar", ".yara", ".md", ".mdx", ".mdc",
-    ".markdown", ".rst", ".adoc", ".html", ".htm",
+    ".markdown", ".rst", ".adoc",
 })
 _TEXT_NAMES = frozenset({".cursorrules", ".windsurfrules"})
-# What the line holds before a match when the match sits in a comment.
-_COMMENT_PREFIX_RE = re.compile(
-    r"^\s*(?:\*|/\*|<!--|--|;|rem\s)|(?:^|\s)(?:#|//)", re.IGNORECASE)
+# Comment syntax by file type: ``#`` comments, ``//`` and ``/*`` comments, or both
+# (any other file).
+_HASH_COMMENT_EXTS = frozenset({
+    ".py", ".pyw", ".sh", ".bash", ".zsh", ".rb", ".pl", ".ps1", ".psm1", ".r", ".nim",
+})
+_SLASH_COMMENT_EXTS = frozenset({
+    ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".java", ".go", ".rs",
+    ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".swift", ".kt", ".kts", ".scala", ".dart",
+})
 
 # A list / tuple of byte values (decimal or 0x..), 15 or more of them.
 _BYTE = r"(?:0[xX][0-9a-fA-F]{1,2}|\d{1,3})"
@@ -182,37 +188,92 @@ def _is_text_file(file_path: str) -> bool:
     return name in _TEXT_NAMES or (dot > 0 and name[dot:] in _TEXT_EXTS)
 
 
-def _in_code_string(content: str, pos: int) -> bool:
-    """The text at ``pos`` sits in a quoted string on a line that is not a comment."""
-    line_start = content.rfind("\n", 0, pos) + 1
-    prefix = content[line_start:pos]
-    return (not _COMMENT_PREFIX_RE.search(prefix)
-            and any(q in prefix for q in ("'", '"', "`")))
+def _line_layout(line: str, hash_comments: bool, slash_comments: bool,
+                 ) -> tuple[list[tuple[int, int]], int]:
+    """(string literal spans, comment start) of one line, read left to right once: a
+    comment marker counts only outside a string literal."""
+    spans: list[tuple[int, int]] = []
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch in "'\"`":
+            j = i + 1
+            while j < n and line[j] != ch:
+                j += 2 if line[j] == "\\" else 1
+            spans.append((i + 1, min(j, n)))
+            i = j + 1
+            continue
+        if hash_comments and ch == "#" and (i == 0 or line[i - 1] in " \t;"):
+            return spans, i
+        if slash_comments and line.startswith(("//", "/*"), i):
+            return spans, i
+        if line.startswith("<!--", i):
+            return spans, i
+        i += 1
+    return spans, n
+
+
+class _CodeStrings:
+    """Answers "is this offset inside a string literal outside a comment?" for one
+    file. Each line is laid out once, so many matches on one long line stay linear."""
+
+    def __init__(self, content: str, file_path: str) -> None:
+        self.content = content
+        ext = file_path.lower().rsplit("/", 1)[-1]
+        ext = ext[ext.rfind("."):] if "." in ext else ""
+        self.hash = ext not in _SLASH_COMMENT_EXTS
+        self.slash = ext not in _HASH_COMMENT_EXTS
+        self.breaks: list[int] | None = None
+        self.layouts: dict[int, tuple[list[tuple[int, int]], list[int], int]] = {}
+
+    def __call__(self, pos: int) -> bool:
+        if self.breaks is None:
+            self.breaks = [i for i, ch in enumerate(self.content) if ch == "\n"]
+        k = bisect.bisect_left(self.breaks, pos)
+        start = self.breaks[k - 1] + 1 if k else 0
+        lay = self.layouts.get(start)
+        if lay is None:
+            stop = self.breaks[k] if k < len(self.breaks) else len(self.content)
+            spans, comment = _line_layout(self.content[start:stop], self.hash, self.slash)
+            lay = self.layouts[start] = (spans, [a for a, _ in spans], comment)
+        spans, starts, comment = lay
+        off = pos - start
+        if off >= comment:
+            return False
+        idx = bisect.bisect_right(starts, off) - 1
+        return idx >= 0 and spans[idx][0] <= off < spans[idx][1]
 
 
 def _plain_hit(c: Campaign, content: str, file_path: str) -> Hit | None:
     """The first plain-text indicator in the loader's own form (a C2 URL, the key or a
     reversed path in a code string), else the first one written as text (a mention)."""
     code_file = not _is_text_file(file_path)
+    in_string = _CodeStrings(content, file_path)
     found: list[tuple[int, str, bool]] = []
-    for m in _HOST_RES[c.id].finditer(content):
-        url = bool(m.group("scheme") or m.group("rest"))
-        strong = code_file and url and _in_code_string(content, m.start())
-        found.append((m.start(), f"C2 host {m.group('host').lower()}", strong))
-        if strong:
-            break
+
+    def scan(matches) -> None:
+        """Every match is checked; the first strong one ends the search."""
+        first_weak = None
+        for pos, name, url in matches:
+            if code_file and url and in_string(pos):
+                found.append((pos, name, True))
+                return
+            if first_weak is None:
+                first_weak = (pos, name, False)
+        if first_weak is not None:
+            found.append(first_weak)
+
+    scan((m.start(), f"C2 host {m.group('host').lower()}",
+           bool(m.group("scheme") or m.group("rest")))
+          for m in _HOST_RES[c.id].finditer(content))
     low = content.lower()
     for v in c.key_hex_variants():
         for chunk in (v[:32], v[32:]):
-            pos = low.find(chunk)
-            if pos >= 0:
-                found.append((pos, "loader HMAC key",
-                              code_file and _in_code_string(content, pos)))
+            scan((m.start(), "loader HMAC key", True)
+                  for m in re.finditer(re.escape(chunk), low))
     for p in c.reversed_paths:
-        pos = content.find(p)
-        if pos >= 0:
-            found.append((pos, "reversed C2 API path",
-                          code_file and _in_code_string(content, pos)))
+        scan((m.start(), "reversed C2 API path", True)
+              for m in re.finditer(re.escape(p), content))
     if not found:
         return None
     pos, what, is_strong = min([f for f in found if f[2]] or found)
@@ -243,7 +304,7 @@ def _split_key_hit(c: Campaign, content: str, file_path: str) -> Hit | None:
             start = pieces[first].start()
             return Hit(c, _line_of(content, start), "loader HMAC key (split into pieces)",
                        strong=(not _is_text_file(file_path)
-                               and _in_code_string(content, start + 1)))
+                               and _CodeStrings(content, file_path)(start + 1)))
     return None
 
 
