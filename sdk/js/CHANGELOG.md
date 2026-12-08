@@ -3,6 +3,7 @@
 ## 0.4.6 (unreleased)
 
 - `gate`: reads the API's new `effective_decision` / `effective_reason` (the worse of a GitHub repo's own answer and its skill collection's). Unsigned, so it only tightens: `do_not_connect` blocks with the reason naming the skill, `review` routes through `onReview`; it never loosens a signed `decision`. New optional `Grade` fields `effectiveDecision` / `effectiveReason` (a Grade built without them still works); an older API response without the fields behaves as before.
+- `gate` / `jws`: checks the optional post-quantum signature `jws_pq` (ML-DSA-87, FIPS 204, ADR 0009) that full scan reports carry alongside the Ed25519 `jws`. Ed25519 stays required; a `jws_pq` that is present must verify too, or the grade is `invalid`. New policy field `requirePq` (default `false`) also refuses a grade without a verified `jws_pq`. New hook `mlDsaVerify`; otherwise the check loads `@noble/post-quantum` (new optional peer dependency, `0.7.x`) when installed, and reads as `unsupported` (allowed unless `requirePq`) when not. New exports `verifyPqJws`, `findPqJwk`, `loadMlDsaVerify`, `PQ_ALG`; new optional `Grade` fields `jwsPq` / `pqSignature`.
 - The User-Agent / `clientInfo` version now reads 0.4.6.
 
 ## 0.4.5 (released 2026-12-04)

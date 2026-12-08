@@ -46,6 +46,9 @@ Repository = "https://github.com/AgentAvow/AgentAvow"
 packages = ["agentgraph_sdk"]
 
 [project.optional-dependencies]
+# ML-DSA-87 checks of the post-quantum jws_pq (verify_scan_attestation): cryptography
+# has ML-DSA from 48.0. Without it, jws_pq reads as "unsupported", not as a failure.
+pq = ["cryptography>=48"]
 dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.21",

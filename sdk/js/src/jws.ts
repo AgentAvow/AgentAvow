@@ -10,6 +10,14 @@
 // signed `scan` block (`trustScore`, `trustTier`, `findings`, `toolDigests`,
 // `toolManifestDigest`, `supplyChain`, …), `subject`, `scannedAt`, `expiresAt`.
 //
+// Full scan reports may also carry `jws_pq` (ADR 0009): an ML-DSA-87 (FIPS 204,
+// JOSE alg `ML-DSA-87`, RFC 9964) signature over the same payload, as a compact JWS
+// with a detached payload, `<protected>..<signature>`. Its signing input is
+// `<protected of jws_pq> + "." + <payload segment of jws>`, and its key is the
+// `{kty:"AKP",alg:"ML-DSA-87"}` entry in the same JWKS. `verifyPqJws` checks it.
+// Web Crypto has no ML-DSA yet, so the check uses `@noble/post-quantum` (an optional
+// peer dependency, loaded on first use) or an `mlDsaVerify` function you pass in.
+//
 // This is a different envelope from `src/verify.js` (Trust Score v2 envelopes:
 // detached JWS over a SHA-256 of the JCS-canonical body); the two are not
 // interchangeable.
@@ -21,6 +29,8 @@ export interface Jwk {
   kty?: string;
   crv?: string;
   x?: string;
+  /** `AKP` (ML-DSA) public key, base64url (RFC 9964). */
+  pub?: string;
   kid?: string;
   alg?: string;
   use?: string;
@@ -166,4 +176,84 @@ export class JwksCache {
     }
     return this._load();
   }
+}
+
+// ── the optional post-quantum signature (`jws_pq`, ML-DSA-87) ────────────────
+
+export const PQ_ALG = 'ML-DSA-87';
+
+/** `ml_dsa87.verify` from `@noble/post-quantum`: (signature, message, publicKey) => boolean,
+ *  with the empty context string RFC 9964 requires. */
+export type MlDsaVerify = (sig: Uint8Array, msg: Uint8Array, publicKey: Uint8Array) => boolean;
+
+/** `verified`: the ML-DSA-87 signature checks out. `absent`: no `jws_pq`. `invalid`: it
+ *  is malformed, names no key in the JWKS, or does not verify. `unsupported`: no ML-DSA
+ *  implementation is available here (install `@noble/post-quantum` or pass `mlDsaVerify`). */
+export type PqStatus = 'verified' | 'absent' | 'invalid' | 'unsupported';
+
+export interface PqResult {
+  status: PqStatus;
+  kid: string | null;
+  reason: string;
+}
+
+export function findPqJwk(jwks: Jwks | null | undefined, kid: string | null): Jwk | null {
+  const keys = Array.isArray(jwks) ? jwks : jwks?.keys ?? [];
+  return keys.find((k) => k && k.kty === 'AKP' && k.alg === PQ_ALG && typeof k.pub === 'string'
+    && kid !== null && k.kid === kid) ?? null;
+}
+
+// A variable specifier, so a bundler does not fail the build when the optional peer
+// is not installed. In a bundled app, pass `mlDsaVerify` instead.
+const NOBLE_ML_DSA = '@noble/post-quantum/ml-dsa.js';
+let nobleVerify: Promise<MlDsaVerify | null> | null = null;
+
+/** `ml_dsa87.verify` from `@noble/post-quantum` when it can be loaded, else null. */
+export function loadMlDsaVerify(): Promise<MlDsaVerify | null> {
+  nobleVerify ??= import(/* @vite-ignore */ /* webpackIgnore: true */ NOBLE_ML_DSA)
+    .then((m: { ml_dsa87?: { verify?: MlDsaVerify } }) => {
+      const verify = m?.ml_dsa87?.verify;
+      return typeof verify === 'function' ? verify : null;
+    })
+    .catch(() => null);
+  return nobleVerify;
+}
+
+/**
+ * Verify `jwsPq` (`<protected>..<signature>`) over the payload segment of the
+ * Ed25519 `jws`, with the `AKP` key its `kid` names. This checks the post-quantum
+ * signature only: verify `jws` itself with `verifyJws`, which stays required.
+ * A null or undefined `jwsPq` is `absent`.
+ */
+export async function verifyPqJws(
+  jwsPq: string | null | undefined, jws: string, jwks: Jwks,
+  opts: { mlDsaVerify?: MlDsaVerify } = {},
+): Promise<PqResult> {
+  if (jwsPq === null || jwsPq === undefined) return { status: 'absent', kid: null, reason: 'response carries no jws_pq' };
+  const invalid = (reason: string, kid: string | null = null): PqResult => ({ status: 'invalid', kid, reason });
+  if (typeof jwsPq !== 'string') return invalid('jws_pq is not a string');
+  const parts = jwsPq.split('.');
+  if (parts.length !== 3 || parts[1] !== '' || !parts[0] || !parts[2]) {
+    return invalid('jws_pq is not <protected>..<signature>');
+  }
+  const header = decodeJsonPart(parts[0]);
+  if (!header) return invalid('jws_pq header is not JSON');
+  const kid = typeof header.kid === 'string' ? header.kid : null;
+  if (header.alg !== PQ_ALG) return invalid(`jws_pq alg is ${String(header.alg ?? '(none)')}, expected ${PQ_ALG}`, kid);
+  const edParts = typeof jws === 'string' ? jws.split('.') : [];
+  if (edParts.length !== 3) return invalid('jws is not a compact JWS', kid);
+  const jwk = findPqJwk(jwks, kid);
+  if (!jwk) return invalid(`no ML-DSA-87 key ${kid ?? '(none)'} in the JWKS`, kid);
+  const verify = opts.mlDsaVerify ?? await loadMlDsaVerify();
+  if (!verify) {
+    return { status: 'unsupported', kid, reason: 'no ML-DSA implementation (install @noble/post-quantum or pass mlDsaVerify)' };
+  }
+  let ok = false;
+  try {
+    ok = verify(b64urlDecode(parts[2]), new TextEncoder().encode(`${parts[0]}.${edParts[1]}`),
+      b64urlDecode(jwk.pub as string));
+  } catch (e) {
+    return invalid(`ML-DSA-87 verification error: ${(e as Error).message}`, kid);
+  }
+  return ok ? { status: 'verified', kid, reason: 'ok' } : invalid('ML-DSA-87 signature invalid', kid);
 }

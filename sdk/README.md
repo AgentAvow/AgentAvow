@@ -86,6 +86,33 @@ Verification is also usable standalone (no client) — `verify_envelope(envelope
 jwks)` only needs `rfc8785` + `cryptography`, reproducing the server's
 JCS-canonical, Ed25519-over-SHA-256 check byte-for-byte.
 
+## Scan attestations: Ed25519 and the post-quantum `jws_pq`
+
+A public scan response carries `jws`, an Ed25519 signature over the attestation
+(answer, trust score, tier, findings; the adoption score is not signed). Full
+reports are also signed with ML-DSA-87 (FIPS 204), alongside Ed25519, in `jws_pq`.
+`verify_scan_attestation` checks both:
+
+```python
+import httpx
+from agentgraph_sdk import verify_scan_attestation
+
+scan = httpx.get("https://agentavow.com/api/v1/public/scan/owner/repo").json()
+jwks = httpx.get("https://agentgraph.co/.well-known/jwks.json").json()
+
+result = verify_scan_attestation(scan, jwks)   # require_pq=False by default
+print(result.valid, result.pq_status, result.reason)
+```
+
+- Ed25519 is always required. When `jws_pq` is present it must verify too.
+- `pq_status` is `verified`, `absent`, `invalid` or `unsupported`. `unsupported`
+  means the installed `cryptography` has no ML-DSA (it arrived in 48.0); install
+  `agentavow-sdk[pq]` to get it.
+- `require_pq=True` refuses a response without a verified `jws_pq`. A relay can
+  strip the field, so use it when you need the post-quantum signature.
+- An expired attestation (`expiresAt`) is not `valid`; pass `now=` to check at
+  another time.
+
 ### Using an API Key
 
 ```python
