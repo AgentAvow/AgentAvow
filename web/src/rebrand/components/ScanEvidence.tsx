@@ -320,7 +320,7 @@ export function packageBadgeUrl(origin: string, surface: string, name: string): 
 const VERIFY_PY = `python3 -c "import json,base64 as b;from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey as K;d=lambda s:b.urlsafe_b64decode(s+'='*(-len(s)%4));h,p,s=open('scan.jws').read().strip().split('.');kid=json.loads(d(h))['kid'];x=next(k['x'] for k in json.load(open('jwks.json'))['keys'] if k['kid']==kid);K.from_public_bytes(d(x)).verify(d(s),(h+'.'+p).encode());v=json.loads(d(p));print('verified',v['subject']['id'],v['scan']['trustScore'])"`
 
 // The post-quantum companion (ADR 0009): ML-DSA-87 over `<pq header>.<payload of scan.jws>`,
-// key matched by kid. Needs `cryptography` 48 or later (the first with ML-DSA).
+// key matched by kid. Needs `cryptography` 48 or later (the first release that can verify ML-DSA-87).
 const VERIFY_PQ_PY = `python3 -c "import json,base64 as b;from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PublicKey as K;d=lambda s:b.urlsafe_b64decode(s+'='*(-len(s)%4));h,e,s=open('scan.jws_pq').read().strip().split('.');assert e=='';p=open('scan.jws').read().strip().split('.')[1];kid=json.loads(d(h))['kid'];x=next(k['pub'] for k in json.load(open('jwks.json'))['keys'] if k['kid']==kid and k['kty']=='AKP');K.from_public_bytes(d(x)).verify(d(s),(h+'.'+p).encode());print('ML-DSA-87 verified',kid)"`
 
 function downloadText(text: string, name: string) {

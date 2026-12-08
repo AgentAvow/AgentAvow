@@ -134,7 +134,16 @@ export function VerifyDemo() {
         </button>
       </div>
 
-      {state.status === 'ok' && (
+      {state.status === 'ok' && pq.status === 'error' && (
+        // Ed25519 passed but the ML-DSA code did not load: no green tick, since only one
+        // of the two signatures was checked.
+        <div className="mt-4 rounded-xl p-4 bg-surface border border-border">
+          <div className="text-text font-semibold text-[14px]">Ed25519 signature valid · post-quantum signature not checked</div>
+          <p className="text-[13px] text-text-muted mt-1">The Ed25519 signature is valid for AgentAvow's key <span className="font-mono">{state.detail}</span>, and the attestation hasn't been altered since it was signed.</p>
+          <PqLine pq={pq} />
+        </div>
+      )}
+      {state.status === 'ok' && pq.status !== 'error' && (
         <div className="mt-4 rounded-xl p-4 bg-success/10 border border-success/40">
           <div className="flex items-center gap-2 text-success font-semibold text-[14px]">
             <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.6" /><path d="M7.5 12.4l3 3 6-6.4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
