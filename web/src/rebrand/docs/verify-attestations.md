@@ -223,7 +223,7 @@ signature, refuse a response that lacks it. We plan to make our own verifiers do
 
 ### In Python
 
-Needs `cryptography` 48 or later, the first release with ML-DSA (`pip install "cryptography>=48" httpx`).
+Needs `cryptography` 48 or later, the first release that can verify ML-DSA-87 (`pip install "cryptography>=48" httpx`).
 Check the Ed25519 signature first, as above.
 
 ```python
@@ -283,6 +283,11 @@ const ok = ml_dsa87.verify(Buffer.from(pqSig, 'base64url'),
 
 The [live check on How it works](/how-it-works#verify) runs both signatures in your browser and loads this
 library only when the result carries `jws_pq`.
+
+The format, the acceptance rule and twelve test cases (valid, absent, tampered, wrong key, wrong `alg`,
+unknown `kid`, payload not detached, …) are published as
+[jws-pq-signature-vectors-v0](https://github.com/AgentAvow/AgentAvow/tree/main/docs/standards/jws-pq-signature-vectors-v0)
+(`node verify.mjs`; Node 24.7 or later needs no dependencies).
 
 ## Tool definitions: per-tool digests and drift
 
