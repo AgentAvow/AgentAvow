@@ -45,6 +45,11 @@ When `jws_pq` fails, `pq_reason` says at which step, in the order a verifier mee
 `format` (not `<protected>..<signature>`), `alg` (not ML-DSA-87), `key` (no `AKP` ML-DSA-87 key
 with that `kid`) or `signature`.
 
+A JWKS with no ML-DSA-87 key at all (one saved before the key was published) is not a `key`
+failure: `jws_pq` is `unsupported`, because it cannot be checked, and the response is accepted
+only when the post-quantum signature is not required. A vector with a `jwks` member names the
+top-level key set to check it against (here `jwks_ed25519_only`) instead of `jwks`.
+
 ## The source: test keys, not production keys
 
 `source.json` holds two responses (A and B), a JWKS, and one ML-DSA-87 signature by a key that is
@@ -80,6 +85,7 @@ function of `source.json`.
 | `pq-unknown-kid` | valid | invalid (`key`) | no | no | the `kid` names no key |
 | `pq-kid-of-ed25519-key` | valid | invalid (`key`) | no | no | only an `AKP` key verifies `jws_pq` |
 | `pq-payload-attached` | valid | invalid (`format`) | no | no | the middle of `jws_pq` must be empty |
+| `jwks-without-ml-dsa-key` | valid | unsupported | yes | no | a JWKS from before the ML-DSA key existed |
 
 ## What a pass establishes, and what it does not
 

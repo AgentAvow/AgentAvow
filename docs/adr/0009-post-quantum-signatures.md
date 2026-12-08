@@ -156,8 +156,8 @@ documents.
 
 - Today's verifiers keep working without any change, because `jws` and the Ed25519 JWKS
   entries are untouched.
-- `cryptography` is now a direct dependency (`>=48`, the first release with ML-DSA in
-  its wheels). Before this it came only through `PyJWT[crypto]`.
+- `cryptography` is now a direct dependency (`>=48`, the first release that can verify
+  ML-DSA-87). Before this it came only through `PyJWT[crypto]`.
 - Full scan responses grow by about 6.2 KB when the flag is on. Anyone adding `jws_pq`
   to a new surface has to keep it off `/mcp` replies and badges, unless a later ADR says
   otherwise.

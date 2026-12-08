@@ -58,8 +58,10 @@ def _pq(jws_pq: str | None, jws: str, keys: list[dict]) -> dict:
     header = json.loads(_b64d(parts[0]))
     if header.get("alg") != "ML-DSA-87":
         return {"pq": "invalid", "pq_reason": "alg"}
-    jwk = next((k for k in keys if k.get("kty") == "AKP" and k.get("alg") == "ML-DSA-87"
-                and k.get("kid") == header.get("kid")), None)
+    akp = [k for k in keys if k.get("kty") == "AKP" and k.get("alg") == "ML-DSA-87"]
+    if not akp:
+        return {"pq": "unsupported"}  # a JWKS with no ML-DSA-87 key cannot check jws_pq
+    jwk = next((k for k in akp if k.get("kid") == header.get("kid")), None)
     if jwk is None:
         return {"pq": "invalid", "pq_reason": "key"}
     try:
@@ -71,7 +73,7 @@ def _pq(jws_pq: str | None, jws: str, keys: list[dict]) -> dict:
 
 @pytest.mark.parametrize("vector", _file()["vectors"], ids=lambda v: v["id"])
 def test_vector_expectation_holds_with_the_server_code(vector):
-    keys = _file()["jwks"]["keys"]
+    keys = _file()[vector.get("jwks", "jwks")]["keys"]
     ed = _ed25519(vector["jws"], keys)
     pq = _pq(vector["jws_pq"], vector["jws"], keys)
     got = {"ed25519": ed, **pq,
@@ -84,7 +86,7 @@ def test_the_set_covers_each_failure_axis():
     reasons = {v["expect"].get("pq_reason") for v in _file()["vectors"]}
     assert {"format", "alg", "key", "signature"} <= reasons
     states = {v["expect"]["pq"] for v in _file()["vectors"]}
-    assert states == {"verified", "absent", "invalid"}
+    assert states == {"verified", "absent", "invalid", "unsupported"}
 
 
 def test_published_header_kid_and_thumbprint_rule():
