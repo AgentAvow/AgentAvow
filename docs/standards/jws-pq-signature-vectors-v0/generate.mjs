@@ -73,6 +73,11 @@ const vectors = [
     id: 'pq-payload-attached', description: 'The payload written between the dots: jws_pq must be <protected>..<signature> with nothing in the middle.',
     jws: a.jws, jws_pq: `${aqH}.${aP}.${aqS}`, expect: pqBad('format'),
   },
+  {
+    id: 'jwks-without-ml-dsa-key', description: 'Response A checked against a JWKS that holds no ML-DSA-87 key at all (one saved before the key was published): jws_pq cannot be checked, which is not a failure unless the post-quantum signature is required.',
+    jwks: 'jwks_ed25519_only', jws: a.jws, jws_pq: a.jws_pq,
+    expect: { ed25519: 'valid', pq: 'unsupported', accept: true, accept_require_pq: false },
+  },
 ];
 
 const out = {
@@ -86,10 +91,11 @@ const out = {
     algorithm: 'ML-DSA-87 (FIPS 204) with an empty context string, as RFC 9964 requires. Signature 4,627 bytes, public key 2,592 bytes.',
     key: 'The JWKS entry with kty "AKP", alg "ML-DSA-87" and the kid from the jws_pq header; the public key is base64url in "pub" (RFC 9964). The RFC 7638 thumbprint is over alg, kty and pub.',
     acceptance: 'Ed25519 must verify. When jws_pq is present it must verify too. A response without jws_pq is accepted only when the verifier does not require the post-quantum signature (accept vs accept_require_pq).',
-    pq_reason: 'Why jws_pq fails, in the order a verifier meets it: "format" (not <protected>..<signature>), "alg" (header alg is not ML-DSA-87), "key" (no AKP ML-DSA-87 key with that kid), "signature" (ML-DSA-87 verification fails).',
+    pq_reason: 'Why jws_pq fails, in the order a verifier meets it: "format" (not <protected>..<signature>), "alg" (header alg is not ML-DSA-87), "key" (no AKP ML-DSA-87 key with that kid), "signature" (ML-DSA-87 verification fails). A JWKS with no AKP ML-DSA-87 key at all is not a "key" failure: jws_pq is "unsupported" (it cannot be checked), accepted only when the post-quantum signature is not required. A vector with a "jwks" member names the top-level key set to use instead of "jwks".',
   },
   claim_ceiling: 'A passing jws_pq says the holder of the ML-DSA-87 key signed these payload bytes. It adds nothing about the payload beyond what jws already says, and because jws_pq sits outside the signed payload, its absence proves nothing: anyone relaying a response can drop it. Freshness (expiresAt) and subject checks are separate and not covered here.',
   jwks: src.jwks,
+  jwks_ed25519_only: { keys: src.jwks.keys.filter((k) => k.kty !== 'AKP') },
   vectors,
 };
 

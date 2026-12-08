@@ -10,7 +10,7 @@ import { createPublicKey, verify as nodeVerify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const file = JSON.parse(readFileSync(new URL('./jws-pq-signature-v0-vectors.json', import.meta.url), 'utf8'));
-const keys = file.jwks.keys;
+let keys = file.jwks.keys;
 const b64d = (s) => Buffer.from(s, 'base64url');
 const json = (seg) => { try { return JSON.parse(b64d(seg).toString('utf8')); } catch { return null; } };
 
@@ -45,7 +45,9 @@ function pq(jwsPq, jws, impl) {
   if (p.length !== 3 || p[1] !== '' || !p[0] || !p[2]) return { pq: 'invalid', pq_reason: 'format' };
   const h = json(p[0]);
   if (!h || h.alg !== 'ML-DSA-87') return { pq: 'invalid', pq_reason: 'alg' };
-  const jwk = keys.find((k) => k.kty === 'AKP' && k.alg === 'ML-DSA-87' && k.kid === h.kid && typeof k.pub === 'string');
+  const akp = keys.filter((k) => k.kty === 'AKP' && k.alg === 'ML-DSA-87' && typeof k.pub === 'string');
+  if (akp.length === 0) return { pq: 'unsupported' }; // this JWKS cannot check jws_pq
+  const jwk = akp.find((k) => k.kid === h.kid);
   if (!jwk) return { pq: 'invalid', pq_reason: 'key' };
   const payload = jws.split('.')[1];
   let good = false;
@@ -74,6 +76,7 @@ check('protected header is the published one',
   b64d(valid.jws_pq.split('.')[0]).toString('utf8') === '{"alg":"ML-DSA-87","kid":"agentgraph-security-mldsa87-v1"}');
 
 for (const v of file.vectors) {
+  keys = (v.jwks ? file[v.jwks] : file.jwks).keys;
   const ed = ed25519(v.jws);
   const q = pq(v.jws_pq, v.jws, impl);
   const got = {
