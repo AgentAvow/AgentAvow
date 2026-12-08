@@ -195,7 +195,7 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
     `cat <<EOF | sh`). Since 0.1.51 a here-document, `echo` or `printf` that writes a
     file which a later part of the same command runs (`cat > f <<EOF ... && sh f`,
     `tee f <<EOF; bash f`, `source f`, `chmod +x f && ./f`) is a script too, and is
-    checked. Since 0.1.57 that also covers a file fed on stdin (`sh < f`), handed to
+    checked. Since 0.1.56 that also covers a file fed on stdin (`sh < f`), handed to
     `xargs sh` or `exec`, run after one `cp f g` / `mv f g`, or named another way in
     the same command (`$TMPDIR/f` for `/tmp/f` when TMPDIR is unset or /tmp, a relative
     name after `cd /tmp`). Writing a file in one command and running it in another is
