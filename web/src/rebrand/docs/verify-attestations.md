@@ -4,6 +4,13 @@ Every AgentAvow scan result ships with a **signed attestation** — a JWS (JSON 
 RFC 7515) over the verdict. Anyone can verify it **offline**, against our published keys, without trusting
 our servers. That's the whole point: *not a score you take on faith — a signature you can check.*
 
+Full scan reports are also signed with **ML-DSA-87** (FIPS 204, the JOSE `alg` `ML-DSA-87` from RFC 9964),
+alongside Ed25519, in a second field, `jws_pq`. Both signatures cover the same bytes. See
+[the post-quantum signature](#the-post-quantum-signature-jws_pq) below.
+
+The signature covers the answer, the trust score, the trust tier and the findings. The adoption score is shown
+beside them but is not part of the signed payload.
+
 > The signing keys and namespaces below live on `agentgraph.co` and are **permanent identifiers** — they do
 > not move to agentavow.com at rebrand. Product URLs (the scan/badge endpoints) use agentavow.com.
 
@@ -42,10 +49,11 @@ GET https://agentgraph.co/.well-known/jwks.json
 ```
 
 Resolve the `kid` from the JWS header to the matching key. Always match by `kid`. The set
-currently publishes three keys: `agentgraph-security-v1` (Ed25519 — scan attestations and behavioral
-observations), `trust-v2-2026` (Ed25519 — trust-score envelopes) and `catalog-es256-v1` (P-256/ES256 — the
-signed [`/.well-known/ai-catalog.json`](https://agentavow.com/.well-known/ai-catalog.json)). The scan key is also
-published a second time under its RFC 7638 thumbprint as the `kid`, so the set lists four entries.
+currently publishes four keys: `agentgraph-security-v1` (Ed25519 — scan attestations and behavioral
+observations), `agentgraph-security-mldsa87-v1` (ML-DSA-87, key type `AKP` — the post-quantum `jws_pq` on
+scan reports), `trust-v2-2026` (Ed25519 — trust-score envelopes) and `catalog-es256-v1` (P-256/ES256 — the
+signed [`/.well-known/ai-catalog.json`](https://agentavow.com/.well-known/ai-catalog.json)). The Ed25519 scan
+key is also published a second time under its RFC 7638 thumbprint as the `kid`, so the set lists five entries.
 
 The issuer has two DID documents that resolve to the same keys: `did:web:agentgraph.co` (the identifier
 inside every attestation) and `did:web:agentavow.com`. Each lists the other under `alsoKnownAs`, so a
@@ -83,6 +91,9 @@ on GitHub, a separate origin, and any change to the list shows in its history.
 | `agentgraph-security-v1` | Ed25519, scan attestations and behavioral observations | `6U8Zqv4KpmzaI_MMt0-72wwKx7p72zvQdULYhS3uUWQ` |
 | `trust-v2-2026` | Ed25519, trust-score envelopes | `xr4BogLMhNgo-RysVqQcjPCyfhXmtexql0Enihmi4e4` |
 | `catalog-es256-v1` | P-256, signed AI catalog | `dzj8bdIChCQ-S1i7jI81Kcjh3p0kJuFII1tO3e9FrwA` |
+| `agentgraph-security-mldsa87-v1` | ML-DSA-87 (`AKP`), post-quantum `jws_pq` on scan reports | `ke_r0koJPnmAtRl-q7KqRuXHNbeylJiaT2Yp2TIZIYM` |
+
+The `AKP` thumbprint is computed over `alg`, `kty` and `pub`, as RFC 9964 specifies.
 
 ### The revocation list
 
@@ -186,6 +197,92 @@ console.log('verified:', payload.subject.id, payload.scan.trustScore)
 ```
 
 If verification throws, the attestation was tampered with or the key doesn't match — do not trust the result.
+
+## The post-quantum signature (`jws_pq`)
+
+Full scan reports (the public scan responses) carry a second signature beside `jws`: `jws_pq`, an
+ML-DSA-87 signature (FIPS 204) over the same payload. Ed25519 is still the signature every verifier has to
+check; `jws_pq` is an additional check. It is there so the result stays verifiable if Ed25519 weakens. We
+sign with two different kinds of maths so that a break in one is not a break in both. It is not on `/mcp`
+tool replies, badges, webhooks or the CI actions' outputs.
+
+`jws_pq` is a compact JWS with a detached payload (RFC 7515 Appendix F): `<protected>..<signature>`, with
+nothing between the two dots. The protected header is `{"alg":"ML-DSA-87","kid":"agentgraph-security-mldsa87-v1"}`.
+To check it:
+
+1. Take the middle segment (the payload) of `jws` and put it between the two dots of `jws_pq`. The signing
+   input is the ASCII bytes of `<protected of jws_pq>.<payload of jws>`.
+2. Find the key whose `kid` matches the header's `kid` in the JWKS. It has `kty` `AKP`, `alg` `ML-DSA-87`
+   and the public key in `pub` (base64url, 2,592 bytes).
+3. Verify with ML-DSA-87 and an empty context string, as RFC 9964 requires. The signature is 4,627 bytes.
+
+Accept the result only if both signatures pass. A response without `jws_pq` is not an error today: anyone who
+relays a response can drop the field, and older responses never had it. If your setup needs the post-quantum
+signature, refuse a response that lacks it. We plan to make our own verifiers do that in the second half of
+2027 (ADR 0009 in the repository).
+
+### In Python
+
+Needs `cryptography` 48 or later, the first release with ML-DSA (`pip install "cryptography>=48" httpx`).
+Check the Ed25519 signature first, as above.
+
+```python
+import base64, json, httpx
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PublicKey
+
+def b64d(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+scan = httpx.get("https://agentavow.com/api/v1/public/scan/owner/repo").json()
+jwks = httpx.get("https://agentgraph.co/.well-known/jwks.json").json()
+
+pq_header, empty, pq_sig = scan["jws_pq"].split(".")   # <protected>..<signature>
+header = json.loads(b64d(pq_header))
+assert empty == "" and header["alg"] == "ML-DSA-87"
+key = next(k for k in jwks["keys"] if k["kid"] == header["kid"] and k["kty"] == "AKP")
+payload = scan["jws"].split(".")[1]                    # the payload the Ed25519 signature covers
+
+# raises cryptography.exceptions.InvalidSignature on tamper
+MLDSA87PublicKey.from_public_bytes(b64d(key["pub"])).verify(
+    b64d(pq_sig), f"{pq_header}.{payload}".encode())
+print("ML-DSA-87 signature verified:", header["kid"])
+```
+
+### In JavaScript
+
+Node 24.7 and later verify ML-DSA in `node:crypto` and import an `AKP` JWK directly:
+
+```js
+import { createPublicKey, verify } from 'node:crypto'
+
+const scan = await (await fetch('https://agentavow.com/api/v1/public/scan/owner/repo')).json()
+const jwks = await (await fetch('https://agentgraph.co/.well-known/jwks.json')).json()
+
+const [pqHeader, empty, pqSig] = scan.jws_pq.split('.')   // <protected>..<signature>
+const header = JSON.parse(Buffer.from(pqHeader, 'base64url'))
+if (empty !== '' || header.alg !== 'ML-DSA-87') throw new Error('jws_pq is not a detached ML-DSA-87 JWS')
+const jwk = jwks.keys.find((k) => k.kid === header.kid && k.kty === 'AKP')
+const payload = scan.jws.split('.')[1]                     // the payload the Ed25519 signature covers
+
+const ok = verify(null, Buffer.from(`${pqHeader}.${payload}`),
+  createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(pqSig, 'base64url'))
+if (!ok) throw new Error('ML-DSA-87 signature did not verify')
+console.log('ML-DSA-87 signature verified:', header.kid)
+```
+
+On older Node and in browsers (which have no ML-DSA in Web Crypto yet), use the pure-JavaScript
+[`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) (MIT). The steps are the same;
+only the last call changes:
+
+```js
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
+
+const ok = ml_dsa87.verify(Buffer.from(pqSig, 'base64url'),
+  Buffer.from(`${pqHeader}.${payload}`), Buffer.from(jwk.pub, 'base64url'))
+```
+
+The [live check on How it works](/how-it-works#verify) runs both signatures in your browser and loads this
+library only when the result carries `jws_pq`.
 
 ## Tool definitions: per-tool digests and drift
 

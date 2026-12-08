@@ -16,6 +16,7 @@ type Advisory = { id?: string; aliases?: string[]; summary?: string; severity?: 
 type ScanLike = {
   repo?: string
   jws?: string
+  jws_pq?: string
   key_id?: string
   jwks_url?: string
   capabilities?: Capability[] | null
@@ -318,26 +319,32 @@ export function packageBadgeUrl(origin: string, surface: string, name: string): 
 // from a JWKS saved beforehand. Needs only Python 3 and the `cryptography` package.
 const VERIFY_PY = `python3 -c "import json,base64 as b;from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey as K;d=lambda s:b.urlsafe_b64decode(s+'='*(-len(s)%4));h,p,s=open('scan.jws').read().strip().split('.');kid=json.loads(d(h))['kid'];x=next(k['x'] for k in json.load(open('jwks.json'))['keys'] if k['kid']==kid);K.from_public_bytes(d(x)).verify(d(s),(h+'.'+p).encode());v=json.loads(d(p));print('verified',v['subject']['id'],v['scan']['trustScore'])"`
 
+// The post-quantum companion (ADR 0009): ML-DSA-87 over `<pq header>.<payload of scan.jws>`,
+// key matched by kid. Needs `cryptography` 48 or later (the first with ML-DSA).
+const VERIFY_PQ_PY = `python3 -c "import json,base64 as b;from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PublicKey as K;d=lambda s:b.urlsafe_b64decode(s+'='*(-len(s)%4));h,e,s=open('scan.jws_pq').read().strip().split('.');assert e=='';p=open('scan.jws').read().strip().split('.')[1];kid=json.loads(d(h))['kid'];x=next(k['pub'] for k in json.load(open('jwks.json'))['keys'] if k['kid']==kid and k['kty']=='AKP');K.from_public_bytes(d(x)).verify(d(s),(h+'.'+p).encode());print('ML-DSA-87 verified',kid)"`
+
+function downloadText(text: string, name: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/jose' }))
+  const a = document.createElement('a')
+  a.href = url; a.download = name; a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 /** "Verify this result" — the signed scan attestation, on every score page. */
 export function VerifyPanel({ scan: raw }: { scan: unknown }) {
   const scan = raw as ScanLike
   if (!scan.jws) return null
   const jwks = scan.jwks_url || 'https://agentgraph.co/.well-known/jwks.json'
-  const download = () => {
-    const url = URL.createObjectURL(new Blob([scan.jws!], { type: 'application/jose' }))
-    const a = document.createElement('a')
-    a.href = url; a.download = 'scan.jws'; a.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
+  const download = () => downloadText(scan.jws!, 'scan.jws')
   return (
     <Reveal>
       <div className="mt-6 glass rounded-2xl p-6 border-l-4 border-primary/60">
         <div className="flex items-center gap-2 text-success font-mono text-[12.5px]">
           <svg viewBox="0 0 24 24" fill="none" className="w-[18px] h-[18px]" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.6" /><path d="M7.5 12.4l3 3 6-6.4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          Signed · Ed25519 / JWS{scan.key_id ? <span className="text-text-muted"> · key {scan.key_id}</span> : null}
+          Signed · Ed25519 / JWS{scan.jws_pq ? ' + ML-DSA-87' : ''}{scan.key_id ? <span className="text-text-muted"> · key {scan.key_id}</span> : null}
         </div>
         <h3 className="mt-2 text-lg font-bold">Verify this result</h3>
-        <p className="mt-1 text-text-muted text-[13.5px] max-w-[62ch]">The score, tier and findings on this page are signed. Check the signature yourself, offline, against our public keys. If anything was changed, verification fails.</p>
+        <p className="mt-1 text-text-muted text-[13.5px] max-w-[62ch]">The answer, trust score, tier and findings on this page are signed (the adoption score is not part of the signature). Check the signature yourself, offline, against our public keys. If anything was changed, verification fails.</p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <CopyButton text={scan.jws} label="copy JWS" />
           <button type="button" onClick={download} className="font-mono text-[10.5px] px-2 py-0.5 rounded bg-surface-hover border border-border text-text-muted hover:text-primary-light">download scan.jws</button>
@@ -348,6 +355,17 @@ export function VerifyPanel({ scan: raw }: { scan: unknown }) {
           <CodeLine text={`curl -s ${jwks} -o jwks.json`} />
           <div className="text-[12px] text-text-muted">2 · With <span className="font-mono">scan.jws</span> next to it, check the signature (<span className="font-mono">pip install cryptography</span>):</div>
           <CodeLine text={VERIFY_PY} />
+          {scan.jws_pq && (
+            <>
+              <div className="pt-2 text-[12px] text-text-muted">This result is also signed with ML-DSA-87 (FIPS 204), alongside Ed25519, over the same bytes. Check both; the Ed25519 check above is still required.</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <CopyButton text={scan.jws_pq} label="copy jws_pq" />
+                <button type="button" onClick={() => downloadText(scan.jws_pq!, 'scan.jws_pq')} className="font-mono text-[10.5px] px-2 py-0.5 rounded bg-surface-hover border border-border text-text-muted hover:text-primary-light">download scan.jws_pq</button>
+              </div>
+              <div className="text-[12px] text-text-muted">3 · With <span className="font-mono">scan.jws</span> and <span className="font-mono">scan.jws_pq</span> next to it, check the post-quantum signature (<span className="font-mono">pip install "cryptography&gt;=48"</span>):</div>
+              <CodeLine text={VERIFY_PQ_PY} />
+            </>
+          )}
         </div>
         <a href={rp('/rebrand/docs/verify-attestations')} className="mt-3 inline-block text-[13px] font-semibold text-primary-light hover:text-primary">Verify in Python or JavaScript, step by step →</a>
       </div>
