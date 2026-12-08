@@ -315,6 +315,52 @@ async def _read_daily_counter(name: str, day_strs: list[str]) -> dict[str, int]:
         return {}
 
 
+async def _mcp_error_detail(day_strs: list[str], surfaces: list[str]) -> dict:
+    """The /mcp error counters that say WHY calls failed (src/bridges/mcp_streamable):
+
+    - ``failures_window`` / ``failures_by_surface``: errors whose reason is a failure
+      (FAILURE_REASONS: timeouts, other API errors, rate limits, crashes, a sign-in
+      server's source failing), as opposed to a normal "can't answer that" (not found,
+      not gradable, still scanning, bad input). ``result:error`` keeps counting both.
+    - ``errors_by_tool``: {tool: {reason: n}}, non-zero cells only.
+    - ``upstream_status``: {status label: n} for upstream_error and rate_limited answers.
+
+    Counted from 2026-12-08 on (failures from the reason counters of 2026-12-04)."""
+    from src.bridges.mcp_streamable import (
+        _TOOL_NAMES,
+        ERROR_REASONS,
+        FAILURE_REASONS,
+        UPSTREAM_STATUS_LABELS,
+    )
+
+    async def total(name: str) -> int:
+        return sum((await _read_daily_counter(name, day_strs)).values())
+
+    failures = 0
+    for r in FAILURE_REASONS:
+        failures += await total(f"mcp:result:error_reason:{r}")
+    by_surface = {}
+    for s in surfaces:
+        n = 0
+        for r in FAILURE_REASONS:
+            n += await total(f"mcp:result:error_reason:{r}:{s}")
+        by_surface[s] = n
+    by_tool: dict[str, dict[str, int]] = {}
+    for t in [*sorted(_TOOL_NAMES), "unlisted"]:
+        cells = {}
+        for r in ERROR_REASONS:
+            n = await total(f"mcp:result:error_tool:{t}:{r}")
+            if n:
+                cells[r] = n
+        if cells:
+            by_tool[t] = cells
+    status = {}
+    for label in UPSTREAM_STATUS_LABELS:
+        status[label] = await total(f"mcp:result:upstream_status:{label}")
+    return {"failures_window": failures, "failures_by_surface": by_surface,
+            "errors_by_tool": by_tool, "upstream_status": status}
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -599,6 +645,8 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
         for r in _MCP_ERROR_REASONS
     }
     mcp_safe_window = sum((await _read_daily_counter("mcp:verdict:safe", day_strs)).values())
+    mcp_surfaces = ["claude", "chatgpt", "claude-code", "cursor", "vscode", "codex", "other"]
+    mcp_error_detail = await _mcp_error_detail(day_strs, mcp_surfaces)
     mcp_review_window = sum(
         (await _read_daily_counter("mcp:verdict:needs_review", day_strs)).values()
     )
@@ -618,7 +666,7 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
     mcp_checks_by_day = await _read_daily_counter("mcp:checks", day_strs)
     # Per-surface attribution (from the request User-Agent, tagged in
     # src/bridges/mcp_streamable._bump_s). Surfaces sum back to the aggregate.
-    mcp_surfaces = ["claude", "chatgpt", "claude-code", "cursor", "vscode", "codex", "other"]
+    # (mcp_surfaces is defined above, with the error detail.)
     # Per-day calls and distinct callers per surface (the trend lines). Callers come
     # from the salted per-day HLL fed by src/bridges/mcp_streamable._record_caller.
     mcp_calls_by_surface_day = {
@@ -646,6 +694,7 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
             "errors": sum(
                 (await _read_daily_counter(f"mcp:result:error:{s}", day_strs)).values()
             ),
+            "failures": mcp_error_detail["failures_by_surface"][s],
             "safe": sum(
                 (await _read_daily_counter(f"mcp:verdict:safe:{s}", day_strs)).values()
             ),
@@ -861,6 +910,11 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
             "callers_window": int(mcp_callers_window),
             "errors_window": int(mcp_errors_window),
             "errors_by_reason": {r: int(n) for r, n in mcp_errors_by_reason.items()},
+            # Errors that are failures (see _mcp_error_detail); the rest are normal
+            # "can't answer that" replies.
+            "failures_window": int(mcp_error_detail["failures_window"]),
+            "errors_by_tool": mcp_error_detail["errors_by_tool"],
+            "upstream_status": mcp_error_detail["upstream_status"],
             "ok_window": int(max(0, mcp_calls_window - mcp_errors_window)),
             "safe_window": int(mcp_safe_window),
             "needs_review_window": int(mcp_review_window),

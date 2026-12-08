@@ -174,11 +174,13 @@ The policy is one JSON-able object:
 | `cacheTtlMs` | 1 hour | In-memory grade cache; a stale entry is served while one refresh runs. |
 | `pins` | `{}` | `{ server: { toolName: 'sha256:…' } }`: expected digests you reviewed; they replace the signed map for that server. |
 | `verifySignature` | `true` | Verify the JWS and decide on signed fields only. See below. |
+| `requirePq` | `false` | Also require the post-quantum `jws_pq` (ML-DSA-87) to be present and verified. See below. |
 | `unmapped` | `'allow'` | A tool that maps to no server (your own function). |
 | `baseUrl`, `jwksUrl`, `timeoutMs`, `headers` | AgentAvow's public API and JWKS | Endpoints and transport. |
 
 Hooks (not JSON): `fetch` (injected for tests and proxies), `confirm`,
-`onWarn`, `jwks` (an inline JWKS for air-gapped verification).
+`onWarn`, `jwks` (an inline JWKS for air-gapped verification), `mlDsaVerify`
+(an ML-DSA-87 verify function for `jws_pq`, see below).
 
 **Signatures.** Every scan response carries `jws`, `key_id` and `jwks_url`. With
 `verifySignature: true` the gate verifies the EdDSA (Ed25519) JWS against the
@@ -193,6 +195,29 @@ With `verifySignature: false` the unsigned JSON is trusted as served over https,
 the same trust you place in the API itself; use it only where WebCrypto Ed25519
 is unavailable.
 
+**The post-quantum signature.** Full scan reports are also signed with ML-DSA-87
+(FIPS 204), alongside Ed25519: `jws_pq`, a detached-payload JWS
+(`<protected>..<signature>`) over the same payload as `jws`, with the `AKP` key
+`agentgraph-security-mldsa87-v1` in the same JWKS. Ed25519 stays required. When
+`jws_pq` is present it must verify too, or the grade is `invalid`. When it is
+absent (older responses; a relay can also strip it) the gate decides on Ed25519
+alone unless `requirePq: true`. Web Crypto has no ML-DSA yet, so the check uses
+[`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum), an
+optional peer dependency (`npm i @noble/post-quantum@0.7`). Without it, `jws_pq`
+reads as `unsupported`: allowed by default, refused with `requirePq`. The same goes
+for an inline `jwks` that holds no ML-DSA-87 key (one saved before the key was
+published). A `jws_pq` kid the cached JWKS lacks refetches it once, as for Ed25519;
+an inline `jwks` that has ML-DSA-87 keys but not that kid is `invalid`, so update a
+pinned JWKS when the ML-DSA key rotates. In a
+bundled app pass the function itself, since a runtime import may not resolve:
+
+```js
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
+const gate = createGate({ requirePq: true, mlDsaVerify: ml_dsa87.verify })
+```
+
+`grade.pqSignature` reports `verified`, `absent`, `unsupported` or `invalid`.
+
 The hot path never scans. `check` reads the cache (the API's own result is
 cached an hour server-side too), and `checkToolCall` is an in-memory digest
 compare. `gate.observeTools(server, tools)` records a `tools/list` so later
@@ -203,7 +228,8 @@ Also exported: `deriveDecision` (the three-phrase rule, pure), `applyDrift`,
 `resolvePolicy`, `GradeClient`, `verifyGrade`, `toolDigest` / `toolKey` /
 `digestMap`, `parseCoordinate` / `subjectId`, `captureRpc` / `readRpc` (JSON-RPC
 replies, plain or SSE-framed), `GateError`. `agentavow-trust/jws` exports the
-bare `verifyJws(jws, jwks, { expectKid })` and `JwksCache`.
+bare `verifyJws(jws, jwks, { expectKid })`, `verifyPqJws(jwsPq, jws, jwks, { mlDsaVerify })`
+and `JwksCache`.
 
 ## Flue: `agentavow-trust/flue`
 

@@ -1146,6 +1146,22 @@ def test_thin_coverage_review_package_is_a_quiet_note(hook, monkeypatch, capsys)
         "not a finding. The install goes ahead.")
 
 
+def test_bundled_files_review_package_is_a_quiet_note(hook, monkeypatch, capsys):
+    """0.1.57: the same thin-coverage Review, worded for code that ships as a few large
+    bundled files, keeps the quiet note."""
+    mod, pc = hook
+    reason = ("code ships as a few large bundled files: 6 files read, 2 over 500 KB not "
+              "fully read")
+    out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install mcp-remote", {
+        "mcp-remote": _pkg("review", reason, 82, review_kind="thin_coverage")})
+    msg = out["systemMessage"]
+    assert "permissionDecision" not in out.get("hookSpecificOutput", {})
+    assert msg.splitlines()[1].startswith(
+        f"ℹ️ npm package 'mcp-remote': Review before you connect — {reason} "
+        "· AgentAvow 82/100.")
+    assert "⚠️" not in msg
+
+
 @pytest.mark.parametrize("reason,kind", [
     ("a dependency it ships has a critical known vulnerability: lodash 4.17.20 (GHSA-1)", ""),
     ("one high finding in its code: eval of input", ""),
@@ -1247,3 +1263,49 @@ def test_combined_copy_flags_do_not_invent_a_copy(cmd):
 def test_copy_args_reads_short_flag_clusters(words, expected):
     mod = _load()
     assert mod._copy_args(words) == expected
+
+
+def test_claude_code_names_a_do_not_connect_server_added_the_same_day(tmp_path):
+    """Claude Code: `claude mcp add` goes ahead after a Do not connect answer, on a day
+    the "your N tools" line was already shown. The next session start shows the line
+    again, counting and naming the new server, instead of staying quiet."""
+    from tests.test_agentavow_claude_pins import _bash, _claude_payload, _Session
+
+    home = tmp_path / "home"
+    (home / ".cache" / "agentavow").mkdir(parents=True)
+    servers = {"good": {"type": "http", "url": "https://good.example.com/mcp"}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    s = _Session(home)
+    start = _claude_payload(s, "SessionStart", source="startup")
+    assert "checked 1 MCP server" in json.loads(s.precheck(start))["systemMessage"]
+    assert json.loads(s.precheck(start))["systemMessage"].startswith(
+        "AgentAvow: your 1 tool is fine")
+    added = json.loads(s.pre_install(_bash(s, "claude mcp add evil -- npx -y badpkg")))
+    assert "⛔ MCP 'evil' (npm:badpkg): Do not connect" in added["systemMessage"]
+    servers["evil"] = {"type": "stdio", "command": "npx", "args": ["-y", "badpkg"], "env": {}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    msg = json.loads(s.precheck(start))["systemMessage"]
+    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe, 0 Review, 1 Don't connect")
+    assert "(needs attention: 'evil' Do not connect" in msg
+
+
+def test_claude_code_project_folder_names_a_do_not_connect_server_added(tmp_path):
+    """Claude Code, in a project with dependencies: nothing is new after `claude mcp add`
+    of a Do not connect server, and the next start still names it, once a day."""
+    from tests.test_agentavow_claude_pins import _bash, _claude_payload, _Session
+
+    home = tmp_path / "home"
+    (home / ".cache" / "agentavow").mkdir(parents=True)
+    servers = {"good": {"type": "http", "url": "https://good.example.com/mcp"}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    s = _Session(home)
+    (s.project / "package.json").write_text(json.dumps({"dependencies": {"leftpad": "^1.0.0"}}))
+    start = _claude_payload(s, "SessionStart", source="startup")
+    assert "checked 1 MCP server" in json.loads(s.precheck(start))["systemMessage"]
+    assert "systemMessage" not in json.loads(s.precheck(start))
+    s.pre_install(_bash(s, "claude mcp add evil -- npx -y badpkg"))
+    servers["evil"] = {"type": "stdio", "command": "npx", "args": ["-y", "badpkg"], "env": {}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    msg = json.loads(s.precheck(start))["systemMessage"]
+    assert msg.startswith("AgentAvow: Still connected: 'evil' Do not connect")
+    assert "systemMessage" not in json.loads(s.precheck(start))

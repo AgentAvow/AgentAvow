@@ -25,6 +25,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
+from cryptography.hazmat.primitives.asymmetric.mldsa import (
+    MLDSA87PrivateKey,
+    MLDSA87PublicKey,
+)
 from cryptography.hazmat.primitives.asymmetric.utils import (
     decode_dss_signature,
     encode_dss_signature,
@@ -44,10 +48,17 @@ TRUST_V2_KID = "trust-v2-2026"
 # Ed25519 platform key. Published in the DID documents (assertionMethod only)
 # and in the JWKS iff CATALOG_SIGNING_KEY_P256 is configured.
 CATALOG_ES256_KID = "catalog-es256-v1"
+# ML-DSA-87 (FIPS 204) key for the optional post-quantum second signature on scan
+# attestations (ADR 0009). JOSE names from RFC 9964: alg "ML-DSA-87", kty "AKP".
+# Published in the JWKS and used only when PQ_SIGNING_ENABLED and
+# PQ_SIGNING_KEY_MLDSA87 are both set.
+PQ_KID = "agentgraph-security-mldsa87-v1"
+PQ_ALG = "ML-DSA-87"
 
 _private_key: Ed25519PrivateKey | None = None
 _trust_v2_key: Ed25519PrivateKey | None = None
 _catalog_key: ec.EllipticCurvePrivateKey | None = None
+_pq_key: MLDSA87PrivateKey | None = None
 
 
 def _b64url(data: bytes) -> str:
@@ -220,6 +231,8 @@ def jwk_thumbprint(jwk: dict) -> str:
         members = {k: jwk[k] for k in ("crv", "kty", "x", "y")}
     elif jwk.get("kty") == "OKP":
         members = {k: jwk[k] for k in ("crv", "kty", "x")}
+    elif jwk.get("kty") == "AKP":
+        members = {k: jwk[k] for k in ("alg", "kty", "pub")}  # RFC 9964
     else:
         raise ValueError(f"unsupported kty {jwk.get('kty')!r}")
     digest = hashlib.sha256(rfc8785.dumps(members)).digest()
@@ -251,6 +264,130 @@ def p256_public_key_from_jwk(jwk: dict) -> ec.EllipticCurvePublicKey:
     x = int.from_bytes(base64.urlsafe_b64decode(pad(jwk["x"])), "big")
     y = int.from_bytes(base64.urlsafe_b64decode(pad(jwk["y"])), "big")
     return ec.EllipticCurvePublicNumbers(x, y, ec.SECP256R1()).public_key()
+
+
+# ── ML-DSA-87 post-quantum key (ADR 0009) ───────────────────────────────
+
+
+def pq_signing_active() -> bool:
+    """True iff the post-quantum signature is switched on and has a key.
+
+    Off (the default) means no JWKS entry and no ``jws_pq`` anywhere: output is
+    byte-for-byte what it was before ADR 0009.
+    """
+    return bool(
+        getattr(settings, "pq_signing_enabled", False)
+        and getattr(settings, "pq_signing_key_mldsa87", None)
+    )
+
+
+def get_pq_signing_key() -> MLDSA87PrivateKey:
+    """Return the ML-DSA-87 private key (singleton), built from its 32-byte seed.
+
+    No debug fallback: the key is optional and ``pq_signing_active()`` is the gate.
+    Errors never include the key material.
+    """
+    global _pq_key
+    if _pq_key is not None:
+        return _pq_key
+    raw = getattr(settings, "pq_signing_key_mldsa87", None)
+    if not raw:
+        raise RuntimeError(
+            "PQ_SIGNING_KEY_MLDSA87 is not set (generate it with scripts/gen_pq_signing_key.py)"
+        )
+    try:
+        seed = base64.b64decode(raw)  # same decoding as validate_startup
+        if len(seed) != 32:
+            raise ValueError("wrong length")
+        _pq_key = MLDSA87PrivateKey.from_seed_bytes(seed)
+    except Exception:  # noqa: BLE001 — includes UnsupportedAlgorithm from the backend
+        # ``from None``: the chained error could quote the bad input.
+        raise RuntimeError(
+            "PQ_SIGNING_KEY_MLDSA87 must be a base64-encoded 32-byte ML-DSA seed"
+        ) from None
+    logger.info("Loaded post-quantum (ML-DSA-87) signing key from env")
+    return _pq_key
+
+
+def pq_jwk_for(pub: MLDSA87PublicKey, kid: str = PQ_KID) -> dict:
+    """Public ML-DSA-87 key as an RFC 9964 ``AKP`` JWK."""
+    return {
+        "kty": "AKP",
+        "alg": PQ_ALG,
+        "pub": _b64url(pub.public_bytes_raw()),
+        "kid": kid,
+        "use": "sig",
+    }
+
+
+def get_pq_jwk() -> dict | None:
+    """Public ML-DSA-87 JWK, or ``None`` when the signature is off or the key is unusable.
+
+    A malformed key is logged (without its value) and treated as absent, so the
+    JWKS keeps serving the Ed25519 keys every attestation already depends on.
+    """
+    if not pq_signing_active():
+        return None
+    try:
+        return pq_jwk_for(get_pq_signing_key().public_key())
+    except Exception as exc:  # noqa: BLE001 — the JWKS must keep serving
+        # The type only: a message could carry key material.
+        logger.error("Post-quantum key not published (%s)", type(exc).__name__)
+        return None
+
+
+def pq_public_key_from_jwk(jwk: dict) -> MLDSA87PublicKey:
+    """Rebuild an ML-DSA-87 public key from an ``AKP`` JWK."""
+    if jwk.get("kty") != "AKP" or jwk.get("alg") != PQ_ALG:
+        raise ValueError("JWK is not an AKP ML-DSA-87 key")
+    pub = jwk["pub"]
+    return MLDSA87PublicKey.from_public_bytes(
+        base64.urlsafe_b64decode(pub + "=" * (-len(pub) % 4))
+    )
+
+
+def create_pq_jws(jws: str) -> str | None:
+    """The ML-DSA-87 companion of a compact Ed25519 *jws*, or ``None``.
+
+    Returns a compact JWS with a detached payload (RFC 7515 Appendix F),
+    ``<protected>..<signature>``, signing the same payload segment as *jws*. To
+    verify, put the middle segment of *jws* between the two dots. *jws* itself is
+    not touched. ``None`` when the signature is off, the key is unusable, or *jws*
+    is not a compact JWS: a post-quantum problem never blocks a response.
+    """
+    if not pq_signing_active():
+        return None
+    parts = jws.split(".") if isinstance(jws, str) else []
+    if len(parts) != 3 or not parts[1]:
+        return None
+    header = ('{"alg":"' + PQ_ALG + '","kid":"' + PQ_KID + '"}').encode()
+    h_b64 = _b64url(header)
+    try:
+        sig = get_pq_signing_key().sign((h_b64 + "." + parts[1]).encode())
+    except Exception as exc:  # noqa: BLE001 — a PQ failure must never fail a scan response
+        # The type only: a message could carry key material.
+        logger.error("Post-quantum signature skipped (%s)", type(exc).__name__)
+        return None
+    return h_b64 + ".." + _b64url(sig)
+
+
+def verify_pq_jws(jws_pq: str, jws: str, pub: MLDSA87PublicKey) -> dict:
+    """Verify *jws_pq* against the payload of *jws*; return its protected header.
+
+    Raises ``cryptography.exceptions.InvalidSignature`` on a bad signature and
+    ``ValueError`` on a malformed token or a header that is not ML-DSA-87.
+    """
+    pq_parts = jws_pq.split(".")
+    ed_parts = jws.split(".")
+    if len(pq_parts) != 3 or pq_parts[1] != "" or len(ed_parts) != 3:
+        raise ValueError("jws_pq must be <protected>..<signature> and jws a compact JWS")
+    pad = lambda t: t + "=" * (-len(t) % 4)  # noqa: E731
+    header = json.loads(base64.urlsafe_b64decode(pad(pq_parts[0])))
+    if header.get("alg") != PQ_ALG:
+        raise ValueError(f"jws_pq alg is {header.get('alg')!r}, expected {PQ_ALG}")
+    signing_input = (pq_parts[0] + "." + ed_parts[1]).encode()
+    pub.verify(base64.urlsafe_b64decode(pad(pq_parts[2])), signing_input)
+    return header
 
 
 def sign_payload(payload_bytes: bytes) -> bytes:

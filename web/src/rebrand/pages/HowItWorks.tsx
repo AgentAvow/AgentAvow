@@ -210,8 +210,9 @@ agentavow scan . --fail-on do_not_connect`}</pre>
           <Eyebrow>Verify</Eyebrow>
           <h2 className="mt-2 text-xl font-bold">Signed, so a tool can't show one score and be another.</h2>
           <p className="mt-2 text-text-muted text-[14px] max-w-[64ch] leading-relaxed">
-            Each result is signed with Ed25519 (JWS): the score <strong className="text-text">and</strong> the tool's definition,
-            captured the moment we scanned it. Nobody can hand you a doctored number, and if a tool swaps its definition after
+            Each result is signed with Ed25519 (JWS): the trust score <strong className="text-text">and</strong> the tool's definition,
+            captured the moment we scanned it (the adoption score is shown beside it, unsigned). Full reports are also signed
+            with ML-DSA-87 (FIPS 204), alongside Ed25519. Nobody can hand you a doctored number, and if a tool swaps its definition after
             you trusted it, the signed digest no longer matches and we flag it. Verify any attestation offline against our
             public keys — a <strong className="text-text">signature, not just a badge</strong>: you don't have to trust
             AgentAvow, you can check the math.
