@@ -7068,6 +7068,31 @@ def _scan_content(
         downgraded=file_downgraded, payload=payload_mode and file_downgraded,
         prose_lines=(lambda: _string_state()[0]) if file_lang == "python" else None))
 
+    # Published indicators of a known malware campaign (src/scanner/known_campaigns.py):
+    # a C2 URL, the loader's key or its stager, in the loader's own (often encoded)
+    # form. Critical in code that ships; a test / doc / infra file gets the usual
+    # downgrade unless it is payload-shaped there (an artifact's runtime can import it).
+    # A value written as text (a blocklist, IOC or rule file, a comment, an agent
+    # instruction) is a medium mention, never blocking.
+    from src.scanner.known_campaigns import campaign_hits
+    from src.scanner.known_campaigns import remediation as campaign_remediation
+    for hit in campaign_hits(content, file_path):
+        name = hit.campaign.finding_name if hit.strong else hit.campaign.mention_name
+        if _is_allowlisted(file_path, name, allowlist):
+            continue
+        c_sev, c_payload = (_graded("defect", "critical", True) if hit.strong
+                            else ("medium", False))
+        findings.append(Finding(
+            category="dynamic_remote_load",
+            name=name,
+            severity=c_sev,
+            file_path=file_path,
+            line_number=hit.line_number,
+            snippet=hit.indicator,
+            remediation=campaign_remediation(hit),
+            payload=c_payload,
+        ))
+
     # A dataset of attack prompts (Tencent AI-Infra-Guard's data/eval/*.json): text the
     # code reads, never runs. Prompt-injection and pipe-to-shell text there is capped
     # at high until the tree check (npm_scripts.restore_externally_invoked) finds code
