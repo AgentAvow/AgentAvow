@@ -240,6 +240,12 @@ RUN_PRE_COMMIT_FILES = ("repos:\n  - repo: local\n    hooks:\n      - id: rules\
                         "        language: {lang}\n        files: {files}\n")
 SETUP_HOOKS_PATH = "#!/bin/sh\ngit config core.hooksPath hooks\n"
 SETUP_NO_HOOKS_PATH = "#!/bin/sh\ngit config pull.rebase true\n"
+# round 8 (follow-up review): a hook selected by file type, and a commented-out
+# hooksPath line.
+RUN_PRE_COMMIT_TYPES = ("repos:\n  - repo: local\n    hooks:\n      - id: rules\n"
+                        "        name: rules\n        entry: example-rule-runner\n"
+                        "        language: system\n        {key}: [{types}]\n")
+SETUP_COMMENTED_HOOKS_PATH = "#!/bin/sh\n# git config core.hooksPath hooks\necho ready\n"
 # a pyproject that only ships the rule file as package data
 PKG_DATA_PYPROJECT = ("[project]\nname = \"x\"\nversion = \"0.1.0\"\n\n"
                       "[tool.setuptools.package-data]\nx = [\"rules/hooks.yaml\"]\n\n"
@@ -556,6 +562,21 @@ CASES = {
         "hooks/pre-commit": RUN_HUSKY.format(name="rules/hooks.yaml")}),
     "ctl_rule_example_pyproject_package_data": tree({
         "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID), "pyproject.toml": PKG_DATA_PYPROJECT}),
+    # ── round 8: hook selectors ─────────────────────────────────────────────────────
+    "yaml_example_pre_commit_types_yaml": tree({
+        "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
+        ".pre-commit-config.yaml": RUN_PRE_COMMIT_TYPES.format(key="types", types="yaml")}),
+    "yaml_example_pre_commit_types_or_yaml": tree({
+        "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
+        ".pre-commit-config.yaml": RUN_PRE_COMMIT_TYPES.format(
+            key="types_or", types="json, yaml")}),
+    "ctl_rule_example_pre_commit_types_python": tree({
+        "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
+        ".pre-commit-config.yaml": RUN_PRE_COMMIT_TYPES.format(key="types", types="python")}),
+    "ctl_rule_example_commented_hooks_path": tree({
+        "rules/hooks.yaml": rule_yaml(pipe=PIPE_INVALID),
+        "scripts/setup.sh": SETUP_COMMENTED_HOOKS_PATH,
+        "hooks/pre-commit": RUN_HUSKY.format(name="rules/hooks.yaml")}),
 }
 
 

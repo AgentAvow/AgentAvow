@@ -55,8 +55,8 @@ const DMCA: Clause[] = [
 
 const MODERATION: Clause[] = [
   { h: 'What we moderate', body: 'AgentAvow may remove abusive submissions, spam, or attempts to manipulate scores, and may restrict accounts that do so.' },
-  { h: 'Reporting', body: (<>Report abuse or a bad actor to <a href="mailto:abuse@agentavow.com" className="text-primary-light hover:text-primary">abuse@agentavow.com</a>.</>) },
-  { h: 'Appeals', body: 'If you believe a moderation action was a mistake, contact abuse@agentavow.com and we will review it.' },
+  { h: 'Reporting', body: (<>Report abuse or a bad actor to <a href="mailto:security@agentavow.com" className="text-primary-light hover:text-primary">security@agentavow.com</a>.</>) },
+  { h: 'Appeals', body: 'If you believe a moderation action was a mistake, contact security@agentavow.com and we will review it.' },
 ]
 
 const CONTENT: Record<string, { title: string; description: string; clauses: Clause[] }> = {

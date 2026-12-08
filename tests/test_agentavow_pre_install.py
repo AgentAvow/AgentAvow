@@ -1088,6 +1088,22 @@ def test_thin_coverage_review_package_is_a_quiet_note(hook, monkeypatch, capsys)
         "not a finding. The install goes ahead.")
 
 
+def test_bundled_files_review_package_is_a_quiet_note(hook, monkeypatch, capsys):
+    """0.1.57: the same thin-coverage Review, worded for code that ships as a few large
+    bundled files, keeps the quiet note."""
+    mod, pc = hook
+    reason = ("code ships as a few large bundled files: 6 files read, 2 over 500 KB not "
+              "fully read")
+    out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install mcp-remote", {
+        "mcp-remote": _pkg("review", reason, 82, review_kind="thin_coverage")})
+    msg = out["systemMessage"]
+    assert "permissionDecision" not in out.get("hookSpecificOutput", {})
+    assert msg.splitlines()[1].startswith(
+        f"ℹ️ npm package 'mcp-remote': Review before you connect — {reason} "
+        "· AgentAvow 82/100.")
+    assert "⚠️" not in msg
+
+
 @pytest.mark.parametrize("reason,kind", [
     ("a dependency it ships has a critical known vulnerability: lodash 4.17.20 (GHSA-1)", ""),
     ("one high finding in its code: eval of input", ""),

@@ -42,7 +42,9 @@
 import canonicalizeImport from 'canonicalize';
 import { bytesToHex, sha256Bytes, sha256Hex } from './sha256.js';
 import {
-  DEFAULT_JWKS_URL, JwksCache, decodeJws, verifyJws, type Jwks,
+  DEFAULT_JWKS_URL, JwksCache, decodeJws, findPqJwk, pqKidOf, verifyJws, verifyPqJws, type Jwks,
+  type MlDsaVerify,
+  type PqStatus,
 } from './jws.js';
 
 // `canonicalize` is CommonJS (`module.exports = fn`), but its .d.ts says `export default`,
@@ -65,7 +67,7 @@ export const ISSUER_DID = 'did:web:agentgraph.co';
 export { DEFAULT_JWKS_URL };
 const WEB = 'https://agentavow.com';
 const MAX_REDIRECTS = 3;
-export const VERSION = '0.4.6';
+export const VERSION = '0.4.7';
 
 // ── the per-tool digest, exactly as the attestation signs it ────────────────
 
@@ -359,6 +361,13 @@ export interface Grade {
   signature: SignatureState;
   signatureReason: string | null;
   kid: string | null;
+  /** The response's optional ML-DSA-87 `jws_pq` (ADR 0009). Optional for a Grade built
+   *  by 0.4.6 or earlier. */
+  jwsPq?: string | null;
+  /** The post-quantum check, set by `verifyGrade` once the Ed25519 signature verified:
+   *  `verified`, `absent` (no `jws_pq`) or `unsupported` (no ML-DSA implementation
+   *  here). An `invalid` one makes the whole grade `invalid`. */
+  pqSignature?: PqStatus | null;
   /** The decoded attestation payload (verified when `signature === 'verified'`). */
   attestation: Record<string, unknown> | null;
 }
@@ -540,6 +549,7 @@ export function gradeFromResponse(server: string, data: Dict): Grade {
     toolManifestDigest: typeof data.tool_manifest_digest === 'string' ? data.tool_manifest_digest : null,
     reportUrl: reportUrl(server),
     jws: typeof data.jws === 'string' ? data.jws : null, fetchedAt: Date.now(), error: null,
+    jwsPq: typeof data.jws_pq === 'string' ? data.jws_pq : null,
     scannedAt: typeof data.scanned_at === 'string' ? data.scanned_at : null,
     apiDecision, decisionSigned: false, verdict: typeof data.verdict === 'string' ? data.verdict : null,
     effectiveDecision: DECISIONS.includes(String(data.effective_decision)) ? String(data.effective_decision) : null,
@@ -559,11 +569,15 @@ export function gradeFromResponse(server: string, data: Dict): Grade {
  * `scan.toolDigests`, `scan.toolManifestDigest`, `scan.supplyChain`, `scannedAt`).
  * The subject must be the coordinate that was asked for and the attestation must
  * not have expired, and an issuer it names must be `expectIssuer` (AgentAvow's DID
- * unless the policy's `issuer` says otherwise). On any failure the grade is marked `invalid` with the reason;
+ * unless the policy's `issuer` says otherwise). When the response also carries the
+ * ML-DSA-87 `jws_pq`, it must verify too; with `requirePq` a grade without a verified
+ * `jws_pq` fails (including when no ML-DSA implementation is available). On any
+ * failure the grade is marked `invalid` with the reason;
  * what that means for the decision is `deriveDecision`'s call.
  */
 export async function verifyGrade(
   grade: Grade, jwks: Jwks, now: number = Date.now(), expectIssuer: string = ISSUER_DID,
+  opts: { requirePq?: boolean; mlDsaVerify?: MlDsaVerify } = {},
 ): Promise<Grade> {
   if (!grade.jws) return { ...grade, signature: 'missing', signatureReason: 'response carries no jws' };
   const r = await verifyJws(grade.jws, jwks, { expectKid: grade.kid });
@@ -588,6 +602,16 @@ export async function verifyGrade(
   if (issuer && issuer !== expectIssuer) {
     return { ...grade, signature: 'invalid', kid: r.kid, signatureReason: `attestation issuer ${issuer} is not ${expectIssuer}` };
   }
+  // Ed25519 passed: the post-quantum signature, when present, must pass too (ADR 0009).
+  const pq = await verifyPqJws(grade.jwsPq ?? null, grade.jws, jwks, { mlDsaVerify: opts.mlDsaVerify });
+  if (pq.status === 'invalid') {
+    return { ...grade, signature: 'invalid', kid: r.kid, pqSignature: 'invalid',
+      signatureReason: `post-quantum signature: ${pq.reason}` };
+  }
+  if (opts.requirePq && pq.status !== 'verified') {
+    return { ...grade, signature: 'invalid', kid: r.kid, pqSignature: pq.status,
+      signatureReason: `post-quantum signature required: ${pq.reason}` };
+  }
   const scan: Dict = p.scan && typeof p.scan === 'object' ? p.scan : {};
   const { items, critical, criticalReview, high } = findingsOf(scan.findings);
   const score = typeof scan.trustScore === 'number' ? Math.trunc(scan.trustScore) : null;
@@ -602,7 +626,7 @@ export async function verifyGrade(
     apiDecision: signedDecision ?? grade.apiDecision,
     decisionSigned: signedDecision !== null,
     maliciousDeps: [...new Set([...maliciousOf(scan.supplyChain, items), ...grade.maliciousDeps])],
-    signature: 'verified', signatureReason: null, kid: r.kid, attestation: p,
+    signature: 'verified', signatureReason: null, kid: r.kid, attestation: p, pqSignature: pq.status,
   };
 }
 
@@ -643,6 +667,11 @@ export interface GatePolicy {
   unmapped?: 'allow' | 'block';
   baseUrl?: string;
   jwksUrl?: string;
+  /** Refuse a grade whose ML-DSA-87 `jws_pq` is missing or cannot be checked (ADR 0009).
+   *  Default false: a `jws_pq` that is present must still verify, but one that is absent
+   *  (a relay can strip it) or uncheckable (no `@noble/post-quantum`) is let through on
+   *  the Ed25519 signature alone. Only applies when `verifySignature` is on. */
+  requirePq?: boolean;
   /** The issuer DID the attestation must name. Default AgentAvow's (`did:web:agentgraph.co`).
    *  Change it only together with `jwksUrl`/`jwks`, for a grader you run yourself
    *  (the offline demo in `demos/rugpull` uses `did:web:demo.invalid`). */
@@ -658,11 +687,18 @@ export interface GateHooks {
   onWarn?: (message: string, decision?: Decision) => void;
   /** An inline JWKS (tests, air-gapped use) instead of fetching `jwksUrl`. */
   jwks?: Jwks;
+  /** ML-DSA-87 verify function for `jws_pq`, e.g. `ml_dsa87.verify` from
+   *  `@noble/post-quantum/ml-dsa.js`. Without it the gate loads that package itself when
+   *  it is installed; pass it in a bundled app, where a runtime import cannot resolve. */
+  mlDsaVerify?: MlDsaVerify;
   now?: () => number;
 }
 
-export type ResolvedPolicy = Required<Omit<GatePolicy, 'pins' | 'headers' | 'timeoutMs'>> &
-  { pins: Record<string, Record<string, string>>; headers: Record<string, string>; timeoutMs: number };
+// `requirePq` stays optional here (default false), so a ResolvedPolicy literal written
+// for `deriveDecision` before 0.4.7 still compiles.
+export type ResolvedPolicy = Required<Omit<GatePolicy, 'pins' | 'headers' | 'timeoutMs' | 'requirePq'>> &
+  { pins: Record<string, Record<string, string>>; headers: Record<string, string>; timeoutMs: number;
+    requirePq?: boolean };
 
 export function resolvePolicy(p: GatePolicy = {}): ResolvedPolicy {
   const pick = <T extends string>(v: unknown, allowed: readonly T[], name: string, dflt: T): T => {
@@ -685,6 +721,7 @@ export function resolvePolicy(p: GatePolicy = {}): ResolvedPolicy {
     cacheTtlMs: p.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS,
     pins: normalizePins(p.pins ?? {}),
     verifySignature: p.verifySignature ?? true,
+    requirePq: p.requirePq ?? false,
     unmapped: pick(p.unmapped, ['allow', 'block'] as const, 'unmapped', 'allow'),
     baseUrl: (p.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, ''),
     jwksUrl: p.jwksUrl ?? DEFAULT_JWKS_URL,
@@ -1242,6 +1279,10 @@ export interface ClientOptions {
   jwks?: Jwks;
   /** The issuer DID a verified attestation must name (default AgentAvow's). */
   issuer?: string;
+  /** Refuse a grade without a verified ML-DSA-87 `jws_pq` (default false). */
+  requirePq?: boolean;
+  /** ML-DSA-87 verify function (see `GateHooks.mlDsaVerify`). */
+  mlDsaVerify?: MlDsaVerify;
 }
 
 /** Fetches grades (and, for drift, a server's own tools/list) with a TTL cache:
@@ -1253,7 +1294,9 @@ export class GradeClient {
   cacheTtlMs: number;
   verifySignature: boolean;
   issuer: string;
+  requirePq: boolean;
   jwks: JwksCache;
+  private _mlDsaVerify: MlDsaVerify | undefined;
   private _fetch: FetchLike;
   private _headers: Record<string, string>;
   private _grades = new Map<string, { expires: number; grade: Grade }>();
@@ -1266,6 +1309,8 @@ export class GradeClient {
     this.cacheTtlMs = opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.verifySignature = opts.verifySignature ?? false;
     this.issuer = opts.issuer ?? ISSUER_DID;
+    this.requirePq = opts.requirePq ?? false;
+    this._mlDsaVerify = opts.mlDsaVerify;
     this._fetch = opts.fetch ?? ((input, init) => fetch(input, init));
     this._headers = {
       'User-Agent': `agentavow-tool-gate/${VERSION} (js)`, Accept: 'application/json',
@@ -1338,7 +1383,13 @@ export class GradeClient {
           try {
             const { header } = decodeJws(grade.jws);
             const kid = typeof header?.kid === 'string' ? header.kid : null;
-            grade = await verifyGrade(grade, await this.jwks.get(kid), Date.now(), this.issuer);
+            let keys = await this.jwks.get(kid);
+            // A jws_pq kid the cached JWKS lacks (a rotated ML-DSA key) refetches once,
+            // as an unknown Ed25519 kid does. An inline JWKS is never refetched.
+            const pqKid = pqKidOf(grade.jwsPq);
+            if (pqKid !== null && !findPqJwk(keys, pqKid)) keys = await this.jwks.get(pqKid);
+            grade = await verifyGrade(grade, keys, Date.now(), this.issuer,
+              { requirePq: this.requirePq, mlDsaVerify: this._mlDsaVerify });
           } catch (e) {
             grade = { ...grade, signature: 'invalid', signatureReason: `JWKS: ${(e as Error).message}` };
           }
@@ -1455,6 +1506,7 @@ export function createGate(options: GatePolicy & GateHooks = {}): Gate {
     baseUrl: policy.baseUrl, timeoutMs: policy.timeoutMs, cacheTtlMs: policy.cacheTtlMs,
     fetch: options.fetch, headers: policy.headers, verifySignature: policy.verifySignature,
     jwksUrl: policy.jwksUrl, jwks: options.jwks, issuer: policy.issuer,
+    requirePq: policy.requirePq, mlDsaVerify: options.mlDsaVerify,
   });
   const onWarn = options.onWarn ?? ((m: string) => console.warn(m));
   const runtimePins = new Map<string, Record<string, string>>();

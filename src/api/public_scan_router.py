@@ -54,6 +54,7 @@ from src.scanner.verdict import verdict_reason as _verdict_reason
 from src.signing import (
     KID,
     create_jws,
+    create_pq_jws,
     get_trust_v2_kid,
     get_trust_v2_signing_key,
     rfc3339_ms,
@@ -278,6 +279,21 @@ class PublicScanResponse(BaseModel):
     effective_reason: str | None = None
     tool_drift: dict | None = None  # digest diff vs the previous scan (rug-pull signal)
     jws: str  # Signed attestation (EdDSA, RFC 7515)
+    # Optional post-quantum signature (ADR 0009): ML-DSA-87 over the same payload as
+    # ``jws``, as ``<protected>..<signature>`` (RFC 7515 detached payload; put the
+    # middle segment of ``jws`` between the dots). Present only when the server has
+    # PQ signing switched on; absent (not null) otherwise, so the response is unchanged.
+    jws_pq: str | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description=(
+            "Optional ML-DSA-87 (FIPS 204, JOSE alg ML-DSA-87, RFC 9964) signature over "
+            "the same payload as jws, as a detached-payload compact JWS "
+            "'<protected>..<signature>'. Insert the payload segment of jws between the "
+            "dots and verify against the AKP key with this kid in the JWKS. Omitted "
+            "when post-quantum signing is off."
+        ),
+    )
     algorithm: str = "EdDSA"
     key_id: str = KID
     jwks_url: str = "https://agentgraph.co/.well-known/jwks.json"
@@ -2076,6 +2092,7 @@ def _package_response(
         scanned_at=data["scanned_at"],
         cached=cached,
         jws=jws,
+        jws_pq=create_pq_jws(jws),  # None (field omitted) unless PQ signing is on
         tool_manifest_digest=data.get("tool_manifest_digest"),
         tool_digests=data.get("tool_digests", {}),
         skill_manifest_digest=data.get("skill_manifest_digest") or None,

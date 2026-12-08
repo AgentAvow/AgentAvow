@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.4.6 (unreleased)
+## 0.4.7 (unreleased)
+
+- `gate` / `jws`: checks the optional post-quantum signature `jws_pq` (ML-DSA-87, FIPS 204, ADR 0009) that full scan reports carry alongside the Ed25519 `jws`. Ed25519 stays required; a `jws_pq` that is present must verify too, or the grade is `invalid`. New policy field `requirePq` (default `false`) also refuses a grade without a verified `jws_pq`. New hook `mlDsaVerify`; otherwise the check loads `@noble/post-quantum` (new optional peer dependency, `0.7.x`) when installed, and reads as `unsupported` (allowed unless `requirePq`) when not. A JWKS with no ML-DSA-87 key at all (an inline one saved before the key was published) makes `jws_pq` `unsupported`, not `invalid`. A `jws_pq` kid missing from the cached JWKS refetches it once. New exports `verifyPqJws`, `findPqJwk`, `hasPqKey`, `pqKidOf`, `loadMlDsaVerify`, `PQ_ALG`; new optional `Grade` fields `jwsPq` / `pqSignature`; `ResolvedPolicy.requirePq` is optional, so an existing `ResolvedPolicy` literal still compiles.
+- The User-Agent / `clientInfo` version now reads 0.4.7.
+
+## 0.4.6 (released 2026-12-05)
 
 - `gate`: reads the API's new `effective_decision` / `effective_reason` (the worse of a GitHub repo's own answer and its skill collection's). Unsigned, so it only tightens: `do_not_connect` blocks with the reason naming the skill, `review` routes through `onReview`; it never loosens a signed `decision`. New optional `Grade` fields `effectiveDecision` / `effectiveReason` (a Grade built without them still works); an older API response without the fields behaves as before.
 - The User-Agent / `clientInfo` version now reads 0.4.6.

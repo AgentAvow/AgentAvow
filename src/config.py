@@ -175,6 +175,14 @@ class Settings(BaseSettings):
     # (no DID verificationMethod, no JWKS entry) and startup is unaffected.
     catalog_signing_key_p256: str | None = None
 
+    # OPTIONAL post-quantum second signature on scan attestations (ADR 0009):
+    # ML-DSA-87 (FIPS 204, JOSE alg "ML-DSA-87" per RFC 9964). Both settings are
+    # needed; with the flag off or no key, the JWKS and every response are
+    # byte-for-byte unchanged. The key is base64 of the 32-byte ML-DSA seed, written
+    # by scripts/gen_pq_signing_key.py straight into .env.secrets. Never log it.
+    pq_signing_enabled: bool = False
+    pq_signing_key_mldsa87: str | None = None
+
     # SSO
     sso_enabled: bool = False  # Must be explicitly enabled; mock impl is not safe
     sso_saml_entity_id: str = "agentgraph-sp"
@@ -727,8 +735,8 @@ def is_loopback_url(url: str) -> bool:
     return ip.is_loopback or ip.is_unspecified
 
 
-def _is_ed25519_seed(value: str) -> bool:
-    """Same decoding as src/signing.py: base64.b64decode, then 32 bytes."""
+def _is_32_byte_seed(value: str) -> bool:
+    """An Ed25519 or ML-DSA seed: same decoding as src/signing.py, base64 then 32 bytes."""
     try:
         return len(base64.b64decode(value)) == 32
     except (ValueError, TypeError):
@@ -757,8 +765,10 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
         ("ATTESTATION_SIGNING_KEY_ED25519", s.attestation_signing_key_ed25519),
         ("TRUST_V2_SIGNING_KEY_ED25519", s.trust_v2_signing_key_ed25519),
     ):
-        if value and not _is_ed25519_seed(value):
+        if value and not _is_32_byte_seed(value):
             problems.append(f"{name}: must be a base64-encoded 32-byte Ed25519 seed")
+    if s.pq_signing_key_mldsa87 and not _is_32_byte_seed(s.pq_signing_key_mldsa87):
+        problems.append("PQ_SIGNING_KEY_MLDSA87: must be a base64-encoded 32-byte ML-DSA seed")
 
     if s.environment == "production" and s.debug:
         problems.append("DEBUG: must be false when ENVIRONMENT=production")
@@ -781,6 +791,9 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
             warnings.append("JWT_SECRET is shorter than 32 characters")
         if not s.attestation_signing_key_ed25519:
             warnings.append("ATTESTATION_SIGNING_KEY_ED25519 is not set")
+        if s.pq_signing_enabled and not s.pq_signing_key_mldsa87:
+            warnings.append("PQ_SIGNING_ENABLED is true but PQ_SIGNING_KEY_MLDSA87 is not set;"
+                            " no post-quantum signatures are issued")
 
     for w in warnings:
         log.warning("Config check: %s", w)

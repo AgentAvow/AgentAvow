@@ -145,7 +145,7 @@ export function corePolicy(o: VercelGateOptions = {}): GatePolicy & {
 function pickPolicy(o: VercelGateOptions): GatePolicy {
   const keys = [
     'onDrift', 'onUnscanned', 'maxStaleMs', 'cacheTtlMs', 'pins', 'verifySignature', 'unmapped',
-    'baseUrl', 'jwksUrl', 'timeoutMs', 'headers',
+    'baseUrl', 'jwksUrl', 'timeoutMs', 'headers', 'requirePq',
   ] as const;
   const out: Record<string, unknown> = {};
   for (const k of keys) if (o[k] !== undefined) out[k] = o[k];
@@ -324,6 +324,7 @@ export function createVercelGate(options: VercelGateOptions = {}): VercelGate {
     ...policy,
     onReview: usesApproval ? 'block' : policy.onReview,
     fetch: options.fetch, confirm: options.confirm, jwks: options.jwks, now: options.now,
+    mlDsaVerify: options.mlDsaVerify,
     onWarn: (m, d) => userWarn(d && m === d.reason ? gateMessage(d, 'ran') : `AgentAvow: ${m}`, d),
   });
   const views = new WeakMap<GateableTool, Promise<{ view: ToolView | null; candidates: Array<[ToolDefinition, string | null]> }>>();
