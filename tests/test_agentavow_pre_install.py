@@ -1309,3 +1309,41 @@ def test_claude_code_project_folder_names_a_do_not_connect_server_added(tmp_path
     msg = json.loads(s.precheck(start))["systemMessage"]
     assert msg.startswith("AgentAvow: Still connected: 'evil' Do not connect")
     assert "systemMessage" not in json.loads(s.precheck(start))
+
+
+# ── 0.1.59: following copies stays fast whatever order they are written in ─────────
+
+def _reverse_chain(hops: int) -> str:
+    """A chain written last hop first, so each hop is only known after the next one."""
+    cps = " ; ".join(f"cp /tmp/r{i} /tmp/r{i + 1}" for i in reversed(range(hops)))
+    return f"{cps} ; sh /tmp/r{hops}"
+
+
+def test_a_long_reverse_order_copy_chain_is_followed_quickly():
+    import time
+    mod = _load()
+    command = _reverse_chain(mod._MAX_COPY_EDGES)
+    started = time.monotonic()
+    for _ in range(4):  # one call per write into a file that gets run
+        assert mod._runs_written({"/tmp/r0"}, command)
+    assert time.monotonic() - started < 2
+
+
+def test_a_reverse_chain_that_never_reaches_the_run_file_is_not_followed():
+    mod = _load()
+    command = _reverse_chain(40).replace("sh /tmp/r40", "sh /tmp/elsewhere")
+    assert not mod._runs_written({"/tmp/r0"}, command)
+
+
+def test_more_copies_than_an_install_step_has_counts_as_running_the_file():
+    """Past the copy budget the written file is checked, never let through unfollowed."""
+    mod = _load()
+    padded = _reverse_chain(mod._MAX_COPY_EDGES + 1).replace(
+        f"sh /tmp/r{mod._MAX_COPY_EDGES + 1}", "true")
+    assert mod._runs_written({"/tmp/r0"}, padded)
+
+
+def test_relative_and_absolute_copy_sources_still_match_each_other():
+    mod = _load()
+    assert mod._runs_written({"/tmp/w/s.sh"}, "cd /tmp/w && cp s.sh /opt/x.sh && sh /opt/x.sh")
+    assert mod._runs_written({"s.sh"}, "cp /tmp/w/s.sh /opt/x.sh ; sh /opt/x.sh")

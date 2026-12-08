@@ -207,8 +207,7 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
     sh ../f`), copies through more than one hop and through `install` or `ln -s`
     (`cp f g && ln -s g h && sh h`), and keeps a `cd` inside `( ... )` to that subshell.
     The copies it follows are `cp`, `mv`, `install` and `ln`, through a chain of any
-    length and with combined flags (`-vt DIR`); other copy tools (`rsync`, for example)
-    are not followed.
+    length and with combined flags (`-vt DIR`).
     Writing a file in one command and running it in another is
     out of reach of a per-command check.
 

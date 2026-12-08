@@ -1470,36 +1470,73 @@ def _copy_args(words: list[str]) -> tuple[list[str], str | None]:
     return args, dst
 
 
-def _copied_to(text: str, written: set[str], tmp: bool) -> set[str]:
+# More copy commands than this in one command is not a real install step. The written
+# file is then treated as run (it gets checked), never let through unfollowed.
+_MAX_COPY_EDGES = 256
+
+
+def _tails(path: str) -> list[str]:
+    """Every part of a path after one of its `/` (`/tmp/a/b` gives `tmp/a/b`, `a/b`,
+    `b`): the relative names that can stand for it where the command started."""
+    return [path[i + 1:] for i, c in enumerate(path) if c == "/" and path[i + 1:]]
+
+
+def _copied_to(text: str, written: set[str], tmp: bool) -> set[str] | None:
     """Where `cp`, `mv`, `install` or `ln` in the command put a written file, through any
-    number of hops (`cp f g && ln -s g h` gives g and h): `cp f g` gives g, `cp f dir/`
-    gives dir/ and dir/f."""
+    number of hops in any order (`cp f g && ln -s g h` gives g and h): `cp f g` gives g,
+    `cp f dir/` gives dir/ and dir/f. None when the command has more copies than a real
+    install step would (`_MAX_COPY_EDGES`): the caller then treats the file as run.
+
+    One pass collects every copy as an edge (source -> destinations, each resolved
+    against the `cd` in force); a worklist then follows the edges from the written files,
+    each edge once. Matching uses the same rule as `_same_file` (a relative name matches
+    any path that ends in it) through dictionary lookups, so the cost stays linear in the
+    number of copies whatever order they are written in."""
     segs, _ = _shell_parts(text)
+    edges: list[tuple[str, set[str]]] = []
+    cwd, stack = None, []
+    for seg in segs:
+        words = _command_words(seg) if seg not in _SEPARATORS else []
+        if words and words[0].rsplit("/", 1)[-1] in _COPY_TOOLS:
+            srcs, dst_word = _copy_args(words)
+            if dst_word:
+                dst = _where(dst_word, cwd, tmp)
+                for src in srcs:
+                    edges.append((_where(src, cwd, tmp), {
+                        dst, dst.rstrip("/") + "/" + _norm_path(src).rsplit("/", 1)[-1]}))
+                    if len(edges) > _MAX_COPY_EDGES:
+                        return None
+        cwd = _cwd_step(seg, cwd, stack)
+    if not edges:
+        return set()
+    exact: dict[str, list[int]] = {}   # absolute-or-relative source path -> edges
+    rel: dict[str, list[int]] = {}     # relative source -> edges (matches paths ending in it)
+    tails: dict[str, list[int]] = {}   # every tail of a source -> edges (a relative known
+    for i, (src, _) in enumerate(edges):   # path matches sources ending in it)
+        exact.setdefault(src, []).append(i)
+        if not src.startswith(("/", "~", "$")):
+            rel.setdefault(src, []).append(i)
+        for t in _tails(src):
+            tails.setdefault(t, []).append(i)
+    used: set[int] = set()
     known, out = set(written), set()
-    copies = sum(1 for seg in segs if seg not in _SEPARATORS
-                 and (cw := _command_words(seg)) and cw[0].rsplit("/", 1)[-1] in _COPY_TOOLS)
-    # A hop found in a pass counts at once, so a chain written in order resolves in one
-    # pass. More passes only follow copies written before their source; each pass that
-    # finds something new uses up at least one copy, so `copies` passes are enough.
-    for _ in range(max(1, copies)):
-        grew = False
-        cwd, stack = None, []
-        for seg in segs:
-            words = _command_words(seg) if seg not in _SEPARATORS else []
-            if words and words[0].rsplit("/", 1)[-1] in _COPY_TOOLS:
-                srcs, dst_word = _copy_args(words)
-                if dst_word:
-                    dst = _where(dst_word, cwd, tmp)
-                    for src in srcs:
-                        if _same_file({_where(src, cwd, tmp)}, known):
-                            new = {dst, dst.rstrip("/") + "/"
-                                   + _norm_path(src).rsplit("/", 1)[-1]}
-                            grew = grew or not new <= known
-                            known |= new
-                            out |= new
-            cwd = _cwd_step(seg, cwd, stack)
-        if not grew:
-            break
+    work = list(written)
+    while work:
+        path = work.pop()
+        hits = list(exact.get(path, ()))
+        for t in _tails(path):
+            hits += rel.get(t, ())
+        if not path.startswith(("/", "~", "$")):
+            hits += tails.get(path, ())
+        for i in hits:
+            if i in used:
+                continue
+            used.add(i)
+            for dst in edges[i][1]:
+                out.add(dst)
+                if dst not in known:
+                    known.add(dst)
+                    work.append(dst)
     return out
 
 
@@ -1510,7 +1547,10 @@ def _runs_written(written: set[str], command: str) -> bool:
         return False
     text = _bodies_dropped(command)
     tmp = _tmpdir_is_tmp(text)
-    return _same_file(written | _copied_to(text, written, tmp), _paths_run(text, tmp))
+    copied = _copied_to(text, written, tmp)
+    if copied is None:  # padded with more copies than an install step has: check it
+        return True
+    return _same_file(written | copied, _paths_run(text, tmp))
 
 
 def _bodies_dropped(command: str) -> str:
