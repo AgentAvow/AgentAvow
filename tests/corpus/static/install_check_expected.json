@@ -58,7 +58,7 @@
    "version": "22.2.3",
    "score": 74,
    "label": "review",
-   "reason": "too little code to check: 2 files read",
+   "reason": "code ships as a few large bundled files: 2 files read, 1 over 500 KB not fully read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -1608,7 +1608,7 @@
    "version": "7.1.1",
    "score": 82,
    "label": "review",
-   "reason": "too little code to check: 4 files read",
+   "reason": "code ships as a few large bundled files: 4 files read, 2 over 500 KB not fully read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -2599,7 +2599,7 @@
    "version": "19.3.1",
    "score": 82,
    "label": "review",
-   "reason": "too little code to check: 4 files read",
+   "reason": "code ships as a few large bundled files: 4 files read, 1 over 500 KB not fully read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,

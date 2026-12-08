@@ -1729,8 +1729,8 @@ def _next_step(decision: _Decision, mode: str, verb: str, cap: str, advisories: 
         return (f"Do not connect or install it ({decision.reason}). The full report has the "
                 f"evidence: {_WEB_BASE}{report_path}. If you need what it does, pick an "
                 "alternative and scan that first.")
-    from src.scanner.verdict import THIN_REASON_PREFIX
-    if decision.reason.startswith(THIN_REASON_PREFIX):
+    from src.scanner.verdict import is_thin_reason
+    if is_thin_reason(decision.reason):
         check = ("the scan read too little code to judge it; read its source yourself, or "
                  f"check an alternative, before you {verb} it")
     elif decision.reason.startswith(("a dependency it ships has",
