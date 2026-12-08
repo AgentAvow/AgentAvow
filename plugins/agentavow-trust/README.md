@@ -18,7 +18,12 @@ it, and stops calls to a server that's already connected, unless you allow that 
 
 The servers your other plugins bring are checked too. In a folder with nothing of its own
 (no project, or your home folder), the hook says once a day what your own servers read,
-for example "AgentAvow: your 3 tools are fine — all Safe to connect."
+for example "AgentAvow: your 3 tools are fine — all Safe to connect." If that line
+changes during the day (say you add a server that reads Do not connect), it is shown
+again. A connected server that reads Do not connect is never left out: when a session
+start reports something else, its line ends "Still connected: '<name>' Do not connect —
+<reason>", and in a project folder where nothing is new that line is shown on its own,
+once a day.
 
 Check whether a tool is safe before your agent connects to it. AgentAvow scans an MCP
 server, a package, or a GitHub repo and returns one of three answers with its reason,
@@ -256,6 +261,24 @@ the step and says why, with the report and how to go ahead anyway (run it yourse
 your own terminal outside Codex, or switch AgentAvow's hooks off in `/hooks`). Review
 before you connect is still a one-line note.
 
+## Works in Grok Build too
+
+Grok Build (xAI) loads this plugin's hooks as they are:
+
+```
+grok plugin marketplace add AgentAvow/AgentAvow
+grok plugin install agentavow-trust --trust
+```
+
+There the session-start check reads the servers in `~/.grok/config.toml` (`$GROK_HOME`)
+and each project `.grok/config.toml`, then the Claude Code config Grok Build also loads.
+The install check watches `grok mcp add` (and `claude mcp add`), writes to
+`.grok/config.toml` or `.mcp.json`, and the package installs listed above. Grok Build
+can ask, so the answers are the ones Claude Code gives: Do not connect stops the call,
+with the report and the per-server allow line (shown only to you), and a changed tool
+definition asks first. To switch the hooks off for a session, open `/hooks`, select
+them and press Space. Grok Build has no Skill tool, so the skill gate does not run there.
+
 ## The sandbox result in the line
 
 AgentAvow runs every npm and PyPI package it grades in an isolated gVisor sandbox on its own
@@ -322,7 +345,7 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.57", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.58", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
@@ -372,8 +395,8 @@ if needed), prints one line to your terminal, and sends nothing.
 The first time the hook finds nothing to scan (no MCP servers it can grade and no
 manifest), it shows one line saying so and how to scan a tool on demand. That line is
 shown once per machine, is recorded in the same file, and makes no request. The "your N
-tools are fine" line is built from the same file, at most once a day, and makes no
-request either.
+tools are fine" line is built from the same file, once a day (again the same day only
+when what it says has changed), and makes no request either.
 
 If the network is down or anything unexpected happens, every hook prints nothing and
 exits cleanly. The session-start hook cannot stop a session from starting. The gate

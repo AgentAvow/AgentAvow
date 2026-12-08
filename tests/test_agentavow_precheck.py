@@ -104,11 +104,11 @@ def test_plugin_registers_both_hooks_with_short_timeouts():
                         .read_text())["hooks"]
     for cfg in (hooks, manual):
         gate = cfg["PreToolUse"][0]
-        assert gate["matcher"] == "mcp__.*"
+        assert gate["matcher"] == "mcp__.*|.+__.+"  # Grok Build: <server>__<tool>
         assert gate["hooks"][0]["timeout"] <= 10
         assert "agentavow_pretool_gate.py" in gate["hooks"][0]["command"]
         assert "agentavow_precheck.py" in cfg["SessionStart"][0]["hooks"][0]["command"]
-        assert cfg["SessionStart"][0]["matcher"] == "startup|resume|clear"
+        assert cfg["SessionStart"][0]["matcher"] == "startup|resume|clear|new|load"
         install = cfg["PreToolUse"][1]
         assert install["matcher"] == "Bash|Write|Edit|MultiEdit"
         assert install["hooks"][0]["timeout"] <= 20
@@ -853,3 +853,98 @@ def test_routine_recheck_that_times_out_keeps_the_old_grade_quietly(hook, monkey
 
     assert _run(hook, monkeypatch, capsys, targets, slow) == ""
     assert json.loads(hook.CACHE.read_text())["a"]["score"] == 92
+
+
+# ── a server that reads Do not connect is never left out of the summary ─────────────
+
+
+def _seed_graded(hook, targets, decisions):
+    import time as _time
+    cache = {}
+    for t, (decision, score, reason) in zip(targets, decisions):
+        cache[t["name"]] = {"id": t["id"], "kind": "mcp", "url": t["id"],
+                            "approved_at": _time.time(), "epoch": hook.GRADE_EPOCH,
+                            "score": score, "decision": decision, "decision_reason": reason,
+                            "tier": "standard", "tool_digests": {}}
+    cache[hook.META_KEY] = {"intro_shown": hook.__version__}
+    return cache
+
+
+def test_your_tools_line_counts_a_server_with_no_grade_on_file(hook):
+    targets = [dict(_mcp("a", "https://a.example/mcp"), scope="user"),
+               dict(_mcp("b", "https://b.example/mcp"), scope="user")]
+    cache = _seed_graded(hook, targets[:1], [("safe", 90, "nothing found")])
+    msg = hook._fine_message(cache, targets)
+    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe, 0 Review, 1 not checked.")
+    cache = _seed_graded(hook, targets[:1], [("do_not_connect", 20, "a critical finding")])
+    msg = hook._fine_message(cache, targets)
+    assert msg.startswith("AgentAvow: your 2 tools: 0 Safe, 0 Review, 1 Don't connect, "
+                          "1 not checked (needs attention: 'a' Do not connect — a critical")
+
+
+def test_your_tools_line_is_shown_again_the_same_day_when_it_changed(hook, monkeypatch,
+                                                                     capsys):
+    import time as _time
+    targets = [dict(_mcp("a", "https://a.example/mcp"), scope="user")]
+    cache = _seed_graded(hook, targets, [("safe", 90, "nothing found")])
+    hook.CACHE.write_text(json.dumps(cache))
+    assert hook._show_fine_once_a_day(hook._load_cache(), targets, _time.time())
+    assert "your 1 tool is fine" in json.loads(capsys.readouterr().out)["systemMessage"]
+    assert not hook._show_fine_once_a_day(hook._load_cache(), targets, _time.time())
+    targets.append(dict(_mcp("bad", "https://bad.example/mcp"), scope="user"))
+    cache = hook._load_cache()
+    cache.update({k: v for k, v in _seed_graded(
+        hook, targets[1:], [("do_not_connect", 20, "a critical finding")]).items()
+        if k != hook.META_KEY})
+    assert hook._show_fine_once_a_day(cache, targets, _time.time())
+    msg = json.loads(capsys.readouterr().out)["systemMessage"]
+    assert "your 2 tools" in msg and "'bad' Do not connect" in msg
+    # the first line again (the server removed): already shown today, so kept back
+    assert not hook._show_fine_once_a_day(hook._load_cache(), targets[:1], _time.time())
+
+
+def test_summary_about_a_new_server_still_names_a_do_not_connect_one(hook, monkeypatch,
+                                                                     capsys):
+    old = _mcp("bad", "https://bad.example/mcp")
+    hook.CACHE.write_text(json.dumps(_seed_graded(
+        hook, [old], [("do_not_connect", 20, "a critical finding")])))
+    monkeypatch.setattr(hook, "_is_cached",
+                        lambda entry, tid, now: tid == "https://bad.example/mcp")
+    new = _mcp("good", "https://good.example/mcp")
+    out = _run_raw(hook, monkeypatch, capsys, [old, new],
+                   lambda t, force=False: _ok(92, "safe", 0, decision="safe",
+                                              decision_reason="nothing found"))
+    msg = out["systemMessage"]
+    assert msg.startswith("AgentAvow pre-check: checked 1 MCP server — 1 Safe, 0 Review.")
+    assert ("Still connected: 'bad' Do not connect — a critical finding (checked earlier)."
+            in msg)
+    assert hook._still_connected({}, [old], []) == ""
+
+
+def test_still_connected_names_several_servers_and_drops_checked_earlier_on_a_recheck(hook):
+    a, b = _mcp("a", "https://a.example/mcp"), _mcp("b", "https://b.example/mcp")
+    cache = _seed_graded(hook, [a, b], [("do_not_connect", 20, "a critical finding"),
+                                        ("do_not_connect", 10, "known-malicious")])
+    assert hook._still_connected(cache, [a, b], []) == (
+        " Still connected: 2 servers that read Do not connect ('a', 'b'), checked earlier.")
+    assert hook._still_connected(cache, [a, b], [], {"b"}) == (
+        " Still connected: 2 servers that read Do not connect ('a', 'b').")
+    assert hook._still_connected(cache, [a], [], {"a"}) == (
+        " Still connected: 'a' Do not connect — a critical finding.")
+    assert hook._still_connected(cache, [a, b], [("a", {})]) == (
+        " Still connected: 'b' Do not connect — known-malicious (checked earlier).")
+
+
+def test_install_count_only_message_also_names_a_do_not_connect_server(hook, monkeypatch,
+                                                                       capsys):
+    bad = _mcp("bad", "https://bad.example/mcp")
+    cache = _seed_graded(hook, [bad], [("do_not_connect", 20, "a critical finding")])
+    cache[hook.META_KEY][hook.INSTALL_STATS_KEY] = {"count": 2, "flagged": 0}
+    hook.CACHE.write_text(json.dumps(cache))
+    monkeypatch.setattr(hook, "_is_cached", lambda entry, tid, now: True)
+    out = _run_raw(hook, monkeypatch, capsys, [bad],
+                   lambda t, force=False: pytest.fail("no request expected"))
+    assert out["systemMessage"] == (
+        "AgentAvow: Since the last session AgentAvow checked 2 package installs — all Safe "
+        "to connect. Still connected: 'bad' Do not connect — a critical finding "
+        "(checked earlier).")
