@@ -67,7 +67,7 @@ export const ISSUER_DID = 'did:web:agentgraph.co';
 export { DEFAULT_JWKS_URL };
 const WEB = 'https://agentavow.com';
 const MAX_REDIRECTS = 3;
-export const VERSION = '0.4.6';
+export const VERSION = '0.4.7';
 
 // ── the per-tool digest, exactly as the attestation signs it ────────────────
 
@@ -695,7 +695,7 @@ export interface GateHooks {
 }
 
 // `requirePq` stays optional here (default false), so a ResolvedPolicy literal written
-// for `deriveDecision` before 0.4.6 still compiles.
+// for `deriveDecision` before 0.4.7 still compiles.
 export type ResolvedPolicy = Required<Omit<GatePolicy, 'pins' | 'headers' | 'timeoutMs' | 'requirePq'>> &
   { pins: Record<string, Record<string, string>>; headers: Record<string, string>; timeoutMs: number;
     requirePq?: boolean };
