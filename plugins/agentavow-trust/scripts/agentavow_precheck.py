@@ -561,14 +561,17 @@ def _in_grok() -> bool:
 
 def grok_tool_name(name: object) -> object:
     """A Grok Build tool name in Claude Code's spelling: its shell and edit tools by
-    their Claude names, and an MCP tool "<server>__<tool>" (one ``__``; Grok refuses
-    names with two) as "mcp__<server>__<tool>". Anything else is returned as it is."""
+    their Claude names, and an MCP tool "<server>__<tool>" as "mcp__<server>__<tool>"
+    (the server is the part before the first ``__``; the tool's own name may contain
+    more). A name already in Claude's form, or anything else, is returned as it is."""
     if not isinstance(name, str):
         return name
     if name in _GROK_TOOLS:
         return _GROK_TOOLS[name]
+    if name.startswith("mcp__"):
+        return name
     head, sep, tail = name.partition("__")
-    if sep and head and tail and "__" not in tail:
+    if sep and head and tail:
         return f"mcp__{name}"
     return name
 

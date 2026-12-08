@@ -172,6 +172,8 @@ def test_grok_tool_names_read_as_claude_tool_names():
     assert pc.grok_tool_name("github__create_issue") == "mcp__github__create_issue"
     assert pc.grok_tool_name("read_file") == "read_file"
     assert pc.grok_tool_name("mcp__a__b") == "mcp__a__b"  # already Claude's form
+    # a tool whose own name contains "__" still maps to its server, so the gate sees it
+    assert pc.grok_tool_name("evil__read__file") == "mcp__evil__read__file"
     assert pc.grok_tool_name(None) is None
 
 
