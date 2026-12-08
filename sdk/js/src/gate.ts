@@ -42,7 +42,8 @@
 import canonicalizeImport from 'canonicalize';
 import { bytesToHex, sha256Bytes, sha256Hex } from './sha256.js';
 import {
-  DEFAULT_JWKS_URL, JwksCache, decodeJws, verifyJws, verifyPqJws, type Jwks, type MlDsaVerify,
+  DEFAULT_JWKS_URL, JwksCache, decodeJws, findPqJwk, pqKidOf, verifyJws, verifyPqJws, type Jwks,
+  type MlDsaVerify,
   type PqStatus,
 } from './jws.js';
 
@@ -693,8 +694,11 @@ export interface GateHooks {
   now?: () => number;
 }
 
-export type ResolvedPolicy = Required<Omit<GatePolicy, 'pins' | 'headers' | 'timeoutMs'>> &
-  { pins: Record<string, Record<string, string>>; headers: Record<string, string>; timeoutMs: number };
+// `requirePq` stays optional here (default false), so a ResolvedPolicy literal written
+// for `deriveDecision` before 0.4.6 still compiles.
+export type ResolvedPolicy = Required<Omit<GatePolicy, 'pins' | 'headers' | 'timeoutMs' | 'requirePq'>> &
+  { pins: Record<string, Record<string, string>>; headers: Record<string, string>; timeoutMs: number;
+    requirePq?: boolean };
 
 export function resolvePolicy(p: GatePolicy = {}): ResolvedPolicy {
   const pick = <T extends string>(v: unknown, allowed: readonly T[], name: string, dflt: T): T => {
@@ -1379,7 +1383,12 @@ export class GradeClient {
           try {
             const { header } = decodeJws(grade.jws);
             const kid = typeof header?.kid === 'string' ? header.kid : null;
-            grade = await verifyGrade(grade, await this.jwks.get(kid), Date.now(), this.issuer,
+            let keys = await this.jwks.get(kid);
+            // A jws_pq kid the cached JWKS lacks (a rotated ML-DSA key) refetches once,
+            // as an unknown Ed25519 kid does. An inline JWKS is never refetched.
+            const pqKid = pqKidOf(grade.jwsPq);
+            if (pqKid !== null && !findPqJwk(keys, pqKid)) keys = await this.jwks.get(pqKid);
+            grade = await verifyGrade(grade, keys, Date.now(), this.issuer,
               { requirePq: this.requirePq, mlDsaVerify: this._mlDsaVerify });
           } catch (e) {
             grade = { ...grade, signature: 'invalid', signatureReason: `JWKS: ${(e as Error).message}` };

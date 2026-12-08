@@ -143,8 +143,9 @@ def verify_envelope(
 PQ_ALG = "ML-DSA-87"
 
 #: ``pq_status`` values: the ML-DSA-87 signature verified; was not in the response;
-#: did not verify (or was malformed); or could not be checked because the installed
-#: ``cryptography`` has no ML-DSA (it arrived in 48.0).
+#: did not verify (or was malformed); or could not be checked, because the installed
+#: ``cryptography`` cannot verify ML-DSA-87 (48.0 is the first release that can) or the
+#: JWKS holds no ML-DSA-87 key.
 PQ_VERIFIED = "verified"
 PQ_ABSENT = "absent"
 PQ_INVALID = "invalid"
@@ -210,20 +211,27 @@ def _verify_pq(jws_pq: object, payload_b64: str, jwks: dict | list) -> tuple[str
     kid = header.get("kid") if isinstance(header.get("kid"), str) else None
     if header.get("alg") != PQ_ALG:
         return PQ_INVALID, kid, f"jws_pq alg is {header.get('alg')!r}, expected {PQ_ALG}"
-    jwk = next((k for k in _keys(jwks)
-                if k.get("kty") == "AKP" and k.get("alg") == PQ_ALG
-                and k.get("kid") == kid and isinstance(k.get("pub"), str)), None)
+    pq_keys = [k for k in _keys(jwks) if k.get("kty") == "AKP" and k.get("alg") == PQ_ALG
+               and isinstance(k.get("pub"), str)]
+    if not pq_keys:
+        # A JWKS saved or pinned before the ML-DSA key was published cannot check
+        # jws_pq: "unsupported", like a cryptography without ML-DSA.
+        return (PQ_UNSUPPORTED, kid,
+                "the JWKS has no ML-DSA-87 key (fetched before it was published?)")
+    jwk = next((k for k in pq_keys if k.get("kid") == kid), None)
     if jwk is None:
+        # A rotated key: refetch the JWKS and call again before treating this as final.
         return PQ_INVALID, kid, f"no ML-DSA-87 key {kid!r} in the JWKS"
     try:
         from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PublicKey
     except ImportError:
-        return PQ_UNSUPPORTED, kid, "this cryptography has no ML-DSA (needs cryptography>=48)"
+        return (PQ_UNSUPPORTED, kid,
+                "this cryptography cannot verify ML-DSA-87 (needs cryptography>=48)")
     try:
         pub = MLDSA87PublicKey.from_public_bytes(_b64url_decode(jwk["pub"]))
     except Exception as exc:  # UnsupportedAlgorithm on a backend without ML-DSA
         if type(exc).__name__ == "UnsupportedAlgorithm":
-            return PQ_UNSUPPORTED, kid, "the cryptography backend has no ML-DSA"
+            return PQ_UNSUPPORTED, kid, "this cryptography build cannot verify ML-DSA-87"
         return PQ_INVALID, kid, "the ML-DSA-87 key in the JWKS is malformed"
     try:
         # RFC 9964: ML-DSA with an empty context string (pyca's default).
@@ -246,7 +254,9 @@ def verify_scan_attestation(
     ``https://agentgraph.co/.well-known/jwks.json`` (or a bare list of JWKs). Ed25519 is
     always required. When ``jws_pq`` is present it must verify too. With
     ``require_pq=True`` a response without a verified ``jws_pq`` is refused, including
-    when this ``cryptography`` cannot check ML-DSA. Returns a
+    when it cannot be checked here. A JWKS with ML-DSA-87 keys but not the ``jws_pq``
+    kid gives ``invalid``: refetch the JWKS (the key may have rotated) and call again.
+    Check ``payload["subject"]["id"]`` against what you asked for. Returns a
     :class:`ScanVerificationResult`; truthy iff ``valid``.
     """
     def result(**kw) -> ScanVerificationResult:

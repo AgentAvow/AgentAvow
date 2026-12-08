@@ -47,7 +47,8 @@ packages = ["agentgraph_sdk"]
 
 [project.optional-dependencies]
 # ML-DSA-87 checks of the post-quantum jws_pq (verify_scan_attestation): cryptography
-# has ML-DSA from 48.0. Without it, jws_pq reads as "unsupported", not as a failure.
+# 48.0 is the first release that can verify ML-DSA-87. Without it, jws_pq reads as
+# "unsupported", not as a failure.
 pq = ["cryptography>=48"]
 dev = [
     "pytest>=7.0",

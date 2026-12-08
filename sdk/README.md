@@ -102,12 +102,18 @@ jwks = httpx.get("https://agentgraph.co/.well-known/jwks.json").json()
 
 result = verify_scan_attestation(scan, jwks)   # require_pq=False by default
 print(result.valid, result.pq_status, result.reason)
+
+# A valid signature says what was scanned, not that it is what you asked about:
+assert result.payload["subject"]["id"] == "github:owner/repo"
 ```
 
 - Ed25519 is always required. When `jws_pq` is present it must verify too.
 - `pq_status` is `verified`, `absent`, `invalid` or `unsupported`. `unsupported`
-  means the installed `cryptography` has no ML-DSA (it arrived in 48.0); install
-  `agentavow-sdk[pq]` to get it.
+  means the installed `cryptography` cannot verify ML-DSA-87 (48.0 is the first
+  release that can; install `agentavow-sdk[pq]`), or the JWKS you passed holds no
+  ML-DSA-87 key (one saved before the key was published).
+- `invalid` with "no ML-DSA-87 key" while the JWKS has other ML-DSA-87 keys means the
+  key may have rotated: refetch the JWKS and verify again.
 - `require_pq=True` refuses a response without a verified `jws_pq`. A relay can
   strip the field, so use it when you need the post-quantum signature.
 - An expired attestation (`expiresAt`) is not `valid`; pass `now=` to check at

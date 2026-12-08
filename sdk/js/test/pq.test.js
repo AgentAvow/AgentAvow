@@ -205,3 +205,73 @@ test('verifyGrade keeps working on a Grade built without the new fields', async 
   assert.equal(g.signature, 'verified');
   assert.equal(g.pqSignature, 'absent');
 });
+
+// ── review fixes: old JWKS, rotation refetch, reverse fixture ───────────────
+
+const edOnly = () => ({ keys: signer.jwks.keys.filter((k) => k.kty === 'OKP') });
+
+test('verifyPqJws: a JWKS with no ML-DSA key at all is unsupported, not invalid', async () => {
+  const r = await response();
+  const got = await jws.verifyPqJws(r.jws_pq, r.jws, edOnly());
+  assert.equal(got.status, 'unsupported');
+  assert.match(got.reason, /no ML-DSA-87 key/);
+  // with ML-DSA keys present, an unknown kid is still invalid
+  const bad = `${enc({ alg: 'ML-DSA-87', kid: 'nope' })}..${r.jws_pq.split('.')[2]}`;
+  assert.equal((await jws.verifyPqJws(bad, r.jws, signer.jwks)).status, 'invalid');
+});
+
+test('gate: an inline JWKS saved before the ML-DSA key existed still allows (unless requirePq)', async () => {
+  const body = await response();
+  const client = new mod.GradeClient({ baseUrl: API, fetch: net(body), jwks: edOnly(), verifySignature: true });
+  const g = await client.grade(SERVER);
+  assert.equal(g.signature, 'verified');
+  assert.equal(g.pqSignature, 'unsupported');
+  const d = await mod.createGate({ baseUrl: API, fetch: net(body), jwks: edOnly(), ...quiet }).check(SERVER);
+  assert.equal(d.decision, 'safe');
+  assert.equal(d.allowed, true);
+  const strict = await mod.createGate({ baseUrl: API, fetch: net(body), jwks: edOnly(), requirePq: true, ...quiet }).check(SERVER);
+  assert.equal(strict.allowed, false);
+});
+
+test('gate: a jws_pq kid missing from the cached JWKS refetches it once (ML-DSA key rotation)', async () => {
+  const JWKS = 'https://agentavow.test/.well-known/jwks.json';
+  const oldPq = ml_dsa87.keygen(new Uint8Array(32).fill(3));
+  const before = { keys: [...edOnly().keys,
+    { kty: 'AKP', alg: 'ML-DSA-87', pub: b64u(oldPq.publicKey), kid: 'agentgraph-security-mldsa87-v0', use: 'sig' }] };
+  const served = [before, signer.jwks]; // the second fetch has the new kid
+  let jwksFetches = 0;
+  const body = await response();
+  const fetch = async (url) => {
+    if (url === JWKS) {
+      const doc = served[Math.min(jwksFetches++, served.length - 1)];
+      return new Response(JSON.stringify(doc), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return net(body)(url);
+  };
+  const client = new mod.GradeClient({ baseUrl: API, fetch, jwksUrl: JWKS, verifySignature: true });
+  const g = await client.grade(SERVER);
+  assert.equal(g.signature, 'verified', g.signatureReason);
+  assert.equal(g.pqSignature, 'verified');
+  assert.equal(jwksFetches, 2);
+  // the refreshed JWKS has both kids now: no further fetch
+  client.clearCache();
+  assert.equal((await client.grade(SERVER)).pqSignature, 'verified');
+  assert.equal(jwksFetches, 2);
+});
+
+test('ResolvedPolicy literals written without requirePq still work with deriveDecision', () => {
+  const policy = mod.resolvePolicy({});
+  delete policy.requirePq;
+  const grade = mod.gradeFromResponse(SERVER, { trust_score: 92, trust_tier: 'trusted', findings: { critical: 0, high: 0, items: [] }, scanned_at: new Date().toISOString() });
+  assert.equal(typeof mod.deriveDecision(grade, { ...policy, verifySignature: false }).decision, 'string');
+});
+
+test('reverse fixture: noble signs, pyca verifies (tests/fixtures/pq_scan/noble_signed.json is reproducible)', { skip: !existsSync(FIXTURE) }, async () => {
+  const fixture = JSON.parse(readFileSync(path.join(FIXTURE, 'noble_signed.json'), 'utf8'));
+  const seed = Uint8Array.from({ length: 32 }, (_, i) => 32 + i); // the fixture's test seed
+  const h = fixture.jws_pq.split('.')[0];
+  const sig = ml_dsa87.sign(Buffer.from(`${h}.${fixture.jws.split('.')[1]}`), ml_dsa87.keygen(seed).secretKey, { extraEntropy: false });
+  assert.equal(fixture.jws_pq, `${h}..${b64u(sig)}`);
+  const keys = JSON.parse(readFileSync(path.join(FIXTURE, 'jwks.json'), 'utf8'));
+  assert.equal((await jws.verifyPqJws(fixture.jws_pq, fixture.jws, keys)).status, 'verified');
+});

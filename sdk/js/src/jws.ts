@@ -171,7 +171,8 @@ export class JwksCache {
   /** The JWKS, fetched if absent or expired. With `kid`, a stale-key miss refetches once. */
   async get(kid: string | null = null): Promise<Jwks> {
     if (this._doc && this._doc.expires > Date.now()) {
-      if (kid === null || findJwk(this._doc.jwks, kid)) return this._doc.jwks;
+      // A kid of either kind counts: the Ed25519 key, or the ML-DSA-87 key of `jws_pq`.
+      if (kid === null || findJwk(this._doc.jwks, kid) || findPqJwk(this._doc.jwks, kid)) return this._doc.jwks;
       if (this._doc.expires === Number.POSITIVE_INFINITY) return this._doc.jwks; // pinned inline
     }
     return this._load();
@@ -201,6 +202,19 @@ export function findPqJwk(jwks: Jwks | null | undefined, kid: string | null): Jw
   const keys = Array.isArray(jwks) ? jwks : jwks?.keys ?? [];
   return keys.find((k) => k && k.kty === 'AKP' && k.alg === PQ_ALG && typeof k.pub === 'string'
     && kid !== null && k.kid === kid) ?? null;
+}
+
+/** True when the JWKS holds at least one ML-DSA-87 (`AKP`) key. */
+export function hasPqKey(jwks: Jwks | null | undefined): boolean {
+  const keys = Array.isArray(jwks) ? jwks : jwks?.keys ?? [];
+  return keys.some((k) => k && k.kty === 'AKP' && k.alg === PQ_ALG && typeof k.pub === 'string');
+}
+
+/** The `kid` in a `jws_pq` protected header, or null. */
+export function pqKidOf(jwsPq: string | null | undefined): string | null {
+  if (typeof jwsPq !== 'string') return null;
+  const header = decodeJsonPart(jwsPq.split('.')[0] ?? '');
+  return header && typeof header.kid === 'string' ? header.kid : null;
 }
 
 // A variable specifier, so a bundler does not fail the build when the optional peer
@@ -243,7 +257,15 @@ export async function verifyPqJws(
   const edParts = typeof jws === 'string' ? jws.split('.') : [];
   if (edParts.length !== 3) return invalid('jws is not a compact JWS', kid);
   const jwk = findPqJwk(jwks, kid);
-  if (!jwk) return invalid(`no ML-DSA-87 key ${kid ?? '(none)'} in the JWKS`, kid);
+  if (!jwk) {
+    // A JWKS with no ML-DSA-87 key at all (one saved or pinned before the key was
+    // published) cannot check jws_pq: that is `unsupported`, like a missing library.
+    // A JWKS that has ML-DSA-87 keys but not this kid is `invalid`.
+    if (!hasPqKey(jwks)) {
+      return { status: 'unsupported', kid, reason: 'the JWKS has no ML-DSA-87 key (fetched before it was published?)' };
+    }
+    return invalid(`no ML-DSA-87 key ${kid ?? '(none)'} in the JWKS`, kid);
+  }
   const verify = opts.mlDsaVerify ?? await loadMlDsaVerify();
   if (!verify) {
     return { status: 'unsupported', kid, reason: 'no ML-DSA implementation (install @noble/post-quantum or pass mlDsaVerify)' };

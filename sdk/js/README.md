@@ -204,7 +204,11 @@ absent (older responses; a relay can also strip it) the gate decides on Ed25519
 alone unless `requirePq: true`. Web Crypto has no ML-DSA yet, so the check uses
 [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum), an
 optional peer dependency (`npm i @noble/post-quantum@0.7`). Without it, `jws_pq`
-reads as `unsupported`: allowed by default, refused with `requirePq`. In a
+reads as `unsupported`: allowed by default, refused with `requirePq`. The same goes
+for an inline `jwks` that holds no ML-DSA-87 key (one saved before the key was
+published). A `jws_pq` kid the cached JWKS lacks refetches it once, as for Ed25519;
+an inline `jwks` that has ML-DSA-87 keys but not that kid is `invalid`, so update a
+pinned JWKS when the ML-DSA key rotates. In a
 bundled app pass the function itself, since a runtime import may not resolve:
 
 ```js
