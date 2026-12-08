@@ -20,8 +20,9 @@ not connect" — then the 0-100 score (" · Certified" when the tool carries the
                        any, still runs). Review is a note, never a prompt: a legitimate
                        server with little to inspect must not get the prompt a poisoned
                        one gets.
-                       A Review whose only reason is too little code to check (the
-                       API's review_kind "thin_coverage") reads as a quiet ℹ️ note.
+                       A Review whose only reason is too little code to check, or
+                       code shipped as a few large bundled files (the API's
+                       review_kind "thin_coverage"), reads as a quiet ℹ️ note.
   • anything else   -> silent, exit 0 (fail-open). A hook bug can never block a command.
 
 A command that names AgentAvow's own folder (~/.cache/agentavow: the grades, the
@@ -904,18 +905,24 @@ DECISION_PHRASES = {
 
 
 THIN_REASON_PREFIX = "too little code to check"  # verdict.THIN_REASON_PREFIX
+# The same Review when the few files read include ones over 500 KB read only in part
+# (0.1.57): verdict.BUNDLED_REASON_PREFIX.
+BUNDLED_REASON_PREFIX = "code ships as a few large bundled files"
 
 
 def _thin_coverage_only(r: dict | None, pc) -> bool:
-    """Review only because too little code was read (the API's ``review_kind``
-    "thin_coverage", Kenne 2026-12-04): a quiet note at install time, never a prompt.
+    """Review only because too little code was read, or because the code ships as a few
+    large bundled files read only in part (the API's ``review_kind`` "thin_coverage",
+    Kenne 2026-12-04): a quiet note at install time, never a prompt.
     Any other Review keeps its warning line."""
     # The unsigned class counts only beside the signed reason the API builds for that
-    # Review (src/scanner/verdict.py THIN_REASON_PREFIX, "too little code to check: …"),
-    # so a Review with any other reason can never read as a quiet note.
+    # Review (src/scanner/verdict.py THIN_REASON_PREFIX, "too little code to check: …", or
+    # BUNDLED_REASON_PREFIX, "code ships as a few large bundled files: …"), so a Review
+    # with any other reason can never read as a quiet note.
     return (r is not None and pc._dval(r) == "review"
             and r.get("review_kind") == "thin_coverage"
-            and str(r.get("decision_reason") or "").startswith(THIN_REASON_PREFIX + ":"))
+            and str(r.get("decision_reason") or "").startswith(
+                (THIN_REASON_PREFIX + ":", BUNDLED_REASON_PREFIX + ":")))
 
 
 def _needs_decision(r: dict | None) -> bool:
