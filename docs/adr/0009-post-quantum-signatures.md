@@ -120,6 +120,13 @@ earlier one has run in prod.
 Steps 1 and 2 ship in one PR behind one flag. A verifier that sees an unknown `kid`
 refetches the JWKS, and `jws_pq` is optional, so a stale cache causes no failures.
 
+**Amended 2026-12-07 (owner decision): step 4 ships before step 3.** The verify page, the
+SDK verifiers and the vectors only read `jws_pq` on scan reports, which is live since
+steps 1 and 2. Nothing in them depends on the catalog or the agent card. Step 3 waits for
+a separate design (see "Open items"): the catalog's ES256 signature covers the manifest,
+so a new member is not purely additive, and the ML-DSA key is not yet in the DID
+documents.
+
 **Ed25519 deprecation path (2027).**
 
 - H1 2027: `jws_pq` on every attestation surface in the order above. Our own verifiers
@@ -141,8 +148,9 @@ refetches the JWKS, and `jws_pq` is optional, so a stale cache causes no failure
 - Lattice attacks move closer to the real ML-DSA parameters: add an SLH-DSA signature
   (we already use the highest ML-DSA level).
 - A customer or partner requires post-quantum signatures.
-- Widely used JS and Python JOSE libraries verify ML-DSA. That gates step 4, not
-  steps 1 to 3.
+- Widely used JS and Python JOSE libraries verify ML-DSA. Step 4 does not wait for
+  them: it verifies with pyca `cryptography` (48 or later), `node:crypto` (Node 24.7 or
+  later) and `@noble/post-quantum`.
 
 ## Consequences
 
@@ -157,6 +165,25 @@ refetches the JWKS, and `jws_pq` is optional, so a stale cache causes no failure
   payload to make room for it.
 - Nothing is signed with ML-DSA in prod until the owner runs the key script and sets
   `PQ_SIGNING_ENABLED=true`.
+
+## Open items
+
+**Step 3: `jws_pq` on the AI catalog and agent card (design not yet approved).** A
+proposal, for the owner to decide:
+
+1. Each catalog signature is a detached ES256 JWS over the RFC 8785 form of the manifest
+   (or catalog) with only `signature.jws` removed (AI Catalog `did-web-v1` profile). A new
+   `signature.jws_pq` member would therefore sit inside the bytes other verifiers hash.
+   Proposal: sign ML-DSA-87 over the manifest with both `signature.jws` and
+   `signature.jws_pq` removed, then sign ES256 over the manifest with `jws_pq` included.
+   Existing verifiers keep working (they strip only `jws`), and because ES256 covers
+   `jws_pq`, it cannot be stripped without breaking ES256.
+2. Publish the ML-DSA key in both DID documents (`did:web:agentgraph.co` and
+   `did:web:agentavow.com`) as `#agentgraph-security-mldsa87-v1` under `assertionMethod`,
+   because `did-web-v1` resolves keys through the DID document, not the JWKS.
+3. Teach `scripts/ai_catalog_wellknown.py verify` to check both signatures, and use the
+   same scheme for the agent card. Size: about 6.2 KB per signature; the catalog has three
+   today (the root and two manifests).
 
 ## Evidence
 
