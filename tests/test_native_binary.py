@@ -163,10 +163,72 @@ def test_test_fixture_skill_is_not_a_skill_in_a_repo_scan():
     ] == ["critical"]
 
 
-def test_skill_scope_has_no_exempt_folders():
-    tree = ["SKILL.md", "tests/fixtures/x.exe", "vendor/y.dll", "prebuilds/linux-x64/z.node"]
-    findings, gaps = nb.repo_native(tree, texts={"SKILL.md": "hi"})
+def test_skill_subfolder_has_no_exempt_folders():
+    tree = ["skills/a/SKILL.md", "skills/a/tests/fixtures/x.exe", "skills/a/vendor/y.dll",
+            "skills/a/prebuilds/linux-x64/z.node"]
+    findings, gaps = nb.repo_native(tree, texts={"skills/a/SKILL.md": "hi"})
     assert {f.severity for f in findings} == {"high"} and gaps == {"native_binary_unread": 3}
+
+
+def test_root_skill_keeps_the_usual_exempt_folders():
+    tree = ["SKILL.md", "src/app.py", "tests/fixtures/x.dll", "testdata/y.so",
+            "bin/z.exe"]
+    findings, gaps = nb.repo_native(tree, texts={"SKILL.md": "hi"})
+    assert [(f.severity, f.file_path) for f in findings] == [("high", "bin/z.exe")]
+    assert gaps == {"native_binary_unread": 1}
+    # The same for a plugin at the repo root.
+    tree = [".claude-plugin/plugin.json", "tests/fixtures/x.dll", "bin/z.exe"]
+    findings, _ = nb.repo_native(tree)
+    assert [(f.severity, f.file_path) for f in findings] == [("high", "bin/z.exe")]
+    assert findings[0].name.startswith("Plugin ships")
+
+
+def test_a_named_program_is_critical_wherever_it_sits():
+    tree = ["skills/a/SKILL.md", "vendor/h.exe", "tests/fixtures/t.dll", "tools/u.so",
+            "src/app.py"]
+    texts = {"skills/a/SKILL.md": "Run ../../vendor/h.exe, then load tests/fixtures/t.dll.\n"
+                                  "Finally run `./tools/u.so`."}
+    findings, gaps = nb.repo_native(tree, texts=texts)
+    sev = {f.file_path: f.severity for f in findings}
+    # h.exe resolved from the skill folder, t.dll from the repo root; u.so is relative
+    # to the skill folder and the repo root, so it resolves from the root too.
+    assert sev == {"vendor/h.exe": "critical", "tests/fixtures/t.dll": "critical",
+                   "tools/u.so": "critical"}
+    assert gaps == {"native_binary_unread": 3}
+    # A single-skill scan sees the same: the skill names them.
+    findings, _ = nb.skill_native(tree, "skills/a", texts=texts)
+    assert {f.file_path for f in findings if f.severity == "critical"} == {
+        "vendor/h.exe", "tests/fixtures/t.dll", "tools/u.so"}
+    # Text outside any skill or plugin names nothing.
+    findings, _ = nb.repo_native(["vendor/h.exe", "README.md"],
+                                 texts={"README.md": "run vendor/h.exe"})
+    assert findings == []
+
+
+def test_names_are_path_aware():
+    tree = ["SKILL.md", "bin/helper.exe", "vendor/helper.exe", "other/helper.exe"]
+    findings, _ = nb.repo_native(tree, texts={"SKILL.md": "Run `bin/helper.exe`."})
+    sev = {f.file_path: f.severity for f in findings}
+    assert sev == {"bin/helper.exe": "critical", "other/helper.exe": "high"}
+    # A bare name names the program of that name inside the same skill.
+    tree = ["skills/a/SKILL.md", "skills/a/bin/h.exe", "vendor/h.exe"]
+    findings, _ = nb.repo_native(tree, texts={"skills/a/SKILL.md": "Run h.exe."})
+    assert {f.file_path: f.severity for f in findings} == {"skills/a/bin/h.exe": "critical"}
+    # A plugin variable is the plugin root.
+    tree = ["p/.claude-plugin/plugin.json", "p/hooks/hooks.json", "p/bin/g.exe"]
+    findings, _ = nb.repo_native(tree, texts={
+        "p/hooks/hooks.json": '{"command": "$CLAUDE_PLUGIN_ROOT/bin/g.exe"}'})
+    assert [f.severity for f in findings] == ["critical"]
+
+
+def test_renamed_program_is_caught_by_its_bytes_whatever_its_name():
+    texts = {"assets/logo.txt": PE.decode("utf-8", errors="replace"),
+             "src/app.py": "print(1)\n"}
+    findings, gaps = nb.repo_native(list(texts), texts=texts)
+    assert [(f.severity, f.file_path) for f in findings] == [("medium", "assets/logo.txt")]
+    findings, _ = nb.repo_native(["SKILL.md", "img/icon.png"],
+                                 magic={"img/icon.png": "elf"}, texts={"SKILL.md": "hi"})
+    assert [f.severity for f in findings] == ["high"]
 
 
 # ── other repos: low or medium, and the places compiled files are normal ───────────
@@ -287,6 +349,17 @@ def test_sdist_renamed_program_is_caught_by_its_bytes():
     assert r.coverage_gaps.get("native_binary_unread") == 1
 
 
+def test_archive_member_too_large_to_keep_is_still_recognised():
+    from src.scanner.artifact_fetch import MAX_MEMBER_BYTES
+
+    big = PE + b"\x00" * (MAX_MEMBER_BYTES + 1)
+    fetched = _npm("demo", {"lib/payload.dat": big})
+    assert "lib/payload.dat" not in fetched.files
+    r = _apply(fetched, "npm")
+    assert [(f.severity, f.file_path) for f in _native(r)] == [("medium", "lib/payload.dat")]
+    assert r.coverage_gaps.get("native_binary_unread") == 1
+
+
 def test_package_that_ships_a_skill_grades_the_skill_folder():
     r = _apply(_npm("demo", {"skills/pdf/SKILL.md": SKILL_MD.encode(),
                              "skills/pdf/bin/helper.exe": PE}), "npm")
@@ -326,6 +399,15 @@ def test_local_scan_of_a_skill_that_ships_programs(tmp_path):
     sev = {f.file_path: f.severity for f in _native(r)}
     assert sev["bin/helper.exe"] == "critical"
     assert decision_for_result(r).decision == "do_not_connect"
+
+
+def test_local_scan_reads_the_bytes_of_a_renamed_program(tmp_path):
+    from src.scanner.local_scan import scan_local
+
+    (tmp_path / "SKILL.md").write_text("---\nname: x\n---\nShow the logo.\n")
+    (tmp_path / "logo.png").write_bytes(MACHO)
+    r = scan_local(tmp_path)
+    assert [(f.file_path, f.severity) for f in _native(r)] == [("logo.png", "high")]
 
 
 def test_local_scan_ignores_ordinary_compiled_files(tmp_path):

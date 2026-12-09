@@ -197,29 +197,55 @@ def _root_of(path: str, roots: list[str]) -> str | None:
     return best
 
 
-def _referenced(path: str, root: str, texts: Mapping[str, str],
-                binaries: set[str]) -> str | None:
-    """The first text file in the same skill or plugin that names ``path`` (by file
-    name when it has an extension; by its path otherwise, since a bare word such as
-    ``updater`` is ordinary prose)."""
-    base = posixpath.basename(path)
-    rel = path[len(root) + 1:] if root else path
-    if "." in base:
-        needles = [base]
-    else:
-        needles = [rel, "./" + base] + ([path] if path != rel else [])
-    # Not part of a longer name: ``bin/gate`` does not name ``bin/gate.exe``.
-    pats = [re.compile(r"(?<![\w-])" + re.escape(n) + r"(?![\w-]|\.\w)", re.I)
-            for n in needles]
+# A path-like token in a skill's text: an optional ``${VAR}`` / ``$VAR`` / ``~`` prefix,
+# then path characters. One pass per text file.
+_TOKEN = re.compile(r"(?:\$\{\w+\}|\$\w+|~)?[\w@+.\-/\\]+")
+
+
+def _named_binaries(texts: Mapping[str, str], roots: list[str],
+                    binaries: Iterable[str]) -> dict[str, str]:
+    """``{binary path: text path}`` for every compiled program a text file in a skill or
+    plugin names, wherever the program sits in the tree. A token with a folder in it is
+    resolved against the naming file's folder, the skill's folder and the repo root
+    (``../../vendor/h.exe``, ``${CLAUDE_PLUGIN_ROOT}/bin/h.exe``), so ``bin/h.exe`` does
+    not name ``vendor/h.exe``. A bare file name (``h.exe``) names a program of that name
+    inside the same skill or plugin. A bare word with no extension (``updater``) is
+    ordinary prose and names nothing."""
+    by_path = {b.lower(): b for b in binaries}
+    by_base: dict[str, list[str]] = {}
+    for b in by_path.values():
+        by_base.setdefault(posixpath.basename(b).lower(), []).append(b)
+    out: dict[str, str] = {}
     for tp in sorted(texts):
-        if tp in binaries or tp == path:
+        if tp.lower() in by_path:
             continue
-        if root and not tp.startswith(root + "/"):
+        root = _root_of(tp, roots)
+        if root is None:
             continue
-        text = texts[tp] or ""
-        if any(p.search(text) for p in pats):
-            return tp
-    return None
+        here = posixpath.dirname(tp)
+        for m in _TOKEN.finditer(texts[tp] or ""):
+            tok = m.group(0).replace("\\", "/").rstrip(".")
+            base = tok.rsplit("/", 1)[-1].lower()
+            if base not in by_base:
+                continue
+            hits: list[str] = []
+            if tok.startswith(("$", "~")):
+                rel = tok.split("/", 1)[1] if "/" in tok else ""
+                cands = [posixpath.join(root, rel), rel] if rel else []
+            elif "/" in tok:
+                cands = [posixpath.join(here, tok), posixpath.join(root, tok), tok]
+            elif "." in base:
+                hits = [b for b in by_base[base] if not root or b.startswith(root + "/")]
+                cands = []
+            else:
+                cands = []
+            for c in cands:
+                n = posixpath.normpath(c).lower()
+                if not n.startswith("../") and n in by_path:
+                    hits.append(by_path[n])
+            for h in hits:
+                out.setdefault(h, tp)
+    return out
 
 
 # --- findings ---------------------------------------------------------------------
@@ -277,46 +303,57 @@ def classify(paths: Iterable[str], *, texts: Mapping[str, str] | None = None,
              roots: list[str] | None = None) -> tuple[list, dict]:
     """Findings + coverage gap for the compiled programs among ``paths``.
 
-    ``texts``: files read as text (for references, and for a binary fetched as text);
+    ``texts``: files read as text (for names, and for a binary fetched as text);
     ``magic``: format by first bytes, where they were in hand; ``graded``: False when
-    only skill / plugin scope counts (a wheel, a platform package); ``roots``: skill and
-    plugin folders (default: found in ``paths``)."""
-    texts = texts or {}
-    magic = dict(magic or {})
-    all_paths = list(dict.fromkeys(_norm(p) for p in paths))
+    only skill / plugin scope counts (a wheel, a platform package, a single-skill scan);
+    ``roots``: skill and plugin folders (default: found in ``paths``).
+
+    A program a skill or plugin names is critical wherever it sits. One inside a skill
+    or plugin folder is high, except that a skill or plugin at the repo root keeps the
+    usual exempt folders (tests, vendor, ...). Anything else is graded as a repo file."""
+    texts = {_norm(p): t for p, t in (texts or {}).items()}
+    magic = {_norm(p): k for p, k in (magic or {}).items()}
+    all_paths = list(dict.fromkeys([_norm(p) for p in paths]))
     for p, t in texts.items():
-        if p not in magic and "." not in posixpath.basename(p):
+        if p not in magic:
             k = text_magic_kind(t)
             if k:
-                magic[_norm(p)] = k
+                magic[p] = k
+                if p not in all_paths:
+                    all_paths.append(p)
+    for p in magic:
+        if p not in all_paths:
+            all_paths.append(p)
     kinds = {p: native_kind(p, magic.get(p, "")) for p in all_paths}
     kinds = {p: k for p, k in kinds.items() if k}
     if not kinds:
         return [], {}
     roots = scope_roots(all_paths) if roots is None else roots
     windows_project = any(p.lower().endswith(_WINDOWS_PROJECT) for p in all_paths)
-    binaries = set(kinds)
+    named = _named_binaries(texts, roots, kinds)
     skill_dirs = {posixpath.dirname(p) for p in all_paths
                   if posixpath.basename(p).lower() == "skill.md"}
 
-    def where(root: str) -> str:
+    def where(root: str | None) -> str:
         return "Skill" if root in skill_dirs else "Plugin"
 
     out: list = []
     grouped: dict[tuple[str, str], list[str]] = {}
     reported = 0
     for p in sorted(kinds):
-        root = _root_of(p, roots)
-        if root is not None:
-            ref = _referenced(p, root, texts, binaries)
+        if p in named:
+            out.append(_finding("named", [p], kinds, note=named[p],
+                                where=where(_root_of(named[p], roots))))
             reported += 1
-            if ref:
-                out.append(_finding("named", [p], kinds, note=ref, where=where(root)))
-            else:
-                grouped.setdefault(("scoped:" + where(root), posixpath.dirname(p)),
-                                   []).append(p)
             continue
-        if not graded or is_exempt_path(p):
+        exempt = is_exempt_path(p)
+        root = _root_of(p, roots)
+        if root is not None and not (root == "" and exempt):
+            grouped.setdefault(("scoped:" + where(root), posixpath.dirname(p)),
+                               []).append(p)
+            reported += 1
+            continue
+        if not graded or exempt:
             continue
         grade = "windows" if kinds[p] in ("pe", "msi") and not windows_project else "other"
         grouped.setdefault((grade, posixpath.dirname(p)), []).append(p)
@@ -337,10 +374,9 @@ def repo_native(paths: list[str], texts: Mapping[str, str] | None = None,
 
 def skill_native(paths: list[str], skill_dir: str,
                  texts: Mapping[str, str] | None = None) -> tuple[list, dict]:
-    """The compiled programs inside one skill's tree: all of them in scope."""
-    d = skill_dir.rstrip("/")
-    inside = [p for p in paths if not d or _norm(p).startswith(d + "/")]
-    return classify(inside, texts=texts, roots=[d])
+    """One skill: the compiled programs in its folder, and any program elsewhere in the
+    repo that the skill's own files name."""
+    return classify(paths, texts=texts, roots=[skill_dir.rstrip("/")], graded=False)
 
 
 def artifact_native(fetched) -> tuple[list, dict]:
@@ -360,6 +396,11 @@ def artifact_native(fetched) -> tuple[list, dict]:
             paths.append(p)
     magic = {p: af.native_header for p, af in files.items()
              if getattr(af, "native_header", "")}
+    # Members too large to keep, or over the budget: their first bytes were read.
+    for p, k in (getattr(skipped, "native", None) or {}).items():
+        if p not in files:
+            magic[p] = k
+            paths.append(p)
     texts = {p: af.text for p, af in files.items() if getattr(af, "text", None)}
     graded = (kind == "sdist") if eco != "npm" else True
     if graded and is_platform_package(getattr(fetched, "name", "") or "",

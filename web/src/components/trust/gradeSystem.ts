@@ -978,6 +978,7 @@ export function cheapCoverageGap(input: unknown): boolean {
   if (toInt(g.oversized_agent_files) > 0 || toInt(g.skill_refs_unread) > 0) return true
   if (toInt(g.encoded_text_unread) > 0) return true
   if (toInt(g.bytecode_unread) > 0) return true
+  if (toInt(g.native_binary_unread) > 0) return true
   if (toInt(g.skills_ungraded) > 0) return true
   // A skill a live MCP server ships, not read in full or generated on request.
   if (g.skill_list_unread === true || toInt(g.server_skills_unread) > 0

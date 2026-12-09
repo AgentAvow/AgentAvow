@@ -49,6 +49,7 @@ import httpx
 
 from src.scanner.bytecode import looks_like_pyc
 from src.scanner.native_binary import HEAD_BYTES as _NATIVE_HEAD
+from src.scanner.native_binary import ext_kind as _native_ext
 from src.scanner.native_binary import magic_kind as _native_magic
 from src.ssrf import validate_url_https
 
@@ -238,8 +239,12 @@ class SkipReport:
     oversized_scannable: int = 0
     reasons: dict[str, int] = field(default_factory=dict)   # reason -> count
     examples: list[dict] = field(default_factory=list)      # first few, for display
+    # Skipped members that are compiled programs, by their first bytes (read for a
+    # member too large to keep) or by name: path -> "pe" | "elf" | "macho" | ...
+    native: dict[str, str] = field(default_factory=dict)
 
     _MAX_EXAMPLES = 20
+    _MAX_NATIVE = 1000
 
     def add(self, path: str, size: int, reason: str, scannable: bool) -> None:
         self.count += 1
@@ -249,6 +254,14 @@ class SkipReport:
         self.reasons[reason] = self.reasons.get(reason, 0) + 1
         if len(self.examples) < self._MAX_EXAMPLES:
             self.examples.append({"path": path, "size": int(size), "reason": reason})
+        self.note_native(path)
+
+    def note_native(self, path: str, head: bytes = b"") -> None:
+        """Record a skipped member that is a compiled program (by ``head``, its first
+        bytes when they were read, else by name)."""
+        kind = (_native_magic(head) if head else "") or _native_ext(path)
+        if kind and (path in self.native or len(self.native) < self._MAX_NATIVE):
+            self.native[path] = kind
 
     def strip_prefix(self, prefix: str) -> None:
         if not prefix:
@@ -256,6 +269,8 @@ class SkipReport:
         for ex in self.examples:
             if ex["path"].startswith(prefix):
                 ex["path"] = ex["path"][len(prefix):]
+        self.native = {(p[len(prefix):] if p.startswith(prefix) else p): k
+                       for p, k in self.native.items()}
 
     def summary(self) -> dict:
         out = {
@@ -661,6 +676,7 @@ class _BoundedMembers:
         self.tier_bytes[tier] -= len(data)
         self.tier_count[tier] -= 1
         self.report.add(name, len(data), "over budget", scannable)
+        self.report.note_native(name, data[:_NATIVE_HEAD])
         return len(data)
 
 
@@ -689,6 +705,12 @@ def _unpack_tar_gz(raw: bytes | IO[bytes], report: SkipReport | None = None,
             if _is_unsafe_member_name(member.name):
                 raise ArtifactFetchError(f"unsafe member path: {member.name!r}")
             if not box.admit(member.name, member.size):
+                # Not kept: its first bytes still tell a compiled program apart.
+                try:
+                    fobj = tf.extractfile(member)
+                    report.note_native(member.name, fobj.read(_NATIVE_HEAD) if fobj else b"")
+                except (tarfile.TarError, OSError, EOFError):
+                    pass
                 continue
             try:
                 fobj = tf.extractfile(member)
@@ -732,6 +754,13 @@ def _unpack_zip(raw: bytes | IO[bytes], report: SkipReport | None = None,
         for info in infos:
             name = info.filename
             if not box.admit(name, info.file_size):
+                # Not kept: its first bytes still tell a compiled program apart.
+                try:
+                    with zf.open(info) as fh:
+                        report.note_native(name, fh.read(_NATIVE_HEAD))
+                except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError,
+                        EOFError):
+                    pass
                 continue
             try:
                 with zf.open(info) as fh:
