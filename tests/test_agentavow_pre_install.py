@@ -947,6 +947,64 @@ def test_a_written_file_that_a_later_part_does_not_run_stays_text(hook, monkeypa
                 lambda *a, **k: None) == {}
 
 
+# Path forms 0.1.59 follows (Kenne's #579 review): `..` in a path, copies that take more
+# than one hop or go through `install` / `ln`, and a `cd` that only lasts until the end
+# of its subshell.
+
+@pytest.mark.parametrize("cmd", [
+    f"echo '{_K16_BODY}' > /tmp/s.sh && sh /tmp/x/../s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cd /tmp/x && sh ../s.sh",
+    f"cd /tmp/x && echo '{_K16_BODY}' > ../s.sh && bash /tmp/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cd /opt/a/.. && cd .. && sh tmp/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /tmp/g.sh && mv /tmp/g.sh /tmp/h.sh"
+    " && sh /tmp/h.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && install -m 755 /tmp/s.sh /usr/local/bin/s"
+    " && /usr/local/bin/s",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && ln -s /tmp/s.sh /tmp/l.sh && bash /tmp/l.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /tmp/g.sh && ln -sf /tmp/g.sh /opt/"
+    " && sh /opt/g.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp -t /opt /tmp/s.sh && sh /opt/s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && (cd /elsewhere && true) && cd /tmp && sh s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && (cd /tmp && sh s.sh)",
+    f"(cd /tmp && echo '{_K16_BODY}' > s.sh) && bash /tmp/s.sh",
+])
+def test_more_path_forms_of_a_written_script_are_followed(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    monkeypatch.delenv("TMPDIR", raising=False)
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"))
+
+
+@pytest.mark.parametrize("cmd", [
+    f"echo '{_K16_BODY}' > /tmp/s.sh && sh /tmp/x/../g.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cd /opt/x && sh ../s.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && cp /tmp/s.sh /tmp/g.sh && mv /tmp/g.sh /tmp/h.sh"
+    " && sh /tmp/i.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && install -m 755 /tmp/s.sh /usr/local/bin/s",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && ln -s /tmp/s.sh /tmp/l.sh && bash /tmp/m.sh",
+    f"echo '{_K16_BODY}' > /tmp/s.sh && (cd /tmp) && cd /elsewhere && sh s.sh",
+    f"cd /elsewhere && (cd /tmp && echo '{_K16_BODY}' > s.sh) && sh s.sh",
+])
+def test_those_path_forms_stay_text_when_the_written_file_is_not_run(hook, monkeypatch,
+                                                                      capsys, cmd):
+    mod, _ = hook
+    monkeypatch.delenv("TMPDIR", raising=False)
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/tmp"),
+                lambda *a, **k: None) == {}
+
+
+@pytest.mark.parametrize("word,cwd,want", [
+    ("a/b/../c", None, "a/c"),
+    ("/tmp/../../s.sh", None, "/s.sh"),
+    ("../s.sh", None, "../s.sh"),
+    ("../s.sh", "/tmp/x", "/tmp/s.sh"),
+    ("~/../s.sh", None, "~/../s.sh"),
+    ("$HOME/../s.sh", None, "$HOME/../s.sh"),
+])
+def test_where_folds_dot_dot_only_inside_what_the_word_names(hook, word, cwd, want):
+    mod, _ = hook
+    assert mod._where(word, cwd, False) == want
+
+
 @pytest.mark.parametrize("cmd", [
     f"echo '{_K16_BODY}' > /tmp/s.sh && sh \"$TMPDIR/s.sh\"",
     f"echo '{_K16_BODY}' > /tmp/s.sh && TMPDIR=/var/t sh \"$TMPDIR/s.sh\"",
@@ -1143,6 +1201,70 @@ def test_thin_review_kind_beside_a_real_reason_keeps_the_warning(hook, monkeypat
         f"⚠️ npm package 'x': Review before you connect — {reason}")
 
 
+# ── 0.1.59: longer copy chains and combined copy flags in the write-then-run check ──
+
+def _chain(hops: int) -> str:
+    cps = " && ".join(f"cp /tmp/a{i} /tmp/a{i + 1}" for i in range(hops))
+    return f"{cps} && sh /tmp/a{hops}"
+
+
+@pytest.mark.parametrize("hops", [1, 8, 9, 12])
+def test_a_long_copy_chain_is_followed_to_the_end(hops):
+    mod = _load()
+    assert mod._runs_written({"/tmp/a0"}, _chain(hops))
+
+
+def test_a_broken_copy_chain_is_not_followed():
+    mod = _load()
+    cmd = _chain(12).replace("cp /tmp/a5 /tmp/a6", "cp /tmp/zz /tmp/a6")
+    assert not mod._runs_written({"/tmp/a0"}, cmd)
+
+
+def test_a_copy_chain_written_out_of_order_is_still_followed():
+    mod = _load()
+    cmd = ("cp /tmp/a2 /tmp/a3 && cp /tmp/a1 /tmp/a2 && cp /tmp/a0 /tmp/a1 && "
+           "cp /tmp/a2 /tmp/a3 && sh /tmp/a3")
+    assert mod._runs_written({"/tmp/a0"}, cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp -vt /opt/d /tmp/a0 && sh /opt/d/a0",
+    "install -Dt /opt/d /tmp/a0 && sh /opt/d/a0",
+    "ln -sft /opt/d /tmp/a0 && sh /opt/d/a0",
+    "cp -t/opt/d /tmp/a0 && sh /opt/d/a0",
+    "install -D /tmp/a0 /opt/d/b && sh /opt/d/b",
+    "install -Dm 755 /tmp/a0 /opt/b && sh /opt/b",
+    "cp -v /tmp/a0 /opt/b && sh /opt/b",
+])
+def test_combined_copy_flags_still_find_the_copy(cmd):
+    mod = _load()
+    assert mod._runs_written({"/tmp/a0"}, cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp -vt /opt/d /tmp/zz && sh /opt/d/zz",
+    "install -Dt /opt/d /tmp/zz && sh /opt/d/a0",
+    "cp -v /tmp/zz /opt/b && sh /opt/b",
+])
+def test_combined_copy_flags_do_not_invent_a_copy(cmd):
+    mod = _load()
+    assert not mod._runs_written({"/tmp/a0"}, cmd)
+
+
+@pytest.mark.parametrize("words,expected", [
+    (["cp", "-vt", "/opt/d", "/tmp/a0"], (["/tmp/a0"], "/opt/d/")),
+    (["install", "-Dt", "/opt/d", "/tmp/a0"], (["/tmp/a0"], "/opt/d/")),
+    (["ln", "-sft", "/opt/d", "/tmp/a0"], (["/tmp/a0"], "/opt/d/")),
+    (["install", "-D", "/tmp/a0", "/opt/b"], (["/tmp/a0"], "/opt/b")),
+    (["install", "-Dm", "755", "/tmp/a0", "/opt/b"], (["/tmp/a0"], "/opt/b")),
+    (["ln", "-sS", ".bak", "/tmp/a0", "/opt/b"], (["/tmp/a0"], "/opt/b")),
+    (["cp", "-v", "/tmp/a0", "/opt/b"], (["/tmp/a0"], "/opt/b")),
+])
+def test_copy_args_reads_short_flag_clusters(words, expected):
+    mod = _load()
+    assert mod._copy_args(words) == expected
+
+
 def test_claude_code_names_a_do_not_connect_server_added_the_same_day(tmp_path):
     """Claude Code: `claude mcp add` goes ahead after a Do not connect answer, on a day
     the "your N tools" line was already shown. The next session start shows the line
@@ -1187,3 +1309,41 @@ def test_claude_code_project_folder_names_a_do_not_connect_server_added(tmp_path
     msg = json.loads(s.precheck(start))["systemMessage"]
     assert msg.startswith("AgentAvow: Still connected: 'evil' Do not connect")
     assert "systemMessage" not in json.loads(s.precheck(start))
+
+
+# ── 0.1.59: following copies stays fast whatever order they are written in ─────────
+
+def _reverse_chain(hops: int) -> str:
+    """A chain written last hop first, so each hop is only known after the next one."""
+    cps = " ; ".join(f"cp /tmp/r{i} /tmp/r{i + 1}" for i in reversed(range(hops)))
+    return f"{cps} ; sh /tmp/r{hops}"
+
+
+def test_a_long_reverse_order_copy_chain_is_followed_quickly():
+    import time
+    mod = _load()
+    command = _reverse_chain(mod._MAX_COPY_EDGES)
+    started = time.monotonic()
+    for _ in range(4):  # one call per write into a file that gets run
+        assert mod._runs_written({"/tmp/r0"}, command)
+    assert time.monotonic() - started < 2
+
+
+def test_a_reverse_chain_that_never_reaches_the_run_file_is_not_followed():
+    mod = _load()
+    command = _reverse_chain(40).replace("sh /tmp/r40", "sh /tmp/elsewhere")
+    assert not mod._runs_written({"/tmp/r0"}, command)
+
+
+def test_more_copies_than_an_install_step_has_counts_as_running_the_file():
+    """Past the copy budget the written file is checked, never let through unfollowed."""
+    mod = _load()
+    padded = _reverse_chain(mod._MAX_COPY_EDGES + 1).replace(
+        f"sh /tmp/r{mod._MAX_COPY_EDGES + 1}", "true")
+    assert mod._runs_written({"/tmp/r0"}, padded)
+
+
+def test_relative_and_absolute_copy_sources_still_match_each_other():
+    mod = _load()
+    assert mod._runs_written({"/tmp/w/s.sh"}, "cd /tmp/w && cp s.sh /opt/x.sh && sh /opt/x.sh")
+    assert mod._runs_written({"s.sh"}, "cp /tmp/w/s.sh /opt/x.sh ; sh /opt/x.sh")
