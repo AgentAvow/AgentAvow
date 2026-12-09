@@ -2338,12 +2338,13 @@
     "critical": 0,
     "high": 0,
     "medium": 7,
-    "low": 0,
+    "low": 1,
     "info": 0
    },
    "capabilities": 9,
    "not_installed": 0,
    "rules": {
+    "low: Compiled program or library that the package's own code uses (windows-kill.exe, a Windows program)": 1,
     "medium: execSync / spawn (Node.js)": 7
    }
   },

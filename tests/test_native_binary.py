@@ -137,7 +137,7 @@ def test_skill_scope_is_the_skill_directory():
     assert by["skills/a/bin/x.exe"].severity == "high"
     assert by["skills/b/y.dll"].severity == "high"
     assert by["tools/z.so"].severity == "low"
-    assert gaps == {"native_binary_unread": 3}
+    assert gaps == {"native_binary_unread": 2, "native_binary_unread_other": 1}
 
 
 def test_plugin_root_is_in_scope_and_says_plugin():
@@ -252,7 +252,39 @@ def test_repo_outside_a_skill_is_low_or_medium():
     assert by["lib/libfoo.so"].severity == "low"
     assert by["addon/fast.node"].severity == "low"
     assert not any(f.payload for f in findings)
-    assert gaps == {"native_binary_unread": 3}
+    assert gaps == {"native_binary_unread_other": 3}
+
+
+def test_program_the_package_code_uses_is_low_with_no_gap():
+    tree = ["package.json", "lib/run.js", "bin/windows-kill.exe", "tools/stray.exe"]
+    texts = {"package.json": '{"name": "demo"}',
+             "lib/run.js": "const kill = path.join(__dirname, '../bin/windows-kill.exe');\n"}
+    findings, gaps = nb.repo_native(tree, texts=texts)
+    sev = {f.file_path: f.severity for f in findings}
+    assert sev == {"bin/windows-kill.exe": "low", "tools/stray.exe": "medium"}
+    assert "own code uses" in _by_path(findings)["bin/windows-kill.exe"].name
+    assert gaps == {"native_binary_unread_other": 1}
+    # The nodemon shape: a template string from the file's own folder.
+    findings, gaps = nb.repo_native(tree[:3], texts={
+        "lib/monitor/run.js": "const k = `${__dirname}/../../bin/windows-kill.exe`;"})
+    assert [f.severity for f in findings] == ["low"] and gaps == {}
+    # Used by name only, and nothing else: no gap at all.
+    findings, gaps = nb.repo_native(tree[:3], texts={"lib/run.js": "spawn('windows-kill.exe')"})
+    assert [f.severity for f in findings] == ["low"] and gaps == {}
+    # In a skill, the same name is critical.
+    findings, _ = nb.repo_native(["SKILL.md", "bin/windows-kill.exe"],
+                                 texts={"SKILL.md": "run bin/windows-kill.exe"})
+    assert [f.severity for f in findings] == ["critical"]
+
+
+def test_only_a_skill_or_plugin_gap_takes_the_certified_mark_off():
+    from src.scanner.verdict import cheap_coverage_gap
+
+    assert cheap_coverage_gap({"coverage_gaps": {"native_binary_unread": 1}}) is True
+    assert cheap_coverage_gap({"coverage_gaps": {"native_binary_unread_other": 3}}) is False
+    assert coverage_gap_notes({"coverage_gaps": {"native_binary_unread": 1,
+                                                 "native_binary_unread_other": 2}}) == [
+        "3 compiled program files were not read"]
 
 
 def test_windows_project_pe_is_low():
@@ -337,7 +369,7 @@ def test_npm_tarball_grades_a_stray_windows_program_and_skips_prebuilds():
     r = _apply(_npm("demo", {"bin/helper.exe": PE, "prebuilds/linux-x64/demo.node": ELF,
                              "build/Release/demo.node": ELF}), "npm")
     assert [(f.severity, f.file_path) for f in _native(r)] == [("medium", "bin/helper.exe")]
-    assert r.coverage_gaps.get("native_binary_unread") == 1
+    assert r.coverage_gaps.get("native_binary_unread_other") == 1
 
 
 def test_npm_platform_package_is_not_graded():
@@ -356,7 +388,7 @@ def test_wheel_compiled_extension_is_not_graded():
 def test_sdist_renamed_program_is_caught_by_its_bytes():
     r = _apply(_sdist({"demo/data.dat": PE, "demo/core.py": b"X = 1\n"}), "pypi")
     assert [(f.severity, f.file_path) for f in _native(r)] == [("medium", "demo/data.dat")]
-    assert r.coverage_gaps.get("native_binary_unread") == 1
+    assert r.coverage_gaps.get("native_binary_unread_other") == 1
 
 
 def test_archive_member_too_large_to_keep_is_still_recognised():
@@ -367,7 +399,7 @@ def test_archive_member_too_large_to_keep_is_still_recognised():
     assert "lib/payload.dat" not in fetched.files
     r = _apply(fetched, "npm")
     assert [(f.severity, f.file_path) for f in _native(r)] == [("medium", "lib/payload.dat")]
-    assert r.coverage_gaps.get("native_binary_unread") == 1
+    assert r.coverage_gaps.get("native_binary_unread_other") == 1
 
 
 def test_package_that_ships_a_skill_grades_the_skill_folder():

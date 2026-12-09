@@ -620,6 +620,8 @@ def test_ts_coverage_gap_notes_twin():
         {"encoded_text_unread": 1}, {"encoded_text_unread": "3", "oversized_files": 1},
         {"bytecode_unread": 1}, {"bytecode_unread": "12", "oversized_files": 1},
         {"native_binary_unread": 1}, {"native_binary_unread": "7", "bytecode_unread": 2},
+        {"native_binary_unread_other": 2},
+        {"native_binary_unread": 1, "native_binary_unread_other": "3"},
         {"repo_advisory_lookup": "failed"}, {"repo_advisory_range_unparsed": 1},
         {"repo_advisory_range_unparsed": "1234", "advisory_lookup": "failed"},
         {"repo_advisory_unmatched": 1}, {"repo_advisory_unmatched": "2",

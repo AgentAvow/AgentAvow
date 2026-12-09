@@ -32,7 +32,10 @@ import posixpath
 import re
 from collections.abc import Iterable, Mapping
 
+# Compiled programs in a skill or plugin (takes the Certified mark off), and in any
+# other repo or package (disclosed only). The note counts both.
 GAP_KEY = "native_binary_unread"
+OTHER_GAP_KEY = "native_binary_unread_other"
 CATEGORY = "obfuscation"
 _MAX_EXAMPLES = 3
 # The first bytes kept to recognise a format (a PE header sits at ``e_lfanew``).
@@ -231,7 +234,10 @@ def _named_binaries(texts: Mapping[str, str], roots: list[str],
             hits: list[str] = []
             if tok.startswith(("$", "~")):
                 rel = tok.split("/", 1)[1] if "/" in tok else ""
-                cands = [posixpath.join(root, rel), rel] if rel else []
+                # ``${CLAUDE_PLUGIN_ROOT}`` is the plugin root; ``${__dirname}`` /
+                # ``$SCRIPT_DIR`` the naming file's own folder.
+                cands = ([posixpath.join(root, rel), posixpath.join(here, rel), rel]
+                         if rel else [])
             elif "/" in tok:
                 cands = [posixpath.join(here, tok), posixpath.join(root, tok), tok]
             elif "." in base:
@@ -265,8 +271,13 @@ _WHY = {
                 "Remove it, or confirm it is a build of source in this project."),
     "other": ("Compiled program or library shipped ({what})",
               "The scan does not read compiled code, so this file was not checked."),
+    "used": ("Compiled program or library that the package's own code uses ({what})",
+             "The scan does not read compiled code. The package's own code names this "
+             "file, so it is part of what the package does; confirm it is built from "
+             "source you trust."),
 }
-_SEVERITY = {"named": "critical", "scoped": "high", "windows": "medium", "other": "low"}
+_SEVERITY = {"named": "critical", "scoped": "high", "windows": "medium", "other": "low",
+             "used": "low"}
 _PAYLOAD = frozenset({"named", "scoped"})
 
 
@@ -331,6 +342,9 @@ def classify(paths: Iterable[str], *, texts: Mapping[str, str] | None = None,
     roots = scope_roots(all_paths) if roots is None else roots
     windows_project = any(p.lower().endswith(_WINDOWS_PROJECT) for p in all_paths)
     named = _named_binaries(texts, roots, kinds)
+    # Outside a skill or plugin: a program the repo's or package's own code names
+    # (nodemon runs its windows-kill.exe) is part of what it does.
+    used = _named_binaries(texts, [""], kinds)
     skill_dirs = {posixpath.dirname(p) for p in all_paths
                   if posixpath.basename(p).lower() == "skill.md"}
 
@@ -339,7 +353,8 @@ def classify(paths: Iterable[str], *, texts: Mapping[str, str] | None = None,
 
     out: list = []
     grouped: dict[tuple[str, str], list[str]] = {}
-    reported = 0
+    reported = 0      # in a skill or plugin
+    other = 0         # in any other repo or package
     for p in sorted(kinds):
         if p in named:
             out.append(_finding("named", [p], kinds, note=named[p],
@@ -361,15 +376,18 @@ def classify(paths: Iterable[str], *, texts: Mapping[str, str] | None = None,
             continue
         if not graded or exempt:
             continue
+        if p in used:
+            # Low, and no gap: the package uses it on purpose.
+            grouped.setdefault(("used", posixpath.dirname(p)), []).append(p)
+            continue
         grade = "windows" if kinds[p] in ("pe", "msi") and not windows_project else "other"
         grouped.setdefault((grade, posixpath.dirname(p)), []).append(p)
-        reported += 1
+        other += 1
     for (grade, _d), ps in sorted(grouped.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         grade, _, label = grade.partition(":")
         out.append(_finding(grade, ps, kinds, where=label or "Skill"))
-    if not reported:
-        return [], {}
-    return out, {GAP_KEY: reported}
+    gaps = {k: v for k, v in ((GAP_KEY, reported), (OTHER_GAP_KEY, other)) if v}
+    return out, gaps
 
 
 def repo_native(paths: list[str], texts: Mapping[str, str] | None = None,
