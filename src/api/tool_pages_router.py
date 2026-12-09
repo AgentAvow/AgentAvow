@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -213,6 +214,9 @@ class ToolPage:
     # A sandbox surface whose cached sandbox state can't be read: the stored answer may
     # not be the one the React page shows (it folds in the sandbox run).
     sandbox_unknown: bool = False
+    # A version-pinned package page (``/check/pkg/npm/x?version=1.2.3``): every fact on
+    # it is that release's cached scan, or no answer at all (``_pin_page``).
+    version: str | None = None
     gate_failures: list[str] = field(default_factory=list)
 
     @property
@@ -548,6 +552,97 @@ async def load_page(db: AsyncSession, coord: Coord) -> ToolPage | None:
     return page
 
 
+# --- a pinned package version ---------------------------------------------------------
+
+_VERSION_MAX = 100  # the API stores at most this much of a scanned version
+_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+!~:@-]*")
+
+
+def valid_version(version: str) -> bool:
+    """A version string a page may name: a release (``1.2.3``, ``2.0.0rc1``,
+    ``1.0.0-beta.1+build``, ``1!2.0``), a Docker tag or ``sha256:`` digest. Anything
+    else is a 404, never the latest version's answer."""
+    return (0 < len(version) <= _VERSION_MAX and ".." not in version
+            and _VERSION_RE.fullmatch(version) is not None)
+
+
+async def pinned_cached_scan(coord: Coord, version: str) -> dict | None:
+    """The cached scan of exactly ``version`` (fresh, then the 7-day copy), under the key
+    ``GET /public/scan/package/...?version=`` writes. Cache only: never scans."""
+    try:
+        from src.api.public_scan_router import (
+            _get_cached,
+            _get_stale_cached,
+            _package_cache_repo,
+        )
+        repo = _package_cache_repo(
+            coord.surface, canonical_package_name(coord.surface, coord.repo), version)
+        data = (await _get_cached(coord.surface, repo)
+                or await _get_stale_cached(coord.surface, repo))
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 — an unreadable cache reads as "no answer"
+        logger.debug("pinned cache lookup failed for %s", coord.path, exc_info=True)
+        return None
+
+
+async def pinned_view(data: dict, coord: Coord, version: str) -> tuple[Answer, int | None]:
+    """The answer and score the API signs for a pinned scan
+    (``scan_package_endpoint``): only a sandbox block observed on exactly ``version`` is
+    folded in (``_pinned_behavioral_block``, cache only, never starts a run)."""
+    from src.api.public_scan_router import (
+        _apply_behavioral_score,
+        _certified_mark,
+        _decide,
+        _pinned_behavioral_block,
+    )
+    block = None
+    if coord.surface in ("npm", "pypi", "docker"):
+        shaped = {"package_coordinate": {"surface": coord.surface, "name": coord.repo},
+                  "package_version": data.get("package_version"),
+                  "declared_scope": data.get("declared_scope") or {},
+                  "artifact_scan": data.get("artifact_scan") or data.get("surface_detail")
+                  or {},
+                  "env_reads": data.get("env_reads") or []}
+        block = await _pinned_behavioral_block(shaped, str(version))
+    scored = _apply_behavioral_score(data, block)
+    marked = {**scored, "behavioral": block}
+    dec = _decide(marked)
+    ans = Answer(dec.decision, dec.reason, dec.final, bool(_certified_mark(marked, dec)))
+    score = scored.get("trust_score")
+    return ans, score if isinstance(score, int) else None
+
+
+async def _pin_page(page: ToolPage | None, coord: Coord, version: str) -> ToolPage | None:
+    """The page for one pinned release. Answer, score, date, counts and findings come from
+    that release's cached scan; with none cached the page names the version and claims
+    no answer (it never shows the latest version's). Adoption is the package's and stays.
+    A tool we know nothing about at all is still a 404."""
+    base = page.coord if page is not None else coord
+    data = await pinned_cached_scan(base, version)
+    if page is None:
+        if data is None:
+            return None
+        page = ToolPage(coord=coord, source="cache", score=None, answer=None, scanned_at=None)
+    page.version = version
+    page.sibling = None
+    page.sibling_line = ""
+    page.sandbox_unknown = False
+    page.scan_error = None
+    if data is None or data.get("trust_score") is None:
+        page.answer, page.score = None, None
+        page.critical = page.high = page.findings_count = None
+        page.snapshot = None
+    else:
+        page.answer, page.score = await pinned_view(data, base, version)
+        f = data.get("findings") if isinstance(data.get("findings"), dict) else {}
+        page.critical, page.high = f.get("critical"), f.get("high")
+        page.findings_count = f.get("total")
+        page.scanned_at = _parse_when(data.get("scanned_at")) or page.scanned_at
+        page.snapshot = _snapshot_for(None, data)
+    page.gate_failures = gate(page)
+    return page
+
+
 # --- the indexed set (sitemap + Browse links) ----------------------------------------
 
 @dataclass
@@ -736,20 +831,32 @@ def _fmt_date(dt: datetime | None) -> str:
     return f"{dt.strftime('%B')} {dt.day}, {dt.year}"
 
 
+def _name(page: ToolPage) -> str:
+    """The tool's name as the title says it, with the pinned version when there is one."""
+    c = page.coord
+    if page.version:
+        return f"{c.repo}@{page.version} ({c.surface})"
+    return c.name
+
+
+def _short(page: ToolPage) -> str:
+    return f"{page.coord.repo}@{page.version}" if page.version else page.coord.short
+
+
 def _title(page: ToolPage) -> str:
     if page.answer is None or page.score is None:
-        return f"Is {page.coord.name} safe? · AgentAvow"
-    return (f"Is {page.coord.name} safe? {page.answer.headline} · "
+        return f"Is {_name(page)} safe? · AgentAvow"
+    return (f"Is {_name(page)} safe? {page.answer.headline} · "
             f"trust score {page.score}/100 · AgentAvow")
 
 
 def _description(page: ToolPage) -> str:
     from src.api.docs_content_router import _meta_description
     if page.answer is None or page.score is None:
-        return _meta_description(f"AgentAvow has no answer for {page.coord.short} yet.")
+        return _meta_description(f"AgentAvow has no answer for {_short(page)} yet.")
     reason = page.answer.reason.rstrip(".")
     text = (f"{page.answer.headline}: {reason}. Checked {_fmt_date(page.scanned_at)}. "
-            f"Signed trust score {page.score}/100 for {page.coord.short}, verifiable offline.")
+            f"Signed trust score {page.score}/100 for {_short(page)}, verifiable offline.")
     return _meta_description(text)
 
 
@@ -758,7 +865,7 @@ def _og_image(page: ToolPage) -> str:
     if c.surface == "github":
         return f"{SITE}/api/v1/public/scan/{quote(c.owner)}/{quote(c.repo)}/og-image"
     params: dict[str, Any] = {
-        "title": (c.short if c.surface != "openclaw" else f"{c.owner}/{c.repo}")[:180],
+        "title": (_short(page) if c.surface != "openclaw" else f"{c.owner}/{c.repo}")[:180],
         "score": "" if page.score is None else int(page.score),
         "subtitle": (page.answer.headline if page.answer else "")[:180],
     }
@@ -769,9 +876,13 @@ def _og_image(page: ToolPage) -> str:
     return f"{SITE}/api/v1/public/scan/og.png?{urlencode(params)}"
 
 
-def _attestation_url(c: Coord) -> str:
+def _attestation_url(c: Coord, version: str | None = None) -> str:
     """The signed result (JWS) for this tool. Repo and package pages have the small,
-    cache-only verdict.json; skill and MCP pages link their full public result."""
+    cache-only verdict.json; skill and MCP pages, and a pinned package version, link
+    their full public result."""
+    if version and c.surface in _PKG_SURFACES:
+        return (f"/api/v1/public/scan/package/{c.surface}/{quote(c.repo, safe='@/')}?"
+                + urlencode({"version": version}))
     if c.surface == "github":
         return f"/api/v1/public/scan/{quote(c.owner)}/{quote(c.repo)}/verdict.json"
     if c.surface in _PKG_SURFACES:
@@ -930,10 +1041,13 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
 
     c = page.coord
     url = f"{SITE}{c.path}"
+    # A pinned page keeps its canonical on the tool's page; the shared link (og:url)
+    # is the pinned one, since its card shows that release's answer.
+    share_url = f"{url}?{urlencode({'version': page.version})}" if page.version else url
     title = _title(page)
     desc = _description(page)
     snap = page.snapshot or {}
-    parts: list[str] = [f"<h1>Is {_esc(c.name)} safe?</h1>"]
+    parts: list[str] = [f"<h1>Is {_esc(_name(page))} safe?</h1>"]
     if page.answer is not None and page.score is not None:
         reason = page.answer.reason.rstrip(".")
         parts.append(f'<p class="answer {_esc(page.answer.decision)}">'
@@ -944,6 +1058,10 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
         if page.adoption_count:
             facts.append(f"{page.adoption_count:,} {_esc(page.adoption_unit or '')}".strip())
         parts.append('<ul class="facts">' + "".join(f"<li>{f}</li>" for f in facts) + "</ul>")
+    elif page.version:
+        parts.append(f"<p>AgentAvow has no stored answer for version {_esc(page.version)} "
+                     "yet. Open this page in a browser to check it now, or see "
+                     f'<a href="{_esc(c.path)}">the answer for the latest version</a>.</p>')
     else:
         parts.append("<p>AgentAvow has no answer for this tool yet.</p>")
     parts.append(_sibling_html(page))
@@ -977,8 +1095,9 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
         parts.append(f"<p>{snap['files_scanned']:,} files read.</p>")
 
     parts.append("<h2>Signed result</h2>")
+    signed = _attestation_url(c, page.version)
     parts.append(
-        f'<p>This answer is signed (Ed25519, JWS). <a href="{_esc(_attestation_url(c))}">'
+        f'<p>This answer is signed (Ed25519, JWS). <a href="{_esc(signed)}">'
         'Get the signed attestation</a> and check it offline against our public keys: '
         '<a href="/docs/verify-attestations">how to verify an attestation</a>. '
         '<a href="/docs/how-grading-works">How scoring works</a>.</p>')
@@ -1001,7 +1120,8 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
     )
     head = "\n".join(x for x in [
         robots,
-        page_meta.social_meta(title, desc, url, og_type="website", image=_og_image(page)),
+        page_meta.social_meta(title, desc, share_url, og_type="website",
+                              image=_og_image(page)),
         page_meta.json_ld_script(ld),
     ] if x)
     body = "\n".join(p for p in parts if p)
@@ -1068,8 +1188,11 @@ or <a href="/browse">browse the tools we've checked</a>.</p>
 </html>"""
 
 
-async def _respond(db: AsyncSession, coord: Coord | None, path: str) -> HTMLResponse:
+async def _respond(db: AsyncSession, coord: Coord | None, path: str,
+                   version: str | None = None) -> HTMLResponse:
     page = await load_page(db, coord) if coord is not None else None
+    if coord is not None and version:
+        page = await _pin_page(page, coord, version)
     if page is None:
         return HTMLResponse(render_not_found(path), status_code=404,
                             headers={"X-Robots-Tag": "noindex",
@@ -1094,8 +1217,15 @@ async def repo_page(owner: str, repo: str, db: AsyncSession = Depends(get_db)) -
 
 @router.api_route("/pkg/{surface}/{name:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def package_page(surface: str, name: str, request: Request,
+                       version: str | None = Query(None),
                        db: AsyncSession = Depends(get_db)) -> Response:
-    """/check/pkg/<registry>/<name> for crawlers, from the stored result."""
+    """/check/pkg/<registry>/<name> for crawlers, from the stored result. With
+    ``?version=``, from that release's cached scan only (``_pin_page``)."""
+    version = (version or "").strip() or None  # blank = latest, as the React page reads it
+    if version is not None and not valid_version(version):
+        return HTMLResponse(render_not_found(f"/check/pkg/{surface}/{name}"), status_code=404,
+                            headers={"X-Robots-Tag": "noindex",
+                                     "Cache-Control": "public, max-age=300"})
     s = (surface or "").lower()
     n = (name or "").strip("/")
     canon = canonical_package_name(s, n)
@@ -1106,7 +1236,7 @@ async def package_page(surface: str, name: str, request: Request,
                                 status_code=301,
                                 headers={"Cache-Control": "public, max-age=86400"})
     coord = Coord(s, s, n) if s in _PKG_SURFACES and n else None
-    return await _respond(db, coord, f"/check/pkg/{surface}/{name}")
+    return await _respond(db, coord, f"/check/pkg/{surface}/{name}", version)
 
 
 @router.api_route("/skill/{owner}/{repo}", methods=["GET", "HEAD"], include_in_schema=False)

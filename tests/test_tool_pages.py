@@ -679,3 +679,104 @@ def test_migration_sets_a_lock_timeout():
             / "t35_add_community_scan_page_snapshot.py").read_text()
     up = text.split("def upgrade", 1)[1].split("def downgrade", 1)[0]
     assert up.index("SET lock_timeout") < up.index("add_column")
+
+
+# ── a pinned package version (?version=) ──────────────────────────────────────────
+
+def _og(text: str, prop: str) -> str:
+    m = re.search(rf'<meta (?:property|name)="{re.escape(prop)}" content="([^"]*)"', text)
+    assert m, prop
+    return m.group(1)
+
+
+@pytest.mark.asyncio
+async def test_pinned_version_page_shows_that_versions_answer(client, db, monkeypatch):
+    """The latest release reads Review 82; 1.0.15 was cached with a shipped critical.
+    The crawler page and its link preview for ?version=1.0.15 show 1.0.15's answer, the
+    one the API signs for the same pin, never the latest's."""
+    from src.api.public_scan_router import _set_cached
+    from src.trust_tiers import verdict_phrase
+    _real_cache(monkeypatch)
+    name = "tp-pinned-version-pkg"
+    await _set_cached("npm", name, _scan_dict(name, score=82, findings=[]))
+    await _set_cached("npm", f"{name}@1.0.15", _scan_dict(name, score=45))
+    await _add(db, _row("npm", "npm", name, score=82, decision="review",
+                        reason="one medium finding", snapshot=_snapshot()))
+
+    api = await client.get(f"/api/v1/public/scan/package/npm/{name}",
+                           params={"version": "1.0.15"})
+    assert api.status_code == 200, api.text
+    want_decision, want_score = api.json()["decision"], api.json()["trust_score"]
+    assert want_decision == "do_not_connect"
+
+    r = await client.get(f"/api/v1/toolpages/pkg/npm/{name}", params={"version": "1.0.15"})
+    assert r.status_code == 200
+    title = _og(r.text, "og:title")
+    assert f"{name}@1.0.15" in title
+    assert verdict_phrase(want_decision) in title and f"{want_score}/100" in title
+    assert "82/100" not in r.text
+    assert _og(r.text, "twitter:title") == title
+    assert f'class="answer {want_decision}"' in r.text
+    assert "decision=do_not_connect" in _og(r.text, "og:image").replace("&amp;", "&")
+    # Canonical stays on the tool's page; the shared link is the pinned one.
+    assert f'<link rel="canonical" href="{tp.SITE}/check/pkg/npm/{name}">' in r.text
+    assert _og(r.text, "og:url") == f"{tp.SITE}/check/pkg/npm/{name}?version=1.0.15"
+    assert "version=1.0.15" in r.text.split("Get the signed attestation")[0][-300:]
+
+    latest = await client.get(f"/api/v1/toolpages/pkg/npm/{name}")
+    assert "82/100" in _og(latest.text, "og:title")
+    blank = await client.get(f"/api/v1/toolpages/pkg/npm/{name}", params={"version": " "})
+    assert _og(blank.text, "og:title") == _og(latest.text, "og:title")
+
+
+@pytest.mark.asyncio
+async def test_pinned_version_with_no_cached_scan_claims_no_answer(client, db, monkeypatch):
+    _real_cache(monkeypatch)
+    name = "tp-pinned-uncached-pkg"
+    await _add(db, _row("npm", "npm", name, score=82, decision="review",
+                        snapshot=_snapshot()))
+    r = await client.get(f"/api/v1/toolpages/pkg/npm/{name}", params={"version": "9.9.9"})
+    assert r.status_code == 200
+    assert _og(r.text, "og:title") == f"Is {name}@9.9.9 (npm) safe? · AgentAvow"
+    assert "82/100" not in r.text
+    assert 'class="answer' not in r.text
+    assert "no stored answer for version 9.9.9" in r.text
+    assert "no-answer" in r.headers["x-tool-page-gate"]
+    # An unknown tool is still a 404, pinned or not.
+    none = await client.get("/api/v1/toolpages/pkg/npm/tp-nobody-pkg",
+                            params={"version": "1.0.0"})
+    assert none.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_pinned_version_cached_with_no_row_is_shown_noindex(client, monkeypatch):
+    from src.api.public_scan_router import _set_cached
+    _real_cache(monkeypatch)
+    name = "tp-pinned-only-pkg"
+    await _set_cached("npm", f"{name}@2.0.0", _scan_dict(name, score=45))
+    r = await client.get(f"/api/v1/toolpages/pkg/npm/{name}", params={"version": "2.0.0"})
+    assert r.status_code == 200
+    assert "45/100" in _og(r.text, "og:title")
+    assert "no-stored-row" in r.headers["x-tool-page-gate"]
+
+
+@pytest.mark.parametrize("v", ["1.0.0", "2.0.0rc1", "1.0.0-beta.1+build.5", "1!2.0",
+                               "v3", "latest", "sha256:" + "a" * 64, "1.2.3_post~x"])
+def test_valid_versions(v):
+    assert tp.valid_version(v)
+
+
+@pytest.mark.parametrize("v", ["", "a" * 101, "../etc", "1.0 0", "1.0.0<script>",
+                               "-1.0", '1"x', "1/2", "1..2"])
+def test_invalid_versions(v):
+    assert not tp.valid_version(v)
+
+
+@pytest.mark.asyncio
+async def test_invalid_version_is_a_404_not_the_latest_answer(client, db):
+    await _add(db, _row("npm", "npm", "tp-badver-pkg", score=82, decision="review",
+                        snapshot=_snapshot()))
+    for bad in ("1.0.0<script>", "x" * 300, "../../x"):
+        r = await client.get("/api/v1/toolpages/pkg/npm/tp-badver-pkg", params={"version": bad})
+        assert r.status_code == 404
+        assert "82/100" not in r.text
