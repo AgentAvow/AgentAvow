@@ -900,6 +900,9 @@ def coverage_gap_notes(data: dict) -> list[str]:
     n = _int(g.get("bytecode_unread"))
     if n > 0:
         notes.append(f"{_files_phrase(n, 'Python bytecode file')} {_was(n)} not read")
+    n = _int(g.get("native_binary_unread"))
+    if n > 0:
+        notes.append(f"{_files_phrase(n, 'compiled program file')} {_was(n)} not read")
     n = _int(g.get("oversized_files"))
     if n > 0:
         notes.append(f"{_files_phrase(n)} over 500 KB {_was(n)} not fully read")

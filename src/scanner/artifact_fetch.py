@@ -48,6 +48,8 @@ from urllib.parse import urlparse
 import httpx
 
 from src.scanner.bytecode import looks_like_pyc
+from src.scanner.native_binary import HEAD_BYTES as _NATIVE_HEAD
+from src.scanner.native_binary import magic_kind as _native_magic
 from src.ssrf import validate_url_https
 
 logger = logging.getLogger(__name__)
@@ -179,6 +181,8 @@ class ArtifactFile:
     git_blob_sha: str = ""
     # The bytes start with a CPython bytecode header (a .pyc, whatever its name).
     pyc_header: bool = False
+    # The bytes start with a compiled program's header: "pe", "elf", "macho" or "".
+    native_header: str = ""
 
 
 @dataclass
@@ -439,6 +443,7 @@ def _make_file(path: str, raw: bytes) -> ArtifactFile:
             b"blob " + str(len(raw)).encode() + b"\x00" + raw
         ).hexdigest(),
         pyc_header=is_binary and looks_like_pyc(raw[:16]),
+        native_header=_native_magic(raw[:_NATIVE_HEAD]) if is_binary else "",
     )
 
 

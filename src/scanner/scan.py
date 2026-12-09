@@ -9834,6 +9834,12 @@ def apply_artifact_scan(result: ScanResult, eco: str, fetched) -> None:
     _bc_findings, _bc_gaps = artifact_bytecode(fetched)
     result.findings = result.findings + _bc_findings
     gaps.update(_bc_gaps)
+    # Compiled programs in an npm tarball or sdist (in a wheel or a platform package
+    # only inside a skill or plugin it ships; images not graded): never read.
+    from src.scanner.native_binary import artifact_native
+    _nb_findings, _nb_gaps = artifact_native(fetched)
+    result.findings = result.findings + _nb_findings
+    gaps.update(_nb_gaps)
     result.coverage_gaps = gaps
     # Declared-scope manifest shipped INSIDE the artifact (same file the repo scan reads
     # at the repo root). Fail-open: absent/malformed = no declaration. The behavioral
@@ -11342,7 +11348,8 @@ async def scan_repo(
             _files = {_md: repo_texts[_md], **{p: repo_texts[p] for p in
                                                _wanted[:_SKILL_MAX_FILES] if p in repo_texts}}
             try:
-                _skill = analyze_skill(_files, skill_md_path=_md)
+                # Compiled programs are graded below over the whole tree.
+                _skill = analyze_skill(_files, skill_md_path=_md, check_native=False)
             except Exception:  # noqa: BLE001 — fail-open: nothing graded, no exemption
                 logger.warning("scan_repo: skill pass failed for %s/%s", owner, repo,
                                exc_info=True)
@@ -11394,6 +11401,16 @@ async def scan_repo(
                if isinstance(it, dict) and it.get("path")])
         result.findings.extend(_bc_findings)
         gaps.update(_bc_gaps)
+        # Compiled programs (.exe, .dll, ELF, Mach-O, .so, .node): never read. High in a
+        # skill or plugin (critical when its own files name one), low or medium elsewhere.
+        from src.scanner.native_binary import repo_native
+        _nb_findings, _nb_gaps = repo_native(
+            [it["path"] for it in tree if isinstance(it, dict) and it.get("path")]
+            + [str(it.get("path")) for it in (_repo_meta.get("oversized") or [])
+               if isinstance(it, dict) and it.get("path")],
+            texts=repo_texts)
+        result.findings.extend(_nb_findings)
+        gaps.update(_nb_gaps)
         npm_scripts.restore_externally_invoked(result.findings, repo_texts)
         # A test-named file that is not test code (or that running code uses) is graded
         # as shipped code.
