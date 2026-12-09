@@ -900,6 +900,9 @@ def coverage_gap_notes(data: dict) -> list[str]:
     n = _int(g.get("bytecode_unread"))
     if n > 0:
         notes.append(f"{_files_phrase(n, 'Python bytecode file')} {_was(n)} not read")
+    n = _int(g.get("native_binary_unread")) + _int(g.get("native_binary_unread_other"))
+    if n > 0:
+        notes.append(f"{_files_phrase(n, 'compiled program file')} {_was(n)} not read")
     n = _int(g.get("oversized_files"))
     if n > 0:
         notes.append(f"{_files_phrase(n)} over 500 KB {_was(n)} not fully read")
@@ -1357,6 +1360,10 @@ def cheap_coverage_gap(data: dict) -> bool:
         return True
     # Shipped bytecode is code nobody read, and it costs an attacker nothing to add.
     if _int(g.get("bytecode_unread")) > 0:
+        return True
+    # So is a compiled program a skill or plugin ships (.exe, .dll, ELF, Mach-O): never
+    # read. One in an ordinary repo or package (``native_binary_unread_other``) is not.
+    if _int(g.get("native_binary_unread")) > 0:
         return True
     if _int(g.get("skills_ungraded")) > 0:
         return True

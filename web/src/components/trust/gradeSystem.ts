@@ -640,6 +640,8 @@ export function coverageGapNotes(input: unknown): string[] {
   if (n > 0) notes.push(`${filesPhrase(n, 'agent-facing text')} ${was(n)} not fully decoded`)
   n = toInt(g.bytecode_unread)
   if (n > 0) notes.push(`${filesPhrase(n, 'Python bytecode file')} ${was(n)} not read`)
+  n = toInt(g.native_binary_unread) + toInt(g.native_binary_unread_other)
+  if (n > 0) notes.push(`${filesPhrase(n, 'compiled program file')} ${was(n)} not read`)
   n = toInt(g.oversized_files)
   if (n > 0) notes.push(`${filesPhrase(n)} over 500 KB ${was(n)} not fully read`)
   n = toInt(g.fetch_failed)
@@ -976,6 +978,8 @@ export function cheapCoverageGap(input: unknown): boolean {
   if (toInt(g.oversized_agent_files) > 0 || toInt(g.skill_refs_unread) > 0) return true
   if (toInt(g.encoded_text_unread) > 0) return true
   if (toInt(g.bytecode_unread) > 0) return true
+  // A compiled program a skill or plugin ships; one in an ordinary package is not.
+  if (toInt(g.native_binary_unread) > 0) return true
   if (toInt(g.skills_ungraded) > 0) return true
   // A skill a live MCP server ships, not read in full or generated on request.
   if (g.skill_list_unread === true || toInt(g.server_skills_unread) > 0

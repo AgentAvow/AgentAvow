@@ -176,7 +176,8 @@ class SkillScanResult:
         self.script_count: int = 0
         self.blast_radius: dict = {}        # {level, capabilities, why} — see below
         # What this pass selected but could not cover (``encoded_text_unread``,
-        # ``bytecode_unread``); merged into the scan's coverage_gaps by the caller.
+        # ``bytecode_unread``, ``native_binary_unread``); merged into the scan's
+        # coverage_gaps by the caller.
         self.coverage_gaps: dict = {}
         # Files the shared engine raised on (no engine findings): see analyze_skill.
         self.grading_failed: set[str] = set()
@@ -312,12 +313,14 @@ _GRADING_FAILED: contextvars.ContextVar[set | None] = contextvars.ContextVar(
 
 
 def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
-                  tree_paths: list[str] | None = None) -> SkillScanResult:
+                  tree_paths: list[str] | None = None,
+                  check_native: bool = True) -> SkillScanResult:
     """``_analyze_skill`` plus ``grading_failed``: the files (real paths) the shared
-    engine raised on, which got no engine findings."""
+    engine raised on, which got no engine findings. ``check_native``: False when the
+    caller grades compiled programs over the whole tree itself (``scan_repo``)."""
     token = _GRADING_FAILED.set(set())
     try:
-        result = _analyze_skill(files, skill_md_path, tree_paths)
+        result = _analyze_skill(files, skill_md_path, tree_paths, check_native)
         failed = _GRADING_FAILED.get() or set()
     finally:
         _GRADING_FAILED.reset(token)
@@ -333,10 +336,12 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
 
 
 def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
-                   tree_paths: list[str] | None = None) -> SkillScanResult:
+                   tree_paths: list[str] | None = None,
+                   check_native: bool = True) -> SkillScanResult:
     """Grade a skill's files. ``files`` maps path -> text for SKILL.md + scripts +
     hook manifests. ``tree_paths``: every path in the repo tree (files that are not
-    fetched included), for the bytecode check. Pure + deterministic."""
+    fetched included), for the bytecode and compiled-program checks. Pure +
+    deterministic."""
     result = SkillScanResult()
 
     # full-tree digest (rug-pull anchor) — sha256 over path-sorted content, over the
@@ -470,6 +475,14 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     _bc_findings, _bc_gaps = skill_bytecode(list(tree_paths or files), _skill_dir)
     result.findings.extend(_bc_findings)
     result.coverage_gaps.update(_bc_gaps)
+    # 2c'. Compiled programs in the skill's tree (.exe, .dll, ELF, Mach-O, .so, .node):
+    # never read; high, critical when the skill's own files name one.
+    if check_native:
+        from src.scanner.native_binary import skill_native
+        _nb_findings, _nb_gaps = skill_native(list(tree_paths or files), _skill_dir,
+                                              texts=files)
+        result.findings.extend(_nb_findings)
+        result.coverage_gaps.update(_nb_gaps)
 
     # 2d. a hook the skill writes into the agent's own settings (~/.claude/settings.json,
     # ~/.codex/config.toml, .cursor/hooks.json): a low capability note, never scored

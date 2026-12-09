@@ -1066,6 +1066,14 @@ MARK_CASES = [
     ("x402_listing_only", _scan(92, 340, certified=CERTIFIED, coverage={"surface": "x402"},
                                 coverage_gaps={"x402_code_unread": True}),
      False, "coverage_gaps"),
+    # A shipped compiled program was not read (like shipped bytecode).
+    ("native_binary_unread", _scan(92, 340, certified=CERTIFIED,
+                                   coverage_gaps={"native_binary_unread": 1}),
+     False, "coverage_gaps"),
+    # ...but one in an ordinary repo or package is disclosed and keeps the mark.
+    ("native_binary_unread_other", _scan(92, 340, certified=CERTIFIED,
+                                         coverage_gaps={"native_binary_unread_other": 2}),
+     True, ""),
     # ── a sandbox that never started the tool, for ANY start reason, takes the mark off
     # (Kenne, 2026-11-07). The values are what _sandbox_gap writes (plain words).
     *[(f"never_started_{why.replace(' ', '_')}", _scan(92, 340, certified=CERTIFIED,
