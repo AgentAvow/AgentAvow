@@ -718,6 +718,10 @@ async def test_pinned_version_page_shows_that_versions_answer(client, db, monkey
     assert _og(r.text, "twitter:title") == title
     assert f'class="answer {want_decision}"' in r.text
     assert "decision=do_not_connect" in _og(r.text, "og:image").replace("&amp;", "&")
+    # Every pinned page is noindex, cached answer or not.
+    assert r.headers["x-robots-tag"] == "noindex"
+    assert "pinned-version" in r.headers["x-tool-page-gate"]
+    assert '<meta name="robots" content="noindex">' in r.text
     # Canonical stays on the tool's page; the shared link is the pinned one.
     assert f'<link rel="canonical" href="{tp.SITE}/check/pkg/npm/{name}">' in r.text
     assert _og(r.text, "og:url") == f"{tp.SITE}/check/pkg/npm/{name}?version=1.0.15"
@@ -732,6 +736,17 @@ async def test_pinned_version_page_shows_that_versions_answer(client, db, monkey
 @pytest.mark.asyncio
 async def test_pinned_version_with_no_cached_scan_claims_no_answer(client, db, monkeypatch):
     _real_cache(monkeypatch)
+
+    async def _no_run(*a, **k):
+        raise AssertionError("a pinned tool page started a scan or sandbox run")
+
+    def _no_schedule(*a, **k):
+        raise AssertionError("a pinned tool page queued a scan")
+    monkeypatch.setattr("src.scanner.scan.scan_package", _no_run)
+    for fn in ("_behavioral_block", "_start_behavioral_payload"):
+        monkeypatch.setattr(f"src.api.public_scan_router.{fn}", _no_run)
+    monkeypatch.setattr("src.api.public_scan_router._schedule_package_refresh", _no_schedule)
+    monkeypatch.setattr("src.scanner.behavioral.trigger.enqueue_behavioral", _no_run)
     name = "tp-pinned-uncached-pkg"
     await _add(db, _row("npm", "npm", name, score=82, decision="review",
                         snapshot=_snapshot()))
@@ -742,6 +757,8 @@ async def test_pinned_version_with_no_cached_scan_claims_no_answer(client, db, m
     assert 'class="answer' not in r.text
     assert "no stored answer for version 9.9.9" in r.text
     assert "no-answer" in r.headers["x-tool-page-gate"]
+    assert "pinned-version" in r.headers["x-tool-page-gate"]
+    assert '"dateModified"' not in r.text  # never the latest release's date
     # An unknown tool is still a 404, pinned or not.
     none = await client.get("/api/v1/toolpages/pkg/npm/tp-nobody-pkg",
                             params={"version": "1.0.0"})
@@ -780,3 +797,27 @@ async def test_invalid_version_is_a_404_not_the_latest_answer(client, db):
         r = await client.get("/api/v1/toolpages/pkg/npm/tp-badver-pkg", params={"version": bad})
         assert r.status_code == 404
         assert "82/100" not in r.text
+
+
+@pytest.mark.asyncio
+async def test_scoped_npm_pin_reads_that_versions_cache(client, db, monkeypatch):
+    from src.api.public_scan_router import _set_cached
+    _real_cache(monkeypatch)
+    name = "@tp-scope/pinned-pkg"
+    await _set_cached("npm", f"{name}@3.1.0", _scan_dict(name, score=45))
+    await _add(db, _row("npm", "npm", name, score=82, decision="review",
+                        snapshot=_snapshot()))
+    r = await client.get(f"/api/v1/toolpages/pkg/npm/{name}", params={"version": "3.1.0"})
+    assert r.status_code == 200
+    title = _og(r.text, "og:title")
+    assert f"{name}@3.1.0" in title and "45/100" in title
+    assert "82/100" not in r.text
+    assert _og(r.text, "og:url") == f"{tp.SITE}/check/pkg/npm/{name}?version=3.1.0"
+
+
+@pytest.mark.asyncio
+async def test_pypi_spelling_redirect_keeps_the_version(client, db):
+    r = await client.get("/api/v1/toolpages/pkg/pypi/Typing_Extensions",
+                         params={"version": "4.12.2"})
+    assert r.status_code == 301
+    assert r.headers["location"] == "/check/pkg/pypi/typing-extensions?version=4.12.2"

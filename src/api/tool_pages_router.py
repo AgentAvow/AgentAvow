@@ -632,14 +632,17 @@ async def _pin_page(page: ToolPage | None, coord: Coord, version: str) -> ToolPa
         page.answer, page.score = None, None
         page.critical = page.high = page.findings_count = None
         page.snapshot = None
+        page.scanned_at = None
     else:
         page.answer, page.score = await pinned_view(data, base, version)
         f = data.get("findings") if isinstance(data.get("findings"), dict) else {}
         page.critical, page.high = f.get("critical"), f.get("high")
         page.findings_count = f.get("total")
-        page.scanned_at = _parse_when(data.get("scanned_at")) or page.scanned_at
+        # Never the latest release's date: a pin with no date of its own has none.
+        page.scanned_at = _parse_when(data.get("scanned_at"))
         page.snapshot = _snapshot_for(None, data)
-    page.gate_failures = gate(page)
+    # Always noindex: the canonical is the unversioned page, whose answer may differ.
+    page.gate_failures = [*gate(page), "pinned-version"]
     return page
 
 
