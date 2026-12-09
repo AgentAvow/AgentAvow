@@ -171,16 +171,25 @@ def test_skill_subfolder_has_no_exempt_folders():
 
 
 def test_root_skill_keeps_the_usual_exempt_folders():
+    # ...at low severity, but still reported with the gap: never silent.
     tree = ["SKILL.md", "src/app.py", "tests/fixtures/x.dll", "testdata/y.so",
-            "bin/z.exe"]
+            "vendor/v.exe", "prebuilds/linux-x64/a.node", "bin/z.exe"]
     findings, gaps = nb.repo_native(tree, texts={"SKILL.md": "hi"})
-    assert [(f.severity, f.file_path) for f in findings] == [("high", "bin/z.exe")]
-    assert gaps == {"native_binary_unread": 1}
+    assert sorted((f.severity, f.file_path) for f in findings) == [
+        ("high", "bin/z.exe"), ("low", "prebuilds/linux-x64/a.node"),
+        ("low", "testdata/y.so"), ("low", "tests/fixtures/x.dll"), ("low", "vendor/v.exe")]
+    assert gaps == {"native_binary_unread": 5}
+    # A single-skill scan of a root skill reads the same.
+    findings, gaps = nb.skill_native(tree, "", texts={"SKILL.md": "hi"})
+    assert sorted(f.severity for f in findings) == ["high", "low", "low", "low", "low"]
+    assert gaps == {"native_binary_unread": 5}
     # The same for a plugin at the repo root.
     tree = [".claude-plugin/plugin.json", "tests/fixtures/x.dll", "bin/z.exe"]
-    findings, _ = nb.repo_native(tree)
-    assert [(f.severity, f.file_path) for f in findings] == [("high", "bin/z.exe")]
-    assert findings[0].name.startswith("Plugin ships")
+    findings, gaps = nb.repo_native(tree)
+    assert sorted((f.severity, f.file_path) for f in findings) == [
+        ("high", "bin/z.exe"), ("low", "tests/fixtures/x.dll")]
+    assert [f.name for f in findings if f.severity == "high"][0].startswith("Plugin ships")
+    assert gaps == {"native_binary_unread": 2}
 
 
 def test_a_named_program_is_critical_wherever_it_sits():
@@ -209,7 +218,8 @@ def test_names_are_path_aware():
     tree = ["SKILL.md", "bin/helper.exe", "vendor/helper.exe", "other/helper.exe"]
     findings, _ = nb.repo_native(tree, texts={"SKILL.md": "Run `bin/helper.exe`."})
     sev = {f.file_path: f.severity for f in findings}
-    assert sev == {"bin/helper.exe": "critical", "other/helper.exe": "high"}
+    assert sev == {"bin/helper.exe": "critical", "other/helper.exe": "high",
+                   "vendor/helper.exe": "low"}
     # A bare name names the program of that name inside the same skill.
     tree = ["skills/a/SKILL.md", "skills/a/bin/h.exe", "vendor/h.exe"]
     findings, _ = nb.repo_native(tree, texts={"skills/a/SKILL.md": "Run h.exe."})

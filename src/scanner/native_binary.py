@@ -353,6 +353,12 @@ def classify(paths: Iterable[str], *, texts: Mapping[str, str] | None = None,
                                []).append(p)
             reported += 1
             continue
+        if root == "":
+            # A skill or plugin at the repo root installs the whole repo: an unnamed
+            # program in an exempt folder (tests, vendor, ...) is low, never silent.
+            grouped.setdefault(("other", posixpath.dirname(p)), []).append(p)
+            reported += 1
+            continue
         if not graded or exempt:
             continue
         grade = "windows" if kinds[p] in ("pe", "msi") and not windows_project else "other"
