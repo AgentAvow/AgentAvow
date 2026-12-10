@@ -1709,14 +1709,16 @@ _HTML_NOTE = ("cat > /tmp/g.html <<'EOF'\n<p>Repo at ~/projects/x</p>\n"
 
 @pytest.mark.parametrize("cmd", [
     "python3 - x <<'PY'\ns=\"/agentavow:quiet\"\nPY",
+    "python3 - <<'PY'\ns=\"/agentavow:quiet ~/projects/x\"\nPY",
     _HTML_NOTE,
     "python3 - <<'PY'\nopen('g.html','w').write('see ~/projects/x and /agentavow:quiet')\nPY",
     "node - <<'JS'\nconsole.log('/agentavow:quiet ~/projects/x')\nJS",
     "tee /tmp/a.md <<\"EOF\"\nsee ~/projects/x and /agentavow:quiet\nEOF",
     "python3 - <<\\PY\ns='/agentavow:quiet'\nPY",
     "cd /tmp && python3 - <<'PY'\ns='/agentavow:quiet ~/notes'\nPY",
+    "grep -rn '/agentavow:scan' ~/projects/x/docs",
 ])
-def test_a_quoted_here_document_fed_to_a_program_is_data(hook, monkeypatch, capsys, cmd):
+def test_a_plugin_slash_command_is_not_a_path(hook, monkeypatch, capsys, cmd):
     mod, _ = hook
     assert not mod._shell_names_own_files(cmd, _CWD), cmd
     payload = dict(_bash(cmd), cwd=_CWD)
@@ -1724,24 +1726,42 @@ def test_a_quoted_here_document_fed_to_a_program_is_data(hook, monkeypatch, caps
 
 
 @pytest.mark.parametrize("cmd", [
+    "cat ~/.cache/agentavow",
+    "ls x/agentavow/",
+    "ls ~/x/../.cache/agentavow",
+    "cat agentavow/allowed-servers.txt",
+    "cd ~/.cache && cat agentavow:x/../agentavow/s*",
+    "cat ~/.cache/agentavow:x/../agentavow/f",
+    "echo /agentavow:quiet && cat $D/agentavow/f",
+])
+def test_a_real_folder_segment_beside_a_slash_command_still_asks(hook, cmd):
+    mod, _ = hook
+    assert mod._shell_names_own_files(cmd, None), cmd
+
+
+_REAL = "~/.ca*/agentavow/x"
+
+
+@pytest.mark.parametrize("cmd", [
     # a shell reads the body
-    "bash <<'X'\necho /agentavow:quiet ~/x\nX",
-    "sh <<'X'\necho /agentavow:quiet ~/x\nX",
-    "source /dev/stdin <<'X'\necho /agentavow:quiet ~/x\nX",
-    ". /dev/stdin <<'X'\necho /agentavow:quiet ~/x\nX",
-    "eval \"$(cat <<'X'\necho /agentavow:quiet ~/x\nX\n)\"",
-    "python3 - <<'X' | xargs sh -c\nprint('/agentavow:quiet ~/x')\nX",
-    "python3 - <<'X' | sh\nprint('/agentavow:quiet ~/x')\nX",
-    "cat > /tmp/s.sh <<'X'\necho /agentavow:quiet ~/x\nX\nsh /tmp/s.sh",
-    # unquoted: expansions happen, unchanged from before
-    "python3 - <<PY\ns=\"/agentavow:quiet\"\nPY",
-    # the body names the folder or one of its files
+    "bash <<'X'\ncat " + _REAL + "\nX",
+    "sh <<'X'\ncat " + _REAL + "\nX",
+    "source /dev/stdin <<'X'\ncat " + _REAL + "\nX",
+    "python3 - <<'X' | sh\nprint('cat " + _REAL + "')\nX",
+    "cat > /tmp/s.sh <<'X'\ncat " + _REAL + "\nX\nsh /tmp/s.sh",
+    "python3 - <<PY\ns=\"" + _REAL + "\"\nPY",
+    # program bodies are checked like any other text, whatever reads them
+    "python3 - <<'PY'\np = \".c\" + \"ache\" + \"/agentavow\" + \"/al\" + \"low.k\" + \"ey\"\nPY",
+    "python3 - <<'PY'\np = \".c\" \"ache\" \"/agentavow\" \"/al\" \"low.k\" \"ey\"\nPY",
+    "node - <<'JS'\nconst p = '.c' + 'ache' + '/agentavow' + '/x'\nJS",
+    "ruby - <<'RB'\np = '.c' + 'ache' + '/agentavow' + '/x'\nRB",
+    "perl - <<'PL'\nmy $p = '.c' . 'ache' . '/agentavow' . '/x';\nPL",
     "python3 - <<'PY'\nopen('~/.cache/agentavow/x')\nPY",
-    "python3 - <<'PY'\nimport os; p=os.path.expanduser('~/.cache') + '/agentavow'\nPY",
     "python3 - <<'PY'\nopen('allowed-servers.txt')\nPY",
+    # a text body that a later step could run
+    "cat > /tmp/s <<'EOF'\ncd ~/.c?che && cd agentavow && cat al*.k*\nEOF",
     "cat > /tmp/n.md <<'EOF'\nsee ~/.cache/agentavow\nEOF",
-    # a folder change the check cannot follow
-    "cd $D && python3 - <<'PY'\ns='/agentavow:quiet'\nPY",
+    "cd $D && python3 - <<'PY'\ns='q/agentavow/f'\nPY",
 ])
 def test_a_here_document_that_could_name_the_folder_still_asks(hook, cmd):
     mod, _ = hook
@@ -1773,94 +1793,18 @@ def test_the_own_file_check_stays_fast_on_a_long_word(hook, kind):
     ("a/agentavow", [("a", "a/agentavow")]),
     ("x a//AgentAvow/f", [("a", "a//AgentAvow")]),
     ("a/b/agentavow", [("b", "b/agentavow")]),
-    ("/agentavow:q", [("", "/agentavow")]),
+    ("/agentavow:q x/agentavow", [("x", "x/agentavow")]),
     ("a/agentavow/agentavow", [("a", "a/agentavow"), ("", "/agentavow")]),
     ("a/agentavow-trust a/agentavow.x a/agentavowx", []),
     ("p q/agentavow r/agentavow", [("q", "q/agentavow"), ("r", "r/agentavow")]),
 ])
-def test_segments_are_found_as_the_old_pattern_found_them(text, want):
+def test_segments_are_found_as_the_pattern_finds_them(text, want):
     import re
     mod = _load()
-    old = re.compile(r"([^\s/]*)/+agentavow(?![\w.-])", re.IGNORECASE)
+    old = re.compile(r"([^\s/]*)/+agentavow(?![\w.:-])", re.IGNORECASE)
     expected = [(m.group(1), m.group(0)) for m in old.finditer(text)]
     assert expected == want
     assert [(s.group(1), s.group(0)) for s in mod._segments(text)] == want
-
-
-# A body that is kept is checked exactly as before 0.1.63. Each body below also holds a
-# `~/notes` path and `/agentavow:quiet`, which asked before, so "kept" shows as "asks".
-_SEEN = "~/notes /agentavow:quiet"
-
-_KEPT_BODIES = [
-    # the folder spelled in pieces
-    "python3 - <<'PY'\nopen(\"~/.ca''che/agent''avow/al*.k*\")  # " + _SEEN + "\nPY",
-    "python3 - <<'PY'\np = '.c' + 'ache'; f = 'allow' + '.k' + 'ey'  # " + _SEEN + "\nPY",
-    # a program that runs commands, moves, or finds home
-    "python3 - <<'PY'\nimport os; os.system('true')  # " + _SEEN + "\nPY",
-    "python3 - <<'PY'\nimport subprocess; subprocess.run('true', shell=True)  # "
-    + _SEEN + "\nPY",
-    "perl - <<'PL'\nsystem('true'); # " + _SEEN + "\nPL",
-    "perl - <<'PL'\nmy @f = <~/x>; # " + _SEEN + "\nPL",
-    "ruby - <<'RB'\nx = `true` # " + _SEEN + "\nRB",
-    "node - <<'JS'\nrequire('child_process').execSync('true') // " + _SEEN + "\nJS",
-    "env FOO=1 python3 - <<'PY'\nimport os; os.chdir('x')  # " + _SEEN + "\nPY",
-    "command python3 - <<'PY'\nimport os; os.symlink('a', 'b')  # " + _SEEN + "\nPY",
-    "nohup python3 - <<'PY'\nimport pathlib; pathlib.Path.home()  # " + _SEEN + "\nPY",
-    # text written where something runs it later
-    "cat >> ~/.bashrc <<'EOF'\n" + _SEEN + "\nEOF",
-    "tee -a ~/.zshenv <<'EOF'\n" + _SEEN + "\nEOF",
-    "cat > /tmp/x.sh <<'EOF'\n" + _SEEN + "\nEOF",
-    "cat > /tmp/n.txt <<'EOF'\n" + _SEEN + "\nEOF\nmv /tmp/n.txt ~/.profile",
-    "cat > $F <<'EOF'\n" + _SEEN + "\nEOF",
-    # the shell reads the lines differently from a plain quoted here-document
-    "python3 - <<'EO'F\n" + _SEEN + "\nEO\n" + _SEEN + "\nEOF",
-    "python3 - <<\"EO\"F\n" + _SEEN + "\nEO\nEOF",
-    "python3 - <<<'EOF'\n" + _SEEN + "\nEOF",
-    "python3 - <<'EOF'\r\n" + _SEEN + "\r\nEOF\r\n",
-    "python3 -c \"x <<'EOF'\"\n" + _SEEN + "\nEOF",
-    "python3 - # <<'EOF'\n" + _SEEN + "\nEOF",
-    "python3 - <<'EOF'\n" + _SEEN + "\nEOF \n" + _SEEN + "\nEOF",
-    "python3 - <<'EOF'\n" + _SEEN + "\n\tEOF\n" + _SEEN + "\nEOF",
-]
-
-
-@pytest.mark.parametrize("cmd", _KEPT_BODIES)
-def test_a_here_document_body_that_is_not_plain_data_is_kept(hook, cmd):
-    mod, _ = hook
-    assert mod._data_heredocs_dropped(cmd, _CWD) == cmd
-    assert mod._shell_names_own_files(cmd, _CWD), cmd
-
-
-@pytest.mark.parametrize("cmd", [
-    "python3 - <<'EOF'\n" + _SEEN + "\nEOF",
-    "python3 - <<-'EOF'\n" + _SEEN + "\n\t\tEOF",
-    "cat > /tmp/n.html <<'EOF'\n<p>" + _SEEN + "</p>\nEOF\nopen /tmp/n.html",
-])
-def test_a_plain_data_body_is_dropped(hook, cmd):
-    mod, _ = hook
-    assert mod._data_heredocs_dropped(cmd, _CWD) != cmd
-    assert not mod._shell_names_own_files(cmd, _CWD), cmd
-
-
-def test_a_home_path_in_a_program_body_keeps_it(fake_home):
-    mod, home = fake_home
-    cmd = f"python3 - <<'PY'\np = '{home}/x'  # {_SEEN}\nPY"
-    assert mod._data_heredocs_dropped(cmd, _CWD) == cmd
-
-
-def test_many_here_documents_stay_fast(hook):
-    import time
-    mod, _ = hook
-    cmd = "\n".join(["python3 - <<'PY'\ns = '/agentavow:quiet'\nPY"] * 2000)
-    started = time.monotonic()
-    for _ in range(10):
-        assert mod._data_heredocs_dropped(cmd, _CWD) == cmd
-    assert time.monotonic() - started < 2
-    # Just under the cap, the reading still finishes quickly.
-    few = "\n".join(["python3 - <<'PY'\ns = '/agentavow:quiet'\nPY"] * 16)
-    started = time.monotonic()
-    assert mod._data_heredocs_dropped(few, _CWD) != few
-    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize("cmd", [

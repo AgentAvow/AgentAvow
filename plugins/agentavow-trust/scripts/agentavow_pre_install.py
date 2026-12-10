@@ -993,7 +993,9 @@ _CD_INTO_CACHE = re.compile(r"\b(?:cd|pushd)\b[\s(]+[^;&|\n]*(?:\.cache\b|xdg_ca
 _ALLOW_IN_CACHE_PATH = re.compile(r"\.cache/+(?:[^\s/;&|<>]+/+)*allow")
 # The GitHub org and repo (AgentAvow/AgentAvow, github.com/AgentAvow/...), not the folder.
 _REPO_SLUG = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)\.com/+agentavow")
-_PATH_PART = re.compile(r"/agentavow(?![\w.-])")
+# `/agentavow:quiet` and the like are the plugin's slash commands, not a path: a
+# `/agentavow` followed by `:` is not the folder (any other `/agentavow` still is).
+_PATH_PART = re.compile(r"/agentavow(?![\w.:-])")
 _CACHE_DIR = re.compile(r"\.cache\b|xdg_cache_home")
 # A glob, variable or substitution right under .cache: the folder it names is unknown.
 _GLOB_AFTER_CACHE = re.compile(r"\.cache/+[^\s/]*[*?\[$`]")
@@ -1036,7 +1038,7 @@ class _Segment:
 
 def _segments(text: str) -> list[_Segment]:
     """Every `<parent>/+agentavow` segment of ``text`` (name in any ASCII case, not
-    followed by a word character, `.` or `-`), left to right and not overlapping, in
+    followed by a word character, `.`, `-` or `:`), left to right and not overlapping, in
     linear time. The parent is the run of characters before the slashes that holds no
     whitespace or `/`, starting no earlier than the end of the previous segment."""
     low = text.translate(_ASCII_LOWER)
@@ -1046,7 +1048,7 @@ def _segments(text: str) -> list[_Segment]:
     while i >= 0:
         end = i + len(_SEGMENT_NAME)
         nxt = text[end:end + 1]
-        if nxt and (nxt.isalnum() or nxt in "_.-"):
+        if nxt and (nxt.isalnum() or nxt in "_.-:"):  # `:`: a slash command
             i = low.find(_SEGMENT_NAME, i + 1)
             continue
         slashes = i
@@ -1538,176 +1540,6 @@ def _links_or_copies_cache(command: str, cwd: object) -> bool:
     return False
 
 
-# A quoted here-document (<<'X', <<"X", <<\X: nothing in it is expanded) fed straight to
-# one of these is a program in another language or plain text, not shell.
-_DATA_READERS = re.compile(r"^(?:python[\d.]*|node|nodejs|ruby|perl|cat|tee)$")
-_PROGRAM_READERS = re.compile(r"^(?:python[\d.]*|node|nodejs|ruby|perl)$")
-# In a program body, anything that could run a command, move, link, list folders, find
-# the home folder or build a path from pieces keeps the body checked as before.
-_PROGRAM_RISK = re.compile(
-    r"system|exec|subprocess|spawn|popen|fork|pty|chdir|symlink|link|shell|eval|qx"
-    r"|getattr|__import__|importlib|compile|home|environ|getenv|\benv\b|expand|glob"
-    r"|walk|listdir|scandir|iterdir|readdir|opendir|\bdir\b|getlogin|getuser|getpw|\bpwd\b"
-    r"|\buser\b|whoami|allow|scanned|gate|cache|\.key", re.IGNORECASE)
-# A file written here that something runs later on its own (a shell start-up file, a
-# dotfile, a script, a launch agent or cron entry), or a path that can't be read.
-_RUN_LATER_PATH = re.compile(
-    r"(?:^|/)\.\w|[$`]|\.(?:sh|bash|zsh|ksh|fish|command|tool|plist|service|timer|desktop)$"
-    r"|(?:rc|profile|zshenv|zlogin|zlogout|login|logout)$|^/etc/|launchagents|launchdaemons"
-    r"|cron|systemd|autostart", re.IGNORECASE)
-# The whole `<<` token, with the delimiter quoted as a whole and nothing glued after it.
-_DELIM_TOKEN = re.compile(
-    r"<<(-?)[ \t]*(?:'(\w+)'|\"(\w+)\"|\\(\w+))(?=[ \t>|;&)]|$)")
-# Past these sizes the here-document reading is skipped (asked as before), so a padded
-# command can't make the check slow.
-_MAX_DATA_HEREDOCS = 16
-_MAX_DATA_COMMAND = 20_000
-# What, outside the bodies, could run the body (or text made from it) as shell, or change
-# folder first: a shell, eval, source or `.`, exec, xargs, find -exec, osascript, a
-# substitution, `-C`.
-_RUNS_AS_SHELL = re.compile(
-    r"(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory)\b"
-    r"|\b(?:eval|source|exec|sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|xargs|osascript)\b"
-    r"|-execdir\b|-ok(?:dir)?\b|(?:^|[\s;&|(])\.[ \t]|\$[({]|`")
-# A body that could still name the folder: any "cache", AgentAvow as a path part under
-# any parent (`q/agentavow`, `~/x/agentavow`, `../agentavow`: the parent could be a link),
-# or the name followed by `/` (a relative path). Left alone: the name after a quote,
-# space or tag as a command or label (`/agentavow:quiet`) and prose.
-_BODY_COULD_NAME_FOLDER = re.compile(
-    r"cache|[^\s'\"`<>(),;:=|&/]/+agentavow(?![\w.-])|(?<![\w.@-])agentavow/",
-    re.IGNORECASE)
-
-
-def _heredocs_unquoted(command: str, found: list[re.Match]) -> bool:
-    """Whether every here-document in ``found`` starts outside quotes and outside a
-    comment, read the way the shell reads the text around their bodies."""
-    quote, i, k = "", 0, 0
-    while i < len(command):
-        if k < len(found) and i == found[k].start():
-            line_start = command.rfind("\n", 0, i) + 1
-            if quote or "#" in command[line_start:i]:
-                return False
-            i = found[k].end()
-            k += 1
-            continue
-        c = command[i]
-        if quote == "'":
-            quote = "" if c == "'" else quote
-        elif c == "\\":
-            i += 2
-            continue
-        elif quote == '"':
-            quote = "" if c == '"' else quote
-        elif c in "'\"":
-            quote = c
-        i += 1
-    return not quote and k == len(found)
-
-
-def _heredoc_is_data(command: str, m: re.Match) -> bool:
-    """Whether this here-document's body is data: its `<<` token whole and quoted, its
-    closing line exactly the delimiter, fed straight to python, node, ruby, perl, cat or
-    tee, never run as a script later, with nothing in its body that could name the
-    folder; and for a program, nothing that could run a command or find the folder."""
-    if m.start() > 0 and command[m.start() - 1] == "<":
-        return False
-    tok = _DELIM_TOKEN.match(m.group(1))
-    if not tok:
-        return False
-    delim = tok.group(2) or tok.group(3) or tok.group(4)
-    if re.search(r"[\"'\\]", m.group(1)[tok.end():]):
-        return False
-    whole = m.group(0)
-    closing = whole[whole.rfind("\n") + 1:]
-    if closing != delim and not (tok.group(1) and closing.lstrip("\t") == delim):
-        return False
-    body = re.sub(r"[\"'`\\]", "", whole[len(m.group(1)):])
-    if _BODY_COULD_NAME_FOLDER.search(body) or _NAMED_FILE.search(body.lower()):
-        return False
-    reader = ""
-    start = command.rfind("\n", 0, m.start()) + 1
-    line = command[start:m.end(1)]
-    at = m.start() - start
-    pos = 0
-    for part in re.split(r"(;|&&|\|\||(?<![|<>])&(?![&>]))", line):
-        if pos <= at <= pos + len(part):
-            sub_pos = 0
-            for piece in part.split("|"):
-                if sub_pos <= at - pos <= sub_pos + len(piece):
-                    words = _command_words(piece)
-                    reader = words[0].rsplit("/", 1)[-1] if words else ""
-                    if not _DATA_READERS.match(reader):
-                        return False
-                    break
-                sub_pos += len(piece) + 1
-            else:
-                return False
-            break
-        pos += len(part)
-    else:
-        return False
-    if _PROGRAM_READERS.match(reader) and (
-            "`" in whole or _PROGRAM_RISK.search(body) or _home_named(body)
-            or (reader == "perl" and "~" in body)):  # perl's <~/...> expands ~ itself
-        return False
-    return not _heredoc_written_then_run(command, m)
-
-
-def _home_named(text: str) -> bool:
-    """Whether ``text`` holds the home folder's path as written (/Users/me)."""
-    try:
-        home = os.path.normpath(str(_own_dir().parent.parent)).lower()
-    except Exception:
-        return True
-    return home not in ("", "/") and home in text.lower()
-
-
-def _data_heredocs_dropped(command: str, cwd: object) -> str:
-    """``command`` with the bodies of data here-documents (see :func:`_heredoc_is_data`)
-    emptied, the `<<WORD` line and the closing word kept. Unchanged when anything outside
-    the bodies could run them as shell or change folder (only one plain `cd` to a literal
-    absolute path is allowed), when it mentions a cache folder, or when the step runs
-    inside ~/.cache."""
-    if "<<" not in command or "\r" in command or len(command) > _MAX_DATA_COMMAND:
-        return command
-    found = list(_HEREDOC_PARTS.finditer(command))
-    if not found or len(found) > _MAX_DATA_HEREDOCS or not _heredocs_unquoted(command, found):
-        return command
-    if _quoted_spaces_masked(command) is None:
-        return command
-    outside = _bodies_dropped(command)
-    low = outside.lower()
-    if "cache" in low or _RUNS_AS_SHELL.search(outside):
-        return command
-    # A body written where something runs it later on its own stays checked.
-    segs, _ = _shell_parts(outside)
-    if any(_RUN_LATER_PATH.search(p) for seg in segs if seg not in _SEPARATORS
-           for p in _written_paths(seg)):
-        return command
-    if _LINK_OR_COPY.search(outside) and any(
-            _RUN_LATER_PATH.search(w) for w in _LINK_WORD_SPLIT.split(
-                re.sub(r"[\"'\\]", "", outside)) if w):
-        return command
-    if _CD_WORD.search(low) and not (_plain_single_cd(outside)
-                                     and _single_literal_cd_target(outside)):
-        return command
-    if isinstance(cwd, str) and cwd:
-        try:
-            here = os.path.realpath(os.path.expanduser(cwd)).lower()
-            parent = os.path.realpath(_own_dir().parent).lower()
-            if here == parent or here.startswith(parent.rstrip("/") + "/"):
-                return command
-        except Exception:
-            return command
-
-    def empty(m: re.Match) -> str:
-        if not _heredoc_is_data(command, m):
-            return m.group(0)
-        whole = m.group(0)
-        return m.group(1) + "\n" + whole[whole.rfind("\n"):]
-    return _HEREDOC_PARTS.sub(empty, command)
-
-
 def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     """Whether a shell command names AgentAvow's cache folder as a path or one of its
     files by name, in any of the spellings a person or a script would use: ~ / $HOME /
@@ -1728,11 +1560,6 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
         return True
     if _links_or_copies_cache(command, cwd):
         return True
-    # A quoted here-document fed to python, node, cat and the like is a program or text:
-    # its words are not shell paths (it still asks above when it names a file of ours).
-    command = _data_heredocs_dropped(command, cwd)
-    raw = re.sub(r"[\"'`\\]", "", command)
-    s = raw.lower()
     plain_cd = _plain_single_cd(command)
     t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd,
                               _masked_without_slugs(command), plain_cd).lower()
