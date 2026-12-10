@@ -216,7 +216,9 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   it; an allow line Claude writes lacks your code and allows nothing anyway. Words in
   prose do not ask: the name AgentAvow in a status note or an `echo`, "allowed" or "scanned" in a note about
   something else, and a different folder that happens to be named AgentAvow, such as
-  a checkout of this repo or the plugin's own install folder.
+  a checkout of this repo or the plugin's own install folder. Since 0.1.61 a `~`
+  inside a folder name (like macOS iCloud's `com~apple~CloudDocs`) no longer counts
+  as your home folder.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
@@ -350,7 +352,7 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.59", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.61", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook

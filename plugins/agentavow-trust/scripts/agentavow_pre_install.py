@@ -63,7 +63,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.59"
+__version__ = "0.1.61"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -1005,9 +1005,12 @@ _CD_INTO = re.compile(r"\b(?:cd|pushd|chdir)\b[\s(]+[^;&|\n]*(?<![\w.@-])agentav
 # parent (a checkout of this repo at ~/projects/AgentAvow, the plugin's install folder
 # ~/.claude/plugins/cache/agentavow) is not ours; without this every Edit and every
 # absolute path in a checkout of the repo asked the person. A parent that could stand
-# for anything (a variable, substitution, glob, `~`, `.` or `..`) still counts.
+# for anything (a variable, substitution, glob, `~`, `.` or `..`) still counts. A `~`
+# is the home folder only where a shell expands it: at the start of a word, or after
+# `=` or `:` in an assignment. One inside a folder name (macOS iCloud's
+# com~apple~CloudDocs) is a plain character.
 _SEGMENT = re.compile(r"([^\s/]*)/+agentavow(?![\w.-])", re.IGNORECASE)
-_KEEP_PARENT = re.compile(r"\.cache\b|cache_home|[*?\[\]${}()~]|^\.{0,2}$")
+_KEEP_PARENT = re.compile(r"\.cache\b|cache_home|[*?\[\]${}()]|(?:^|[=:])~|^\.{0,2}$")
 _REPO_SLUG_ANY_CASE = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)"
                                  r"\.com/+agentavow", re.IGNORECASE)
 # A command that makes a link can point a plain-looking folder at the cache folder in
@@ -1057,12 +1060,59 @@ def _literally_cache_parent(prefix: str, cwd: object, sets_home: bool) -> bool:
         return True
 
 
-def _other_agentavow_dirs(text: str, cwd: object = None) -> str:
+def _quoted_spaces_masked(command: str) -> str | None:
+    """``command`` with quotes, backticks and backslashes dropped exactly as
+    ``re.sub(r"[\"'`\\\\]", "", command)`` drops them (so offsets line up), but with each
+    whitespace character that sits inside quotes or after a backslash turned into
+    ``\\x01``: a shell word as the shell reads it ("/a/Mobile Documents/x" is one word).
+    None when a quote is left open (a here-document body, an apostrophe in prose): the
+    reading is then unreliable and is not used."""
+    out: list[str] = []
+    quote = ""
+    escaped = False
+    for ch in command:
+        if ch in "\"'`\\":
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote != "'":
+                escaped = True
+            elif ch in "\"'" and not quote:
+                quote = ch
+            elif ch == quote:
+                quote = ""
+            continue
+        out.append("\x01" if ch.isspace() and (quote or escaped) else ch)
+        escaped = False
+    return None if quote else "".join(out)
+
+
+def _quoted_word_rules_out(masked: str | None, pos: int, cwd: object,
+                           sets_home: bool) -> bool:
+    """Whether the whole shell word (quotes honoured) that ends at ``pos`` in ``masked``
+    is a literal absolute path, with a quoted or escaped space in it, whose real
+    location is not the cache folder's parent."""
+    if masked is None:
+        return False
+    start = pos
+    while start > 0 and not masked[start - 1].isspace() and masked[start - 1] not in _TOKEN_STOP:
+        start -= 1
+    word = masked[start:pos].replace("\x01", " ")
+    if " " not in word or not word.startswith("/") or _UNRESOLVED.search(word):
+        return False
+    return not _is_cache_parent(word, cwd, False, sets_home) and not (
+        _literally_cache_parent(word, cwd, sets_home))
+
+
+def _other_agentavow_dirs(text: str, cwd: object = None, masked: str | None = None) -> str:
     """``text`` with each ``<parent>/agentavow`` segment blanked out when that parent is
     a plain folder whose real path is not the cache folder's parent (a checkout of this
     repo at ~/projects/AgentAvow, the plugin's install folder), so it counts neither as
     a path into AgentAvow's folder nor as a standalone name. Case is kept so the real
-    path can be resolved."""
+    path can be resolved. ``masked``, when given, is ``text`` as
+    :func:`_quoted_spaces_masked` reads it (same length): a quoted absolute path with a
+    space in it ("/x/Mobile Documents/AgentAvow") is then judged as one word."""
+    if masked is not None and len(masked) != len(text):
+        masked = None
     if _MAKES_LINK.search(text):
         return text
     has_cd = bool(_CD_WORD.search(text.lower()))
@@ -1075,7 +1125,8 @@ def _other_agentavow_dirs(text: str, cwd: object = None) -> str:
         start = m.start(1)
         while start > 0 and not text[start - 1].isspace() and text[start - 1] not in _TOKEN_STOP:
             start -= 1
-        if _is_cache_parent(text[start:m.end(1)], cwd, has_cd, sets_home):
+        if _is_cache_parent(text[start:m.end(1)], cwd, has_cd, sets_home) and not (
+                _quoted_word_rules_out(masked, m.end(1), cwd, sets_home)):
             return m.group(0)
         whole = m.start(1)
         while whole > 0 and not text[whole - 1].isspace():
@@ -1140,6 +1191,13 @@ def _cd_cannot_reach_own_dir(s: str, cwd: object) -> bool:
         return False
 
 
+def _masked_without_slugs(command: str) -> str | None:
+    """:func:`_quoted_spaces_masked` with the repo slugs dropped, lined up with the text
+    :func:`_shell_names_own_files` hands to :func:`_other_agentavow_dirs`."""
+    masked = _quoted_spaces_masked(command)
+    return None if masked is None else _REPO_SLUG_ANY_CASE.sub("", masked)
+
+
 def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     """Whether a shell command names AgentAvow's cache folder as a path or one of its
     files by name, in any of the spellings a person or a script would use: ~ / $HOME /
@@ -1158,7 +1216,8 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
         return True
     if place == "cache" and _relative_word_reaches_own_dir(command):
         return True
-    t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd).lower()
+    t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd,
+                              _masked_without_slugs(command)).lower()
     if _PATH_PART.search(t):  # .../agentavow as a folder, however the rest is spelled
         return True
     if _CACHE_DIR.search(s):
@@ -1177,8 +1236,10 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     # `find ~/.cache -name agentavow`), unless the name is only prose: a here-document
     # body, or what echo / printf print.
     if _CACHE_DIR.search(s):
-        prose_free = re.sub(r"[\"'`\\]", "", _strip_prose(command))
-        u = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", prose_free), cwd).lower()
+        stripped = _strip_prose(command)
+        prose_free = re.sub(r"[\"'`\\]", "", stripped)
+        u = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", prose_free), cwd,
+                                  _masked_without_slugs(stripped)).lower()
         if _STANDALONE.search(u):
             return True
     return False

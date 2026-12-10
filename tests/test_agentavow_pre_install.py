@@ -696,6 +696,99 @@ def test_a_checkout_under_home_var_does_not_ask(hook, monkeypatch, capsys):
                 lambda *a, **k: None) == {}
 
 
+# --- 0.1.61: a ~ inside a folder name is not the home folder -------------------------
+
+_ICLOUD_CMD = (
+    'D="/Users/kserver/Library/Mobile Documents/com~apple~CloudDocs/AgentAvow/Reddit/'
+    '2026-12-10"; ls -la "$D" "$D/source" 2>&1; grep -rl "ad-s3" '
+    '/private/tmp/claude-501/x/scratchpad "$D" 2>/dev/null | grep -v \'\\.png$\' | head')
+# A quoted path with a space, in a command that also changes directory: the quoted word
+# is one absolute path, not a relative piece the `cd` could move.
+_ICLOUD_SIPS_CMD = (
+    "S=/private/tmp/claude-501/x/scratchpad/board; sips --resampleWidth 600 -s format jpeg "
+    '"/Users/kserver/Library/Mobile Documents/com~apple~CloudDocs/AgentAvow/Reddit/'
+    '2026-12-10/ad-s3-safe-1080x1350.png" --out $S/img/ad-s3.jpg >/dev/null; '
+    "cd $S && python3 - <<'EOF'\n"
+    "p='index.html'; s=open(p).read()\n"
+    "open(p,'w').write(s)\n"
+    "EOF\n"
+    "echo ok")
+
+
+@pytest.mark.parametrize("cmd", [
+    _ICLOUD_CMD,
+    _ICLOUD_SIPS_CMD,
+    'cd /tmp && ls "/a/Mobile Documents/AgentAvow"',
+    "cd /tmp && ls /a/Mobile\\ Documents/AgentAvow",
+    "ls /a/c~d/AgentAvow",
+    "ls /a/c~/AgentAvow/x",
+    "cat /Users/me/Library/Mobile\\ Documents/com~apple~CloudDocs/AgentAvow/notes.md",
+    "grep -rn x /srv/b~ck~up/agentavow | head",
+    "cd /a/x~y/AgentAvow && ls",
+])
+def test_a_tilde_inside_a_folder_name_does_not_ask(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    assert not mod._shell_names_own_files(cmd, "/home/me/projects")
+    payload = dict(_bash(cmd), cwd="/home/me/projects")
+    assert _run(mod, monkeypatch, capsys, payload, lambda *a, **k: None) == {}
+
+
+@pytest.mark.parametrize("cmd", [
+    "ls ~/.cache/agentavow",
+    "ls ~/agentavow",
+    "ls ~me/.cache/agentavow",
+    "ls ~me/agentavow",
+    "D=~/.cache/agentavow; ls $D",
+    "D=~/agentavow; ls $D",
+    "P=/a:~/agentavow; ls $P",
+    "cat $HOME/.cache/agentavow/scanned.json",
+    "cat ${HOME}/.cache/agentavow/scanned.json",
+    "ls $XDG_CACHE_HOME/agentavow",
+    "cd ~/.cache && ls agentavow",
+    "ls ~/.cache/agent*",
+    "ls ~/'.cache'/agent\\avow",
+])
+def test_a_tilde_where_the_shell_expands_it_still_asks(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    assert mod._shell_names_own_files(cmd, "/home/me/projects")
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/home/me/projects"))
+
+
+@pytest.mark.parametrize("cmd", [
+    # unquoted: after a `cd`, `b/agentavow` is a relative piece that could be the cache
+    "cd $D && ls /a/Mobile b/agentavow",
+    # a quote left open: the quote-aware reading is not trusted
+    "cd $D && echo it's; ls /a/Mobile b/agentavow",
+])
+def test_a_space_outside_quotes_still_splits_the_word(hook, monkeypatch, capsys, cmd):
+    mod, _ = hook
+    assert mod._shell_names_own_files(cmd, "/home/me/projects")
+
+
+def test_a_quoted_path_with_a_space_through_a_link_to_the_cache_still_asks(
+        hook, monkeypatch, capsys, tmp_path):
+    mod, _ = hook
+    cache = tmp_path / "home" / ".cache"
+    (cache / "agentavow").mkdir(parents=True)
+    monkeypatch.setattr(mod, "_own_dir", lambda: cache / "agentavow")
+    spaced = tmp_path / "Mobile Documents"
+    spaced.mkdir()
+    (spaced / "q").symlink_to(cache)
+    cmd = f'cd /tmp && ls "{spaced}/q/agentavow"'
+    assert mod._shell_names_own_files(cmd, "/home/me/projects")
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd="/home/me/projects"))
+
+
+def test_quoted_spaces_masked_lines_up_with_the_stripped_text(hook):
+    mod, _ = hook
+    import re
+    for cmd in [_ICLOUD_CMD, _ICLOUD_SIPS_CMD, "ls a\\ b 'c d' \"e f\" `g h`"]:
+        masked = mod._quoted_spaces_masked(cmd)
+        assert masked is not None
+        assert masked.replace("\x01", " ") == re.sub(r"[\"'`\\]", "", cmd)
+    assert mod._quoted_spaces_masked("echo it's") is None
+
+
 # --- 0.1.43: fewer false asks ----------------------------------------------------------
 
 @pytest.mark.parametrize("cmd", [
