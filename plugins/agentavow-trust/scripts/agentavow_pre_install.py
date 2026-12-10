@@ -993,9 +993,28 @@ _CD_INTO_CACHE = re.compile(r"\b(?:cd|pushd)\b[\s(]+[^;&|\n]*(?:\.cache\b|xdg_ca
 _ALLOW_IN_CACHE_PATH = re.compile(r"\.cache/+(?:[^\s/;&|<>]+/+)*allow")
 # The GitHub org and repo (AgentAvow/AgentAvow, github.com/AgentAvow/...), not the folder.
 _REPO_SLUG = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)\.com/+agentavow")
-# `/agentavow:quiet` and the like are the plugin's slash commands, not a path: a
-# `/agentavow` followed by `:` is not the folder (any other `/agentavow` still is).
-_PATH_PART = re.compile(r"/agentavow(?![\w.:-])")
+_PATH_PART = re.compile(r"/agentavow(?![\w.-])")
+# `/agentavow:quiet` and the like are the plugin's slash commands, not a path. Only the
+# exact shape counts: the `/` starts a word (nothing that could be a parent folder before
+# it) and `:` is followed by a command name that ends the word. Anything else, such as a
+# parent before the `/`, or a `:` that ends the word or runs on into `/`, `*`, `:` or `.`
+# (a shell can strip the `:` and use the rest as a path), is still a path.
+_SLASH_COMMAND = re.compile(r":[A-Za-z][\w-]*(?=$|[\s<>)'\"`,;|&])")
+_BEFORE_SLASH_COMMAND = set("\"'`(>=,[{;|&")
+
+
+def _is_slash_command(text: str, at: int) -> bool:
+    """Whether the ``/agentavow`` at ``at`` in ``text`` is a slash command such as
+    ``/agentavow:quiet`` rather than a path."""
+    if at > 0 and not (text[at - 1].isspace() or text[at - 1] in _BEFORE_SLASH_COMMAND):
+        return False
+    return bool(_SLASH_COMMAND.match(text, at + len("/agentavow")))
+
+
+def _names_path_part(text: str) -> bool:
+    """Whether ``text`` (lower case) holds ``/agentavow`` as a folder: not followed by a
+    word character, `.` or `-`, and not a slash command."""
+    return any(not _is_slash_command(text, m.start()) for m in _PATH_PART.finditer(text))
 _CACHE_DIR = re.compile(r"\.cache\b|xdg_cache_home")
 # A glob, variable or substitution right under .cache: the folder it names is unknown.
 _GLOB_AFTER_CACHE = re.compile(r"\.cache/+[^\s/]*[*?\[$`]")
@@ -1038,9 +1057,10 @@ class _Segment:
 
 def _segments(text: str) -> list[_Segment]:
     """Every `<parent>/+agentavow` segment of ``text`` (name in any ASCII case, not
-    followed by a word character, `.`, `-` or `:`), left to right and not overlapping, in
-    linear time. The parent is the run of characters before the slashes that holds no
-    whitespace or `/`, starting no earlier than the end of the previous segment."""
+    followed by a word character, `.` or `-`, and not a slash command), left to right
+    and not overlapping, in linear time. The parent is the run of characters before the
+    slashes that holds no whitespace or `/`, starting no earlier than the end of the
+    previous segment."""
     low = text.translate(_ASCII_LOWER)
     out: list[_Segment] = []
     last_end = 0
@@ -1048,7 +1068,8 @@ def _segments(text: str) -> list[_Segment]:
     while i >= 0:
         end = i + len(_SEGMENT_NAME)
         nxt = text[end:end + 1]
-        if nxt and (nxt.isalnum() or nxt in "_.-:"):  # `:`: a slash command
+        if nxt and (nxt.isalnum() or nxt in "_.-") or (
+                nxt == ":" and _is_slash_command(low, i)):
             i = low.find(_SEGMENT_NAME, i + 1)
             continue
         slashes = i
@@ -1563,7 +1584,7 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     plain_cd = _plain_single_cd(command)
     t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd,
                               _masked_without_slugs(command), plain_cd).lower()
-    if _PATH_PART.search(t):  # .../agentavow as a folder, however the rest is spelled
+    if _names_path_part(t):  # .../agentavow as a folder, however the rest is spelled
         return True
     if _CACHE_DIR.search(s):
         if _GLOB_AFTER_CACHE.search(s) or _ALLOW_IN_CACHE_PATH.search(s):

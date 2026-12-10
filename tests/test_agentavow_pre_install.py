@@ -1739,6 +1739,47 @@ def test_a_real_folder_segment_beside_a_slash_command_still_asks(hook, cmd):
     assert mod._shell_names_own_files(cmd, None), cmd
 
 
+@pytest.mark.parametrize("cmd", [
+    "p=~/.c?che/agentavow:; cat ${p%:}/al*.k*",
+    "p=~/.c?che/agentavow:; cat ${p/:/}/al*.k*",
+    "p=~/.c?che/agentavow:; cat ${p::-1}/al*.k*",
+    "p=~/.c?che/agentavow:; IFS=:; for d in $p; do cat $d/al*.k*; done",
+    "cat $(echo ~/.c?che/agentavow: | tr -d :)/al*.k*",
+    "p=$HOME/.c?che/agentavow:; IFS=:; for d in $p; do ls $d; done",
+    "p=$(echo ~/.c?che/agentavow: | sed s/:$//); ls $p",
+    "python3 -c \"print('~/.c?che/agentavow:'[:-1])\"",
+    "ls /agentavow:",
+    "ls /agentavow:/x",
+    "ls /agentavow:quiet/x",
+    "ls /agentavow:*",
+    "ls /agentavow::x",
+])
+@pytest.mark.parametrize("where", ["", ".cache", "/tmp"])
+def test_a_colon_after_the_folder_name_is_still_a_path(fake_home, cmd, where):
+    mod, home = fake_home
+    cwd = where if where.startswith("/") else str(home / where) if where else str(home)
+    assert mod._shell_names_own_files(cmd, cwd), (cmd, where)
+
+
+@pytest.mark.parametrize("text,command", [
+    ("/agentavow:quiet", True),
+    ("run /agentavow:scan-before-connect now", True),
+    ("s=/agentavow:quiet", True),
+    ("<code>/agentavow:quiet</code>", True),
+    ("(/agentavow:quiet)", True),
+    ("~/agentavow:quiet", False),
+    ("x/agentavow:quiet", False),
+    ("$p/agentavow:quiet", False),
+    ("/agentavow:", False),
+    ("/agentavow:/", False),
+    ("/agentavow:q.x", False),
+    ("/agentavow:1", False),
+])
+def test_only_the_exact_slash_command_shape_is_not_a_path(text, command):
+    mod = _load()
+    assert mod._is_slash_command(text, text.index("/agentavow")) is command
+
+
 _REAL = "~/.ca*/agentavow/x"
 
 
