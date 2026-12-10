@@ -57,6 +57,9 @@ class Campaign:
     hosts: tuple[str, ...]
     hmac_key_hex: str
     reversed_paths: tuple[str, ...]
+    # Values the payload the loader drops uses on the machine (a COM CLSID it hijacks, its
+    # mutex, its DLL's file name): specific strings, matched case-insensitively.
+    payload_markers: tuple[str, ...] = ()
 
     @property
     def finding_name(self) -> str:
@@ -95,6 +98,7 @@ MIOU = Campaign(
         _unpack("00170c401a001f030713081d175a12060e1404"),
         _unpack("12170002180c171d1c0413150215021341140d1207"),
         _unpack("120f040800061709034f040907170a"),
+        _unpack("57554b58444f445d414f56545d"),  # the exfil address (second write-up)
     ),
     hmac_key_hex=_unpack(
         "545e550a155014594f5153565941564f0e4303565d0d4503435615030553571205420a16575f5456"
@@ -102,6 +106,11 @@ MIOU = Campaign(
     reversed_paths=(
         _unpack("0f080c1d070405401f15120441451759060700"),
         _unpack("02091c1d5b00020e134e5613411d1117"),
+    ),
+    payload_markers=(
+        _unpack("2026245c4c59342e5a5826512d5955432d474c5e502a434c4f5b33545551564258322d42"),
+        _unpack("5921532b4620475b5a225e215f5955140b134c255d2d324c4f5d31515320583652335631"),
+        _unpack("0c14000a13040006121649010218"),
     ),
 )
 
@@ -274,6 +283,9 @@ def _plain_hit(c: Campaign, content: str, file_path: str) -> Hit | None:
     for p in c.reversed_paths:
         scan((m.start(), "reversed C2 API path", True)
               for m in re.finditer(re.escape(p), content))
+    for marker in c.payload_markers:
+        scan((m.start(), "payload marker", True)
+              for m in re.finditer(re.escape(marker.lower()), low))
     if not found:
         return None
     pos, what, is_strong = min([f for f in found if f[2]] or found)

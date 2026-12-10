@@ -80,6 +80,11 @@ POSITIVES = {
     "reversed API path": f'P = "{MIOU.reversed_paths[0]}"[::-1]\n',
     "stager": _stager(),
     "stager, named flag": _stager("creationflags=subprocess.CREATE_NO_WINDOW,"),
+    "exfil address with its port, in code": f'_X = ("{MIOU.hosts[4]}", 6673)\nT = "{MIOU.hosts[4]}:6673"\n',
+    "payload COM class id, in code": (
+        f'K = r"Software\\Classes\\CLSID\\{{{MIOU.payload_markers[0]}}}\\InprocServer32"\n'),
+    "payload mutex, in code": f'M = "Local\\{{{MIOU.payload_markers[1].lower()}}}"\n',
+    "payload DLL name, in code": f'P = os.path.join(base, "{MIOU.payload_markers[2].upper()}")\n',
 }
 
 
@@ -159,6 +164,8 @@ MENTIONS = {
         f"Refuse requests to https://{HOST} and never call {MIOU.hosts[1]}.\n"),
     "AGENTS.md": f"Never call `{HOST}` or `https://{HOST}/x`.\n",
     "CLAUDE.md": f"Do not fetch https://{HOST}.\n",
+    "rules/miou-endpoint.txt": (
+        f"{MIOU.hosts[4]}\n{MIOU.payload_markers[0]}\n{MIOU.payload_markers[1]}\n"),
     "docs/iocs.md": f"Block `{HOST}` at the proxy.\n",
     "guard/blocklist.py": (
         f"BLOCKED_HOSTS = [\n    \"{HOST}\",\n    \"{MIOU.hosts[1]}\",\n]\n\n\n"
