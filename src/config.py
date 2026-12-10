@@ -511,9 +511,9 @@ class Settings(BaseSettings):
     # as data/owner-ips.txt on the prod host. Empty = nothing excluded.
     metrics_owner_ips: str = ""
 
-    # The hosted MCP connector's once-a-week "make this automatic" tip (install the
-    # Claude Code plugin), shown only to Claude Code callers that connected without the
-    # plugin (src/bridges/mcp_streamable._with_plugin_tip). Kill switch: env
+    # The hosted MCP connector's once-a-week "make this automatic" tip (a link to the
+    # Claude Code or Codex plugin page), shown only to Claude Code and Codex callers that
+    # connected without the plugin (src/bridges/mcp_streamable._with_plugin_tip). Kill switch: env
     # AGENTAVOW_PLUGIN_TIP=off (also false/0/no). Default on.
     agentavow_plugin_tip: bool = True
 
