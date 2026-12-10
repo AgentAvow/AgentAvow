@@ -63,7 +63,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.62"
+__version__ = "0.1.63"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -1216,17 +1216,46 @@ _CD_LITERAL = re.compile(r"\b(?:cd|pushd)[ \t]+([^\s;&|<>()]+)", re.IGNORECASE)
 # Other ways a command can change folder or run a shell the plain text does not show.
 _HIDDEN_CD_OR_SHELL = re.compile(
     r"(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory)\b"
-    r"|\b(?:eval|source|exec|sh|bash|zsh|dash|ksh|mksh|fish)\b"
-    r"|(?:^|[\s;&|(])\.[ \t]|\$[({]|`")
+    r"|\b(?:eval|source|exec|sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|xargs|osascript)\b"
+    r"|-execdir\b|-ok(?:dir)?\b|(?:^|[\s;&|(])\.[ \t]|\$[({]|`")
 _CD_TARGET_RAW = re.compile(r"\b(?:cd|pushd)[ \t]+([^\s;&|<>()]+)[ \t]*(.?)")
+# Words after which the next word is still in command position.
+_LEAD_WORDS = {"sudo", "doas", "exec", "command", "builtin", "nohup", "time", "env", "nice",
+               "timeout", "stdbuf", "if", "then", "else", "elif", "do", "while", "until",
+               "!", "{", "(", "&&", "||"}
+# A command word the plain text can't name: a variable, a quote or a backslash in it.
+_DISGUISED_WORD = re.compile(r"[\\\"']|\$[A-Za-z_{(\d@*#?!$-]")
+
+
+def _command_word_disguised(command: str) -> bool:
+    """Whether any simple command's own name (the word in command position, after
+    `VAR=x`, `sudo`, `env`, `if` and the like) holds a variable, a quote or a backslash:
+    the command it runs (a `cd`, a shell) is then unknown. Here-document bodies are
+    skipped: one fed to a shell already fails the gate by the shell's name."""
+    segs, subs = _shell_parts(_bodies_dropped(command))
+    for seg in segs + subs:
+        if seg in _SEPARATORS:
+            continue
+        for word in seg.replace("(", " ( ").replace("{", " { ").split():
+            if re.match(r"^\w+=", word) or word in ("(", "{"):
+                continue
+            if _DISGUISED_WORD.search(word):
+                return True
+            if word in _LEAD_WORDS or word.startswith("-") or word[:1].isdigit():
+                continue
+            break
+    return False
 
 
 def _plain_single_cd(command: str) -> bool:
     """Whether ``command`` (as written) changes folder exactly once, with `cd` or
     `pushd` and one plain target (no quote or backslash in it, no second argument),
     and has no other way to change folder or run a hidden shell: a `-C` option, eval,
-    source or `.`, a shell, `$(`, `${` or a backtick."""
+    source or `.`, a shell, xargs, find -exec, osascript, `$(`, `${`, a backtick, or a
+    command name holding a variable, a quote or a backslash."""
     if len(_CD_WORD.findall(command.lower())) != 1 or _HIDDEN_CD_OR_SHELL.search(command):
+        return False
+    if _command_word_disguised(command):
         return False
     m = _CD_TARGET_RAW.search(command)
     if not m or re.search(r"[\"'\\]", m.group(1)):
@@ -1309,6 +1338,210 @@ def _masked_without_slugs(command: str) -> _Masked | None:
     return _quoted_spaces_masked(command)
 
 
+# Making a link to, or a copy of, the cache folder or the folder that holds it: once a
+# link exists under a plain name, a later step can reach the folder by a path that never
+# spells it. So any command that links, copies, moves or archives, and names either
+# folder (any spelling: ~, $HOME, ${HOME}, the absolute path, a glob, a brace list),
+# asks the person.
+_LINK_OR_COPY = re.compile(
+    r"(?<![\w.-])(?:ln|cp|gcp|mv|install|rsync|ditto|tar|gtar|bsdtar|zip|7z|7za|cpio|pax|"
+    r"mount|bindfs|rclone|scp|unison)(?![\w.-])|symlink|hardlink|copytree|copyfile|copy2",
+    re.IGNORECASE)
+_DIR_CHANGE = re.compile(
+    r"\b(?:cd|pushd|chdir)\b|(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory)\b")
+_LINK_WORD_SPLIT = re.compile(r"[\s;&|<>()=]+")
+_MAX_BRACE = 64
+
+
+def _brace_expanded(word: str) -> list[str] | None:
+    """``word`` with its `{a,b}` lists expanded as a shell would; None past
+    ``_MAX_BRACE`` words (too many to judge one by one)."""
+    out, todo = [], [word]
+    while todo:
+        w = todo.pop()
+        m = re.search(r"\{([^{}]*,[^{}]*)\}", w)
+        if not m:
+            out.append(w)
+        else:
+            todo.extend(w[:m.start()] + alt + w[m.end():] for alt in m.group(1).split(","))
+        if len(out) + len(todo) > _MAX_BRACE:
+            return None
+    return out
+
+
+def _part_matches(pat: str, name: str) -> bool:
+    """One path part against one glob part; a leading dot is matched only by a dot."""
+    if name.startswith(".") and not pat.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(name, pat)
+
+
+def _path_hits(path: str, target: str, under: bool) -> bool:
+    """Whether the absolute, normalised ``path`` (it may be a glob) is ``target``, or
+    with ``under``, is ``target`` or somewhere inside it. Both lower case."""
+    if not _GLOB_CHAR.search(path):
+        return path == target or (under and path.startswith(target.rstrip("/") + "/"))
+    if "**" in path:
+        return fnmatch.fnmatchcase(target, path) or (
+            under and fnmatch.fnmatchcase(target + "/x", path))
+    pc = [c for c in path.split("/") if c]
+    tc = [c for c in target.split("/") if c]
+    if len(pc) < len(tc) or (not under and len(pc) != len(tc)):
+        return False
+    return all(_part_matches(p, t) for p, t in zip(pc, tc))
+
+
+def _links_or_copies_cache(command: str, cwd: object) -> bool:
+    """Whether a command that makes a link or a copy (`ln`, `cp`, `rsync`, `ditto`, `mv`,
+    `tar`, `zip`, ...) names AgentAvow's cache folder or the folder that holds it
+    (~/.cache), in any spelling, or runs inside either. When the command also changes
+    folder, any word inside ~/.cache counts: a relative `..` after it could reach the
+    folder. A word built from another variable cannot be judged and does not count."""
+    if not _LINK_OR_COPY.search(command):
+        return False
+    try:
+        text = _strip_prose(command)  # what echo prints and text here-documents hold
+    except Exception:
+        text = command
+    if not _LINK_OR_COPY.search(text):
+        return False
+    raw = re.sub(r"[\"'`\\]", "", text)
+    sets_home = bool(re.search(r"\bhome=", raw, re.IGNORECASE))
+    moves = bool(_DIR_CHANGE.search(raw))
+    try:
+        parent, own = _own_dir().parent, _own_dir()
+        targets = {os.path.normpath(str(parent)).lower(), os.path.realpath(parent).lower(),
+                   os.path.normpath(str(own)).lower(), os.path.realpath(own).lower()}
+        parents = {os.path.normpath(str(parent)).lower(), os.path.realpath(parent).lower()}
+        if moves and isinstance(cwd, str) and cwd:  # where a relative word lands is unknown
+            here = os.path.realpath(os.path.expanduser(cwd)).lower()
+            if any(_path_hits(here, p, True) for p in parents):
+                return True
+    except Exception:
+        return True
+    for word in _LINK_WORD_SPLIT.split(raw):
+        if not word:
+            continue
+        if "xdg_cache_home" in word.lower():
+            return True
+        if _HOME_VAR.search(word):
+            if sets_home:
+                return True
+            word = _HOME_VAR.sub("~", word)
+        if "$" in word:
+            continue
+        expanded = _brace_expanded(word)
+        if expanded is None:
+            return True
+        for w in expanded:
+            if w.startswith("~"):
+                w = os.path.expanduser(w)
+            if not os.path.isabs(w):
+                rel = os.path.normpath(w).lower()
+                last = rel.rsplit("/", 1)[-1]
+                if moves or not isinstance(cwd, str) or not cwd:
+                    if (_part_matches(last, ".cache") or rel.endswith(".cache/agentavow")
+                            or (last == "agentavow" and "cache" in rel)):
+                        return True
+                    continue
+                w = os.path.join(os.path.expanduser(cwd), w)
+            p = os.path.normpath(w).lower()
+            try:  # no real path is this long: compare it as written
+                real = p if _GLOB_CHAR.search(p) or len(p) > 4096 else (
+                    os.path.realpath(w).lower())
+            except Exception:
+                return True
+            for cand in {p, real}:
+                if any(_path_hits(cand, t, False) for t in targets):
+                    return True
+                if moves and any(_path_hits(cand, t, True) for t in parents):
+                    return True
+    return False
+
+
+# A quoted here-document (<<'X', <<"X", <<\X: nothing in it is expanded) fed straight to
+# one of these is a program in another language or plain text, not shell.
+_DATA_READERS = re.compile(r"^(?:python[\d.]*|node|nodejs|ruby|perl|cat|tee)$")
+# What, outside the bodies, could run the body (or text made from it) as shell, or change
+# folder first: a shell, eval, source or `.`, exec, xargs, find -exec, osascript, a
+# substitution, `-C`.
+_RUNS_AS_SHELL = re.compile(
+    r"(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory)\b"
+    r"|\b(?:eval|source|exec|sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|xargs|osascript)\b"
+    r"|-execdir\b|-ok(?:dir)?\b|(?:^|[\s;&|(])\.[ \t]|\$[({]|`")
+# A body that could still name the folder: any "cache", AgentAvow as a path part under
+# any parent (`q/agentavow`, `~/x/agentavow`, `../agentavow`: the parent could be a link),
+# or the name followed by `/` (a relative path). Left alone: the name after a quote,
+# space or tag as a command or label (`/agentavow:quiet`) and prose.
+_BODY_COULD_NAME_FOLDER = re.compile(
+    r"cache|[^\s'\"`<>(),;:=|&]/+agentavow(?![\w.-])|(?<![\w.@-])agentavow/",
+    re.IGNORECASE)
+
+
+def _heredoc_is_data(command: str, m: re.Match) -> bool:
+    """Whether this here-document's body is data: quoted, fed straight to python, node,
+    ruby, perl, cat or tee, never run as a script later, with nothing in its body that
+    could name the folder."""
+    if not (m.group(2) or re.match(r"<<-?[ \t]*\\", m.group(1))):
+        return False
+    body = m.group(0)[len(m.group(1)):]
+    if _BODY_COULD_NAME_FOLDER.search(body) or _NAMED_FILE.search(body.lower()):
+        return False
+    start = command.rfind("\n", 0, m.start()) + 1
+    line = command[start:m.end(1)]
+    at = m.start() - start
+    pos = 0
+    for part in re.split(r"(;|&&|\|\||(?<![|<>])&(?![&>]))", line):
+        if pos <= at <= pos + len(part):
+            sub_pos = 0
+            for piece in part.split("|"):
+                if sub_pos <= at - pos <= sub_pos + len(piece):
+                    words = _command_words(piece)
+                    if not words or not _DATA_READERS.match(words[0].rsplit("/", 1)[-1]):
+                        return False
+                    break
+                sub_pos += len(piece) + 1
+            else:
+                return False
+            break
+        pos += len(part)
+    else:
+        return False
+    return not _heredoc_written_then_run(command, m)
+
+
+def _data_heredocs_dropped(command: str, cwd: object) -> str:
+    """``command`` with the bodies of data here-documents (see :func:`_heredoc_is_data`)
+    emptied, the `<<WORD` line and the closing word kept. Unchanged when anything outside
+    the bodies could run them as shell or change folder (only one plain `cd` to a literal
+    absolute path is allowed), when it mentions a cache folder, or when the step runs
+    inside ~/.cache."""
+    if "<<" not in command:
+        return command
+    outside = _bodies_dropped(command)
+    low = outside.lower()
+    if "cache" in low or _RUNS_AS_SHELL.search(outside):
+        return command
+    if _CD_WORD.search(low) and not (_plain_single_cd(outside)
+                                     and _single_literal_cd_target(outside)):
+        return command
+    if isinstance(cwd, str) and cwd:
+        try:
+            here = os.path.realpath(os.path.expanduser(cwd)).lower()
+            parent = os.path.realpath(_own_dir().parent).lower()
+            if here == parent or here.startswith(parent.rstrip("/") + "/"):
+                return command
+        except Exception:
+            return command
+
+    def empty(m: re.Match) -> str:
+        if not _heredoc_is_data(command, m):
+            return m.group(0)
+        whole = m.group(0)
+        return m.group(1) + "\n" + whole[whole.rfind("\n"):]
+    return _HEREDOC_PARTS.sub(empty, command)
+
+
 def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     """Whether a shell command names AgentAvow's cache folder as a path or one of its
     files by name, in any of the spellings a person or a script would use: ~ / $HOME /
@@ -1327,6 +1560,13 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
         return True
     if place == "cache" and _relative_word_reaches_own_dir(command):
         return True
+    if _links_or_copies_cache(command, cwd):
+        return True
+    # A quoted here-document fed to python, node, cat and the like is a program or text:
+    # its words are not shell paths (it still asks above when it names a file of ours).
+    command = _data_heredocs_dropped(command, cwd)
+    raw = re.sub(r"[\"'`\\]", "", command)
+    s = raw.lower()
     plain_cd = _plain_single_cd(command)
     t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd,
                               _masked_without_slugs(command), plain_cd).lower()
