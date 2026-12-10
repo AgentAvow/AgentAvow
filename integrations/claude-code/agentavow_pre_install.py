@@ -1160,7 +1160,8 @@ def _quoted_word_rules_out(masked: _Masked | None, pos: int, cwd: object,
         _literally_cache_parent(word, cwd, sets_home))
 
 
-def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None = None) -> str:
+def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None = None,
+                          plain_cd: bool = False) -> str:
     """``text`` with each ``<parent>/agentavow`` segment blanked out when that parent is
     a plain folder whose real path is not the cache folder's parent (a checkout of this
     repo at ~/projects/AgentAvow, the plugin's install folder), so it counts neither as
@@ -1177,7 +1178,7 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None 
     # Where a relative path lands after a `cd` is known only for one literal `cd`, and
     # only when the word reading can be trusted (a quoted path is not cut in pieces).
     cd_dir = None
-    if has_cd and masked is not None and isinstance(cwd, str) and cwd:
+    if has_cd and plain_cd and masked is not None and isinstance(cwd, str) and cwd:
         cd_dir = _single_literal_cd_target(text)
 
     def could_be_cache_parent(p: str) -> bool:
@@ -1210,6 +1211,27 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None 
 
 _CD_WORD = re.compile(r"\b(?:cd|pushd|chdir)\b")
 _CD_LITERAL = re.compile(r"\b(?:cd|pushd)[ \t]+([^\s;&|<>()]+)", re.IGNORECASE)
+
+
+# Other ways a command can change folder or run a shell the plain text does not show.
+_HIDDEN_CD_OR_SHELL = re.compile(
+    r"(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory)\b"
+    r"|\b(?:eval|source|exec|sh|bash|zsh|dash|ksh|mksh|fish)\b"
+    r"|(?:^|[\s;&|(])\.[ \t]|\$[({]|`")
+_CD_TARGET_RAW = re.compile(r"\b(?:cd|pushd)[ \t]+([^\s;&|<>()]+)[ \t]*(.?)")
+
+
+def _plain_single_cd(command: str) -> bool:
+    """Whether ``command`` (as written) changes folder exactly once, with `cd` or
+    `pushd` and one plain target (no quote or backslash in it, no second argument),
+    and has no other way to change folder or run a hidden shell: a `-C` option, eval,
+    source or `.`, a shell, `$(`, `${` or a backtick."""
+    if len(_CD_WORD.findall(command.lower())) != 1 or _HIDDEN_CD_OR_SHELL.search(command):
+        return False
+    m = _CD_TARGET_RAW.search(command)
+    if not m or re.search(r"[\"'\\]", m.group(1)):
+        return False
+    return m.group(2) in ("", ";", "&", "|", ")", "\n")
 
 
 def _single_literal_cd_target(text: str) -> str | None:
@@ -1305,8 +1327,9 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
         return True
     if place == "cache" and _relative_word_reaches_own_dir(command):
         return True
+    plain_cd = _plain_single_cd(command)
     t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd,
-                              _masked_without_slugs(command)).lower()
+                              _masked_without_slugs(command), plain_cd).lower()
     if _PATH_PART.search(t):  # .../agentavow as a folder, however the rest is spelled
         return True
     if _CACHE_DIR.search(s):
@@ -1328,7 +1351,7 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
         stripped = _strip_prose(command)
         prose_free = re.sub(r"[\"'`\\]", "", stripped)
         u = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", prose_free), cwd,
-                                  _masked_without_slugs(stripped)).lower()
+                                  _masked_without_slugs(stripped), plain_cd).lower()
         if _STANDALONE.search(u):
             return True
     return False

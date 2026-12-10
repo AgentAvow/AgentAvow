@@ -861,6 +861,51 @@ def test_a_relative_name_after_a_literal_cd_elsewhere_does_not_ask(hook, monkeyp
     assert _run(mod, monkeypatch, capsys, payload, lambda *a, **k: None) == {}
 
 
+@pytest.mark.parametrize("cd", [
+    'cd "{d}" && cat q/agentavow/f',
+    "cd '{d}' && cat ./q/agentavow/f",
+    "cd {e} && cat q/agentavow/x",
+    'pushd "{d}" && cat q/agentavow/f',
+    'cd {p}" b" && cat q/agentavow/f',
+])
+def test_a_cd_target_written_with_quotes_or_backslashes_is_judged_as_before(
+        hook, monkeypatch, capsys, tmp_path, cd):
+    mod, _ = hook
+    cache = tmp_path / "home" / ".cache"
+    (cache / "agentavow").mkdir(parents=True)
+    monkeypatch.setattr(mod, "_own_dir", lambda: cache / "agentavow")
+    spaced = tmp_path / "a b"
+    spaced.mkdir()
+    (spaced / "q").symlink_to(cache)
+    (tmp_path / "a").mkdir()
+    cmd = cd.format(d=spaced, e=str(spaced).replace(" ", "\\ "), p=tmp_path / "a")
+    assert mod._shell_names_own_files(cmd, _CWD), cmd
+    _ask_reason(mod, monkeypatch, capsys, dict(_bash(cmd), cwd=_CWD))
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd /tmp && tar -C /srv/w -cf o.tar q/agentavow",
+    "cd /tmp && tar -xC /srv/w -f o.tar q/agentavow/f",
+    "cd /tmp && git -C /srv/w add q/agentavow/f",
+    "cd /tmp && make -C/srv/w q/agentavow/f",
+    "cd /tmp && env --chdir=/srv/w cat q/agentavow/f",
+    "cd /tmp && eval $X && cat q/agentavow/f",
+    "cd /tmp && source ./env.sh && cat q/agentavow/f",
+    "cd /tmp && . ./env && cat q/agentavow/f",
+    "cd /tmp && bash -c 'cat q/agentavow/f'",
+    "cd /tmp && sh <<'EOF'\ncat q/agentavow/f\nEOF",
+    "cd /tmp && zsh x.zsh; cat q/agentavow/f",
+    "cd /tmp && X=$(pwd) cat q/agentavow/f",
+    "cd /tmp && Y=${Z} cat q/agentavow/f",
+    "cd /tmp && cat `pwd`/x q/agentavow/f",
+    "cd /tmp /srv/w && cat q/agentavow/f",
+])
+def test_a_single_cd_with_another_way_to_move_is_judged_as_before(hook, monkeypatch,
+                                                                  capsys, cmd):
+    mod, _ = hook
+    assert mod._shell_names_own_files(cmd, _CWD), cmd
+
+
 # --- 0.1.43: fewer false asks ----------------------------------------------------------
 
 @pytest.mark.parametrize("cmd", [
