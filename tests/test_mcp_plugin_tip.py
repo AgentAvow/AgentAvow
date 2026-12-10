@@ -1,7 +1,7 @@
 """The hosted connector's once-a-week "make this automatic" plugin tip.
 
-Shown after a scan answer only to Claude Code callers that connected without the plugin
-(no ?via=plugin), at most once per machine per 7 days, never when Redis is down or the
+Shown after a scan answer only to Claude Code and Codex callers that connected without
+the plugin (no ?via=plugin), at most once per machine per 7 days, never when Redis is down or the
 AGENTAVOW_PLUGIN_TIP kill switch is off. Every other surface, ChatGPT above all (its
 published app pins the response bytes), must get exactly the bytes it got before.
 """
@@ -117,6 +117,40 @@ async def test_shown_once_for_claude_code_without_plugin(env, tool, args):
     assert len(key.removeprefix("mcp:plugin_tip:")) == 64
 
 
+def test_tip_text_links_the_plugin_page_with_utm_tags():
+    utm = "utm_source=mcp&utm_medium=connector&utm_campaign=plugin-nudge"
+    assert mod.PLUGIN_TIP.endswith(f"https://agentavow.com/claude-code?{utm}")
+    assert mod.CODEX_PLUGIN_TIP.endswith(f"https://agentavow.com/codex?{utm}")
+    for tip in (mod.PLUGIN_TIP, mod.CODEX_PLUGIN_TIP):
+        assert "\n" not in tip  # one line
+
+
+@pytest.mark.asyncio
+async def test_codex_gets_the_codex_page(env):
+    _ctx("codex")
+    res = await _call(*_SCANS[1])
+    text = res.content[-1].text
+    assert text.endswith("\n\n" + mod.CODEX_PLUGIN_TIP)
+    assert mod.PLUGIN_TIP not in text
+    assert "plugin-nudge" not in json.dumps(res.structured_content)
+    assert env["bumps"].count("plugin_tip_shown:codex") == 1
+
+
+@pytest.mark.asyncio
+async def test_codex_via_plugin_gets_nothing(env):
+    _ctx("codex", via_plugin=True)
+    assert "plugin-nudge" not in (await _call(*_SCANS[1])).content[-1].text
+    assert env["redis"].calls == []
+
+
+@pytest.mark.asyncio
+async def test_never_twice_in_one_result(env):
+    _ctx("claude-code")
+    once = [types.TextContent(type="text", text="answer\n\n" + mod.PLUGIN_TIP)]
+    assert await mod._with_plugin_tip(once) is once
+    assert env["redis"].calls == []
+
+
 @pytest.mark.asyncio
 async def test_not_shown_again_within_seven_days_then_shown_after(env):
     _ctx("claude-code")
@@ -146,7 +180,7 @@ async def test_not_shown_via_plugin(env):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("surface", ["chatgpt", "claude", "cursor", "vscode", "codex", "other"])
+@pytest.mark.parametrize("surface", ["chatgpt", "claude", "cursor", "vscode", "other"])
 async def test_not_shown_on_other_surfaces(env, surface):
     _ctx(surface)
     for tool, args in _SCANS:
@@ -270,3 +304,15 @@ async def test_claude_code_over_the_wire_tip_then_plugin_url(env, monkeypatch):
 
     second = await _wire_call(*_SCANS[1], wire.UA_CLAUDE_CODE)
     assert mod.PLUGIN_TIP.encode() not in second.content
+
+
+@pytest.mark.asyncio
+async def test_codex_over_the_wire(env):
+    ua = "codex_cli_rs/0.63.0 (Mac OS 15.1.0; arm64) iTerm.app/3.5.10"
+    assert mod._surface_from_ua(ua) == "codex"
+    plugin = await _wire_call(*_SCANS[1], ua, path="/mcp?via=plugin")
+    assert b"plugin-nudge" not in plugin.content
+    first = await _wire_call(*_SCANS[1], ua)
+    body = json.loads(first.content)["result"]
+    assert body["content"][-1]["text"].endswith("\n\n" + mod.CODEX_PLUGIN_TIP)
+    assert body["structuredContent"] == json.loads(plugin.content)["result"]["structuredContent"]
