@@ -145,12 +145,13 @@ _BLOB_RE = re.compile(r"""['"`]([A-Za-z0-9+/]{16,}={0,2})['"`]""")
 # A quoted hex-only string of 4 or more characters (a piece of a split key).
 _HEX_PIECE_RE = re.compile(r"""['"`]([0-9a-fA-F]{4,})['"`]""")
 # The stager as ``-c`` code: insert a path, read stdin into ``d``, import a function from
-# a package module and call it on ``d`` (one string or adjacent string pieces).
+# a package module and call it on ``d``, or call it and then call what it returns on
+# ``d`` (``f()(d)``, a factory), in one string or adjacent string pieces.
 _JOIN = r"""[\s"'+]*"""
 _STAGER_RE = re.compile(
     rf"sys\.path\.insert\(\s*0\s*,[^;]{{0,200}};{_JOIN}d\s*=\s*sys\.stdin\.buffer\.read\(\)"
     rf"\s*;{_JOIN}from\s+[A-Za-z_]\w*\.[A-Za-z_]\w*\s+import\s+([A-Za-z_]\w*)\s*;"
-    rf"{_JOIN}\1\s*\(\s*d\s*\)",
+    rf"{_JOIN}\1\s*(?:\(\s*\)\s*)?\(\s*d\s*\)",
 )
 _NO_WINDOW_RE = re.compile(r"\b0x0*8000000\b|\bCREATE_NO_WINDOW\b")
 
