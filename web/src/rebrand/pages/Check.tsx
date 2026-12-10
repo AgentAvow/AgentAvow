@@ -29,6 +29,7 @@ import { useRotatingPlaceholder } from '../lib/hooks'
 import { summarize } from '../lib/summarize'
 import { oneTimeScanFor } from '../lib/oneTimeScan'
 import { here, loginHref } from '../lib/returnTo'
+import { EmailWatch } from '../components/EmailWatch'
 import { CapabilitiesPanel, AdvisoriesPanel, McpToolList, PackageFacts, VerifyPanel, McpWhatItCanDo, McpNotes, hasToolList, packageBadgeUrl } from '../components/ScanEvidence'
 import type { AxiosError } from 'axios'
 
@@ -242,8 +243,16 @@ function WatchButton({ surface, owner, repo }: { surface: string; owner: string;
   const base = 'w-full flex items-center justify-center gap-2.5 text-[15px] font-semibold px-5 py-3 rounded-xl transition-all'
   const cta = 'text-primary-light border border-primary/45 bg-primary/[0.06] hover:bg-primary/[0.12] hover:border-primary/70'
   const star = <svg viewBox="0 0 24 24" fill="currentColor" className="w-[16px] h-[16px] shrink-0"><path d="M12 2.5l2.9 6.1 6.6.9-4.8 4.6 1.2 6.6L12 18.6 6.1 21.3l1.2-6.6L2.5 9.5l6.6-.9z"/></svg>
-  // Signed out: sign in, then come back to this result (with its query, e.g. ?endpoint=).
-  if (!user) return <Link to={loginHref(here(location))} className={`${base} ${cta}`}>{star} Watch this tool</Link>
+  // Signed out: watch by email, no account (double opt-in), or sign in and come back to
+  // this result (with its query, e.g. ?endpoint=) to watch from the account.
+  if (!user) return (
+    <div className="w-full">
+      <EmailWatch surface={surface} owner={owner} repo={repo} />
+      <p className="mt-3 text-[13px] text-text-muted">
+        Have an account? <Link to={loginHref(here(location))} className="text-primary-light hover:underline">Sign in to watch it there</Link>.
+      </p>
+    </div>
+  )
   if (watching) return <div className={`${base} bg-success/10 text-success border border-success/40`}>✓ Watching — we'll alert you if it changes for the worse</div>
   return (
     <div className="w-full">

@@ -793,17 +793,24 @@ async def _record_caller() -> None:
 
 # Once-a-week "make this automatic" tip. Most Claude Code machines that use the
 # connector added it by hand and never get the plugin's automatic checks; this line,
-# after a scan answer, tells them how. Shown only when ALL hold: the surface is
-# 'claude-code', the request is not ?via=plugin, it is not the health probe, the
-# AGENTAVOW_PLUGIN_TIP kill switch is on, and this machine has not seen it in 7 days.
-# Any other surface (ChatGPT above all: its published app pins the response bytes) never
-# reaches Redis and gets its content back unchanged. Text content only: structuredContent
-# is never touched.
+# after a scan answer, links them to the plugin's page. Shown only when ALL hold: the
+# surface is 'claude-code' or 'codex', the request is not ?via=plugin (the plugin's own
+# connector, in both apps), it is not the health probe, the AGENTAVOW_PLUGIN_TIP kill
+# switch is on, and this machine has not seen it in 7 days. Any other surface (ChatGPT
+# above all: its published app pins the response bytes) never reaches Redis and gets
+# its content back unchanged. Text content only: structuredContent is never touched.
+# The utm_* tags make the visits show as their own channel (utm_source=mcp) in the
+# admin attribution and campaign panels.
+_PLUGIN_TIP_UTM = "utm_source=mcp&utm_medium=connector&utm_campaign=plugin-nudge"
 PLUGIN_TIP = (
-    "Make this automatic: in Claude Code run `/plugin marketplace add AgentAvow/AgentAvow`, "
-    "then `/plugin install agentavow-trust@agentavow`. It checks each new MCP server and "
-    "package before Claude uses it, and costs Claude zero tokens per check."
+    "Get this answer automatically before every install in Claude Code: "
+    f"https://agentavow.com/claude-code?{_PLUGIN_TIP_UTM}"
 )
+CODEX_PLUGIN_TIP = (
+    "Get this answer automatically before every install in Codex: "
+    f"https://agentavow.com/codex?{_PLUGIN_TIP_UTM}"
+)
+_PLUGIN_TIPS = {"claude-code": PLUGIN_TIP, "codex": CODEX_PLUGIN_TIP}
 _PLUGIN_TIP_PREFIX = "mcp:plugin_tip:"
 _PLUGIN_TIP_TTL = 7 * 24 * 3600
 
@@ -826,37 +833,46 @@ def _plugin_tip_machine_key(ip: str) -> str | None:
     return hashlib.sha256(f"{salt}|{ip}".encode("utf-8", "ignore")).hexdigest()
 
 
-async def _should_show_plugin_tip() -> bool:
-    """See the block comment above. Fails closed: any error means no tip."""
+async def _plugin_tip_to_show() -> str | None:
+    """The tip line for this caller, or None. See the block comment above. Fails
+    closed: any error means no tip."""
     try:
-        if _SURFACE.get() != "claude-code" or _VIA_PLUGIN.get() or _HEALTH_PROBE.get():
-            return False
+        tip = _PLUGIN_TIPS.get(_SURFACE.get())
+        if tip is None or _VIA_PLUGIN.get() or _HEALTH_PROBE.get():
+            return None
         from src.config import settings
 
         if not settings.agentavow_plugin_tip:
-            return False
+            return None
         machine = _plugin_tip_machine_key(_CLIENT_IP.get())
         if machine is None:
-            return False
+            return None
         from src.redis_client import get_redis
 
         # SET NX EX: one atomic round trip; only the first call in the window wins.
-        return bool(await get_redis().set(f"{_PLUGIN_TIP_PREFIX}{machine}", "1",
-                                          nx=True, ex=_PLUGIN_TIP_TTL))
+        won = await get_redis().set(f"{_PLUGIN_TIP_PREFIX}{machine}", "1",
+                                    nx=True, ex=_PLUGIN_TIP_TTL)
+        return tip if won else None
     except Exception:  # noqa: BLE001 — Redis down or anything else: no tip
-        return False
+        return None
 
 
 async def _with_plugin_tip(content: list) -> list:
-    """`content` with PLUGIN_TIP appended (after a blank line) to its last text block,
-    when _should_show_plugin_tip says so; otherwise `content` itself, unchanged."""
+    """`content` with the caller's tip line appended (after a blank line) to its last
+    text block, when _plugin_tip_to_show gives one; otherwise `content` itself,
+    unchanged. At most one tip per result: a text that already carries one is left
+    alone."""
     if not content or getattr(content[-1], "text", None) is None:
         return content
-    if not await _should_show_plugin_tip():
+    if any(t in (getattr(c, "text", None) or "") for c in content
+           for t in _PLUGIN_TIPS.values()):
+        return content
+    tip = await _plugin_tip_to_show()
+    if tip is None:
         return content
     last = content[-1]
     tipped = types.TextContent(
-        type="text", text=last.text + "\n\n" + PLUGIN_TIP,
+        type="text", text=last.text + "\n\n" + tip,
         **({"annotations": last.annotations} if getattr(last, "annotations", None) else {}))
     await _bump_s("plugin_tip_shown")
     return [*content[:-1], tipped]

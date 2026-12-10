@@ -101,6 +101,7 @@ from src.api.trust_gateway_router import router as trust_gateway_router
 from src.api.trust_index_router import admin_router as trust_index_admin_router
 from src.api.trust_index_router import public_router as trust_index_public_router
 from src.api.trust_router import router as trust_router
+from src.api.watch_email_router import router as watch_email_router
 from src.api.watch_router import router as watch_router
 from src.api.webhook_router import router as webhook_router
 from src.api.ws_router import router as ws_router
@@ -785,6 +786,7 @@ app.include_router(sandbox_stats_router, prefix=settings.api_v1_prefix)
 app.include_router(erc8004_router, prefix=settings.api_v1_prefix)
 app.include_router(public_scan_router, prefix=settings.api_v1_prefix)
 app.include_router(send_setup_router, prefix=settings.api_v1_prefix)
+app.include_router(watch_email_router, prefix=settings.api_v1_prefix)
 # The Claude Code plugin's once-a-day active request (counts protected machines).
 app.include_router(plugin_active_router, prefix=settings.api_v1_prefix)
 app.include_router(preflight_router, prefix=settings.api_v1_prefix)

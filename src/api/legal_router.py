@@ -21,7 +21,7 @@ router = APIRouter(prefix="/legal", tags=["legal"])
 
 _PRIVACY_CLAUSES: list[tuple[str, str]] = [
     ('1. Overview',
-     'Effective November 16, 2026. AgentAvow checks whether a software tool is '
+     'Effective December 10, 2026. AgentAvow checks whether a software tool is '
      'safe for an AI agent to connect to: a GitHub repository, a published '
      'package, a live MCP server, an agent skill, or an A2A agent card. This policy explains what we receive when '
      'you use agentavow.com, our public API, or our connector for AI '
@@ -67,7 +67,23 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      'database or our logs, and we do not add it to any list. To stop '
      'the button being used for spam, we keep a keyed one-way hash of '
      'the address for one day, which only lets us limit how often the '
-     'same address gets the email.'),
+     'same address gets the email.'
+     ' If you ask to watch a tool by email without an account (the "Get'
+     ' told if this changes or turns bad" form on a check page), we send'
+     ' one email asking you to confirm. Until you open its link and press'
+     ' the button there, we store nothing: the request travels, encrypted,'
+     ' inside that link, which'
+     ' stops working after 48 hours. Once you confirm, we store your email'
+     ' address, the tool, whether you asked for the monthly digest (it is'
+     ' off unless you tick the box), and a random code for unsubscribing.'
+     ' We use them only to email you when that tool changes or its answer'
+     ' gets worse, and to send the digest if you asked for it. Every one of'
+     ' those emails has an unsubscribe link (no sign-in), and using it deletes'
+     ' the record straight away. After that we keep a keyed one-way hash of'
+     ' the address and the tool for about two days, only so an older'
+     ' confirm link can\'t turn the watch back on. Watching by email is'
+     ' separate from "Email'
+     ' me the setup": that address is still never stored.'),
     ('5. Logs, metrics and analytics',
      '<ul><li><strong>Server logs</strong> (IP address, User-Agent, the '
      'requested path including the tool checked, time, status) are kept to '
@@ -171,6 +187,7 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      'package registry, or the MCP server you named).'),
     ('8. Retention and your rights',
      'Account data is kept while your account is active and deleted on request. '
+     'A watch by email is kept until you unsubscribe. '
      'Logs, metrics and analytics records are kept as described in section 5. '
      'You may ask for access to, correction of, or deletion of your personal '
      'data at <a href="mailto:privacy@agentavow.com">privacy@agentavow.com</a>.'),

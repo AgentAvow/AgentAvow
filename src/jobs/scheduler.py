@@ -1354,8 +1354,12 @@ async def _icon_change_alert(db, w, new_score, old_fp, ws, decision: dict) -> No
     """Notify the watcher that a watched MCP server serves different icons: an in-app
     watch_alert plus the signed webhook. Distinct from the definition-drift alert:
     icons are outside the signed tool digest, so the grade and attestation are not
-    what changed."""
+    what changed. Account watches only: both channels need an account, and the email
+    alert set (``render_watch_notification``) has no icon kind."""
     from datetime import datetime, timezone
+
+    if getattr(w, "email_watch_id", None) is not None:
+        return
 
     from src.api.notification_router import create_notification
 
@@ -1389,6 +1393,28 @@ async def _icon_change_alert(db, w, new_score, old_fp, ws, decision: dict) -> No
         logger.debug("icon webhook delivery failed for %s/%s", w.owner, w.repo)
 
 
+async def _stamp_watch_attempt(db, watch_id) -> None:
+    """Record that the re-scan loop tried this watch now (``last_attempt_at``), for a
+    watch whose scan failed. Fail-open: a stamp that can't be written is retried on
+    the next pass."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import update
+
+    from src.models import ToolWatch
+
+    try:
+        await db.execute(update(ToolWatch).where(ToolWatch.id == watch_id)
+                         .values(last_attempt_at=datetime.now(timezone.utc)))
+        await db.commit()
+    except Exception:
+        logger.debug("watch attempt stamp failed for %s", watch_id)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
+
 async def _run_watch_rescan(limit: int = 200) -> None:
     from datetime import datetime, timezone
 
@@ -1399,8 +1425,14 @@ async def _run_watch_rescan(limit: int = 200) -> None:
     from src.models import Entity, ToolWatch
 
     async with async_session() as db:
+        # Least recently TRIED first (never tried first), so every watch gets its turn
+        # when there are more than ``limit``: a watch whose scan keeps failing is
+        # stamped too and goes to the back, rather than holding the front forever.
         watches = (
-            await db.execute(select(ToolWatch).where(ToolWatch.active.is_(True)).limit(limit))
+            await db.execute(
+                select(ToolWatch).where(ToolWatch.active.is_(True))
+                .order_by(ToolWatch.last_attempt_at.asc().nulls_first())
+                .limit(limit))
         ).scalars().all()
 
     from src.jobs.watch_alert_hold import score_alerts_held
@@ -1413,9 +1445,13 @@ async def _run_watch_rescan(limit: int = 200) -> None:
         logger.warning("watch re-scan: score-change alerts held (planned re-score)")
     held_count = 0
 
+    from src.api.watch_email_router import send_email_watch_alert
+
     for w in watches:
         async with async_session() as db:
             w_surface = getattr(w, "surface", "github") or "github"
+            # A watch made by email, with no account (src/api/watch_email_router.py).
+            by_email = getattr(w, "email_watch_id", None) is not None
             # Previous cached scan — the baseline for the on-change sandbox trigger.
             prev_scan = await cached_scan_data(w_surface, w.owner, w.repo)
             try:
@@ -1423,9 +1459,12 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                 ws = await scan_watch_target_detail(w_surface, w.owner, w.repo, db)
                 new_score, new_digest = ws.score, ws.digest
             except Exception:
-                continue
+                new_score = None
             if new_score is None:
-                continue  # scan failed this cycle — retry next time, don't false-alert
+                # Scan failed this cycle: retry next time, don't false-alert. Stamp the
+                # attempt so this watch goes to the back of the queue (see above).
+                await _stamp_watch_attempt(db, w.id)
+                continue
             # On-change sandbox trigger: a new version / tool digest drops the cached
             # block and re-runs; a watched coordinate with no block gets one queued.
             await on_watch_rescan(
@@ -1490,21 +1529,32 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                     + (f" (was: {old_phrase})" if answer_alert else "")
                     + f". Now: {w_decision_phrase(w_decision)}."
                 )
+                kind = ("drop" if dropped else "drift" if drift
+                        else "skills" if skills_changed else "answer")
+                if by_email:
+                    # A watch made by email, no account: the email is the only channel.
+                    try:
+                        await send_email_watch_alert(
+                            db, w, kind, w.last_score, new_score, decision=w_decision,
+                            old_decision=_old_decision(w) if answer_alert else None)
+                    except Exception:
+                        logger.debug("email-watch alert failed for %s/%s", w.owner, w.repo)
+                else:
+                    try:
+                        await create_notification(
+                            db, w.watcher_id, "watch_alert", title, body,
+                            reference_id=f"{w.owner}/{w.repo}",
+                        )
+                    except Exception:
+                        logger.exception(
+                            "watch notification failed for %s/%s", w.owner, w.repo)
                 try:
-                    await create_notification(
-                        db, w.watcher_id, "watch_alert", title, body,
-                        reference_id=f"{w.owner}/{w.repo}",
-                    )
-                except Exception:
-                    logger.exception("watch notification failed for %s/%s", w.owner, w.repo)
-                try:
-                    watcher = await db.get(Entity, w.watcher_id)
+                    watcher = None if by_email else await db.get(Entity, w.watcher_id)
                     if watcher is not None and watcher.email:
                         from src.email import render_watch_notification, send_email
 
                         subj, html = render_watch_notification(
-                            "drop" if dropped else "drift" if drift
-                            else "skills" if skills_changed else "answer",
+                            kind,
                             w.owner, w.repo, w.last_score, new_score,
                             decision=w_decision,
                             old_decision=_old_decision(w) if answer_alert else None,
@@ -1514,7 +1564,7 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                     pass
                 # Webhook alert-delivery — POST to the watcher's configured URL.
                 try:
-                    hook = await _watcher_hook(db, w.watcher_id)
+                    hook = None if by_email else await _watcher_hook(db, w.watcher_id)
                     if hook is not None:
                         from src.api.account_webhook_router import deliver_to_hook
 
@@ -1546,24 +1596,32 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                         f"Good news: a tool you're watching improved. Was: {old_phrase}. "
                         f"Now: {w_decision_phrase(w_decision)}."
                     )
+                good_kind = "improve" if improved else "answer_improve"
                 try:
-                    await create_notification(
-                        db, w.watcher_id, "watch_good_news", title, body,
-                        reference_id=f"{w.owner}/{w.repo}",
-                    )
-                    watcher = await db.get(Entity, w.watcher_id)
-                    if watcher is not None and watcher.email:
-                        from src.email import render_watch_notification, send_email
-                        subj, html = render_watch_notification(
-                            "improve" if improved else "answer_improve",
-                            w.owner, w.repo, w.last_score, new_score,
-                            decision=w_decision,
-                            old_decision=_old_decision(w) if answer_up else None,
+                    if by_email:
+                        await send_email_watch_alert(
+                            db, w, good_kind, w.last_score, new_score, decision=w_decision,
+                            old_decision=_old_decision(w) if answer_up else None)
+                    else:
+                        await create_notification(
+                            db, w.watcher_id, "watch_good_news", title, body,
+                            reference_id=f"{w.owner}/{w.repo}",
                         )
-                        await send_email(watcher.email, subj, html)
+                        watcher = await db.get(Entity, w.watcher_id)
+                        if watcher is not None and watcher.email:
+                            from src.email import render_watch_notification, send_email
+                            subj, html = render_watch_notification(
+                                good_kind,
+                                w.owner, w.repo, w.last_score, new_score,
+                                decision=w_decision,
+                                old_decision=_old_decision(w) if answer_up else None,
+                            )
+                            await send_email(watcher.email, subj, html)
                 except Exception:
                     logger.debug("good-news notification failed for %s/%s", w.owner, w.repo)
-            if b_change == "alert" and b_block is not None:
+            # Sandbox, icon and sandbox-improved notes go to the in-app feed and the
+            # webhook, which a watch made by email (no account) doesn't have.
+            if b_change == "alert" and b_block is not None and not by_email:
                 # Something the sandbox did not see last time: a new behavioral finding,
                 # a new undeclared egress host, or canary exfiltration. Same channels as
                 # a score drop / definition drift: notification + signed webhook.
@@ -1597,11 +1655,11 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                 except Exception:
                     logger.debug(
                         "behavioral webhook delivery failed for %s/%s", w.owner, w.repo)
-            if icon_changed:
+            if icon_changed and not by_email:
                 await count_watch_alert(["icon_change"], "public")
                 await _icon_change_alert(
                     db, w, new_score, getattr(w, "last_icon_digest", None), ws, w_decision)
-            if b_change == "improved":
+            if b_change == "improved" and not by_email:
                 # Findings went away — a lighter, positive note, not an alert.
                 try:
                     await create_notification(
@@ -1624,6 +1682,7 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                 fresh.last_decision = answer.decision_baseline
                 fresh.last_certified = answer.certified_baseline
                 fresh.last_checked_at = datetime.now(timezone.utc)
+                fresh.last_attempt_at = fresh.last_checked_at
                 await db.commit()
     if held:
         logger.warning("watch re-scan: %d score-change alert(s) held back", held_count)

@@ -8,6 +8,7 @@ import { coverageGapNotes, decisionOf, decisionPhrase, isCertified, type Decisio
 import { TrustBar, AdoptionNeedle, CertifiedBadge } from './TrustMark'
 import { AgentAvowChooser } from './AgentAvowChooser'
 import { InstallOffer } from './InstallOffer'
+import { EmailWatchNotice } from './EmailWatch'
 import { Reveal } from './motion'
 import { useIsDesktop } from '../lib/hooks'
 import {
@@ -523,6 +524,8 @@ export function ResultPage(props: ResultPageProps) {
   const canShare = !!props.sharePanel || !!props.shareAnchor
   return (
     <div className="max-w-[860px] mx-auto px-6 py-14" data-result-kind={kind}>
+      {/* where a watch-by-email confirm or unsubscribe link lands (?watch=…) */}
+      {!oneTime && props.watch && <EmailWatchNotice />}
       <ResultTitle banner={props.banner} eyebrow={props.eyebrow} version={props.version} checked={checkedAgo(scan.scanned_at)}
         recheck={props.recheck} name={props.name} chips={props.chips} intro={props.intro} />
 

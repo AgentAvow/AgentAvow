@@ -13,7 +13,7 @@ import { BTN_CLASS, BTN_GHOST_CLASS } from './PageBits'
 
 /**
  * The pieces the ad landings share (approved 2026-11-16, "Landing page concept v2"):
- * the phone path on /claude-code (email me the setup, copy or share the link) and the
+ * the phone path on /claude-code (email me the setup, get the link) and the
  * X wallet-key ad's homepage hero (real example results, and "Add to ChatGPT").
  */
 
@@ -41,7 +41,7 @@ const CLAUDE_CODE_SETUP: SetupTarget = {
   text: 'Set up AgentAvow in Claude Code on my computer',
 }
 
-/** "Copy link", or "Share link" where the phone has a share sheet (Web Share API). */
+/** "Get the link": opens the share sheet where the phone has one (Web Share API), copies otherwise. */
 export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SETUP, placement }: { search: string; className?: string; target?: SetupTarget; placement?: CtaPlacement }) {
   // No share sheet (most computers, the prerender): copy instead.
   const [canShare] = useState(() => typeof navigator !== 'undefined' && typeof navigator.share === 'function')
@@ -69,7 +69,7 @@ export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SE
   return (
     <div className={className}>
       <button type="button" onClick={onClick} className={`${BTN_GHOST_CLASS} w-full`}>
-        {state === 'copied' ? 'Link copied' : `${canShare ? 'Share' : 'Copy'} the link${target.alone ? '' : ' instead'}`}
+        {state === 'copied' ? 'Link copied' : `Get the link${target.alone ? '' : ' instead'}`}
       </button>
       {state === 'manual' && (
         <p role="status" className="mt-1.5 text-[12.5px] text-text-muted [overflow-wrap:anywhere]">
@@ -85,7 +85,7 @@ export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SE
  * to /claude-code that keeps the ad's tags. The address isn't kept (see
  * src/api/send_setup_router.py). The no-email option sits right under the button.
  */
-/** `share={false}` leaves out "Share the link instead" so a page can place it elsewhere. */
+/** `share={false}` leaves out "Get the link instead" so a page can place it elsewhere. */
 export function EmailSetup({ search, label = 'Email me the setup', placement, share = true }: { search: string; label?: string; placement?: CtaPlacement; share?: boolean }) {
   const inputId = useId()
   const [email, setEmail] = useState('')
@@ -103,8 +103,8 @@ export function EmailSetup({ search, label = 'Email me the setup', placement, sh
     } catch (err) {
       const status = (err as { response?: { status?: number } })?.response?.status
       setError(status === 422 ? 'That email address doesn\'t look right.'
-        : status === 429 ? 'Too many requests for now. Copy the link instead.'
-          : 'We couldn\'t send it just now. Copy the link instead.')
+        : status === 429 ? 'Too many requests for now. Get the link instead.'
+          : 'We couldn\'t send it just now. Get the link instead.')
       setState('error')
     }
   }
