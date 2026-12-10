@@ -1445,7 +1445,7 @@ async def _run_watch_rescan(limit: int = 200) -> None:
         logger.warning("watch re-scan: score-change alerts held (planned re-score)")
     held_count = 0
 
-    from src.api.watch_email_router import send_email_watch_alert
+    from src.api.watch_email_router import send_email_watch_alert, watch_adoption
 
     for w in watches:
         async with async_session() as db:
@@ -1558,6 +1558,7 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                             w.owner, w.repo, w.last_score, new_score,
                             decision=w_decision,
                             old_decision=_old_decision(w) if answer_alert else None,
+                            adoption=await watch_adoption(db, w_surface, w.owner, w.repo),
                         )
                         await send_email(watcher.email, subj, html)
                 except Exception:
@@ -1615,6 +1616,8 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                                 w.owner, w.repo, w.last_score, new_score,
                                 decision=w_decision,
                                 old_decision=_old_decision(w) if answer_up else None,
+                                adoption=await watch_adoption(
+                                    db, w_surface, w.owner, w.repo),
                             )
                             await send_email(watcher.email, subj, html)
                 except Exception:
