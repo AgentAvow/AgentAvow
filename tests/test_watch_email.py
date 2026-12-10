@@ -27,7 +27,7 @@ DNC = {"decision": "do_not_connect", "decision_final": True,
 
 
 @pytest_asyncio.fixture
-async def client(db):
+async def client(db, _clear_unsubscribe_marks):
     async def override_get_db():
         yield db
 
@@ -37,9 +37,10 @@ async def client(db):
     app.dependency_overrides.clear()
 
 
-@pytest_asyncio.fixture(autouse=True)
+@pytest_asyncio.fixture
 async def _clear_unsubscribe_marks():
-    """Unsubscribe marks live in Redis (db 15) for two days; start each test clean."""
+    """Unsubscribe marks live in Redis (db 15) for two days; start each test that uses
+    the API clean (the pure tests below need no Redis: the unit CI job has none)."""
     from src.redis_client import get_redis
 
     async def _clear():
