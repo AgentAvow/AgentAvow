@@ -387,7 +387,101 @@ def test_snapshot_codex_checked_machines_7d_rolls_over_the_week(monkeypatch, tmp
 def test_codex_plugin_columns_append_at_the_end():
     snap = _snapshot_module()
     new = ["codex_plugin_machines", "codex_plugin_reqs", "codex_checked_machines_7d"]
-    assert snap.COLUMNS[-len(new):] == new
+    # Appended after returning_machines_excl_cloud, before the plugin/connector split.
+    start = snap.COLUMNS.index("returning_machines_excl_cloud") + 1
+    assert snap.COLUMNS[start:start + len(new)] == new
     for col in new:
         assert col in md._TRAFFIC_INT_COLUMNS, col
-    assert snap.COLUMNS[-len(new) - 1] == "returning_machines_excl_cloud"
+
+
+_SPLIT_COLUMNS = [
+    "d1_cohort_plugin", "d1_returned_plugin", "d1_cohort_connector", "d1_returned_connector",
+    "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
+    "d7w_returned_connector",
+]
+
+
+def test_plugin_connector_split_columns_append_at_the_end():
+    snap = _snapshot_module()
+    assert snap.COLUMNS[-len(_SPLIT_COLUMNS):] == _SPLIT_COLUMNS
+    assert snap.COLUMNS[-len(_SPLIT_COLUMNS) - 1] == "codex_checked_machines_7d"
+    for col in _SPLIT_COLUMNS:
+        assert col in md._TRAFFIC_INT_COLUMNS, col
+
+
+def test_cohort_split_by_plugin_hook_on_the_first_day():
+    snap = _snapshot_module()
+    day = "2026-12-10"
+    d7, d1 = "2026-12-03", "2026-12-09"
+    seen = {
+        # d7 cohort
+        "plug_back": [d7, "2026-12-06"],     # hook on day one, back on day 3
+        "plug_gone": [d7, d7],               # hook on day one, never back
+        "late_plug": [d7, day],              # hook first ran later: still connector
+        "conn_back": [d7, day],              # never ran the hook, back today
+        "conn_gone": [d7, d7],
+        "owner": [d7, day],                  # excluded everywhere
+        # d1 cohort
+        "d1_plug": [d1, day],
+        "d1_conn": [d1, d1],
+        # older, in no cohort
+        "regular": ["2026-11-20", day],
+    }
+    first_checked = {"plug_back": d7, "plug_gone": d7, "late_plug": "2026-12-05",
+                     "owner": d7, "d1_plug": d1, "regular": "2026-11-20"}
+    today = {"late_plug", "conn_back", "owner", "d1_plug", "regular"}
+    out = snap._cohort_split_fields(seen, first_checked, today, day, {"owner"})
+    assert out == {
+        "d1_cohort_plugin": 1, "d1_returned_plugin": 1,
+        "d1_cohort_connector": 1, "d1_returned_connector": 0,
+        "d7w_cohort_plugin": 2, "d7w_returned_plugin": 1,
+        "d7w_cohort_connector": 3, "d7w_returned_connector": 2,
+    }
+    # Each pair sums to the unsplit _reach_fields columns.
+    reach = snap._reach_fields(seen, {}, today, day, {"owner"})
+    assert out["d7w_cohort_plugin"] + out["d7w_cohort_connector"] == reach["d7w_cohort"]
+    assert out["d7w_returned_plugin"] + out["d7w_returned_connector"] == reach["d7w_returned"]
+    assert out["d1_cohort_plugin"] + out["d1_cohort_connector"] == reach["d1_cohort"]
+    assert out["d1_returned_plugin"] + out["d1_returned_connector"] == reach["d1_returned"]
+
+
+def test_snapshot_writes_the_split_from_the_first_checked_file(monkeypatch, tmp_path):
+    snap = _snapshot_module()
+
+    def mcp(ip, day):
+        return {"time": f"{day}T10:00:00+00:00", "remote_addr": ip,
+                "http_user_agent": "claude-code/2.1.0 (cli)",
+                "request": "POST /mcp HTTP/1.1", "status": 200}
+
+    # Day one: .1 connects and its hook checks; .2 connects with the connector only.
+    _run_snapshot(snap, monkeypatch, tmp_path, [
+        mcp("10.0.0.1", "2026-12-09"), mcp("10.0.0.2", "2026-12-09"),
+        _log("10.0.0.1", "agentavow-precheck/0.1.59 (plugin)", "2026-12-09"),
+    ], day="2026-12-09")
+    # Next day only .1 comes back.
+    row = _run_snapshot(snap, monkeypatch, tmp_path, [mcp("10.0.0.1", "2026-12-10")],
+                        day="2026-12-10")
+    assert (row["d1_cohort_plugin"], row["d1_returned_plugin"]) == (1, 1)
+    assert (row["d1_cohort_connector"], row["d1_returned_connector"]) == (1, 0)
+    assert (row["d1_cohort"], row["d1_returned"]) == (2, 1)
+    for col in _SPLIT_COLUMNS:
+        assert row[col] != "", col
+
+
+async def test_split_columns_are_null_on_older_rows(redis):
+    redis.hashes[f"ag:metrics:traffic:{_day(1)}"] = _row(_day(1), 100, d7w_cohort=50,
+                                                         d7w_returned=15)
+    redis.hashes[f"ag:metrics:traffic:{_day(0)}"] = _row(
+        _day(0), 120, d7w_cohort=60, d7w_returned=18, d7w_cohort_plugin=10,
+        d7w_returned_plugin=4, d7w_cohort_connector=50, d7w_returned_connector=14)
+    async with AsyncClient(transport=ASGITransport(app=_app()), base_url="http://t") as c:
+        res = await c.get("/api/v1/admin/metrics/traffic", params={"days": 2})
+    body = res.json()
+    s = body["series"]
+    assert s["d7w_cohort_plugin"] == [None, 10]
+    assert s["d7w_returned_plugin"] == [None, 4]
+    assert s["d7w_cohort_connector"] == [None, 50]
+    assert s["d7w_returned_connector"] == [None, 14]
+    assert "d7w_cohort_plugin" not in body["rows"][0]
+    assert body["rows"][1]["d7w_returned_connector"] == 14
+    assert any("d7w_cohort_connector" in n for n in body["notes"])

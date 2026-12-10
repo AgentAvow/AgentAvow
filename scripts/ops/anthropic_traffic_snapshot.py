@@ -129,6 +129,14 @@ COLUMNS = [
     # the same day they are left OUT of the Claude Code hook/checked columns above
     # (hook_*, preinstall_*, checked_machines*), which before 0.1.44 had no Codex traffic.
     "codex_plugin_machines", "codex_plugin_reqs", "codex_checked_machines_7d",
+    # Added 2026-12-10. The d1 and d7w cohorts split by whether the plugin's hook ran at
+    # that address (anthropic-traffic-first-checked.json) on or before the day it was
+    # first seen: _plugin = it did, _connector = it did not (the connector alone, most
+    # often added by hand). Each pair sums to d1_cohort/d1_returned and
+    # d7w_cohort/d7w_returned. Empty on earlier days.
+    "d1_cohort_plugin", "d1_returned_plugin", "d1_cohort_connector", "d1_returned_connector",
+    "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
+    "d7w_returned_connector",
 ]
 
 # The hooks that tag a Codex request with "; codex" in their User-Agent comment.
@@ -341,6 +349,33 @@ def _reach_fields(seen: dict[str, list[str]], checked_last: dict[str, str],
     return fields
 
 
+def _cohort_split_fields(seen: dict[str, list[str]], first_checked: dict[str, str],
+                         today: set[str], day: str, owner: set[str]) -> dict:
+    """The d1 and d7w cohorts of _reach_fields, split by plugin vs connector only.
+
+    A cohort machine counts as a plugin machine when the plugin's hook checked something
+    at that address on or before the day it was first seen (``first_checked[h] <= first``);
+    otherwise it is connector only. Deciding on the first day, not on any later day, keeps
+    the split fair: a machine that comes back gets more chances to run the hook, so
+    "hook ever ran" would pull returning machines into the plugin group. Returned is the
+    same test as _reach_fields (d1: in ``today``; d7w: back on any later day through
+    ``day``), so each pair sums to the unsplit column."""
+    date = datetime.strptime(day, "%Y-%m-%d")
+    fields: dict = {}
+    for n, name in ((1, "d1"), (7, "d7w")):
+        first = (date - timedelta(days=n)).strftime("%Y-%m-%d")
+        cohort = {h for h, v in seen.items() if v[0] == first and h not in owner}
+        plugin = {h for h in cohort if first_checked.get(h, "9999") <= first}
+        if n == 1:
+            back = cohort & today
+        else:
+            back = {h for h in cohort if h in today or seen[h][0] < seen[h][1] <= day}
+        for group, members in (("plugin", plugin), ("connector", cohort - plugin)):
+            fields[f"{name}_cohort_{group}"] = len(members)
+            fields[f"{name}_returned_{group}"] = len(members & back)
+    return fields
+
+
 def _load_json(path: str) -> dict:
     try:
         with open(path) as fh:
@@ -524,6 +559,7 @@ def snapshot(day: str, since_hours: int) -> dict:
         first_checked[h] = min(first_checked.get(h, day), day)
     activation = _activation_fields(
         seen, checked_last, first_checked, set(cloud), today_h, checked_today_h, day, owner_h)
+    activation.update(_cohort_split_fields(seen, first_checked, today_h, day, owner_h))
     for g in ENTRYPOINT_GROUPS:
         activation[f"cc_machines_{g}"] = len(ep_ips[g] - owner)
         activation[f"checked_machines_{g}"] = len((ep_ips[g] & (hook_ips | pre_ips)) - owner)

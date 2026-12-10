@@ -18,6 +18,8 @@ interface Row {
   d1_cohort?: number | null; d1_returned?: number | null
   d7_cohort?: number | null; d7_returned?: number | null
   d7w_cohort?: number | null; d7w_returned?: number | null
+  d7w_cohort_plugin?: number | null; d7w_returned_plugin?: number | null
+  d7w_cohort_connector?: number | null; d7w_returned_connector?: number | null
   codex_checked_machines_7d?: number | null
   calls_claude_code?: number | null; calls_claude?: number | null; calls_chatgpt?: number | null
   checks_total?: number | null; checks_claude_code?: number | null; checks_claude?: number | null
@@ -90,6 +92,17 @@ export default function StartHerePanel() {
   // Any day within the week: only rows that carry it (snapshots from 2026-11-17 on).
   const d7wRows = rows.filter((r) => r.d7w_cohort != null)
   const d7w = d7wRows.length ? pct(sum(d7wRows, (r) => r.d7w_returned), sum(d7wRows, (r) => r.d7w_cohort)) : 'Not ready'
+  // The same, split by whether the plugin's hook ran on the machine's first day (snapshots
+  // from 2026-12-10 on). Rows without the split are left out; with none, it reads '—'.
+  const splitRows = rows.filter((r) => r.d7w_cohort_plugin != null && r.d7w_cohort_connector != null)
+  const d7wSplit = (group: 'plugin' | 'connector') => {
+    if (!splitRows.length) return { rate: '—', of: '' }
+    const cohort = sum(splitRows, (r) => (group === 'plugin' ? r.d7w_cohort_plugin : r.d7w_cohort_connector))
+    const back = sum(splitRows, (r) => (group === 'plugin' ? r.d7w_returned_plugin : r.d7w_returned_connector))
+    return { rate: cohort ? pctOf(back, cohort) : '—', of: cohort ? ` (${back.toLocaleString()} of ${cohort.toLocaleString()})` : '' }
+  }
+  const d7wPlugin = d7wSplit('plugin')
+  const d7wConnector = d7wSplit('connector')
   // Hand-run checks: only the days the checks counter covers, so this matches the MCP
   // panel's "Hand-run checks". Earlier days' raw tool calls are shown apart, not added.
   const checkDays = rows.filter((r) => r.checks_total != null)
@@ -145,11 +158,17 @@ export default function StartHerePanel() {
           tip="A machine is an IP address, so an address change reads as a new machine. Owner machines are not excluded here. Each machine is new on one day only, so the days add up."
         />
         <Card
-          label="Came back a week later"
-          value={`${d7} · next day ${d1}`}
-          meaning={<>For each day in the window: of the machines first seen exactly 7 days earlier, how many connected again that day. 'Next day' is the same for machines first seen the day before. Came back any day within 7 days: <span className="font-semibold tabular-nums">{d7w}</span>.</>}
-          tip="Connecting, not being protected. Exact-day return is noisy for a tool used a few times a week, and IP changes lower it. Owner machines excluded."
-        />
+          label="Came back within 7 days"
+          value={d7w}
+          meaning={<>For each day in the window: of the machines first seen 7 days earlier, how many connected again on any day since.</>}
+          tip="Connecting, not being protected. A machine is an IP address, so an address change lowers it. Plugin = the plugin's hook checked something on the machine's first day; connector only = it did not (most of these added the connector by hand). Owner machines excluded."
+        >
+          <div className="mt-1 space-y-0.5 text-[12px]">
+            <div>Plugin users: <span className="font-semibold tabular-nums">{d7wPlugin.rate}</span><span className="text-text-muted tabular-nums">{d7wPlugin.of}</span></div>
+            <div>Connector only: <span className="font-semibold tabular-nums">{d7wConnector.rate}</span><span className="text-text-muted tabular-nums">{d7wConnector.of}</span></div>
+          </div>
+          <p className="mt-1 text-[11px] text-text-muted/80">Exactly on day 7: <span className="tabular-nums">{d7}</span> · next day: <span className="tabular-nums">{d1}</span></p>
+        </Card>
         <Card
           label={`Hand-run checks · ${checkDays.length ? rangeLabel(checkDays.map((r) => r.day)) : 'none yet'}`}
           k="hand_run"
