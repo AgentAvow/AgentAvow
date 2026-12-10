@@ -63,7 +63,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.61"
+__version__ = "0.1.62"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -1859,12 +1859,29 @@ def _name_as_piece(command: str, t: str) -> bool:
         or _NAME_QUOTED.search(_REPO_SLUG_ANY_CASE.sub("", command).lower())))
 
 
+_WORD_BREAK = re.compile(r"[\s;&|<>()]+")
+_GLOB_CHAR = re.compile(r"[*?\[]")
+# No file name is longer than this; a longer glob part is treated as matching (asked).
+_MAX_NAME = 255
+
+
+def _glob_parts(s: str):
+    """The last path part of each glob in the command: the same tokens `_GLOB_TOKEN`
+    finds (a word holding `*`, `?` or `[`, from just after the last `=` before its first
+    glob character), found in one pass so a very long word costs linear time."""
+    for word in _WORD_BREAK.split(s):
+        g = _GLOB_CHAR.search(word)
+        if g:
+            yield word[word.rfind("=", 0, g.start()) + 1:].rstrip("/").rsplit("/", 1)[-1]
+
+
 def _glob_matches_own_file(s: str) -> bool:
     """Whether a glob in the command (its last path part) can match one of the cache
-    folder's file names: `allow*`, `a*d-s*`, `sc*`."""
-    for m in _GLOB_TOKEN.finditer(s):
-        last = m.group(0).rstrip("/").rsplit("/", 1)[-1]
-        if last and any(fnmatch.fnmatchcase(n, last) for n in _OWN_FILE_NAMES):
+    folder's file names: `allow*`, `a*d-s*`, `sc*`. A part longer than any file name
+    counts as a match, so the person is asked rather than the check running long."""
+    for last in _glob_parts(s):
+        if len(last) > _MAX_NAME or (
+                last and any(fnmatch.fnmatchcase(n, last) for n in _OWN_FILE_NAMES)):
             return True
     return False
 
