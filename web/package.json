@@ -12,10 +12,10 @@
   },
   "dependencies": {
     "@noble/post-quantum": "0.7.1",
-    "@sentry/react": "^11.20.0",
+    "@sentry/react": "^11.23.0",
     "@tailwindcss/vite": "^4.3.5",
-    "@tanstack/react-query": "^5.108.4",
-    "axios": "^1.21.1",
+    "@tanstack/react-query": "^5.108.6",
+    "axios": "^1.22.0",
     "framer-motion": "^12.34.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -34,13 +34,13 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.187.0",
-    "@vitejs/plugin-react": "^6.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
-    "globals": "^17.14.0",
+    "globals": "^17.15.0",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.74.0",
-    "vite": "^8.4.0"
+    "vite": "^8.4.1"
   }
 }
