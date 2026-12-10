@@ -1006,11 +1006,10 @@ _CD_INTO = re.compile(r"\b(?:cd|pushd|chdir)\b[\s(]+[^;&|\n]*(?<![\w.@-])agentav
 # ~/.claude/plugins/cache/agentavow) is not ours; without this every Edit and every
 # absolute path in a checkout of the repo asked the person. A parent that could stand
 # for anything (a variable, substitution, glob, `~`, `.` or `..`) still counts. A `~`
-# is the home folder only where a shell expands it: at the start of a word, or after
-# `=` or `:` in an assignment. One inside a folder name (macOS iCloud's
-# com~apple~CloudDocs) is a plain character.
+# right after a letter, digit or `.@+-` sits inside a folder name (macOS iCloud's
+# com~apple~CloudDocs) and is a plain character; any other `~` still counts.
 _SEGMENT = re.compile(r"([^\s/]*)/+agentavow(?![\w.-])", re.IGNORECASE)
-_KEEP_PARENT = re.compile(r"\.cache\b|cache_home|[*?\[\]${}()]|(?:^|[=:])~|^\.{0,2}$")
+_KEEP_PARENT = re.compile(r"\.cache\b|cache_home|[*?\[\]${}()]|(?:^|[^\w.@+-])~|^\.{0,2}$")
 _REPO_SLUG_ANY_CASE = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)"
                                  r"\.com/+agentavow", re.IGNORECASE)
 # A command that makes a link can point a plain-looking folder at the cache folder in
@@ -1060,50 +1059,108 @@ def _literally_cache_parent(prefix: str, cwd: object, sets_home: bool) -> bool:
         return True
 
 
-def _quoted_spaces_masked(command: str) -> str | None:
+_QUOTED_SPACE, _ESCAPED_SPACE = "\x01", "\x02"
+_HEREDOC_START = re.compile(r"(?<!<)<<(?!<)")
+# The quote-aware reading: the command as the quote-stripped text (same offsets), with
+# quoted and escaped whitespace marked, and the offsets where a quote opened.
+_Masked = tuple[str, frozenset]
+
+
+def _quoted_spaces_masked(command: str) -> _Masked | None:
     """``command`` with quotes, backticks and backslashes dropped exactly as
-    ``re.sub(r"[\"'`\\\\]", "", command)`` drops them (so offsets line up), but with each
-    whitespace character that sits inside quotes or after a backslash turned into
-    ``\\x01``: a shell word as the shell reads it ("/a/Mobile Documents/x" is one word).
-    None when a quote is left open (a here-document body, an apostrophe in prose): the
-    reading is then unreliable and is not used."""
+    ``re.sub(r"[\"'`\\\\]", "", command)`` drops them (so offsets line up), with each
+    whitespace character inside quotes turned into ``_QUOTED_SPACE`` and each one after
+    a backslash into ``_ESCAPED_SPACE``: a shell word as the shell reads it
+    ("/a/Mobile Documents/x" is one word). Also the offsets (in that text) where a quote
+    opened. Here-document bodies are copied as plain text. None whenever the reading
+    could be wrong: a quote left open, a `$'...'` or `$"..."` string, an unquoted `#`,
+    a `<<` that is not a complete here-document, or a here-document inside quotes."""
+    bodies: list[tuple[int, int]] = []
+    for m in _HEREDOC_PARTS.finditer(command):
+        bodies.append((m.end(1), m.end()))
+    starts = {m.start() for m in _HEREDOC_PARTS.finditer(command)}
+    if any(m.start() not in starts for m in _HEREDOC_START.finditer(command)):
+        return None
     out: list[str] = []
+    opens: set[int] = set()
     quote = ""
     escaped = False
-    for ch in command:
+    prev = ""
+    i = 0
+    while i < len(command):
+        body = next((b for b in bodies if b[0] <= i < b[1]), None)
+        if body is not None:
+            if quote or escaped:
+                return None
+            out.extend(c for c in command[body[0]:body[1]] if c not in "\"'`\\")
+            i, prev = body[1], ""
+            continue
+        ch = command[i]
+        i += 1
         if ch in "\"'`\\":
             if escaped:
                 escaped = False
             elif ch == "\\" and quote != "'":
                 escaped = True
             elif ch in "\"'" and not quote:
+                if prev == "$":
+                    return None
                 quote = ch
+                opens.add(len(out))
             elif ch == quote:
                 quote = ""
+            prev = ch
             continue
-        out.append("\x01" if ch.isspace() and (quote or escaped) else ch)
+        if ch == "#" and not quote and not escaped:
+            return None
+        if ch.isspace() and quote:
+            out.append(_QUOTED_SPACE)
+        elif ch.isspace() and escaped:
+            out.append(_ESCAPED_SPACE)
+        else:
+            out.append(ch)
         escaped = False
-    return None if quote else "".join(out)
+        prev = ch
+    return None if quote or escaped else ("".join(out), frozenset(opens))
 
 
-def _quoted_word_rules_out(masked: str | None, pos: int, cwd: object,
+def _masked_word_start(text: str, pos: int) -> int:
+    start = pos
+    while start > 0 and not text[start - 1].isspace() and text[start - 1] not in _TOKEN_STOP:
+        start -= 1
+    return start
+
+
+def _masked_word(masked: _Masked | None, pos: int) -> str | None:
+    """The whole shell word (quotes honoured) that ends at ``pos``, spaces restored."""
+    if masked is None:
+        return None
+    text = masked[0]
+    word = text[_masked_word_start(text, pos):pos]
+    return word.replace(_QUOTED_SPACE, " ").replace(_ESCAPED_SPACE, " ")
+
+
+def _quoted_word_rules_out(masked: _Masked | None, pos: int, cwd: object,
                            sets_home: bool) -> bool:
     """Whether the whole shell word (quotes honoured) that ends at ``pos`` in ``masked``
-    is a literal absolute path, with a quoted or escaped space in it, whose real
-    location is not the cache folder's parent."""
-    if masked is None:
+    is a literal absolute path with a space in it, opened by a quote or holding a
+    backslash-escaped space, whose real location is not the cache folder's parent.
+    Never when the command sets HOME."""
+    if masked is None or sets_home:
         return False
-    start = pos
-    while start > 0 and not masked[start - 1].isspace() and masked[start - 1] not in _TOKEN_STOP:
-        start -= 1
-    word = masked[start:pos].replace("\x01", " ")
+    text, opens = masked
+    start = _masked_word_start(text, pos)
+    raw_word = text[start:pos]
+    if start not in opens and _ESCAPED_SPACE not in raw_word:
+        return False
+    word = _masked_word(masked, pos) or ""
     if " " not in word or not word.startswith("/") or _UNRESOLVED.search(word):
         return False
     return not _is_cache_parent(word, cwd, False, sets_home) and not (
         _literally_cache_parent(word, cwd, sets_home))
 
 
-def _other_agentavow_dirs(text: str, cwd: object = None, masked: str | None = None) -> str:
+def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None = None) -> str:
     """``text`` with each ``<parent>/agentavow`` segment blanked out when that parent is
     a plain folder whose real path is not the cache folder's parent (a checkout of this
     repo at ~/projects/AgentAvow, the plugin's install folder), so it counts neither as
@@ -1111,12 +1168,23 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: str | None = No
     path can be resolved. ``masked``, when given, is ``text`` as
     :func:`_quoted_spaces_masked` reads it (same length): a quoted absolute path with a
     space in it ("/x/Mobile Documents/AgentAvow") is then judged as one word."""
-    if masked is not None and len(masked) != len(text):
+    if masked is not None and len(masked[0]) != len(text):
         masked = None
     if _MAKES_LINK.search(text):
         return text
     has_cd = bool(_CD_WORD.search(text.lower()))
     sets_home = bool(re.search(r"\bhome=", text, re.IGNORECASE))
+    # Where a relative path lands after a `cd` is known only for one literal `cd`, and
+    # only when the word reading can be trusted (a quoted path is not cut in pieces).
+    cd_dir = None
+    if has_cd and masked is not None and isinstance(cwd, str) and cwd:
+        cd_dir = _single_literal_cd_target(text)
+
+    def could_be_cache_parent(p: str) -> bool:
+        if cd_dir is not None:  # judged from where it starts and from where the `cd` goes
+            return (_is_cache_parent(p, cwd, False, sets_home)
+                    or _is_cache_parent(p, cd_dir, False, sets_home))
+        return _is_cache_parent(p, cwd, has_cd, sets_home)
 
     def blank(m: re.Match) -> str:
         parent = m.group(1)
@@ -1125,8 +1193,11 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: str | None = No
         start = m.start(1)
         while start > 0 and not text[start - 1].isspace() and text[start - 1] not in _TOKEN_STOP:
             start -= 1
-        if _is_cache_parent(text[start:m.end(1)], cwd, has_cd, sets_home) and not (
-                _quoted_word_rules_out(masked, m.end(1), cwd, sets_home)):
+        prefix = text[start:m.end(1)]
+        qword = _masked_word(masked, m.end(1))
+        kept = could_be_cache_parent(prefix) or (
+            qword is not None and qword != prefix and could_be_cache_parent(qword))
+        if kept and not _quoted_word_rules_out(masked, m.end(1), cwd, sets_home):
             return m.group(0)
         whole = m.start(1)
         while whole > 0 and not text[whole - 1].isspace():
@@ -1138,6 +1209,22 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: str | None = No
 
 
 _CD_WORD = re.compile(r"\b(?:cd|pushd|chdir)\b")
+_CD_LITERAL = re.compile(r"\b(?:cd|pushd)[ \t]+([^\s;&|<>()]+)", re.IGNORECASE)
+
+
+def _single_literal_cd_target(text: str) -> str | None:
+    """The folder a command changes into, when it has exactly one `cd` or `pushd` (no
+    `chdir`) and its target is a literal absolute path: no variable, glob, `~`, flag or
+    substitution. None otherwise: where a relative path lands is then unknown."""
+    if len(_CD_WORD.findall(text.lower())) != 1:
+        return None
+    m = _CD_LITERAL.search(text)
+    if not m:
+        return None
+    target = m.group(1)
+    if not target.startswith("/") or _UNRESOLVED.search(target) or "~" in target:
+        return None
+    return target
 # A here-document body (text fed to a command, not paths it opens), and a shell word.
 _HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
 _SHELL_WORD = re.compile(r"[^\s;&|<>()=,]+")
@@ -1191,11 +1278,13 @@ def _cd_cannot_reach_own_dir(s: str, cwd: object) -> bool:
         return False
 
 
-def _masked_without_slugs(command: str) -> str | None:
-    """:func:`_quoted_spaces_masked` with the repo slugs dropped, lined up with the text
-    :func:`_shell_names_own_files` hands to :func:`_other_agentavow_dirs`."""
-    masked = _quoted_spaces_masked(command)
-    return None if masked is None else _REPO_SLUG_ANY_CASE.sub("", masked)
+def _masked_without_slugs(command: str) -> _Masked | None:
+    """:func:`_quoted_spaces_masked`, lined up with the text :func:`_shell_names_own_files`
+    hands to :func:`_other_agentavow_dirs`. None when the command holds a repo slug: that
+    text has the slug cut out, so the offsets would not line up."""
+    if _REPO_SLUG_ANY_CASE.search(re.sub(r"[\"'`\\]", "", command)):
+        return None
+    return _quoted_spaces_masked(command)
 
 
 def _shell_names_own_files(command: str, cwd: object = None) -> bool:
