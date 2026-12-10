@@ -31,6 +31,90 @@ def _esc(text: str) -> str:
     return _html.escape(text or "", quote=True)
 
 
+# The marks emails draw as PNGs (Gmail strips SVG): static files in web/public/email/,
+# rendered by web/scripts/render-email-marks.mjs from the site's SVG artwork. Absolute
+# agentavow.com URLs like the logo, so they load in every inbox.
+_EMAIL_MARKS = "https://agentavow.com/email"
+_CERT_ROSETTE_URL = f"{_EMAIL_MARKS}/certified-rosette.png"
+_ADOPTION_TEAL = "#2dd4bf"
+_ADOPTION_MAGENTA = "#e879f9"
+_KICKER = ("color:#63728f;font-size:10px;font-weight:700;letter-spacing:1.2px;"
+           "text-transform:uppercase;font-family:'SF Mono',Menlo,Consolas,monospace;"
+           "margin-bottom:8px;")
+
+
+def adoption_facts(adoption: dict | None) -> dict | None:
+    """The adoption a watch email shows, or None when it was not measured.
+
+    ``adoption`` is the scan result's ``{count, unit, score_0_100}``. A missing score
+    with a count falls back to the card's log scale of the count, as the badges do. No
+    count and no score is "not measured", never a measured 0. The level word comes
+    from ``src.api.badge_avow.adoption_level``, the twin of the site's
+    ``adoptionTierWord`` (web/src/rebrand/components/TrustMark.tsx)."""
+    if not isinstance(adoption, dict):
+        return None
+    from src.api.badge_avow import _compact, adoption_level, adoption_pct_from_count
+    try:
+        count = max(0, int(adoption.get("count") or 0))
+    except (TypeError, ValueError):
+        count = 0
+    raw = adoption.get("score_0_100")
+    try:
+        pct = max(0, min(100, int(raw))) if raw is not None else None
+    except (TypeError, ValueError):
+        pct = None
+    if pct is None:
+        pct = adoption_pct_from_count(count)
+    if count <= 0 and pct <= 0:
+        return None
+    unit = str(adoption.get("unit") or "").strip()
+    return {
+        "score": pct, "word": adoption_level(pct),
+        "count_text": f"{_compact(count)} {unit}".strip() if count else "",
+    }
+
+
+def adoption_gauge_url(pct: int | None) -> str:
+    """The needle-gauge PNG for an adoption score: the site's AdoptionMini gauge,
+    pre-rendered at 5-point steps (web/scripts/render-email-marks.mjs), or the
+    no-signal gauge for None. Static files, so no route and nothing typed in the URL."""
+    if pct is None:
+        return f"{_EMAIL_MARKS}/adoption-gauge-none.png"
+    step = max(0, min(100, int(round(pct / 5.0)) * 5))
+    return f"{_EMAIL_MARKS}/adoption-gauge-{step:03d}.png"
+
+
+def _gauge_img(pct: int | None) -> str:
+    alt = "Adoption gauge" if pct is not None else "No adoption signal yet"
+    return (f'<img src="{adoption_gauge_url(pct)}" width="56" height="30" alt="{alt}"'
+            ' style="display:block;border:0;width:56px;height:30px;margin:0 0 8px -2px;" />')
+
+
+def _adoption_cell(adoption: dict | None) -> str:
+    """The ADOPTION column of the watch email's score panel, the site's adoption
+    artwork: the needle gauge, the 0-100 adoption score in teal, the level word in
+    magenta and the headline count under it; the empty gauge and a quiet "Not measured
+    yet" when there is no adoption data."""
+    facts = adoption_facts(adoption)
+    if facts is None:
+        return (
+            f'<div style="{_KICKER}">Adoption</div>' + _gauge_img(None)
+            + '<div style="color:#63728f;font-size:13px;font-weight:600;line-height:1.4;">'
+            "Not measured yet</div>"
+        )
+    count = (f'<div style="color:#93a1c0;font-size:13px;font-weight:600;margin-top:8px;">'
+             f'{_esc(facts["count_text"])}</div>' if facts["count_text"] else "")
+    return (
+        f'<div style="{_KICKER}">Adoption</div>' + _gauge_img(facts["score"]) +
+        f'<div style="color:{_ADOPTION_TEAL};font-size:40px;font-weight:800;line-height:1;">'
+        f'{facts["score"]}<span style="color:#63728f;font-size:16px;font-weight:600;">'
+        "/100</span></div>"
+        f'<div style="color:{_ADOPTION_MAGENTA};font-size:13px;font-weight:700;'
+        f'margin-top:6px;">{_esc(facts["word"])}</div>'
+        + count
+    )
+
+
 def render_watch_notification(
     kind: str, owner: str, repo: str,
     old_score: int | None, new_score: int | None,
@@ -39,6 +123,7 @@ def render_watch_notification(
     *,
     footer_html: str | None = None,
     page_url: str | None = None,
+    adoption: dict | None = None,
 ) -> tuple[str, str]:
     """Build (subject, html) for a watch email. ``kind`` is drop | improve | drift |
     skills (a live MCP server's skills changed) | answer (the answer got worse or the
@@ -54,8 +139,11 @@ def render_watch_notification(
 
     ``footer_html`` replaces the account footer ("Manage your watches"): a watch made
     by email, with no account, gets ``watch_email_footer`` (one-click unsubscribe and
-    the sender's postal address). ``page_url`` replaces the button's link."""
-    from src.trust_tiers import decision_for, headline
+    the sender's postal address). ``page_url`` replaces the button's link.
+
+    ``adoption`` is the tool's ``{count, unit, score_0_100}``: the score panel shows
+    the adoption score beside the trust score, or "Not measured yet" without it."""
+    from src.trust_tiers import decision_for, headline, verdict_phrase
     full = f"{owner}/{repo}"
     # Escaped once for the HTML: an MCP endpoint path can carry " < > &. The subject
     # is plain text and keeps the raw name.
@@ -87,12 +175,26 @@ def render_watch_notification(
 
     _d = decision or {}
     _dval = _d.get("decision") or (new_score if new_score is not None else 0)
-    phrase = headline(_dval, certified=bool(_d.get("certified")))
+    # The Certified mark only beside a Safe answer, as the badges show it (_Facts.cert).
+    certified = bool(_d.get("certified")) and decision_for(_dval).value == "safe"
+    phrase = headline(_dval, certified=certified)
     phrase_reason = str(_d.get("decision_reason") or "")
     phrase_color = decision_for(_dval).color
+    if certified:
+        # The site's rule (CertifiedBadge, web/src/rebrand/components/TrustMark.tsx):
+        # an earned mark shows the teal-to-fuchsia rosette IN PLACE of the trust bar,
+        # never a second "Certified" tag. Gmail strips SVG, so it is a static PNG of
+        # the rosette with its CERTIFIED ribbon (web/public/email/), and the trust
+        # score stays as text beside it. The visible answer line is the bare phrase;
+        # the subject and the inbox preview keep the " · Certified" text.
+        trust_bar = (
+            f'<img src="{_CERT_ROSETTE_URL}" width="44" height="47"'
+            ' alt="AgentAvow Certified" style="display:block;border:0;width:44px;'
+            'height:47px;" />')
     _od = old_decision or {}
-    old_phrase = (headline(_od.get("decision"), certified=bool(_od.get("certified")))
-                  if _od.get("decision") else "")
+    old_phrase = (headline(_od.get("decision"), certified=(
+        bool(_od.get("certified")) and decision_for(_od.get("decision")).value == "safe"))
+        if _od.get("decision") else "")
     answer_note = (f" The answer also changed: was <b>{_esc(old_phrase)}</b>, now"
                    f" <b>{_esc(phrase)}</b>." if old_phrase else "")
 
@@ -157,24 +259,26 @@ def render_watch_notification(
                    + ("lost its Certified mark" if lost_mark else "answer changed")
                    + f" · now {phrase}")
     else:  # drop
-        accent, tag = "#ef4444", "Score dropped"
+        accent, tag = "#ef4444", "Trust score dropped"
         title = f"{h_repo} got riskier"
         score_line = f"{old_score} → {new_score} · down {abs(delta)} pts"
         message = (
-            f"A tool you're watching dropped in score. <b style=\"color:#f1f5f9;\">{h_full}</b> "
-            f"fell from {old_score} to {new_score}/100 — review it before your agents keep "
-            f"connecting to it."
+            f"A tool you're watching dropped in trust score."
+            f" <b style=\"color:#f1f5f9;\">{h_full}</b> fell from {old_score} to"
+            f" {new_score}/100 — review it before your agents keep connecting to it."
         ) + answer_note
         cta_label, subject = (
-            "See the report", f"AgentAvow alert · {repo} score dropped · now {phrase}")
+            "See the report", f"AgentAvow alert · {repo} trust score dropped · now {phrase}")
 
     html = _load_template(
         "watch_notification.html",
         _raw={
             "accent": accent, "badge_color": badge_color, "grade": grade,
             "trust_bar": trust_bar, "tier_word": _esc(tier_word),
+            "adoption_cell": _adoption_cell(adoption),
             "tag": tag, "headline": title, "repo": h_full,
             "phrase": _esc(phrase), "phrase_reason": _esc(phrase_reason),
+            "phrase_main": _esc(verdict_phrase(_dval)),
             "phrase_color": phrase_color,
             "new_score": str(new_score if new_score is not None else "—"),
             "score_line": score_line, "message": message,

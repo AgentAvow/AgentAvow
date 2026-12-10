@@ -276,6 +276,46 @@ def render_confirm_email(tool: str, confirm_url: str, digest: bool) -> str:
     )
 
 
+async def watch_adoption(surface: str, owner: str, repo: str) -> dict | None:
+    """The watched tool's adoption ``{count, unit, score_0_100}`` for its alert email,
+    or None when it has none. The catalog's stored reading first (a database read;
+    ``community_scans`` keys a tool the way ``tool_watches`` does), else the same live
+    summary the badges read, with a short timeout. Fail-open: an email never waits on
+    or fails over adoption.
+
+    The stored read runs in its own short session, never the caller's: a failed
+    statement would leave the caller's transaction aborted (the re-scan loop then
+    can't write the watch's new baseline and re-alerts every pass), and the caller's
+    transaction would sit idle through the live lookup."""
+    import asyncio
+
+    from src import database
+    from src.models import CommunityScan
+
+    try:
+        async with database.async_session() as s:
+            row = (await s.execute(
+                select(CommunityScan.adoption_score, CommunityScan.adoption_count,
+                       CommunityScan.adoption_unit)
+                .where(CommunityScan.surface == surface, CommunityScan.owner == owner,
+                       CommunityScan.repo == repo)
+                .limit(1))).first()
+        if row is not None and (row[1] or row[0]):
+            return {"count": row[1], "unit": row[2], "score_0_100": row[0]}
+    except Exception:
+        logger.debug("stored adoption lookup failed for %s/%s", owner, repo)
+    try:
+        from src.api.public_scan_router import surface_adoption_summary
+
+        score, count, unit = await asyncio.wait_for(
+            surface_adoption_summary(surface, owner, repo), timeout=5.0)
+        if count or score:
+            return {"count": count, "unit": unit, "score_0_100": score}
+    except Exception:
+        logger.debug("live adoption lookup failed for %s/%s", owner, repo)
+    return None
+
+
 async def send_email_watch_alert(
     db: AsyncSession, w: ToolWatch, kind: str,
     old_score: int | None, new_score: int | None,
@@ -284,7 +324,8 @@ async def send_email_watch_alert(
     """Email one alert (``render_watch_notification`` ``kind``) to the address behind
     a watch made by email, with the one-click unsubscribe link and headers. False when
     the watch has no confirmed email watch (never sends to an unconfirmed address:
-    there is no row for one)."""
+    there is no row for one). The adoption score beside the trust score is looked up
+    here (``watch_adoption``)."""
     ew = await db.get(EmailWatch, w.email_watch_id) if w.email_watch_id else None
     if ew is None:
         return False
@@ -297,6 +338,7 @@ async def send_email_watch_alert(
         footer_html=watch_email_footer(
             tool_label(surface, w.owner, w.repo), unsubscribe_url(ew.unsubscribe_token)),
         page_url=tool_page_url(surface, w.owner, w.repo),
+        adoption=await watch_adoption(surface, w.owner, w.repo),
     )
     return await send_email(ew.email, subj, body, private=True,
                             headers=unsubscribe_headers(ew.unsubscribe_token))
@@ -416,8 +458,8 @@ async def confirm_page(token: str = Query(..., max_length=4096)):
     _, (surface, owner, repo) = read
     return _page(
         "Start watching this tool?",
-        "We'll re-check it every day and email you if its answer gets worse, its score "
-        "drops, or its tool definitions change.",
+        "We'll re-check it every day and email you if its answer gets worse, its trust "
+        "score drops, or its tool definitions change.",
         tool=tool_label(surface, owner, repo),
         action=_route("confirm", token), button="Start watching")
 
