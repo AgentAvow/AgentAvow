@@ -223,8 +223,8 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   a checkout of this repo or the plugin's own install folder. Since 0.1.61 a `~`
   inside a folder name (like macOS iCloud's `com~apple~CloudDocs`) no longer counts
   as your home folder. Since 0.1.63 the plugin's own slash commands
-  (`/agentavow:quiet` and the like: the name followed by `:`) no longer count as a path
-  to the folder, so a script or note that mentions them doesn't ask.
+  (`/agentavow:quiet` and the like, written as a word of their own) no longer count as
+  a path to the folder, so a script or note that mentions them doesn't ask.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
