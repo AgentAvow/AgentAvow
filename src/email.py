@@ -36,6 +36,9 @@ def render_watch_notification(
     old_score: int | None, new_score: int | None,
     decision: dict | None = None,
     old_decision: dict | None = None,
+    *,
+    footer_html: str | None = None,
+    page_url: str | None = None,
 ) -> tuple[str, str]:
     """Build (subject, html) for a watch email. ``kind`` is drop | improve | drift |
     skills (a live MCP server's skills changed) | answer (the answer got worse or the
@@ -47,7 +50,11 @@ def render_watch_notification(
     ``decision`` is the watch's three-phrase decision ({decision, decision_reason,
     certified}); the email leads with it ("Review before you connect · one high
     finding: …"), the trust number and bar sit underneath. Absent → decided from the
-    new score alone."""
+    new score alone.
+
+    ``footer_html`` replaces the account footer ("Manage your watches"): a watch made
+    by email, with no account, gets ``watch_email_footer`` (one-click unsubscribe and
+    the sender's postal address). ``page_url`` replaces the button's link."""
     from src.trust_tiers import decision_for, headline
     full = f"{owner}/{repo}"
     base = settings.base_url.rstrip("/")
@@ -169,11 +176,45 @@ def render_watch_notification(
             "new_score": str(new_score if new_score is not None else "—"),
             "score_line": score_line, "message": message,
             "cta_label": cta_label,
-            "cta_url": f"{base}/check/{owner}/{repo}",
-            "watches_url": f"{base}/account",
+            "cta_url": page_url or f"{base}/check/{owner}/{repo}",
+            "footer": footer_html if footer_html is not None else _account_watch_footer(
+                full, f"{base}/account"),
         },
     )
     return subject, html
+
+
+_FOOTER_P = 'style="color:#63728f;font-size:12px;line-height:1.5;margin:0;"'
+_FOOTER_A = 'style="color:#2dd4bf;text-decoration:none;"'
+
+
+def _account_watch_footer(repo: str, watches_url: str) -> str:
+    return (
+        f"<p {_FOOTER_P}>You're getting this because you watch"
+        f' <span style="color:#93a1c0;">{_esc(repo)}</span> on AgentAvow &mdash; we'
+        f" re-scan it and tell you when it changes."
+        f' <a href="{_esc(watches_url)}" {_FOOTER_A}>Manage your watches</a>.</p>'
+    )
+
+
+def postal_address_line() -> str:
+    """The sender's postal address as a footer line, or "" when none is set."""
+    addr = (settings.email_postal_address or "").strip()
+    if not addr:
+        return ""
+    return ('<p style="color:#63728f;font-size:12px;line-height:1.5;margin:8px 0 0;">'
+            f"AgentAvow · {_esc(addr)}</p>")
+
+
+def watch_email_footer(what: str, unsubscribe_url: str) -> str:
+    """Footer of an email sent to a watch made by email, with no account: why it came,
+    the one-click unsubscribe link, and the sender's postal address."""
+    return (
+        f"<p {_FOOTER_P}>You're getting this because you asked AgentAvow to email you"
+        f" about <span style=\"color:#93a1c0;\">{_esc(what)}</span>."
+        f' <a href="{_esc(unsubscribe_url)}" {_FOOTER_A}>Unsubscribe</a>'
+        f" (one click, no sign-in).</p>" + postal_address_line()
+    )
 
 
 def _load_template(
@@ -203,10 +244,19 @@ def _load_template(
 
 async def _send_via_resend(
     to: str, subject: str, html_body: str, *, private: bool = False,
+    headers: dict[str, str] | None = None,
 ) -> bool:
-    """Send email via Resend API."""
+    """Send email via Resend API. ``headers``: extra message headers."""
     import httpx
 
+    payload: dict = {
+        "from": settings.from_email,
+        "to": [to],
+        "subject": subject,
+        "html": html_body,
+    }
+    if headers:
+        payload["headers"] = dict(headers)
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.post(
@@ -215,12 +265,7 @@ async def _send_via_resend(
                     "Authorization": f"Bearer {settings.resend_api_key}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "from": settings.from_email,
-                    "to": [to],
-                    "subject": subject,
-                    "html": html_body,
-                },
+                json=payload,
             )
             if resp.status_code in (200, 201):
                 logger.info(
@@ -245,8 +290,9 @@ async def _send_via_resend(
 
 async def _send_via_smtp(
     to: str, subject: str, html_body: str, *, private: bool = False,
+    headers: dict[str, str] | None = None,
 ) -> bool:
-    """Send email via SMTP."""
+    """Send email via SMTP. ``headers``: extra message headers."""
     import aiosmtplib
 
     try:
@@ -254,6 +300,8 @@ async def _send_via_smtp(
         msg["From"] = settings.from_email
         msg["To"] = to
         msg["Subject"] = subject
+        for name, value in (headers or {}).items():
+            msg[name] = value
         msg.attach(MIMEText(html_body, "html"))
 
         await aiosmtplib.send(
@@ -278,7 +326,10 @@ async def _send_via_smtp(
         return False
 
 
-async def send_email(to: str, subject: str, html_body: str, *, private: bool = False) -> bool:
+async def send_email(
+    to: str, subject: str, html_body: str, *, private: bool = False,
+    headers: dict[str, str] | None = None,
+) -> bool:
     """Send an email with rate limiting, retry, and overflow queuing.
 
     Delegates to :func:`src.email_queue.send_email_rated` which enforces a
@@ -288,11 +339,14 @@ async def send_email(to: str, subject: str, html_body: str, *, private: bool = F
     ``private``: the address must not reach the logs (see
     :func:`src.email_queue.recipient_for_log`).
 
+    ``headers``: extra message headers, e.g. List-Unsubscribe on watch emails.
+
     Returns True on success (or queued), False on failure after retries.
     """
-    from src.email_queue import send_email_rated
+    from src.email_queue import _headers_kw, send_email_rated
 
-    return await send_email_rated(to, subject, html_body, private=private)
+    return await send_email_rated(
+        to, subject, html_body, private=private, **_headers_kw(headers))
 
 
 async def send_verification_email(to: str, token: str) -> bool:

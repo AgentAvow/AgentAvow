@@ -617,6 +617,19 @@ class Settings(BaseSettings):
     send_setup_per_ip_per_day: int = 10
     send_setup_per_address_per_day: int = 2
 
+    # "Watch this tool" by email, no account (POST /api/v1/public/watch-email,
+    # src/api/watch_email_router.py): double opt-in. The confirm link expires after
+    # watch_email_confirm_ttl_hours. Limits key on the client IP and a keyed hash of the
+    # address, as send-setup's do. False = the endpoints answer 404.
+    watch_email_enabled: bool = True
+    watch_email_confirm_ttl_hours: int = 48
+    watch_email_per_ip_per_hour: int = 5
+    watch_email_per_ip_per_day: int = 20
+    watch_email_per_address_per_day: int = 5
+    # The sender's postal address, shown in the footer of watch and digest emails (the
+    # anti-spam laws ask for one in emails sent to a list). Empty = the line is left out.
+    email_postal_address: str = ""
+
     # Error tracking
     sentry_dsn: str | None = None
 
@@ -655,6 +668,8 @@ class Settings(BaseSettings):
     @field_validator(
         "send_setup_per_ip_per_hour", "send_setup_per_ip_per_day",
         "send_setup_per_address_per_day",
+        "watch_email_per_ip_per_hour", "watch_email_per_ip_per_day",
+        "watch_email_per_address_per_day", "watch_email_confirm_ttl_hours",
     )
     @classmethod
     def _check_send_setup_limit(cls, v: int) -> int:

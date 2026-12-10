@@ -2434,11 +2434,21 @@ class ToolWatch(Base):
     __tablename__ = "tool_watches"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # The account that watches. NULL only for a watch made by email without an account
+    # (email_watch_id set instead; exactly one of the two, ck_tool_watch_owner).
     watcher_id = Column(
         UUID(as_uuid=True),
         ForeignKey("entities.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
+    )
+    # "Watch this tool" by email (src/api/watch_email_router.py): the confirmed email
+    # watch this row re-scans for. Deleting the email watch (unsubscribe) deletes this.
+    email_watch_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("email_watches.id", ondelete="CASCADE"),
+        nullable=True,
+        unique=True,
     )
     # Multi-surface: 'github' (owner/repo) · 'npm'/'pypi' (repo = package name) ·
     # 'mcp' (repo = endpoint URL) · 'openclaw' (owner/repo skill). Default github
@@ -2479,6 +2489,34 @@ class ToolWatch(Base):
         # surface is part of the key: the same owner/repo can be watched both as a
         # github repo and as an openclaw skill (they share coordinates).
         UniqueConstraint("watcher_id", "surface", "owner", "repo", name="uq_tool_watch_target"),
+        CheckConstraint(
+            "(watcher_id IS NULL) <> (email_watch_id IS NULL)", name="ck_tool_watch_owner",
+        ),
+    )
+
+
+class EmailWatch(Base):
+    """A confirmed "watch this tool" by email, with no account (double opt-in through
+    src/api/watch_email_router.py). Nothing is stored before the confirm link is
+    clicked: the request's details travel inside the encrypted, expiring confirm token.
+    Unsubscribing deletes the row (and its tool_watches row, by cascade).
+
+    Holds only what sending needs: the address, the tool, whether the monthly digest was
+    asked for, and the random token in every email's one-click unsubscribe link."""
+
+    __tablename__ = "email_watches"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email = Column(String(254), nullable=False, index=True)  # stored lower-cased
+    surface = Column(String(16), nullable=False)
+    owner = Column(String(255), nullable=False)
+    repo = Column(String(512), nullable=False)
+    digest = Column(Boolean, nullable=False, default=False, server_default="false")
+    unsubscribe_token = Column(String(64), nullable=False, unique=True)
+    confirmed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("email", "surface", "owner", "repo", name="uq_email_watch_target"),
     )
 
 

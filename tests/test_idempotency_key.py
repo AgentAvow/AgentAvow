@@ -342,6 +342,7 @@ def test_excluded_paths(path):
     "/api/v1/watches", "/api/v1/account/claims", "/api/v1/account/claims/1/verify",
     "/api/v1/account/alert-webhook/test", "/api/v1/webhooks/w1",
     "/api/v1/account/github-app/claim-repo", "/api/v1/public/send-setup",
+    "/api/v1/public/watch-email",
 ])
 def test_covered_paths(path):
     assert is_covered("POST", path) and is_covered("PATCH", path)

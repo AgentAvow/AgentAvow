@@ -665,6 +665,27 @@ async def _clean_db_once(request):
         await conn.execute(text(
             "ALTER TABLE tool_watches ADD COLUMN IF NOT EXISTS last_certified BOOLEAN"
         ))
+        # Watch by email, no account (migration t36)
+        await conn.execute(text(
+            "CREATE TABLE IF NOT EXISTS email_watches ("
+            "  id UUID PRIMARY KEY,"
+            "  email VARCHAR(254) NOT NULL,"
+            "  surface VARCHAR(16) NOT NULL,"
+            "  owner VARCHAR(255) NOT NULL,"
+            "  repo VARCHAR(512) NOT NULL,"
+            "  digest BOOLEAN NOT NULL DEFAULT false,"
+            "  unsubscribe_token VARCHAR(64) NOT NULL UNIQUE,"
+            "  confirmed_at TIMESTAMPTZ NOT NULL DEFAULT now(),"
+            "  CONSTRAINT uq_email_watch_target UNIQUE (email, surface, owner, repo)"
+            ")"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE tool_watches ADD COLUMN IF NOT EXISTS email_watch_id UUID "
+            "UNIQUE REFERENCES email_watches(id) ON DELETE CASCADE"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE tool_watches ALTER COLUMN watcher_id DROP NOT NULL"
+        ))
         await conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_webhooks_active "
             "ON webhook_subscriptions (is_active)"
