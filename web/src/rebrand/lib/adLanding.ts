@@ -59,7 +59,7 @@ export function setupUrl(search: string, page = '/claude-code'): string {
 }
 
 /** The /codex page's link. No email option sits beside it (the emailed setup carries the
- * Claude Code lines), so the button reads "Share the link". */
+ * Claude Code lines), so the button reads "Get the link". */
 export const CODEX_SETUP: SetupTarget = {
   page: '/codex',
   title: 'AgentAvow for Codex',

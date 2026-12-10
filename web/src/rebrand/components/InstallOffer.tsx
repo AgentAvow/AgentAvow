@@ -77,7 +77,7 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
   onCopied?: () => void
   onSelectionCopy?: () => void
   app?: PluginApp
-  /** Phones: show "Email me the setup" / "Share the link" here. The /claude-code and
+  /** Phones: show "Email me the setup" / "Get the link" here. The /claude-code and
    * /codex heroes pass false: those buttons already sit in the hero, so the offer
    * only points at them. Result pages keep the default. */
   phoneSetup?: boolean
@@ -117,7 +117,7 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
               <ShareSetupLink search={search} target={CODEX_SETUP} placement={placement} />
             </>
           ) : (
-            <p className="mt-1 text-[14px] text-text-muted">It installs on your computer. Send yourself this page with &ldquo;Share the link&rdquo; below.</p>
+            <p className="mt-1 text-[14px] text-text-muted">It installs on your computer. Send yourself this page with &ldquo;Get the link&rdquo; below.</p>
           )}
           <p className="mt-2.5 text-[13px] text-text-muted">Use ChatGPT or Claude Code? {other}</p>
         </div>

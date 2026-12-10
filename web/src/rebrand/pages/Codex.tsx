@@ -29,7 +29,7 @@ import { CHATGPT_LISTING, trackListing } from '../lib/listings'
  * Phones (below md, by CSS only): the plugin installs on a computer, so the check box
  * comes right under the H1, then the button to add the app from OpenAI's plugin
  * directory (it works in ChatGPT and in Codex, so it's the one real step on a phone),
- * then "Share the link" (to this page), then the lines for later. "Email me the setup"
+ * then "Get the link" (to this page), then the lines for later. "Email me the setup"
  * stays on /claude-code: that email carries the Claude Code lines.
  *
  * Links are full page loads, like /claude-code's.
