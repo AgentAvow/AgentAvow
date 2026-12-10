@@ -1347,3 +1347,34 @@ def test_relative_and_absolute_copy_sources_still_match_each_other():
     mod = _load()
     assert mod._runs_written({"/tmp/w/s.sh"}, "cd /tmp/w && cp s.sh /opt/x.sh && sh /opt/x.sh")
     assert mod._runs_written({"s.sh"}, "cp /tmp/w/s.sh /opt/x.sh ; sh /opt/x.sh")
+
+
+# ── 0.1.60: the own-file check stays fast on very long paths ──────────────────────
+
+def test_the_own_file_glob_check_stays_fast_on_very_long_paths():
+    import time
+    mod = _load()
+    deep = "/".join(["d"] * 5000)
+    command = " ; ".join(f"cp x{i} /{deep}/f{i}" for i in range(40))
+    command += " ; ls ~/.cache/agentavow"
+    started = time.monotonic()
+    assert not mod._glob_matches_own_file(command)
+    assert time.monotonic() - started < 2
+
+
+def test_a_glob_part_longer_than_any_file_name_counts_as_an_own_file():
+    mod = _load()
+    assert mod._glob_matches_own_file("rm ~/.cache/agentavow/" + "x" * 300 + "*")
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("rm ~/.cache/agentavow/allow*", True),
+    ("cat ~/.cache/agentavow/sc*", True),
+    ("ls ~/.cache/agentavow/a*d-s*", True),
+    ("ls ~/.cache/agentavow/*.log", False),
+    ("X=~/.cache/agentavow/allow* true", True),
+    ("ls ~/.cache/agentavow/", False),
+])
+def test_the_own_file_glob_check_answers_as_before(command, expected):
+    mod = _load()
+    assert mod._glob_matches_own_file(command) is expected
