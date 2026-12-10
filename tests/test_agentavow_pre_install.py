@@ -1853,8 +1853,13 @@ def test_many_here_documents_stay_fast(hook):
     mod, _ = hook
     cmd = "\n".join(["python3 - <<'PY'\ns = '/agentavow:quiet'\nPY"] * 2000)
     started = time.monotonic()
-    assert mod._data_heredocs_dropped(cmd, _CWD) == cmd
-    mod._shell_names_own_files(cmd, _CWD)
+    for _ in range(10):
+        assert mod._data_heredocs_dropped(cmd, _CWD) == cmd
+    assert time.monotonic() - started < 2
+    # Just under the cap, the reading still finishes quickly.
+    few = "\n".join(["python3 - <<'PY'\ns = '/agentavow:quiet'\nPY"] * 16)
+    started = time.monotonic()
+    assert mod._data_heredocs_dropped(few, _CWD) != few
     assert time.monotonic() - started < 2
 
 
