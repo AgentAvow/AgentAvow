@@ -1264,6 +1264,9 @@ _TRAFFIC_INT_COLUMNS = (
     "cc_machines_plugin", "checked_machines_plugin",
     "d7w_cohort", "d7w_returned", "returning_machines", "returning_machines_excl_cloud",
     "codex_plugin_machines", "codex_plugin_reqs", "codex_checked_machines_7d",
+    "d1_cohort_plugin", "d1_returned_plugin", "d1_cohort_connector", "d1_returned_connector",
+    "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
+    "d7w_returned_connector",
 )
 _TRAFFIC_NOTES = [
     "checked_machines_7d and cc_machines_7d are rolling 7-day counts of distinct machines, "
@@ -1278,6 +1281,15 @@ _TRAFFIC_NOTES = [
     "this day, not only on this day. returning_machines = this day's machines, owner "
     "excluded, first seen on an earlier day; _excl_cloud also drops machines seen on a "
     "cloud entrypoint in the last 30 days. From 2026-11-17.",
+    "d1_cohort_plugin / d1_cohort_connector and d7w_cohort_plugin / d7w_cohort_connector "
+    "split the d1 and d7w cohorts by whether any plugin signal came from that address on "
+    "or before the day it was first seen: a hook check, the plugin's own connector "
+    "(POST /mcp?via=plugin) or its once-a-day active request (plugin) or none of them "
+    "(connector only: no plugin signal from that address by its first day). The matching "
+    "*_returned_* columns use the same return test, so each pair sums to the unsplit "
+    "column. A plugin on a version older than 0.1.37 (no ?via=plugin) and 0.1.41 (no "
+    "active request) whose check was answered from its cache can still read as connector "
+    "only. From 2026-12-10; empty (null) on earlier days, never 0.",
     "codex_plugin_machines / codex_plugin_reqs = distinct machines and requests, owner "
     "excluded, where the plugin's session-start or install-time hook ran in Codex (plugin "
     "0.1.44+ tags its User-Agent '(plugin; codex)'); codex_checked_machines_7d = the same "
@@ -1404,7 +1416,8 @@ async def traffic_metrics(
                     "checked_machines", "checked_machines_excl_owner", "preinstall_machines",
                     "preinstall_reqs", "cc_machines_7d", "checked_machines_7d",
                     "d7_cohort", "d7_returned", "d7w_cohort", "d7w_returned",
-                    "returning_machines", "gate_machines", "tool_gate_machines",
+                    "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
+                    "d7w_returned_connector", "returning_machines", "gate_machines", "tool_gate_machines",
                     "a2a_card_fetches", "codex_plugin_machines", "codex_plugin_reqs",
                     "codex_checked_machines_7d")
     }
