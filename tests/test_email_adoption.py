@@ -128,9 +128,20 @@ class _Res:
         return self._row
 
 
-class _DB:
+class _Session:
+    """Stands in for ``src.database.async_session()``: the stored read's own session."""
+
     def __init__(self, row=None, fail=False):
         self.row, self.fail = row, fail
+
+    def __call__(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
 
     async def execute(self, _q):
         if self.fail:
@@ -140,19 +151,21 @@ class _DB:
 
 @pytest.mark.asyncio
 async def test_watch_adoption_reads_the_stored_row_first(monkeypatch):
+    from src import database
     from src.api import public_scan_router, watch_email_router
 
     async def _live(*_a):  # must not be reached
         raise AssertionError("live lookup used")
 
     monkeypatch.setattr(public_scan_router, "surface_adoption_summary", _live)
-    got = await watch_email_router.watch_adoption(
-        _DB((55, 40881, "stars")), "github", "o", "r")
+    monkeypatch.setattr(database, "async_session", _Session((55, 40881, "stars")))
+    got = await watch_email_router.watch_adoption("github", "o", "r")
     assert got == {"count": 40881, "unit": "stars", "score_0_100": 55}
 
 
 @pytest.mark.asyncio
 async def test_watch_adoption_falls_back_to_live_and_fails_open(monkeypatch):
+    from src import database
     from src.api import public_scan_router, watch_email_router
 
     async def _live(surface, owner, repo):
@@ -160,17 +173,59 @@ async def test_watch_adoption_falls_back_to_live_and_fails_open(monkeypatch):
         return 12, 838, "downloads/wk"
 
     monkeypatch.setattr(public_scan_router, "surface_adoption_summary", _live)
-    got = await watch_email_router.watch_adoption(_DB(fail=True), "npm", "npm", "pkg")
+    monkeypatch.setattr(database, "async_session", _Session(fail=True))
+    got = await watch_email_router.watch_adoption("npm", "npm", "pkg")
     assert got == {"count": 838, "unit": "downloads/wk", "score_0_100": 12}
 
     async def _none(*_a):
         return None, None, None
 
     monkeypatch.setattr(public_scan_router, "surface_adoption_summary", _none)
-    assert await watch_email_router.watch_adoption(_DB(), "mcp", "mcp", "https://x") is None
+    monkeypatch.setattr(database, "async_session", _Session())
+    assert await watch_email_router.watch_adoption("mcp", "mcp", "https://x") is None
 
     async def _boom(*_a):
         raise RuntimeError("registry down")
 
     monkeypatch.setattr(public_scan_router, "surface_adoption_summary", _boom)
-    assert await watch_email_router.watch_adoption(_DB(), "github", "o", "r") is None
+    assert await watch_email_router.watch_adoption("github", "o", "r") is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stored_read_leaves_the_callers_transaction_usable(db, monkeypatch):
+    """The re-scan loop writes the watch's new baseline on its own session after the
+    email. A stored-adoption read that fails in Postgres must not abort that
+    transaction, or the baseline is never written and the watch re-alerts every pass."""
+    from sqlalchemy import text
+
+    from src import database
+    from src.api import public_scan_router, watch_email_router
+
+    real_factory = database.async_session
+
+    class _FailingRead:
+        """A real session whose read fails in Postgres (division by zero)."""
+
+        def __call__(self):
+            return self
+
+        async def __aenter__(self):
+            self.s = real_factory()
+            await self.s.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc):
+            return await self.s.__aexit__(*exc)
+
+        async def execute(self, _q):
+            return await self.s.execute(text("SELECT 1/0"))
+
+    async def _none(*_a):
+        return None, None, None
+
+    monkeypatch.setattr(database, "async_session", _FailingRead())
+    monkeypatch.setattr(public_scan_router, "surface_adoption_summary", _none)
+    await db.execute(text("SELECT 1"))  # the caller's transaction is open
+    assert await watch_email_router.watch_adoption("github", "o", "r") is None
+    assert (await db.execute(text("SELECT 2"))).scalar() == 2
+    await db.commit()

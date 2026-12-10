@@ -192,8 +192,9 @@ def render_watch_notification(
             ' alt="AgentAvow Certified" style="display:block;border:0;width:44px;'
             'height:47px;" />')
     _od = old_decision or {}
-    old_phrase = (headline(_od.get("decision"), certified=bool(_od.get("certified")))
-                  if _od.get("decision") else "")
+    old_phrase = (headline(_od.get("decision"), certified=(
+        bool(_od.get("certified")) and decision_for(_od.get("decision")).value == "safe"))
+        if _od.get("decision") else "")
     answer_note = (f" The answer also changed: was <b>{_esc(old_phrase)}</b>, now"
                    f" <b>{_esc(phrase)}</b>." if old_phrase else "")
 
