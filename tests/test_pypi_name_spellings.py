@@ -336,3 +336,19 @@ async def test_drift_reads_the_pep503_timeline_under_any_spelling(client, db):
         r = await client.get(f"/api/v1/public/drift/pkg/pypi/{asked}")
         assert r.status_code == 200, (asked, r.text)
         assert len(r.json()["history"]) == 1
+
+
+def test_email_watches_of_different_people_are_never_merged():
+    """A watch by email has no watcher_id: grouping on watcher_id alone would put two
+    people's watches of the same project in one group and delete one of them."""
+    from scripts.merge_pypi_spellings import rename_plan
+
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    w = lambda repo, watcher, ew: SimpleNamespace(  # noqa: E731
+        id=uuid4(), repo=repo, watcher_id=watcher, email_watch_id=ew, created_at=now)
+    one, two = w("Foo_Bar", None, uuid4()), w("foo-bar", None, uuid4())
+    acct = uuid4()
+    a, b = w("Foo_Bar", acct, None), w("foo-bar", acct, None)
+    ren, drop = rename_plan([one, two, a, b], ("watcher_id", "email_watch_id"))
+    assert drop == [a]  # only the account's own duplicate
+    assert ren == [(one.id, "foo-bar")]

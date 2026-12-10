@@ -36,6 +36,9 @@ def render_watch_notification(
     old_score: int | None, new_score: int | None,
     decision: dict | None = None,
     old_decision: dict | None = None,
+    *,
+    footer_html: str | None = None,
+    page_url: str | None = None,
 ) -> tuple[str, str]:
     """Build (subject, html) for a watch email. ``kind`` is drop | improve | drift |
     skills (a live MCP server's skills changed) | answer (the answer got worse or the
@@ -47,9 +50,16 @@ def render_watch_notification(
     ``decision`` is the watch's three-phrase decision ({decision, decision_reason,
     certified}); the email leads with it ("Review before you connect · one high
     finding: …"), the trust number and bar sit underneath. Absent → decided from the
-    new score alone."""
+    new score alone.
+
+    ``footer_html`` replaces the account footer ("Manage your watches"): a watch made
+    by email, with no account, gets ``watch_email_footer`` (one-click unsubscribe and
+    the sender's postal address). ``page_url`` replaces the button's link."""
     from src.trust_tiers import decision_for, headline
     full = f"{owner}/{repo}"
+    # Escaped once for the HTML: an MCP endpoint path can carry " < > &. The subject
+    # is plain text and keeps the raw name.
+    h_repo, h_full = _esc(repo), _esc(full)
     base = settings.base_url.rstrip("/")
     grade, badge_color = _grade_and_color(new_score)
     delta = (new_score - old_score) if (new_score is not None and old_score is not None) else 0
@@ -88,10 +98,10 @@ def render_watch_notification(
 
     if kind == "improve":
         accent, tag = "#22c55e", "Good news"
-        title = f"{repo} improved 🎉"
+        title = f"{h_repo} improved 🎉"
         score_line = f"{old_score} → {new_score} · up {abs(delta)} pts"
         message = (
-            f"A tool you're watching got safer. <b style=\"color:#f1f5f9;\">{full}</b> "
+            f"A tool you're watching got safer. <b style=\"color:#f1f5f9;\">{h_full}</b> "
             f"rose from {old_score} to {new_score}/100 on its latest re-scan — worth a look "
             f"at what changed."
         ) + answer_note
@@ -99,10 +109,10 @@ def render_watch_notification(
             "See what improved", f"AgentAvow · {repo} improved 🎉 · now {phrase}")
     elif kind == "drift":
         accent, tag = "#f59e0b", "Definition changed"
-        title = f"{repo}'s signed definition changed"
+        title = f"{h_repo}'s signed definition changed"
         score_line = "tool definition changed"
         message = (
-            f"The signed tool definition for <b style=\"color:#f1f5f9;\">{full}</b> changed "
+            f"The signed tool definition for <b style=\"color:#f1f5f9;\">{h_full}</b> changed "
             f"since your last check — the kind of silent update a rug-pull hides behind. "
             f"Review what moved before your agents keep using it."
         ) + answer_note
@@ -111,10 +121,10 @@ def render_watch_notification(
             f"AgentAvow alert · {repo} definition changed · now {phrase}")
     elif kind == "skills":
         accent, tag = "#f59e0b", "Skills changed"
-        title = f"{_esc(repo)}'s skills changed"
+        title = f"{h_repo}'s skills changed"
         score_line = "skills changed"
         message = (
-            f"The skills <b style=\"color:#f1f5f9;\">{_esc(full)}</b> ships to agents"
+            f"The skills <b style=\"color:#f1f5f9;\">{h_full}</b> ships to agents"
             f" changed since your last check: a skill was added, removed or edited. A"
             f" skill tells an agent what to do, so review what moved before your agents"
             f" keep using it."
@@ -130,12 +140,12 @@ def render_watch_notification(
         accent = "#22c55e" if good else "#ef4444"
         tag = ("Good news" if good
                else "Certified mark removed" if lost_mark else "Answer changed")
-        title = (f"{_esc(repo)} improved 🎉" if good
-                 else f"{_esc(repo)} lost its Certified mark" if lost_mark
-                 else f"{_esc(repo)} got riskier")
+        title = (f"{h_repo} improved 🎉" if good
+                 else f"{h_repo} lost its Certified mark" if lost_mark
+                 else f"{h_repo} got riskier")
         score_line = (f"was {_esc(old_phrase)}" if old_phrase else "answer changed")
         message = (
-            f"The answer for <b style=\"color:#f1f5f9;\">{_esc(full)}</b> changed on its"
+            f"The answer for <b style=\"color:#f1f5f9;\">{h_full}</b> changed on its"
             f" latest re-scan: was <b>{_esc(old_phrase or 'unknown')}</b>, now"
             f" <b>{_esc(phrase)}</b>."
             + (" Worth a look at what changed." if good
@@ -148,10 +158,10 @@ def render_watch_notification(
                    + f" · now {phrase}")
     else:  # drop
         accent, tag = "#ef4444", "Score dropped"
-        title = f"{repo} got riskier"
+        title = f"{h_repo} got riskier"
         score_line = f"{old_score} → {new_score} · down {abs(delta)} pts"
         message = (
-            f"A tool you're watching dropped in score. <b style=\"color:#f1f5f9;\">{full}</b> "
+            f"A tool you're watching dropped in score. <b style=\"color:#f1f5f9;\">{h_full}</b> "
             f"fell from {old_score} to {new_score}/100 — review it before your agents keep "
             f"connecting to it."
         ) + answer_note
@@ -163,17 +173,51 @@ def render_watch_notification(
         _raw={
             "accent": accent, "badge_color": badge_color, "grade": grade,
             "trust_bar": trust_bar, "tier_word": _esc(tier_word),
-            "tag": tag, "headline": title, "repo": full,
+            "tag": tag, "headline": title, "repo": h_full,
             "phrase": _esc(phrase), "phrase_reason": _esc(phrase_reason),
             "phrase_color": phrase_color,
             "new_score": str(new_score if new_score is not None else "—"),
             "score_line": score_line, "message": message,
             "cta_label": cta_label,
-            "cta_url": f"{base}/check/{owner}/{repo}",
-            "watches_url": f"{base}/account",
+            "cta_url": _esc(page_url or f"{base}/check/{owner}/{repo}"),
+            "footer": footer_html if footer_html is not None else _account_watch_footer(
+                full, f"{base}/account"),
         },
     )
     return subject, html
+
+
+_FOOTER_P = 'style="color:#63728f;font-size:12px;line-height:1.5;margin:0;"'
+_FOOTER_A = 'style="color:#2dd4bf;text-decoration:none;"'
+
+
+def _account_watch_footer(repo: str, watches_url: str) -> str:
+    return (
+        f"<p {_FOOTER_P}>You're getting this because you watch"
+        f' <span style="color:#93a1c0;">{_esc(repo)}</span> on AgentAvow &mdash; we'
+        f" re-scan it and tell you when it changes."
+        f' <a href="{_esc(watches_url)}" {_FOOTER_A}>Manage your watches</a>.</p>'
+    )
+
+
+def postal_address_line() -> str:
+    """The sender's postal address as a footer line, or "" when none is set."""
+    addr = (settings.email_postal_address or "").strip()
+    if not addr:
+        return ""
+    return ('<p style="color:#63728f;font-size:12px;line-height:1.5;margin:8px 0 0;">'
+            f"AgentAvow · {_esc(addr)}</p>")
+
+
+def watch_email_footer(what: str, unsubscribe_url: str) -> str:
+    """Footer of an email sent to a watch made by email, with no account: why it came,
+    the one-click unsubscribe link, and the sender's postal address."""
+    return (
+        f"<p {_FOOTER_P}>You're getting this because you asked AgentAvow to email you"
+        f" about <span style=\"color:#93a1c0;\">{_esc(what)}</span>."
+        f' <a href="{_esc(unsubscribe_url)}" {_FOOTER_A}>Unsubscribe</a>'
+        f" (no sign-in).</p>" + postal_address_line()
+    )
 
 
 def _load_template(
@@ -203,10 +247,19 @@ def _load_template(
 
 async def _send_via_resend(
     to: str, subject: str, html_body: str, *, private: bool = False,
+    headers: dict[str, str] | None = None,
 ) -> bool:
-    """Send email via Resend API."""
+    """Send email via Resend API. ``headers``: extra message headers."""
     import httpx
 
+    payload: dict = {
+        "from": settings.from_email,
+        "to": [to],
+        "subject": subject,
+        "html": html_body,
+    }
+    if headers:
+        payload["headers"] = dict(headers)
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.post(
@@ -215,12 +268,7 @@ async def _send_via_resend(
                     "Authorization": f"Bearer {settings.resend_api_key}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "from": settings.from_email,
-                    "to": [to],
-                    "subject": subject,
-                    "html": html_body,
-                },
+                json=payload,
             )
             if resp.status_code in (200, 201):
                 logger.info(
@@ -245,8 +293,9 @@ async def _send_via_resend(
 
 async def _send_via_smtp(
     to: str, subject: str, html_body: str, *, private: bool = False,
+    headers: dict[str, str] | None = None,
 ) -> bool:
-    """Send email via SMTP."""
+    """Send email via SMTP. ``headers``: extra message headers."""
     import aiosmtplib
 
     try:
@@ -254,6 +303,8 @@ async def _send_via_smtp(
         msg["From"] = settings.from_email
         msg["To"] = to
         msg["Subject"] = subject
+        for name, value in (headers or {}).items():
+            msg[name] = value
         msg.attach(MIMEText(html_body, "html"))
 
         await aiosmtplib.send(
@@ -278,7 +329,10 @@ async def _send_via_smtp(
         return False
 
 
-async def send_email(to: str, subject: str, html_body: str, *, private: bool = False) -> bool:
+async def send_email(
+    to: str, subject: str, html_body: str, *, private: bool = False,
+    headers: dict[str, str] | None = None,
+) -> bool:
     """Send an email with rate limiting, retry, and overflow queuing.
 
     Delegates to :func:`src.email_queue.send_email_rated` which enforces a
@@ -288,11 +342,14 @@ async def send_email(to: str, subject: str, html_body: str, *, private: bool = F
     ``private``: the address must not reach the logs (see
     :func:`src.email_queue.recipient_for_log`).
 
+    ``headers``: extra message headers, e.g. List-Unsubscribe on watch emails.
+
     Returns True on success (or queued), False on failure after retries.
     """
-    from src.email_queue import send_email_rated
+    from src.email_queue import _headers_kw, send_email_rated
 
-    return await send_email_rated(to, subject, html_body, private=private)
+    return await send_email_rated(
+        to, subject, html_body, private=private, **_headers_kw(headers))
 
 
 async def send_verification_email(to: str, token: str) -> bool:
