@@ -222,14 +222,9 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   something else, and a different folder that happens to be named AgentAvow, such as
   a checkout of this repo or the plugin's own install folder. Since 0.1.61 a `~`
   inside a folder name (like macOS iCloud's `com~apple~CloudDocs`) no longer counts
-  as your home folder. Since 0.1.63 a quoted here-document (`<<'EOF'`) fed to
-  `python3`, `node`, `ruby`, `perl`, `cat` or `tee` is read as a program or text, not
-  shell, so a `~/...` path and the word AgentAvow in it no longer ask. It is checked as
-  before when the text mentions a cache folder or names one of the files above; when it
-  is fed to, or later run by, a shell; when a program in it could run commands, change
-  folder, make links, list folders or look up your home folder; when the text is written
-  to a start-up file, dotfile or script; or when the command is too large or unusual to
-  read with certainty.
+  as your home folder. Since 0.1.63 the plugin's own slash commands
+  (`/agentavow:quiet` and the like: the name followed by `:`) no longer count as a path
+  to the folder, so a script or note that mentions them doesn't ask.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
