@@ -335,7 +335,7 @@ def test_snapshot_tells_codex_plugin_requests_apart(ua, codex):
 
 def _run_snapshot(snap, monkeypatch, tmp_path, rows, owner=frozenset(), day="2026-11-20"):
     for name in ("SEEN_PATH", "CHECKED_PATH", "FIRST_CHECKED_PATH", "CLOUD_PATH",
-                 "CODEX_CHECKED_PATH"):
+                 "CODEX_CHECKED_PATH", "FIRST_PLUGIN_PATH"):
         monkeypatch.setattr(snap, name, str(tmp_path / f"{name}.json"))
     monkeypatch.setattr(snap, "DATA", str(tmp_path))
     monkeypatch.setattr(snap, "_nginx_rows", lambda since_hours: rows)
@@ -409,7 +409,7 @@ def test_plugin_connector_split_columns_append_at_the_end():
         assert col in md._TRAFFIC_INT_COLUMNS, col
 
 
-def test_cohort_split_by_plugin_hook_on_the_first_day():
+def test_cohort_split_by_plugin_signal_on_the_first_day():
     snap = _snapshot_module()
     day = "2026-12-10"
     d7, d1 = "2026-12-03", "2026-12-09"
@@ -466,6 +466,58 @@ def test_snapshot_writes_the_split_from_the_first_checked_file(monkeypatch, tmp_
     assert (row["d1_cohort"], row["d1_returned"]) == (2, 1)
     for col in _SPLIT_COLUMNS:
         assert row[col] != "", col
+
+
+def _mcp(ip, day, path="/mcp"):
+    return {"time": f"{day}T10:00:00+00:00", "remote_addr": ip,
+            "http_user_agent": "claude-code/2.1.0 (cli)",
+            "request": f"POST {path} HTTP/1.1", "status": 200}
+
+
+@pytest.mark.parametrize("signal", ["via_plugin", "active_ping"])
+def test_ip_changed_plugin_user_with_a_cached_check_counts_as_plugin(monkeypatch, tmp_path,
+                                                                      signal):
+    """A long-time plugin user shows up on a new address. Its session-start check is
+    answered from the local cache, so no agentavow-precheck request is sent; the plugin's
+    own connector (?via=plugin) or its daily active request still marks it as plugin. A
+    hand-added connector on another new address stays connector only."""
+    snap = _snapshot_module()
+    d0 = "2026-12-09"
+    rows = [_mcp("10.0.0.5", d0), _mcp("10.0.0.6", d0)]  # .6: connector only
+    if signal == "via_plugin":
+        rows[0] = _mcp("10.0.0.5", d0, "/mcp?via=plugin")
+    else:
+        rows.append({"time": f"{d0}T10:00:01+00:00", "remote_addr": "10.0.0.5",
+                     "http_user_agent": "agentavow-active/0.1.59",
+                     "request": "POST /api/v1/public/plugin/active HTTP/1.1",
+                     "status": 204})
+    _run_snapshot(snap, monkeypatch, tmp_path, rows, day=d0)
+    row = _run_snapshot(snap, monkeypatch, tmp_path,
+                        [_mcp("10.0.0.5", "2026-12-10"), _mcp("10.0.0.6", "2026-12-10")],
+                        day="2026-12-10")
+    assert (row["d1_cohort_plugin"], row["d1_returned_plugin"]) == (1, 1)
+    assert (row["d1_cohort_connector"], row["d1_returned_connector"]) == (1, 1)
+    # No hook check was sent, so the old hook-only test would have missed it.
+    assert row["checked_machines"] == 0
+
+
+def test_first_plugin_file_is_seeded_from_first_checked(monkeypatch, tmp_path):
+    """On its first run the new file takes every machine the hook already checked, so a
+    cohort first seen before the deploy is split the same way as before."""
+    import json
+
+    snap = _snapshot_module()
+    first_checked = tmp_path / "FIRST_CHECKED_PATH.json"
+    seen = tmp_path / "SEEN_PATH.json"
+    h = snap.hashlib.sha256(b"test-salt|10.0.0.7").hexdigest()[:24]
+    first_checked.write_text(json.dumps({h: "2026-12-09"}))
+    seen.write_text(json.dumps({h: ["2026-12-09", "2026-12-09"]}))
+    row = _run_snapshot(snap, monkeypatch, tmp_path, [_mcp("10.0.0.7", "2026-12-10")],
+                        day="2026-12-10")
+    assert (row["d1_cohort_plugin"], row["d1_returned_plugin"]) == (1, 1)
+    assert row["d1_cohort_connector"] == 0
+    stored = json.loads((tmp_path / "FIRST_PLUGIN_PATH.json").read_text())
+    assert stored[h] == "2026-12-09"
 
 
 async def test_split_columns_are_null_on_older_rows(redis):

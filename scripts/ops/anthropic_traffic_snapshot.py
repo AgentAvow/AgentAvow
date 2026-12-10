@@ -40,6 +40,10 @@ SEEN_PATH = os.path.join(DATA, "anthropic-traffic-seen.json")
 CHECKED_PATH = os.path.join(DATA, "anthropic-traffic-checked.json")
 # {hash: first day the hook checked something on it}, kept 45 days (from 2026-11-12).
 FIRST_CHECKED_PATH = os.path.join(DATA, "anthropic-traffic-first-checked.json")
+# {hash: first day ANY plugin signal came from it}, kept 45 days (from 2026-12-10): a hook
+# check (as first_checked), the plugin's own connector (POST /mcp?via=plugin) or the
+# once-a-day active request (agentavow-active/). Seeded from first_checked on first run.
+FIRST_PLUGIN_PATH = os.path.join(DATA, "anthropic-traffic-first-plugin.json")
 # {hash: last day it connected from Anthropic's cloud (a remote* entrypoint)}, 30 days.
 CLOUD_PATH = os.path.join(DATA, "anthropic-traffic-cloud.json")
 # {hash: last day the plugin checked something on it from Codex}, 7 days (from 2026-11-18).
@@ -129,10 +133,11 @@ COLUMNS = [
     # the same day they are left OUT of the Claude Code hook/checked columns above
     # (hook_*, preinstall_*, checked_machines*), which before 0.1.44 had no Codex traffic.
     "codex_plugin_machines", "codex_plugin_reqs", "codex_checked_machines_7d",
-    # Added 2026-12-10. The d1 and d7w cohorts split by whether the plugin's hook ran at
-    # that address (anthropic-traffic-first-checked.json) on or before the day it was
-    # first seen: _plugin = it did, _connector = it did not (the connector alone, most
-    # often added by hand). Each pair sums to d1_cohort/d1_returned and
+    # Added 2026-12-10. The d1 and d7w cohorts split by whether any plugin signal came
+    # from that address (anthropic-traffic-first-plugin.json: a hook check, the plugin's
+    # connector POST /mcp?via=plugin, or the daily active request) on or before the day
+    # it was first seen: _plugin = one did, _connector = none did (no plugin signal seen
+    # from that address by its first day). Each pair sums to d1_cohort/d1_returned and
     # d7w_cohort/d7w_returned. Empty on earlier days.
     "d1_cohort_plugin", "d1_returned_plugin", "d1_cohort_connector", "d1_returned_connector",
     "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
@@ -349,13 +354,16 @@ def _reach_fields(seen: dict[str, list[str]], checked_last: dict[str, str],
     return fields
 
 
-def _cohort_split_fields(seen: dict[str, list[str]], first_checked: dict[str, str],
+def _cohort_split_fields(seen: dict[str, list[str]], first_plugin: dict[str, str],
                          today: set[str], day: str, owner: set[str]) -> dict:
     """The d1 and d7w cohorts of _reach_fields, split by plugin vs connector only.
 
-    A cohort machine counts as a plugin machine when the plugin's hook checked something
-    at that address on or before the day it was first seen (``first_checked[h] <= first``);
-    otherwise it is connector only. Deciding on the first day, not on any later day, keeps
+    A cohort machine counts as a plugin machine when any plugin signal came from that
+    address on or before the day it was first seen (``first_plugin[h] <= first``): a hook
+    check, the plugin's own connector (?via=plugin) or its daily active request. The last
+    two matter for a plugin user whose address changed and whose session-start check was
+    answered from the local cache, so no check was sent. Otherwise it is connector only.
+    Deciding on the first day, not on any later day, keeps
     the split fair: a machine that comes back gets more chances to run the hook, so
     "hook ever ran" would pull returning machines into the plugin group. Returned is the
     same test as _reach_fields (d1: in ``today``; d7w: back on any later day through
@@ -365,7 +373,7 @@ def _cohort_split_fields(seen: dict[str, list[str]], first_checked: dict[str, st
     for n, name in ((1, "d1"), (7, "d7w")):
         first = (date - timedelta(days=n)).strftime("%Y-%m-%d")
         cohort = {h for h, v in seen.items() if v[0] == first and h not in owner}
-        plugin = {h for h in cohort if first_checked.get(h, "9999") <= first}
+        plugin = {h for h in cohort if first_plugin.get(h, "9999") <= first}
         if n == 1:
             back = cohort & today
         else:
@@ -450,6 +458,7 @@ def snapshot(day: str, since_hours: int) -> dict:
     pre_ips: set[str] = set()
     plugin_ips: set[str] = set()
     codex_ips: set[str] = set()
+    active_ips: set[str] = set()
     hook_versions: dict[str, int] = defaultdict(int)
     n = defaultdict(int)
     hours_seen: set[int] = set()
@@ -494,6 +503,8 @@ def snapshot(day: str, since_hours: int) -> dict:
             hook_versions[ua.split()[0].split("/", 1)[1]] += 1
             if is_owner:
                 n["owner_hook_reqs"] += 1
+        if ua.startswith("agentavow-active/"):
+            active_ips.add(ip)
         if ua.startswith("agentavow-gate/"):
             gate_ips.add(ip)
         if ua.startswith("agentavow-tool-gate/"):
@@ -559,7 +570,12 @@ def snapshot(day: str, since_hours: int) -> dict:
         first_checked[h] = min(first_checked.get(h, day), day)
     activation = _activation_fields(
         seen, checked_last, first_checked, set(cloud), today_h, checked_today_h, day, owner_h)
-    activation.update(_cohort_split_fields(seen, first_checked, today_h, day, owner_h))
+    first_plugin = _rolling(_load_json(FIRST_PLUGIN_PATH), day, FIRST_CHECKED_WINDOW_DAYS)
+    for h, d in first_checked.items():  # seeds the file on its first run
+        first_plugin[h] = min(first_plugin.get(h, d), d)
+    for h in {machine(ip) for ip in plugin_ips | active_ips}:
+        first_plugin[h] = min(first_plugin.get(h, day), day)
+    activation.update(_cohort_split_fields(seen, first_plugin, today_h, day, owner_h))
     for g in ENTRYPOINT_GROUPS:
         activation[f"cc_machines_{g}"] = len(ep_ips[g] - owner)
         activation[f"checked_machines_{g}"] = len((ep_ips[g] & (hook_ips | pre_ips)) - owner)
@@ -576,6 +592,8 @@ def snapshot(day: str, since_hours: int) -> dict:
         json.dump(first_checked, fh)
     with open(CODEX_CHECKED_PATH, "w") as fh:
         json.dump(codex_last, fh)
+    with open(FIRST_PLUGIN_PATH, "w") as fh:
+        json.dump(first_plugin, fh)
 
     row = {
         "day": day,

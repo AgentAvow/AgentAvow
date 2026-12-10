@@ -92,7 +92,7 @@ export default function StartHerePanel() {
   // Any day within the week: only rows that carry it (snapshots from 2026-11-17 on).
   const d7wRows = rows.filter((r) => r.d7w_cohort != null)
   const d7w = d7wRows.length ? pct(sum(d7wRows, (r) => r.d7w_returned), sum(d7wRows, (r) => r.d7w_cohort)) : 'Not ready'
-  // The same, split by whether the plugin's hook ran on the machine's first day (snapshots
+  // The same, split by whether any plugin signal came from the address by its first day (snapshots
   // from 2026-12-10 on). Rows without the split are left out; with none, it reads '—'.
   const splitRows = rows.filter((r) => r.d7w_cohort_plugin != null && r.d7w_cohort_connector != null)
   const d7wSplit = (group: 'plugin' | 'connector') => {
@@ -161,7 +161,7 @@ export default function StartHerePanel() {
           label="Came back within 7 days"
           value={d7w}
           meaning={<>For each day in the window: of the machines first seen 7 days earlier, how many connected again on any day since.</>}
-          tip="Connecting, not being protected. A machine is an IP address, so an address change lowers it. Plugin = the plugin's hook checked something on the machine's first day; connector only = it did not (most of these added the connector by hand). Owner machines excluded."
+          tip="Connecting, not being protected. A machine is an IP address, so an address change lowers it. Plugin = by the machine's first day, the plugin sent something from that address: a check, its own connector request (?via=plugin) or its once-a-day active signal. Connector only = none of those came from that address by its first day; it used the connector without any sign of the plugin. Owner machines excluded."
         >
           <div className="mt-1 space-y-0.5 text-[12px]">
             <div>Plugin users: <span className="font-semibold tabular-nums">{d7wPlugin.rate}</span><span className="text-text-muted tabular-nums">{d7wPlugin.of}</span></div>
