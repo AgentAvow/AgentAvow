@@ -67,7 +67,7 @@ export function EmailWatch({ surface, owner, repo }: { surface: string; owner: s
         {state === 'sending' ? 'Sending…' : 'Email me if it changes'}
       </button>
       {error && <p role="alert" className="text-[13px] text-warning">{error}</p>}
-      <p className="text-[12.5px] leading-snug text-text-muted">No account or password. We email you a link to confirm, and every email has a one-click unsubscribe.</p>
+      <p className="text-[12.5px] leading-snug text-text-muted">No account or password. We email you a link to confirm, and every email has an unsubscribe link.</p>
     </form>
   )
 }

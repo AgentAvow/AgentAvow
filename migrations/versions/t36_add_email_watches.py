@@ -6,6 +6,7 @@ the monthly-digest opt-in and the one-click unsubscribe token. The re-scan loop 
 using tool_watches for the baselines, so a confirmed email watch gets a tool_watches row
 with email_watch_id set and watcher_id NULL. Existing rows are unchanged: they all have
 a watcher_id, which the new check constraint requires unless email_watch_id is set.
+Also adds tool_watches.last_attempt_at, which orders the re-scan loop.
 
 Revision ID: t36
 Revises: t35
@@ -43,10 +44,16 @@ def upgrade() -> None:
 
     # tool_watches is read by the re-scan loop: don't queue behind a long reader while
     # holding the ACCESS EXCLUSIVE lock.
-    op.execute("SET lock_timeout = '5s'")
+    op.execute("SET LOCAL lock_timeout = '5s'")
     op.add_column(
         "tool_watches",
         sa.Column("email_watch_id", postgresql.UUID(as_uuid=True), nullable=True),
+    )
+    # When the re-scan loop last tried the watch (failed scans included): the loop
+    # takes the least recently tried first, so failing watches can't hold the front.
+    op.add_column(
+        "tool_watches",
+        sa.Column("last_attempt_at", sa.DateTime(timezone=True), nullable=True),
     )
     op.create_foreign_key(
         "fk_tool_watches_email_watch_id", "tool_watches", "email_watches",
@@ -62,12 +69,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("SET lock_timeout = '5s'")
+    op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("DELETE FROM tool_watches WHERE watcher_id IS NULL")
     op.drop_constraint("ck_tool_watch_owner", "tool_watches", type_="check")
     op.alter_column("tool_watches", "watcher_id", nullable=False)
     op.drop_constraint("uq_tool_watches_email_watch_id", "tool_watches", type_="unique")
     op.drop_constraint("fk_tool_watches_email_watch_id", "tool_watches", type_="foreignkey")
+    op.drop_column("tool_watches", "last_attempt_at")
     op.drop_column("tool_watches", "email_watch_id")
     op.drop_index("ix_email_watches_email", table_name="email_watches")
     op.drop_table("email_watches")

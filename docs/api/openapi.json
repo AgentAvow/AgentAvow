@@ -56988,8 +56988,8 @@
     },
     "/api/v1/public/watch-email/confirm": {
       "get": {
-        "description": "The confirm link: stores the watch and sends the visitor to the tool's page\n(``?watch=confirmed``). Clicking it again changes nothing but the digest choice.",
-        "operationId": "confirm_watch_by_email_api_v1_public_watch_email_confirm_get",
+        "description": "The confirm link: a page with a \"Start watching\" button. Opening the link\nchanges nothing; the button POSTs.",
+        "operationId": "confirm_page_api_v1_public_watch_email_confirm_get",
         "parameters": [
           {
             "in": "query",
@@ -57003,10 +57003,14 @@
           }
         ],
         "responses": {
-          "303": {
-            "description": "Confirmed: to the tool's page"
-          },
-          "307": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "description": "Successful Response"
           },
           "400": {
@@ -57023,6 +57027,61 @@
             "description": "Validation Error"
           }
         },
+        "summary": "Confirm Page",
+        "tags": [
+          "public"
+        ]
+      },
+      "post": {
+        "description": "The confirm button: stores the watch and sends the visitor to the tool's page\n(``?watch=confirmed``). Pressing it again changes nothing but the digest choice.\n\nThe first re-scan after this sets the watch's baseline from the tool as it is now\n(no alert), so an alert never reports a change from before the subscription.",
+        "operationId": "confirm_watch_by_email_api_v1_public_watch_email_confirm_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "maxLength": 4096,
+              "title": "Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Confirmed: to the tool's page"
+          },
+          "307": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged, expired or was unsubscribed since"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "Try again shortly"
+          }
+        },
         "summary": "Confirm Watch By Email",
         "tags": [
           "public"
@@ -57031,8 +57090,8 @@
     },
     "/api/v1/public/watch-email/unsubscribe": {
       "get": {
-        "description": "The footer link: stops this watch's emails at once (no sign-in, no second step)\nand sends the visitor to the tool's page (``?watch=stopped``).",
-        "operationId": "unsubscribe_link_api_v1_public_watch_email_unsubscribe_get",
+        "description": "The footer link: a page with an \"Unsubscribe\" button (no sign-in). Opening the\nlink changes nothing; the button POSTs.",
+        "operationId": "unsubscribe_page_api_v1_public_watch_email_unsubscribe_get",
         "parameters": [
           {
             "in": "query",
@@ -57047,12 +57106,13 @@
         ],
         "responses": {
           "200": {
-            "description": "Unsubscribed (or already)"
-          },
-          "303": {
-            "description": "Unsubscribed: to the tool's page"
-          },
-          "307": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "description": "Successful Response"
           },
           "422": {
@@ -57066,13 +57126,13 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Unsubscribe Link",
+        "summary": "Unsubscribe Page",
         "tags": [
           "public"
         ]
       },
       "post": {
-        "description": "RFC 8058 one-click unsubscribe (the mail app's own button POSTs here). Always\nanswers 200: an unknown token is already unsubscribed.",
+        "description": "Unsubscribe. A mail app's RFC 8058 one-click request (from List-Unsubscribe)\ngets 200 JSON, always (an unknown token is already unsubscribed). The page's\nbutton (``?page=1``) lands on the tool's page with ``?watch=stopped``.",
         "operationId": "unsubscribe_one_click_api_v1_public_watch_email_unsubscribe_post",
         "parameters": [
           {
@@ -57082,6 +57142,17 @@
             "schema": {
               "maxLength": 128,
               "title": "Token",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 1,
+              "title": "Page",
               "type": "string"
             }
           },
@@ -57101,11 +57172,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Unsubscribe One Click Api V1 Public Watch Email Unsubscribe Post",
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "Successful Response"

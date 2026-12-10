@@ -90,13 +90,20 @@ def plan(rows: list) -> list[dict]:
     return out
 
 
-def rename_plan(rows: list, scope: str, prefer_verified: bool = False) -> tuple[list, list]:
+def rename_plan(rows: list, scope: str | tuple[str, ...],
+                prefer_verified: bool = False) -> tuple[list, list]:
     """(renames, drops) for watch or claim rows: each row moves to its PEP 503 name;
     when one ``scope`` (watcher / account) holds the name twice, one is kept (a
-    verified claim, else the one already spelled right, else the newest)."""
+    verified claim, else the one already spelled right, else the newest).
+
+    ``scope`` may name several columns: watches are scoped by (watcher_id,
+    email_watch_id), because a watch by email has no watcher_id and two different
+    people's email watches must never be merged."""
+    cols = (scope,) if isinstance(scope, str) else tuple(scope)
     groups: dict[tuple, list] = {}
     for r in rows:
-        groups.setdefault((getattr(r, scope), pypi_canonical(r.repo)), []).append(r)
+        key = tuple(getattr(r, c, None) for c in cols)
+        groups.setdefault((key, pypi_canonical(r.repo)), []).append(r)
     renames, drops = [], []
     for (_s, canon), members in groups.items():
         if len(members) == 1 and members[0].repo == canon:
@@ -133,7 +140,7 @@ async def run(apply: bool, session_factory=None, backup: Path | None = None) -> 
         merges = plan(list(scans))
         watches = (await db.execute(select(ToolWatch).where(
             ToolWatch.surface == "pypi"))).scalars().all()
-        w_ren, w_drop = rename_plan(list(watches), "watcher_id")
+        w_ren, w_drop = rename_plan(list(watches), ("watcher_id", "email_watch_id"))
         claims = (await db.execute(select(RepoClaim).where(
             RepoClaim.surface == "pypi"))).scalars().all()
         c_ren, c_drop = rename_plan(list(claims), "entity_id", prefer_verified=True)

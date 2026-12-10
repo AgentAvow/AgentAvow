@@ -5,13 +5,19 @@
   token, encrypted and authenticated with a server key (Fernet) and good for
   ``watch_email_confirm_ttl_hours``. So an address that never confirms is never kept,
   and never gets a second email.
-* ``GET /api/v1/public/watch-email/confirm?token=`` stores the watch (an
-  ``EmailWatch`` row plus the ``ToolWatch`` row the re-scan loop in
-  src/jobs/scheduler.py reads, with ``email_watch_id`` set and no ``watcher_id``) and
-  sends the visitor to the tool's page with ``?watch=confirmed``.
-* ``GET|POST /api/v1/public/watch-email/unsubscribe?token=`` deletes the watch. Every
-  email to a watch carries the link in its footer and in ``List-Unsubscribe`` /
-  ``List-Unsubscribe-Post`` (RFC 8058 one-click: the mail app POSTs).
+* ``GET /api/v1/public/watch-email/confirm?token=`` only shows a page with a button
+  (mail security scanners open links on their own); the button POSTs to the same path,
+  which stores the watch (an ``EmailWatch`` row plus the ``ToolWatch`` row the re-scan
+  loop in src/jobs/scheduler.py reads, with ``email_watch_id`` set and no
+  ``watcher_id``) and sends the visitor to the tool's page with ``?watch=confirmed``.
+* ``GET /api/v1/public/watch-email/unsubscribe?token=`` (the footer link) likewise shows
+  a page with a button. ``POST`` on the same path deletes the watch: the RFC 8058
+  one-click request a mail app sends from ``List-Unsubscribe`` /
+  ``List-Unsubscribe-Post`` answers 200 JSON; the page's button (``?page=1``) lands on
+  the tool's page with ``?watch=stopped``.
+* A confirm link can't bring back a watch that was unsubscribed after the link was
+  sent: unsubscribing keeps a keyed hash of (address, tool) in Redis, with the time,
+  for as long as a confirm link lives (``_unsub_key``).
 
 Alerts fire on the same triggers and from the same loop as account watches
 (``send_email_watch_alert``); only the delivery differs: email only (no in-app
@@ -30,7 +36,9 @@ import hmac
 import html
 import json
 import logging
+import re
 import secrets
+import time
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -51,8 +59,15 @@ router = APIRouter(prefix="/public", tags=["public"])
 
 HOUR = 3600
 DAY = 86400
-CONFIRM_SUBJECT = "Confirm: watch {tool} on AgentAvow"
+# Fixed: nothing the caller typed goes in a subject line.
+CONFIRM_SUBJECT = "Confirm your AgentAvow watch"
 _PACKAGE_SURFACES = ("npm", "pypi", "crates", "huggingface", "docker")
+# GitHub's own name rules (owner: letters, digits, hyphen, up to 39; repo: letters,
+# digits, . _ -, up to 100), allowing . and _ in the owner as other GitHub paths here do.
+_GH_OWNER = re.compile(r"^[A-Za-z0-9._-]{1,39}$")
+_GH_REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+# A package name never holds whitespace, control characters, quotes or angle brackets.
+_PKG_BAD = re.compile(r"[\s\x00-\x1f\x7f<>\"'`]")
 
 
 class WatchEmailRequest(BaseModel):
@@ -86,20 +101,55 @@ def make_confirm_token(email: str, surface: str, owner: str, repo: str, digest: 
 
 
 def read_confirm_token(token: str) -> dict | None:
-    """The request a confirm token carries, or None when it is forged, damaged or
-    older than ``watch_email_confirm_ttl_hours``."""
+    """The request a confirm token carries, plus ``issued`` (its Unix time), or None
+    when it is forged, damaged or older than ``watch_email_confirm_ttl_hours``."""
     from cryptography.fernet import InvalidToken
 
+    f = _fernet()
     try:
-        raw = _fernet().decrypt(
-            (token or "").encode(), ttl=settings.watch_email_confirm_ttl_hours * HOUR)
+        raw = f.decrypt((token or "").encode(), ttl=settings.watch_email_confirm_ttl_hours * HOUR)
         data = json.loads(raw)
+        issued = f.extract_timestamp((token or "").encode())
     except (InvalidToken, ValueError, TypeError):
         return None
     if not isinstance(data, dict) or not all(
             isinstance(data.get(k), str) for k in ("e", "s", "o", "r")):
         return None
+    data["issued"] = issued
     return data
+
+
+def _unsub_key(email: str, surface: str, owner: str, repo: str) -> str:
+    """Redis key marking an unsubscribe of (address, tool): a keyed hash, never the
+    address."""
+    norm = "|".join((email.strip().lower(), surface, owner, repo)).encode("utf-8")
+    key = ("watch-email-unsub|" + settings.jwt_secret).encode("utf-8")
+    return "watch_email:unsub:" + hmac.new(key, norm, hashlib.sha256).hexdigest()[:40]
+
+
+async def _mark_unsubscribed(email: str, surface: str, owner: str, repo: str) -> None:
+    """Remember the unsubscribe for as long as a confirm link sent before it could
+    still work, so replaying that link doesn't bring the watch back."""
+    try:
+        from src.redis_client import get_redis
+        ttl = settings.watch_email_confirm_ttl_hours * HOUR + HOUR
+        await get_redis().set(_unsub_key(email, surface, owner, repo),
+                              str(int(time.time())), ex=ttl)
+    except Exception:
+        logger.warning("watch-email: could not record an unsubscribe", exc_info=True)
+
+
+async def _unsubscribed_after(data: dict, surface: str, owner: str, repo: str) -> bool:
+    """True when (address, tool) unsubscribed at or after the token was issued.
+    Fails closed: if Redis can't answer, the confirm is refused for now."""
+    from src.redis_client import get_redis
+    raw = await get_redis().get(_unsub_key(data["e"], surface, owner, repo))
+    if raw is None:
+        return False
+    try:
+        return int(raw) >= int(data.get("issued") or 0)
+    except (TypeError, ValueError):
+        return True
 
 
 # --- the tool ------------------------------------------------------------------
@@ -137,6 +187,12 @@ def normalize_target(surface: str, owner: str, repo: str) -> tuple[str, str, str
         owner = surface
     if not owner or not repo:
         raise HTTPException(status_code=400, detail="owner and repo are required")
+    if surface in ("github", "openclaw"):
+        if (not _GH_OWNER.match(owner) or not _GH_REPO.match(repo)
+                or repo in (".", "..") or owner in (".", "..")):
+            raise HTTPException(status_code=400, detail="That isn't a GitHub owner/repo.")
+    elif surface in _PACKAGE_SURFACES and (_PKG_BAD.search(repo) or len(repo) > 214):
+        raise HTTPException(status_code=400, detail="That isn't a package name.")
     from src.package_names import canonical_package_name
     return surface, owner, canonical_package_name(surface, repo)
 
@@ -274,8 +330,8 @@ async def watch_by_email(body: WatchEmailRequest, request: Request) -> dict:
     from src.email import send_email
 
     ok = await send_email(
-        email, CONFIRM_SUBJECT.format(tool=tool if len(tool) <= 80 else tool[:77] + "..."),
-        render_confirm_email(tool, confirm_url, body.digest), private=True,
+        email, CONFIRM_SUBJECT, render_confirm_email(tool, confirm_url, body.digest),
+        private=True,
     )
     if not ok:
         raise HTTPException(
@@ -285,64 +341,117 @@ async def watch_by_email(body: WatchEmailRequest, request: Request) -> dict:
     return {"status": "sent"}
 
 
-def _plain_page(title: str, text: str, code: int) -> HTMLResponse:
-    """A small page for a link that has no tool page to land on."""
-    home = html.escape(settings.base_url.rstrip("/") + "/", quote=True)
+_PAGE_STYLE = ("margin:0;background:#0a0e18;color:#c3ccdf;font-family:-apple-system,"
+               "BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;")
+_BUTTON_STYLE = ("display:inline-block;background:#2dd4bf;color:#06231f;border:0;"
+                 "padding:13px 30px;border-radius:10px;font-weight:700;font-size:15px;"
+                 "cursor:pointer;")
+
+
+def _page(title: str, text: str, code: int = 200, *, tool: str = "",
+          action: str = "", button: str = "") -> HTMLResponse:
+    """A small page of our own: what a link says, and (``action``) one button that
+    POSTs, so a link opened by a mail scanner changes nothing."""
+    e = html.escape
+    home = e(settings.base_url.rstrip("/") + "/", quote=True)
+    tool_html = (f'<p style="color:#93a1c0;font-family:\'SF Mono\',Menlo,Consolas,monospace;'
+                 f'font-size:13px;word-break:break-all;margin:0 0 16px;">{e(tool)}</p>'
+                 if tool else "")
+    form = (f'<form method="post" action="{e(action, quote=True)}" style="margin:0 0 28px;">'
+            f'<button type="submit" style="{_BUTTON_STYLE}">{e(button)}</button></form>'
+            if action else "")
     return HTMLResponse(
         status_code=code,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
         content=(
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             "<meta name=\"robots\" content=\"noindex\">"
-            f"<title>{html.escape(title)} · AgentAvow</title></head>"
-            "<body style=\"margin:0;background:#0a0e18;color:#c3ccdf;font-family:-apple-system,"
-            "BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;\">"
+            f"<title>{e(title)} · AgentAvow</title></head>"
+            f"<body style=\"{_PAGE_STYLE}\">"
             "<main style=\"max-width:520px;margin:0 auto;padding:72px 24px;\">"
-            f"<h1 style=\"color:#eef2fb;font-size:22px;margin:0 0 16px;\">{html.escape(title)}</h1>"
-            f"<p style=\"font-size:15px;line-height:1.65;margin:0 0 24px;\">{html.escape(text)}</p>"
+            f"<h1 style=\"color:#eef2fb;font-size:22px;margin:0 0 16px;\">{e(title)}</h1>"
+            f"{tool_html}"
+            f"<p style=\"font-size:15px;line-height:1.65;margin:0 0 24px;\">{e(text)}</p>"
+            f"{form}"
             f"<a href=\"{home}\" style=\"color:#2dd4bf;text-decoration:none;font-weight:600;\">"
             "Go to AgentAvow &rarr;</a></main></body></html>"
         ),
     )
 
 
-async def _seed_baseline(db: AsyncSession, surface: str, owner: str, repo: str) -> dict:
-    """The newest baseline another watch of the same tool holds, so the first change
-    after confirming already alerts. {} when none: the loop's first re-scan then sets
-    the baseline silently (no false alert), as for any new watch."""
-    other = (await db.execute(
-        select(ToolWatch).where(
-            ToolWatch.surface == surface, ToolWatch.owner == owner, ToolWatch.repo == repo,
-            ToolWatch.active.is_(True), ToolWatch.last_checked_at.is_not(None),
-        ).order_by(ToolWatch.last_checked_at.desc()).limit(1)
-    )).scalar_one_or_none()
-    if other is None:
-        return {}
-    return {k: getattr(other, k) for k in (
-        "last_score", "last_manifest_digest", "last_behavioral_digest", "last_icon_digest",
-        "last_skill_digest", "last_decision", "last_certified")}
+def _route(name: str, token: str, **extra: str) -> str:
+    """A same-origin path to one of these routes (a form posts here; CSP form-action
+    is 'self')."""
+    q = "token=" + quote(token, safe="") + "".join(f"&{k}={quote(v)}" for k, v in extra.items())
+    return f"{settings.api_v1_prefix}/public/watch-email/{name}?{q}"
 
 
-@router.get("/watch-email/confirm", response_class=RedirectResponse,
-            responses={303: {"description": "Confirmed: to the tool's page"},
-                       400: {"description": "The link is damaged or expired"}})
+def _expired_page() -> HTMLResponse:
+    return _page(
+        "This link has expired",
+        "Confirm links work for a limited time. Open the tool's page on AgentAvow "
+        "and enter your email again.", 400)
+
+
+async def _read_target(token: str) -> tuple[dict, tuple[str, str, str]] | None:
+    data = read_confirm_token(token)
+    if data is None:
+        return None
+    try:
+        return data, normalize_target(data["s"], data["o"], data["r"])
+    except HTTPException:
+        return None
+
+
+@router.get("/watch-email/confirm", response_class=HTMLResponse,
+            responses={400: {"description": "The link is damaged or expired"}})
+async def confirm_page(token: str = Query(..., max_length=4096)):
+    """The confirm link: a page with a "Start watching" button. Opening the link
+    changes nothing; the button POSTs."""
+    _enabled()
+    read = await _read_target(token)
+    if read is None:
+        return _expired_page()
+    _, (surface, owner, repo) = read
+    return _page(
+        "Start watching this tool?",
+        "We'll re-check it every day and email you if its answer gets worse, its score "
+        "drops, or its tool definitions change.",
+        tool=tool_label(surface, owner, repo),
+        action=_route("confirm", token), button="Start watching")
+
+
+@router.post("/watch-email/confirm", response_class=RedirectResponse,
+             responses={303: {"description": "Confirmed: to the tool's page"},
+                        400: {"description": "The link is damaged, expired or was "
+                                             "unsubscribed since"},
+                        503: {"description": "Try again shortly"}})
 async def confirm_watch_by_email(
     token: str = Query(..., max_length=4096),
     db: AsyncSession = Depends(get_db),
 ):
-    """The confirm link: stores the watch and sends the visitor to the tool's page
-    (``?watch=confirmed``). Clicking it again changes nothing but the digest choice."""
+    """The confirm button: stores the watch and sends the visitor to the tool's page
+    (``?watch=confirmed``). Pressing it again changes nothing but the digest choice.
+
+    The first re-scan after this sets the watch's baseline from the tool as it is now
+    (no alert), so an alert never reports a change from before the subscription."""
     _enabled()
-    data = read_confirm_token(token)
-    if data is None:
-        return _plain_page(
-            "This link has expired",
-            "Confirm links work for a limited time. Open the tool's page on AgentAvow "
-            "and enter your email again.", 400)
+    read = await _read_target(token)
+    if read is None:
+        return _expired_page()
+    data, (surface, owner, repo) = read
     try:
-        surface, owner, repo = normalize_target(data["s"], data["o"], data["r"])
-    except HTTPException:
-        return _plain_page("This link isn't valid", "Open the tool's page and try again.", 400)
+        if await _unsubscribed_after(data, surface, owner, repo):
+            return _page(
+                "This link has been used up",
+                "You unsubscribed from this tool after this link was sent. To watch it "
+                "again, open the tool's page and enter your email again.", 400)
+    except Exception:
+        logger.warning("watch-email: unsubscribe check unavailable", exc_info=True)
+        return _page("Try again in a minute",
+                     "We couldn't confirm your watch just now. Please try the button again "
+                     "shortly.", 503)
     email, digest = data["e"].strip().lower(), bool(data.get("d"))
 
     async def _existing():
@@ -353,19 +462,17 @@ async def confirm_watch_by_email(
 
     ew = await _existing()
     if ew is None:
-        baseline = await _seed_baseline(db, surface, owner, repo)
         ew = EmailWatch(email=email, surface=surface, owner=owner, repo=repo, digest=digest,
                         unsubscribe_token=secrets.token_urlsafe(32))
         db.add(ew)
         try:
             await db.flush()
             db.add(ToolWatch(watcher_id=None, email_watch_id=ew.id, surface=surface,
-                             owner=owner, repo=repo, **baseline))
+                             owner=owner, repo=repo))
             await db.commit()
         except IntegrityError:
-            # The same link clicked twice at once: the other click stored it.
+            # The same button pressed twice at once: the other press stored it.
             await db.rollback()
-            ew = await _existing()
     elif ew.digest != digest:
         ew.digest = digest
         await db.commit()
@@ -375,8 +482,9 @@ async def confirm_watch_by_email(
 
 
 async def _unsubscribe(db: AsyncSession, token: str) -> tuple[str, str, str] | None:
-    """Delete the email watch behind an unsubscribe token (its ToolWatch goes with it).
-    Returns the tool (surface, owner, repo), or None for an unknown token."""
+    """Delete the email watch behind an unsubscribe token (its ToolWatch goes with it)
+    and remember the unsubscribe (``_mark_unsubscribed``). Returns the tool
+    (surface, owner, repo), or None for an unknown token."""
     if not token:
         return None
     ew = (await db.execute(
@@ -385,37 +493,48 @@ async def _unsubscribe(db: AsyncSession, token: str) -> tuple[str, str, str] | N
     if ew is None:
         return None
     gone = (ew.surface, ew.owner, ew.repo)
+    email = ew.email
     await db.execute(delete(ToolWatch).where(ToolWatch.email_watch_id == ew.id))
     await db.execute(delete(EmailWatch).where(EmailWatch.id == ew.id))
     await db.commit()
+    await _mark_unsubscribed(email, *gone)
     return gone
 
 
-@router.get("/watch-email/unsubscribe", response_class=RedirectResponse,
-            responses={303: {"description": "Unsubscribed: to the tool's page"},
-                       200: {"description": "Unsubscribed (or already)"}})
-async def unsubscribe_link(
+@router.get("/watch-email/unsubscribe", response_class=HTMLResponse)
+async def unsubscribe_page(
     token: str = Query(..., max_length=128),
     db: AsyncSession = Depends(get_db),
 ):
-    """The footer link: stops this watch's emails at once (no sign-in, no second step)
-    and sends the visitor to the tool's page (``?watch=stopped``)."""
-    gone = await _unsubscribe(db, token)
-    if gone is None:
-        return _plain_page(
-            "You're unsubscribed",
-            "This watch is already gone. You won't get more emails about it.", 200)
-    return RedirectResponse(
-        _with_param(tool_page_url(*gone), "watch", "stopped"),
-        status_code=status.HTTP_303_SEE_OTHER)
+    """The footer link: a page with an "Unsubscribe" button (no sign-in). Opening the
+    link changes nothing; the button POSTs."""
+    ew = (await db.execute(
+        select(EmailWatch).where(EmailWatch.unsubscribe_token == token)
+    )).scalar_one_or_none() if token else None
+    if ew is None:
+        return _page("You're unsubscribed",
+                     "This watch is already gone. You won't get more emails about it.")
+    return _page(
+        "Stop emails about this tool?",
+        "You'll get no more emails about it, and we delete your address for this watch.",
+        tool=tool_label(ew.surface, ew.owner, ew.repo),
+        action=_route("unsubscribe", token, page="1"), button="Unsubscribe")
 
 
 @router.post("/watch-email/unsubscribe")
 async def unsubscribe_one_click(
     token: str = Query(..., max_length=128),
+    page: str = Query("", max_length=1),
     db: AsyncSession = Depends(get_db),
-) -> dict:
-    """RFC 8058 one-click unsubscribe (the mail app's own button POSTs here). Always
-    answers 200: an unknown token is already unsubscribed."""
-    await _unsubscribe(db, token)
+):
+    """Unsubscribe. A mail app's RFC 8058 one-click request (from List-Unsubscribe)
+    gets 200 JSON, always (an unknown token is already unsubscribed). The page's
+    button (``?page=1``) lands on the tool's page with ``?watch=stopped``."""
+    gone = await _unsubscribe(db, token)
+    if page == "1":
+        if gone is None:
+            return _page("You're unsubscribed",
+                         "This watch is already gone. You won't get more emails about it.")
+        return RedirectResponse(_with_param(tool_page_url(*gone), "watch", "stopped"),
+                                status_code=status.HTTP_303_SEE_OTHER)
     return {"status": "unsubscribed"}

@@ -1393,6 +1393,28 @@ async def _icon_change_alert(db, w, new_score, old_fp, ws, decision: dict) -> No
         logger.debug("icon webhook delivery failed for %s/%s", w.owner, w.repo)
 
 
+async def _stamp_watch_attempt(db, watch_id) -> None:
+    """Record that the re-scan loop tried this watch now (``last_attempt_at``), for a
+    watch whose scan failed. Fail-open: a stamp that can't be written is retried on
+    the next pass."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import update
+
+    from src.models import ToolWatch
+
+    try:
+        await db.execute(update(ToolWatch).where(ToolWatch.id == watch_id)
+                         .values(last_attempt_at=datetime.now(timezone.utc)))
+        await db.commit()
+    except Exception:
+        logger.debug("watch attempt stamp failed for %s", watch_id)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
+
 async def _run_watch_rescan(limit: int = 200) -> None:
     from datetime import datetime, timezone
 
@@ -1403,12 +1425,13 @@ async def _run_watch_rescan(limit: int = 200) -> None:
     from src.models import Entity, ToolWatch
 
     async with async_session() as db:
-        # Least recently checked first, so every watch gets its turn when there are more
-        # than ``limit`` (watches by email add many).
+        # Least recently TRIED first (never tried first), so every watch gets its turn
+        # when there are more than ``limit``: a watch whose scan keeps failing is
+        # stamped too and goes to the back, rather than holding the front forever.
         watches = (
             await db.execute(
                 select(ToolWatch).where(ToolWatch.active.is_(True))
-                .order_by(ToolWatch.last_checked_at.asc().nulls_first())
+                .order_by(ToolWatch.last_attempt_at.asc().nulls_first())
                 .limit(limit))
         ).scalars().all()
 
@@ -1436,9 +1459,12 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                 ws = await scan_watch_target_detail(w_surface, w.owner, w.repo, db)
                 new_score, new_digest = ws.score, ws.digest
             except Exception:
-                continue
+                new_score = None
             if new_score is None:
-                continue  # scan failed this cycle — retry next time, don't false-alert
+                # Scan failed this cycle: retry next time, don't false-alert. Stamp the
+                # attempt so this watch goes to the back of the queue (see above).
+                await _stamp_watch_attempt(db, w.id)
+                continue
             # On-change sandbox trigger: a new version / tool digest drops the cached
             # block and re-runs; a watched coordinate with no block gets one queued.
             await on_watch_rescan(
@@ -1656,6 +1682,7 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                 fresh.last_decision = answer.decision_baseline
                 fresh.last_certified = answer.certified_baseline
                 fresh.last_checked_at = datetime.now(timezone.utc)
+                fresh.last_attempt_at = fresh.last_checked_at
                 await db.commit()
     if held:
         logger.warning("watch re-scan: %d score-change alert(s) held back", held_count)

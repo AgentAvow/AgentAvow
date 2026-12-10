@@ -57,6 +57,9 @@ def render_watch_notification(
     the sender's postal address). ``page_url`` replaces the button's link."""
     from src.trust_tiers import decision_for, headline
     full = f"{owner}/{repo}"
+    # Escaped once for the HTML: an MCP endpoint path can carry " < > &. The subject
+    # is plain text and keeps the raw name.
+    h_repo, h_full = _esc(repo), _esc(full)
     base = settings.base_url.rstrip("/")
     grade, badge_color = _grade_and_color(new_score)
     delta = (new_score - old_score) if (new_score is not None and old_score is not None) else 0
@@ -95,10 +98,10 @@ def render_watch_notification(
 
     if kind == "improve":
         accent, tag = "#22c55e", "Good news"
-        title = f"{repo} improved 🎉"
+        title = f"{h_repo} improved 🎉"
         score_line = f"{old_score} → {new_score} · up {abs(delta)} pts"
         message = (
-            f"A tool you're watching got safer. <b style=\"color:#f1f5f9;\">{full}</b> "
+            f"A tool you're watching got safer. <b style=\"color:#f1f5f9;\">{h_full}</b> "
             f"rose from {old_score} to {new_score}/100 on its latest re-scan — worth a look "
             f"at what changed."
         ) + answer_note
@@ -106,10 +109,10 @@ def render_watch_notification(
             "See what improved", f"AgentAvow · {repo} improved 🎉 · now {phrase}")
     elif kind == "drift":
         accent, tag = "#f59e0b", "Definition changed"
-        title = f"{repo}'s signed definition changed"
+        title = f"{h_repo}'s signed definition changed"
         score_line = "tool definition changed"
         message = (
-            f"The signed tool definition for <b style=\"color:#f1f5f9;\">{full}</b> changed "
+            f"The signed tool definition for <b style=\"color:#f1f5f9;\">{h_full}</b> changed "
             f"since your last check — the kind of silent update a rug-pull hides behind. "
             f"Review what moved before your agents keep using it."
         ) + answer_note
@@ -118,10 +121,10 @@ def render_watch_notification(
             f"AgentAvow alert · {repo} definition changed · now {phrase}")
     elif kind == "skills":
         accent, tag = "#f59e0b", "Skills changed"
-        title = f"{_esc(repo)}'s skills changed"
+        title = f"{h_repo}'s skills changed"
         score_line = "skills changed"
         message = (
-            f"The skills <b style=\"color:#f1f5f9;\">{_esc(full)}</b> ships to agents"
+            f"The skills <b style=\"color:#f1f5f9;\">{h_full}</b> ships to agents"
             f" changed since your last check: a skill was added, removed or edited. A"
             f" skill tells an agent what to do, so review what moved before your agents"
             f" keep using it."
@@ -137,12 +140,12 @@ def render_watch_notification(
         accent = "#22c55e" if good else "#ef4444"
         tag = ("Good news" if good
                else "Certified mark removed" if lost_mark else "Answer changed")
-        title = (f"{_esc(repo)} improved 🎉" if good
-                 else f"{_esc(repo)} lost its Certified mark" if lost_mark
-                 else f"{_esc(repo)} got riskier")
+        title = (f"{h_repo} improved 🎉" if good
+                 else f"{h_repo} lost its Certified mark" if lost_mark
+                 else f"{h_repo} got riskier")
         score_line = (f"was {_esc(old_phrase)}" if old_phrase else "answer changed")
         message = (
-            f"The answer for <b style=\"color:#f1f5f9;\">{_esc(full)}</b> changed on its"
+            f"The answer for <b style=\"color:#f1f5f9;\">{h_full}</b> changed on its"
             f" latest re-scan: was <b>{_esc(old_phrase or 'unknown')}</b>, now"
             f" <b>{_esc(phrase)}</b>."
             + (" Worth a look at what changed." if good
@@ -155,10 +158,10 @@ def render_watch_notification(
                    + f" · now {phrase}")
     else:  # drop
         accent, tag = "#ef4444", "Score dropped"
-        title = f"{repo} got riskier"
+        title = f"{h_repo} got riskier"
         score_line = f"{old_score} → {new_score} · down {abs(delta)} pts"
         message = (
-            f"A tool you're watching dropped in score. <b style=\"color:#f1f5f9;\">{full}</b> "
+            f"A tool you're watching dropped in score. <b style=\"color:#f1f5f9;\">{h_full}</b> "
             f"fell from {old_score} to {new_score}/100 — review it before your agents keep "
             f"connecting to it."
         ) + answer_note
@@ -170,13 +173,13 @@ def render_watch_notification(
         _raw={
             "accent": accent, "badge_color": badge_color, "grade": grade,
             "trust_bar": trust_bar, "tier_word": _esc(tier_word),
-            "tag": tag, "headline": title, "repo": full,
+            "tag": tag, "headline": title, "repo": h_full,
             "phrase": _esc(phrase), "phrase_reason": _esc(phrase_reason),
             "phrase_color": phrase_color,
             "new_score": str(new_score if new_score is not None else "—"),
             "score_line": score_line, "message": message,
             "cta_label": cta_label,
-            "cta_url": page_url or f"{base}/check/{owner}/{repo}",
+            "cta_url": _esc(page_url or f"{base}/check/{owner}/{repo}"),
             "footer": footer_html if footer_html is not None else _account_watch_footer(
                 full, f"{base}/account"),
         },
@@ -213,7 +216,7 @@ def watch_email_footer(what: str, unsubscribe_url: str) -> str:
         f"<p {_FOOTER_P}>You're getting this because you asked AgentAvow to email you"
         f" about <span style=\"color:#93a1c0;\">{_esc(what)}</span>."
         f' <a href="{_esc(unsubscribe_url)}" {_FOOTER_A}>Unsubscribe</a>'
-        f" (one click, no sign-in).</p>" + postal_address_line()
+        f" (no sign-in).</p>" + postal_address_line()
     )
 
 

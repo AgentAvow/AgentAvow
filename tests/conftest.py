@@ -674,18 +674,33 @@ async def _clean_db_once(request):
             "  owner VARCHAR(255) NOT NULL,"
             "  repo VARCHAR(512) NOT NULL,"
             "  digest BOOLEAN NOT NULL DEFAULT false,"
-            "  unsubscribe_token VARCHAR(64) NOT NULL UNIQUE,"
+            "  unsubscribe_token VARCHAR(64) NOT NULL,"
             "  confirmed_at TIMESTAMPTZ NOT NULL DEFAULT now(),"
-            "  CONSTRAINT uq_email_watch_target UNIQUE (email, surface, owner, repo)"
+            "  CONSTRAINT uq_email_watch_target UNIQUE (email, surface, owner, repo),"
+            "  CONSTRAINT uq_email_watches_unsubscribe_token UNIQUE (unsubscribe_token)"
             ")"
         ))
         await conn.execute(text(
-            "ALTER TABLE tool_watches ADD COLUMN IF NOT EXISTS email_watch_id UUID "
-            "UNIQUE REFERENCES email_watches(id) ON DELETE CASCADE"
+            "ALTER TABLE tool_watches ADD COLUMN IF NOT EXISTS email_watch_id UUID"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE tool_watches ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ"
         ))
         await conn.execute(text(
             "ALTER TABLE tool_watches ALTER COLUMN watcher_id DROP NOT NULL"
         ))
+        # Constraints as migration t36 names them (no ADD CONSTRAINT IF NOT EXISTS).
+        for _name, _ddl in (
+            ("fk_tool_watches_email_watch_id",
+             "FOREIGN KEY (email_watch_id) REFERENCES email_watches(id) ON DELETE CASCADE"),
+            ("uq_tool_watches_email_watch_id", "UNIQUE (email_watch_id)"),
+            ("ck_tool_watch_owner", "CHECK ((watcher_id IS NULL) <> (email_watch_id IS NULL))"),
+        ):
+            await conn.execute(text(
+                "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = "
+                f"'{_name}') THEN ALTER TABLE tool_watches ADD CONSTRAINT {_name} {_ddl}; "
+                "END IF; END $$"
+            ))
         await conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_webhooks_active "
             "ON webhook_subscriptions (is_active)"

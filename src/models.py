@@ -2446,9 +2446,8 @@ class ToolWatch(Base):
     # watch this row re-scans for. Deleting the email watch (unsubscribe) deletes this.
     email_watch_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("email_watches.id", ondelete="CASCADE"),
+        ForeignKey("email_watches.id", ondelete="CASCADE", name="fk_tool_watches_email_watch_id"),
         nullable=True,
-        unique=True,
     )
     # Multi-surface: 'github' (owner/repo) · 'npm'/'pypi' (repo = package name) ·
     # 'mcp' (repo = endpoint URL) · 'openclaw' (owner/repo skill). Default github
@@ -2484,11 +2483,15 @@ class ToolWatch(Base):
     active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_checked_at = Column(DateTime(timezone=True), nullable=True)
+    # When the re-scan loop last TRIED this watch, scan failed or not. The loop takes
+    # the least recently tried first, so failing watches can't hold the front.
+    last_attempt_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         # surface is part of the key: the same owner/repo can be watched both as a
         # github repo and as an openclaw skill (they share coordinates).
         UniqueConstraint("watcher_id", "surface", "owner", "repo", name="uq_tool_watch_target"),
+        UniqueConstraint("email_watch_id", name="uq_tool_watches_email_watch_id"),
         CheckConstraint(
             "(watcher_id IS NULL) <> (email_watch_id IS NULL)", name="ck_tool_watch_owner",
         ),
@@ -2507,16 +2510,18 @@ class EmailWatch(Base):
     __tablename__ = "email_watches"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    email = Column(String(254), nullable=False, index=True)  # stored lower-cased
+    email = Column(String(254), nullable=False)  # stored lower-cased
     surface = Column(String(16), nullable=False)
     owner = Column(String(255), nullable=False)
     repo = Column(String(512), nullable=False)
     digest = Column(Boolean, nullable=False, default=False, server_default="false")
-    unsubscribe_token = Column(String(64), nullable=False, unique=True)
+    unsubscribe_token = Column(String(64), nullable=False)
     confirmed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         UniqueConstraint("email", "surface", "owner", "repo", name="uq_email_watch_target"),
+        UniqueConstraint("unsubscribe_token", name="uq_email_watches_unsubscribe_token"),
+        Index("ix_email_watches_email", "email"),
     )
 
 
