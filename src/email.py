@@ -31,6 +31,11 @@ def _esc(text: str) -> str:
     return _html.escape(text or "", quote=True)
 
 
+# The marks emails draw as PNGs (Gmail strips SVG): static files in web/public/email/,
+# rendered by web/scripts/render-email-marks.mjs from the site's SVG artwork. Absolute
+# agentavow.com URLs like the logo, so they load in every inbox.
+_EMAIL_MARKS = "https://agentavow.com/email"
+_CERT_ROSETTE_URL = f"{_EMAIL_MARKS}/certified-rosette.png"
 _ADOPTION_TEAL = "#2dd4bf"
 _ADOPTION_MAGENTA = "#e879f9"
 _KICKER = ("color:#63728f;font-size:10px;font-weight:700;letter-spacing:1.2px;"
@@ -69,21 +74,38 @@ def adoption_facts(adoption: dict | None) -> dict | None:
     }
 
 
+def adoption_gauge_url(pct: int | None) -> str:
+    """The needle-gauge PNG for an adoption score: the site's AdoptionMini gauge,
+    pre-rendered at 5-point steps (web/scripts/render-email-marks.mjs), or the
+    no-signal gauge for None. Static files, so no route and nothing typed in the URL."""
+    if pct is None:
+        return f"{_EMAIL_MARKS}/adoption-gauge-none.png"
+    step = max(0, min(100, int(round(pct / 5.0)) * 5))
+    return f"{_EMAIL_MARKS}/adoption-gauge-{step:03d}.png"
+
+
+def _gauge_img(pct: int | None) -> str:
+    alt = "Adoption gauge" if pct is not None else "No adoption signal yet"
+    return (f'<img src="{adoption_gauge_url(pct)}" width="56" height="30" alt="{alt}"'
+            ' style="display:block;border:0;width:56px;height:30px;margin:0 0 8px -2px;" />')
+
+
 def _adoption_cell(adoption: dict | None) -> str:
-    """The ADOPTION column of the watch email's score panel: the 0-100 adoption score
-    in teal, the level word in magenta and the headline count under it; a quiet "not
-    measured yet" when there is no adoption data."""
+    """The ADOPTION column of the watch email's score panel, the site's adoption
+    artwork: the needle gauge, the 0-100 adoption score in teal, the level word in
+    magenta and the headline count under it; the empty gauge and a quiet "Not measured
+    yet" when there is no adoption data."""
     facts = adoption_facts(adoption)
     if facts is None:
         return (
-            f'<div style="{_KICKER}">Adoption</div>'
-            '<div style="color:#63728f;font-size:13px;font-weight:600;line-height:1.4;">'
+            f'<div style="{_KICKER}">Adoption</div>' + _gauge_img(None)
+            + '<div style="color:#63728f;font-size:13px;font-weight:600;line-height:1.4;">'
             "Not measured yet</div>"
         )
     count = (f'<div style="color:#93a1c0;font-size:13px;font-weight:600;margin-top:8px;">'
              f'{_esc(facts["count_text"])}</div>' if facts["count_text"] else "")
     return (
-        f'<div style="{_KICKER}">Adoption</div>'
+        f'<div style="{_KICKER}">Adoption</div>' + _gauge_img(facts["score"]) +
         f'<div style="color:{_ADOPTION_TEAL};font-size:40px;font-weight:800;line-height:1;">'
         f'{facts["score"]}<span style="color:#63728f;font-size:16px;font-weight:600;">'
         "/100</span></div>"
@@ -158,13 +180,17 @@ def render_watch_notification(
     phrase = headline(_dval, certified=certified)
     phrase_reason = str(_d.get("decision_reason") or "")
     phrase_color = decision_for(_dval).color
-    # The visible answer line: the bare phrase plus a CERTIFIED pill when earned (the
-    # subject and the inbox preview keep the " · Certified" text form).
-    certified_pill = (
-        '&nbsp;<span style="display:inline-block;vertical-align:middle;'
-        "background-color:#13303a;color:#2dd4bf;font-size:10.5px;font-weight:700;"
-        "letter-spacing:0.8px;text-transform:uppercase;padding:3px 8px;border-radius:5px;"
-        'line-height:1.3;">Certified</span>' if certified else "")
+    if certified:
+        # The site's rule (CertifiedBadge, web/src/rebrand/components/TrustMark.tsx):
+        # an earned mark shows the teal-to-fuchsia rosette IN PLACE of the trust bar,
+        # never a second "Certified" tag. Gmail strips SVG, so it is a static PNG of
+        # the rosette with its CERTIFIED ribbon (web/public/email/), and the trust
+        # score stays as text beside it. The visible answer line is the bare phrase;
+        # the subject and the inbox preview keep the " · Certified" text.
+        trust_bar = (
+            f'<img src="{_CERT_ROSETTE_URL}" width="44" height="47"'
+            ' alt="AgentAvow Certified" style="display:block;border:0;width:44px;'
+            'height:47px;" />')
     _od = old_decision or {}
     old_phrase = (headline(_od.get("decision"), certified=bool(_od.get("certified")))
                   if _od.get("decision") else "")
@@ -251,7 +277,7 @@ def render_watch_notification(
             "adoption_cell": _adoption_cell(adoption),
             "tag": tag, "headline": title, "repo": h_full,
             "phrase": _esc(phrase), "phrase_reason": _esc(phrase_reason),
-            "phrase_main": _esc(verdict_phrase(_dval)), "certified_pill": certified_pill,
+            "phrase_main": _esc(verdict_phrase(_dval)),
             "phrase_color": phrase_color,
             "new_score": str(new_score if new_score is not None else "—"),
             "score_line": score_line, "message": message,

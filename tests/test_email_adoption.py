@@ -19,6 +19,23 @@ def test_adoption_present_shows_score_word_and_count():
     assert ">Established</div>" in html
     assert ">40.9k stars</div>" in html
     assert "Not measured yet" not in html
+    # the site's needle gauge as a static PNG, at the nearest 5-point step
+    assert 'src="https://agentavow.com/email/adoption-gauge-055.png"' in html
+
+
+def test_gauge_steps_and_every_gauge_file_ships():
+    from pathlib import Path
+
+    from src.email import adoption_gauge_url
+    assert adoption_gauge_url(0).endswith("/adoption-gauge-000.png")
+    assert adoption_gauge_url(12).endswith("/adoption-gauge-010.png")
+    assert adoption_gauge_url(13).endswith("/adoption-gauge-015.png")
+    assert adoption_gauge_url(100).endswith("/adoption-gauge-100.png")
+    assert adoption_gauge_url(None).endswith("/adoption-gauge-none.png")
+    public = Path(__file__).resolve().parents[1] / "web/public"
+    for p in [None, *range(0, 101)]:
+        name = adoption_gauge_url(p).split("https://agentavow.com/", 1)[1]
+        assert (public / name).read_bytes()[:4] == b"\x89PNG", name
 
 
 def test_adoption_downloads_unit_and_level_word_bands():
@@ -38,6 +55,7 @@ def test_adoption_absent_reads_not_measured_never_zero(adoption):
     _, html = _render(adoption)
     assert ">Adoption</div>" in html and "Not measured yet" in html
     assert "#2dd4bf;font-size:40px" not in html  # no adoption number drawn
+    assert "adoption-gauge-none.png" in html and "adoption-gauge-0" not in html
 
 
 def test_adoption_score_missing_falls_back_to_the_count_scale():
@@ -63,24 +81,34 @@ def test_score_drop_subject_names_the_trust_score():
     assert "dropped in trust score" in html
 
 
-_PILL = "background-color:#13303a;color:#2dd4bf;"
+_ROSETTE = "https://agentavow.com/email/certified-rosette.png"
+_BAR_SEGMENT = '<tr><td style="width:16px;height:7px;'
 
 
-def test_certified_pill_shows_only_when_earned():
+def test_certified_rosette_replaces_the_trust_bar_only_when_earned():
     subj, html = render_watch_notification(
         "improve", "o", "r", 80, 98, adoption=None,
         decision={"decision": "safe", "decision_reason": "nothing found", "certified": True})
-    assert html.count(_PILL) == 1 and ">Certified</span>" in html
-    assert ">Safe to connect&nbsp;<span" in html
+    assert html.count(_ROSETTE) == 1 and _BAR_SEGMENT not in html
+    # the trust score stays as text beside the rosette; no second "Certified" tag
+    assert "98<span" in html and ">Trust</div>" in html
+    assert ">Safe to connect</p>" in html and ">Certified<" not in html
     assert subj.endswith("now Safe to connect · Certified")
-    # not earned
+    # not earned: the bar, no rosette, no Certified anywhere
     _, html = render_watch_notification(
         "improve", "o", "r", 80, 98, decision={"decision": "safe", "certified": False})
-    assert _PILL not in html and "Certified" not in html
+    assert _ROSETTE not in html and html.count(_BAR_SEGMENT) == 10
+    assert "Certified" not in html
     # a mark flag beside a non-Safe answer is never shown
     subj, html = render_watch_notification(
         "drop", "o", "r", 90, 61, decision={"decision": "review", "certified": True})
-    assert _PILL not in html and "Certified" not in subj
+    assert _ROSETTE not in html and "Certified" not in subj
+
+
+def test_certified_rosette_asset_ships_with_the_site():
+    from pathlib import Path
+    png = Path(__file__).resolve().parents[1] / "web/public/email/certified-rosette.png"
+    assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 def test_full_report_link_goes_to_the_report():
