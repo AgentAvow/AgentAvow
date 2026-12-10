@@ -1416,6 +1416,8 @@ _LINK_OR_COPY = re.compile(
     r"(?<![\w.-])(?:ln|cp|gcp|mv|install|rsync|ditto|tar|gtar|bsdtar|zip|7z|7za|cpio|pax|"
     r"mount|bindfs|rclone|scp|unison)(?![\w.-])|symlink|hardlink|copytree|copyfile|copy2",
     re.IGNORECASE)
+_MAKES_LINK_ONLY = re.compile(
+    r"(?<![\w.-])(?:ln|mount|bindfs)(?![\w.-])|symlink|\blink\b", re.IGNORECASE)
 _DIR_CHANGE = re.compile(
     r"\b(?:cd|pushd|chdir)\b|(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory)\b")
 _LINK_WORD_SPLIT = re.compile(r"[\s;&|<>()=]+")
@@ -1482,13 +1484,21 @@ def _links_or_copies_cache(command: str, cwd: object) -> bool:
         targets = {os.path.normpath(str(parent)).lower(), os.path.realpath(parent).lower(),
                    os.path.normpath(str(own)).lower(), os.path.realpath(own).lower()}
         parents = {os.path.normpath(str(parent)).lower(), os.path.realpath(parent).lower()}
+        # A link (not a copy) to any folder above it, `/` and home included, reaches it
+        # too through a path that never names it.
+        ancestors: set[str] = set()
+        if _MAKES_LINK_ONLY.search(raw):
+            for base in (os.path.normpath(str(own)), os.path.realpath(own)):
+                ancestors.update(str(a).lower() for a in pathlib.PurePosixPath(base).parents)
         if moves and isinstance(cwd, str) and cwd:  # where a relative word lands is unknown
             here = os.path.realpath(os.path.expanduser(cwd)).lower()
             if any(_path_hits(here, p, True) for p in parents):
                 return True
     except Exception:
         return True
-    for word in _LINK_WORD_SPLIT.split(raw):
+    # Split at commas too (`os.symlink(a,b)`), and also not (a brace list `{a,b}`).
+    words = dict.fromkeys(_LINK_WORD_SPLIT.split(raw) + re.split(r"[\s;&|<>()=,]+", raw))
+    for word in words:
         if not word:
             continue
         if "xdg_cache_home" in word.lower():
@@ -1521,7 +1531,7 @@ def _links_or_copies_cache(command: str, cwd: object) -> bool:
             except Exception:
                 return True
             for cand in {p, real}:
-                if any(_path_hits(cand, t, False) for t in targets):
+                if any(_path_hits(cand, t, False) for t in targets | ancestors):
                     return True
                 if moves and any(_path_hits(cand, t, True) for t in parents):
                     return True
@@ -1531,6 +1541,27 @@ def _links_or_copies_cache(command: str, cwd: object) -> bool:
 # A quoted here-document (<<'X', <<"X", <<\X: nothing in it is expanded) fed straight to
 # one of these is a program in another language or plain text, not shell.
 _DATA_READERS = re.compile(r"^(?:python[\d.]*|node|nodejs|ruby|perl|cat|tee)$")
+_PROGRAM_READERS = re.compile(r"^(?:python[\d.]*|node|nodejs|ruby|perl)$")
+# In a program body, anything that could run a command, move, link, list folders, find
+# the home folder or build a path from pieces keeps the body checked as before.
+_PROGRAM_RISK = re.compile(
+    r"system|exec|subprocess|spawn|popen|fork|pty|chdir|symlink|link|shell|eval|qx"
+    r"|getattr|__import__|importlib|compile|home|environ|getenv|\benv\b|expand|glob"
+    r"|walk|listdir|scandir|iterdir|readdir|opendir|\bdir\b|getlogin|getuser|getpw|\bpwd\b"
+    r"|\buser\b|whoami|allow|scanned|gate|cache|\.key", re.IGNORECASE)
+# A file written here that something runs later on its own (a shell start-up file, a
+# dotfile, a script, a launch agent or cron entry), or a path that can't be read.
+_RUN_LATER_PATH = re.compile(
+    r"(?:^|/)\.\w|[$`]|\.(?:sh|bash|zsh|ksh|fish|command|tool|plist|service|timer|desktop)$"
+    r"|(?:rc|profile|zshenv|zlogin|zlogout|login|logout)$|^/etc/|launchagents|launchdaemons"
+    r"|cron|systemd|autostart", re.IGNORECASE)
+# The whole `<<` token, with the delimiter quoted as a whole and nothing glued after it.
+_DELIM_TOKEN = re.compile(
+    r"<<(-?)[ \t]*(?:'(\w+)'|\"(\w+)\"|\\(\w+))(?=[ \t>|;&)]|$)")
+# Past these sizes the here-document reading is skipped (asked as before), so a padded
+# command can't make the check slow.
+_MAX_DATA_HEREDOCS = 16
+_MAX_DATA_COMMAND = 20_000
 # What, outside the bodies, could run the body (or text made from it) as shell, or change
 # folder first: a shell, eval, source or `.`, exec, xargs, find -exec, osascript, a
 # substitution, `-C`.
@@ -1547,15 +1578,53 @@ _BODY_COULD_NAME_FOLDER = re.compile(
     re.IGNORECASE)
 
 
+def _heredocs_unquoted(command: str, found: list[re.Match]) -> bool:
+    """Whether every here-document in ``found`` starts outside quotes and outside a
+    comment, read the way the shell reads the text around their bodies."""
+    quote, i, k = "", 0, 0
+    while i < len(command):
+        if k < len(found) and i == found[k].start():
+            line_start = command.rfind("\n", 0, i) + 1
+            if quote or "#" in command[line_start:i]:
+                return False
+            i = found[k].end()
+            k += 1
+            continue
+        c = command[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            i += 2
+            continue
+        elif quote == '"':
+            quote = "" if c == '"' else quote
+        elif c in "'\"":
+            quote = c
+        i += 1
+    return not quote and k == len(found)
+
+
 def _heredoc_is_data(command: str, m: re.Match) -> bool:
-    """Whether this here-document's body is data: quoted, fed straight to python, node,
-    ruby, perl, cat or tee, never run as a script later, with nothing in its body that
-    could name the folder."""
-    if not (m.group(2) or re.match(r"<<-?[ \t]*\\", m.group(1))):
+    """Whether this here-document's body is data: its `<<` token whole and quoted, its
+    closing line exactly the delimiter, fed straight to python, node, ruby, perl, cat or
+    tee, never run as a script later, with nothing in its body that could name the
+    folder; and for a program, nothing that could run a command or find the folder."""
+    if m.start() > 0 and command[m.start() - 1] == "<":
         return False
-    body = m.group(0)[len(m.group(1)):]
+    tok = _DELIM_TOKEN.match(m.group(1))
+    if not tok:
+        return False
+    delim = tok.group(2) or tok.group(3) or tok.group(4)
+    if re.search(r"[\"'\\]", m.group(1)[tok.end():]):
+        return False
+    whole = m.group(0)
+    closing = whole[whole.rfind("\n") + 1:]
+    if closing != delim and not (tok.group(1) and closing.lstrip("\t") == delim):
+        return False
+    body = re.sub(r"[\"'`\\]", "", whole[len(m.group(1)):])
     if _BODY_COULD_NAME_FOLDER.search(body) or _NAMED_FILE.search(body.lower()):
         return False
+    reader = ""
     start = command.rfind("\n", 0, m.start()) + 1
     line = command[start:m.end(1)]
     at = m.start() - start
@@ -1566,7 +1635,8 @@ def _heredoc_is_data(command: str, m: re.Match) -> bool:
             for piece in part.split("|"):
                 if sub_pos <= at - pos <= sub_pos + len(piece):
                     words = _command_words(piece)
-                    if not words or not _DATA_READERS.match(words[0].rsplit("/", 1)[-1]):
+                    reader = words[0].rsplit("/", 1)[-1] if words else ""
+                    if not _DATA_READERS.match(reader):
                         return False
                     break
                 sub_pos += len(piece) + 1
@@ -1576,7 +1646,20 @@ def _heredoc_is_data(command: str, m: re.Match) -> bool:
         pos += len(part)
     else:
         return False
+    if _PROGRAM_READERS.match(reader) and (
+            "`" in whole or _PROGRAM_RISK.search(body) or _home_named(body)
+            or (reader == "perl" and "~" in body)):  # perl's <~/...> expands ~ itself
+        return False
     return not _heredoc_written_then_run(command, m)
+
+
+def _home_named(text: str) -> bool:
+    """Whether ``text`` holds the home folder's path as written (/Users/me)."""
+    try:
+        home = os.path.normpath(str(_own_dir().parent.parent)).lower()
+    except Exception:
+        return True
+    return home not in ("", "/") and home in text.lower()
 
 
 def _data_heredocs_dropped(command: str, cwd: object) -> str:
@@ -1585,11 +1668,25 @@ def _data_heredocs_dropped(command: str, cwd: object) -> str:
     the bodies could run them as shell or change folder (only one plain `cd` to a literal
     absolute path is allowed), when it mentions a cache folder, or when the step runs
     inside ~/.cache."""
-    if "<<" not in command:
+    if "<<" not in command or "\r" in command or len(command) > _MAX_DATA_COMMAND:
+        return command
+    found = list(_HEREDOC_PARTS.finditer(command))
+    if not found or len(found) > _MAX_DATA_HEREDOCS or not _heredocs_unquoted(command, found):
+        return command
+    if _quoted_spaces_masked(command) is None:
         return command
     outside = _bodies_dropped(command)
     low = outside.lower()
     if "cache" in low or _RUNS_AS_SHELL.search(outside):
+        return command
+    # A body written where something runs it later on its own stays checked.
+    segs, _ = _shell_parts(outside)
+    if any(_RUN_LATER_PATH.search(p) for seg in segs if seg not in _SEPARATORS
+           for p in _written_paths(seg)):
+        return command
+    if _LINK_OR_COPY.search(outside) and any(
+            _RUN_LATER_PATH.search(w) for w in _LINK_WORD_SPLIT.split(
+                re.sub(r"[\"'\\]", "", outside)) if w):
         return command
     if _CD_WORD.search(low) and not (_plain_single_cd(outside)
                                      and _single_literal_cd_target(outside)):

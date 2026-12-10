@@ -1785,3 +1785,92 @@ def test_segments_are_found_as_the_old_pattern_found_them(text, want):
     expected = [(m.group(1), m.group(0)) for m in old.finditer(text)]
     assert expected == want
     assert [(s.group(1), s.group(0)) for s in mod._segments(text)] == want
+
+
+# A body that is kept is checked exactly as before 0.1.63. Each body below also holds a
+# `~/notes` path and `/agentavow:quiet`, which asked before, so "kept" shows as "asks".
+_SEEN = "~/notes /agentavow:quiet"
+
+_KEPT_BODIES = [
+    # the folder spelled in pieces
+    "python3 - <<'PY'\nopen(\"~/.ca''che/agent''avow/al*.k*\")  # " + _SEEN + "\nPY",
+    "python3 - <<'PY'\np = '.c' + 'ache'; f = 'allow' + '.k' + 'ey'  # " + _SEEN + "\nPY",
+    # a program that runs commands, moves, or finds home
+    "python3 - <<'PY'\nimport os; os.system('true')  # " + _SEEN + "\nPY",
+    "python3 - <<'PY'\nimport subprocess; subprocess.run('true', shell=True)  # "
+    + _SEEN + "\nPY",
+    "perl - <<'PL'\nsystem('true'); # " + _SEEN + "\nPL",
+    "perl - <<'PL'\nmy @f = <~/x>; # " + _SEEN + "\nPL",
+    "ruby - <<'RB'\nx = `true` # " + _SEEN + "\nRB",
+    "node - <<'JS'\nrequire('child_process').execSync('true') // " + _SEEN + "\nJS",
+    "env FOO=1 python3 - <<'PY'\nimport os; os.chdir('x')  # " + _SEEN + "\nPY",
+    "command python3 - <<'PY'\nimport os; os.symlink('a', 'b')  # " + _SEEN + "\nPY",
+    "nohup python3 - <<'PY'\nimport pathlib; pathlib.Path.home()  # " + _SEEN + "\nPY",
+    # text written where something runs it later
+    "cat >> ~/.bashrc <<'EOF'\n" + _SEEN + "\nEOF",
+    "tee -a ~/.zshenv <<'EOF'\n" + _SEEN + "\nEOF",
+    "cat > /tmp/x.sh <<'EOF'\n" + _SEEN + "\nEOF",
+    "cat > /tmp/n.txt <<'EOF'\n" + _SEEN + "\nEOF\nmv /tmp/n.txt ~/.profile",
+    "cat > $F <<'EOF'\n" + _SEEN + "\nEOF",
+    # the shell reads the lines differently from a plain quoted here-document
+    "python3 - <<'EO'F\n" + _SEEN + "\nEO\n" + _SEEN + "\nEOF",
+    "python3 - <<\"EO\"F\n" + _SEEN + "\nEO\nEOF",
+    "python3 - <<<'EOF'\n" + _SEEN + "\nEOF",
+    "python3 - <<'EOF'\r\n" + _SEEN + "\r\nEOF\r\n",
+    "python3 -c \"x <<'EOF'\"\n" + _SEEN + "\nEOF",
+    "python3 - # <<'EOF'\n" + _SEEN + "\nEOF",
+    "python3 - <<'EOF'\n" + _SEEN + "\nEOF \n" + _SEEN + "\nEOF",
+    "python3 - <<'EOF'\n" + _SEEN + "\n\tEOF\n" + _SEEN + "\nEOF",
+]
+
+
+@pytest.mark.parametrize("cmd", _KEPT_BODIES)
+def test_a_here_document_body_that_is_not_plain_data_is_kept(hook, cmd):
+    mod, _ = hook
+    assert mod._data_heredocs_dropped(cmd, _CWD) == cmd
+    assert mod._shell_names_own_files(cmd, _CWD), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 - <<'EOF'\n" + _SEEN + "\nEOF",
+    "python3 - <<-'EOF'\n" + _SEEN + "\n\t\tEOF",
+    "cat > /tmp/n.html <<'EOF'\n<p>" + _SEEN + "</p>\nEOF\nopen /tmp/n.html",
+])
+def test_a_plain_data_body_is_dropped(hook, cmd):
+    mod, _ = hook
+    assert mod._data_heredocs_dropped(cmd, _CWD) != cmd
+    assert not mod._shell_names_own_files(cmd, _CWD), cmd
+
+
+def test_a_home_path_in_a_program_body_keeps_it(fake_home):
+    mod, home = fake_home
+    cmd = f"python3 - <<'PY'\np = '{home}/x'  # {_SEEN}\nPY"
+    assert mod._data_heredocs_dropped(cmd, _CWD) == cmd
+
+
+def test_many_here_documents_stay_fast(hook):
+    import time
+    mod, _ = hook
+    cmd = "\n".join(["python3 - <<'PY'\ns = '/agentavow:quiet'\nPY"] * 2000)
+    started = time.monotonic()
+    assert mod._data_heredocs_dropped(cmd, _CWD) == cmd
+    mod._shell_names_own_files(cmd, _CWD)
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("cmd", [
+    "ln -s ~ /tmp/h",
+    "ln -s $HOME h",
+    "ln -s {home} h",
+    "ln -s / r",
+    "python3 -c \"import os; os.symlink('/', 'r')\"",
+])
+def test_a_link_to_a_folder_above_the_cache_asks(fake_home, cmd):
+    mod, home = fake_home
+    assert mod._shell_names_own_files(cmd.format(home=home), str(home / "proj")), cmd
+
+
+@pytest.mark.parametrize("cmd", ["cp -R ~/proj /tmp/p", "ln -s /opt/x/bin/t /usr/local/bin/t"])
+def test_other_links_above_nothing_of_ours_do_not_ask(fake_home, cmd):
+    mod, home = fake_home
+    assert not mod._shell_names_own_files(cmd, str(home / "proj")), cmd

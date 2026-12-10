@@ -189,7 +189,8 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
     a `.cache` folder, or as a path or string piece (`agentavow/...`, or quoted);
   - since 0.1.63, makes a link to, or a copy, move or archive of, that folder or the
     `~/.cache` folder that holds it (`ln`, `cp`, `mv`, `rsync`, `ditto`, `tar`, `zip`
-    and the like), however the path is spelled;
+    and the like), however the path is spelled, or makes a link to any folder above it
+    (your home folder, `/`);
   - runs with Claude's working directory inside that folder (any command), or in
     `~/.cache` with a relative path that reaches it (`agentavow/...`, `agentavow`, or a
     glob such as `agent*` or `*`);
@@ -223,9 +224,12 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   inside a folder name (like macOS iCloud's `com~apple~CloudDocs`) no longer counts
   as your home folder. Since 0.1.63 a quoted here-document (`<<'EOF'`) fed to
   `python3`, `node`, `ruby`, `perl`, `cat` or `tee` is read as a program or text, not
-  shell, so a `~/...` path and the word AgentAvow in it no longer ask; it still asks
-  when the text mentions a cache folder, names one of the files above, or is fed to,
-  or later run by, a shell.
+  shell, so a `~/...` path and the word AgentAvow in it no longer ask. It is checked as
+  before when the text mentions a cache folder or names one of the files above; when it
+  is fed to, or later run by, a shell; when a program in it could run commands, change
+  folder, make links, list folders or look up your home folder; when the text is written
+  to a start-up file, dotfile or script; or when the command is too large or unusual to
+  read with certainty.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
