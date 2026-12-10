@@ -1754,3 +1754,34 @@ def test_a_program_body_with_a_relative_path_from_the_cache_folder_still_asks(fa
     assert mod._shell_names_own_files(cmd, str(home / ".cache"))
     up = "python3 - <<'PY'\nprint(open('../agentavow/' + 'f').read())\nPY"
     assert mod._shell_names_own_files(up, str(home / ".cache" / "pip"))
+
+
+# The folder-name check runs in linear time on a long word with no slash in it.
+@pytest.mark.parametrize("kind", ["stars", "letters", "slashes", "segments"])
+def test_the_own_file_check_stays_fast_on_a_long_word(hook, kind):
+    import time
+    mod, _ = hook
+    tail = {"stars": "*" * 200_000, "letters": "x" * 200_000, "slashes": "/" * 200_000,
+            "segments": "a/agentavow" * 20_000}[kind]
+    started = time.monotonic()
+    mod._shell_names_own_files("ls ~/.cache/pip " + tail, _CWD)
+    mod._shell_names_own_files("cat notes/x " + tail + "/agentavow/f", _CWD)
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("text,want", [
+    ("a/agentavow", [("a", "a/agentavow")]),
+    ("x a//AgentAvow/f", [("a", "a//AgentAvow")]),
+    ("a/b/agentavow", [("b", "b/agentavow")]),
+    ("/agentavow:q", [("", "/agentavow")]),
+    ("a/agentavow/agentavow", [("a", "a/agentavow"), ("", "/agentavow")]),
+    ("a/agentavow-trust a/agentavow.x a/agentavowx", []),
+    ("p q/agentavow r/agentavow", [("q", "q/agentavow"), ("r", "r/agentavow")]),
+])
+def test_segments_are_found_as_the_old_pattern_found_them(text, want):
+    import re
+    mod = _load()
+    old = re.compile(r"([^\s/]*)/+agentavow(?![\w.-])", re.IGNORECASE)
+    expected = [(m.group(1), m.group(0)) for m in old.finditer(text)]
+    assert expected == want
+    assert [(s.group(1), s.group(0)) for s in mod._segments(text)] == want

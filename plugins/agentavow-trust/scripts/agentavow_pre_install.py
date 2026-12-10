@@ -991,7 +991,6 @@ _NAME_QUOTED = re.compile(r"(['\"])agentavow\1")
 _CD_INTO_CACHE = re.compile(r"\b(?:cd|pushd)\b[\s(]+[^;&|\n]*(?:\.cache\b|xdg_cache_home)")
 # A name starting with "allow" anywhere in a path under .cache (~/.cache/x/allowed.json).
 _ALLOW_IN_CACHE_PATH = re.compile(r"\.cache/+(?:[^\s/;&|<>]+/+)*allow")
-_GLOB_TOKEN = re.compile(r"[^\s;&|<>()=]*[*?\[][^\s;&|<>()]*")
 # The GitHub org and repo (AgentAvow/AgentAvow, github.com/AgentAvow/...), not the folder.
 _REPO_SLUG = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)\.com/+agentavow")
 _PATH_PART = re.compile(r"/agentavow(?![\w.-])")
@@ -1008,7 +1007,60 @@ _CD_INTO = re.compile(r"\b(?:cd|pushd|chdir)\b[\s(]+[^;&|\n]*(?<![\w.@-])agentav
 # for anything (a variable, substitution, glob, `~`, `.` or `..`) still counts. A `~`
 # right after a letter, digit or `.@+-` sits inside a folder name (macOS iCloud's
 # com~apple~CloudDocs) and is a plain character; any other `~` still counts.
-_SEGMENT = re.compile(r"([^\s/]*)/+agentavow(?![\w.-])", re.IGNORECASE)
+#
+# Found in one pass (see :func:`_segments`): a regex with a leading `[^\s/]*` retries at
+# every character of a long slash-free word and takes quadratic time.
+_SEGMENT_NAME = "/agentavow"
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+# More `<parent>/agentavow` segments than this in one command are all kept (asked):
+# judging each walks back over its word, which would be slow on a padded command.
+_MAX_SEGMENTS = 64
+
+
+class _Segment:
+    """One `<parent>/+agentavow` segment, shaped like the regex match it replaces:
+    group 1 is the parent (the slash-free run before the slashes), group 0 the whole."""
+
+    def __init__(self, text: str, start: int, parent_end: int, end: int):
+        self._text, self._start, self._parent_end, self._end = text, start, parent_end, end
+
+    def group(self, n: int = 0) -> str:
+        return self._text[self._start:self._end if n == 0 else self._parent_end]
+
+    def start(self, n: int = 0) -> int:
+        return self._start
+
+    def end(self, n: int = 0) -> int:
+        return self._end if n == 0 else self._parent_end
+
+
+def _segments(text: str) -> list[_Segment]:
+    """Every `<parent>/+agentavow` segment of ``text`` (name in any ASCII case, not
+    followed by a word character, `.` or `-`), left to right and not overlapping, in
+    linear time. The parent is the run of characters before the slashes that holds no
+    whitespace or `/`, starting no earlier than the end of the previous segment."""
+    low = text.translate(_ASCII_LOWER)
+    out: list[_Segment] = []
+    last_end = 0
+    i = low.find(_SEGMENT_NAME)
+    while i >= 0:
+        end = i + len(_SEGMENT_NAME)
+        nxt = text[end:end + 1]
+        if nxt and (nxt.isalnum() or nxt in "_.-"):
+            i = low.find(_SEGMENT_NAME, i + 1)
+            continue
+        slashes = i
+        while slashes > last_end and text[slashes - 1] == "/":
+            slashes -= 1
+        start = slashes
+        while start > last_end and text[start - 1] != "/" and not text[start - 1].isspace():
+            start -= 1
+        out.append(_Segment(text, start, slashes, end))
+        last_end = end
+        i = low.find(_SEGMENT_NAME, end)
+    return out
+
+
 _KEEP_PARENT = re.compile(r"\.cache\b|cache_home|[*?\[\]${}()]|(?:^|[^\w.@+-])~|^\.{0,2}$")
 _REPO_SLUG_ANY_CASE = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)"
                                  r"\.com/+agentavow", re.IGNORECASE)
@@ -1018,6 +1070,10 @@ _MAKES_LINK = re.compile(r"\bln\b|symlink|\bmount\b|\bbindfs\b", re.IGNORECASE)
 _UNRESOLVED = re.compile(r"[*?\[\]${}()`]")
 _HOME_VAR = re.compile(r"\$(?:home\b|\{home\})", re.IGNORECASE)
 _TOKEN_STOP = set(";&|<>=([,")  # `[` and `,` end a token: ["/a/AgentAvow", ...]
+
+
+# Longer than any path the system will open (PATH_MAX is 1024 on macOS, 4096 on Linux).
+_MAX_PATH = 4096
 
 
 def _is_cache_parent(prefix: str, cwd: object, has_cd: bool, sets_home: bool) -> bool:
@@ -1034,6 +1090,8 @@ def _is_cache_parent(prefix: str, cwd: object, has_cd: bool, sets_home: bool) ->
         if has_cd or not isinstance(cwd, str) or not cwd:
             return True
         p = os.path.join(os.path.expanduser(cwd), p)
+    if len(p) > _MAX_PATH:  # resolving it would take one lookup per part: ask instead
+        return True
     try:
         here = os.path.realpath(p).lower()
         return here == os.path.realpath(_own_dir().parent).lower()
@@ -1053,6 +1111,8 @@ def _literally_cache_parent(prefix: str, cwd: object, sets_home: bool) -> bool:
         if not isinstance(cwd, str) or not cwd:
             return False
         p = os.path.join(os.path.expanduser(cwd), p)
+    if len(p) > _MAX_PATH:
+        return True
     try:
         return os.path.realpath(p).lower() == os.path.realpath(_own_dir().parent).lower()
     except Exception:
@@ -1187,7 +1247,7 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None 
                     or _is_cache_parent(p, cd_dir, False, sets_home))
         return _is_cache_parent(p, cwd, has_cd, sets_home)
 
-    def blank(m: re.Match) -> str:
+    def blank(m: _Segment) -> str:
         parent = m.group(1)
         if _KEEP_PARENT.search(parent.lower()):
             return m.group(0)
@@ -1206,7 +1266,16 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None 
         if whole < start and _literally_cache_parent(text[whole:m.end(1)], cwd, sets_home):
             return m.group(0)
         return parent + "/_"
-    return _SEGMENT.sub(blank, text)
+    found = _segments(text)
+    if len(found) > _MAX_SEGMENTS:
+        return text
+    pieces, at = [], 0
+    for seg in found:
+        pieces.append(text[at:seg.start()])
+        pieces.append(blank(seg))
+        at = seg.end()
+    pieces.append(text[at:])
+    return "".join(pieces)
 
 
 _CD_WORD = re.compile(r"\b(?:cd|pushd|chdir)\b")
@@ -1447,7 +1516,7 @@ def _links_or_copies_cache(command: str, cwd: object) -> bool:
                 w = os.path.join(os.path.expanduser(cwd), w)
             p = os.path.normpath(w).lower()
             try:  # no real path is this long: compare it as written
-                real = p if _GLOB_CHAR.search(p) or len(p) > 4096 else (
+                real = p if _GLOB_CHAR.search(p) or len(p) > _MAX_PATH else (
                     os.path.realpath(w).lower())
             except Exception:
                 return True
@@ -1474,7 +1543,7 @@ _RUNS_AS_SHELL = re.compile(
 # or the name followed by `/` (a relative path). Left alone: the name after a quote,
 # space or tag as a command or label (`/agentavow:quiet`) and prose.
 _BODY_COULD_NAME_FOLDER = re.compile(
-    r"cache|[^\s'\"`<>(),;:=|&]/+agentavow(?![\w.-])|(?<![\w.@-])agentavow/",
+    r"cache|[^\s'\"`<>(),;:=|&/]/+agentavow(?![\w.-])|(?<![\w.@-])agentavow/",
     re.IGNORECASE)
 
 
@@ -2106,9 +2175,9 @@ _MAX_NAME = 255
 
 
 def _glob_parts(s: str):
-    """The last path part of each glob in the command: the same tokens `_GLOB_TOKEN`
-    finds (a word holding `*`, `?` or `[`, from just after the last `=` before its first
-    glob character), found in one pass so a very long word costs linear time."""
+    """The last path part of each glob in the command: each word (split at whitespace
+    and `;&|<>()`) holding `*`, `?` or `[`, from just after the last `=` before its first
+    glob character, found in one pass so a very long word costs linear time."""
     for word in _WORD_BREAK.split(s):
         g = _GLOB_CHAR.search(word)
         if g:
