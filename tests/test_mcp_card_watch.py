@@ -27,6 +27,11 @@ from tests import mcp_wire as wire
 MAIN_V14 = (pathlib.Path(__file__).parent / "fixtures" / "mcp_trust_card_v14_main.html"
             ).read_text(encoding="utf-8")
 MAIN_V14_SHA256 = "87a0f78d8e269b877647960019cf0e4a3487d76b3731489e63568364720fd916"
+# v14 with the button as main served it before Cursor and VS Code got it (84628084):
+# Claude and Codex, and ChatGPT with the setting on. Those bytes do not move.
+MAIN_V14_BUTTON_SHA256 = "e85e11dfb5b758cf9699b31e8edb65686efa7e66f704d2f873571b4106c04cdc"
+MAIN_V14_BUTTON_CHATGPT_SHA256 = (
+    "f98e560fdf9e96ad239d0c6bf8e442bf7279bd9fc5cab8e2a24687bcda6c19d7")
 
 # argv: [structuredContent, {"openai": bool, "host": str|null}]. Renders through
 # window.openai.toolOutput (ChatGPT) or the ui/notifications/tool-result message
@@ -87,10 +92,12 @@ REVIEW_WITH_INSTALL = {**_BASE, "trust_score": 74, "verdict_reason": "low_signal
 
 
 def _render(sc: dict, *, openai: bool = False, host: str | None = None,
-            watch_on_chatgpt: bool = False, version: int = 14) -> dict:
+            watch_on_chatgpt: bool = False, version: int = 14,
+            watch_client: str = "claude") -> dict:
     if shutil.which("node") is None:
         pytest.skip("node not installed")
-    html = view.trust_card_html(True, card_version=version, watch_on_chatgpt=watch_on_chatgpt)
+    html = view.trust_card_html(True, card_version=version, watch_on_chatgpt=watch_on_chatgpt,
+                                watch_client=watch_client)
     proc = subprocess.run(["node", "-e", _HARNESS, json.dumps(sc),
                            json.dumps({"openai": openai, "host": host})],
                           input=html, capture_output=True, text=True, timeout=30)
@@ -109,6 +116,20 @@ def test_claude_gets_the_button_on_review_and_do_not_connect(sc):
     assert _watch_url(out) == REPORT + "?watch=1&utm_source=claude&utm_medium=card_watch"
     # The report button is unchanged and uses the same ui/open-link request.
     assert ["report", REPORT] in out["opened"]
+
+
+@pytest.mark.parametrize("client,host", [("cursor", "Cursor"), ("vscode", "Visual Studio Code")])
+@pytest.mark.parametrize("sc", [REVIEW, DNC])
+def test_cursor_and_vscode_tag_their_own_utm_source(sc, client, host):
+    out = _render(sc, host=host, watch_client=client)
+    assert out["watch"] == "inline-block"
+    assert _watch_url(out) == REPORT + f"?watch=1&utm_source={client}&utm_medium=card_watch"
+    assert _render(SAFE, host=host, watch_client=client)["watch"] == "none"
+
+
+def test_watch_client_is_a_fixed_label():
+    with pytest.raises(ValueError):
+        view.trust_card_html(True, watch_client='x";alert(1);"')
 
 
 def test_no_button_on_safe():
@@ -217,13 +238,27 @@ def test_claude_and_codex_get_the_button(monkeypatch, surface):
     v14 = _served(ms._CARD_URI, surface)
     assert v14 == view.trust_card_html(ms.HEADLINE_FOLLOWS_DECISION)
     assert 'id="watch"' in v14 and "WATCH_ON_CHATGPT=false" in v14
+    assert _sha(v14) == MAIN_V14_BUTTON_SHA256  # the same bytes as before Cursor/VS Code
 
 
 @pytest.mark.parametrize("on", [False, True])
-@pytest.mark.parametrize("surface", ["other", "cursor", "vscode", ""])
+@pytest.mark.parametrize("surface", ["cursor", "vscode"])
+def test_cursor_and_vscode_get_the_button(monkeypatch, on, surface):
+    """Both render MCP Apps cards (Cursor 2.6, VS Code 1.109). Their button tags
+    utm_source with their own name; the ChatGPT setting does not touch them."""
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", on)
+    v14 = _served(ms._CARD_URI, surface)
+    assert v14 == view.trust_card_html(ms.HEADLINE_FOLLOWS_DECISION, watch_on_chatgpt=on,
+                                       watch_client=surface)
+    assert 'id="watch"' in v14 and f'"chatgpt":"{surface}"' in v14
+
+
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("surface", ["other", "gemini", "grok", ""])
 def test_unidentified_callers_get_main_v14_bytes(monkeypatch, on, surface):
-    """Only callers positively identified as Claude or Codex (or ChatGPT with the
-    setting on) get the button; the ChatGPT setting never reaches anyone else."""
+    """Only callers positively identified as a host that renders the card (Claude,
+    Codex, Cursor, VS Code, or ChatGPT with the setting on) get the button. Gemini CLI
+    and Grok Build are terminals with no card; unknown callers get nothing new."""
     monkeypatch.setattr(settings, "connector_watch_line_chatgpt", on)
     assert _sha(_served(ms._CARD_URI, surface)) == MAIN_V14_SHA256
 
@@ -233,10 +268,11 @@ def test_chatgpt_gets_the_button_once_switched_on(monkeypatch):
     v14 = _served(ms._CARD_URI, "chatgpt")
     assert v14 == view.trust_card_html(ms.HEADLINE_FOLLOWS_DECISION, watch_on_chatgpt=True)
     assert 'id="watch"' in v14 and "WATCH_ON_CHATGPT=true" in v14
+    assert _sha(v14) == MAIN_V14_BUTTON_CHATGPT_SHA256
 
 
 @pytest.mark.parametrize("on", [False, True])
-@pytest.mark.parametrize("surface", ["chatgpt", "claude"])
+@pytest.mark.parametrize("surface", ["chatgpt", "claude", "cursor", "vscode", "grok"])
 def test_v13_never_changes(monkeypatch, on, surface):
     monkeypatch.setattr(settings, "connector_watch_line_chatgpt", on)
     assert "card_watch" not in _served(ms._CARD_URI_V13, surface)
@@ -247,8 +283,10 @@ def test_v13_never_changes(monkeypatch, on, surface):
 @pytest.mark.parametrize("ua,has", [
     (wire.UA_CHATGPT, False), ("OpenAI-Probe/1.0", False),
     ("python-httpx/0.27", False), ("Mozilla/5.0 (compatible; SomeBot/2.1)", False), ("", False),
+    ("node", False), ("grok-cli/1.0.9", False), ("gemini-cli/0.20.0", False),
     (wire.UA_CLAUDE, True), (wire.UA_CLAUDE_CODE, True),
-    ("codex_cli_rs/0.63.0 (Mac OS 15.1.0; arm64)", True)])
+    ("codex_cli_rs/0.63.0 (Mac OS 15.1.0; arm64)", True),
+    ("Visual Studio Code/1.107.1", True), ("Cursor/2.4.28 (darwin arm64)", True)])
 async def test_over_the_wire(monkeypatch, on, ua, has):
     monkeypatch.setattr(settings, "connector_watch_line_chatgpt", on)
     r = await wire.post("resources/read", {"uri": ms._CARD_URI}, ua=ua)

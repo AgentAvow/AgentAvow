@@ -368,7 +368,7 @@ export function InstallGroups({ first, codexHere = false, ...props }: GroupProps
         {first === 'claude' ? [claude, gpt] : [gpt, claude]}
       </div>
       <p className="mt-4 text-[13px] text-text-muted">
-        Free · No account · MIT licensed. Cursor or another tool? <a href={rp('/rebrand/get')} className="font-semibold text-primary-light hover:text-primary whitespace-nowrap">Other ways →</a>
+        Free · No account · MIT licensed. Grok Build, Cursor or another tool? <a href={rp('/rebrand/get')} className="font-semibold text-primary-light hover:text-primary whitespace-nowrap">Other ways →</a>
       </p>
     </section>
   )
