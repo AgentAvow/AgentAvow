@@ -74,10 +74,19 @@ async def test_exact_name_resolves_even_among_several_hits(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_single_hit_resolves_and_ambiguity_returns_candidates(monkeypatch):
+async def test_a_single_partial_hit_is_a_candidate_and_ambiguity_returns_candidates(
+        monkeypatch):
     one = {"rows": [CATALOG["rows"][1]]}
     monkeypatch.setattr(ms, "_get", _dispatch([], catalog=one))
-    assert (await ms._resolve_mcp_name("mirror"))[0] == "https://mirror.example/mcp"
+    # A lone search hit that only contains the name is never taken as the match.
+    url, cands = await ms._resolve_mcp_name("mirror")
+    assert url is None and [c["endpoint_url"] for c in cands] == ["https://mirror.example/mcp"]
+    # The part of full_name after its '/' must equal the name, not merely end with it.
+    tail = {"rows": [{"name": "x", "full_name": "acme/super-deepwiki",
+                      "endpoint_url": "https://x.example/mcp"}]}
+    monkeypatch.setattr(ms, "_get", _dispatch([], catalog=tail))
+    assert (await ms._resolve_mcp_name("deepwiki"))[0] is None
+    assert (await ms._resolve_mcp_name("super-deepwiki"))[0] == "https://x.example/mcp"
     monkeypatch.setattr(ms, "_get", _dispatch([]))
     url, cands = await ms._resolve_mcp_name("wiki")
     assert url is None and [c["name"] for c in cands] == ["deepwiki", "deepwiki-mirror"]

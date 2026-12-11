@@ -81,21 +81,29 @@ Full report: https://agentavow.com/check/pkg/npm/example
 Get an email if this tool changes or its answer moves: Watch it → https://agentavow.com/check/pkg/npm/example?watch=1&utm_source=claude-code&utm_medium=watch_line&utm_content=pypi-mcp
 ```
 
-The JSON result follows as the last text block and as `structuredContent`.
+The JSON result follows as the last text block and as `structuredContent`. Since 0.7.0
+the first block is words, not JSON: a client that parsed `content[0]` as JSON should
+read `structuredContent` or the last text block.
 
 ### MCP servers by name
 
 `scan_mcp_server` takes a name as well as a URL, for hosts that never show a
 connector's URL. Common vendor connectors (Notion, Linear, GitHub, Sentry, Atlassian,
 …) resolve through a reviewed list of their documented endpoints; any other name is
-matched against the AgentAvow catalog of scanned MCP servers. When the match is not
-clear, you get up to five candidates and nothing is scanned.
+matched against the AgentAvow catalog of scanned MCP servers. Only an exact match is
+scanned (the catalog name, or the part of its `full_name` after the `/`); otherwise you
+get up to five candidates and nothing is scanned. A server found by name gets a line
+before the answer saying which catalog entry and URL it was matched to, so you can
+pass the URL instead if it is not the one you connected.
 
 ### What leaves your machine
 
 Only the server's public address. An MCP URL is cut to scheme, host and path before it
 is sent: a `user:pass@`, the query string (`?api_key=…`), the fragment and `;params` are
 dropped. A URL whose path or host itself looks like a key or token is not sent at all.
+Anything that looks like a URL (`mcp.example.com/mcp?api_key=…`, `mcp:https://…`) is
+read as an https URL and cut the same way, never sent to the name search as text; other
+schemes (`wss://`) and names that look like a key are refused.
 
 ### The watch line
 

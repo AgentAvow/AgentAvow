@@ -393,5 +393,54 @@ def test_name_resolution_rule_matches_the_remote(monkeypatch):
 
     monkeypatch.setattr(srv, "_http_get", fake)
     monkeypatch.setattr(remote, "_get", fake)
-    for q in ("DeepWiki", "deepwiki pro", "wiki"):
+    for q in ("DeepWiki", "deepwiki pro", "wiki", "deepwiki-pro", "pro", "!!!"):
         assert asyncio.run(srv._resolve_mcp_name(q)) == asyncio.run(remote._resolve_mcp_name(q))
+    # A single partial hit is a candidate on both sides, never the match.
+    rows["rows"] = [rows["rows"][1]]
+    for q in ("pro", "deepwiki"):
+        mine = asyncio.run(srv._resolve_mcp_name(q))
+        assert mine == asyncio.run(remote._resolve_mcp_name(q))
+        assert mine[0] is None
+
+
+# ── the endpoint cut is a copy of agentavow-gates' ──────────────────────────────
+
+_ENDPOINT_NAMES = ("CredentialedURLError", "UnparseableURLError", "_UUID_RE",
+                   "_PREFIXED_KEY_RE", "_NAMED_SECRET_RE", "_STILL_ENCODED_RE",
+                   "_JOINED_RUN_RE", "_looks_like_key", "_host_looks_like_key",
+                   "public_endpoint")
+
+
+def _defs_without_docstrings(path: pathlib.Path) -> dict[str, str]:
+    import ast
+
+    out: dict[str, str] = {}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            name = node.name
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(
+                node.targets[0], ast.Name):
+            name = node.targets[0].id
+        else:
+            continue
+        if name not in _ENDPOINT_NAMES:
+            continue
+        body = getattr(node, "body", None)
+        if body and isinstance(body[0], ast.Expr) and isinstance(
+                getattr(body[0], "value", None), ast.Constant) and isinstance(
+                body[0].value.value, str):
+            node.body = body[1:] or [ast.Pass()]
+        out[name] = ast.dump(node)
+    return out
+
+
+def test_public_endpoint_is_the_same_code_as_agentavow_gates():
+    """sdk/mcp-server/agentgraph_trust/endpoint.py copies public_endpoint from the MIT
+    agentavow-gates package (no import across packages). Docstrings and comments may
+    differ; the code may not. A fix to one belongs in the other."""
+    mine = _defs_without_docstrings(PKG_DIR / "agentgraph_trust" / "endpoint.py")
+    gates = _defs_without_docstrings(
+        ROOT / "sdk" / "python-gates" / "src" / "agentavow_gates" / "core.py")
+    assert set(mine) == set(_ENDPOINT_NAMES)
+    for name in _ENDPOINT_NAMES:
+        assert mine[name] == gates.get(name), name

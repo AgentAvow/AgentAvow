@@ -33,9 +33,14 @@ import re
 import sys
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-from .endpoint import CredentialedURLError, UnparseableURLError, public_endpoint
+from .endpoint import (
+    CredentialedURLError,
+    UnparseableURLError,
+    _looks_like_key,
+    public_endpoint,
+)
 
 # Base URL for the AgentAvow API/site. Default is the current domain; the old env name
 # (AGENTGRAPH_URL) is still honored so existing configs keep working.
@@ -308,8 +313,15 @@ def _error(msg: str) -> dict:
 def _answer_text(r: dict) -> str:
     """The scan answer in words, for the first text block. Line 1 is the whole answer:
     the phrase and its reason, then both scores (trust and adoption), so it survives a
-    client that relays only one line. The JSON follows in its own block."""
-    lines = [str(r.get("summary") or "")]
+    client that relays only one line. A server matched by name gets one disclosure line
+    before it. The JSON follows in its own block."""
+    lines = []
+    m = r.get("matched_by_name")
+    if isinstance(m, dict):
+        lines.append(f"Matched '{m.get('query')}' by name to {m.get('name')} ({m.get('url')}) "
+                     "in the AgentAvow catalog. If that is not the server you connected, "
+                     "pass its URL.")
+    lines.append(str(r.get("summary") or ""))
     checked = f"Checked: {r.get('target')}"
     if r.get("package_version"):
         checked += f" (version {r['package_version']})"
@@ -541,11 +553,12 @@ def _known_connector(name: str) -> tuple[str, str | None, str] | None:
     return _KNOWN_CONNECTORS.get(key)
 
 
-async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
-    """A server NAME → its endpoint URL from the AgentAvow catalog of scanned MCP
-    servers (the same public route and rule as the remote connector). Returns (url,
-    candidates): url when there is one clear match (exact normalized name, or a single
-    hit); otherwise None and up to five candidates so the person can pick."""
+async def _catalog_match(name: str) -> tuple[dict | None, list[dict]]:
+    """A server NAME → its catalog row (the same public route and rule as the remote
+    connector). Returns (row, candidates): the row only when exactly one row matches
+    exactly (normalized name, or the part of full_name after its last '/'); otherwise
+    None and up to five candidates so the person can pick. A single search hit that only
+    contains the name is a candidate, never a match."""
     try:
         data = await asyncio.wait_for(
             _http_get("/public/scan-catalog", params={"surface": "mcp", "q": name, "limit": 8}),
@@ -557,13 +570,29 @@ async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
     if not rows:
         return None, []
     want = _norm_name(name)
-    exact = [r for r in rows if _norm_name(str(r.get("name") or "")) == want
-             or _norm_name(str(r.get("full_name") or "")).endswith(want)]
+    exact = [r for r in rows if want and (
+        _norm_name(str(r.get("name") or "")) == want
+        or _norm_name(str(r.get("full_name") or "").rsplit("/", 1)[-1]) == want)]
     if len(exact) == 1:
-        return str(exact[0]["endpoint_url"]), []
-    if len(rows) == 1:
-        return str(rows[0]["endpoint_url"]), []
+        return exact[0], []
     return None, (exact or rows)[:5]
+
+
+async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
+    """(url, candidates), the remote connector's return shape (the main repo's parity
+    test compares the two)."""
+    row, candidates = await _catalog_match(name)
+    return (str(row["endpoint_url"]) if row else None), candidates
+
+
+def _url_shaped(raw: str) -> bool:
+    """Input that is (part of) a URL, not a server name: it must never go to the
+    catalog search as text, because a URL can carry a key."""
+    if any(c in raw for c in ("://", "/", "?", "#", "@", "=")):
+        return True
+    if raw.lower().startswith("mcp:"):
+        return True
+    return "." in raw and not any(ch.isspace() for ch in raw)  # a bare host
 
 
 def _name_not_resolved(name: str, candidates: list[dict]) -> str:
@@ -709,18 +738,36 @@ async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
     if not raw:
         return _error("Pass the MCP server's https URL (or its name, e.g. 'DeepWiki') as "
                       "'endpoint_url'.")
-    if raw.lower().startswith(("http://", "https://")):
-        # Only scheme, host and path leave this machine: a key in the query, a
-        # user:pass@ or a fragment is cut, and a key-like path or host is not sent.
+    matched: dict | None = None
+    if _url_shaped(raw):
+        # A URL, with or without its scheme. Only scheme, host and path leave this
+        # machine: a key in the query, a user:pass@ or a fragment is cut, and a key-like
+        # path or host is not sent. The raw text never goes anywhere.
+        target = raw[4:].strip() if raw.lower().startswith("mcp:") else raw
+        scheme = target.split("://", 1)[0].lower() if "://" in target else None
+        if scheme is not None and scheme not in ("http", "https"):
+            return _error("Not sent: pass the full https URL of the MCP server as "
+                          "'endpoint_url' (only http and https are checked).")
+        if scheme is None:
+            target = "https://" + target
         try:
-            url = public_endpoint(raw)
+            url = public_endpoint(target)
         except CredentialedURLError:
             return _error("Not sent: that URL looks like it carries a key or token in its "
                           "path or host, so it was not sent to AgentAvow. Pass the server's "
                           "address without the key.")
         except UnparseableURLError:
-            return _error("Not sent: that URL cannot be read safely. Pass the MCP server's "
-                          "https URL as 'endpoint_url'.")
+            return _error("Not sent: that URL cannot be read safely. Pass the full https "
+                          "URL of the MCP server as 'endpoint_url'.")
+        host = (urlsplit(url).hostname or "").lower()
+        if scheme is None and "." not in host:
+            # 'owner/repo' or '@scope/pkg' is not a server address.
+            return _error("Not sent: pass the full https URL of the MCP server as "
+                          "'endpoint_url'. For a GitHub repo use scan_repo; for an npm or "
+                          "PyPI package use scan_package.")
+    elif any(_looks_like_key(tok) for tok in raw.split()):
+        return _error("Not sent: that looks like a key or token, not a server name. Pass "
+                      "the server's name or its https URL without the key.")
     else:
         # A connector or server NAME, as the remote connector takes it: the reviewed map
         # of common vendor connectors first, then the AgentAvow catalog.
@@ -730,13 +777,14 @@ async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
         if known is not None:
             url = str(known[1])
         else:
-            resolved, candidates = await _resolve_mcp_name(raw)
-            if not resolved:
+            row, candidates = await _catalog_match(raw)
+            if row is None:
                 return _error(_name_not_resolved(raw, candidates))
             try:
-                url = public_endpoint(resolved)
+                url = public_endpoint(str(row["endpoint_url"]))
             except ValueError:
                 return _error(_name_not_resolved(raw, []))
+            matched = {"query": raw, "name": str(row.get("name") or url), "url": url}
     params = {"endpoint": url}
     if args.get("force"):
         params["force"] = "true"
@@ -746,9 +794,13 @@ async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
         return _still_checking(url, e)
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not scan MCP server {url}: {_clean_err(e)}")
-    return _scan_result(data, url, "mcp",
-                        f"{_WEB_BASE}/check/mcp?endpoint={quote(url, safe='')}",
-                        f"/api/v1/public/scan/mcp?endpoint={quote(url, safe='')}")
+    out = _scan_result(data, url, "mcp",
+                       f"{_WEB_BASE}/check/mcp?endpoint={quote(url, safe='')}",
+                       f"/api/v1/public/scan/mcp?endpoint={quote(url, safe='')}")
+    if matched:
+        # Resolved from the catalog by name: say which server was checked (additive).
+        out["matched_by_name"] = matched
+    return out
 
 
 async def _handle_verify_trust(args: dict) -> dict[str, Any]:

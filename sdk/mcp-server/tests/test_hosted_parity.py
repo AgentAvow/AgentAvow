@@ -23,7 +23,7 @@ DNC = {"trust_score": 30, "decision": "do_not_connect",
 ADOPTION = {"adoption_score_100": 58, "insufficient_data": False,
             "headline": {"count": 697642963, "unit": "downloads/wk"}}
 CATALOG = {"rows": [
-    {"name": "https://mcp.deepwiki.com/mcp", "full_name": "https://mcp.deepwiki.com/mcp",
+    {"name": "DeepWiki", "full_name": "cognition/deepwiki",
      "endpoint_url": "https://mcp.deepwiki.com/mcp", "trust_score": 74},
 ]}
 
@@ -71,6 +71,64 @@ def test_a_name_is_matched_against_the_catalog_then_scanned(monkeypatch):
     assert api.calls[1] == ("/public/scan/mcp", {"endpoint": "https://mcp.deepwiki.com/mcp"})
     assert result["structuredContent"]["target"] == "https://mcp.deepwiki.com/mcp"
     assert "isError" not in result
+    # Says which server the name was matched to, before the answer.
+    first, second = _text(result).splitlines()[:2]
+    assert first == ("Matched 'DeepWiki' by name to DeepWiki (https://mcp.deepwiki.com/mcp) "
+                     "in the AgentAvow catalog. If that is not the server you connected, "
+                     "pass its URL.")
+    assert second.startswith("Safe to connect")
+    assert result["structuredContent"]["matched_by_name"] == {
+        "query": "DeepWiki", "name": "DeepWiki", "url": "https://mcp.deepwiki.com/mcp"}
+
+
+def test_a_url_scan_carries_no_name_match(monkeypatch):
+    result = _call("scan_mcp_server", {"endpoint_url": "https://mcp.example.com/mcp"},
+                   Api(SAFE), monkeypatch)
+    assert "matched_by_name" not in result["structuredContent"]
+    assert _text(result).startswith("Safe to connect")
+
+
+@pytest.mark.parametrize("rows,query", [
+    # one search hit that only contains the name: a candidate, not a match
+    ([{"name": "deepwiki-mirror", "endpoint_url": "https://m.example/mcp"}], "mirror"),
+    # full_name must equal the name after its '/', not merely end with it
+    ([{"name": "x", "full_name": "acme/super-deepwiki",
+       "endpoint_url": "https://x.example/mcp"}], "deepwiki"),
+])
+def test_a_partial_match_is_never_scanned(rows, query, monkeypatch):
+    api = Api(SAFE, catalog={"rows": rows})
+    result = _call("scan_mcp_server", {"endpoint_url": query}, api, monkeypatch)
+    assert api.paths() == ["/public/scan-catalog"] and result["isError"] is True
+    assert rows[0]["endpoint_url"] in _text(result)
+
+
+@pytest.mark.parametrize("raw,sent", [
+    ("mcp.example.com/mcp?api_key=sk-abcdefghijklmnopqrstuv1234",
+     "https://mcp.example.com/mcp"),
+    ("mcp:https://host.example/mcp?token=abc", "https://host.example/mcp"),
+    ("mcp.example.com", "https://mcp.example.com"),
+    ("user:pw@mcp.example.com/mcp#frag", "https://mcp.example.com/mcp"),
+])
+def test_a_url_without_https_is_cut_and_never_searched(raw, sent, monkeypatch):
+    api = Api(SAFE, catalog=CATALOG)
+    _call("scan_mcp_server", {"endpoint_url": raw}, api, monkeypatch)
+    assert api.calls == [("/public/scan/mcp", {"endpoint": sent})]
+
+
+@pytest.mark.parametrize("raw", [
+    "wss://host.example/mcp?token=abc",
+    "ftp://host.example/mcp?key=abc",
+    "vercel/next.js",
+    "@scope/pkg",
+    "sk-proj-Ab3dEfGhIjKlMnOpQrSt1",
+    "notion ghp_abcdefghijkl1234",
+    "mcp.example.com/u/123e4567-e89b-12d3-a456-426614174000",
+])
+def test_nothing_raw_reaches_the_api(raw, monkeypatch):
+    api = Api(SAFE, catalog=CATALOG)
+    result = _call("scan_mcp_server", {"endpoint_url": raw}, api, monkeypatch)
+    assert api.calls == [], api.calls
+    assert result["isError"] is True and "Not sent" in _text(result)
 
 
 def test_a_known_vendor_connector_resolves_without_the_catalog(monkeypatch):
