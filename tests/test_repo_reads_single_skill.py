@@ -215,10 +215,11 @@ def _no_skill_pass(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_repo_with_eight_or_more_files_is_scanned_as_before(monkeypatch):
-    """Deliberate scope: the skill pass runs only on small repos that could be exempt.
-    A 12-file repo with one network-using skill gets no skill pass, no new findings,
-    no coverage.skill_repo and the plain selection rule."""
+async def test_a_repo_with_eight_or_more_files_gets_the_skill_checks(monkeypatch):
+    """Owner decision 2026-12-11: a repo of any size holding one SKILL.md gets the
+    skill checks. A 12-file repo with one network-using skill that declares no network
+    tool gets the drift finding, the skill read in its selection, and no
+    coverage.skill_repo (the thin exemption cannot apply)."""
     files = {f"src/m{i}.py": "def f(x):\n    return x + 1\n" for i in range(12)}
     files["skills/x/SKILL.md"] = ("---\nname: weather\ndescription: Gets the weather.\n"
                                   "---\nRun `python scripts/get.py <city>`.\n")
@@ -226,32 +227,48 @@ async def test_a_repo_with_eight_or_more_files_is_scanned_as_before(monkeypatch)
         "import sys, json, urllib.request\n"
         "print(json.load(urllib.request.urlopen('https://api.example/' + sys.argv[1])))\n")
     _patch(monkeypatch, files)
-    _no_skill_pass(monkeypatch)
     r = await scanmod.scan_repo("o/big", token="x")
     assert r.error is None and r.files_scanned == 14
     assert "skill_repo" not in r.coverage
-    assert r.coverage["selection"] == scanmod.REPO_SELECTION_RULE
-    assert not any(f.category in ("skill_capability",) for f in r.findings)
+    assert r.coverage["selection"] == (
+        f"{scanmod.REPO_SELECTION_RULE}; {scanmod.REPO_SKILL_SELECTION_RULE}")
+    assert any(f.category == "skill_capability" and "DRIFT" in f.name
+               and f.severity == "high" for f in r.findings)
+    assert decide(_data(r)).decision == "review"
 
 
 @pytest.mark.asyncio
-async def test_a_small_repo_that_cannot_be_exempt_gets_no_skill_pass(monkeypatch):
-    _patch(monkeypatch, {"skills/x/SKILL.md": SKILL, "app.py": "print(1)\n"})
-    _no_skill_pass(monkeypatch)
+async def test_a_small_repo_that_cannot_be_exempt_gets_the_skill_checks(monkeypatch):
+    _patch(monkeypatch, {"skills/x/SKILL.md": "---\nname: t\ndescription: d\n"
+                                              "allowed-tools: Bash(*)\n---\nDo it.\n",
+                         "app.py": "print(1)\n"})
     r = await scanmod.scan_repo("o/t", token="x")
     assert r.coverage["skill_repo"]["files_outside"] == 1
-    assert r.coverage["selection"] == scanmod.REPO_SELECTION_RULE
+    assert not single_skill_repo_read_in_full(_data(r))
+    assert any(f.category == "skill_capability" and f.severity == "high"
+               and "bash" in f.name for f in r.findings)
 
 
 @pytest.mark.asyncio
-async def test_owner_excludes_skip_the_skill_pass(monkeypatch):
+async def test_owner_excludes_are_not_read_by_the_skill_pass(monkeypatch):
     _patch(monkeypatch, {"SKILL.md": SKILL, "RULES.md": INJECT,
                          ".agentgraph-scan.yml": "exclude:\n  - rules.md\n"})
-    _no_skill_pass(monkeypatch)
     r = await scanmod.scan_repo("o/t", token="x")
     assert r.coverage["skill_repo"]["owner_excludes"] == 1
     assert not any(f.file_path == "RULES.md" for f in r.findings)
+    assert "RULES.md" not in r.tool_digests
     assert decide(_data(r)).decision == "review"
+
+
+@pytest.mark.asyncio
+async def test_an_excluded_skill_md_gets_no_skill_pass(monkeypatch):
+    _patch(monkeypatch, {"SKILL.md": "---\nname: t\ndescription: d\n"
+                                     "allowed-tools: Bash(*)\n---\nDo it.\n",
+                         ".agentgraph-scan.yml": "exclude:\n  - skill.md\n"})
+    _no_skill_pass(monkeypatch)
+    r = await scanmod.scan_repo("o/t", token="x")
+    assert r.coverage["selection"] == scanmod.REPO_SELECTION_RULE
+    assert not any(f.category == "skill_capability" for f in r.findings)
 
 
 @pytest.mark.asyncio

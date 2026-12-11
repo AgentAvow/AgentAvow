@@ -2557,6 +2557,24 @@ def _blocking_high_count(result: object) -> int:
     return getattr(result, "high_count", 0) if v is None else v
 
 
+def _owner_excluded(path: str, excl: set[str]) -> bool:
+    """Whether the repo's own scan config (``.agentgraph-scan.yml`` ``exclude``, lower
+    case) leaves ``path`` out: a case-insensitive substring match."""
+    low = path.lower()
+    return any(e in low for e in excl)
+
+
+def _is_scannable_item(it: dict, excl: set[str]) -> bool:
+    """Whether a tree item is in the repo scan's selectable set (before the file cap)."""
+    path = it["path"]
+    return (not _should_skip_path(path)
+            and it.get("size", 0) <= _MAX_FILE_SIZE
+            and (_is_source_file(path) or _is_git_config_file(path)
+                 or _is_git_hook_file(path) or _hook_script_path(path)
+                 or _hook_named_file(path))
+            and not _owner_excluded(path, excl))
+
+
 def _select_scan_files(
     tree: list[dict], user_excludes: set[str] | None = None,
 ) -> tuple[list[dict], int, bool]:
@@ -2568,20 +2586,7 @@ def _select_scan_files(
     so the two paths select the SAME files — file selection can't drift between them.
     """
     excl = {e.lower() for e in (user_excludes or set())}
-
-    def _excluded(path: str) -> bool:
-        low = path.lower()
-        return any(e in low for e in excl)
-
-    scannable = [
-        it for it in tree
-        if not _should_skip_path(it["path"])
-        and it.get("size", 0) <= _MAX_FILE_SIZE
-        and (_is_source_file(it["path"]) or _is_git_config_file(it["path"])
-             or _is_git_hook_file(it["path"]) or _hook_script_path(it["path"])
-             or _hook_named_file(it["path"]))
-        and not _excluded(it["path"])
-    ]
+    scannable = [it for it in tree if _is_scannable_item(it, excl)]
     total = len(scannable)
     sampled = total > _MAX_FILES_PER_REPO
     if total > _MAX_FILES_PER_REPO:
@@ -10483,6 +10488,45 @@ def single_skill_members(blobs: list[str], md: str, md_text: str) -> tuple[list[
     return list(dict.fromkeys(referenced + in_dir)), referenced
 
 
+def repo_single_skill_md(tree_items: list, excl: set[str]) -> str | None:
+    """The path of a repo's one Agent Skill for the repo scan's skill pass: the only
+    tree path ending ``skill.md`` (over-cap blobs counted), when it is a regular file
+    within the read cap that the repo's own scan config (``excl``, lower case) does not
+    exclude. None otherwise (no SKILL.md, a collection, a symlink, too large,
+    excluded)."""
+    items = [it for it in tree_items or [] if isinstance(it, dict) and it.get("path")]
+    mds = list(dict.fromkeys(str(it["path"]) for it in items
+                             if str(it["path"]).lower().endswith("skill.md")))
+    if len(mds) != 1:
+        return None
+    md = mds[0]
+    it = next(i for i in items if str(i["path"]) == md)
+    if str(it.get("mode") or "") == "120000" or it.get("type") not in (None, "blob"):
+        return None
+    if int(it.get("size") or 0) > _MAX_FILE_SIZE or _owner_excluded(md, excl):
+        return None
+    return md
+
+
+def _counted_past_cap(gaps: dict, path: str, tree: list, excl: set[str],
+                      selected: set[str]) -> bool:
+    """Whether ``path``, read by the skill pass, was already counted in the repo's
+    ``total_scannable_files`` (in the selectable set but past the repo's file cap).
+    If so it is no longer past the cap: ``over_file_cap`` drops by one."""
+    if path in selected:
+        return False
+    item = next((it for it in tree if isinstance(it, dict) and it.get("path") == path), None)
+    if item is None or not _is_scannable_item(item, excl):
+        return False
+    n = int(gaps.get("over_file_cap") or 0) - 1
+    if n > 0:
+        gaps["over_file_cap"] = n
+    elif "over_file_cap" in gaps:
+        gaps.pop("over_file_cap", None)
+        gaps.pop("file_cap", None)
+    return True
+
+
 def merge_skill_findings(existing: list, new: list, repo_scanned: set[str] | None = None,
                          allowlist: set[tuple[str, str]] | None = None) -> list:
     """``existing`` (the repo pass) plus the skill pass's ``new`` findings.
@@ -10955,9 +10999,10 @@ def _finish_repo_coverage(
                                    skill_graded=skill_graded)
         if layout is not None:
             result.coverage["skill_repo"] = layout
-        if skill_graded is not None:
-            result.coverage["selection"] = (
-                f"{result.coverage['selection']}; {REPO_SKILL_SELECTION_RULE}")
+    if skill_graded is not None:
+        # The repo's one Agent Skill was read and graded as the skill scan does.
+        result.coverage["selection"] = (
+            f"{result.coverage['selection']}; {REPO_SKILL_SELECTION_RULE}")
 
 
 async def scan_repo(
@@ -11280,18 +11325,26 @@ async def scan_repo(
             gaps["fetch_failed"] = fetch_failed
         if scan_errors:
             gaps["scan_errors"] = scan_errors
-        # A small repo that holds exactly one Agent Skill and nothing else (fewer than
-        # 8 files read, so it would read "too little code to check"; one path ending
-        # ``skill.md``, read; no file outside the skill's folder but repo housekeeping;
-        # no symlink, submodule or scan exclusion): grade that skill as the skill scan
-        # does, so the thin-coverage exemption can hold
-        # (``verdict.single_skill_repo_read_in_full``). Read the files the skill scan
-        # takes as part of it that this pass did not select, run ``analyze_skill`` over
-        # SKILL.md and every member read (scripts included) and merge its findings.
-        # Deliberately limited to these candidates: a repo with 8 or more files read, or
-        # one that cannot be exempt, is scanned exactly as before (no skill pass, no
-        # ``coverage.skill_repo``). Whether larger repos should get the skill checks is
-        # an open product question.
+        # A repo that holds exactly one Agent Skill (one path ending ``skill.md``),
+        # whatever its size: grade that skill as the skill scan does, so the skill
+        # checks (allowed-tools grants such as ``Bash(*)``, declared-vs-actual drift,
+        # lifecycle hooks, the description rules, credential reads in its scripts, ...)
+        # apply to it on the repo route too. Read the files the skill scan takes as
+        # part of it (``single_skill_members``, first ``_SKILL_MAX_FILES``) that this
+        # pass did not read, run ``analyze_skill`` over SKILL.md and every member read
+        # and merge its findings (``merge_skill_findings``: no finding counted twice,
+        # the global allowlist applied). A path the repo's own scan config excludes is
+        # never read for the skill, and no skill pass runs when it excludes SKILL.md.
+        # Symlinks are not followed. A collection (two or more SKILL.md) gets none.
+        #
+        # A small repo that could be exempt from the too-little-code rule (fewer than
+        # 8 files read; no file outside the skill's folder but repo housekeeping; no
+        # symlink, submodule or scan exclusion) is read as the skill: route reads it,
+        # the skill's file limit included, and records ``coverage.skill_repo``
+        # (``verdict.single_skill_repo_read_in_full``). Any other repo keeps its own
+        # read limit and disclosures, and skips README / LICENSE-type files SKILL.md
+        # does not link (``_skill_repo_housekeeping``): they are for people, not the
+        # agent (owner decision, 2026-12-11).
         from src.scanner.verdict import THIN_COVERAGE_FILES
 
         skill_graded: set[str] | None = None
@@ -11299,20 +11352,50 @@ async def scan_repo(
         _skill_items = [*tree, *(_repo_meta.get("oversized") or [])]
         _tree_paths = [str(it.get("path")) for it in tree
                        if isinstance(it, dict) and it.get("path")]
+        _excl = {e.lower() for e in user_excludes}
         _pre = repo_skill_layout(_skill_items, set(repo_text_hashes), repo_texts,
                                  owner_excludes=len(user_excludes),
                                  submodules=int(_repo_meta.get("submodules") or 0),
                                  ) if skill_candidate else None
-        if (_pre is not None and _pre.get("skill_mds") == 1
-                and _pre.get("skill_md") in repo_texts
-                and all(_pre.get(k) == 0 for k in ("files_outside", "symlinks",
-                                                   "submodules", "owner_excludes"))):
+        _thin_skill = (_pre is not None and _pre.get("skill_mds") == 1
+                       and _pre.get("skill_md") in repo_texts
+                       and all(_pre.get(k) == 0 for k in ("files_outside", "symlinks",
+                                                          "submodules", "owner_excludes")))
+        _md = str(_pre["skill_md"]) if _thin_skill else repo_single_skill_md(
+            _skill_items, _excl)
+        _selected = {it["path"] for it in scan_files}
+        if _md and _md not in repo_texts and _md not in _selected:
+            # One SKILL.md the repo's read limit left out: read it for the skill.
+            _txt = None
+            try:
+                async with sem:
+                    _txt = await asyncio.wait_for(
+                        _fetch_file_content(owner, repo, _md, token, ref=ref),
+                        timeout=per_file_timeout)
+            except (asyncio.TimeoutError, Exception):
+                _txt = None
+            if _txt:
+                repo_texts[_md] = _txt
+                repo_text_hashes[_md] = hashlib.sha256(_txt.encode("utf-8")).hexdigest()
+                result.files_scanned += 1
+                if not _counted_past_cap(gaps, _md, tree, _excl, _selected):
+                    result.total_scannable_files += 1
+        if _md and _md in repo_texts:
             from src.scanner.skill_scan import analyze_skill
 
-            _md = str(_pre["skill_md"])
+            _modes = {str(it.get("path")): str(it.get("mode") or "") for it in tree
+                      if isinstance(it, dict) and it.get("path")}
             _repo_scanned = set(repo_texts)
             _wanted, _refs = single_skill_members(_tree_paths, _md, repo_texts[_md])
-            _selected = {it["path"] for it in scan_files}
+            if not _thin_skill:
+                _folder = _md.rsplit("/", 1)[0] if "/" in _md else ""
+                _linked = set(_refs)
+                _wanted = [p for p in _wanted
+                           if not _owner_excluded(p, _excl)
+                           and _modes.get(p) != "120000"
+                           and (p in _linked or not _skill_repo_housekeeping(
+                               p, _folder, _modes.get(p, "")))]
+                _refs = [p for p in _refs if p in _wanted]
             _todo = [p for p in _wanted[:_SKILL_MAX_FILES]
                      if p not in repo_texts and p not in _selected]
 
@@ -11335,14 +11418,19 @@ async def scan_repo(
                 repo_texts[path] = text
                 repo_text_hashes[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 result.files_scanned += 1
-                result.total_scannable_files += 1
+                if not _counted_past_cap(gaps, path, tree, _excl, _selected):
+                    result.total_scannable_files += 1
             _past = _wanted[_SKILL_MAX_FILES:]
-            if _past:
-                # The skill scan's limit (SKILL.md + _SKILL_MAX_FILES), as the skill:
-                # route names it; the repo's own cap cannot apply under 8 files read.
-                gaps["over_file_cap"] = len(_past)
-                gaps["file_cap"] = _SKILL_MAX_FILES + 1
-            _n_refs = sum(1 for p in _refs if p in _unread or p in _past)
+            if _thin_skill:
+                if _past:
+                    # The skill scan's limit (SKILL.md + _SKILL_MAX_FILES), as the skill:
+                    # route names it; the repo's own cap cannot apply under 8 files read.
+                    gaps["over_file_cap"] = len(_past)
+                    gaps["file_cap"] = _SKILL_MAX_FILES + 1
+                _n_refs = sum(1 for p in _refs if p in _unread or p in _past)
+            else:
+                # A linked file that neither pass read is what the agent is told to read.
+                _n_refs = sum(1 for p in _refs if p not in repo_texts)
             if _n_refs:
                 gaps["skill_refs_unread"] = int(gaps.get("skill_refs_unread") or 0) + _n_refs
             _files = {_md: repo_texts[_md], **{p: repo_texts[p] for p in
