@@ -43,7 +43,9 @@ def test_same_resource_uri_and_byte_identical_meta():
     }
     res = asyncio.run(m._read_resource(m._CARD_URI))
     assert res[0].meta == m._CARD_CONTENTS_META
-    assert res[0].content == trust_card_html(m.HEADLINE_FOLLOWS_DECISION)
+    # An unidentified caller (the default surface "other") gets v14 without the watch
+    # button; Claude and Codex callers get it (tests/test_mcp_card_watch.py).
+    assert res[0].content == trust_card_html(m.HEADLINE_FOLLOWS_DECISION, watch=False)
 
 
 def test_data_paths_are_untouched():
