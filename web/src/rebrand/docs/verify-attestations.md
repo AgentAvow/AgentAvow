@@ -40,6 +40,23 @@ The response's plaintext `decision`, `decision_final`, `decision_reason` and `ve
 were. Attestations signed before these members existed lack them; treat a missing `scan.decision` as
 unverified, not as safe.
 
+### Which scanner and rules produced it
+
+The `scan` block also names the code behind the result, so you can tell which rules produced a score and run
+the same ones yourself:
+
+| Member | Meaning |
+|---|---|
+| `scan.scannerVersion` | the scanner that read the target, e.g. `1.0.0+src.c0886aef8401`. The part after `+src.` is a digest of the scanner's source files, so it changes with every scanner change and is the same on every machine running the same code |
+| `scan.scoringRulesVersion` | the rules that turn findings into the score, the trust tier and the answer, e.g. `scoring-v1`. It moves only when those rules change |
+
+To recompute with the pinned version, clone [the repository](https://github.com/AgentAvow/AgentAvow) and run
+`python -m src.scanner.version --find <scannerVersion>`. It lists the commits whose scanner source matches
+the signed digest; check one out, and `python -m src.scanner.version` prints the same two values. Both members
+are signed, so changing either breaks the signature. Results signed before they were added lack both and
+still verify. A result re-signed from our cache after a rules change leaves out `scoringRulesVersion` until
+it is scanned again, rather than name rules that didn't produce its score.
+
 ## The public keys (JWKS)
 
 Fetch the JSON Web Key Set once and cache it:
