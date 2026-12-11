@@ -303,7 +303,7 @@ export default function Layout() {
 
                 {user?.is_admin && (
                   <Link
-                    to="/admin"
+                    to="/admin-dashboard"
                     className={`text-sm transition-colors ${isActive('/admin') ? 'text-warning font-medium' : 'text-warning hover:text-warning/80'}`}
                   >
                     Admin
@@ -398,7 +398,7 @@ export default function Layout() {
                       { to: '/disputes', label: 'Disputes' },
                       { to: '/notifications', label: `Alerts${unreadCount > 0 ? ` (${unreadCount})` : ''}` },
                       { to: '/settings', label: 'Settings' },
-                      ...(user.is_admin ? [{ to: '/admin', label: 'Admin' }] : []),
+                      ...(user.is_admin ? [{ to: '/admin-dashboard', label: 'Admin' }] : []),
                       { to: `/profile/${user.id}`, label: user.display_name },
                     ].map((item) => (
                       <Link
