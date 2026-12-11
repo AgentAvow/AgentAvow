@@ -6,13 +6,14 @@ import { rp } from '../basePath'
 import { AppsButtons } from '../components/AppsStrip'
 import { DIVIDER_CLASS } from '../components/PageBits'
 import { trackListing } from '../lib/listings'
-import { CODEX_PLUGIN_COMMANDS, codexCmd, cursorInstall, vscodeInstall, vscodeWebInstall } from '../lib/installLinks'
+import { CODEX_PLUGIN_COMMANDS, GROK_PLUGIN_COMMANDS, GROK_README, codexCmd, cursorInstall, vscodeInstall, vscodeWebInstall } from '../lib/installLinks'
 
 /**
  * /get: every place AgentAvow is listed, in one 860px column held to the left edge of
  * the 1080 grid, so it lines up with the header logo (approved mock "/get v2",
  * 2026-11-10; alignment fix 11-11). Claude Code leads (Kenne's pick, the same order as
- * Home), then the Claude and ChatGPT apps as one row, then the other clients, the
+ * Home), then the Claude and ChatGPT apps as one row, then the other clients (Grok Build
+ * runs the Claude Code plugin's hooks), the
  * packages and gates, the pipelines and the API. Only listings that exist go here.
  * Left off: Docker (not listed yet), PulseMCP (unconfirmed) and the GitHub Marketplace
  * (old name, until the Action is re-released as AgentAvow).
@@ -51,6 +52,7 @@ const GROUPS: { title: string; sub: string; items: Item[] }[] = [
       { name: 'Claude Code and Cowork plugin', tag: 'Start here · checks by itself', tone: 'rec', text: 'Two commands from our GitHub marketplace, always the current version. Checks new MCP servers and packages automatically, and warns you before your agent uses one.', actions: [{ kind: 'link', label: 'Install →', href: '/rebrand/claude-code' }] },
       { name: 'Claude and ChatGPT', tag: 'Checks when you ask', tone: 'apps', text: 'The connector in Claude and the app in ChatGPT. Ask before you connect anything, right in the chat.', actions: [{ kind: 'apps' }] },
       { name: 'Codex', tag: 'Checks by itself (CLI)', actions: [{ kind: 'link', label: 'Setup →', href: '/rebrand/codex' }], text: <>The plugin for the Codex CLI checks your MCP servers when a session starts, and stops a {code('codex mcp add')} or package install that reads Do not connect. Connector only, for the IDE extension (it doesn't run plugins): {code(codexCmd(MCP))}</>, snippet: CODEX_PLUGIN_COMMANDS.join('\n') },
+      { name: 'Grok Build', tag: 'Checks by itself', text: "xAI's coding agent runs the Claude Code plugin as it is. It checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that's already connected.", snippet: GROK_PLUGIN_COMMANDS.join('\n'), actions: [{ kind: 'link', label: 'Details ↗', href: GROK_README }] },
       { name: 'Cursor', tag: 'Checks when you ask', text: 'One-click install of the connector. Also listed on cursor.directory.', actions: [{ kind: 'link', label: 'Add to Cursor ↗', href: cursorInstall(MCP) }] },
       { name: 'VS Code', tag: 'Checks when you ask', text: 'One-click install of the connector.', actions: [{ kind: 'vscode' }] },
       { name: 'Gemini CLI', tag: 'Checks when you ask', text: <>Extension: {code('gemini extensions install https://github.com/AgentAvow/agentavow-gemini')}</>, actions: [{ kind: 'link', label: 'Open ↗', href: 'https://github.com/AgentAvow/agentavow-gemini' }] },
@@ -147,8 +149,8 @@ export default function RebrandGet() {
   return (
     <div>
       <SEOHead
-        title="Install for Claude Code, Claude, ChatGPT, Codex, Cursor, VS Code and CI"
-        description="Install AgentAvow: Claude Code, Claude, ChatGPT, Codex, Cursor, VS Code, Gemini CLI, npm, PyPI, and CI on GitHub, GitLab, Bitbucket and Azure DevOps."
+        title="Install for Claude Code, Claude, ChatGPT, Codex, Grok, Cursor, VS Code and CI"
+        description="Install AgentAvow: Claude Code, Claude, ChatGPT, Codex, Grok, Cursor, VS Code, Gemini CLI, npm, PyPI, and CI on GitHub, GitLab, Bitbucket and Azure DevOps."
         path="/get"
       />
       <div className="relative pt-14 pb-[30px]">

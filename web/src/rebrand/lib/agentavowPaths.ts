@@ -6,7 +6,7 @@
  * to /get belongs here too.
  */
 import { CHATGPT_LISTING, CLAUDE_LISTING } from './listings'
-import { CODEX_PLUGIN_COMMANDS, codexCmd, cursorInstall, vscodeInstall } from './installLinks'
+import { CODEX_PLUGIN_COMMANDS, GROK_PLUGIN_COMMANDS, GROK_README, codexCmd, cursorInstall, vscodeInstall } from './installLinks'
 
 export const AGENTAVOW_MCP = { name: 'agentavow', url: 'https://agentavow.com/mcp' }
 
@@ -61,6 +61,12 @@ export const AGENTAVOW_PATHS: AgentAvowPath[] = [
     links: [{ label: 'Setup →', href: '/rebrand/docs/codex' }],
     text: `The plugin checks your MCP servers when a Codex CLI session starts, and stops a codex mcp add or package install that reads Do not connect. Connector only, for the IDE extension (it doesn't run plugins):${codexCmd(AGENTAVOW_MCP)}`,
     snippet: CODEX_PLUGIN_COMMANDS.join('\n'),
+  },
+  {
+    key: 'grok', label: 'Grok Build', tag: 'Checks by itself',
+    text: "xAI's coding agent runs the Claude Code plugin as it is. It checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that's already connected.",
+    snippet: GROK_PLUGIN_COMMANDS.join('\n'),
+    links: [{ label: 'Details ↗', href: GROK_README }],
   },
   {
     key: 'cursor', label: 'Cursor', tag: 'Checks when you ask',
