@@ -21,7 +21,7 @@ import SummaryStrip from './AdminSummaryStrip'
 import { GlossarySection, Info } from './AdminGlossary'
 import CampaignPanel from './AdminCampaignPanel'
 import DncReviewPanel from './AdminDncReview'
-import { EmailHealthTile } from './AdminEmails'
+import AdminEmailsTab, { EmailHealthTile } from './AdminEmails'
 import PostStudioTab from './AdminPostStudio'
 import { AdminAccessPanel, useAdminAccess, ViewOnlyNotice } from './adminAccess'
 import { BarList, Section, Stat, TrendChart, WindowBar } from './adminMetricsKit'
@@ -1640,15 +1640,19 @@ function RadarTab() {
   )
 }
 
+const ALL_TABS = ['metrics', 'marketing', 'posts', 'radar', 'email'] as const
+type Tab = typeof ALL_TABS[number]
+const TAB_LABELS: Partial<Record<Tab, string>> = { radar: 'Dev radar', email: 'Email' }
+
 export default function AdminDashboard() {
   const { isLoading, isAdmin, canView } = useAdminAccess()
   // Tab lives in the URL so browser back/forward restores it.
   const [sp, setSp] = useSearchParams()
   const _t = sp.get('tab')
-  const tab: 'metrics' | 'marketing' | 'posts' | 'radar' = _t === 'marketing' ? 'marketing' : _t === 'posts' ? 'posts' : _t === 'radar' ? 'radar' : 'metrics'
-  const setTab = (t: 'metrics' | 'marketing' | 'posts' | 'radar') => setSp(t === 'metrics' ? {} : { tab: t })
+  const tab: Tab = (ALL_TABS as readonly string[]).includes(_t ?? '') ? (_t as Tab) : 'metrics'
+  const setTab = (t: Tab) => setSp(t === 'metrics' ? {} : { tab: t })
   // A read-only viewer gets the Metrics tab only (the server 403s everything else).
-  const tabs = isAdmin ? (['metrics', 'marketing', 'posts', 'radar'] as const) : (['metrics'] as const)
+  const tabs: readonly Tab[] = isAdmin ? ALL_TABS : ['metrics']
 
   if (isLoading) return <div className="max-w-[1080px] mx-auto px-6 py-24 text-center text-text-muted">Loading…</div>
   if (!canView) return (
@@ -1672,11 +1676,11 @@ export default function AdminDashboard() {
         </div>
         <div className="mt-6 flex gap-1 border-b border-border/60">
           {tabs.map((t) => (
-            <button key={t} onClick={() => setTab(t)} className={`px-4 py-2 text-[14px] font-semibold capitalize border-b-2 -mb-px transition-colors ${tab === t ? 'border-primary text-text' : 'border-transparent text-text-muted hover:text-text'}`}>{t === 'radar' ? 'Dev radar' : t}</button>
+            <button key={t} onClick={() => setTab(t)} className={`px-4 py-2 text-[14px] font-semibold capitalize border-b-2 -mb-px transition-colors ${tab === t ? 'border-primary text-text' : 'border-transparent text-text-muted hover:text-text'}`}>{TAB_LABELS[t] ?? t}</button>
           ))}
         </div>
       </Reveal>
-      {tab === 'metrics' ? <MetricsTab /> : !isAdmin ? <ViewOnlyNotice /> : tab === 'marketing' ? <MarketingTab /> : tab === 'posts' ? <PostStudioTab /> : <RadarTab />}
+      {tab === 'metrics' ? <MetricsTab /> : !isAdmin ? <ViewOnlyNotice /> : tab === 'marketing' ? <MarketingTab /> : tab === 'posts' ? <PostStudioTab /> : tab === 'email' ? <div className="mt-8"><AdminEmailsTab /></div> : <RadarTab />}
     </div>
   )
 }

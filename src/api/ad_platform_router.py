@@ -284,6 +284,9 @@ async def reddit_callback(
             except (httpx.HTTPError, reddit.RedditAdsError) as exc:
                 logger.warning("Reddit Ads connect: listing ad accounts failed (%s); the "
                                "admin can enter the account id.", type(exc).__name__)
+            if len(accounts) == 1 and not accounts[0]["name"] and isinstance(access, str):
+                accounts[0]["name"] = await reddit.fetch_account_name(
+                    client, access, accounts[0]["id"])
     except (httpx.HTTPError, reddit.RedditAdsError) as exc:
         reason = str(exc) if isinstance(exc, reddit.RedditAdsError) else type(exc).__name__
         logger.warning("Reddit Ads connect: token exchange failed: %s", reason)
@@ -310,6 +313,33 @@ async def reddit_callback(
     logger.info("Reddit Ads connected from the dashboard (%d ad accounts found).",
                 len(accounts))
     return _back("connected")
+
+
+async def _lookup_account_name(conn: AdPlatformConnection, account_id: str) -> str:
+    """The ad account's name from Reddit (GET /ad_accounts/{id}) with the connection's
+    refresh token; empty on any failure (the next sync tries again). A refresh token
+    Reddit rotates on the way is kept, encrypted."""
+    try:
+        creds = reddit.Creds(unseal(conn.client_id_enc), unseal(conn.client_secret_enc),
+                             unseal(conn.refresh_token_enc), account_id, "db")
+    except ConnectionCryptoError:
+        return ""
+    if not (creds.client_id and creds.client_secret and creds.refresh_token):
+        return ""
+    try:
+        async with _client() as client:
+            token = await reddit.access_token(client, creds)
+            name = await reddit.fetch_account_name(client, token, account_id)
+    except (httpx.HTTPError, reddit.RedditAdsError) as exc:
+        logger.info("Reddit Ads: could not look up the ad account name (%s).",
+                    type(exc).__name__)
+        return ""
+    if creds.rotated:
+        try:
+            conn.refresh_token_enc = seal(creds.rotated)
+        except ConnectionCryptoError:
+            pass
+    return name
 
 
 class AccountIn(BaseModel):
@@ -341,8 +371,12 @@ async def reddit_choose_account(
     if choices and account_id not in names:
         raise HTTPException(status_code=422,
                             detail="That ad account is not one this Reddit login can see.")
+    name = names.get(account_id, "").strip()
+    if not name:
+        # Typed by hand, or the list came back without names: ask Reddit for it.
+        name = await _lookup_account_name(conn, account_id)
     conn.account_id_enc = seal(account_id)
-    conn.account_name = names.get(account_id) or None
+    conn.account_name = name or None
     conn.account_choices_enc = None
     conn.status = "connected"
     conn.connected_at = datetime.now(timezone.utc)

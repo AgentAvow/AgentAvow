@@ -322,6 +322,18 @@ async def test_admin_dashboard(client, db, resend):
     err = next(e for e in d["recent_errors"] if e["kind"] == "digest")
     assert err["event"] == "bounced" and err["domain"] == "mail.example.org"
     assert to not in r.text
+    assert d["digest_enabled"] is False  # DIGEST_ENABLED defaults to off
+
+
+@pytest.mark.asyncio
+async def test_admin_dashboard_reports_digest_sending_on(client, db, monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "digest_enabled", True)
+    admin = await _person(db, _addr(), admin=True)
+    r = await client.get("/api/v1/admin/email-events", params={"days": 7}, headers={
+        "Authorization": f"Bearer {create_access_token(admin.id, 'human')}"})
+    assert r.status_code == 200 and r.json()["digest_enabled"] is True
 
 
 # ── review fixes ──────────────────────────────────────────────────────────────
