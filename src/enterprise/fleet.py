@@ -123,25 +123,21 @@ async def bulk_action(
     entity_ids: list[UUID],
     action: str,
 ) -> dict:
-    """Bulk enable/disable agents within an organization (enable is off for now).
+    """Bulk enable/disable agents within an organization.
 
     Only agents the organization operates are touched: the entity must be a member
     of the org, be an agent, not be a platform admin, and have as its operator an
     owner or admin of this org. Anything else gets a per-item status and is left
     alone. Returns count of affected entities and per-entity results.
+
+    A disable records this org on the agent (``fleet_disabled``,
+    ``fleet_disabled_by_org_id``). An enable lifts only such a disable, made by this
+    org, with no suspension end date: a platform admin's deactivation, suspension or
+    ban (which clear the mark), a delete, or another org's disable stays as it is.
     """
     if not entity_ids:
         return {"affected": 0, "results": []}
-    if action == "enable":
-        # Enable is off for now: the org can't tell its own disable apart from a
-        # platform deactivation or suspension, and must never lift the latter. It
-        # comes back once a fleet-disabled marker records which org disabled the
-        # agent (follow-up PR).
-        return {
-            "affected": 0,
-            "results": [{"id": str(eid), "status": "not_allowed"} for eid in entity_ids],
-        }
-    if action != "disable":
+    if action not in ("enable", "disable"):
         return {
             "affected": 0,
             "results": [{"id": str(eid), "status": "invalid_action"} for eid in entity_ids],
@@ -195,14 +191,37 @@ async def bulk_action(
             results.append({"id": str(eid), "status": "not_allowed"})
             continue
 
-        # A disable is for good until enabled: any old suspension end date goes too.
-        target.is_active = False
-        target.suspended_until = None
-        # End its sessions too (bumps token_version), as cascade_deactivate does.
-        from src.api.account_matching import end_all_sessions
+        if action == "enable":
+            if target.is_active:
+                results.append({"id": str(eid), "status": "already_active"})
+                continue
+            # Only this org's own fleet disable, and never a timed suspension.
+            if (
+                not target.fleet_disabled
+                or target.fleet_disabled_by_org_id != org_id
+                or target.suspended_until is not None
+            ):
+                results.append({"id": str(eid), "status": "not_fleet_disabled"})
+                continue
+            target.is_active = True
+            target.fleet_disabled = False
+            target.fleet_disabled_by_org_id = None
+        else:
+            # Already off for another reason (a ban, a suspension, a delete): leave it,
+            # or marking it fleet-disabled would let a fleet enable revive it.
+            if not target.is_active:
+                results.append({"id": str(eid), "status": "already_inactive"})
+                continue
+            # A disable is for good until enabled: any old suspension end date goes too.
+            target.is_active = False
+            target.suspended_until = None
+            target.fleet_disabled = True
+            target.fleet_disabled_by_org_id = org_id
+            # End its sessions too (bumps token_version), as cascade_deactivate does.
+            from src.api.account_matching import end_all_sessions
 
-        await db.flush()
-        await end_all_sessions(db, eid)
+            await db.flush()
+            await end_all_sessions(db, eid)
         affected += 1
         results.append({"id": str(eid), "status": action + "d"})
 

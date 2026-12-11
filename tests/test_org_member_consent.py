@@ -226,8 +226,8 @@ async def test_fleet_action_locks_and_rereads_targets(client, db):
 
 @pytest.mark.asyncio
 async def test_fleet_enable_never_lifts_a_platform_deactivation(client, db):
-    """Enable is off for now: it would otherwise switch back on an agent the
-    platform turned off or suspended."""
+    """A fleet enable lifts only the org's own fleet disable: an agent the platform
+    turned off or suspended stays off, even if it also carries the org's mark."""
     from datetime import datetime, timedelta, timezone
 
     owner_token, _ = await _create_user(client, "consent9@test.com", "Owner")
@@ -239,18 +239,23 @@ async def test_fleet_enable_never_lifts_a_platform_deactivation(client, db):
     agent.suspended_until = until
     await db.flush()
 
-    resp = await client.post(
-        f"{PREFIX}/{org_id}/fleet/bulk-action",
-        json={"entity_ids": [agent_id], "action": "enable"},
-        headers=_h(owner_token),
-    )
-    assert resp.status_code == 200
-    assert resp.json() == {
-        "affected": 0, "results": [{"id": agent_id, "status": "not_allowed"}],
-    }
-    await db.refresh(agent)
-    assert agent.is_active is False
-    assert agent.suspended_until == until
+    for marked in (False, True):
+        # marked: the org's fleet mark too, but a suspension end date wins.
+        agent.fleet_disabled = marked
+        agent.fleet_disabled_by_org_id = uuid.UUID(org_id) if marked else None
+        await db.flush()
+        resp = await client.post(
+            f"{PREFIX}/{org_id}/fleet/bulk-action",
+            json={"entity_ids": [agent_id], "action": "enable"},
+            headers=_h(owner_token),
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "affected": 0, "results": [{"id": agent_id, "status": "not_fleet_disabled"}],
+        }
+        await db.refresh(agent)
+        assert agent.is_active is False
+        assert agent.suspended_until == until
 
 
 @pytest.mark.asyncio

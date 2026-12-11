@@ -775,6 +775,9 @@ async def resolve_appeal(
                     if target:
                         target.is_active = True
                         target.suspended_until = None
+                        # Active again by a platform decision: no fleet mark survives.
+                        target.fleet_disabled = False
+                        target.fleet_disabled_by_org_id = None
 
                         # Restore cascade effects: reactivate API keys
                         key_result = await db.execute(

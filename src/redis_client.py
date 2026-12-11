@@ -8,7 +8,8 @@ Two clients:
 - ``get_security_redis()``: security state whose eviction would reset a limit or
   reopen a used link: request rate limits (``rl:*``), sign-in code records and the
   per-address wrong-code counter, idempotency records, the watch-email unsubscribe
-  marks, the email send counter, the ERC-8004 background budget and the global
+  marks, the email send counter, the Reddit Ads OAuth ``state`` (single use, bound to
+  the admin), the ERC-8004 background budget and the global
   propagation freeze (no TTL, so an eviction would silently lift it). In prod it is
   its own Redis with ``noeviction`` (docker-compose.prod.yml ``redis-security``).
   ``SECURITY_REDIS_URL`` empty (dev, staging, tests) means the same server as
