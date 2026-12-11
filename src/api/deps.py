@@ -103,13 +103,36 @@ async def get_current_entity(
     return entity
 
 
-def get_token_claims(
+async def get_session_claims(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    x_api_key: str | None = Header(None),
+    current: Entity = Depends(get_current_entity),
 ) -> dict:
-    """The bearer token's claims ({} without one). Only for reading extra claims such as
-    ``auth_time``: get_current_entity, used alongside, does the real check."""
+    """The claims of the browser session making this request, for sensitive account
+    actions (changing the email, deleting or deactivating the account). An API key is
+    refused (403): a leaked key must not be able to do these. The bearer token must be
+    the one get_current_entity authenticated: its ``sub`` must be ``current.id``."""
+    if x_api_key is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Do this while signed in on the site.")
     payload = decode_token(credentials.credentials) if credentials else None
-    return payload or {}
+    if not payload or str(payload.get("sub")) != str(current.id):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Not authenticated",
+                            headers={"WWW-Authenticate": "Bearer"})
+    return payload
+
+
+def require_recent_sign_in(claims: dict, detail: str) -> None:
+    """403 with ``X-Reauth-Required: true`` unless the session's real sign-in (the
+    token's ``auth_time``) is within ``settings.sensitive_action_reauth_minutes``. The
+    site then sends the person through sign-in and back."""
+    from src.api.auth_service import signed_in_recently
+    from src.config import settings
+
+    if not signed_in_recently(claims, settings.sensitive_action_reauth_minutes):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail,
+                            headers={"X-Reauth-Required": "true"})
 
 
 def require_scope(scope: str):

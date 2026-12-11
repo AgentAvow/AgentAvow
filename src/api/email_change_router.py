@@ -1,9 +1,9 @@
 """Change an account's email by link, with an undo link to the old address.
 
 * ``POST /api/v1/account/email-change`` {email}. Needs a signed-in browser session (an
-  API key can't do it) and, for an account whose email is confirmed, a recent sign-in:
-  the token's ``auth_time`` (set by a real sign-in, never renewed by /auth/refresh) no
-  older than ``email_change_recent_sign_in_minutes``. Otherwise 403 with the header
+  API key can't do it) and a recent sign-in: the token's ``auth_time`` (set by a real
+  sign-in, never renewed by /auth/refresh) no older than
+  ``sensitive_action_reauth_minutes``. Otherwise 403 with the header
   ``X-Reauth-Required: true``; the site sends the person through sign-in and back. A
   stolen session alone can't move the account.
 
@@ -45,14 +45,19 @@ What the change does:
   request: only a finished change is news, an abandoned or mistyped request doesn't
   alarm anyone, and the old mailbox can't be flooded by repeated requests. It carries an
   **undo link** (purpose ``email_change_undo``, ``email_change_undo_ttl_hours``, works
-  once, and only the newest one per account): ``POST
+  once, and only the OLDEST live one per account): ``POST
   /api/v1/account/email-change/undo`` {token} moves the email back, ends every
   session, removes what was added since the change (a Google or GitHub link, API keys,
   alert and event webhooks, linked accounts) and signs the clicking browser in. It
   needs no session: the person it protects may be locked out. An account made for the
   old address after the change (the owner signing in there first) is folded back in:
-  deactivated, its watches moved over. The address the account is moved away from gets
-  a short notice.
+  deactivated, its watches moved over. An account that deactivated itself after the
+  change is reactivated. The address the account is moved away from gets a short
+  notice.
+
+  While an undo link is live, a further change sends its old address (the middle of a
+  chain, the suspicious one) a notice without an undo link: the first owner's link
+  stays the one that works, so a second change can't kill it.
 * **Google and GitHub.** Those sign-ins find the account by the provider's own id first
   (``Entity.sso_provider_id``, src/api/auth_router.py), so a linked Google or GitHub
   login keeps opening this account after the change. A provider login that was never
@@ -71,7 +76,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -83,9 +88,8 @@ from src.api.auth_service import (
     create_refresh_token,
     get_entity_by_email,
     sign_in_now,
-    signed_in_recently,
 )
-from src.api.deps import get_current_entity, get_token_claims
+from src.api.deps import get_current_entity, get_session_claims, require_recent_sign_in
 from src.api.email_link_router import mask_email
 from src.api.rate_limit import _get_client_ip, _limiter
 from src.api.watch_email_router import _limit, address_key
@@ -169,38 +173,52 @@ def _now_ms() -> int:
     return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 
-def _latest_undo_key(entity_id: uuid.UUID) -> str:
-    return f"email_change:undo_latest:{entity_id}"
+def _undo_key(entity_id: uuid.UUID) -> str:
+    return f"email_change:undo_live:{entity_id}"
 
 
-async def _remember_latest_undo(entity_id: uuid.UUID, t_ms: int) -> None:
-    """Only the newest undo link of an account works: its time is kept for as long as
-    an undo link lives. A failure is logged; the older links then stay usable until
-    they expire."""
+async def _claim_undo(entity_id: uuid.UUID, t_ms: int) -> bool:
+    """Store this change's time as the account's live undo, unless one is live already
+    (SET NX, with the undo TTL). True when this change gets an undo link. The OLDEST
+    live link wins: in a chain of changes the first old address is the owner's, the
+    later ones may be whoever took the account. When Redis can't be reached it answers
+    True (fail open): the link is still one-time and expiring, and undo is how a
+    locked-out owner gets back in."""
     from src.redis_client import get_security_redis
 
     try:
-        await get_security_redis().set(_latest_undo_key(entity_id), str(t_ms),
-                                       ex=_undo_ttl_seconds())
+        return bool(await get_security_redis().set(
+            _undo_key(entity_id), str(t_ms), ex=_undo_ttl_seconds(), nx=True))
     except Exception as exc:
-        logger.warning("latest undo time not stored: %s", type(exc).__name__)
+        logger.warning("undo time not stored: %s", type(exc).__name__)
+        return True
 
 
-async def _superseded(entity_id: uuid.UUID, t_ms: int) -> bool:
-    """True when a newer undo link exists for the account. Fails open when Redis can't
-    be read (the link is still one-time and expiring): undo is how a locked-out owner
-    gets back in, so a Redis outage must not block it."""
+async def _not_the_live_undo(entity_id: uuid.UUID, t_ms: int) -> bool:
+    """True when another undo time is stored for the account. Fails open when Redis
+    can't be read (see _claim_undo)."""
     from src.redis_client import get_security_redis
 
     try:
-        raw = await get_security_redis().get(_latest_undo_key(entity_id))
+        raw = await get_security_redis().get(_undo_key(entity_id))
     except Exception as exc:
-        logger.warning("latest undo time not read: %s", type(exc).__name__)
+        logger.warning("undo time not read: %s", type(exc).__name__)
+        return False
+    if raw is None:
         return False
     try:
-        return raw is not None and int(raw) > t_ms
+        return int(raw) != t_ms
     except ValueError:
-        return False
+        return True
+
+
+async def _clear_undo(entity_id: uuid.UUID) -> None:
+    from src.redis_client import get_security_redis
+
+    try:
+        await get_security_redis().delete(_undo_key(entity_id))
+    except Exception as exc:
+        logger.warning("undo time not cleared: %s", type(exc).__name__)
 
 
 def _site(path: str, token: str) -> str:
@@ -288,13 +306,28 @@ def render_taken_email() -> tuple[str, str]:
     return "Your AgentAvow email wasn't changed", html
 
 
-def render_old_address_notice(new_email: str, undo_link: str) -> tuple[str, str]:
+def render_old_address_notice(new_email: str, undo_link: str | None) -> tuple[str, str]:
     """(subject, html) of the notice to the old address after the change, with the
-    undo link."""
+    undo link (none when an earlier change's undo link is still live)."""
     from src.email import _load_template
 
     masked = mask_email(new_email)
     heading = "Your email was changed"
+    if undo_link is None:
+        body = (f"Your AgentAvow account now uses {masked}. If this wasn't you, contact "
+                f"us at {SECURITY_CONTACT} right away.")
+        extra = ("A linked Google or GitHub sign-in still opens the account. API keys "
+                 "and webhooks on the account are unchanged.")
+        html = _load_template(
+            "email_change.html", _raw=_raw(extra),
+            preheader=f"Your AgentAvow email is now {masked}.", tag="Email changed",
+            heading=heading, body=body,
+            link_url=f"mailto:{SECURITY_CONTACT}", button="This wasn't me",
+            foot="If you made this change, you can ignore this email.",
+            fallback=f"{heading} to {masked}. If this wasn't you, contact "
+                     f"{SECURITY_CONTACT}.",
+        )
+        return "Your AgentAvow email was changed", html
     body = (f"Your AgentAvow account now uses {masked}. If this wasn't you, press the "
             f"button within {_undo_window()} to move it back and sign everyone else "
             f"out, and contact us at {SECURITY_CONTACT}. Press the button below. Don't "
@@ -343,23 +376,6 @@ async def _send(to: str, subject: str, html: str, kind: str) -> None:
         logger.warning("email-change email failed: %s", type(exc).__name__)
 
 
-def _session_payload(
-    claims: dict = Depends(get_token_claims),
-    x_api_key: str | None = Header(None),
-) -> dict:
-    """The signed-in session's token claims. A leaked API key must not be able to move
-    the account to another mailbox, so an API key is refused here. get_current_entity
-    (also a dependency of every route using this) checks the token itself."""
-    if x_api_key is not None:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Change your email while signed in on the site.")
-    return claims
-
-
-def _recent_sign_in(payload: dict) -> bool:
-    return signed_in_recently(payload, settings.email_change_recent_sign_in_minutes)
-
-
 def _human(entity: Entity) -> None:
     if entity.type != EntityType.HUMAN:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
@@ -375,7 +391,7 @@ def _human(entity: Entity) -> None:
                         429: {"description": "Too many requests"}})
 async def request_email_change(
     body: EmailChangeRequest, request: Request, background: BackgroundTasks,
-    payload: dict = Depends(_session_payload),
+    payload: dict = Depends(get_session_claims),
     current: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ) -> EmailChangeSent:
@@ -383,9 +399,7 @@ async def request_email_change(
     confirmed. The same answer whether or not the address can be used (no account
     enumeration)."""
     _human(current)
-    if not _recent_sign_in(payload):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=REAUTH,
-                            headers={"X-Reauth-Required": "true"})
+    require_recent_sign_in(payload, REAUTH)
     new_email = str(body.email).strip().lower()
     old_email = (current.email or "").strip().lower()
     if new_email == old_email:
@@ -495,7 +509,7 @@ async def _stop_mail_to(db: AsyncSession, email: str) -> None:
                                              "one that asked, or an API key"}})
 async def confirm_email_change(
     body: EmailChangeToken, request: Request, background: BackgroundTasks,
-    payload: dict = Depends(_session_payload),
+    payload: dict = Depends(get_session_claims),
     current: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ) -> EmailChangeDone:
@@ -570,17 +584,22 @@ async def confirm_email_change(
 
     if old_email and old_confirmed:
         t_ms = _now_ms()
-        # The undo token is deliberately NOT bound to the account's current address or
-        # token_version: whoever took the account could otherwise kill the owner's undo
-        # by changing the address again or ending sessions. It is bound to the account,
-        # is one-time, expires, and only the newest one per account works.
-        undo = make_link_token(PURPOSE_EMAIL_UNDO, old_email, extra={
-            "a": str(entity_id),
-            "s": _sso_key(sso_at_change),
-            "t": t_ms,
-        })
-        await _remember_latest_undo(entity_id, t_ms)
-        subject, html = render_old_address_notice(new_email, undo_url(undo))
+        link = None
+        # Only when no earlier change's undo link is live: the oldest live link wins,
+        # so whoever took the account can't replace the owner's link by changing the
+        # address again (the middle address of a chain gets a notice without a link).
+        if await _claim_undo(entity_id, t_ms):
+            # The undo token is deliberately NOT bound to the account's current address
+            # or token_version: whoever took the account could otherwise kill the
+            # owner's undo by changing the address again or ending sessions. It is
+            # bound to the account and to the stored change time, is one-time and
+            # expires.
+            link = undo_url(make_link_token(PURPOSE_EMAIL_UNDO, old_email, extra={
+                "a": str(entity_id),
+                "s": _sso_key(sso_at_change),
+                "t": t_ms,
+            }))
+        subject, html = render_old_address_notice(new_email, link)
         background.add_task(_send, old_email, subject, html, "account")
     # Not a new sign-in: the session keeps its sign-in time.
     auth_time = auth_time_of(payload)
@@ -605,8 +624,9 @@ async def _fold_in_trap_account(db: AsyncSession, trap: Entity, owner: Entity,
     """The owner, locked out, signed in with the old address before pressing undo,
     which made a new empty account there. That account is folded back into the owner's:
     its watches move over (a tool both watch keeps the owner's watch), and it is
-    deactivated and freed of the address, its sessions ended."""
-    from src.api.account_matching import end_all_sessions
+    deactivated (cascade_deactivate: sessions, keys and the rest) and freed of the
+    address."""
+    from src.api.deactivation import cascade_deactivate
     from src.models import ToolWatch
 
     for w in (await db.execute(select(ToolWatch).where(
@@ -623,9 +643,30 @@ async def _fold_in_trap_account(db: AsyncSession, trap: Entity, owner: Entity,
     trap.sso_provider_id = None
     trap.is_active = False
     await db.flush()
-    await end_all_sessions(db, trap.id)
+    await cascade_deactivate(db, trap.id, performed_by=owner.id, ip_address=ip)
     await log_action(db, action="account.email_change.undo_folded_in", entity_id=trap.id,
                      resource_type="entity", resource_id=owner.id, ip_address=ip)
+
+
+async def _deactivated_itself_since(db: AsyncSession, entity_id: uuid.UUID,
+                                   since: datetime) -> bool:
+    """True when the account's latest deactivation-type record is its own
+    self-deactivation, made since ``since``, and no admin acted on it since."""
+    from sqlalchemy import or_
+
+    from src.models import AuditLog
+
+    rows = (await db.execute(
+        select(AuditLog.action, AuditLog.created_at).where(
+            or_(AuditLog.entity_id == entity_id, AuditLog.resource_id == entity_id),
+            AuditLog.created_at >= since - _UNDO_SKEW,
+            or_(AuditLog.action == "account.self_deactivate",
+                AuditLog.action == "account.deleted",
+                AuditLog.action.like("admin.%")),
+        ).order_by(AuditLog.created_at.desc()))).all()
+    actions = [a for a, _ in rows]
+    return "account.self_deactivate" in actions and not any(
+        a == "account.deleted" or a.startswith("admin.") for a in actions)
 
 
 async def _remove_added_since(db: AsyncSession, entity_id: uuid.UUID,
@@ -649,9 +690,9 @@ async def _remove_added_since(db: AsyncSession, entity_id: uuid.UUID,
 
 
 @router.post("/email-change/undo", response_model=EmailChangeDone,
-             responses={400: {"description": "The link is damaged, expired, used or "
-                                             "replaced by a newer one, or the old address "
-                                             "now has another account"}})
+             responses={400: {"description": "The link is damaged, expired or used, "
+                                             "not the account's live undo link, or the "
+                                             "old address now has another account"}})
 async def undo_email_change(
     body: EmailChangeToken, request: Request, background: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
@@ -659,7 +700,7 @@ async def undo_email_change(
     """The undo link in the notice to the old address (the button on
     /settings/email/undo): moves the email back, ends every session, removes what was
     added since the change, and signs this browser in. No session needed. Works once,
-    and only the newest undo link of the account works."""
+    and only the account's live (oldest) undo link works."""
     ip = _get_client_ip(request)
     await _limit(f"email_change:undo:ip:{ip}",
                  settings.email_change_confirm_per_ip_per_hour, HOUR)
@@ -673,13 +714,21 @@ async def undo_email_change(
         changed_at = datetime.fromtimestamp(t_ms / 1000, tz=timezone.utc)
     except (TypeError, ValueError, OverflowError):
         raise _bad(BAD_UNDO)
-    if await _superseded(entity_id, t_ms):
+    if await _not_the_live_undo(entity_id, t_ms):
         raise _bad(BAD_UNDO)
     old_email = data["email"]
 
     entity = await db.get(Entity, entity_id, populate_existing=True)
-    if entity is None or entity.type != EntityType.HUMAN or not entity.is_active:
+    if entity is None or entity.type != EntityType.HUMAN:
         raise _bad(BAD_UNDO)
+    reactivate = False
+    if not entity.is_active:
+        # Whoever took the account may have turned it off to lock the owner out. Only
+        # a self-deactivation since the change is undone; anything an admin did (or a
+        # deletion) stands.
+        if not await _deactivated_itself_since(db, entity_id, changed_at):
+            raise _bad(BAD_UNDO)
+        reactivate = True
     other = await get_entity_by_email(db, old_email)
     trap = None
     if other is not None and other.id != entity.id:
@@ -700,6 +749,8 @@ async def undo_email_change(
     moved_from = (entity.email or "").strip().lower()
     values: dict = {"email": old_email, "email_verified": True,
                     "token_version": Entity.token_version + 1}
+    if reactivate:
+        values["is_active"] = True
     if _sso_key(entity.sso_provider_id) != extra.get("s"):
         # A Google or GitHub link added since the change is not the owner's.
         values["sso_provider_id"] = None
@@ -727,6 +778,7 @@ async def undo_email_change(
                      resource_type="entity", resource_id=entity_id, ip_address=ip)
     entity_type = entity.type.value
     await db.commit()
+    await _clear_undo(entity_id)
 
     if moved_from and moved_from != old_email:
         subject, html = render_undone_notice(old_email)

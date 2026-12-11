@@ -113,8 +113,9 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      ' for one day, a keyed one-way hash of the new address to limit repeat'
      ' emails. After the change, if your old address was confirmed, we send'
      ' it one notice with a link that moves your email back within three'
-     ' days; using it sends one notice to the address the account was moved'
-     ' away from. A linked Google or GitHub sign-in keeps opening the account.'
+     " days (unless an earlier change's link is still open); using it sends"
+     ' one notice to the address the account was moved away from. A linked'
+     ' Google or GitHub sign-in keeps opening the account.'
      ' For each email'
      ' we send we keep its type and what happened to it (sent, delivered,'
      ' bounced, marked as spam, failed) with a keyed one-way hash of the'

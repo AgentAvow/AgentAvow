@@ -63,6 +63,15 @@ async def client(db):
     app.dependency_overrides.clear()
 
 
+@pytest.fixture(autouse=True)
+def _own_client_ip(monkeypatch):
+    """Each test talks from its own client IP, so the per-IP limits never carry over
+    from other tests (or parallel workers sharing Redis). Account and address keys are
+    already unique per test."""
+    ip = f"10.{uuid.uuid4().int % 250}.{uuid.uuid4().int % 250}.{uuid.uuid4().int % 250}"
+    monkeypatch.setattr("src.api.email_change_router._get_client_ip", lambda request: ip)
+
+
 @pytest.fixture
 def sent():
     with patch("src.email.send_email", new_callable=AsyncMock, return_value=True) as m:
@@ -256,7 +265,7 @@ async def test_same_address_and_api_keys_are_refused(client, sent, db):
     r = await _ask(client, e, e.email.upper(), status=400)
     assert r.json()["detail"] == "That's already your email."
     r = await client.post(ASK, json={"email": _addr("x")},
-                          headers={**_auth(e), "X-API-Key": "anything"})
+                          headers={**_auth(e), "X-API-Key": await _api_key(db, e)})
     assert r.status_code == 403
     assert (await client.post(ASK, json={"email": _addr("x")})).status_code == 401
     assert sent.await_count == 0
@@ -407,7 +416,7 @@ async def test_confirm_needs_the_session_of_the_account_that_asked(client, sent,
     assert other.email != new
     # An API key can't confirm.
     r = await client.post(CONFIRM, json={"token": tok},
-                          headers={**_auth(e), "X-API-Key": "anything"})
+                          headers={**_auth(e), "X-API-Key": await _api_key(db, e)})
     assert r.status_code == 403
     assert (await _confirm(client, e, tok)).status_code == 200
 
@@ -610,13 +619,83 @@ async def test_undo_refused_when_the_holder_predates_the_change(client, sent, db
 
 
 @pytest.mark.asyncio
-async def test_only_the_newest_undo_link_works(client, sent, db):
-    a = _addr("a")
+async def test_a_second_change_cant_replace_the_first_undo_link(client, sent, db):
+    """The oldest live undo link wins: a second change (say, by whoever took the
+    account) sends its old address a notice with no undo link, and the first owner's
+    link still works and moves the email all the way back."""
+    a, b, c = _addr("a"), _addr("b"), _addr("c")
     e = await _person(db, a)
-    first_undo = await _changed(client, sent, db, e, _addr("b"))
-    second_undo = await _changed(client, sent, db, e, _addr("c"))
+    first_undo = await _changed(client, sent, db, e, b)
+    await _ask(client, e, c)
+    assert (await _confirm(client, e, _token_from(sent.await_args.args[2]))).status_code == 200
+    to, _, notice = sent.await_args.args[:3]
+    assert to == b
+    assert "/settings/email/undo#token=" not in notice
+    assert "contact us at security@agentavow.com" in notice
+    r = await client.post(UNDO, json={"token": first_undo})
+    assert r.status_code == 200, r.text
+    await db.refresh(e)
+    assert e.email == a
+    # Used once, and the live undo is cleared: the next change gets a link again.
     assert (await client.post(UNDO, json={"token": first_undo})).status_code == 400
-    assert (await client.post(UNDO, json={"token": second_undo})).status_code == 200
+    await _changed(client, sent, db, e, _addr("d"))
+
+
+@pytest.mark.asyncio
+async def test_an_undo_token_that_isnt_the_live_one_is_refused(client, sent, db):
+    e = await _person(db, _addr("a"))
+    await _changed(client, sent, db, e, _addr("b"))
+    forged_time = links.make_link_token(links.PURPOSE_EMAIL_UNDO, _addr("x"), extra={
+        "a": str(e.id), "s": "", "t": 1})
+    assert (await client.post(UNDO, json={"token": forged_time})).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_undo_works_when_redis_is_down(client, sent, db, monkeypatch):
+    class Down:
+        async def set(self, *a, **k):
+            raise ConnectionError
+
+        async def get(self, *a, **k):
+            raise ConnectionError
+
+        async def delete(self, *a, **k):
+            raise ConnectionError
+
+    e = await _person(db, _addr("a"))
+    monkeypatch.setattr("src.redis_client.get_security_redis", lambda: Down())
+    undo = await _changed(client, sent, db, e, _addr("b"))
+    assert (await client.post(UNDO, json={"token": undo})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_undo_reactivates_an_account_turned_off_since(client, sent, db):
+    old = _addr("old")
+    e = await _person(db, old)
+    undo = await _changed(client, sent, db, e, _addr("new"))
+    r = await client.post("/api/v1/account/deactivate", headers=_auth(e))
+    assert r.status_code == 200, r.text
+    r = await client.post(UNDO, json={"token": undo})
+    assert r.status_code == 200, r.text
+    await db.refresh(e)
+    assert e.is_active is True and e.email == old
+
+
+@pytest.mark.asyncio
+async def test_undo_leaves_an_admin_deactivation_alone(client, sent, db):
+    from src.audit import log_action
+
+    e = await _person(db, _addr("old"))
+    undo = await _changed(client, sent, db, e, _addr("new"))
+    e.is_active = False
+    await log_action(db, action="account.self_deactivate", entity_id=e.id)
+    admin = await _person(db, _addr("admin"))
+    await log_action(db, action="admin.entity.suspend", entity_id=admin.id,
+                     resource_type="entity", resource_id=e.id)
+    await db.flush()
+    assert (await client.post(UNDO, json={"token": undo})).status_code == 400
+    await db.refresh(e)
+    assert e.is_active is False
 
 
 @pytest.mark.asyncio
@@ -668,6 +747,66 @@ async def test_confirm_email_warns_about_the_undo_window(client, sent, db):
     e = await _person(db, _addr("old"))
     await _ask(client, e, _addr("new"))
     assert "For 3 days, your old address can undo this change." in sent.await_args.args[2]
+
+
+async def _api_key(db, e) -> str:
+    from src.api.agent_service import hash_api_key
+
+    plain = "ag_test_" + uuid.uuid4().hex
+    db.add(APIKey(entity_id=e.id, key_hash=hash_api_key(plain), label="t", is_active=True))
+    await db.flush()
+    return plain
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,body", [
+    ("/api/v1/account/delete", {"confirm": True}),
+    ("/api/v1/account/deactivate", None),
+])
+async def test_sensitive_actions_refuse_api_keys(client, sent, db, path, body):
+    """An API key can't delete or deactivate, also with another account's fresh
+    session alongside it; nor can a token whose subject isn't the account."""
+    a = await _person(db, _addr("a"))
+    b = await _person(db, _addr("b"))
+    key = await _api_key(db, a)
+    for headers in ({"X-API-Key": key},
+                    {"X-API-Key": key, **_auth(b)}):
+        r = await client.post(path, json=body, headers=headers)
+        assert r.status_code == 403, (headers.keys(), r.text)
+    for ent in (a, b):
+        await db.refresh(ent)
+        assert ent.is_active is True
+
+
+@pytest.mark.asyncio
+async def test_session_claims_must_belong_to_the_account():
+    from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
+
+    from src.api.deps import get_session_claims
+
+    a, b = uuid.uuid4(), uuid.uuid4()
+    tok = create_access_token(b, "human", auth_time=sign_in_now())
+    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=tok)
+
+    class Current:
+        id = a
+
+    with pytest.raises(HTTPException) as exc:
+        await get_session_claims(creds, None, Current())
+    assert exc.value.status_code == 401
+    Current.id = b
+    assert (await get_session_claims(creds, None, Current()))["sub"] == str(b)
+
+
+@pytest.mark.asyncio
+async def test_deactivating_needs_a_recent_sign_in(client, sent, db):
+    e = await _person(db, _addr("old"))
+    r = await client.post("/api/v1/account/deactivate",
+                          headers=_auth(e, signed_in_ago=16 * 60))
+    assert r.status_code == 403 and r.headers.get("x-reauth-required") == "true"
+    await db.refresh(e)
+    assert e.is_active is True
 
 
 @pytest.mark.asyncio

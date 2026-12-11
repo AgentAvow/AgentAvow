@@ -22631,7 +22631,7 @@
     },
     "/api/v1/account/deactivate": {
       "post": {
-        "description": "Deactivate the current user's account.",
+        "description": "Deactivate the current user's account. Needs a browser session (an API key is\nrefused) whose sign-in is no older than ``sensitive_action_reauth_minutes``, as\ndeleting does: a stolen session alone can't lock the owner out.",
         "operationId": "deactivate_account_api_v1_account_deactivate_post",
         "parameters": [
           {
@@ -22671,6 +22671,9 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "description": "An API key, or the sign-in is too old (header X-Reauth-Required: true)"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -22695,7 +22698,7 @@
     },
     "/api/v1/account/delete": {
       "post": {
-        "description": "Delete the signed-in account (see the module docstring for what goes). Needs a\nsign-in no older than ``email_change_recent_sign_in_minutes`` (a token's\n``auth_time``): a stolen session alone can't delete the account. An API key can't\neither (it has no sign-in time).",
+        "description": "Delete the signed-in account (see the module docstring for what goes). Needs a\nbrowser session (an API key is refused) whose sign-in is no older than\n``sensitive_action_reauth_minutes`` (a token's ``auth_time``): a stolen session\nalone can't delete the account.",
         "operationId": "delete_account_api_v1_account_delete_post",
         "parameters": [
           {
@@ -22753,7 +22756,7 @@
             "description": "confirm was not true"
           },
           "403": {
-            "description": "The sign-in is too old (header X-Reauth-Required: true)"
+            "description": "An API key, or the sign-in is too old (header X-Reauth-Required: true)"
           },
           "422": {
             "content": {
@@ -22996,7 +22999,7 @@
     },
     "/api/v1/account/email-change/undo": {
       "post": {
-        "description": "The undo link in the notice to the old address (the button on\n/settings/email/undo): moves the email back, ends every session, removes what was\nadded since the change, and signs this browser in. No session needed. Works once,\nand only the newest undo link of the account works.",
+        "description": "The undo link in the notice to the old address (the button on\n/settings/email/undo): moves the email back, ends every session, removes what was\nadded since the change, and signs this browser in. No session needed. Works once,\nand only the account's live (oldest) undo link works.",
         "operationId": "undo_email_change_api_v1_account_email_change_undo_post",
         "requestBody": {
           "content": {
@@ -23020,7 +23023,7 @@
             "description": "Successful Response"
           },
           "400": {
-            "description": "The link is damaged, expired, used or replaced by a newer one, or the old address now has another account"
+            "description": "The link is damaged, expired or used, not the account's live undo link, or the old address now has another account"
           },
           "422": {
             "content": {

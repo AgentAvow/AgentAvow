@@ -699,14 +699,16 @@ class Settings(BaseSettings):
     # Wrong codes per address (keyed hash) per day, across all its requests; past it,
     # every code for that address is dead for the day (its links still work).
     sign_in_code_wrong_per_address_per_day: int = 10
+    # Sensitive account actions (changing the email, deleting or deactivating the
+    # account) need a real sign-in (a token's auth_time) no older than this, from a
+    # browser session (no API key). Otherwise 403 with X-Reauth-Required: true.
+    sensitive_action_reauth_minutes: int = 15
     # Changing an account's email (POST /api/v1/account/email-change,
     # src/api/email_change_router.py): a one-time link to the new address, good for
-    # email_change_ttl_minutes. Asking needs a sign-in no older than
-    # email_change_recent_sign_in_minutes. Requests are limited per account and per
-    # client IP; emails to one new address per day per account, and overall.
-    # The old address's notice carries an undo link, good for email_change_undo_ttl_hours.
+    # email_change_ttl_minutes. Requests are limited per account and per client IP;
+    # emails to one new address per day per account, and overall. The old address's
+    # notice carries an undo link, good for email_change_undo_ttl_hours.
     email_change_ttl_minutes: int = 60
-    email_change_recent_sign_in_minutes: int = 15
     email_change_per_account_per_hour: int = 3
     email_change_per_account_per_day: int = 6
     email_change_per_ip_per_hour: int = 10
@@ -802,7 +804,7 @@ class Settings(BaseSettings):
         "sign_in_code_wrong_per_address_per_day",
         "email_change_ttl_minutes", "email_change_per_account_per_hour",
         "email_change_per_account_per_day", "email_change_per_ip_per_hour",
-        "email_change_recent_sign_in_minutes", "email_change_confirm_per_ip_per_hour",
+        "sensitive_action_reauth_minutes", "email_change_confirm_per_ip_per_hour",
         "email_change_new_address_per_day", "email_change_new_address_per_day_all",
         "email_change_undo_ttl_hours",
         "free_watch_limit", "email_bounce_pause_after",

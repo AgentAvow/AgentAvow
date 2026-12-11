@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.deps import get_current_entity, get_token_claims
+from src.api.deps import get_current_entity, get_session_claims, require_recent_sign_in
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.audit import log_action
 from src.database import get_db
@@ -110,28 +110,22 @@ def render_account_deleted_email() -> tuple[str, str]:
 
 @router.post("/delete", dependencies=[Depends(rate_limit_writes)],
              responses={400: {"description": "confirm was not true"},
-                        403: {"description": "The sign-in is too old (header "
-                                             "X-Reauth-Required: true)"}})
+                        403: {"description": "An API key, or the sign-in is too old "
+                                             "(header X-Reauth-Required: true)"}})
 async def delete_account(
     body: DeleteAccountRequest,
     request: Request,
-    claims: dict = Depends(get_token_claims),
+    claims: dict = Depends(get_session_claims),
     current: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Delete the signed-in account (see the module docstring for what goes). Needs a
-    sign-in no older than ``email_change_recent_sign_in_minutes`` (a token's
-    ``auth_time``): a stolen session alone can't delete the account. An API key can't
-    either (it has no sign-in time)."""
-    from src.api.auth_service import signed_in_recently
-    from src.config import settings
-
+    browser session (an API key is refused) whose sign-in is no older than
+    ``sensitive_action_reauth_minutes`` (a token's ``auth_time``): a stolen session
+    alone can't delete the account."""
     _human(current)
-    if not signed_in_recently(claims, settings.email_change_recent_sign_in_minutes):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="For your security, sign in again to delete your "
-                                   "account.",
-                            headers={"X-Reauth-Required": "true"})
+    require_recent_sign_in(claims, "For your security, sign in again to delete your "
+                                   "account.")
     if not body.confirm:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="Confirm to delete your account")
