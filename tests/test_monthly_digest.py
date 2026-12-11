@@ -422,3 +422,47 @@ def test_one_tool_reads_right():
     subject, html = md.render_digest_email(one, unsubscribe_url="u", first=False, account=True)
     assert subject == "AgentAvow monthly: 1 new tool that reads Do not connect"
     assert "In December we found 1 new tool that reads Do not connect. Here it is." in html
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["deactivated", "suspended", "agent"])
+async def test_confirm_for_an_ineligible_account_stores_nothing(client, db, sent, kind):
+    kw = {"deactivated": {"active": False},
+          "suspended": {"suspended_until": datetime.now(timezone.utc) + timedelta(days=3)},
+          "agent": {"etype": EntityType.AGENT}}[kind]
+    ent = await _person(db, "blocked@example.com", opt_out=True, **kw)
+    await client.post(SUBSCRIBE, json={"email": "blocked@example.com"})
+    r = await client.post(_confirm_path(sent.await_args.args[2]))
+    assert r.status_code == 200 and "You&#x27;re signed up" in r.text  # the same page
+    assert await db.scalar(select(func.count()).select_from(DigestSubscriber)) == 0
+    await db.refresh(ent)
+    assert ent.digest_opt_out is True
+
+
+@pytest.mark.asyncio
+async def test_signups_matching_an_account_follow_the_account(db):
+    await _person(db, "gone@example.com", active=False)
+    await _person(db, "susp@example.com", suspended_until=NOW + timedelta(days=3))
+    await _person(db, "bot@example.com", etype=EntityType.AGENT)
+    await _person(db, "off@example.com", opt_out=True)
+    for e in ("gone@example.com", "susp@example.com", "bot@example.com", "off@example.com",
+              "free@example.com"):
+        db.add(DigestSubscriber(email=e))
+    db.add(EmailWatch(email="gone@example.com", surface="npm", owner="npm", repo="y",
+                      digest=True, unsubscribe_token="t3"))
+    await db.flush()
+    got = [r.email for r in await md.digest_recipients(db, NOW)]
+    assert got == ["free@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_no_confirm_to_an_address_that_complained(client, db, sent):
+    from src.email_events import recipient_hash
+
+    db.add(EmailAddressHealth(recipient_hash=recipient_hash("spam.click@example.com"),
+                              complaints=1, paused_at=NOW))
+    await db.flush()
+    r = await client.post(SUBSCRIBE, json={"email": "Spam.Click@example.com"})
+    ok = await client.post(SUBSCRIBE, json={"email": "fine@example.com"})
+    assert r.status_code == ok.status_code == 202 and r.json() == ok.json()
+    assert sent.await_count == 1 and sent.await_args.args[0] == "fine@example.com"

@@ -6,13 +6,15 @@ preview. The sender is src/jobs/monthly_digest.py.
   already, or past its limit, and sends one confirm email after the answer. Nothing is
   stored: the address travels encrypted inside the confirm link (src/sign_in_links.py,
   purpose ``digest_confirm``), which works once, for ``digest_confirm_ttl_hours``. A
-  filled-in ``website`` field (hidden from people; bots fill it) is answered the same
-  and sends nothing. Limits: per client IP (429) and per keyed hash of the address
+  filled-in ``website`` field (hidden from people; bots fill it), and an address that
+  marked one of our emails as spam, are answered the same and get nothing.
+  Limits: per client IP (429) and per keyed hash of the address
   (the same 202, nothing sent).
 * ``GET /api/v1/digest/confirm?token=`` only shows a page with a button (mail security
   scanners open links on their own); the button POSTs to the same path. The click uses
   the link up and signs the address up: an address with an account turns that
-  account's digest on; any other address goes in ``digest_subscribers``.
+  account's digest on (or, for an account that can't get it: deactivated, suspended,
+  not a person's, changes nothing); any other address goes in ``digest_subscribers``.
 * ``GET /api/v1/digest/unsubscribe?token=`` (the email's "Turn off" link) shows a page
   with a button. ``POST`` on the same path turns the digest off for that address, with
   no sign-in: the RFC 8058 one-click request a mail app sends from
@@ -82,6 +84,34 @@ def _enabled() -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
 
+def _digest_eligible(entity: Entity) -> bool:
+    """An account that may get the digest: a person's, active, not suspended."""
+    from datetime import datetime, timezone
+
+    until = entity.suspended_until
+    if until is not None and until.tzinfo is None:
+        until = until.replace(tzinfo=timezone.utc)
+    return (entity.type == EntityType.HUMAN and bool(entity.is_active)
+            and (until is None or until <= datetime.now(timezone.utc)))
+
+
+async def _complained(db: AsyncSession, email: str) -> bool:
+    """Whether this address ever marked our email as spam. Fail-closed: when the
+    answer can't be read, treat it as yes (the person can try again later)."""
+    from sqlalchemy import select
+
+    from src.email_events import recipient_hash
+    from src.models import EmailAddressHealth
+
+    try:
+        n = await db.scalar(select(EmailAddressHealth.complaints).where(
+            EmailAddressHealth.recipient_hash == recipient_hash(email)))
+    except Exception:
+        logger.warning("digest signup: complaint check failed", exc_info=False)
+        return True
+    return bool(n)
+
+
 def _ttl_seconds() -> int:
     return settings.digest_confirm_ttl_hours * HOUR
 
@@ -124,7 +154,8 @@ async def _send_confirm(email: str, html: str) -> None:
              status_code=status.HTTP_202_ACCEPTED,
              responses={429: {"description": "Too many requests from this network"}})
 async def subscribe(body: DigestSubscribeRequest, request: Request,
-                    background: BackgroundTasks) -> DigestSubscribeAnswer:
+                    background: BackgroundTasks,
+                    db: AsyncSession = Depends(get_db)) -> DigestSubscribeAnswer:
     """Sign up for the monthly email: sends one confirm email. No sign-in, nothing
     stored. The same answer every time (see the module docstring)."""
     _enabled()
@@ -137,6 +168,9 @@ async def subscribe(body: DigestSubscribeRequest, request: Request,
     email = str(body.email).strip().lower()
     if not await _limiter.check(f"digest_signup:addr:{address_key(email)}",
                                 settings.digest_signup_per_address_per_day, DAY):
+        return answer
+    if await _complained(db, email):
+        # Marked our email as spam before: send nothing, answer the same.
         return answer
     token = make_link_token(PURPOSE_DIGEST_CONFIRM, email)
     background.add_task(_send_confirm, email, render_confirm_email(confirm_url(token)))
@@ -191,7 +225,13 @@ async def confirm(
     from src.email_events import clear_pause
 
     entity = await get_entity_by_email(db, email)
-    if entity is not None and entity.type == EntityType.HUMAN and entity.is_active:
+    if entity is not None:
+        # The address has an account: its switch decides, never a second sign-up row.
+        # An account that can't get the digest (deactivated, suspended, not a
+        # person's) gets the same page and nothing is stored or changed.
+        if not _digest_eligible(entity):
+            await db.commit()  # keeps the link used up
+            return _signed_up_page()
         if entity.digest_opt_out:
             entity.digest_opt_out = False
         await log_action(db, action="account.digest_on", entity_id=entity.id,

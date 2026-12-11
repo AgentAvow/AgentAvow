@@ -7,9 +7,10 @@ month's new Do not connect finds from the public catalog:
 * **Recipients** (``digest_recipients``): accounts with the digest on (a person's
   account, active, not suspended, with a confirmed address, ``digest_opt_out`` false),
   addresses that confirmed the footer sign-up (``digest_subscribers``) and the older
-  email watches that asked for the digest. One email per address (an account wins
-  over a sign-up with the same address). An address paused after bounces or a spam
-  complaint (src/email_events.py) is left out.
+  email watches that asked for the digest. One email per address. An address that
+  has an account follows the account only: a sign-up or email watch with the same
+  address is skipped when the account is off, deactivated, suspended or an agent's.
+  An address paused after bounces or a spam complaint (src/email_events.py) is left out.
 * **Content** (``build_digest_content``): how many tools first scanned last month read
   Do not connect now, and the top ``digest_max_items`` of them by adoption. The owner's
   rule for the Trust Index (src/api/trust_index_router.py) holds here too: a tool is
@@ -392,17 +393,22 @@ async def digest_recipients(db: AsyncSession, now: datetime | None = None) -> li
         addr = (email or "").strip().lower()
         if addr and addr not in out:
             out[addr] = Recipient(addr, recipient_hash(addr), True, entity_id=eid)
+    # An address that has an account is the account's to decide: a footer sign-up or
+    # email watch with the same address never sends past it (an account that is off,
+    # deactivated, suspended or not a person's).
+    account_addrs = set((await db.execute(
+        select(func.lower(Entity.email)).where(Entity.email.isnot(None)))).scalars().all())
     for sid, email in (await db.execute(
             select(DigestSubscriber.id, DigestSubscriber.email)
             .order_by(DigestSubscriber.confirmed_at, DigestSubscriber.id))).all():
         addr = (email or "").strip().lower()
-        if addr and addr not in out:
+        if addr and addr not in out and addr not in account_addrs:
             out[addr] = Recipient(addr, recipient_hash(addr), False, subscriber_id=sid)
     for wid, email in (await db.execute(
             select(EmailWatch.id, EmailWatch.email).where(EmailWatch.digest.is_(True))
             .order_by(EmailWatch.confirmed_at, EmailWatch.id))).all():
         addr = (email or "").strip().lower()
-        if addr and addr not in out:
+        if addr and addr not in out and addr not in account_addrs:
             out[addr] = Recipient(addr, recipient_hash(addr), False, email_watch_id=wid)
     if not out:
         return []
