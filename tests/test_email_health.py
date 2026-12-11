@@ -80,6 +80,7 @@ async def client(db, monkeypatch):
 
     monkeypatch.setattr("src.database.async_session", _session)
     monkeypatch.setattr(settings, "resend_webhook_secret", SECRET)
+    monkeypatch.setattr(settings, "email_events_enabled", True)
 
     async def override_get_db():
         yield db
