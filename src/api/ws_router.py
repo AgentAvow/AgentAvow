@@ -54,16 +54,17 @@ async def _authenticate_ws(token: str) -> str | None:
             if await is_token_blacklisted(db, jti):
                 return None
 
+    from src.api.auth_service import legacy_invalidated, token_version_matches
+
     async with async_session() as db:
         entity = await get_entity_by_id(db, entity_id)
         if entity is None or not entity.is_active:
             return None
+        # Ended sessions (entity.token_version), plus the pre-t41 Redis mark.
+        if not token_version_matches(payload, entity):
+            return None
 
-    # Check password-change invalidation
-    from src import cache
-
-    inv_ts = await cache.get(f"token:inv:{entity_id}")
-    if inv_ts is not None and payload.get("iat", 0) <= inv_ts:
+    if await legacy_invalidated(entity_id, payload):
         return None
 
     return entity_id

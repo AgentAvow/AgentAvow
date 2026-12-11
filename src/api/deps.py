@@ -68,22 +68,25 @@ async def get_current_entity(
             detail="Invalid token payload",
         )
 
-    # Check password-change invalidation (Redis-based, per-entity)
-    from src import cache
-
-    inv_ts = await cache.get(f"token:inv:{entity_id}")
-    if inv_ts is not None and payload.get("iat", 0) <= inv_ts:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token invalidated by password change",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
     entity = await get_entity_by_id(db, entity_id)
     if entity is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found or inactive",
+        )
+
+    # Every session ended since this token was issued: Postgres is the record
+    # (entity.token_version, see account_matching.end_all_sessions); the Redis mark only
+    # covers sessions ended before t41.
+    from src.api.auth_service import legacy_invalidated, token_version_matches
+
+    if not token_version_matches(payload, entity) or await legacy_invalidated(
+        entity_id, payload,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has ended",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     # Auto-reactivate if suspension has expired

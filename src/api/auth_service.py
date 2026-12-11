@@ -72,7 +72,12 @@ def verify_password(plain: str, hashed: str) -> bool:
     return matched and not too_long
 
 
-def create_access_token(entity_id: uuid.UUID, entity_type: str) -> str:
+def create_access_token(
+    entity_id: uuid.UUID, entity_type: str, *, token_version: int = 0,
+) -> str:
+    """``token_version`` is the account's ``Entity.token_version`` at issue time (the
+    ``tv`` claim): the token is refused once it no longer matches. Pass it at every
+    issue site; a forgotten one fails closed after the account's first bump."""
     expire = datetime.now(timezone.utc) + timedelta(
         minutes=settings.jwt_access_token_expire_minutes
     )
@@ -83,11 +88,12 @@ def create_access_token(entity_id: uuid.UUID, entity_type: str) -> str:
         "iat": datetime.now(timezone.utc),
         "kind": "access",
         "jti": secrets.token_urlsafe(16),
+        "tv": int(token_version or 0),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_refresh_token(entity_id: uuid.UUID) -> str:
+def create_refresh_token(entity_id: uuid.UUID, *, token_version: int = 0) -> str:
     expire = datetime.now(timezone.utc) + timedelta(days=settings.jwt_refresh_token_expire_days)
     payload = {
         "sub": str(entity_id),
@@ -95,8 +101,37 @@ def create_refresh_token(entity_id: uuid.UUID) -> str:
         "iat": datetime.now(timezone.utc),
         "kind": "refresh",
         "jti": secrets.token_urlsafe(16),
+        "tv": int(token_version or 0),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def token_version_matches(payload: dict, entity: Entity) -> bool:
+    """True when the token's ``tv`` is the account's current ``token_version``.
+
+    A token without ``tv`` (issued before migration t41) counts as version 0, so it
+    keeps working until the account's first bump."""
+    tv = payload.get("tv", 0)
+    if isinstance(tv, bool) or not isinstance(tv, int):
+        return False
+    return tv == (entity.token_version or 0)
+
+
+async def legacy_invalidated(entity_id: object, payload: dict) -> bool:
+    """The old Redis "end all sessions" mark (``token:inv:<id>``), still honoured so
+    sessions ended before ``token_version`` existed stay ended.
+
+    No code writes it any more; Postgres (``Entity.token_version``) is the record. It
+    can go once every refresh token issued before t41 has expired (30 days after the
+    deploy). Fails open on purpose: an evicted or unreachable key only drops this
+    extra check, never the token_version one."""
+    from src import cache
+
+    try:
+        inv_ts = await cache.get(f"token:inv:{entity_id}")
+    except Exception:
+        return False
+    return inv_ts is not None and payload.get("iat", 0) <= inv_ts
 
 
 def decode_token(token: str) -> dict | None:
@@ -322,3 +357,23 @@ async def is_token_blacklisted(db: AsyncSession, jti: str) -> bool:
         select(TokenBlacklist).where(TokenBlacklist.jti == jti)
     )
     return result is not None
+
+
+async def claim_refresh_jti(
+    db: AsyncSession, jti: str, entity_id: uuid.UUID, expires_at: datetime,
+) -> bool:
+    """Blacklist a refresh token's jti as it is used, atomically.
+
+    ``INSERT ... ON CONFLICT (jti) DO NOTHING RETURNING``: of two refreshes racing with
+    the same token, exactly one inserts the row and gets True; the other waits on the
+    unique index, then sees the conflict and gets False. Only the winner may issue new
+    tokens."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    stmt = (
+        pg_insert(TokenBlacklist)
+        .values(id=uuid.uuid4(), jti=jti, entity_id=entity_id, expires_at=expires_at)
+        .on_conflict_do_nothing(index_elements=[TokenBlacklist.jti])
+        .returning(TokenBlacklist.id)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None

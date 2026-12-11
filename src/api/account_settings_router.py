@@ -150,10 +150,10 @@ async def delete_account(
     current.is_active = False
     await db.flush()
     await cascade_deactivate(db, entity_id, performed_by=entity_id, ip_address=ip)
+    await end_all_sessions(db, entity_id)
     await log_action(db, action="account.deleted", entity_id=entity_id,
                      resource_type="entity", resource_id=entity_id, ip_address=ip)
     await db.commit()
-    await end_all_sessions(entity_id)
 
     if email:
         from src.email import send_email

@@ -491,7 +491,8 @@ async def confirm_page(token: str = Query(..., max_length=4096)):
         action=_route("confirm", token), button="Start watching")
 
 
-def _signed_in_redirect(entity_id, entity_type: str, next_path: str) -> RedirectResponse:
+def _signed_in_redirect(entity_id, entity_type: str, next_path: str, *,
+                        token_version: int = 0) -> RedirectResponse:
     """Sign the person in and land on ``next_path``: the site's /auth/callback reads the
     tokens once and clears them from the address bar, as after GitHub or Google."""
     from urllib.parse import urlencode
@@ -499,8 +500,9 @@ def _signed_in_redirect(entity_id, entity_type: str, next_path: str) -> Redirect
     from src.api.auth_service import create_access_token, create_refresh_token
 
     params = urlencode({
-        "access_token": create_access_token(entity_id, entity_type),
-        "refresh_token": create_refresh_token(entity_id),
+        "access_token": create_access_token(entity_id, entity_type,
+                                            token_version=token_version),
+        "refresh_token": create_refresh_token(entity_id, token_version=token_version),
         "expires_in": str(settings.jwt_access_token_expire_minutes * 60),
         "next": next_path,
     })
@@ -597,6 +599,7 @@ async def confirm_watch_by_email(
         await log_action(db, action="watch.confirmed_by_email", entity_id=entity.id,
                          resource_type="tool_watch", resource_id=watch.id, ip_address=ip)
     entity_id, entity_type = entity.id, entity.type.value
+    token_version = entity.token_version or 0
     sign_in = (first_use and created and not entity.is_admin
                and _from_our_page(request))
     try:
@@ -611,7 +614,8 @@ async def confirm_watch_by_email(
         await log_action(db, action="auth.login.watch_confirm", entity_id=entity_id,
                          ip_address=ip)
         await db.commit()
-        return _signed_in_redirect(entity_id, entity_type, f"/account?watch={state}")
+        return _signed_in_redirect(entity_id, entity_type, f"/account?watch={state}",
+                                   token_version=token_version)
     if outcome == "limit":
         return _page("You're at the free limit",
                      _limit_text() + " Sign in on AgentAvow to manage your watches.", 409)

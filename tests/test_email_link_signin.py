@@ -205,17 +205,22 @@ async def test_link_confirms_an_unconfirmed_account_and_removes_its_password(
         client, sent, db):
     """Someone made a password account with this address and never confirmed it: the
     person who proves the inbox wins, the password goes, old sessions end."""
-    from src import cache
+    from src.api.auth_service import create_access_token
 
     ent = await _person(db, f"squat-{uuid.uuid4().hex[:8]}@example.com",
                         verified=False, password="squatter-password-123")
+    # The squatter's session, issued before the owner proves the inbox.
+    squatter = create_access_token(ent.id, ent.type.value, token_version=0)
     await _ask(client, ent.email)
     r = await client.post(VERIFY, json={"token": _token_from(sent.await_args.args[2])})
     assert r.status_code == 200
     await db.refresh(ent)
     assert ent.email_verified is True and ent.password_hash is None
-    inv = await cache.get(f"token:inv:{ent.id}")
-    assert inv is not None and inv < time.time()
+    assert ent.token_version == 1
+    assert decode_token(r.json()["access_token"])["tv"] == 1
+    old = await client.get("/api/v1/auth/me",
+                           headers={"Authorization": f"Bearer {squatter}"})
+    assert old.status_code == 401
     # The new session itself still works.
     me = await client.get("/api/v1/auth/me",
                           headers={"Authorization": f"Bearer {r.json()['access_token']}"})

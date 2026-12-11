@@ -1,0 +1,272 @@
+"""Ending every session is stored in Postgres (Entity.token_version, migration t41).
+
+Every access and refresh token carries ``tv``; a token whose ``tv`` no longer matches
+the account's ``token_version`` is refused by deps.get_current_entity, /auth/refresh and
+the WebSocket check. A bump has no timestamp, so tokens issued in the same second as the
+bump are refused too, and it survives a Redis eviction. /auth/refresh uses its token up
+with one atomic insert, so two refreshes racing with one token can't both win.
+"""
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import jwt
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from src import cache
+from src.api.account_matching import end_all_sessions
+from src.api.auth_service import (
+    claim_refresh_jti,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+)
+from src.config import settings
+from src.database import get_db
+from src.main import app
+from src.models import Entity, EntityType, TokenBlacklist
+
+ME = "/api/v1/auth/me"
+REFRESH = "/api/v1/auth/refresh"
+
+
+@pytest_asyncio.fixture
+async def client(db):
+    async def override_get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_get_db
+    async with AsyncClient(transport=ASGITransport(app=app),
+                           base_url="http://test") as ac:
+        yield ac
+    app.dependency_overrides.clear()
+
+
+async def _person(db) -> Entity:
+    eid = uuid.uuid4()
+    e = Entity(id=eid, type=EntityType.HUMAN, email=f"tv-{eid.hex[:10]}@example.com",
+               display_name="Person", email_verified=True,
+               did_web=f"did:web:agentgraph.co:users:{eid}")
+    db.add(e)
+    await db.flush()
+    return e
+
+
+def _bearer(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _legacy_token(entity_id: uuid.UUID, kind: str) -> str:
+    """A token as issued before t41: no ``tv`` claim."""
+    now = datetime.now(timezone.utc)
+    payload = {"sub": str(entity_id), "iat": now, "kind": kind,
+               "jti": uuid.uuid4().hex,
+               "exp": now + (timedelta(minutes=15) if kind == "access"
+                             else timedelta(days=30))}
+    if kind == "access":
+        payload["type"] = "human"
+    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def test_tokens_carry_tv():
+    eid = uuid.uuid4()
+    assert decode_token(create_access_token(eid, "human", token_version=3))["tv"] == 3
+    assert decode_token(create_refresh_token(eid, token_version=3))["tv"] == 3
+
+
+@pytest.mark.asyncio
+async def test_bump_refuses_tokens_issued_in_the_same_second(client, db):
+    ent = await _person(db)
+    access = create_access_token(ent.id, "human", token_version=ent.token_version)
+    refresh = create_refresh_token(ent.id, token_version=ent.token_version)
+    assert (await client.get(ME, headers=_bearer(access))).status_code == 200
+
+    # Same second as the tokens: the old iat <= timestamp check let these through.
+    assert await end_all_sessions(db, ent.id) == 1
+    assert ent.token_version == 1  # the loaded entity sees the new version
+
+    assert (await client.get(ME, headers=_bearer(access))).status_code == 401
+    r = await client.post(REFRESH, json={"refresh_token": refresh})
+    assert r.status_code == 401
+
+    # A token issued after the bump, under the new version, works.
+    fresh = create_access_token(ent.id, "human", token_version=ent.token_version)
+    assert (await client.get(ME, headers=_bearer(fresh))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_bump_does_not_depend_on_redis(client, db):
+    """No Redis mark at all (evicted, or never written): the bump alone refuses."""
+    ent = await _person(db)
+    access = create_access_token(ent.id, "human", token_version=0)
+    await end_all_sessions(db, ent.id)
+    assert await cache.get(f"token:inv:{ent.id}") is None
+    assert (await client.get(ME, headers=_bearer(access))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_tokens_without_tv_work_until_the_first_bump(client, db):
+    ent = await _person(db)
+    access = _legacy_token(ent.id, "access")
+    refresh = _legacy_token(ent.id, "refresh")
+    assert (await client.get(ME, headers=_bearer(access))).status_code == 200
+    r = await client.post(REFRESH, json={"refresh_token": refresh})
+    assert r.status_code == 200
+    assert decode_token(r.json()["access_token"])["tv"] == 0
+
+    await end_all_sessions(db, ent.id)
+    assert (await client.get(ME, headers=_bearer(access))).status_code == 401
+    r = await client.post(REFRESH, json={"refresh_token": _legacy_token(ent.id, "refresh")})
+    assert r.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_refresh_keeps_the_version_and_uses_the_token_up(client, db):
+    ent = await _person(db)
+    await end_all_sessions(db, ent.id)
+    await end_all_sessions(db, ent.id)
+    refresh = create_refresh_token(ent.id, token_version=2)
+    r = await client.post(REFRESH, json={"refresh_token": refresh})
+    assert r.status_code == 200
+    assert decode_token(r.json()["access_token"])["tv"] == 2
+    assert decode_token(r.json()["refresh_token"])["tv"] == 2
+    again = await client.post(REFRESH, json={"refresh_token": refresh})
+    assert again.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_tv_type_is_refused(client, db):
+    ent = await _person(db)
+    now = datetime.now(timezone.utc)
+    token = jwt.encode({"sub": str(ent.id), "type": "human", "iat": now,
+                        "exp": now + timedelta(minutes=5), "kind": "access",
+                        "jti": "x" * 16, "tv": "0"},
+                       settings.jwt_secret, algorithm=settings.jwt_algorithm)
+    assert (await client.get(ME, headers=_bearer(token))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_old_redis_mark_is_still_honoured(client, db):
+    """Sessions ended before t41 only have the Redis mark; they stay ended."""
+    ent = await _person(db)
+    access = create_access_token(ent.id, "human", token_version=0)
+    iat = decode_token(access)["iat"]
+    await cache.set(f"token:inv:{ent.id}", iat, ttl=60)
+    try:
+        assert (await client.get(ME, headers=_bearer(access))).status_code == 401
+    finally:
+        await cache.invalidate(f"token:inv:{ent.id}")
+
+
+@pytest.mark.asyncio
+async def test_account_delete_bumps(client, db):
+    ent = await _person(db)
+    access = create_access_token(ent.id, "human", token_version=0)
+    refresh = create_refresh_token(ent.id, token_version=0)
+    r = await client.post("/api/v1/account/delete", json={"confirm": True},
+                          headers=_bearer(access))
+    assert r.status_code == 200, r.text
+    await db.refresh(ent)
+    assert ent.token_version == 1
+    # Even if the account came back (an admin reactivating it), the old pair is dead.
+    ent.is_active = True
+    await db.flush()
+    assert (await client.get(ME, headers=_bearer(access))).status_code == 401
+    assert (await client.post(REFRESH, json={"refresh_token": refresh})).status_code == 401
+
+
+@pytest_asyncio.fixture
+async def sessions():
+    """Sessions on a test-local engine without a pool: the app's global engine keeps
+    connections bound to earlier tests' event loops."""
+    from src.database import async_session as app_sessions
+
+    url = app_sessions.kw["bind"].url.render_as_string(hide_password=False)
+    engine = create_async_engine(url, poolclass=NullPool)
+    yield async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def committed_person(sessions):
+    """A committed account, for tests where each request has its own session."""
+    eid = uuid.uuid4()
+    async with sessions() as s:
+        s.add(Entity(id=eid, type=EntityType.HUMAN, email=f"race-{eid.hex[:10]}@example.com",
+                     display_name="Person", email_verified=True,
+                     did_web=f"did:web:agentgraph.co:users:{eid}"))
+        await s.commit()
+    yield eid
+    async with sessions() as s:
+        await s.execute(delete(TokenBlacklist).where(TokenBlacklist.entity_id == eid))
+        await s.execute(delete(Entity).where(Entity.id == eid))
+        await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_websocket_auth_checks_the_version(sessions, committed_person, monkeypatch):
+    from src.api import ws_router
+
+    monkeypatch.setattr(ws_router, "async_session", sessions)
+    token = create_access_token(committed_person, "human", token_version=0)
+    assert await ws_router._authenticate_ws(token) == str(committed_person)
+    async with sessions() as s:
+        await end_all_sessions(s, committed_person)
+        await s.commit()
+    assert await ws_router._authenticate_ws(token) is None
+
+
+@pytest.mark.asyncio
+async def test_claim_is_atomic_across_sessions(sessions, committed_person):
+    """The second claim waits on the unique index until the first commits, then loses."""
+    exp = datetime.now(timezone.utc) + timedelta(days=1)
+    jti = uuid.uuid4().hex
+    async with sessions() as a, sessions() as b:
+        assert await claim_refresh_jti(a, jti, committed_person, exp) is True
+        second = asyncio.create_task(claim_refresh_jti(b, jti, committed_person, exp))
+        await asyncio.sleep(0.2)
+        assert not second.done()  # blocked on a's uncommitted row
+        await a.commit()
+        assert await second is False
+        await b.rollback()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_only_one_wins(sessions, committed_person):
+    """Several /auth/refresh calls with the same token at once, each on its own session
+    and connection: exactly one answers new tokens."""
+    from src.api.rate_limit import _limiter
+
+    async def own_session_per_request():
+        async with sessions() as s:
+            try:
+                yield s
+                await s.commit()
+            except Exception:
+                await s.rollback()
+                raise
+
+    await _limiter.clear_all()
+    refresh = create_refresh_token(committed_person, token_version=0)
+    app.dependency_overrides[get_db] = own_session_per_request
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app),
+                               base_url="http://test") as ac:
+            results = await asyncio.gather(*[
+                ac.post(REFRESH, json={"refresh_token": refresh}) for _ in range(4)
+            ])
+    finally:
+        app.dependency_overrides.clear()
+    codes = sorted(r.status_code for r in results)
+    assert codes == [200, 401, 401, 401], codes
+    async with sessions() as s:
+        rows = (await s.execute(select(TokenBlacklist).where(
+            TokenBlacklist.entity_id == committed_person))).scalars().all()
+    assert len(rows) == 1

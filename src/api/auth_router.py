@@ -218,8 +218,10 @@ async def login(
         ip_address=request.client.host if request.client else None,
     )
 
-    access_token = create_access_token(entity.id, entity.type.value)
-    refresh_token = create_refresh_token(entity.id)
+    access_token = create_access_token(
+        entity.id, entity.type.value, token_version=entity.token_version,
+    )
+    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version)
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
@@ -232,23 +234,27 @@ async def login(
     dependencies=[Depends(rate_limit_auth)],
 )
 async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
+    from datetime import datetime, timezone
+
+    from src.api.auth_service import (
+        claim_refresh_jti,
+        legacy_invalidated,
+        token_version_matches,
+    )
+
     payload = decode_token(body.refresh_token)
     if payload is None or payload.get("kind") != "refresh":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token",
         )
-
-    # Reject blacklisted refresh tokens (rotation / logout)
     old_jti = payload.get("jti")
-    if old_jti:
-        from src.api.auth_service import is_token_blacklisted
-
-        if await is_token_blacklisted(db, old_jti):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Refresh token has been revoked",
-            )
+    if not old_jti:
+        # Without a jti the token can't be used once only.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token",
+        )
 
     entity = await get_entity_by_id(db, payload["sub"])
     if entity is None or not entity.is_active:
@@ -263,26 +269,35 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     # under Starlette's BaseHTTPMiddleware TaskGroup — the /auth/refresh Sentry issue.
     entity_id = entity.id
     entity_type_value = entity.type.value
+    token_version = entity.token_version or 0
 
-    # Check password-change invalidation
-    from src import cache
-
-    inv_ts = await cache.get(f"token:inv:{entity_id}")
-    if inv_ts is not None and payload.get("iat", 0) <= inv_ts:
+    # Every session ended since this token was issued (Postgres, entity.token_version),
+    # plus the old Redis mark for sessions ended before t41.
+    if not token_version_matches(payload, entity) or await legacy_invalidated(
+        entity_id, payload,
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token invalidated by password change",
+            detail="Session has ended",
         )
 
-    # Blacklist the old refresh token to prevent reuse (token rotation)
-    if old_jti:
-        from datetime import datetime, timezone
+    # Rotation: the old refresh token is used up as it is used. The blacklist insert
+    # is atomic on its unique jti, so of two refreshes racing with one token only the
+    # one that inserted the row issues new tokens; a reused token is refused.
+    exp = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
+    if not await claim_refresh_jti(db, old_jti, entity_id, exp):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked",
+        )
+    # Stored before the new tokens leave, so a failed commit can't hand out a pair
+    # while the old token stays usable.
+    await db.commit()
 
-        exp = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
-        await blacklist_token(db, old_jti, entity_id, exp)
-
-    access_token = create_access_token(entity_id, entity_type_value)
-    refresh_token = create_refresh_token(entity_id)
+    access_token = create_access_token(
+        entity_id, entity_type_value, token_version=token_version,
+    )
+    refresh_token = create_refresh_token(entity_id, token_version=token_version)
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
@@ -429,17 +444,10 @@ async def reset_password(
         ) from exc
     await db.flush()
 
-    # Invalidate all existing sessions — tokens with iat <= this value
-    # are rejected in deps.py and refresh. Same pattern as change_password.
-    import time
+    # End every existing session: bump token_version in this transaction.
+    from src.api.account_matching import end_all_sessions
 
-    from src import cache
-
-    await cache.set(
-        f"token:inv:{entity.id}",
-        int(time.time()),
-        ttl=settings.jwt_refresh_token_expire_days * 86400,
-    )
+    await end_all_sessions(db, entity.id)
 
     await log_action(
         db,
@@ -686,8 +694,10 @@ async def google_callback(
         ip_address=request.client.host if request.client else None,
     )
 
-    access_token = create_access_token(entity.id, entity.type.value)
-    refresh_token = create_refresh_token(entity.id)
+    access_token = create_access_token(
+        entity.id, entity.type.value, token_version=entity.token_version,
+    )
+    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version)
 
     # Redirect with the tokens in the URL fragment: a fragment never reaches a server
     # (no access log, no Referer). The site reads them once and clears the address bar.
@@ -850,8 +860,10 @@ async def github_callback(
         ip_address=request.client.host if request.client else None,
     )
 
-    access_token = create_access_token(entity.id, entity.type.value)
-    refresh_token = create_refresh_token(entity.id)
+    access_token = create_access_token(
+        entity.id, entity.type.value, token_version=entity.token_version,
+    )
+    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version)
 
     from urllib.parse import urlencode as _urlencode
 

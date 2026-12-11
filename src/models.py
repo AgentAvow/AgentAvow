@@ -184,6 +184,10 @@ class Entity(Base):
     # The monthly digest of unsafe tools is on for every account; this is its off
     # switch (Settings, or the digest's own one-click link). Migration t39.
     digest_opt_out = Column(Boolean, default=False, server_default="false", nullable=False)
+    # Session generation: every access and refresh token carries it as ``tv`` and is
+    # refused once it no longer matches. Ending every session bumps it
+    # (account_matching.end_all_sessions). Migration t41.
+    token_version = Column(Integer, default=0, server_default="0", nullable=False)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
