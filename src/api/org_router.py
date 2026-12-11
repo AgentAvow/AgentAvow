@@ -227,7 +227,12 @@ async def add_member(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    caller_membership = await _check_org_role(
+        db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN],
+    )
+    # An admin can grant at most admin; only an owner can make another owner.
+    if OrgRole(body.role) == OrgRole.OWNER and caller_membership.role != OrgRole.OWNER:
+        raise HTTPException(status_code=403, detail="Only an owner can add an owner")
     target = await db.get(Entity, body.entity_id)
     if target is None:
         raise HTTPException(status_code=404, detail="Entity not found")

@@ -123,7 +123,7 @@ async def bulk_action(
     entity_ids: list[UUID],
     action: str,
 ) -> dict:
-    """Bulk enable/disable agents within an organization.
+    """Bulk enable/disable agents within an organization (enable is off for now).
 
     Only agents the organization operates are touched: the entity must be a member
     of the org, be an agent, not be a platform admin, and have as its operator an
@@ -132,7 +132,16 @@ async def bulk_action(
     """
     if not entity_ids:
         return {"affected": 0, "results": []}
-    if action not in ("enable", "disable"):
+    if action == "enable":
+        # Enable is off for now: the org can't tell its own disable apart from a
+        # platform deactivation or suspension, and must never lift the latter. It
+        # comes back once a fleet-disabled marker records which org disabled the
+        # agent (follow-up PR).
+        return {
+            "affected": 0,
+            "results": [{"id": str(eid), "status": "not_allowed"} for eid in entity_ids],
+        }
+    if action != "disable":
         return {
             "affected": 0,
             "results": [{"id": str(eid), "status": "invalid_action"} for eid in entity_ids],
@@ -186,16 +195,14 @@ async def bulk_action(
             results.append({"id": str(eid), "status": "not_allowed"})
             continue
 
-        # Either way any timed-suspension end date goes: enabled is enabled, and a
-        # disable is for good until enabled (an old end date must not lift it).
-        target.is_active = action == "enable"
+        # A disable is for good until enabled: any old suspension end date goes too.
+        target.is_active = False
         target.suspended_until = None
-        if action == "disable":
-            # End its sessions too (bumps token_version), as cascade_deactivate does.
-            from src.api.account_matching import end_all_sessions
+        # End its sessions too (bumps token_version), as cascade_deactivate does.
+        from src.api.account_matching import end_all_sessions
 
-            await db.flush()
-            await end_all_sessions(db, eid)
+        await db.flush()
+        await end_all_sessions(db, eid)
         affected += 1
         results.append({"id": str(eid), "status": action + "d"})
 

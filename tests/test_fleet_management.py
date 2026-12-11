@@ -106,12 +106,21 @@ async def test_bulk_enable_agents(client, db):
     org_id = await _create_org(client, token, "fleet-enable")
     h = {"Authorization": f"Bearer {token}"}
     agent_id = await _create_agent(client, token, org_id, "Agent4")
-    # Disable first then enable
+    # Enable is off for now (it must not lift a platform deactivation or suspension),
+    # so even the org's own disabled agent stays off.
     ba_url = f"{PREFIX}/{org_id}/fleet/bulk-action"
     await client.post(ba_url, json={"entity_ids": [agent_id], "action": "disable"}, headers=h)
     resp = await client.post(ba_url, json={"entity_ids": [agent_id], "action": "enable"}, headers=h)
     assert resp.status_code == 200
-    assert resp.json()["affected"] == 1
+    assert resp.json()["affected"] == 0
+    assert resp.json()["results"] == [{"id": agent_id, "status": "not_allowed"}]
+    import uuid as _uuid
+
+    from src.models import Entity
+
+    agent = await db.get(Entity, _uuid.UUID(agent_id))
+    await db.refresh(agent)
+    assert agent.is_active is False
 
 
 @pytest.mark.asyncio

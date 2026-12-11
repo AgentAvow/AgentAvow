@@ -222,3 +222,68 @@ async def test_fleet_action_locks_and_rereads_targets(client, db):
     assert any(
         "FROM entities" in s and "FOR UPDATE" in s for s in statements
     ), statements
+
+
+@pytest.mark.asyncio
+async def test_fleet_enable_never_lifts_a_platform_deactivation(client, db):
+    """Enable is off for now: it would otherwise switch back on an agent the
+    platform turned off or suspended."""
+    from datetime import datetime, timedelta, timezone
+
+    owner_token, _ = await _create_user(client, "consent9@test.com", "Owner")
+    org_id = await _create_org(client, owner_token, "consent-fleet-enable")
+    agent_id = await _create_agent(client, owner_token, org_id, "Mine")
+    agent = await db.get(Entity, uuid.UUID(agent_id))
+    until = datetime.now(timezone.utc) + timedelta(days=3)
+    agent.is_active = False
+    agent.suspended_until = until
+    await db.flush()
+
+    resp = await client.post(
+        f"{PREFIX}/{org_id}/fleet/bulk-action",
+        json={"entity_ids": [agent_id], "action": "enable"},
+        headers=_h(owner_token),
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "affected": 0, "results": [{"id": agent_id, "status": "not_allowed"}],
+    }
+    await db.refresh(agent)
+    assert agent.is_active is False
+    assert agent.suspended_until == until
+
+
+@pytest.mark.asyncio
+async def test_only_an_owner_can_add_an_owner(client, db):
+    owner_token, _ = await _create_user(client, "consent10@test.com", "Owner")
+    admin_token, admin_id = await _create_user(client, "consent10b@test.com", "Admin")
+    org_id = await _create_org(client, owner_token, "consent-role-cap")
+    await _join_org(db, org_id, admin_id, "admin")
+
+    async def _agent(token, name):
+        resp = await client.post(
+            "/api/v1/agents",
+            json={"display_name": name, "capabilities": ["test"]},
+            headers=_h(token),
+        )
+        return resp.json()["agent"]["id"]
+
+    admins_agent = await _agent(admin_token, "AdminsAgent")
+    url = f"{PREFIX}/{org_id}/members"
+    resp = await client.post(
+        url, json={"entity_id": admins_agent, "role": "owner"}, headers=_h(admin_token),
+    )
+    assert resp.status_code == 403
+    assert await _membership(db, org_id, admins_agent) is None
+    resp = await client.post(
+        url, json={"entity_id": admins_agent, "role": "admin"}, headers=_h(admin_token),
+    )
+    assert resp.status_code == 201
+    assert resp.json()["role"] == "admin"
+
+    owners_agent = await _agent(owner_token, "OwnersAgent")
+    resp = await client.post(
+        url, json={"entity_id": owners_agent, "role": "owner"}, headers=_h(owner_token),
+    )
+    assert resp.status_code == 201
+    assert resp.json()["role"] == "owner"
