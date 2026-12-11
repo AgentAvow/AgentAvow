@@ -105,9 +105,8 @@ PLUGIN_TIPS = (
     "/agentavow-trust:scan npm chalk.",
     "The same plugin works in OpenAI's Codex. Run codex plugin marketplace add "
     "AgentAvow/AgentAvow, then codex plugin add agentavow-trust@agentavow.",
-    "You don't have to look tools up one by one. With the plugin, Claude Code checks "
-    "MCP servers before they're added and the packages Claude installs by name, "
-    "automatically. It stops to ask when one reads Do not connect.",
+    "You don't have to look tools up one by one. With our plugins, your agents check "
+    "automatically. They stop to ask when one reads Do not connect.",
 )
 DNC_LINE = ("Do not connect means the check found something that should stop you. In "
             "Claude Code, the AgentAvow plugin asks before you install it, and stops calls "

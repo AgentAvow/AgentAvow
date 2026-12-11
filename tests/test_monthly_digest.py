@@ -781,4 +781,4 @@ def test_footer_does_not_repeat_what_the_email_is():
 def test_tips_say_the_plugin_checks_automatically():
     tips = " ".join(md.PLUGIN_TIPS)
     assert "only that server, is allowed" not in tips
-    assert "checks MCP servers before they're added" in tips
+    assert "With our plugins, your agents check automatically." in tips
