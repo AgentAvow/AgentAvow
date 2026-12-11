@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 from urllib.parse import unquote
 
@@ -28,6 +28,7 @@ from src.config import settings
 from src.database import get_db
 from src.main import app
 from src.models import (
+    AlertWebhook,
     APIKey,
     AuditLog,
     DigestSend,
@@ -35,8 +36,10 @@ from src.models import (
     EmailWatch,
     Entity,
     EntityType,
+    LinkedAccount,
     PasswordResetToken,
     ToolWatch,
+    WebhookSubscription,
 )
 
 ASK = "/api/v1/account/email-change"
@@ -427,6 +430,12 @@ async def test_preview_names_the_account_masked(client, sent, db):
 # ── undo from the old address ─────────────────────────────────────────────────
 
 
+def _later() -> datetime:
+    """A created_at after the change. (In a test everything shares one transaction,
+    whose now() is from before it.)"""
+    return datetime.now(timezone.utc) + timedelta(seconds=5)
+
+
 async def _changed(client, sent, db, e, new):
     await _ask(client, e, new)
     assert (await _confirm(client, e, _token_from(sent.await_args.args[2]))).status_code == 200
@@ -442,7 +451,8 @@ async def test_undo_moves_the_email_back_once(client, sent, db):
     # Since the change: a Google link and an API key appeared.
     await db.execute(Entity.__table__.update().where(Entity.id == e.id)
                      .values(sso_provider_id="google:attacker"))
-    key = APIKey(entity_id=e.id, key_hash=uuid.uuid4().hex * 2, label="x", is_active=True)
+    key = APIKey(entity_id=e.id, key_hash=uuid.uuid4().hex * 2, label="x", is_active=True,
+                 created_at=_later())
     db.add(key)
     await db.flush()
 
@@ -472,22 +482,11 @@ async def test_undo_keeps_the_owners_own_provider_link(client, sent, db):
 
 
 @pytest.mark.asyncio
-async def test_undo_refused_when_old_address_is_taken(client, sent, db):
-    old = _addr("old")
-    e = await _person(db, old)
-    undo = await _changed(client, sent, db, e, _addr("new"))
-    await _person(db, old)
-    r = await client.post(UNDO, json={"token": undo})
-    assert r.status_code == 400
-    assert "belongs to another account" in r.json()["detail"]
-
-
-@pytest.mark.asyncio
 async def test_undo_expires(client, sent, db, monkeypatch):
     e = await _person(db, _addr("old"))
     undo = await _changed(client, sent, db, e, _addr("new"))
     monkeypatch.setattr(time, "time", lambda: datetime.now(timezone.utc).timestamp()
-                        + settings.email_change_undo_ttl_days * 86400 + 120)
+                        + settings.email_change_undo_ttl_hours * 3600 + 120)
     assert (await client.post(UNDO, json={"token": undo})).status_code == 400
 
 
@@ -531,6 +530,7 @@ async def test_no_second_digest_this_month_at_the_new_address(client, sent, db):
 async def test_new_address_cap_is_per_account_with_a_global_ceiling(client, sent, db,
                                                                      monkeypatch):
     monkeypatch.setattr(settings, "email_change_new_address_per_day", 1)
+    assert settings.email_change_new_address_per_day_all == 10
     monkeypatch.setattr(settings, "email_change_new_address_per_day_all", 2)
     monkeypatch.setattr(settings, "email_change_per_ip_per_hour", 100)
     target = _addr("target")
@@ -544,3 +544,140 @@ async def test_new_address_cap_is_per_account_with_a_global_ceiling(client, sent
     c = await _person(db, _addr("c"))
     await _ask(client, c, target)  # past the overall ceiling: nothing sent
     assert sent.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_every_account_needs_a_recent_sign_in(client, sent, db):
+    e = await _person(db, _addr("old"), verified=False)
+    r = await client.post(ASK, json={"email": _addr("n")},
+                          headers=_auth(e, signed_in_ago=None))
+    assert r.status_code == 403 and r.headers.get("x-reauth-required") == "true"
+
+
+@pytest.mark.asyncio
+async def test_preview_refuses_a_dead_link(client, sent, db):
+    from src.api.account_matching import end_all_sessions
+
+    e = await _person(db, _addr("old"))
+    await _ask(client, e, _addr("new"))
+    tok = _token_from(sent.await_args.args[2])
+    await end_all_sessions(db, e.id)
+    r = await client.post(PREVIEW, json={"token": tok})
+    assert r.status_code == 400 and "expired or was already used" in r.json()["detail"]
+
+    f = await _person(db, _addr("old"))
+    await _ask(client, f, _addr("new"))
+    tok = _token_from(sent.await_args.args[2])
+    f.is_active = False
+    await db.flush()
+    assert (await client.post(PREVIEW, json={"token": tok})).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_undo_folds_in_an_account_made_at_the_old_address_since(client, sent, db):
+    """The locked-out owner signs in with the old address before pressing undo: the
+    new empty account there doesn't block the undo."""
+    old, new = _addr("old"), _addr("new")
+    e = await _person(db, old)
+    undo = await _changed(client, sent, db, e, new)
+    trap = await _person(db, old)
+    trap.created_at = _later()
+    db.add(ToolWatch(watcher_id=trap.id, surface="npm", owner="npm", repo="kept"))
+    await db.flush()
+    r = await client.post(UNDO, json={"token": undo})
+    assert r.status_code == 200, r.text
+    await db.refresh(e)
+    await db.refresh(trap)
+    assert e.email == old
+    assert trap.is_active is False and trap.email is None
+    moved = (await db.execute(select(ToolWatch).where(
+        ToolWatch.watcher_id == e.id))).scalars().all()
+    assert [(w.owner, w.repo) for w in moved] == [("npm", "kept")]
+
+
+@pytest.mark.asyncio
+async def test_undo_refused_when_the_holder_predates_the_change(client, sent, db):
+    old = _addr("old")
+    e = await _person(db, old)
+    undo = await _changed(client, sent, db, e, _addr("new"))
+    holder = await _person(db, old)
+    holder.created_at = datetime.now(timezone.utc) - timedelta(days=30)
+    await db.flush()
+    r = await client.post(UNDO, json={"token": undo})
+    assert r.status_code == 400 and "belongs to another account" in r.json()["detail"]
+    await db.refresh(holder)
+    assert holder.is_active is True
+
+
+@pytest.mark.asyncio
+async def test_only_the_newest_undo_link_works(client, sent, db):
+    a = _addr("a")
+    e = await _person(db, a)
+    first_undo = await _changed(client, sent, db, e, _addr("b"))
+    second_undo = await _changed(client, sent, db, e, _addr("c"))
+    assert (await client.post(UNDO, json={"token": first_undo})).status_code == 400
+    assert (await client.post(UNDO, json={"token": second_undo})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_undo_removes_webhooks_and_linked_accounts_added_since(client, sent, db):
+    e = await _person(db, _addr("old"))
+    before = WebhookSubscription(entity_id=e.id, callback_url="https://a.example/s",
+                                 secret_hash="1" * 64, event_types=["x"], is_active=True)
+    db.add(before)
+    await db.flush()
+    undo = await _changed(client, sent, db, e, _addr("new"))
+    later = _later()
+    hook = AlertWebhook(entity_id=e.id, url="https://x.example/hook", created_at=later)
+    sub = WebhookSubscription(entity_id=e.id, callback_url="https://x.example/s",
+                              secret_hash="0" * 64, event_types=["x"], is_active=True,
+                              created_at=later)
+    link = LinkedAccount(entity_id=e.id, provider="github", provider_user_id="9",
+                         created_at=later)
+    db.add_all([hook, sub, link])
+    await db.flush()
+    hook_id, link_id = hook.id, link.id
+    assert (await client.post(UNDO, json={"token": undo})).status_code == 200
+    assert await db.get(AlertWebhook, hook_id, populate_existing=True) is None
+    assert await db.get(LinkedAccount, link_id, populate_existing=True) is None
+    await db.refresh(sub)
+    assert sub.is_active is False
+    # What was there before the change stays.
+    await db.refresh(before)
+    assert before.is_active is True
+
+
+@pytest.mark.asyncio
+async def test_undo_notifies_the_address_it_moves_away_from(client, sent, db):
+    old, new = _addr("old"), _addr("new")
+    e = await _person(db, old)
+    undo = await _changed(client, sent, db, e, new)
+    notice = sent.await_args.args[2]
+    assert "Don&#x27;t sign up again with this address first." in notice
+    assert "within 3 days" in notice
+    assert (await client.post(UNDO, json={"token": undo})).status_code == 200
+    to, subject, body = sent.await_args.args[:3]
+    assert to == new
+    assert subject == "Your AgentAvow email was moved back"
+    assert f"moved back to {old[0]}•••@example.com" in body
+    assert "security@agentavow.com" in body and old not in body
+
+
+@pytest.mark.asyncio
+async def test_confirm_email_warns_about_the_undo_window(client, sent, db):
+    e = await _person(db, _addr("old"))
+    await _ask(client, e, _addr("new"))
+    assert "For 3 days, your old address can undo this change." in sent.await_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_account_needs_a_recent_sign_in(client, sent, db):
+    e = await _person(db, _addr("old"))
+    r = await client.post("/api/v1/account/delete", json={"confirm": True},
+                          headers=_auth(e, signed_in_ago=16 * 60))
+    assert r.status_code == 403 and r.headers.get("x-reauth-required") == "true"
+    await db.refresh(e)
+    assert e.is_active is True
+    r = await client.post("/api/v1/account/delete", json={"confirm": True},
+                          headers=_auth(e))
+    assert r.status_code == 200, r.text

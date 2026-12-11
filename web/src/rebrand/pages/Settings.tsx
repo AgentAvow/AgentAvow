@@ -91,6 +91,12 @@ function ApiKeys() {
   )
 }
 
+/** The sign-in is too old for this (403 + X-Reauth-Required): sign in again, then come back. */
+function needsReauth(err: unknown): boolean {
+  const res = (err as { response?: { status?: number; headers?: Record<string, string> } })?.response
+  return res?.status === 403 && res.headers?.['x-reauth-required'] === 'true'
+}
+
 /** Change the account's email: a link goes to the new address; nothing changes until it's clicked. */
 function ChangeEmail({ current }: { current: string | null | undefined }) {
   const navigate = useNavigate()
@@ -101,13 +107,7 @@ function ChangeEmail({ current }: { current: string | null | undefined }) {
   const change = useMutation({
     mutationFn: async (to: string) => (await api.post<{ message: string }>('/account/email-change', { email: to })).data,
     onSuccess: (_d, to) => { setSentTo(to); setEmail(''); setOpen(false) },
-    onError: (err) => {
-      // The sign-in is too old for this: sign in again, then come back here.
-      const res = (err as { response?: { status?: number; headers?: Record<string, string> } })?.response
-      if (res?.status === 403 && res.headers?.['x-reauth-required'] === 'true') {
-        navigate(loginHref(rp('/rebrand/settings')))
-      }
-    },
+    onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
   })
   return (
     <div className="mt-3 pt-3 border-t border-border/60">
@@ -122,7 +122,7 @@ function ChangeEmail({ current }: { current: string | null | undefined }) {
       </div>
       {open && (
         <form onSubmit={(e) => { e.preventDefault(); const to = email.trim(); if (to) change.mutate(to) }} className="mt-2.5">
-          <p className="text-text-muted text-[13px]">We&apos;ll email a link to the new address. Your email changes when you click it. A linked Google or GitHub sign-in still opens your account.</p>
+          <p className="text-text-muted text-[13px]">We&apos;ll email a link to the new address. Your email changes when you click it. For 3 days, your old address can undo this change. A linked Google or GitHub sign-in still opens your account.</p>
           <div className="mt-2 flex gap-2 flex-wrap">
             <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="New email" aria-label="New email" autoComplete="email" className={`${inputCls} flex-[1_1_220px] w-auto`} />
             <button type="submit" disabled={change.isPending} className={btnSm}>{change.isPending ? 'Sending…' : 'Send link'}</button>
@@ -179,6 +179,7 @@ function SettingsBody() {
   const deleteAccount = useMutation({
     mutationFn: () => api.post('/account/delete', { confirm: true }),
     onSuccess: () => { logout(); navigate(rp('/rebrand')) },
+    onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
   })
   const deactivate = useMutation({
     mutationFn: () => api.post('/account/deactivate'),

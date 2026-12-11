@@ -103,6 +103,15 @@ async def get_current_entity(
     return entity
 
 
+def get_token_claims(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> dict:
+    """The bearer token's claims ({} without one). Only for reading extra claims such as
+    ``auth_time``: get_current_entity, used alongside, does the real check."""
+    payload = decode_token(credentials.credentials) if credentials else None
+    return payload or {}
+
+
 def require_scope(scope: str):
     """Dependency that checks API key scopes.
 

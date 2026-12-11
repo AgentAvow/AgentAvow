@@ -115,6 +115,18 @@ def auth_time_of(payload: dict | None) -> int | None:
     return raw
 
 
+def signed_in_recently(payload: dict | None, minutes: int, *, skew: int = 60) -> bool:
+    """True when the token's ``auth_time`` is no older than ``minutes`` (a little clock
+    skew allowed for one that sits in the future). A token without one is never
+    recent: sensitive routes (changing the email, deleting the account) then ask the
+    person to sign in again."""
+    at = auth_time_of(payload)
+    if at is None:
+        return False
+    age = int(datetime.now(timezone.utc).timestamp()) - at
+    return -skew <= age <= minutes * 60
+
+
 def create_refresh_token(entity_id: uuid.UUID, *, token_version: int = 0,
                          auth_time: int | None = None) -> str:
     expire = datetime.now(timezone.utc) + timedelta(days=settings.jwt_refresh_token_expire_days)

@@ -704,7 +704,7 @@ class Settings(BaseSettings):
     # email_change_ttl_minutes. Asking needs a sign-in no older than
     # email_change_recent_sign_in_minutes. Requests are limited per account and per
     # client IP; emails to one new address per day per account, and overall.
-    # The old address's notice carries an undo link, good for email_change_undo_ttl_days.
+    # The old address's notice carries an undo link, good for email_change_undo_ttl_hours.
     email_change_ttl_minutes: int = 60
     email_change_recent_sign_in_minutes: int = 15
     email_change_per_account_per_hour: int = 3
@@ -712,8 +712,8 @@ class Settings(BaseSettings):
     email_change_per_ip_per_hour: int = 10
     email_change_confirm_per_ip_per_hour: int = 60
     email_change_new_address_per_day: int = 5
-    email_change_new_address_per_day_all: int = 20
-    email_change_undo_ttl_days: int = 7
+    email_change_new_address_per_day_all: int = 10
+    email_change_undo_ttl_hours: int = 72
     # Email health (src/email_events.py): record each send and Resend's later events for
     # the admin email dashboard, and pause sending to an address after this many
     # bounces (or one spam complaint). Emails the person asked for right then (sign-in
@@ -804,7 +804,7 @@ class Settings(BaseSettings):
         "email_change_per_account_per_day", "email_change_per_ip_per_hour",
         "email_change_recent_sign_in_minutes", "email_change_confirm_per_ip_per_hour",
         "email_change_new_address_per_day", "email_change_new_address_per_day_all",
-        "email_change_undo_ttl_days",
+        "email_change_undo_ttl_hours",
         "free_watch_limit", "email_bounce_pause_after",
         "digest_confirm_ttl_hours", "digest_signup_per_ip_per_hour",
         "digest_signup_per_ip_per_day", "digest_signup_per_address_per_day",
