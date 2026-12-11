@@ -94,7 +94,7 @@ async def wait_for_send_capacity(max_wait: float = 90.0) -> None:
     waited = 0.0
     while waited < max_wait:
         try:
-            r = get_redis()
+            r = get_security_redis()
             raw = await r.get(f"ag:email:rate:{int(time.time() // 60)}")
             used = int(raw or 0)
         except Exception:

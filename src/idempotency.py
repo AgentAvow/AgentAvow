@@ -14,10 +14,17 @@ Redis outage never touches it. See docs/adr/0007-idempotency-key.md.
   other's responses. A request without a credential (anonymous) or whose bearer
   token is not a valid access token runs as if it sent no key: nothing is checked or
   stored, so an anonymous caller can't fill the store.
-- Budget per caller: at most ``MAX_NEW_RECORDS_PER_HOUR`` new keys an hour (past it,
-  a keyed request answers 429 ``rate_limited`` and does not run), and at most
-  ``MAX_STORED_BYTES_PER_DAY`` of stored answers a day (past it, an answer goes out
-  but is not stored, like an oversized one).
+- Budget per account and per client IP: at most ``MAX_NEW_RECORDS_PER_HOUR`` new
+  keys an hour per account (``MAX_NEW_RECORDS_PER_IP_PER_HOUR`` per IP); past it a
+  keyed request answers 429 ``rate_limited`` and does not run. At most
+  ``MAX_STORED_BYTES_PER_DAY`` of stored answers a day per account
+  (``MAX_STORED_BYTES_PER_IP_PER_DAY`` per IP); past it an answer goes out but is not
+  stored, like an oversized one. The account is the entity behind the API key or
+  the JWT subject, so minting more API keys buys no more budget.
+- Store nearly full: past ``STORE_FULL_FRACTION`` of the store's maxmemory (checked
+  at most every ``STORE_CHECK_SECONDS``), a new keyed request runs unstored (a stored
+  key still replays). The security Redis is noeviction and also holds the rate
+  limits and sign-in codes, so it must never fill up with replays.
 - Before anything stored is answered (replay, 409, 422) to a caller with a
   credential, the credential passes the check a protected route runs
   (``get_current_entity``): a logged-out token or a revoked key gets its 401.
@@ -144,9 +151,17 @@ UNAVAILABLE_RETRY_AFTER = "5"
 # store a record per made-up path.
 _NOT_STORED_STATUSES = frozenset({401, 404, 405, 408, 425, 429})
 
-# Per-caller budget on the store (the security Redis is small and never evicts).
+# Budget on the store (the security Redis is small and never evicts), per account
+# (the entity behind the credential) and per client IP.
 MAX_NEW_RECORDS_PER_HOUR = 120
 MAX_STORED_BYTES_PER_DAY = 4 * 1024 * 1024
+MAX_NEW_RECORDS_PER_IP_PER_HOUR = 300
+MAX_STORED_BYTES_PER_IP_PER_DAY = 8 * 1024 * 1024
+# Past this share of maxmemory, new keyed requests run unstored. The answer to the
+# memory check is reused for this many seconds (one INFO per worker, not per request).
+STORE_FULL_FRACTION = 0.7
+STORE_CHECK_SECONDS = 5.0
+_store_check: tuple[float, bool] | None = None  # (monotonic time, full)
 _QUOTA = "quota:"
 # Response headers a replay repeats. Everything else (cookies, rate-limit counters,
 # request and trace ids) belongs to the request that produced it.
@@ -256,10 +271,11 @@ def caller_subject(headers: dict[bytes, bytes]) -> str:
 INVALID_CREDENTIAL = "invalid-credential"
 
 
-async def check_credentials(scope: dict) -> None:
+async def check_credentials(scope: dict) -> Any:
     """Run the credential check a protected route runs (``get_current_entity``): the
     API key must be active, the JWT not blacklisted by logout nor invalidated by a
-    password change, the account active. Raises its ``HTTPException`` on failure."""
+    password change, the account active. Raises its ``HTTPException`` on failure;
+    returns the entity otherwise."""
     from fastapi.security import HTTPAuthorizationCredentials
 
     from src.api.deps import get_current_entity
@@ -278,7 +294,7 @@ async def check_credentials(scope: dict) -> None:
     sessions = overrides.get(get_db, get_db)()
     db = await sessions.__anext__()
     try:
-        await get_current_entity(
+        return await get_current_entity(
             credentials=credentials,
             x_api_key=api_key.decode("latin-1") if api_key is not None else None,
             db=db,
@@ -364,6 +380,22 @@ class IdempotencyMiddleware:
         fingerprint = request_fingerprint(scope, body)
         marker = f"{_IN_FLIGHT}{secrets.token_hex(8)}:{fingerprint}"
 
+        if await self._store_full():
+            # Nearly full: a stored key still answers, a new one runs unstored.
+            try:
+                existing = await self._redis_call(lambda r: r.get(rkey))
+            except StoreUnavailableError:
+                existing = None
+            if existing is None:
+                await self.app(scope, replay_receive, send)
+                return
+            if isinstance(existing, bytes):
+                existing = existing.decode()
+            if not await self._credential_ok(scope, replay_receive, send):
+                return
+            await self._answer_existing(scope, replay_receive, send, existing, fingerprint)
+            return
+
         try:
             acquired, existing = await self._acquire(rkey, marker)
         except StoreUnavailableError:
@@ -383,29 +415,90 @@ class IdempotencyMiddleware:
             await self._answer_existing(scope, replay_receive, send, existing, fingerprint)
             return
 
+        budgets = await self._take_budget(scope, replay_receive, send, subject, rkey, marker)
+        if budgets is None:
+            return  # answered: 401, 429 or 503; the key is freed
+
+        await self._run_and_store(scope, replay_receive, send, rkey, marker, fingerprint,
+                                  budgets)
+
+    # -- budget -----------------------------------------------------------------------
+
+    async def _store_full(self) -> bool:
+        """True when the store is past STORE_FULL_FRACTION of its maxmemory. Cached
+        for STORE_CHECK_SECONDS; unknown (INFO failed, no maxmemory) counts as not
+        full, and a real outage then answers 503 as before."""
+        global _store_check
+        now = time.monotonic()
+        if _store_check is not None and now - _store_check[0] < STORE_CHECK_SECONDS:
+            return _store_check[1]
+        full = False
         try:
-            within = await self._charge(subject, "n", 1, 3600) <= MAX_NEW_RECORDS_PER_HOUR
+            mem = await self._redis_call(lambda r: r.info("memory"))
+            used, cap = int(mem.get("used_memory", 0)), int(mem.get("maxmemory", 0))
+            full = cap > 0 and used > STORE_FULL_FRACTION * cap
+            if full:
+                logger.warning("idempotency: store above %d%% of maxmemory (%d of %d "
+                               "bytes); new keyed requests run unstored",
+                               int(STORE_FULL_FRACTION * 100), used, cap)
+        except (StoreUnavailableError, AttributeError, TypeError, ValueError):
+            full = False
+        _store_check = (now, full)
+        return full
+
+    async def _account(self, scope, receive, send, subject: str) -> str | None:
+        """The account a budget is charged to: the entity behind the credential. None
+        when the credential check answered (401) instead."""
+        if subject.startswith("sub:"):
+            return "acct:" + subject[4:]
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+
+        from src.errors.handlers import http_exception_handler
+
+        try:
+            entity = await self.credential_check(scope)
+        except StarletteHTTPException as exc:
+            response = await http_exception_handler(Request(scope, receive), exc)
+            await response(scope, receive, send)
+            return None
+        entity_id = getattr(entity, "id", None)
+        return f"acct:{entity_id}" if entity_id is not None else subject
+
+    async def _take_budget(self, scope, receive, send, subject: str, rkey: str,
+                           marker: str) -> list[tuple[str, int]] | None:
+        """Charge one new key to the account and the client IP. Returns the
+        (budget subject, daily byte cap) pairs the stored answer is charged to, or
+        None after answering 401, 429 or 503 (the key is then freed)."""
+        account = await self._account(scope, receive, send, subject)
+        if account is None:
+            await self._release(rkey, marker)
+            return None
+        from src.api.rate_limit import _get_client_ip
+
+        ip = "ip:" + _get_client_ip(Request(scope, receive))
+        checks = ((account, MAX_NEW_RECORDS_PER_HOUR, "this account"),
+                  (ip, MAX_NEW_RECORDS_PER_IP_PER_HOUR, "this address"))
+        try:
+            for who, cap, label in checks:
+                if await self._charge(who, "n", 1, 3600) > cap:
+                    await self._release(rkey, marker)
+                    await self._problem(
+                        scope, receive, send, 429, "rate_limited",
+                        f"More than {cap} new Idempotency-Key values from {label} this "
+                        "hour. Retry later, or send the request without the key.",
+                        {"Retry-After": str(3600 - int(time.time()) % 3600)},
+                    )
+                    return None
         except StoreUnavailableError:
             await self._release(rkey, marker)
             await self._problem(
-                scope, replay_receive, send, 503, "idempotency_unavailable",
+                scope, receive, send, 503, "idempotency_unavailable",
                 "The Idempotency-Key store is unavailable, so this write was not run. "
                 "Retry later, or send the request without the key.",
                 {"Retry-After": UNAVAILABLE_RETRY_AFTER},
             )
-            return
-        if not within:
-            await self._release(rkey, marker)
-            await self._problem(
-                scope, replay_receive, send, 429, "rate_limited",
-                f"More than {MAX_NEW_RECORDS_PER_HOUR} new Idempotency-Key values this "
-                "hour. Retry later, or send the request without the key.",
-                {"Retry-After": str(3600 - int(time.time()) % 3600)},
-            )
-            return
-
-        await self._run_and_store(scope, replay_receive, send, rkey, marker, fingerprint,
-                                  subject)
+            return None
+        return [(account, MAX_STORED_BYTES_PER_DAY), (ip, MAX_STORED_BYTES_PER_IP_PER_DAY)]
 
     # -- Redis ------------------------------------------------------------------------
 
@@ -436,17 +529,18 @@ class IdempotencyMiddleware:
             lambda r: r.eval(_COUNT_LUA, 1, qkey, amount, window + 60),
         ))
 
-    async def _finish(self, rkey: str, marker: str, record: dict, subject: str) -> bool:
+    async def _finish(self, rkey: str, marker: str, record: dict,
+                      budgets: list[tuple[str, int]]) -> bool:
         """Store the answer. False when it was not stored (over the caller's daily
         byte budget, or Redis failed); the caller then frees the key."""
         value = _DONE + json.dumps(record, separators=(",", ":"))
         try:
-            used = await self._charge(subject, "b", len(value), 86400)
+            for who, cap in budgets:
+                if await self._charge(who, "b", len(value), 86400) > cap:
+                    logger.warning("idempotency: over the daily store budget, not stored")
+                    return False
         except StoreUnavailableError:
             logger.warning("idempotency: could not store the response", exc_info=True)
-            return False
-        if used > MAX_STORED_BYTES_PER_DAY:
-            logger.warning("idempotency: caller over the daily store budget, not stored")
             return False
         try:
             await self._redis_call(
@@ -521,7 +615,7 @@ class IdempotencyMiddleware:
         await response(scope, receive, send)
 
     async def _run_and_store(self, scope, receive, send, rkey: str, marker: str,
-                             fingerprint: str, subject: str) -> None:
+                             fingerprint: str, budgets: list[tuple[str, int]]) -> None:
         state: dict[str, Any] = {"mode": None, "start": None, "chunks": [], "size": 0,
                                  "stored": False}
 
@@ -579,7 +673,7 @@ class IdempotencyMiddleware:
                 ],
                 "body": base64.b64encode(body).decode("ascii"),
                 "stored_at": int(time.time()),
-            }, subject)
+            }, budgets)
             await send(start)
             await send({"type": "http.response.body", "body": body, "more_body": False})
 

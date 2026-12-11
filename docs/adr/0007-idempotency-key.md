@@ -39,12 +39,21 @@ whole API, the public scan included.
    records would let anyone fill the small noeviction store from one address, and
    with it lose the rate limits and sign-in codes that share it. The header stays
    optional, as (1) says; for anonymous clients it is a no-op.
-   **Budget per caller.** At most `MAX_NEW_RECORDS_PER_HOUR` (120) new keys an hour:
-   past it a keyed request answers 429 `rate_limited` with `Retry-After` and does
-   not run (a repeat of a stored key still replays; an unkeyed request still runs).
-   At most `MAX_STORED_BYTES_PER_DAY` (4 MiB) of stored answers a day: past it the
+   **Budget per account and per address.** New keys are charged to the account
+   (the entity behind the API key or the JWT subject, so extra API keys buy no
+   extra budget; an account holds at most 10 active personal keys) and to the
+   client IP: at most 120 an hour per account and 300 per IP
+   (`MAX_NEW_RECORDS_PER_HOUR`, `MAX_NEW_RECORDS_PER_IP_PER_HOUR`). Past either, a
+   keyed request answers 429 `rate_limited` with `Retry-After` and does not run (a
+   repeat of a stored key still replays; an unkeyed request still runs). Stored
+   answers are capped at 4 MiB a day per account and 8 MiB per IP; past either the
    answer goes out but is not stored and the key is freed, as for an oversized
    answer.
+   **Nearly full store.** Past 70% of the store's maxmemory (`STORE_FULL_FRACTION`,
+   checked at most every 5 seconds per worker), a new keyed request runs unstored and
+   a warning is logged; a stored key still replays. The store is the noeviction
+   security Redis that also holds the rate limits and sign-in codes, so replays
+   must never fill it.
    **Credentials are checked before anything stored goes out.** Before a replay, a
    409 or a 422 for a caller with a credential, the middleware runs
    `get_current_entity`, the check a protected route runs: the API key must still be
