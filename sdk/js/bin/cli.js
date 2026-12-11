@@ -9,7 +9,7 @@
 //   npx agentavow-trust badge you/your-repo                         # README badge line
 //
 // Exit codes: 0 answer below --fail-on, 1 answer matches --fail-on, 2 could not check,
-// 3 still checking. The logic lives in src/cli.js.
+// 3 still checking (only with --fail-on set). The logic lives in src/cli.js.
 import process from 'node:process';
 import { main } from '../src/cli.js';
 

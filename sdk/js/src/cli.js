@@ -17,7 +17,9 @@ export const EXIT = Object.freeze({
   OK: 0, // an answer came back and it does not match --fail-on
   FAILED: 1, // the answer matches --fail-on (the build should stop)
   ERROR: 2, // the check could not run: bad arguments, a refused URL, an API or network error
-  CHECKING: 3, // still checking: the first check of this tool has not finished yet
+  // Still checking: the first check has not finished. Only with --fail-on set; with the
+  // default --fail-on none a still-running check exits 0, as before 0.5.0.
+  CHECKING: 3,
 });
 
 const PHRASES = {
@@ -46,7 +48,8 @@ options:
   --retry <n>         while the first check is still running, ask again up to n times
 
 exit codes: 0 answer below --fail-on, 1 answer matches --fail-on,
-            2 could not check (bad input, API or network error), 3 still checking`;
+            2 could not check (bad input, API or network error),
+            3 still checking (only with --fail-on set; otherwise 0)`;
 
 function pkgVersion() {
   try {
@@ -117,6 +120,24 @@ function quotePath(s) {
 }
 
 /**
+ * Refuse a URL before WHATWG `new URL` can reinterpret it. `new URL` strips tabs and
+ * newlines anywhere, and turns `https:///<token>/mcp` or `https:/<token>/mcp` (an
+ * empty authority) into a URL whose host is the token, so the token would be sent.
+ * The raw text must be `http(s)://` followed by a non-empty host.
+ * @param {string} url
+ */
+function checkRawAuthority(url) {
+  if (url.includes('\\')) throw new UnparseableURLError('the URL contains a backslash');
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f]/.test(url)) throw new UnparseableURLError('the URL contains a space or control character');
+  const m = url.match(/^https?:\/\/([^/?#]*)/i);
+  if (!m) throw new UnparseableURLError('the URL has no host');
+  const authority = m[1];
+  const hostPart = authority.slice(authority.lastIndexOf('@') + 1);
+  if (!hostPart || hostPart.startsWith(':')) throw new UnparseableURLError('the URL has no host');
+}
+
+/**
  * The form of an MCP endpoint that is safe to send to AgentAvow: scheme, lowercased
  * host[:port] and path. The login (`user:pass@`), query string, fragment and any
  * `;params` are dropped. A path segment or host that looks like a key throws
@@ -125,7 +146,7 @@ function quotePath(s) {
  * @returns {string}
  */
 export function publicEndpoint(url) {
-  if (url.includes('\\')) throw new UnparseableURLError('the URL contains a backslash');
+  checkRawAuthority(url);
   let u;
   try {
     u = new URL(url);
@@ -146,7 +167,21 @@ export function publicEndpoint(url) {
 
 // ── targets ──────────────────────────────────────────────────────────────────
 
-const SAFE_NAME = /^[A-Za-z0-9._-]+$/;
+const SAFE_CHARS = /^[A-Za-z0-9._-]+$/;
+/** An owner, repo or path part: safe characters, and never only dots (`.`, `..`). */
+const safeName = (s) => typeof s === 'string' && SAFE_CHARS.test(s) && !/^\.+$/.test(s);
+
+/** What `publicEndpoint` dropped from the raw URL, for the note on stderr. */
+function droppedParts(url) {
+  const m = url.match(/^https?:\/\/([^/?#]*)/i) || ['', ''];
+  const authority = m[1];
+  const rest = url.slice(m[0].length);
+  const parts = [];
+  if (authority.includes('@')) parts.push('the login');
+  if (/[;?]/.test(rest.split('#')[0]) || /%3[bf]/i.test(rest.split('#')[0])) parts.push('the query string');
+  if (rest.includes('#') || /%23/.test(rest)) parts.push('the fragment');
+  return parts;
+}
 
 /**
  * Parse a CLI target into what to ask the API and where the report lives.
@@ -161,9 +196,7 @@ export function parseTarget(raw) {
   if (low.startsWith('skill:')) {
     const parts = s.slice(6).trim().replace(/^\/+|\/+$/g, '').split('/');
     const [owner, repo, ...rest] = parts;
-    const sub = rest.join('/');
-    if (!owner || !repo || !SAFE_NAME.test(owner) || !SAFE_NAME.test(repo)
-        || (sub && (sub.includes('..') || !/^[A-Za-z0-9._/-]+$/.test(sub)))) {
+    if (!safeName(owner) || !safeName(repo) || !rest.every(safeName)) {
       throw new Error('a skill is skill:owner/repo, or skill:owner/repo/path/to/skill');
     }
     const coord = [owner, repo, ...rest].join('/');
@@ -178,28 +211,39 @@ export function parseTarget(raw) {
 
   let url = null;
   if (low.startsWith('mcp:')) url = s.slice(4).trim();
-  else if (low.startsWith('https://') || low.startsWith('http://')) url = s;
+  else if (low.startsWith('https:') || low.startsWith('http:')) url = s; // incl. malformed https:/x
   if (url !== null) {
-    if (!url.toLowerCase().startsWith('https://')) {
+    if (!url.toLowerCase().startsWith('https:')) {
       throw new Error('MCP servers are checked by their https:// URL');
     }
     let endpoint;
     try {
+      // A GitHub page (github.com/owner/repo/<anything>) is the repo, not an MCP
+      // server. Only owner/repo is taken from it; nothing else in the URL is sent.
+      checkRawAuthority(url);
+      const u = new URL(url);
+      if (/^(www\.)?github\.com$/i.test(u.hostname)) {
+        const [, owner, repo] = u.pathname.split('/');
+        const name = (repo || '').replace(/\.git$/i, '');
+        if (!safeName(owner) || !safeName(name)) throw new Error('a GitHub URL is https://github.com/owner/repo');
+        return parseTarget(`${owner}/${name}`);
+      }
       endpoint = publicEndpoint(url);
     } catch (e) {
       if (e instanceof CredentialedURLError) {
         throw new Error(`${e.message}, so it was not sent. Remove the key from the URL and try again`);
       }
-      throw new Error(`${e.message}; it was not sent`);
+      if (e instanceof UnparseableURLError || e instanceof TypeError) {
+        throw new Error(`${e instanceof TypeError ? 'the URL is not readable' : e.message}; it was not sent`);
+      }
+      throw e;
     }
-    // A GitHub repo page is a repo, not an MCP server.
-    const gh = endpoint.match(/^https:\/\/(?:www\.)?github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/i);
-    if (gh) return parseTarget(`${gh[1]}/${gh[2]}`);
     const q = encodeURIComponent(endpoint);
     return {
       kind: 'mcp',
       label: endpoint,
       changed: endpoint !== url,
+      dropped: droppedParts(url),
       apiPath: `/public/scan/mcp?endpoint=${q}`,
       report: `${SITE}/check/mcp?endpoint=${q}`,
       adoption: { surface: 'mcp', owner: 'mcp', repo: endpoint },
@@ -225,7 +269,7 @@ export function parseTarget(raw) {
 
   const repo = s.replace(/^\/+|\/+$/g, '');
   const [owner, name, extra] = repo.split('/');
-  if (!owner || !name || extra !== undefined || !SAFE_NAME.test(owner) || !SAFE_NAME.test(name)) {
+  if (extra !== undefined || !safeName(owner) || !safeName(name)) {
     throw new Error('a GitHub repo is owner/repo');
   }
   return {
@@ -426,7 +470,12 @@ export async function main(argv, io = {}) {
     return EXIT.OK;
   }
 
-  if (t.changed) err(`  (sent as ${t.label}: the login, query string and fragment stay on this machine)`);
+  // Say only what is true: the URL actually sent, and the parts known to be dropped.
+  if (t.changed) {
+    const d = t.dropped || [];
+    const list = d.length > 1 ? `${d.slice(0, -1).join(', ')} and ${d[d.length - 1]}` : d[0];
+    err(`  (sent as ${t.label}${list ? `; ${list} ${d.length > 1 ? 'were' : 'was'} not sent` : ''})`);
+  }
 
   const headers = { accept: 'application/json', 'user-agent': `agentavow-trust-cli/${pkgVersion()} (js)` };
   const a = t.adoption;
@@ -463,12 +512,21 @@ async function scanLoop(t, args, { api, fetchFn, headers, out, err, sleep, adopt
         await sleep(wait * 1000);
         continue;
       }
-      out('');
-      out(`  ${t.label}`);
-      out('  Still checking. This is the first check of this tool, and it takes about a minute.');
-      out(`  Try again in about ${wait} seconds${args.retry ? '' : ', or add --retry 4 to wait for it'}.`);
-      out(`  Report          ${t.report}`);
-      out('');
+      // A 202 can already carry an answer (a skill collection's effective_decision):
+      // print it and let it decide --fail-on. The score itself is not in yet.
+      const early = r.body && typeof r.body === 'object' ? answerOf({ ...r.body, decision: undefined }) : { decision: null };
+      if (early.decision) {
+        out('');
+        out(`  ${t.label}`);
+        out(`  ${PHRASES[early.decision]}${early.reason ? ': ' + early.reason : ''}`);
+      }
+      err(`  Still checking ${t.label}: this is the first check of this tool, and it takes about a minute.`);
+      err(`  Try again in about ${wait} seconds${args.retry ? '' : ', or add --retry 4 to wait for it'}. Report: ${t.report}`);
+      if (args.failOn === 'none') return EXIT.OK; // as before 0.5.0: no --fail-on, no failing exit
+      if (early.decision && RANK[early.decision] >= RANK[args.failOn]) {
+        err(`agentavow-trust: failing because the answer is ${PHRASES[early.decision]} (--fail-on ${args.failOn})`);
+        return EXIT.FAILED;
+      }
       return EXIT.CHECKING;
     }
 

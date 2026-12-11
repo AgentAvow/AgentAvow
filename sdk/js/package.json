@@ -1,6 +1,6 @@
 {
   "name": "agentavow-trust",
-  "version": "0.4.8",
+  "version": "0.5.0",
   "description": "Check if an MCP server, npm/PyPI package or agent skill is safe to connect: Safe to connect, Review before you connect or Do not connect, with a signed 0-100 trust score and an adoption score. CLI, plus agent gates for Vercel AI, Claude, OpenAI and Flue.",
   "type": "module",
   "license": "MIT",

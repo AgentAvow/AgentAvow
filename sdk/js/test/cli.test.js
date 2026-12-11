@@ -96,16 +96,41 @@ test('--fail-on: none by default, do_not_connect, review, and the = form', async
   assert.equal((await run(['scan', 'o/r', '--fail-on', 'blocked'])).code, 2);
 });
 
-test('a 202 says still checking (never undefined/100) and exits 3', async () => {
-  const r = await run(['scan', 'npm:brand-new'], {
-    scan: () => json(202, { state: 'checking', status: 'checking', retry_after: 15 }, { 'retry-after': '15' }),
-  });
-  assert.equal(r.code, cli.EXIT.CHECKING);
-  assert.equal(r.code, 3);
-  assert.match(r.out, /Still checking/);
-  assert.match(r.out, /Try again in about 15 seconds, or add --retry 4/);
-  assert.doesNotMatch(r.out, /undefined|\/100/);
+const CHECKING = () => json(202, { state: 'checking', status: 'checking', retry_after: 15 }, { 'retry-after': '15' });
+
+test('a 202 with the default --fail-on none exits 0 with the still-checking note on stderr', async () => {
+  const r = await run(['scan', 'npm:brand-new'], { scan: CHECKING });
+  assert.equal(r.code, 0);
+  assert.equal(r.out, '');
+  assert.match(r.err, /Still checking npm:brand-new/);
+  assert.match(r.err, /Try again in about 15 seconds, or add --retry 4/);
+  assert.doesNotMatch(r.out + r.err, /undefined|\/100/);
   assert.deepEqual(r.slept, []);
+});
+
+test('a 202 with --fail-on set exits 3', async () => {
+  for (const f of ['do_not_connect', 'review']) {
+    const r = await run(['scan', 'npm:brand-new', '--fail-on', f], { scan: CHECKING });
+    assert.equal(r.code, cli.EXIT.CHECKING);
+    assert.equal(r.code, 3);
+    assert.match(r.err, /Still checking/);
+  }
+});
+
+test('a 202 that carries effective_decision prints it and honours --fail-on', async () => {
+  const body = { state: 'checking', retry_after: 15, effective_decision: 'do_not_connect', effective_reason: 'its skill reads your SSH keys' };
+  const failed = await run(['scan', 'skill:o/r', '--fail-on', 'do_not_connect'], { scan: () => json(202, body) });
+  assert.equal(failed.code, 1);
+  assert.match(failed.out, /Do not connect: its skill reads your SSH keys/);
+  assert.match(failed.err, /failing because the answer is Do not connect/);
+  const noFail = await run(['scan', 'skill:o/r'], { scan: () => json(202, body) });
+  assert.equal(noFail.code, 0);
+  assert.match(noFail.out, /Do not connect: its skill reads your SSH keys/);
+  const review = await run(['scan', 'skill:o/r', '--fail-on', 'do_not_connect'], {
+    scan: () => json(202, { ...body, effective_decision: 'review' }),
+  });
+  assert.equal(review.code, 3); // the repo's own answer is not in yet
+  assert.match(review.out, /Review before you connect/);
 });
 
 test('--retry asks again after retry_after and prints the answer when it lands', async () => {
@@ -118,10 +143,11 @@ test('--retry asks again after retry_after and prints the answer when it lands',
   assert.match(r.out, /Review before you connect/);
 });
 
-test('--retry gives up with exit 3 when the check is still running', async () => {
-  const r = await run(['scan', 'o/r', '--retry=2'], { scan: () => json(202, { retry_after: 500 }) });
+test('--retry gives up when the check is still running: 3 with --fail-on, else 0', async () => {
+  const r = await run(['scan', 'o/r', '--retry=2', '--fail-on', 'do_not_connect'], { scan: () => json(202, { retry_after: 500 }) });
   assert.equal(r.code, 3);
   assert.deepEqual(r.slept, [60000, 60000]); // capped at 60 s
+  assert.equal((await run(['scan', 'o/r', '--retry=1'], { scan: () => json(202, {}) })).code, 0);
 });
 
 test('scan by MCP URL sends only the public endpoint', async () => {
@@ -135,7 +161,18 @@ test('scan by MCP URL sends only the public endpoint', async () => {
   assert.ok(r.calls.some((c) => c.url.includes('surface=mcp&owner=mcp&repo=https%3A%2F%2Fmcp.example.com%2Fmcp')));
   assert.match(r.out, /Report\s+https:\/\/agentavow\.com\/check\/mcp\?endpoint=https%3A%2F%2Fmcp\.example\.com%2Fmcp/);
   assert.doesNotMatch(r.out + r.err, /s3cret|pw@/);
-  assert.match(r.err, /sent as https:\/\/mcp\.example\.com\/mcp/);
+  assert.match(r.err, /sent as https:\/\/mcp\.example\.com\/mcp; the login, the query string and the fragment were not sent\)/);
+});
+
+test('the stderr note names only what was really dropped', async () => {
+  const q = await run(['scan', 'https://mcp.example.com/mcp?x=1']);
+  assert.match(q.err, /sent as https:\/\/mcp\.example\.com\/mcp; the query string was not sent\)/);
+  assert.doesNotMatch(q.err, /login|fragment/);
+  const caseOnly = await run(['scan', 'https://MCP.example.com/mcp']);
+  assert.match(caseOnly.err, /\(sent as https:\/\/mcp\.example\.com\/mcp\)/);
+  assert.doesNotMatch(caseOnly.err, /not sent|stay/);
+  const same = await run(['scan', 'https://mcp.example.com/mcp']);
+  assert.equal(same.err, '');
 });
 
 test('mcp:<url> works and an MCP server with no adoption data says so', async () => {
@@ -155,12 +192,20 @@ test('a key-looking MCP URL is refused and nothing is sent', async () => {
     'https://mcp.example.com/u/123e4567-e89b-12d3-a456-426614174000/mcp',
     'https://mcp.example.com/s/sk-proj-Ab3dEfGhIjKlMnOpQrSt/mcp',
     'https://sk-live-Ab3dEfGhIjKlMnOpQrSt1.example.com/mcp',
+    // empty authority: WHATWG URL would make the token the host
+    'https:///Tok3nSecretValue99/mcp',
+    'https:/Tok3nSecretValue99/mcp',
+    'mcp:https:///Tok3nSecretValue99/mcp',
+    'https://@/Tok3nSecretValue99/mcp',
+    'https://:443/Tok3nSecretValue99/mcp',
+    'https://\n/Tok3nSecretValue99/mcp',
+    'https://\t/Tok3nSecretValue99/mcp',
   ]) {
     const r = await run(['scan', url]);
     assert.equal(r.code, 2, url);
     assert.equal(r.calls.length, 0, url);
-    assert.match(r.err, /not sent/);
-    assert.doesNotMatch(r.err, /123e4567|Ab3dEf/);
+    assert.match(r.err, /not sent/, url);
+    assert.doesNotMatch(r.err, /123e4567|Ab3dEf|Tok3n|stay|sent as/, url);
   }
 });
 
@@ -170,9 +215,30 @@ test('an http:// MCP URL is refused', async () => {
   assert.equal(r.calls.length, 0);
 });
 
-test('a GitHub URL is read as the repo', async () => {
-  const r = await run(['scan', 'https://github.com/owner/repo']);
-  assert.ok(r.calls.some((c) => c.url === `${API}/public/scan/owner/repo`));
+test('a GitHub URL, with or without more path, is read as the repo', async () => {
+  for (const url of [
+    'https://github.com/owner/repo',
+    'https://github.com/owner/repo.git',
+    'https://www.github.com/owner/repo/',
+    'https://github.com/owner/repo/tree/main/src',
+    'https://github.com/owner/repo/blob/0123456789abcdef0123456789abcdef01234567/README.md?token=zzz#L3',
+  ]) {
+    const r = await run(['scan', url]);
+    assert.equal(r.code, 0, url);
+    assert.deepEqual(r.calls.map((c) => c.url).filter((u) => !u.includes('/adoption?')), [`${API}/public/scan/owner/repo`], url);
+    assert.doesNotMatch(r.calls.map((c) => c.url).join(' '), /zzz|tree|blob/, url);
+  }
+  assert.equal((await run(['scan', 'https://github.com/owner'])).code, 2);
+  assert.equal((await run(['scan', 'https://github.com/../repo'])).code, 2);
+});
+
+test('owner, repo and skill parts made only of dots are refused', async () => {
+  for (const t of ['./repo', 'owner/..', '../..', 'skill:../repo', 'skill:owner/.', 'skill:owner/repo/..', 'skill:owner/repo/a/./b', 'skill:owner/repo/.../x']) {
+    const r = await run(['scan', t]);
+    assert.equal(r.code, 2, t);
+    assert.equal(r.calls.length, 0, t);
+  }
+  assert.equal((await run(['scan', 'owner/.dotfiles'])).code, 0);
 });
 
 test('skill:owner/repo[/path] uses the skill route and report', async () => {

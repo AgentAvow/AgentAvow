@@ -66,11 +66,13 @@ and the report link:
 An MCP server URL is sent without its login (`user:pass@`), query string and
 fragment, so a token there stays on your machine. A URL whose path or host looks
 like it holds a key (a UUID, `sk-…`, `ghp_…`, a JWT, `token=…` and similar) is not
-sent at all; remove the key and try again.
+sent at all; remove the key and try again. Neither is a URL with no host
+(`https:///…`). A `https://github.com/owner/repo/…` URL is checked as the repo.
 
 The first check of a tool can take about a minute. Until it lands, `scan` prints
-"Still checking" and exits 3; `--retry <n>` asks again up to `n` times, waiting
-the time the API suggests (at most 60 seconds) between tries.
+"Still checking" on stderr. It exits 0 with the default `--fail-on none`, and 3
+when `--fail-on` is set. `--retry <n>` asks again up to `n` times, waiting the
+time the API suggests (at most 60 seconds) between tries.
 
 ### Fail a build on the answer
 
@@ -86,10 +88,10 @@ default: the answer never changes the exit code).
 
 | Code | Meaning |
 |------|---------|
-| `0` | An answer came back, and it is better than `--fail-on` (always, with the default `--fail-on none`). |
+| `0` | An answer came back and it is better than `--fail-on`. With the default `--fail-on none`, also any answer, and a check that is still running. |
 | `1` | The answer matches `--fail-on` (that answer or worse). |
-| `2` | The check could not run: bad arguments, a refused URL, or an API or network error. |
-| `3` | Still checking: the first check of this tool has not finished. Try again in a minute, or pass `--retry`. |
+| `2` | The check could not run: bad arguments, a refused URL, or an API or network error. (0.4.x exited 1 here.) |
+| `3` | Still checking, with `--fail-on` set: the first check of this tool has not finished. Try again in a minute, or pass `--retry`. |
 
 Everything hits the free public API (`AGENTAVOW_API` overrides the base, default
 `https://agentavow.com/api/v1`). `badge` prints the markdown for a live badge that

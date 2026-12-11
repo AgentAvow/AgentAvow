@@ -1,14 +1,26 @@
 # Changelog
 
-## 0.4.8 (unreleased)
+## 0.5.0 (unreleased)
 
-- CLI `scan` checks a live MCP server by its URL (`scan https://mcp.example.com/mcp`, or `mcp:<https-url>`) and an agent skill (`scan skill:owner/repo[/path]`), on the same public routes the hosted connector and the PyPI MCP server use (`/public/scan/mcp`, `/public/scan/skill/...`). Only the public part of an MCP URL is sent: the login, query string, fragment and `;params` stay on the machine, and a URL whose path or host looks like it holds a key is not sent at all (the rule of `public_endpoint` in the Python gates). A `https://github.com/owner/repo` URL is read as the repo.
-- CLI `--fail-on do_not_connect|review|none` (default `none`, so existing scripts see no change on an answer): exit 1 when the answer is that one or worse. The answer is the worse of `decision` and `effective_decision`.
-- CLI: a 202 (the first check is still running) now prints "Still checking" and exits 3, instead of `trust score: undefined/100` and exit 0. `--retry <n>` asks again up to `n` times, waiting the API's `retry_after` (at most 60 s).
-- CLI output leads with the answer and its reason, then the trust score and the adoption score (from `/public/scan/adoption`; an MCP endpoint with no public data says so), the top finding and the report link. The trust tier is no longer printed.
-- CLI exit codes, now documented in the README: 0 answer below `--fail-on`, 1 answer matches `--fail-on`, 2 could not check, 3 still checking. A failed check (HTTP error, network error, bad arguments) now exits 2; before it exited 1. `npx agentavow-trust` with no arguments still prints the usage and exits 0.
+A minor version because the CLI's output and exit codes changed. The library exports are unchanged.
+
+**What changes for existing CLI users:**
+
+- **The output lines changed.** `scan` now prints the answer and its reason, then `Trust score`, `Adoption score`, `Top finding`, `Findings`, `Report` and `Signed` lines. The old `trust score: NN/100  (tier: …)`, `findings:`, `report:` and `signed:` lines are gone, and the trust tier is no longer printed. A script that parsed the old lines needs updating.
+- **Exit 2 replaces exit 1 for "couldn't run"**: an HTTP error, a network error, bad arguments or a refused URL. Exit 1 now means only "the answer matches `--fail-on`".
+- **Exit 3 (still checking) is used only when `--fail-on` is set** to `do_not_connect` or `review`. With the default `--fail-on none`, a check that is still running exits 0, as before. It also prints a "Still checking" note on stderr, where 0.4.x printed `trust score: undefined/100`.
+
+**New:**
+
+- `scan` checks a live MCP server by its URL (`scan https://mcp.example.com/mcp`, or `mcp:<https-url>`) and an agent skill (`scan skill:owner/repo[/path]`). It uses the same public routes as the hosted connector and the PyPI MCP server (`/public/scan/mcp`, `/public/scan/skill/...`). Only the public part of an MCP URL is sent. The login, query string, fragment and `;params` are dropped, and the stderr note names the parts that were dropped. A URL whose path or host looks like it holds a key is not sent at all (the rule of `public_endpoint` in `sdk/python-gates`). Neither is a URL with an empty host (`https:///…`, `https:/…`) or with spaces or control characters in it, because `new URL` would read part of the path as the host.
+- A `https://github.com/owner/repo/<anything>` URL is read as the repo `owner/repo`. Nothing else in the URL is sent.
+- An owner, repo or skill path part made only of dots (`.`, `..`) is refused.
+- `--fail-on do_not_connect|review|none` (default `none`): exit 1 when the answer is that one or worse. The CLI fails on the worse of `decision` and `effective_decision`. A 202 that already carries an `effective_decision` (a skill collection's answer) prints that answer, and `--fail-on` acts on it.
+- `--retry <n>`: while the first check is running, ask again up to `n` times, waiting the API's `retry_after` (at most 60 s).
+- The adoption score comes from `/public/scan/adoption`. When the lookup fails, the `Adoption score` line says so and the check still finishes. An MCP endpoint with no public data says so too.
+- Exit codes are documented in the README: 0 an answer below `--fail-on`, 1 the answer matches `--fail-on`, 2 couldn't run, 3 still checking (only with `--fail-on` set). `npx agentavow-trust` with no arguments still prints the usage and exits 0.
 - The CLI sends `User-Agent: agentavow-trust-cli/<version> (js)`. Its logic moved to `src/cli.js` (tested in `test/cli.test.js`); `bin/cli.js` only runs it.
-- The User-Agent / `clientInfo` version now reads 0.4.8.
+- The User-Agent / `clientInfo` version now reads 0.5.0.
 
 ## 0.4.7 (released)
 
