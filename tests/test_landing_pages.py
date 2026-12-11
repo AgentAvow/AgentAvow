@@ -169,3 +169,22 @@ def test_chatgpt_route_is_wired():
     assert "(https://agentavow.com/chatgpt)" in (WEB / "public" / "llms.txt").read_text()
     assert "metaPixel" not in PAGES["ChatGpt"]
     json.loads((WEB / "sitemap-pages.json").read_text())
+
+
+def test_chatgpt_check_answer_offers_chatgpt_not_claude_code():
+    """On /chatgpt an answer in the check box offers the ChatGPT group (owner, 2026-12-10);
+    every other page keeps the Claude Code install offer."""
+    top = _code(_fn("LandingTop"))
+    assert "const offer = app === 'chatgpt'" in top
+    assert "<ChatGptGroup placement={placement} codexHere={false} />" in top
+    assert ": undefined" in top and "offer={offer}" in top
+    gpt = _fn("ChatGptGroup")
+    assert "Add it once. It answers in ChatGPT and in Codex on the same account." in gpt
+    assert "<ListingButton href={CHATGPT_LISTING} primary placement={placement}>" in gpt
+    assert "Automatic checks in the Codex CLI →" in gpt
+    assert "asks before you install" not in gpt
+    check = _code((REBRAND / "components" / "InlineCheck.tsx").read_text())
+    assert "{offer ?? (" in check
+    assert check.index("{offer ?? (") < check.index("<InstallOffer kind=")
+    # /chatgpt passes chatgpt_hero as the placement its listing clicks count with.
+    assert 'app="chatgpt" placement="chatgpt_hero"' in PAGES["ChatGpt"]
