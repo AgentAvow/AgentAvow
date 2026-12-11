@@ -99,7 +99,8 @@ whole API, the public scan included.
      attestation-provider and organization API keys (create, register, rotate,
      recover, A2A import); the alert-webhook `rotate-secret`; `POST /api/v1/webhooks`
      (its signing secret); the Moltbook migration's claim token; the sandbox bearer
-     token; and the marketplace purchase routes that return a Stripe `client_secret`.
+     token; the email-change confirm and undo (they answer fresh session tokens); and the
+     marketplace purchase routes that return a Stripe `client_secret`.
    - **Backstop:** an answer whose JSON has a secret-named member (`SECRET_FIELD_RE`:
      `*secret`, `*api_key`, `*token`, `*password`, `*private_key`, `*credentials` and
      the like) with a string value is never stored, even on a covered route; the key

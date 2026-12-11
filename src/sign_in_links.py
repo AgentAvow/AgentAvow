@@ -1,4 +1,5 @@
-"""One-time emailed links (sign-in, and confirming the monthly email).
+"""One-time emailed links (sign-in, confirming the monthly email, changing an account's
+email).
 
 A link's token is the request itself, encrypted and authenticated with a server key
 (Fernet), as the watch-confirm links of src/api/watch_email_router.py are: it carries
@@ -43,7 +44,12 @@ logger = logging.getLogger(__name__)
 PURPOSE_SIGN_IN = "sign_in"
 # The footer sign-up for the monthly email (src/api/digest_router.py).
 PURPOSE_DIGEST_CONFIRM = "digest_confirm"
-PURPOSES = frozenset({PURPOSE_SIGN_IN, PURPOSE_DIGEST_CONFIRM})
+# Moving an account to a new address (src/api/email_change_router.py).
+PURPOSE_EMAIL_CHANGE = "email_change"
+# The undo link in the notice to the old address.
+PURPOSE_EMAIL_UNDO = "email_change_undo"
+PURPOSES = frozenset({PURPOSE_SIGN_IN, PURPOSE_DIGEST_CONFIRM, PURPOSE_EMAIL_CHANGE,
+                      PURPOSE_EMAIL_UNDO})
 
 # A token never needs to be longer than this (Fernet over a short JSON body).
 MAX_TOKEN_LENGTH = 2048
@@ -78,14 +84,18 @@ def _fernet(purpose: str):
     return Fernet(base64.urlsafe_b64encode(raw))
 
 
-def make_link_token(purpose: str, email: str, next_path: str | None = None) -> str:
-    """A new one-time link token for ``purpose`` and ``email`` (lower-cased)."""
-    body = json.dumps(
-        {"p": purpose, "e": email.strip().lower(), "n": safe_next(next_path) or "",
-         # Two links asked for in the same second still differ.
-         "r": secrets.token_urlsafe(9)},
-        separators=(",", ":"),
-    )
+def make_link_token(purpose: str, email: str, next_path: str | None = None,
+                    extra: dict[str, str | int] | None = None) -> str:
+    """A new one-time link token for ``purpose`` and ``email`` (lower-cased). ``extra``
+    binds the link to more facts (an account id, say); it comes back from
+    ``read_link_token`` as ``"extra"``, inside the same encryption."""
+    payload: dict = {"p": purpose, "e": email.strip().lower(),
+                     "n": safe_next(next_path) or "",
+                     # Two links asked for in the same second still differ.
+                     "r": secrets.token_urlsafe(9)}
+    if extra:
+        payload["x"] = extra
+    body = json.dumps(payload, separators=(",", ":"))
     return _fernet(purpose).encrypt(body.encode()).decode()
 
 
@@ -116,7 +126,7 @@ def token_hash(purpose: str, token: str) -> str:
 
 
 def read_link_token(purpose: str, token: str, ttl_seconds: int) -> dict | None:
-    """The token's ``{"email", "next", "issued"}``, or None when it is forged, damaged,
+    """The token's ``{"email", "next", "issued", "extra"}``, or None when it is forged, damaged,
     not in canonical form, for another purpose, or older than ``ttl_seconds``. Doesn't
     mark it used."""
     from cryptography.fernet import InvalidToken
@@ -136,7 +146,8 @@ def read_link_token(purpose: str, token: str, ttl_seconds: int) -> dict | None:
     if not isinstance(email, str) or "@" not in email:
         return None
     nxt = data.get("n") if isinstance(data.get("n"), str) else ""
-    return {"email": email, "next": safe_next(nxt), "issued": issued}
+    extra = data.get("x") if isinstance(data.get("x"), dict) else {}
+    return {"email": email, "next": safe_next(nxt), "issued": issued, "extra": extra}
 
 
 async def consume_link_token(
