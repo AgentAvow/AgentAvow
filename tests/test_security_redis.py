@@ -305,7 +305,11 @@ async def test_eviction_check_never_raises(monkeypatch):
 async def test_incr_with_ttl_sets_ttl_once_atomically():
     import uuid
 
-    r = redis_client.get_redis()  # tests: REDIS_URL db 15
+    import redis.asyncio as aioredis
+
+    # Its own client (tests: REDIS_URL db 15), so no connection bound to this test's
+    # event loop is left in the shared pool for later tests.
+    r = aioredis.from_url(redis_client.settings.redis_url, decode_responses=True)
     key = f"test:incr_ttl:{uuid.uuid4()}"
     try:
         assert await redis_client.incr_with_ttl(r, key, 100) == 1
@@ -316,6 +320,7 @@ async def test_incr_with_ttl_sets_ttl_once_atomically():
         assert 0 < await r.ttl(key) <= 50
     finally:
         await r.delete(key)
+        await r.aclose()
 
 
 # --- Propagation freeze ----------------------------------------------------------

@@ -14,3 +14,5 @@ tests/test_developer_hub.py::test_developer_hub_stats
 tests/test_email_link_signin.py::test_parallel_takes_hand_out_the_token_once
 # Commits accounts through the app's own sessions (refresh race, WebSocket auth).
 tests/test_token_version.py
+# Increments a counter straight in Redis.
+tests/test_security_redis.py::test_incr_with_ttl_sets_ttl_once_atomically
