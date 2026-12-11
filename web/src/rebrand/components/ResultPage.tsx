@@ -207,7 +207,18 @@ function Percentile({ score }: { score: number }) {
   return <> · higher than <b className="text-text tabular-nums">{data.percentile}%</b> of {data.population ? `${data.population.toLocaleString('en-US')} ` : ''}tools</>
 }
 
-function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['scan']; kind: ResultKind; adoption: ResultAdoption | null; share: boolean }) {
+/** The answer card. The landing pages (components/LandingTop) reuse it with their own
+ * reason line, a note under the reason, and their own footer links. */
+export function AnswerCard({ scan, kind, adoption, share, reason: reasonOverride, note, footer, className = 'mt-6' }: {
+  scan: ResultPageProps['scan']; kind: ResultKind; adoption: ResultAdoption | null; share: boolean
+  /** replaces the API's reason (a fixed finding about one release) */
+  reason?: ReactNode
+  /** a line under the reason */
+  note?: ReactNode
+  /** replaces the footer row (Signed, Share, Verify) */
+  footer?: ReactNode
+  className?: string
+}) {
   const d = decisionOf(scan)
   const p = decisionPhrase(d.decision)
   const st = ANSWER_STYLE[d.decision]
@@ -217,7 +228,7 @@ function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['sc
   const desktop = useIsDesktop()
   const big = desktop ? 1.35 : 1
   const crit = Number(asObj(scan.findings).critical ?? 0)
-  const reason = d.reason ? cap(d.reason) + '.' : ''
+  const reason = reasonOverride ?? (d.reason ? cap(d.reason) + '.' : '')
   const signed = typeof scan.jws === 'string' && !!scan.jws
   const scoreSub = kind === 'mcp'
     ? 'Signed · scored on the tools it serves, not its server code'
@@ -227,7 +238,7 @@ function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['sc
   const openVerify = () => { const el = document.getElementById('verify'); if (el) el.setAttribute('open', '') }
   return (
     <Reveal>
-      <div className={`mt-6 glass rounded-2xl border ${st.border} overflow-hidden`} data-decision={d.decision} data-certified={certified ? 'earned' : pending ? 'pending' : 'no'} data-testid="answer-card">
+      <div className={`${className} glass rounded-2xl border ${st.border} overflow-hidden`} data-decision={d.decision} data-certified={certified ? 'earned' : pending ? 'pending' : 'no'} data-testid="answer-card">
         <div className="px-6 pt-6 pb-5">
           <div className={`flex items-center gap-2.5 flex-wrap text-[22px] sm:text-[26px] font-extrabold tracking-tight leading-tight ${st.fg}`}>
             <span aria-hidden="true">{st.icon}</span>
@@ -238,6 +249,7 @@ function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['sc
             {reason}
             {!d.final && (asObj(scan.behavioral).state === 'queued' ? ' This answer can still change when the sandbox runs it.' : ' The sandbox is running this version now, so this answer can still change. Usually under a minute.')}
           </p>
+          {note}
         </div>
         <div className="grid grid-cols-2 border-t border-border/60">
           <div className="px-3 py-5 sm:p-6 text-center flex flex-col items-center min-w-0">
@@ -263,11 +275,13 @@ function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['sc
             <div className="mt-0.5 text-[11.5px] text-text-muted">{adoption?.sub || 'No usage data'}</div>
           </div>
         </div>
-        <div className="px-6 py-3 border-t border-border/60 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px]">
-          {signed && <span className="text-success font-mono text-[11.5px]">✓ Signed · Ed25519 / JWS</span>}
-          {share && <a href="#share" className="font-semibold text-primary-light hover:text-primary">Share this result</a>}
-          <a href="#verify" onClick={openVerify} className="font-semibold text-primary-light hover:text-primary">Verify it yourself ↓</a>
-        </div>
+        {footer ?? (
+          <div className="px-6 py-3 border-t border-border/60 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px]">
+            {signed && <span className="text-success font-mono text-[11.5px]">✓ Signed · Ed25519 / JWS</span>}
+            {share && <a href="#share" className="font-semibold text-primary-light hover:text-primary">Share this result</a>}
+            <a href="#verify" onClick={openVerify} className="font-semibold text-primary-light hover:text-primary">Verify it yourself ↓</a>
+          </div>
+        )}
       </div>
     </Reveal>
   )

@@ -18,7 +18,7 @@ import { DNC_LIST, useAnswerMix } from '../lib/answerMix'
 import { BuiltInTheOpen } from '../components/BuiltInTheOpen'
 import { WhereItWorks } from '../components/WhereItWorks'
 import { CtaBand, SECTION_CLASS, SectionH2 } from '../components/PageBits'
-import { ChatGptLink, EmailSetup, WalletAdExamples } from '../components/AdLanding'
+import { LandingTop } from '../components/LandingTop'
 import { isWalletKeyAd } from '../lib/adLanding'
 
 const CHECK_HINTS = ['Paste a link to check', 'github.com/owner/repo', 'npmjs.com/package/…', 'https://mcp.example.com/mcp', 'pypi:requests', 'an A2A agent card URL']
@@ -274,30 +274,12 @@ export default function RebrandHome() {
         path="/"
       />
 
-      {/* 1 · HERO. From the X wallet-key ads: the check first, then real results with
-          the ad's finding among them, then the ways to carry on from a phone. The usual
-          hero (the check itself) for everyone else. */}
+      {/* 1 · HERO. From the X wallet-key ads: the landing pages' shared top (the ad's
+          result first, a check box, then Claude and ChatGPT; components/LandingTop). The
+          usual hero (the check itself) for everyone else. */}
       {walletAd ? (
-      <section className="text-center pt-10 sm:pt-14 pb-12 px-6">
-        <div className="max-w-[640px] mx-auto">
-          <h1 className="text-[clamp(32px,6vw,52px)] font-extrabold leading-[1.08] tracking-tight [text-wrap:balance]">
-            Is your MCP server <span className="gradient-text-bio">safe</span> to connect?
-          </h1>
-          <p className="mt-3.5 mx-auto max-w-[46ch] text-[17px] text-text-muted font-light">Paste a server or package. Get a plain answer in seconds.</p>
-          {checkBox('Server or package')}
-          <p className="mt-3 text-[13px] text-text-muted">Free · No account · We read its public code. Nothing is installed on your device.</p>
-
-          <h2 className="mt-10 mb-3 text-[19px] font-bold tracking-tight text-left">What a check looks like</h2>
-          <WalletAdExamples />
-
-          <div className="mt-8 glass rounded-2xl border border-border/60 p-5 text-left">
-            <h2 className="text-[19px] font-bold tracking-tight">Use Claude Code? Email me the setup</h2>
-            <p className="mt-1.5 mb-3 text-[14.5px] text-text-muted">The free plugin checks every MCP server before Claude Code connects to it. It installs on your computer.</p>
-            <EmailSetup search={search} />
-            <p className="mt-5 mb-2 text-[14.5px] text-text-muted">On your phone now? AgentAvow also works in ChatGPT.</p>
-            <ChatGptLink className="w-full" />
-          </div>
-        </div>
+      <section className="relative">
+        <LandingTop app="claude_code" placement="home_ad_hero" first="claude" />
       </section>
       ) : (
       <section className="text-center pt-16 pb-10 px-6" data-hero="default">

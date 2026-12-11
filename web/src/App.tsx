@@ -144,6 +144,7 @@ const RebrandAvatar = lazyWithReload(() => import('./rebrand/pages/Avatar'))
 const RebrandSandbox = lazyWithReload(() => import('./rebrand/pages/Sandbox'))
 const RebrandClaudeCode = lazyWithReload(() => import('./rebrand/pages/ClaudeCode'))
 const RebrandCodex = lazyWithReload(() => import('./rebrand/pages/Codex'))
+const RebrandChatGpt = lazyWithReload(() => import('./rebrand/pages/ChatGpt'))
 const RebrandGet = lazyWithReload(() => import('./rebrand/pages/Get'))
 const RebrandTeams = lazyWithReload(() => import('./rebrand/pages/Teams'))
 const RebrandMcpServerSecurity = lazyWithReload(() => import('./rebrand/pages/McpServerSecurity'))
@@ -308,6 +309,7 @@ function AppRoutes() {
           <Route path="sandbox" element={<RebrandSandbox />} />
           <Route path="claude-code" element={<RebrandClaudeCode />} />
           <Route path="codex" element={<RebrandCodex />} />
+          <Route path="chatgpt" element={<RebrandChatGpt />} />
           <Route path="get" element={<RebrandGet />} />
           <Route path="teams" element={<RebrandTeams />} />
           <Route path="mcp-server-security" element={<RebrandMcpServerSecurity />} />
