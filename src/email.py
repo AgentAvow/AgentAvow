@@ -324,6 +324,18 @@ def watch_email_footer(what: str, unsubscribe_url: str) -> str:
     )
 
 
+def account_watch_email_footer(what: str, watches_url: str, unsubscribe_url: str) -> str:
+    """Footer of an account watch's alert email: why it came, "Manage your watches",
+    and the one-click unsubscribe link for this watch (no sign-in)."""
+    return (
+        f"<p {_FOOTER_P}>You're getting this because you watch"
+        f' <span style="color:#93a1c0;">{_esc(what)}</span> on AgentAvow.'
+        f' <a href="{_esc(watches_url)}" {_FOOTER_A}>Manage your watches</a>'
+        f' &middot; <a href="{_esc(unsubscribe_url)}" {_FOOTER_A}>Stop this watch</a>'
+        f" (no sign-in).</p>" + postal_address_line()
+    )
+
+
 def _load_template(
     name: str,
     *,

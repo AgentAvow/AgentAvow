@@ -642,6 +642,12 @@ class Settings(BaseSettings):
     watch_email_per_ip_per_hour: int = 5
     watch_email_per_ip_per_day: int = 20
     watch_email_per_address_per_day: int = 5
+    # Password sign-in and sign-up are gone (accounts use the emailed link, GitHub or
+    # Google; migration t38 removed every stored password). False: /auth/login,
+    # /auth/register, /auth/forgot-password, /auth/reset-password, /auth/change-email and
+    # /account/change-password answer 410. The password code stays only until the test
+    # suite stops creating accounts through it; turn this on only for that.
+    password_sign_in_enabled: bool = False
     # "Email me a link" sign-in (POST /api/v1/auth/email-link, src/api/email_link_router.py).
     # The link works once and for sign_in_link_ttl_minutes. Nothing is stored before the
     # click: the address travels encrypted inside the link. Limits key on the client IP
@@ -655,6 +661,8 @@ class Settings(BaseSettings):
     sign_in_link_per_address_per_hour: int = 3
     sign_in_link_per_address_per_day: int = 10
     sign_in_link_per_address_per_day_all: int = 40
+    # How many tools a free account can watch at once (paused watches don't count).
+    free_watch_limit: int = 25
     # The sender's postal address, shown in the footer of watch and digest emails (the
     # anti-spam laws ask for one in emails sent to a list). Empty = the line is left out.
     email_postal_address: str = ""
@@ -702,6 +710,7 @@ class Settings(BaseSettings):
         "sign_in_link_ttl_minutes", "sign_in_link_per_ip_per_hour",
         "sign_in_link_per_ip_per_day", "sign_in_link_per_address_per_hour",
         "sign_in_link_per_address_per_day", "sign_in_link_per_address_per_day_all",
+        "free_watch_limit",
     )
     @classmethod
     def _check_send_setup_limit(cls, v: int) -> int:

@@ -97,6 +97,9 @@ async def change_password(
 
     Invalidates all existing tokens (access + refresh) for this entity.
     """
+    from src.api.auth_router import passwords_off
+
+    passwords_off()
     if current_entity.password_hash is None:
         raise HTTPException(
             status_code=400, detail="Agent entities cannot change password",

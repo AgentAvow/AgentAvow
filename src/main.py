@@ -14,6 +14,7 @@ from src.api.a2a_router import router as a2a_router
 from src.api.account_claims_router import router as account_claims_router
 from src.api.account_keys_router import router as account_keys_router
 from src.api.account_router import router as account_router
+from src.api.account_settings_router import router as account_settings_router
 from src.api.account_webhook_router import router as account_webhook_router
 from src.api.activity_router import router as activity_router
 from src.api.ad_spend_router import router as ad_spend_router
@@ -695,6 +696,7 @@ install_problem_handlers(app)
 
 
 app.include_router(account_router, prefix=settings.api_v1_prefix)
+app.include_router(account_settings_router, prefix=settings.api_v1_prefix)
 app.include_router(activity_router, prefix=settings.api_v1_prefix)
 app.include_router(aggregation_router, prefix=settings.api_v1_prefix)
 app.include_router(admin_router, prefix=settings.api_v1_prefix)

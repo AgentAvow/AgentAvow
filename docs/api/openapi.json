@@ -5963,6 +5963,17 @@
         "title": "DelegationUpdateRequest",
         "type": "object"
       },
+      "DeleteAccountRequest": {
+        "properties": {
+          "confirm": {
+            "default": false,
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "title": "DeleteAccountRequest",
+        "type": "object"
+      },
       "DiscoveredSourceResponse": {
         "properties": {
           "community_signals": {
@@ -6569,6 +6580,32 @@
           "token"
         ],
         "title": "EmailLinkVerifyRequest",
+        "type": "object"
+      },
+      "EmailSettings": {
+        "properties": {
+          "digest": {
+            "title": "Digest",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "digest"
+        ],
+        "title": "EmailSettings",
+        "type": "object"
+      },
+      "EmailSettingsUpdate": {
+        "properties": {
+          "digest": {
+            "title": "Digest",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "digest"
+        ],
+        "title": "EmailSettingsUpdate",
         "type": "object"
       },
       "EmailStatsResponse": {
@@ -18894,6 +18931,19 @@
         "title": "WatchEmailRequest",
         "type": "object"
       },
+      "WatchUpdate": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "active"
+        ],
+        "title": "WatchUpdate",
+        "type": "object"
+      },
       "WebhookCreatedResponse": {
         "properties": {
           "secret": {
@@ -22384,6 +22434,214 @@
           }
         ],
         "summary": "Deactivate Account",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/delete": {
+      "post": {
+        "description": "Delete the signed-in account (see the module docstring for what goes).",
+        "operationId": "delete_account_api_v1_account_delete_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Account Api V1 Account Delete Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "confirm was not true"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Account",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/email-settings": {
+      "get": {
+        "operationId": "get_email_settings_api_v1_account_email_settings_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Email Settings",
+        "tags": [
+          "account"
+        ]
+      },
+      "patch": {
+        "operationId": "update_email_settings_api_v1_account_email_settings_patch",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Email Settings",
         "tags": [
           "account"
         ]
@@ -57283,7 +57541,7 @@
         ]
       },
       "post": {
-        "description": "The confirm button: stores the watch and sends the visitor to the tool's page\n(``?watch=confirmed``). Pressing it again changes nothing but the digest choice.\n\nThe first re-scan after this sets the watch's baseline from the tool as it is now\n(no alert), so an alert never reports a change from before the subscription.",
+        "description": "The confirm button. The click proves the address, so it creates the account for\nit (or finds it) and watches the tool from that account; watches made by email\nearlier move into the account too.\n\nIt signs the person in only when this click created the account, only once per\nlink, and only when the button was pressed on our own page (``_from_our_page``).\nThen it lands on the watch list (``/account?watch=confirmed``, or ``?watch=limit`` at\nthe free limit). For an account that already existed it adds the watch and lands on\nthe tool's page (``?watch=added``) with a prompt to sign in to manage it.\n\nThe first re-scan after this sets the watch's baseline from the tool as it is now\n(no alert), so an alert never reports a change from before.",
         "operationId": "confirm_watch_by_email_api_v1_public_watch_email_confirm_post",
         "parameters": [
           {
@@ -57310,13 +57568,16 @@
         ],
         "responses": {
           "303": {
-            "description": "Confirmed: to the tool's page"
+            "description": "Confirmed: signed in, to the watch list (or the tool's page on a second press)"
           },
           "307": {
             "description": "Successful Response"
           },
           "400": {
             "description": "The link is damaged, expired or was unsubscribed since"
+          },
+          "403": {
+            "description": "The account is deactivated"
           },
           "422": {
             "content": {
@@ -62748,6 +63009,18 @@
         "operationId": "list_watches_api_v1_watches_get",
         "parameters": [
           {
+            "description": "Also list paused watches (``active`` false).",
+            "in": "query",
+            "name": "include_paused",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Also list paused watches (``active`` false).",
+              "title": "Include Paused",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "x-api-key",
             "required": false,
@@ -62929,6 +63202,95 @@
           }
         ],
         "summary": "Remove Watch",
+        "tags": [
+          "watches"
+        ]
+      },
+      "patch": {
+        "description": "Pause or resume a watch.",
+        "operationId": "update_watch_api_v1_watches__watch_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "watch_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Watch Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Watch Api V1 Watches  Watch Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "At the free limit"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Watch",
         "tags": [
           "watches"
         ]

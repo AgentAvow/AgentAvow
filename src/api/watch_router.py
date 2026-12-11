@@ -8,12 +8,13 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import get_current_entity
+from src.api.rate_limit import rate_limit_writes
 from src.database import get_db
 from src.models import Entity, ToolWatch
 
@@ -266,10 +267,18 @@ async def add_watch(
             )
         )
     ).scalar_one_or_none()
+    from src.api.account_watches import at_watch_limit, new_unsubscribe_token
+
+    if existing is not None and existing.active:
+        return _serialize(existing)
+    if await at_watch_limit(db, watcher_id):
+        from src.api.account_watches import watch_limit_message
+
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=watch_limit_message())
     if existing is not None:
-        if not existing.active:
-            existing.active = True
-            await db.commit()
+        existing.active = True
+        await db.commit()
         return _serialize(existing)
 
     # Best-effort baseline scan so the first change is measured against a known score.
@@ -285,6 +294,7 @@ async def add_watch(
         last_manifest_digest=last_digest,
         last_icon_digest=baseline.icon_digest,
         last_skill_digest=baseline.skill_digest,
+        unsubscribe_token=new_unsubscribe_token(),
     )
     db.add(watch)
     await db.commit()
@@ -294,16 +304,15 @@ async def add_watch(
 
 @router.get("/watches")
 async def list_watches(
+    include_paused: bool = Query(False, description="Also list paused watches "
+                                 "(``active`` false)."),
     current: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict]:
-    rows = (
-        await db.execute(
-            select(ToolWatch)
-            .where(ToolWatch.watcher_id == current.id, ToolWatch.active.is_(True))
-            .order_by(ToolWatch.created_at.desc())
-        )
-    ).scalars().all()
+    q = select(ToolWatch).where(ToolWatch.watcher_id == current.id)
+    if not include_paused:
+        q = q.where(ToolWatch.active.is_(True))
+    rows = (await db.execute(q.order_by(ToolWatch.created_at.desc()))).scalars().all()
     from src.api.tool_summary import coord_key, tool_summaries
 
     keys = {w.id: coord_key(w.surface, w.owner, w.repo) for w in rows}
@@ -322,3 +331,33 @@ async def remove_watch(
         raise HTTPException(status_code=404, detail="Watch not found")
     await db.delete(watch)
     await db.commit()
+
+
+class WatchUpdate(BaseModel):
+    # False pauses the watch (no re-scans, no alerts; it stays in the list), True turns
+    # it back on (within the free limit).
+    active: bool
+
+
+@router.patch("/watches/{watch_id}", responses={409: {"description": "At the free limit"}},
+              dependencies=[Depends(rate_limit_writes)])
+async def update_watch(
+    watch_id: uuid.UUID,
+    body: WatchUpdate,
+    current: Entity = Depends(get_current_entity),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Pause or resume a watch."""
+    watch = await db.get(ToolWatch, watch_id)
+    if watch is None or watch.watcher_id != current.id:
+        raise HTTPException(status_code=404, detail="Watch not found")
+    if body.active and not watch.active:
+        from src.api.account_watches import at_watch_limit, watch_limit_message
+
+        if await at_watch_limit(db, current.id):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=watch_limit_message())
+    watch.active = body.active
+    await db.commit()
+    await db.refresh(watch)
+    return _serialize(watch)

@@ -95,19 +95,7 @@ function SettingsBody() {
   const qc = useQueryClient()
   const { theme, toggleTheme } = useTheme()
 
-  const [curPass, setCurPass] = useState('')
-  const [newPass, setNewPass] = useState('')
-  const [newEmail, setNewEmail] = useState('')
-  const [emailPass, setEmailPass] = useState('')
 
-  const changePassword = useMutation({
-    mutationFn: () => api.post('/account/change-password', { current_password: curPass, new_password: newPass }),
-    onSuccess: () => { setCurPass(''); setNewPass('') },
-  })
-  const changeEmail = useMutation({
-    mutationFn: () => api.post('/auth/change-email', { new_email: newEmail.trim(), current_password: emailPass }),
-    onSuccess: () => { setNewEmail(''); setEmailPass('') },
-  })
   const resendVerify = useMutation({ mutationFn: () => api.post('/auth/resend-verification') })
 
   const { data: prefs, isError: prefsError } = useQuery<NotifPrefs>({
@@ -131,6 +119,19 @@ function SettingsBody() {
       a.click()
       URL.revokeObjectURL(url)
     },
+  })
+  const { data: emailSettings, isError: digestError } = useQuery<{ digest: boolean }>({
+    queryKey: ['rebrand-email-settings'],
+    queryFn: async () => (await api.get('/account/email-settings')).data,
+    staleTime: 5 * 60_000,
+  })
+  const updateDigest = useMutation({
+    mutationFn: (digest: boolean) => api.patch('/account/email-settings', { digest }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['rebrand-email-settings'] }),
+  })
+  const deleteAccount = useMutation({
+    mutationFn: () => api.post('/account/delete', { confirm: true }),
+    onSuccess: () => { logout(); navigate(rp('/rebrand')) },
   })
   const deactivate = useMutation({
     mutationFn: () => api.post('/account/deactivate'),
@@ -162,21 +163,13 @@ function SettingsBody() {
       </SetCard>
 
       <SetCard title="Sign-in">
-        <p className="text-text-muted text-[13.5px] mt-0.5">Change your password or email.</p>
-        <form onSubmit={(e) => { e.preventDefault(); changePassword.mutate() }} className="mt-3 flex flex-col gap-2">
-          <input type="password" autoComplete="current-password" placeholder="Current password" aria-label="Current password" value={curPass} onChange={(e) => setCurPass(e.target.value)} className={inputCls} />
-          <input type="password" autoComplete="new-password" placeholder="New password" aria-label="New password" value={newPass} onChange={(e) => setNewPass(e.target.value)} className={inputCls} />
-          <button type="submit" disabled={changePassword.isPending || !curPass || !newPass} className={`${btnGhostSm} self-start`}>{changePassword.isPending ? 'Saving…' : 'Change password'}</button>
-          {changePassword.isSuccess && <div className="text-[13px] text-success">Password updated ✓</div>}
-          {changePassword.isError && <div className="text-[13px] text-danger" role="alert">{errText(changePassword.error)}</div>}
-        </form>
-        <form onSubmit={(e) => { e.preventDefault(); changeEmail.mutate() }} className="mt-4 pt-3 border-t border-border/60 flex flex-col gap-2">
-          <input type="email" placeholder="New email" aria-label="New email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className={inputCls} />
-          <input type="password" autoComplete="current-password" placeholder="Current password" aria-label="Current password for email change" value={emailPass} onChange={(e) => setEmailPass(e.target.value)} className={inputCls} />
-          <button type="submit" disabled={changeEmail.isPending || !newEmail || !emailPass} className={`${btnGhostSm} self-start`}>{changeEmail.isPending ? 'Saving…' : 'Change email'}</button>
-          {changeEmail.isSuccess && <div className="text-[13px] text-success">Email updated. Check your inbox to verify it.</div>}
-          {changeEmail.isError && <div className="text-[13px] text-danger" role="alert">{errText(changeEmail.error)}</div>}
-        </form>
+        <p className="text-text-muted text-[13.5px] mt-0.5">
+          There&apos;s no password. Sign in with an emailed link to <span className="text-text break-all">{user.email}</span>,
+          or with GitHub or Google using that same address: every way in opens this one account.
+        </p>
+        <p className="text-text-muted text-[13px] mt-2">
+          Need to change your address? Email <a href="mailto:privacy@agentavow.com" className="text-primary-light hover:text-primary">privacy@agentavow.com</a> from it.
+        </p>
       </SetCard>
 
       <SetCard title="Appearance">
@@ -192,7 +185,11 @@ function SettingsBody() {
           <span>Email me when a tool I watch changes: its answer gets worse or the Certified mark comes off, its trust score drops, a tool definition changes, or it gets safer. Account emails too.</span>
           <Toggle on={emailOn} disabled={updatePref.isPending} onClick={() => updatePref.mutate({ email_notifications_enabled: !emailOn })} label="Email alerts" />
         </div>
-        {(prefsError || updatePref.isError) && <div className="text-[12.5px] text-danger" role="alert">Couldn&apos;t {updatePref.isError ? 'save' : 'load'} this setting. Try again.</div>}
+        <div className="flex justify-between items-center gap-3 py-2 text-[14px] border-t border-border/60">
+          <span>Monthly email about unsafe tools (the digest). It only covers safety findings.</span>
+          <Toggle on={emailSettings?.digest ?? true} disabled={updateDigest.isPending || !emailSettings} onClick={() => updateDigest.mutate(!(emailSettings?.digest ?? true))} label="Monthly digest" />
+        </div>
+        {(prefsError || updatePref.isError || digestError || updateDigest.isError) && <div className="text-[12.5px] text-danger" role="alert">Couldn&apos;t {updatePref.isError || updateDigest.isError ? 'save' : 'load'} this setting. Try again.</div>}
       </SetCard>
 
       <SetCard title="Developer" id="developer">
@@ -207,12 +204,21 @@ function SettingsBody() {
       </SetCard>
 
       <SetCard title="Deactivate" tone="danger">
-        <p className="text-text-muted text-[13.5px] mt-0.5">Deactivating disables your account and signs you out. To delete your data, email privacy@agentavow.com. Public scan results about tools stay public.</p>
+        <p className="text-text-muted text-[13.5px] mt-0.5">Deactivating disables your account and signs you out. To remove it for good, use Delete account below. Public scan results about tools stay public.</p>
         <div className="mt-2.5">
           <ConfirmAction label="Deactivate" question="Deactivate your account?" confirmLabel="Deactivate" className={btnGhostSm}
             onConfirm={() => deactivate.mutate()} pending={deactivate.isPending} pendingLabel="Deactivating…" />
         </div>
         {deactivate.isError && <div className="mt-2 text-[12.5px] text-danger" role="alert">{errText(deactivate.error)}</div>}
+      </SetCard>
+
+      <SetCard title="Delete account" tone="danger">
+        <p className="text-text-muted text-[13.5px] mt-0.5">Deletes your watches, your digest setting and your ways to sign in, and signs you out everywhere. We send one email to say it&apos;s done, then nothing. You can start a new account with the same address later.</p>
+        <div className="mt-2.5">
+          <ConfirmAction label="Delete account" question="Delete your account for good?" confirmLabel="Delete account" className={btnGhostSm}
+            onConfirm={() => deleteAccount.mutate()} pending={deleteAccount.isPending} pendingLabel="Deleting…" />
+        </div>
+        {deleteAccount.isError && <div className="mt-2 text-[12.5px] text-danger" role="alert">{errText(deleteAccount.error)}</div>}
       </SetCard>
     </div>
   )

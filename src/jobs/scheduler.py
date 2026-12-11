@@ -1459,7 +1459,11 @@ async def _run_watch_rescan(limit: int = 200) -> None:
         logger.warning("watch re-scan: score-change alerts held (planned re-score)")
     held_count = 0
 
-    from src.api.watch_email_router import send_email_watch_alert, watch_adoption
+    from src.api.watch_email_router import (
+        account_watch_email_extras,
+        send_email_watch_alert,
+        watch_adoption,
+    )
 
     for w in watches:
         async with async_session() as db:
@@ -1567,14 +1571,17 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                     if watcher is not None and watcher.email:
                         from src.email import render_watch_notification, send_email
 
+                        footer, unsub = await account_watch_email_extras(
+                            db, await db.get(ToolWatch, w.id) or w)
                         subj, html = render_watch_notification(
                             kind,
                             w.owner, w.repo, w.last_score, new_score,
                             decision=w_decision,
                             old_decision=_old_decision(w) if answer_alert else None,
+                            footer_html=footer,
                             adoption=await watch_adoption(w_surface, w.owner, w.repo),
                         )
-                        await send_email(watcher.email, subj, html)
+                        await send_email(watcher.email, subj, html, headers=unsub)
                 except Exception:
                     pass
                 # Webhook alert-delivery — POST to the watcher's configured URL.
@@ -1625,15 +1632,18 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                         watcher = await db.get(Entity, w.watcher_id)
                         if watcher is not None and watcher.email:
                             from src.email import render_watch_notification, send_email
+                            footer, unsub = await account_watch_email_extras(
+                                db, await db.get(ToolWatch, w.id) or w)
                             subj, html = render_watch_notification(
                                 good_kind,
                                 w.owner, w.repo, w.last_score, new_score,
                                 decision=w_decision,
                                 old_decision=_old_decision(w) if answer_up else None,
+                                footer_html=footer,
                                 adoption=await watch_adoption(
                                     w_surface, w.owner, w.repo),
                             )
-                            await send_email(watcher.email, subj, html)
+                            await send_email(watcher.email, subj, html, headers=unsub)
                 except Exception:
                     logger.debug("good-news notification failed for %s/%s", w.owner, w.repo)
             # Sandbox, icon and sandbox-improved notes go to the in-app feed and the
