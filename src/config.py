@@ -526,6 +526,15 @@ class Settings(BaseSettings):
     # AGENTAVOW_PLUGIN_TIP=off (also false/0/no). Default on.
     agentavow_plugin_tip: bool = True
 
+    # Two more lines after a hosted-connector scan answer, Claude (Claude Code, claude.ai,
+    # Claude desktop) and Codex callers only, never ChatGPT or unknown clients
+    # (src/bridges/mcp_streamable._with_connector_lines). Kill switches, default on:
+    # the "Watch this tool" line on Review before you connect and Do not connect answers
+    # (once per tool per network per day), and the weekly "N new Do not connect finds"
+    # line (first answer each week per network, skipped when N is 0).
+    connector_watch_line_enabled: bool = True
+    connector_weekly_line_enabled: bool = True
+
     # MCP connector health alerting (src/jobs/mcp_health.py). On 2026-10-17..20 every
     # first request from current Claude clients got 400 "Unsupported protocol version"
     # and nothing alerted; these checks email the admin when /mcp breaks.

@@ -145,16 +145,21 @@ def turn_off_headers(token: str) -> dict[str, str]:
 
 
 async def build_digest_content(db: AsyncSession, now: datetime | None = None,
-                               limit: int | None = None) -> dict[str, Any]:
-    """``{month, start, end, count, items}`` for the email (see the module docstring).
-    ``items`` are dicts with ``name``, ``page_url``, ``trust_score``, ``decision_reason``
-    and ``adoption`` ({count, unit, score_0_100} or None)."""
+                               limit: int | None = None, *,
+                               window: tuple[datetime, datetime] | None = None,
+                               ) -> dict[str, Any]:
+    """``{month, start, end, count, listed_count, items}`` for the email (see the module
+    docstring). ``items`` are dicts with ``name``, ``page_url``, ``trust_score``,
+    ``decision_reason`` and ``adoption`` ({count, unit, score_0_100} or None).
+    ``listed_count`` is how many new finds may be named (a person confirmed them, or
+    they need no judgment), before ``limit``. ``window`` replaces last month's
+    ``report_window`` (``new_dnc_finds_count`` passes the last 7 days)."""
     from src.api.scan_catalog_router import page_key, page_path_for
     from src.api.trust_index_router import _confirmed_now, auto_kind, catalog_rows
 
     now = now or _now()
     limit = limit or settings.digest_max_items
-    start, end = report_window(now)
+    start, end = window or report_window(now)
 
     new_rows = (await db.execute(
         select(CommunityScan.surface, CommunityScan.owner, CommunityScan.repo,
@@ -228,7 +233,18 @@ async def build_digest_content(db: AsyncSession, now: datetime | None = None,
             "adoption": _adoption_of(row, adoption_by_path),
         })
     return {"month": month_label(start), "start": start, "end": end,
-            "count": max(count, len(items)), "items": items}
+            "count": max(count, len(items)), "listed_count": len(listed), "items": items}
+
+
+async def new_dnc_finds_count(db: AsyncSession, now: datetime | None = None,
+                              days: int = 7) -> int:
+    """New Do not connect finds in the public catalog over the last ``days`` days that
+    may be named: a person confirmed them or they need no judgment (the digest's and
+    the Trust Index's rule). The hosted connector's weekly line reads this."""
+    now = now or _now()
+    content = await build_digest_content(db, now, limit=1,
+                                         window=(now - timedelta(days=days), now))
+    return int(content["listed_count"])
 
 
 def _aware(dt: datetime) -> datetime:

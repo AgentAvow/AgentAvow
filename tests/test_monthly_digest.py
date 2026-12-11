@@ -386,6 +386,34 @@ async def test_content_lists_only_checked_finds_by_adoption(db):
     assert got["items"][0]["trust_score"] == 10
 
 
+@pytest.mark.asyncio
+async def test_weekly_count_is_only_checked_new_finds_in_the_last_7_days(db):
+    """The hosted connector's weekly line: new Do not connect finds in the last 7 days
+    that a person confirmed or that need no judgment. Never the unchecked ones."""
+    now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    ages = {"wk-a": 2, "wk-b": 3, "wk-c": 6, "wk-old": 8}
+    for name, days in ages.items():
+        db.add(CommunityScan(
+            surface="npm", owner="npm", repo=name, full_name=f"npm/{name}", trust_score=10,
+            decision="do_not_connect", decision_reason="a known-malicious package",
+            first_scanned_at=now - timedelta(days=days)))
+    rows = [_row(n) for n in ages]
+    from src.api.scan_catalog_router import page_key
+
+    # wk-c: a person confirmed it. wk-a and wk-old: need no judgment. wk-b: unchecked.
+    db.add(DncReview(page_key=page_key(rows[2]), page_path=rows[2].page_path,
+                     surface="npm", name="wk-c", decision_at_review="do_not_connect",
+                     reason_at_review="a known-malicious package", verdict="confirmed"))
+    await db.flush()
+
+    async def kind(row):
+        return "known_malicious" if row.name in ("wk-a", "wk-old") else None
+
+    with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)), \
+            patch("src.api.trust_index_router.auto_kind", side_effect=kind):
+        assert await md.new_dnc_finds_count(db, now) == 2  # wk-a and wk-c
+
+
 def test_digest_confirm_tokens_are_not_sign_in_tokens():
     from src import sign_in_links as links
 
