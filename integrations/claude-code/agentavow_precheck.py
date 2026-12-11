@@ -92,7 +92,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.65"
+__version__ = "0.1.66"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -1329,7 +1329,7 @@ def _dep_lines_and_graded(cache: dict, deps: list[dict], now: float, started: fl
         sandbox = f"; {r['sandbox']}" if r.get("sandbox") else ""
         # Already installed: the answer is advice, never a stop.
         lines.append(f"{_flag(r)} dependency '{t['pkg']}' ({_dep_coord(t)}): "
-                     f"{was}{_answer(r)}{sandbox}.")
+                     f"{was}{_answer(rec)}{sandbox}.")
     graded: list[tuple[str, dict]] = []
     unscannable = 0
     for t in deps:
@@ -1373,6 +1373,25 @@ def _deps_clause(graded: list[tuple[str, dict]], total: int, throttled: bool = F
 
 
 _RANK = {"do_not_connect": 0, "review": 1, "safe": 2}
+
+
+def _session_watch_line(cache: dict, server_names: list[str], deps: list[dict],
+                        now: float) -> str | None:
+    """At most one watch line for a session start: the tool that needs attention most
+    among the servers graded now, then the project's dependencies, skipping one already
+    shown today (watch_line_once)."""
+    records = [cache.get(n) for n in server_names] + [cache.get(t["name"]) for t in deps]
+    risky = [r for r in records if isinstance(r, dict) and "score" in r
+             and _dval(r) != "safe"]
+    risky.sort(key=lambda r: (_RANK[_dval(r)], int(r.get("score") or 0)))
+    for r in risky[:WATCH_TRIES]:
+        line = watch_line_once(r, watch_source(), now)
+        if line:
+            return line
+    return None
+
+
+WATCH_TRIES = 8  # records looked at for one session start's watch line
 
 
 def _counts(graded: list[tuple[str, dict]]) -> str:
@@ -1637,13 +1656,36 @@ def _why(r: dict) -> str:
     return f" — {why}" if why else ""
 
 
+def adoption_text(r: object) -> str:
+    """The adoption score beside the trust score (the two always travel together):
+    'adoption 59/100'; 'adoption: new' when AgentAvow has no established public data
+    yet; 'adoption n/a (hosted server)' for a remote MCP server, which has no downloads
+    or stars to count. "" when it is not known (AgentAvow did not answer, or a grade
+    cached before 0.1.66). Never an input to the answer."""
+    if not isinstance(r, dict):
+        return ""
+    a = r.get("adoption")
+    if isinstance(a, dict):
+        if a.get("hosted"):
+            return "adoption n/a (hosted server)"
+        score = a.get("score")
+        if isinstance(score, int) and not isinstance(score, bool) and 0 <= score <= 100:
+            return f"adoption {score}/100"
+        return "adoption: new"
+    if r.get("kind") == "mcp":
+        return "adoption n/a (hosted server)"
+    return ""
+
+
 def _answer(r: dict) -> str:
-    """'Review before you connect — one high finding: … · AgentAvow 85/100'. When the
-    answer is a skill's (the effective answer), the score is labelled as the repository's
-    own: '… · its own score is 90/100'."""
+    """'Review before you connect — one high finding: … · AgentAvow 85/100 · adoption
+    59/100'. When the answer is a skill's (the effective answer), the score is labelled
+    as the repository's own: '… · its own score is 90/100'."""
+    adopt = adoption_text(r)
+    adopt = f" · {adopt}" if adopt else ""
     if r.get("decision_from_skills"):
-        return f"{_headline(r)}{_why(r)} · its own score is {r.get('score')}/100"
-    return f"{_headline(r)}{_why(r)} · AgentAvow {r.get('score')}/100"
+        return f"{_headline(r)}{_why(r)} · its own score is {r.get('score')}/100{adopt}"
+    return f"{_headline(r)}{_why(r)} · AgentAvow {r.get('score')}/100{adopt}"
 
 
 def _flag(r: dict) -> str:
@@ -2310,12 +2352,119 @@ def _scan(target: dict, force: bool = False, stored: bool = False) -> dict:
         params = {"endpoint": target["url"]}
         if force:
             params["force"] = "true"  # the definitions changed; a cached grade is stale
-        return _with_signed_decision(_verdict(_fetch("/mcp", params)), target)
+        out = _with_signed_decision(_verdict(_fetch("/mcp", params)), target)
+        out["adoption"] = {"hosted": True}  # no downloads or stars for a remote server
+        return out
     params = {"stored": "true"} if stored else {}
     if target.get("version"):
         params["version"] = str(target["version"])  # the pinned release, not the latest
-    return _with_signed_decision(
+    out = _with_signed_decision(
         _verdict(_fetch(f"/package/{target['registry']}/{target['pkg']}", params)), target)
+    adoption = _adoption(target)
+    if adoption is not None:
+        out["adoption"] = adoption
+    return out
+
+
+# The adoption score (real use: downloads, dependents, stars), asked for beside each
+# package grade so the plugin's lines carry both scores, as every AgentAvow surface does.
+ADOPTION_TIMEOUT = 3  # seconds; best-effort, never holds up a grade
+_ADOPTION_SURFACES = frozenset({"npm", "pypi", "crates", "docker", "huggingface"})
+_ADOPTION_OFF: list[bool] = []  # set once AgentAvow did not answer: not asked again this run
+
+
+def _adoption(target: dict) -> dict | None:
+    """{"score": 0-100 or None (no established public data)} for a package, from
+    AgentAvow's /adoption; None when unknown (another kind of target, or no answer).
+    Fails open: one timeout or error stops the asking for the rest of this run."""
+    registry = target.get("registry")
+    if _ADOPTION_OFF or registry not in _ADOPTION_SURFACES or not target.get("pkg"):
+        return None
+    url = f"{API}/adoption?" + urllib.parse.urlencode(
+        {"surface": registry, "owner": registry, "repo": str(target["pkg"])})
+    try:
+        req = urllib.request.Request(url, headers=_headers())
+        timeout = min(ADOPTION_TIMEOUT, TIMEOUT)  # the install check lowers TIMEOUT
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            data = json.loads(resp.read(65536) or b"{}")
+    except Exception:
+        _ADOPTION_OFF.append(True)
+        return None
+    if not isinstance(data, dict):
+        return None
+    score = data.get("adoption_score_100")
+    if (data.get("insufficient_data") or isinstance(score, bool)
+            or not isinstance(score, (int, float)) or not 0 <= score <= 100):
+        return {"score": None}
+    return {"score": int(round(score))}
+
+
+# ── the watch line ───────────────────────────────────────────────────────────
+# On a Review before you connect or Do not connect answer for a tool AgentAvow can
+# watch, one line links its report page with the Watch box open, in the connector's
+# words (src/bridges/mcp_streamable.py WATCH_LINE_LEAD). At most once per tool per day
+# on this machine: the days are kept in watch-shown.json beside scanned.json.
+WATCH_LINE_LEAD = "Get an email if this tool changes or its answer moves: Watch it → "
+WATCH_SHOWN_NAME = "watch-shown.json"
+_WATCH_REGISTRIES = frozenset({"npm", "pypi", "docker"})  # what POST /watches takes
+_WATCH_SOURCES = {"codex": "codex", "grok": "grok"}  # anything else: claude-code
+WATCH_SHOWN_MAX = 500
+
+
+def watch_source(host: object = None) -> str:
+    """The utm_source for the watch link: codex, grok or claude-code."""
+    return _WATCH_SOURCES.get(str(host if host is not None else _HOST), "claude-code")
+
+
+def watch_url(report_url: str, source: str) -> str:
+    sep = "&" if "?" in report_url else "?"
+    return f"{report_url}{sep}watch=1&utm_source={source}&utm_medium=watch_line"
+
+
+def _watchable(r: object) -> str | None:
+    """The report URL of a Review or Do not connect answer for a tool that can be
+    watched (a remote MCP server, an npm, PyPI or Docker package), else None."""
+    if not isinstance(r, dict) or _dval(r) not in ("review", "do_not_connect"):
+        return None
+    url = r.get("report_url")
+    if not isinstance(url, str) or not url.startswith(WEB + "/check/"):
+        return None
+    if r.get("kind") == "mcp" or r.get("registry") in _WATCH_REGISTRIES:
+        return url
+    return None
+
+
+def watch_line_once(r: object, source: str, now: float | None = None,
+                    folder: pathlib.Path | None = None) -> str | None:
+    """The watch line for this answer, or None: not watchable, already shown for this
+    tool today on this machine, or the day could not be written down (no line rather
+    than one on every call). ``folder``: where the days are kept (default: beside
+    CACHE). Fails closed."""
+    try:
+        url = _watchable(r)
+        if url is None:
+            return None
+        day = time.strftime("%Y-%m-%d", time.gmtime(time.time() if now is None else now))
+        key = hashlib.sha256(url.lower().encode("utf-8", "ignore")).hexdigest()[:32]
+        path = (CACHE.parent if folder is None else folder) / WATCH_SHOWN_NAME
+        try:
+            shown = json.loads(path.read_text())
+            shown = shown if isinstance(shown, dict) else {}
+        except Exception:
+            shown = {}
+        if shown.get(key) == day:
+            return None
+        shown = {k: v for k, v in shown.items() if v == day and isinstance(k, str)}
+        if len(shown) >= WATCH_SHOWN_MAX:
+            return None
+        shown[key] = day
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(shown))
+        os.replace(tmp, path)
+        return WATCH_LINE_LEAD + watch_url(url, source)
+    except Exception:
+        return None
 
 
 def _load_cache() -> dict:
@@ -3263,7 +3412,7 @@ def _main() -> None:
                    f"updated grade (was: {_answer(entry)}): " if refresh else "")
         sandbox = f"; {result['sandbox']}" if result.get("sandbox") else ""
         lines.append(f"{_flag(result)} MCP '{t['name']}' ({coord}): {changed}"
-                     f"{_answer(result)}{_skills_clause(result)}{sandbox}.")
+                     f"{_answer(cache[t['name']])}{_skills_clause(result)}{sandbox}.")
 
     server_lines = len(lines)
     dep_clause = ""
@@ -3311,6 +3460,12 @@ def _main() -> None:
     summary = _summary(graded, elsewhere, dep_clause, servers_present=bool(targets),
                        server_news=bool(server_lines), pending=pending,
                        timed_out=timed_out, still=still) + install_clause
+    try:
+        watch = _session_watch_line(cache, [n for n, _ in graded], deps, now)
+    except Exception:
+        watch = None
+    if watch:
+        summary += "\n" + watch
     try:
         earlier = _previously_graded(cache, targets, deps, lines)
     except Exception:
