@@ -206,6 +206,12 @@ change, add `agent:needs-product`, explain why in one comment, and stop.
 - **Scanner false positives** for users: `docs/security-scan-false-positives.md`
   covers inline `# ag-scan:ignore` and allowlist entries. Scanner precision fixes
   usually come with corpus or fixture tests.
+- **Scoring-rule changes bump a version.** Signed results name `scoringRulesVersion`
+  (ADR 0010). A change to how findings become the score, tier or decision
+  (`src/scanner/verdict.py`, the score functions in `src/scanner/scan.py`,
+  `src/trust_tiers.py`) fails `tests/test_scan_versions.py` until you bump
+  `SCORING_RULES_VERSION` in `src/scanner/version.py` and update the pinned
+  fingerprint there. The scanner version's `+src.` suffix updates by itself.
 - **Standards vectors:** `node generate.mjs` must reproduce the vector file
   byte-for-byte and `node verify.mjs` must pass (`CONTRIBUTING.md`).
 - **Commits for outside contributions** use DCO sign-off (`git commit -s`).
