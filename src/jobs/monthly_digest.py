@@ -13,7 +13,7 @@ public catalog, the Trust Index for the month before:
   An address paused after bounces or a spam complaint (src/email_events.py) is left out.
 * **Content** (``build_digest_content``), laid out like the Trust Index (/index):
   - the stats row: new Do not connect tools, tools that newly earned Certified, and
-    tools checked in the month;
+    tools checked since the month's first day (up to the send);
   - "Do not connect this month": every tool first checked last month whose answer
     reads Do not connect, final (no sandbox run still pending), counts and may be named
     (owner, 2026-12-11: no human confirmation needed). The top ``digest_max_items`` by
@@ -291,13 +291,12 @@ WHERE cs.last_scanned_at >= :start AND cs.first_scanned_at < :end
 """)
 
 
-async def _checked_in_window(db: AsyncSession, start: datetime, end: datetime) -> int:
-    """Distinct tools with a scan_history point inside [start, end) (the stats row's
-    "tools checked"). Reads the ``scanned_at`` index; monthly send and preview only."""
-    return int(await db.scalar(
-        select(func.count(func.distinct(ScanHistory.full_name))).where(
-            ScanHistory.scanned_at >= start, ScanHistory.scanned_at < end,
-            ScanHistory.surface != "x402")) or 0)
+async def _checked_since(db: AsyncSession, start: datetime) -> int:
+    """Tools whose latest check is on or after ``start`` (the stats row's "tools checked
+    since {Month} 1": it includes checks up to the send, and the label says so).
+    Monthly send and preview only."""
+    return int(await db.scalar(select(func.count()).select_from(CommunityScan).where(
+        CommunityScan.last_scanned_at >= start, CommunityScan.surface != "x402")) or 0)
 
 
 async def _risk(db: AsyncSession, start: datetime, end: datetime
@@ -334,7 +333,7 @@ async def build_digest_content(db: AsyncSession, now: datetime | None = None,
     connect), ``items`` (the top ``limit`` of them by adoption, every one named) and
     ``listed_count`` (how many could be named: all of them); ``skip`` / ``skip_reason``
     when fewer than ``digest_min_items`` can be named. With ``sections``: ``checked``
-    (distinct tools with a scan_history point in the window), ``risk`` (top detection
+    (tools whose latest check is on or after the window's start), ``risk`` (top detection
     categories) over ``risk_base`` tools (latest check in or after the window), ``relied``
     (most adopted tools with their answer), ``certified`` (newly Certified, most
     adopted first) and ``certified_count``. Items are dicts with ``name``,
@@ -363,7 +362,7 @@ async def build_digest_content(db: AsyncSession, now: datetime | None = None,
         return out
     cert, cert_adoption, cert_files = await _newly_certified(db, by_key, start, end)
     risk_base, risk = await _risk(db, start, end)
-    checked = await _checked_in_window(db, start, end)
+    checked = await _checked_since(db, start)
     out.update({
         "checked": checked,
         "risk_base": risk_base,
@@ -617,7 +616,6 @@ def _stat(number: str, label: str, color: str, mark: str = "") -> str:
 def _stats_html(content: dict) -> str:
     from src.email import _CERT_ROSETTE_URL
 
-    month = content["month"]
     n, c, checked = (int(content["count"]), int(content.get("certified_count") or 0),
                      int(content.get("checked") or 0))
     rosette = (f'<img src="{_CERT_ROSETTE_URL}" width="22" height="24" alt="AgentAvow '
@@ -629,8 +627,8 @@ def _stats_html(content: dict) -> str:
                 "#ef4444")
         + gap + _stat(f"{c:,}", f"{'tool' if c == 1 else 'tools'} earned AgentAvow Certified",
                       _TEAL, rosette)
-        + gap + _stat(f"{checked:,}", f"{'tool' if checked == 1 else 'tools'} checked in "
-                      f"{month}", "#eef2fb")
+        + gap + _stat(f"{checked:,}", f"{'tool' if checked == 1 else 'tools'} checked since "
+                      f"{content['start']:%b} {content['start'].day}", "#eef2fb")
         + '</tr></table>')
 
 

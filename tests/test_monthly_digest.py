@@ -89,7 +89,7 @@ def test_email_has_every_section_both_scores_plugin_and_turn_off():
     assert "The state of agent tool safety this month" in html
     assert "every answer is signed, so you can check it yourself" in html
     assert ">520</div>" in html and ">41</div>" in html and ">20,655</div>" in html
-    assert "tools checked in December" in html
+    assert "tools checked since Dec 1" in html
     # Do not connect this month: answer, reason, both scores, the report link.
     assert "Do not connect this month" in html and "a known-malicious package" in html
     assert "npm package evil-pkg" in html and "https://agentavow.com/check/pkg/npm/evil-pkg" \
@@ -517,15 +517,13 @@ async def test_content_sections_from_real_rows(db):
     # Certified point in the scan history this month: not newly Certified.
     db.add(_scan("acme/fresh-nohist", surface="github", first=in_month, decision="safe",
                  score=93))
-    # Tools checked: distinct tools with a history point this month (d-1 twice counts
-    # once; x402 and points outside the month don't count).
-    for when in (in_month, in_month + timedelta(days=3)):
-        db.add(ScanHistory(surface="npm", owner="npm", repo="d-1", full_name="npm:d-1",
-                           trust_score=10, scanned_at=when))
-    db.add(ScanHistory(surface="x402", owner="x402", repo="pay", full_name="x402:pay",
-                       trust_score=50, scanned_at=in_month))
-    db.add(ScanHistory(surface="npm", owner="npm", repo="d-2", full_name="npm:d-2",
-                       trust_score=10, scanned_at=NOW + timedelta(days=1)))
+    # Tools checked since Dec 1: latest check on or after the month's start, up to the
+    # send (late-after counts); a tool last checked before it and x402 don't.
+    db.add(_scan("stale", first=before, last=before, decision="review", score=60))
+    db.add(_scan("late-after", first=before, last=NOW, decision="review", score=60))
+    x402 = _scan("pay", first=in_month, decision="review", score=50)
+    x402.surface, x402.owner, x402.full_name = "x402", "x402", "x402:pay"
+    db.add(x402)
     await db.flush()
     rows = [_row("d-1", adoption=10), _row("d-2"), _row("d-3"),
             _row("acme/new-cert", surface="github", decision="safe", score=92,
@@ -540,12 +538,12 @@ async def test_content_sections_from_real_rows(db):
                  certified=True, adoption=95, count=5)]
     with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)):
         got = await md.build_digest_content(db, NOW)
-    # old-cert, new-cert and d-1 have a history point this month.
-    assert got["count"] == 3 and got["checked"] == 3
-    # The risk shares are over each tool's latest check (7 tools, latest in the month).
-    assert got["risk_base"] == 7
+    # d-1..3, new-cert, old-cert, long-cert, fresh-nohist and late-after.
+    assert got["count"] == 3 and got["checked"] == 8
+    # The risk shares are over each tool's latest check (the same 8 tools here).
+    assert got["risk_base"] == 8
     risk = {r["name"]: r for r in got["risk"]}
-    assert risk["Exposed secrets"]["tools"] == 3 and risk["Exposed secrets"]["pct"] == 42.9
+    assert risk["Exposed secrets"]["tools"] == 3 and risk["Exposed secrets"]["pct"] == 37.5
     # The unshipped exec finding in d-2 / d-3 does not count.
     assert risk["Unsafe code execution"]["tools"] == 1
     assert [r["name"] for r in got["risk"]][0] == "Exposed secrets"
@@ -559,10 +557,10 @@ async def test_content_sections_from_real_rows(db):
     assert md.certified_why(got["certified"][1]) == (
         "No critical or high findings in 31 files. Passed all six Certified checks.")
     _, html = md.render_digest_email(got, unsubscribe_url="u", first=False, account=True)
-    assert "acme/old-cert" in html and "Exposed secrets" in html and "42.9%" in html
-    assert "Share of 7 tools with a critical or high finding of each kind, based on each " \
+    assert "acme/old-cert" in html and "Exposed secrets" in html and "37.5%" in html
+    assert "Share of 8 tools with a critical or high finding of each kind, based on each " \
         "tool&#x27;s latest check." in html
-    assert ">3</div>" in html and "tools checked in December" in html
+    assert ">8</div>" in html and "tools checked since Dec 1" in html
 
 
 @pytest.mark.asyncio
