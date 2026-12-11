@@ -30,6 +30,7 @@ class _QueuedEmail(NamedTuple):
     attempts: int
     private: bool = False
     headers: dict[str, str] | None = None
+    kind: str = "other"
 
 
 def recipient_for_log(to: str, private: bool) -> str:
@@ -130,14 +131,22 @@ async def _send_with_retry(
     *,
     private: bool = False,
     headers: dict[str, str] | None = None,
+    kind: str = "other",
 ) -> bool:
-    """Try sending up to *max_attempts* times with exponential backoff."""
+    """Try sending up to *max_attempts* times with exponential backoff. The outcome is
+    recorded for the email dashboard (src/email_events.py), with the provider's id."""
+    from src.email import _LAST_ERROR, _LAST_PROVIDER_ID
+    from src.email_events import record_send
+
     attempts = max_attempts or settings.email_retry_max_attempts
     delay = settings.email_retry_base_delay
 
     for attempt in range(1, attempts + 1):
+        _LAST_PROVIDER_ID.set(None)
+        _LAST_ERROR.set(None)
         ok = await _raw_send(to, subject, html_body, private=private, **_headers_kw(headers))
         if ok:
+            await record_send(kind, to, "sent", provider_id=_LAST_PROVIDER_ID.get())
             return True
         if attempt < attempts:
             logger.warning(
@@ -157,6 +166,7 @@ async def _send_with_retry(
                 recipient_for_log(to, private),
                 subject,
             )
+    await record_send(kind, to, "failed", error=_LAST_ERROR.get() or "send failed")
     return False
 
 
@@ -167,7 +177,7 @@ async def _send_with_retry(
 
 async def send_email_rated(
     to: str, subject: str, html_body: str, *, private: bool = False,
-    headers: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None, kind: str = "other",
 ) -> bool:
     """Send an email with rate limiting and retry.
 
@@ -183,11 +193,11 @@ async def send_email_rated(
             recipient_for_log(to, private),
             subject,
         )
-        _queue.append(_QueuedEmail(to, subject, html_body, 0, private, headers))
-        return True  # queued, will be sent later
+        _queue.append(_QueuedEmail(to, subject, html_body, 0, private, headers, kind))
+        return True  # queued, will be sent (and recorded) later
 
     return await _send_with_retry(
-        to, subject, html_body, private=private, **_headers_kw(headers))
+        to, subject, html_body, private=private, kind=kind, **_headers_kw(headers))
 
 
 async def flush_email_queue() -> int:
@@ -208,7 +218,7 @@ async def flush_email_queue() -> int:
         item = _queue.popleft()
         ok = await _send_with_retry(
             item.to, item.subject, item.html_body, private=item.private,
-            **_headers_kw(item.headers),
+            kind=item.kind, **_headers_kw(item.headers),
         )
         if ok:
             sent += 1

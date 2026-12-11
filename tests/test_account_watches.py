@@ -162,7 +162,6 @@ async def test_paused_watches_are_not_rescanned(db, monkeypatch):
 @pytest.mark.asyncio
 async def test_watch_confirm_at_the_limit_signs_in_but_adds_nothing(
         client, db, sent, monkeypatch):
-    from urllib.parse import parse_qs, urlsplit
 
     monkeypatch.setattr(settings, "free_watch_limit", 1)
     me = await _person(db, "full@example.com")
@@ -176,10 +175,9 @@ async def test_watch_confirm_at_the_limit_signs_in_but_adds_nothing(
     marker = "/api/v1/public/watch-email/confirm?token="
     start = body.index(marker)
     path = body[start:body.index('"', start)].replace("&amp;", "&")
-    r = await client.post(path)
-    assert r.status_code == 303
-    assert parse_qs(urlsplit(r.headers["location"]).query)["next"] == [
-        "/account?watch=limit"]
+    r = await client.post(path, headers={"Sec-Fetch-Site": "same-origin"})
+    # An existing account isn't signed in by the link: a page says why nothing was added.
+    assert r.status_code == 409 and "Stop one, or ask us about teams" in r.text
     repos = {w.repo for w in (await db.execute(
         select(ToolWatch).where(ToolWatch.watcher_id == me.id))).scalars()}
     assert repos == {"first"}
@@ -211,7 +209,7 @@ async def test_old_email_watches_move_in_at_sign_in_keeping_their_codes(client, 
     # Sign in by emailed link.
     await client.post("/api/v1/auth/email-link", json={"email": email})
     body = sent.await_args.args[2]
-    start = body.index("/login/link?token=") + len("/login/link?token=")
+    start = body.index("/login/link#token=") + len("/login/link#token=")
     tok = unquote(body[start:body.index('"', start)])
     assert (await client.post("/api/v1/auth/email-link/verify",
                               json={"token": tok})).status_code == 200
@@ -227,6 +225,47 @@ async def test_old_email_watches_move_in_at_sign_in_keeping_their_codes(client, 
     actions = set((await db.execute(select(AuditLog.action).where(
         AuditLog.entity_id == me.id))).scalars())
     assert "watch.moved_to_account" in actions
+    # Neither old watch ticked the digest box: it stays off for this account.
+    await db.refresh(me)
+    assert me.digest_opt_out is True
+
+
+@pytest.mark.asyncio
+async def test_duplicate_email_watch_wakes_and_codes_the_account_watch(db):
+    email = "dup@example.com"
+    ew = await _email_watch(db, email, "dup")
+    ew.digest = True
+    me = await _person(db, email)
+    mine = ToolWatch(watcher_id=me.id, surface="npm", owner="npm", repo="dup",
+                     active=False)
+    db.add(mine)
+    await db.flush()
+    await attach_email_watches(db, me)
+    await db.refresh(mine)
+    assert mine.active is True
+    assert mine.unsubscribe_token == ew.unsubscribe_token
+    await db.refresh(me)
+    assert me.digest_opt_out is False  # the box was ticked
+
+
+@pytest.mark.asyncio
+async def test_claim_auto_watch_respects_pause_and_limit(db, monkeypatch):
+    from src.api.account_claims_router import _ensure_watch
+
+    monkeypatch.setattr(settings, "free_watch_limit", 1)
+    me = await _person(db)
+    paused = ToolWatch(watcher_id=me.id, surface="github", owner="o", repo="paused",
+                       active=False)
+    db.add(paused)
+    await db.flush()
+    await _ensure_watch(db, me.id, "github", "o", "paused", False)
+    await db.refresh(paused)
+    assert paused.active is False  # left as the owner set it
+    await _ensure_watch(db, me.id, "github", "o", "first", False)
+    await _ensure_watch(db, me.id, "github", "o", "second", False)  # over the limit
+    repos = {w.repo for w in (await db.execute(
+        select(ToolWatch).where(ToolWatch.watcher_id == me.id))).scalars()}
+    assert repos == {"paused", "first"}
 
 
 @pytest.mark.asyncio

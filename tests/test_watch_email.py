@@ -19,6 +19,8 @@ from src.main import app
 from src.models import EmailWatch, ToolWatch
 
 URL = "/api/v1/public/watch-email"
+# What a browser sends when the button on our own confirm page is pressed.
+OUR_PAGE = {"Sec-Fetch-Site": "same-origin"}
 ADDRESS = "Watcher.One@Example.com"
 SAFE = {"decision": "safe", "decision_final": True,
         "decision_reason": "no blocking findings", "certified": False}
@@ -80,7 +82,7 @@ async def _confirm(client, path):
     """Open the confirm link (a page) and press its button (a POST)."""
     page = await client.get(path)
     assert page.status_code == 200 and "Start watching" in page.text
-    return await client.post(path)
+    return await client.post(path, headers=OUR_PAGE)
 
 
 async def _rows(db, model):
@@ -113,7 +115,8 @@ def _signed_in_to(location: str) -> tuple[str, str]:
     """(entity id, next) from a sign-in redirect to the site's /auth/callback."""
     from src.api.auth_service import decode_token
 
-    q = parse_qs(urlsplit(location).query)
+    assert "access_token" not in urlsplit(location).query  # only in the fragment
+    q = parse_qs(urlsplit(location).fragment)
     assert urlsplit(location).path == "/auth/callback"
     return decode_token(q["access_token"][0])["sub"], q["next"][0]
 
@@ -209,7 +212,7 @@ async def test_confirm_makes_the_account_watches_and_signs_in(client, db, sent):
     assert '<form method="post" action="/api/v1/public/watch-email/confirm?token=' in page.text
     assert "npm package left-pad" in page.text
     assert await _rows(db, ToolWatch) == []
-    r = await client.post(path)
+    r = await client.post(path, headers=OUR_PAGE)
     assert r.status_code == 303
     sub, nxt = _signed_in_to(r.headers["location"])
     assert nxt == "/account?watch=confirmed"
@@ -223,10 +226,16 @@ async def test_confirm_makes_the_account_watches_and_signs_in(client, db, sent):
     assert await _rows(db, EmailWatch) == []  # no email-only copy any more
 
     # A second press signs nobody in and changes nothing: to the tool's page.
-    again = await client.post(path)
+    again = await client.post(path, headers=OUR_PAGE)
     assert again.status_code == 303
     base = settings.base_url.rstrip("/")
-    assert again.headers["location"] == f"{base}/check/pkg/npm/left-pad?watch=confirmed"
+    assert again.headers["location"] == f"{base}/check/pkg/npm/left-pad?watch=added"
+    # The same link with a character added is refused outright.
+    token = unquote(path.split("token=", 1)[1])
+    for extra in (".", "=", "!"):
+        r = await client.post(URL + "/confirm", params={"token": token + extra},
+                              headers=OUR_PAGE)
+        assert r.status_code == 400
     assert len(await _rows(db, ToolWatch)) == 1
 
 
@@ -242,10 +251,52 @@ async def test_confirm_for_an_existing_account_adds_to_it(client, db, sent):
     db.add(acct)
     await db.commit()
     r = await _confirm(client, await _subscribe(client, sent))
-    sub, _ = _signed_in_to(r.headers["location"])
-    assert sub == str(acct.id)
+    # An existing account gets the watch, but the 48-hour link doesn't sign anyone in.
+    assert r.status_code == 303
+    assert r.headers["location"].endswith("/check/pkg/npm/left-pad?watch=added")
     (tw,) = await _rows(db, ToolWatch)
     assert tw.watcher_id == acct.id
+
+
+@pytest.mark.asyncio
+async def test_confirm_from_elsewhere_adds_the_watch_but_signs_nobody_in(client, db, sent):
+    path = await _subscribe(client, sent)
+    r = await client.post(path, headers={"Origin": "https://elsewhere.example"})
+    assert r.status_code == 303
+    assert "/auth/callback" not in r.headers["location"]
+    assert r.headers["location"].endswith("?watch=confirmed")
+    (tw,) = await _rows(db, ToolWatch)
+    assert tw.watcher_id is not None
+
+
+@pytest.mark.asyncio
+async def test_origin_of_our_site_counts_as_our_page(client, db, sent):
+    from urllib.parse import urlsplit as _us
+
+    base = _us(settings.base_url)
+    path = await _subscribe(client, sent)
+    r = await client.post(path, headers={"Origin": f"{base.scheme}://{base.netloc}"})
+    assert urlsplit(r.headers["location"]).path == "/auth/callback"
+
+
+@pytest.mark.asyncio
+async def test_old_form_unticked_digest_stays_off_new_form_is_on(client, db, sent):
+    import json as _json
+
+    from src.models import Entity
+
+    # A link made by the old form (no "v"), box unticked.
+    old = mod._fernet().encrypt(_json.dumps(
+        {"e": "oldform@example.com", "s": "npm", "o": "npm", "r": "left-pad", "d": False},
+        separators=(",", ":")).encode()).decode()
+    r = await client.post(URL + "/confirm", params={"token": old}, headers=OUR_PAGE)
+    assert r.status_code == 303
+    ent = (await db.execute(select(Entity).where(Entity.email == "oldform@example.com"))
+           ).scalar_one()
+    assert ent.digest_opt_out is True
+    # The current form: the account gets the digest (the form says so).
+    await _confirm(client, await _subscribe(client, sent))
+    assert (await _account(db)).digest_opt_out is False
 
 
 @pytest.mark.asyncio
@@ -430,7 +481,7 @@ def test_confirm_token_round_trip_and_tamper():
     t = mod.make_confirm_token("a@example.com", "github", "o", "r", True)
     data = mod.read_confirm_token(t)
     assert abs(data.pop("issued") - time.time()) < 5
-    assert data == {"e": "a@example.com", "s": "github", "o": "o", "r": "r", "d": True}
+    assert data == {"e": "a@example.com", "s": "github", "o": "o", "r": "r", "d": True, "v": 2}
     assert "a@example.com" not in t
     assert mod.read_confirm_token(t[:-2] + "xx") is None
     assert mod.read_confirm_token("") is None

@@ -439,6 +439,12 @@ async def _scheduler_loop(interval: int = SCHEDULER_INTERVAL) -> None:
                         if ip_total:
                             logger.info(
                                 "Analytics cleanup: cleared %d raw IPs", ip_total)
+                        # 5. Email dashboard records past their retention (180 days).
+                        from src.email_events import prune_email_events
+
+                        pruned = await prune_email_events(session)
+                        if pruned:
+                            logger.info("Email events cleanup: removed %d rows", pruned)
                         ev_total = r1.rowcount + r2.rowcount
                         prt_total = r3.rowcount
                         total = ev_total + prt_total

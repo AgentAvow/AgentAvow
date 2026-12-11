@@ -7,9 +7,9 @@
   delivered, delayed, bounced, complained and failed rows, tied to the send by Resend's
   email id. A bounce counts toward the address's pause; a spam complaint pauses it at
   once.
-* ``is_paused``: after ``settings.email_bounce_pause_after`` bounces, sending to the
-  address stops, except for emails the person asked for right then (``REQUESTED_KINDS``:
-  sign-in links, watch confirms, "Email me the setup", the account-deleted note). A
+* ``is_paused``: after ``settings.email_bounce_pause_after`` bounces, alerts, the digest
+  and the welcome email to the address stop (``PAUSABLE_KINDS``); emails the person asks
+  for and admin/ops emails still go. A
   sign-in by emailed link proves the address works again and lifts the pause
   (``clear_pause``).
 
@@ -41,6 +41,11 @@ KINDS = ("confirm", "alert", "digest", "sign_in", "setup", "welcome", "account",
 # tied to the address (counted only). Before the click there is no account and we
 # promise not to keep the address; after a deletion there is none any more.
 REQUESTED_KINDS = frozenset({"confirm", "sign_in", "setup", "account"})
+# Held back while an address is paused. Emails people ask for and admin/ops emails
+# ("other") always go.
+PAUSABLE_KINDS = frozenset({"alert", "digest", "welcome"})
+# Rows older than this are pruned by the daily cleanup (prune_email_events).
+RETENTION_DAYS = 180
 # The events the dashboard counts, in order.
 DASHBOARD_EVENTS = ("sent", "delivered", "bounced", "complained", "failed")
 
@@ -63,8 +68,15 @@ def normalize_kind(kind: str | None) -> str:
 def recipient_hash(email: str) -> str:
     """A keyed one-way hash of the address (never the address itself)."""
     norm = (email or "").strip().lower().encode("utf-8")
-    key = ("email-events|" + settings.jwt_secret).encode("utf-8")
-    return hmac.new(key, norm, hashlib.sha256).hexdigest()
+    return hmac.new(_hash_key(), norm, hashlib.sha256).hexdigest()
+
+
+def _hash_key() -> bytes:
+    """``settings.email_event_hash_key`` when set (keeps pauses and history across a
+    JWT_SECRET rotation), else derived from the JWT secret."""
+    if settings.email_event_hash_key:
+        return ("email-events|" + settings.email_event_hash_key).encode("utf-8")
+    return ("email-events|" + settings.jwt_secret).encode("utf-8")
 
 
 def recipient_domain(email: str) -> str | None:
@@ -72,11 +84,30 @@ def recipient_domain(email: str) -> str | None:
     return domain[:253] or None
 
 
+# A display name before an address ("Jane Doe <jane@x>") or a quoted name.
+_NAMED = re.compile(r'"[^"]*"\s*<[^<>]*@[^<>]*>'
+                    r'|[A-Za-z][^\s,;:()<>"@]*(?:\s+[A-Za-z][^\s,;:()<>"@]*){0,2}'
+                    r'\s*<[^<>]*@[^<>]*>')
+
+
 def clean_error(text: str | None) -> str | None:
-    """A short reason, with any address taken out."""
+    """A short reason, with any address, and a name written next to one, taken out."""
     if not text:
         return None
-    return _ADDRESS.sub("<address>", str(text)).strip()[:300] or None
+    text = _NAMED.sub("<address>", str(text))
+    return _ADDRESS.sub("<address>", text).strip()[:300] or None
+
+
+async def prune_email_events(db: AsyncSession) -> int:
+    """Delete email_events rows older than RETENTION_DAYS. Returns how many."""
+    from datetime import timedelta
+
+    from sqlalchemy import delete
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS)
+    res = await db.execute(delete(EmailEvent).where(EmailEvent.created_at < cutoff))
+    await db.flush()
+    return res.rowcount or 0
 
 
 async def _with_session(fn):

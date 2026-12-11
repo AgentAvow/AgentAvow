@@ -476,26 +476,22 @@ async def send_email(
     ``headers``: extra message headers, e.g. List-Unsubscribe on watch emails.
 
     ``kind`` (confirm, alert, digest, sign_in, setup, welcome, account, other) labels
-    the send in the email dashboard (src/email_events.py). Sending to an address paused
-    after bounces is skipped (False), except for the kinds the person just asked for.
+    the send in the email dashboard (src/email_events.py). Sending an alert, digest or
+    welcome email to an address paused after bounces is skipped (False); emails the
+    person asked for and admin/ops emails always go.
 
     Returns True on success (or queued), False on failure after retries.
     """
-    from src.email_events import REQUESTED_KINDS, is_paused, record_send
+    from src.email_events import PAUSABLE_KINDS, is_paused, record_send
     from src.email_queue import _headers_kw, send_email_rated
 
-    if kind not in REQUESTED_KINDS and await is_paused(to):
+    if kind in PAUSABLE_KINDS and await is_paused(to):
         logger.info("Email not sent (%s): sending to this address is paused", kind)
         await record_send(kind, to, "suppressed", error="sending paused after bounces")
         return False
-    _LAST_PROVIDER_ID.set(None)
-    _LAST_ERROR.set(None)
-    ok = await send_email_rated(
-        to, subject, html_body, private=private, **_headers_kw(headers))
-    await record_send(kind, to, "sent" if ok else "failed",
-                      provider_id=_LAST_PROVIDER_ID.get(),
-                      error=None if ok else (_LAST_ERROR.get() or "send failed"))
-    return ok
+    # Recorded where it is really sent (src/email_queue.py), also when it was queued.
+    return await send_email_rated(
+        to, subject, html_body, private=private, kind=kind, **_headers_kw(headers))
 
 
 async def send_verification_email(to: str, token: str) -> bool:
@@ -506,7 +502,7 @@ async def send_verification_email(to: str, token: str) -> bool:
         verify_url=verify_url,
         fallback=f"Verify your email: {verify_url}",
     )
-    return await send_email(to, "Verify your AgentAvow email", html)
+    return await send_email(to, "Verify your AgentAvow email", html, kind="confirm")
 
 
 async def send_password_reset_email(to: str, token: str) -> bool:
@@ -517,7 +513,7 @@ async def send_password_reset_email(to: str, token: str) -> bool:
         reset_url=reset_url,
         fallback=f"Reset your password: {reset_url}",
     )
-    return await send_email(to, "Reset your AgentAvow password", html)
+    return await send_email(to, "Reset your AgentAvow password", html, kind="sign_in")
 
 
 async def send_welcome_email(to: str, display_name: str) -> bool:

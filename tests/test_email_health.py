@@ -97,6 +97,12 @@ def resend(monkeypatch):
     from src import email_queue
 
     email_queue._reset_for_testing()
+
+    async def _under_limit():
+        return True
+
+    # Other tests share the per-minute send counter; never queue here by accident.
+    monkeypatch.setattr(email_queue, "_check_rate_limit_redis", _under_limit)
     monkeypatch.setattr(settings, "resend_api_key", "re_test")
     calls = []
     real_post = httpx.AsyncClient.post
@@ -142,7 +148,7 @@ async def test_send_is_recorded_without_the_address(client, db, resend):
 
 
 @pytest.mark.asyncio
-async def test_failed_send_is_recorded(client, db, monkeypatch):
+async def test_failed_send_is_recorded(client, db, resend, monkeypatch):
     from src.email import send_email
 
     monkeypatch.setattr("src.email_queue._raw_send", AsyncMock(return_value=False))
@@ -283,7 +289,7 @@ async def test_sign_in_by_link_lifts_the_pause(client, db, resend):
     with patch("src.email.send_email", new_callable=AsyncMock, return_value=True) as sent:
         await client.post("/api/v1/auth/email-link", json={"email": to})
     body = sent.await_args.args[2]
-    start = body.index("/login/link?token=") + len("/login/link?token=")
+    start = body.index("/login/link#token=") + len("/login/link#token=")
     tok = unquote(body[start:body.index('"', start)])
     assert (await client.post("/api/v1/auth/email-link/verify",
                               json={"token": tok})).status_code == 200
@@ -316,3 +322,95 @@ async def test_admin_dashboard(client, db, resend):
     err = next(e for e in d["recent_errors"] if e["kind"] == "digest")
     assert err["event"] == "bounced" and err["domain"] == "mail.example.org"
     assert to not in r.text
+
+
+# ── review fixes ──────────────────────────────────────────────────────────────
+
+
+async def _pause(db, to):
+    from datetime import datetime, timezone
+
+    db.add(EmailAddressHealth(recipient_hash=ev.recipient_hash(to), bounces=3,
+                              complaints=0, paused_at=datetime.now(timezone.utc)))
+    await db.flush()
+
+
+@pytest.mark.asyncio
+async def test_a_pause_holds_alerts_only_never_account_or_ops_emails(client, db, resend):
+    from src.email import (
+        send_email,
+        send_password_reset_email,
+        send_verification_email,
+    )
+
+    to = _addr()
+    await _pause(db, to)
+    assert await send_verification_email(to, "tok")
+    assert await send_password_reset_email(to, "tok")
+    assert await send_email(to, "Ops", "b")  # admin/ops mail ("other")
+    assert len(resend) == 3
+    for kind in ("alert", "digest", "welcome"):
+        assert not await send_email(to, "S", "b", kind=kind)
+    assert len(resend) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_queued_send_is_recorded_when_it_really_goes(client, db, resend, monkeypatch):
+    from src import email_queue
+    from src.email import send_email
+
+    to = _addr()
+    allowed = iter([False, True])
+
+    async def _rate():
+        return next(allowed, True)
+
+    monkeypatch.setattr(email_queue, "_check_rate_limit_redis", _rate)
+    assert await send_email(to, "S", "b", kind="alert")  # queued
+    assert await _events(db, to) == []
+    assert await email_queue.flush_email_queue() == 1
+    (row,) = await _events(db, to)
+    assert (row.kind, row.event, row.provider_id) == ("alert", "sent", "re_1")
+
+
+def test_hash_key_survives_a_jwt_secret_change(monkeypatch):
+    monkeypatch.setattr(settings, "email_event_hash_key", "")
+    derived = ev.recipient_hash("a@example.com")
+    monkeypatch.setattr(settings, "email_event_hash_key", "dedicated-key")
+    keyed = ev.recipient_hash("a@example.com")
+    assert keyed != derived
+    monkeypatch.setattr(settings, "jwt_secret", settings.jwt_secret + "-rotated")
+    assert ev.recipient_hash("a@example.com") == keyed
+
+
+def test_names_next_to_addresses_are_removed():
+    out = ev.clean_error('550 rejected for Jane Doe <jane.doe@example.com>: no such user')
+    assert "Jane" not in out and "jane" not in out and "no such user" in out
+    out = ev.clean_error('"Jane Doe" <jd@example.com> bounced')
+    assert "Jane" not in out
+
+
+@pytest.mark.asyncio
+async def test_old_email_events_are_pruned(db):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    old = EmailEvent(kind="alert", event="sent", created_at=now - timedelta(days=181))
+    new = EmailEvent(kind="alert", event="sent", created_at=now - timedelta(days=10))
+    db.add_all([old, new])
+    await db.flush()
+    assert await ev.prune_email_events(db) >= 1
+    ids = set((await db.execute(select(EmailEvent.id))).scalars())
+    assert old.id not in ids and new.id in ids
+
+
+@pytest.mark.asyncio
+async def test_a_watch_confirm_lifts_the_pause(client, db):
+    from src.api import watch_email_router as w
+
+    to = _addr()
+    await _pause(db, to)
+    tok = w.make_confirm_token(to, "npm", "npm", "left-pad", False)
+    r = await client.post("/api/v1/public/watch-email/confirm", params={"token": tok})
+    assert r.status_code == 303
+    assert not await ev.is_paused(to)

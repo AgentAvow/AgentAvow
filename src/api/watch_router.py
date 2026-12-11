@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import get_current_entity
+from src.api.rate_limit import rate_limit_writes
 from src.database import get_db
 from src.models import Entity, ToolWatch
 
@@ -338,7 +339,8 @@ class WatchUpdate(BaseModel):
     active: bool
 
 
-@router.patch("/watches/{watch_id}", responses={409: {"description": "At the free limit"}})
+@router.patch("/watches/{watch_id}", responses={409: {"description": "At the free limit"}},
+              dependencies=[Depends(rate_limit_writes)])
 async def update_watch(
     watch_id: uuid.UUID,
     body: WatchUpdate,

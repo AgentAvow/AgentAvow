@@ -179,7 +179,7 @@ _TABLES = [
     "webhook_subscriptions", "notification_preferences", "notifications",
     "marketing_campaigns", "marketing_posts",
     "disputes", "transactions", "listing_reviews", "listings",
-    "token_blacklist", "password_reset_tokens", "email_verifications",
+    "token_blacklist", "password_reset_tokens", "email_verifications", "used_sign_in_links",
     "audit_logs", "evolution_records", "moderation_flags",
     "api_keys", "did_documents", "trust_scores", "votes", "posts",
     "community_scans",

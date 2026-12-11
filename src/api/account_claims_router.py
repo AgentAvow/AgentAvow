@@ -228,12 +228,15 @@ async def _ensure_watch(
             )
         )).scalar_one_or_none()
         if existing is not None:
-            if not existing.active:
-                existing.active = True
+            # Already watched, or paused on purpose: leave it as the owner set it.
             return
-        # last_score left None → the first re-scan populates the baseline and can't
-        # false-alert (a "dropped" alert needs a prior score).
-        db.add(ToolWatch(watcher_id=entity_id, surface=surface, owner=owner, repo=repo))
+        from src.api.account_watches import watch_for_account
+
+        # A new watch has no baseline: the first re-scan sets it and can't false-alert.
+        # Past the free limit nothing is added.
+        _, outcome = await watch_for_account(db, entity_id, surface, owner, repo)
+        if outcome == "limit":
+            logger.info("auto-watch skipped: free watch limit reached")
     except Exception:
         logger.debug("auto-watch on claim failed for %s %s/%s", surface, owner, repo, exc_info=True)
 

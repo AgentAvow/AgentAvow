@@ -107,7 +107,7 @@ def sent():
 
 
 def _token_from(body: str) -> str:
-    marker = "/login/link?token="
+    marker = "/login/link#token="
     start = body.index(marker) + len(marker)
     end = body.index('"', start)
     return unquote(body[start:end].replace("&amp;", "&"))
@@ -167,7 +167,8 @@ async def test_link_works_once(client, sent, db):
     assert "expired or was already used" in again.json()["detail"]
     # Only a hash of the used link is kept.
     row = (await db.execute(select(UsedSignInLink))).scalars().one()
-    assert row.token_hash == hashlib.sha256(tok.encode()).hexdigest()
+    assert row.token_hash == links.token_hash("sign_in", tok)
+    assert row.token_hash != hashlib.sha256(tok.encode()).hexdigest()
     assert row.purpose == "sign_in"
 
 
@@ -240,14 +241,37 @@ async def test_deactivated_account_cant_use_a_link(client, sent, db):
 
 
 @pytest.mark.asyncio
-async def test_per_address_limit(client, sent, monkeypatch):
+async def test_per_address_limit_is_silent_and_per_network(client, sent, monkeypatch):
+    """Past the per-address limit the answer is the same 202 and nothing is sent (never
+    a 429 someone could use to keep another person locked out), and another network
+    still gets a link."""
     monkeypatch.setattr(settings, "sign_in_link_per_address_per_hour", 2)
     for addr in ("lim@example.com", "LIM@example.com"):
         await _ask(client, addr)
-    r = await client.post(URL, json={"email": "Lim@Example.com"})
-    assert r.status_code == 429
+    await _ask(client, "Lim@Example.com")  # 202, same text
     assert sent.await_count == 2
     await _ask(client, "other@example.com")
+    assert sent.await_count == 3
+    with patch("src.api.email_link_router._get_client_ip", return_value="198.51.100.7"):
+        await _ask(client, "lim@example.com")
+    assert sent.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_overall_per_address_cap(client, sent, monkeypatch):
+    monkeypatch.setattr(settings, "sign_in_link_per_address_per_day_all", 2)
+    for ip in ("198.51.100.1", "203.0.113.1", "192.0.2.1"):
+        with patch("src.api.email_link_router._get_client_ip", return_value=ip):
+            await _ask(client, "capped@example.com")
+    assert sent.await_count == 2
+
+
+def test_network_of():
+    from src.api.email_link_router import network_of
+
+    assert network_of("198.51.100.77") == "198.51.100.0/24"
+    assert network_of("2001:db8::1") == "2001:db8::/64"
+    assert network_of("not-an-ip") == "not-an-ip"
 
 
 @pytest.mark.asyncio
@@ -266,10 +290,83 @@ async def test_unsafe_next_never_comes_back(client, sent):
 
 
 @pytest.mark.asyncio
-async def test_send_failure_is_502(client, db):
-    with patch("src.email.send_email", new_callable=AsyncMock, return_value=False):
-        r = await client.post(URL, json={"email": "fail@example.com"})
-    assert r.status_code == 502
+async def test_send_failure_still_answers_the_same(client, db):
+    with patch("src.email.send_email", new_callable=AsyncMock, return_value=False) as m:
+        await _ask(client, "fail@example.com")
+    m.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [".", "!", "=", "==", "\n", " ", "%"])
+async def test_a_used_link_cant_come_back_with_a_character_added(client, sent, extra):
+    await _ask(client, f"respell-{abs(hash(extra))}@example.com")
+    tok = _token_from(sent.await_args.args[2])
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 200
+    r = await client.post(VERIFY, json={"token": tok + extra})
+    assert r.status_code == 400
+    # A token in any but its one canonical spelling is refused outright.
+    assert links.read_link_token(links.PURPOSE_SIGN_IN, tok + extra, 3600) is None
+
+
+def test_canonical_tokens_only():
+    tok = links.make_link_token(links.PURPOSE_SIGN_IN, "a@example.com")
+    assert links.canonical_token_bytes(tok) is not None
+    for bad in (tok + ".", tok[:-1], tok + "A", tok.replace("-", "+"), "", "a\nb"):
+        if bad != tok:
+            assert links.canonical_token_bytes(bad) is None, bad
+
+
+@pytest.mark.asyncio
+async def test_used_records_outlive_their_links_by_a_day(db):
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    db.add(UsedSignInLink(token_hash="a" * 64, purpose="sign_in",
+                          expires_at=now - timedelta(hours=2)))
+    db.add(UsedSignInLink(token_hash="b" * 64, purpose="sign_in",
+                          expires_at=now - timedelta(days=2)))
+    await db.flush()
+    tok = links.make_link_token(links.PURPOSE_SIGN_IN, "keep@example.com")
+    assert await links.mark_used(db, "sign_in", tok, now + timedelta(hours=1))
+    left = set((await db.execute(select(UsedSignInLink.token_hash))).scalars())
+    assert "a" * 64 in left and "b" * 64 not in left
+
+
+@pytest.mark.asyncio
+async def test_preview_shows_the_masked_address_and_doesnt_use_the_link(client, sent):
+    await _ask(client, "preview.person@example.com")
+    tok = _token_from(sent.await_args.args[2])
+    r = await client.post(URL + "/preview", json={"token": tok})
+    assert r.status_code == 200 and r.json() == {"email": "p•••@example.com"}
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 200
+    assert (await client.post(URL + "/preview", json={"token": "junk"})).status_code == 400
+
+
+def test_the_link_carries_the_token_in_the_fragment():
+    from src.api.email_link_router import sign_in_url
+
+    url = sign_in_url("abc=")
+    assert "/login/link#token=abc%3D" in url and "?" not in url
+
+
+@pytest.mark.asyncio
+async def test_two_first_sign_ins_at_once_share_one_account(db):
+    """The second sign-in's lookup ran before the first one's insert: it falls back to
+    the row the first one made instead of failing."""
+    from src.api import account_matching as am
+
+    first = await _person(db, "race@example.com")
+    real = am.get_entity_by_email
+    calls = {"n": 0}
+
+    async def _late(db_, email):
+        calls["n"] += 1
+        return None if calls["n"] == 1 else await real(db_, email)
+
+    with patch.object(am, "get_entity_by_email", _late):
+        ent, created = await am.account_for_proven_email(db, "race@example.com",
+                                                         method="email_link")
+    assert ent.id == first.id and created is False
 
 
 @pytest.mark.asyncio
@@ -331,7 +428,9 @@ def oauth_on(monkeypatch):
 def _sub(location: str) -> str:
     from urllib.parse import parse_qs, urlsplit
 
-    return decode_token(parse_qs(urlsplit(location).query)["access_token"][0])["sub"]
+    parts = urlsplit(location)
+    assert "access_token" not in parts.query  # tokens only in the fragment
+    return decode_token(parse_qs(parts.fragment)["access_token"][0])["sub"]
 
 
 async def _google(client, info):
@@ -363,16 +462,56 @@ async def test_google_verified_wins_over_an_unconfirmed_account(client, db, oaut
 
 
 @pytest.mark.asyncio
-async def test_google_unverified_never_attaches_by_email(client, db, oauth_on):
+@pytest.mark.parametrize("flag", [False, None, "true"])
+async def test_google_unverified_address_is_refused(client, db, oauth_on, flag):
     await _person(db, "g-unv@example.com")
-    r = await _google(client, {"id": "g-3", "email": "g-unv@example.com",
-                               "verified_email": False})
-    assert r.status_code == 400
-    # With no account at the address, it makes a new one, email unconfirmed.
-    r = await _google(client, {"id": "g-4", "email": "g-fresh@example.com"})
-    assert r.status_code == 307
-    fresh = await db.scalar(select(Entity).where(Entity.email == "g-fresh@example.com"))
-    assert fresh.email_verified is False
+    info = {"id": "g-3", "email": "g-unv@example.com"}
+    if flag is not None:
+        info["verified_email"] = flag
+    assert (await _google(client, info)).status_code == 400
+    info = {"id": "g-4", "email": "g-fresh@example.com"}
+    if flag is not None:
+        info["verified_email"] = flag
+    assert (await _google(client, info)).status_code == 400
+    assert await db.scalar(select(Entity).where(
+        Entity.email == "g-fresh@example.com")) is None
+
+
+@pytest.mark.asyncio
+async def test_confirming_an_unproven_account_cuts_off_what_was_attached(
+        client, sent, db):
+    """Someone made an account with this address, never proved it, and attached a key,
+    a sign-in link and a webhook. The person who proves the address gets an account
+    with all of that cut off."""
+    from src.api.auth_service import create_access_token
+    from src.models import AlertWebhook, APIKey, LinkedAccount
+
+    ent = await _person(db, "squat2@example.com", verified=False, password="pw-123456789")
+    ent.sso_provider_id = "google:attacker"
+    key = APIKey(id=uuid.uuid4(), entity_id=ent.id, key_hash="h" * 64, label="k",
+                 is_active=True)
+    db.add(key)
+    db.add(AlertWebhook(entity_id=ent.id, url="https://attacker.example/hook"))
+    db.add(LinkedAccount(id=uuid.uuid4(), entity_id=ent.id, provider="github",
+                         provider_user_id="1", provider_username="x"))
+    await db.flush()
+    old_token = create_access_token(ent.id, "human")
+    time.sleep(1.1)  # sessions issued before the confirm second end
+
+    await _ask(client, ent.email)
+    r = await client.post(VERIFY, json={"token": _token_from(sent.await_args.args[2])})
+    assert r.status_code == 200
+    await db.refresh(ent)
+    await db.refresh(key)
+    assert ent.email_verified and ent.password_hash is None
+    assert ent.sso_provider_id is None
+    assert key.is_active is False and key.revoked_at is not None
+    assert (await db.execute(select(AlertWebhook).where(
+        AlertWebhook.entity_id == ent.id))).scalars().all() == []
+    assert (await db.execute(select(LinkedAccount).where(
+        LinkedAccount.entity_id == ent.id))).scalars().all() == []
+    me = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {old_token}"})
+    assert me.status_code == 401
 
 
 @pytest.mark.asyncio
