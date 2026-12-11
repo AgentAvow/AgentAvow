@@ -74,3 +74,25 @@ def test_evidence_url_points_at_the_signed_scan(mod):
     assert obs["provenance"]["evidenceUrl"] == "https://agentavow.com/api/v1/public/scan/acme/x"
     weird = dict(_scan([]), repo="a b/c?d")
     assert mod.to_observation(weird)["provenance"]["evidenceUrl"].endswith("/a%20b/c%3Fd")
+
+
+@pytest.mark.parametrize("mod", MODULES, ids=lambda m: m.__name__)
+def test_raw_scanner_keys_map_and_odd_items_are_skipped(mod):
+    items = [{"category": "secrets", "severity": "high"},
+             {"category": "code_execution", "severity": "critical"},
+             None, "x", {"category": ["list"], "severity": "low"}]
+    codes = mod.to_observation(_scan(items))["container"]["riskCodes"]
+    assert codes == ["SAFETY_UNSAFE_EXEC", "SAFETY_SECRET_EXPOSURE", "SAFETY_OTHER"]
+
+
+@pytest.mark.parametrize("mod", MODULES, ids=lambda m: m.__name__)
+def test_explanation_says_when_the_list_is_capped(mod):
+    text = mod.to_observation(_scan(_all_codes_items(mod)))["container"]["explanation"]
+    assert "17 risk categories (16 listed)" in text
+
+
+@pytest.mark.parametrize("mod", MODULES, ids=lambda m: m.__name__)
+def test_no_evidence_url_for_a_missing_or_odd_subject(mod):
+    for repo in (None, "", "../../x", "a//b", "https://evil.example/x"):
+        obs = mod.to_observation(dict(_scan([]), repo=repo, target=None))
+        assert "evidenceUrl" not in obs["provenance"], repo
