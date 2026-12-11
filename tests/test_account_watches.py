@@ -393,4 +393,4 @@ async def test_delete_account(client, db, sent, no_scan):
     # The address can start over.
     sent.reset_mock()
     await client.post("/api/v1/auth/email-link", json={"email": "leaving@example.com"})
-    assert sent.await_args.args[1] == "Confirm and create your AgentAvow account"
+    assert sent.await_args.args[1].endswith(" is your code to create your AgentAvow account")

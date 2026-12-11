@@ -1,7 +1,7 @@
 """Sign in with an emailed link, no password ("Email me a link").
 
 * ``POST /api/v1/auth/email-link`` {email, next} emails one sign-in link. The answer is
-  always the same ("If that address can sign in, we sent a link"), whether or not an
+  always the same ("Check your email for a sign-in link and a 6-digit code"), whether or not an
   account exists, so the route can't be used to find out who has one; the email goes out
   after the answer, so timing doesn't tell either. Nothing is stored: the address
   travels encrypted inside the link (src/sign_in_links.py).
@@ -73,9 +73,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 HOUR = 3600
 DAY = 86400
-SENT_MESSAGE = "If that address can sign in, we sent a link and a code. Check your email."
+SENT_MESSAGE = "Check your email for a sign-in link and a 6-digit code."
 BAD_LINK = "This link has expired or was already used. Ask for a new one."
-PHISHING_LINE = "Only enter this code on agentavow.com. We'll never ask you for it."
 BAD_CODE = "That code is wrong, expired or already used. Check it, or ask for a new email."
 
 
@@ -168,36 +167,30 @@ def render_sign_in_email(link_url: str, *, new_account: bool, code: str
     """(subject, html) of a sign-in link email."""
     from src.email import _load_template, postal_address_line
 
+    shown = display_code(code)
     if new_account:
-        subject = "Confirm and create your AgentAvow account"
-        heading = "Confirm and create your account"
-        body = ("Click below to create your free AgentAvow account and sign in. There's "
-                "no password: next time, ask for a new link or continue with GitHub or "
-                "Google.")
-        button = "Confirm and create my account"
-        badge = "Create your account"
+        subject = f"{shown} is your code to create your AgentAvow account"
+        heading = "Create your AgentAvow account"
+        body = "Click the button to create your free account and sign in. No password needed."
+        button = "Create my account"
     else:
-        subject = "Your AgentAvow sign-in link"
+        subject = f"{shown} is your AgentAvow sign-in code"
         heading = "Sign in to AgentAvow"
-        body = "Click below to sign in."
+        body = "Click the button to sign in."
         button = "Sign in"
-        badge = "Sign-in link"
+    code_hint = "Or type this code on the page where you asked to sign in:"
     html = _load_template(
         "sign_in_link.html",
         _raw={"postal_line": postal_address_line()},
-        preheader=heading + ".",
-        badge=badge,
+        preheader=f"Your code is {shown}.",
         heading=heading,
         body=body,
         link_url=link_url,
         button=button,
-        code=display_code(code),
-        phishing_line=PHISHING_LINE,
-        ignore_line=("Someone asked for this link on agentavow.com. If it wasn't you, "
-                     "ignore this email: nothing happens unless the button is pressed "
-                     "or the code is entered."),
-        fallback=(f"{heading}: {link_url} Or enter this code: {display_code(code)}. "
-                  f"{PHISHING_LINE}"),
+        code_hint=code_hint,
+        code=shown,
+        ignore_line="If you didn't ask to sign in, you can ignore this email.",
+        fallback=f"{heading}: {link_url} {code_hint} {shown}",
     )
     return subject, html
 

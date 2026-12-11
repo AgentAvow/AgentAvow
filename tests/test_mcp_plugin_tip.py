@@ -77,6 +77,9 @@ def env(monkeypatch):
     monkeypatch.setattr(mod, "_record_caller", _none)
     monkeypatch.setattr(redis_client, "get_redis", lambda: fake)
     monkeypatch.setattr(settings, "agentavow_plugin_tip", True)
+    # The watch and weekly lines have their own tests (test_mcp_connector_lines.py).
+    monkeypatch.setattr(settings, "connector_watch_line_enabled", False)
+    monkeypatch.setattr(settings, "connector_weekly_line_enabled", False)
     return {"redis": fake, "bumps": bumps}
 
 
@@ -271,7 +274,7 @@ async def _wire_call(tool, args, ua, path="/mcp", request_id=7):
                            path=path, request_id=request_id)
 
 
-async def _identity(content):
+async def _identity(content, *_a):
     return content
 
 
@@ -283,6 +286,7 @@ async def test_other_surfaces_bytes_identical_to_before(env, monkeypatch, ua, to
     now = await _wire_call(tool, args, ua)
     # "Before" = the module without the tip step at all.
     monkeypatch.setattr(mod, "_with_plugin_tip", _identity)
+    monkeypatch.setattr(mod, "_with_connector_lines", _identity)
     before = await _wire_call(tool, args, ua)
     assert now.status_code == before.status_code == 200
     assert now.content == before.content

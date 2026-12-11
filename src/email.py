@@ -8,7 +8,7 @@ from email.mime.text import MIMEText
 from pathlib import Path
 
 from src.config import settings
-from src.email_queue import recipient_for_log
+from src.email_queue import recipient_for_log, subject_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -405,7 +405,8 @@ async def _send_via_resend(
             )
             if resp.status_code in (200, 201):
                 logger.info(
-                    "Email sent via Resend to %s: %s", recipient_for_log(to, private), subject,
+                    "Email sent via Resend to %s: %s", recipient_for_log(to, private),
+                    subject_for_log(subject, private),
                 )
                 try:
                     _LAST_PROVIDER_ID.set(str((resp.json() or {}).get("id") or "") or None)
@@ -455,7 +456,8 @@ async def _send_via_smtp(
             start_tls=True,
         )
         logger.info(
-            "Email sent via SMTP to %s: %s", recipient_for_log(to, private), subject,
+            "Email sent via SMTP to %s: %s", recipient_for_log(to, private),
+            subject_for_log(subject, private),
         )
         return True
     except Exception as exc:
