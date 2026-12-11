@@ -1,6 +1,12 @@
 """Cascade cleanup when an entity is deactivated.
 
-Revokes API keys, deactivates webhooks, and logs the cascade.
+Ends every session (bumps token_version), clears any timed-suspension end date,
+revokes API keys, deactivates webhooks, and logs the cascade.
+
+Nothing here comes back on its own: when a timed suspension runs out or an admin
+reactivates the account, the person signs in again, and the revoked API keys and
+webhook subscriptions stay off until they make new ones. Only an overturned moderation
+appeal restores the keys and subscriptions (moderation_router).
 """
 from __future__ import annotations
 
@@ -25,7 +31,23 @@ async def cascade_deactivate(
 
     Returns a summary dict of what was cleaned up.
     """
+    from src.api.account_matching import end_all_sessions
+
     now = datetime.now(timezone.utc)
+
+    # 0. End every session. is_active=False already refuses the tokens, but a
+    # suspension expires (deps.get_current_entity reactivates on the next request) and
+    # an admin can reactivate: the tokens issued before must not come back with it.
+    await end_all_sessions(db, entity_id)
+    # A deactivation through here is for good until an admin reactivates: drop any
+    # timed suspension, or an earlier suspension's end date would lift this one
+    # (lift_expired_suspension). The timed-suspend route sets suspended_until after
+    # calling this.
+    from src.models import Entity
+
+    entity = await db.get(Entity, entity_id)
+    if entity is not None:
+        entity.suspended_until = None
 
     # 1. Revoke all active API keys
     result = await db.execute(

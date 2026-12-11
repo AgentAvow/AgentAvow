@@ -18,16 +18,18 @@ The rules:
 from __future__ import annotations
 
 import logging
-import time
 import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.auth_service import generate_did_web, get_entity_by_email
+from src.api.auth_service import (
+    generate_did_web,
+    get_entity_by_email,
+    lift_expired_suspension,
+)
 from src.audit import log_action
-from src.config import settings
 from src.models import Entity, EntityType
 
 logger = logging.getLogger(__name__)
@@ -42,18 +44,31 @@ def default_display_name(email: str) -> str:
     return (local or "AgentAvow user")[:100]
 
 
-async def end_all_sessions(entity_id: uuid.UUID) -> None:
-    """Refuse every token issued to this account up to now (the same Redis mark a
-    password change sets, read in deps.get_current_entity and /auth/refresh).
+async def end_all_sessions(db: AsyncSession, entity_id: uuid.UUID) -> int:
+    """Refuse every token issued to this account up to now: bump
+    ``Entity.token_version`` in the caller's transaction and return the new value.
 
-    The mark is one second in the past, so tokens issued right after it (this very
-    sign-in) still work."""
-    from src import cache
+    Every access and refresh token carries the version it was issued under (``tv``);
+    deps.get_current_entity, /auth/refresh and the WebSocket check refuse a mismatch.
+    Postgres is the record, so the end survives a Redis eviction, and it has no
+    timestamp, so a token issued in the same second is refused too. Tokens issued after
+    this call (this very sign-in) must read the new value: the in-session Entity, if
+    loaded, is updated here."""
+    from sqlalchemy import update
+    from sqlalchemy.orm.attributes import set_committed_value
+    from sqlalchemy.orm.util import identity_key
 
-    await cache.set(
-        f"token:inv:{entity_id}", int(time.time()) - 1,
-        ttl=settings.jwt_refresh_token_expire_days * 86400,
-    )
+    new_version = (await db.execute(
+        update(Entity)
+        .where(Entity.id == entity_id)
+        .values(token_version=Entity.token_version + 1)
+        .returning(Entity.token_version)
+        .execution_options(synchronize_session=False)
+    )).scalar_one_or_none()
+    loaded = db.identity_map.get(identity_key(Entity, entity_id))
+    if loaded is not None and new_version is not None:
+        set_committed_value(loaded, "token_version", new_version)
+    return int(new_version or 0)
 
 
 async def _secure_unproven_account(
@@ -83,7 +98,7 @@ async def _secure_unproven_account(
     await db.execute(delete(AlertWebhook).where(AlertWebhook.entity_id == entity.id))
     await db.execute(delete(LinkedAccount).where(LinkedAccount.entity_id == entity.id))
     await db.flush()
-    await end_all_sessions(entity.id)
+    await end_all_sessions(db, entity.id)
     await log_action(
         db, action="auth.email_confirmed_by_sign_in", entity_id=entity.id,
         details={"method": method, "password_removed": had_password},
@@ -138,6 +153,9 @@ async def account_for_proven_email(
 
     if entity.type != EntityType.HUMAN:
         raise AccountUnavailableError()
+    # A suspension that has run out ends here: the old sessions were ended when it
+    # started, so this sign-in is how the account comes back.
+    await lift_expired_suspension(db, entity)
 
     if not entity.email_verified:
         await _secure_unproven_account(db, entity, method=method, ip=ip,

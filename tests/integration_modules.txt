@@ -12,3 +12,5 @@ tests/test_admin_viewer.py::test_set_admin_viewer_script
 tests/test_developer_hub.py::test_developer_hub_stats
 # Stores and takes a sign-in code straight in Redis.
 tests/test_email_link_signin.py::test_parallel_takes_hand_out_the_token_once
+# Commits accounts through the app's own sessions (refresh race, WebSocket auth).
+tests/test_token_version.py

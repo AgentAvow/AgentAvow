@@ -149,23 +149,30 @@ async def bulk_action(
             results.append({"id": str(eid), "status": "not_member"})
             continue
 
+        # Either way any timed-suspension end date goes: enabled is enabled, and a
+        # disable is for good until enabled (an old end date must not lift it).
         if action == "enable":
             stmt = (
                 update(Entity)
                 .where(Entity.id == eid)
-                .values(is_active=True)
+                .values(is_active=True, suspended_until=None)
             )
         elif action == "disable":
             stmt = (
                 update(Entity)
                 .where(Entity.id == eid)
-                .values(is_active=False)
+                .values(is_active=False, suspended_until=None)
             )
         else:
             results.append({"id": str(eid), "status": "invalid_action"})
             continue
 
         await db.execute(stmt)
+        if action == "disable":
+            # End its sessions too (bumps token_version), as cascade_deactivate does.
+            from src.api.account_matching import end_all_sessions
+
+            await end_all_sessions(db, eid)
         affected += 1
         results.append({"id": str(eid), "status": action + "d"})
 

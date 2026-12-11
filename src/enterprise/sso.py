@@ -268,8 +268,9 @@ async def find_or_create_sso_entity(
 
 def create_sso_tokens(entity: Entity) -> dict:
     """Create JWT access + refresh tokens for an SSO-authenticated entity."""
-    access = create_access_token(entity.id, entity.type.value)
-    refresh = create_refresh_token(entity.id)
+    access = create_access_token(entity.id, entity.type.value,
+                                 token_version=entity.token_version)
+    refresh = create_refresh_token(entity.id, token_version=entity.token_version)
     return {
         "access_token": access,
         "refresh_token": refresh,

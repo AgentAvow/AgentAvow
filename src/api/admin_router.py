@@ -405,6 +405,7 @@ async def reactivate_entity(
         raise HTTPException(status_code=404, detail="Entity not found")
 
     entity.is_active = True
+    entity.suspended_until = None
     await db.flush()
     return {"message": f"Entity {entity.display_name} reactivated"}
 
@@ -888,7 +889,6 @@ async def suspend_entity(
 
     until = datetime.now(timezone.utc) + timedelta(days=days)
     entity.is_active = False
-    entity.suspended_until = until
     await log_action(
         db,
         action="admin.entity.suspend",
@@ -902,6 +902,9 @@ async def suspend_entity(
     cascade = await cascade_deactivate(
         db, entity.id, performed_by=current_entity.id,
     )
+    # After the cascade, which clears any suspension end: this one is timed.
+    entity.suspended_until = until
+    await db.flush()
 
     return {
         "message": f"Entity suspended until {until.isoformat()[:10]}",

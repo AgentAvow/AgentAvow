@@ -39,6 +39,7 @@ from src.api.auth_service import (
     create_access_token,
     create_refresh_token,
     get_entity_by_email,
+    suspension_over,
 )
 from src.api.rate_limit import _get_client_ip, _limiter
 from src.api.watch_email_router import _limit, address_key
@@ -237,7 +238,11 @@ async def request_email_link(
         return sent
 
     entity = await get_entity_by_email(db, email)
-    if entity is not None and (entity.type != EntityType.HUMAN or not entity.is_active):
+    # Nothing is proven yet, so nothing changes here: an account whose timed suspension
+    # has run out gets its link, and using the link lifts the suspension
+    # (account_for_proven_email).
+    if entity is not None and (entity.type != EntityType.HUMAN or (
+            not entity.is_active and not suspension_over(entity))):
         # Can't sign in here: send nothing, answer the same.
         return sent
 
@@ -338,10 +343,12 @@ async def _sign_in(db: AsyncSession, data: dict, ip: str, *, bad: str,
     await log_action(db, action=action, entity_id=entity.id,
                      ip_address=ip)
     entity_id, entity_type = entity.id, entity.type.value
+    token_version = entity.token_version or 0
     await db.commit()
     return EmailLinkSignInResponse(
-        access_token=create_access_token(entity_id, entity_type),
-        refresh_token=create_refresh_token(entity_id),
+        access_token=create_access_token(entity_id, entity_type,
+                                         token_version=token_version),
+        refresh_token=create_refresh_token(entity_id, token_version=token_version),
         expires_in=settings.jwt_access_token_expire_minutes * 60,
         next=safe_next(data.get("next")),
         new_account=created,

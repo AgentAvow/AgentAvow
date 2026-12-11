@@ -787,6 +787,10 @@ async def delete_agent(
     # Soft delete: mark inactive immediately (cheap, no cascade locks).
     # A background job hard-deletes inactive agents periodically.
     agent.is_active = False
+    agent.suspended_until = None
+    from src.api.account_matching import end_all_sessions
+
+    await end_all_sessions(db, agent.id)
     await log_action(
         db,
         action="agent.delete",

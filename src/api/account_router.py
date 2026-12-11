@@ -18,7 +18,6 @@ from src.api.deactivation import cascade_deactivate
 from src.api.deps import get_current_entity, require_scope
 from src.api.rate_limit import rate_limit_auth, rate_limit_reads, rate_limit_writes
 from src.audit import log_action
-from src.config import settings
 from src.database import get_db
 from src.models import AuditLog, Entity, PrivacyTier
 
@@ -128,17 +127,10 @@ async def change_password(
         exp = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
         await blacklist_token(db, payload["jti"], current_entity.id, exp)
 
-    # 2) Invalidate all other tokens via Redis timestamp.
-    # Tokens with iat <= this value are rejected in deps.py and refresh.
-    import time
+    # 2) End every other session: bump token_version in this transaction.
+    from src.api.account_matching import end_all_sessions
 
-    from src import cache
-
-    await cache.set(
-        f"token:inv:{current_entity.id}",
-        int(time.time()),
-        ttl=settings.jwt_refresh_token_expire_days * 86400,
-    )
+    await end_all_sessions(db, current_entity.id)
 
     await log_action(
         db,
