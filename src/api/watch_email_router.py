@@ -96,8 +96,11 @@ def _fernet():
 def make_confirm_token(email: str, surface: str, owner: str, repo: str, digest: bool) -> str:
     """The confirm link's token: the request itself, encrypted (the address never shows
     in a URL or a log) and timestamped. Read back by ``read_confirm_token``."""
-    body = json.dumps({"e": email, "s": surface, "o": owner, "r": repo, "d": bool(digest)},
-                      separators=(",", ":"))
+    # v2: made under the form that says accounts get the digest unless turned off (no
+    # tick box). A token without "v" came from the old form, where an unticked box
+    # meant no digest.
+    body = json.dumps({"e": email, "s": surface, "o": owner, "r": repo, "d": bool(digest),
+                       "v": 2}, separators=(",", ":"))
     return _fernet().encrypt(body.encode()).decode()
 
 
@@ -457,6 +460,10 @@ def _expired_page() -> HTMLResponse:
 
 
 async def _read_target(token: str) -> tuple[dict, tuple[str, str, str]] | None:
+    from src.sign_in_links import canonical_token_bytes
+
+    if canonical_token_bytes(token) is None:
+        return None
     data = read_confirm_token(token)
     if data is None:
         return None
@@ -497,7 +504,8 @@ def _signed_in_redirect(entity_id, entity_type: str, next_path: str) -> Redirect
         "expires_in": str(settings.jwt_access_token_expire_minutes * 60),
         "next": next_path,
     })
-    return RedirectResponse(settings.base_url.rstrip("/") + "/auth/callback?" + params,
+    # In the fragment: never sent to a server, so in no access log.
+    return RedirectResponse(settings.base_url.rstrip("/") + "/auth/callback#" + params,
                             status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -514,13 +522,17 @@ async def confirm_watch_by_email(
     db: AsyncSession = Depends(get_db),
 ):
     """The confirm button. The click proves the address, so it creates the account for
-    it (or finds it), watches the tool from that account, and signs the person in,
-    landing on their watch list (``/account?watch=confirmed``, or ``?watch=limit`` at
-    the free limit). Watches made by email earlier move into the account too.
+    it (or finds it) and watches the tool from that account; watches made by email
+    earlier move into the account too.
 
-    The sign-in half works once: pressing the button again changes nothing and lands on
-    the tool's page. The first re-scan after this sets the watch's baseline from the
-    tool as it is now (no alert), so an alert never reports a change from before."""
+    It signs the person in only when this click created the account, only once per
+    link, and only when the button was pressed on our own page (``_from_our_page``).
+    Then it lands on the watch list (``/account?watch=confirmed``, or ``?watch=limit`` at
+    the free limit). For an account that already existed it adds the watch and lands on
+    the tool's page (``?watch=added``) with a prompt to sign in to manage it.
+
+    The first re-scan after this sets the watch's baseline from the tool as it is now
+    (no alert), so an alert never reports a change from before."""
     _enabled()
     read = await _read_target(token)
     if read is None:
@@ -538,11 +550,16 @@ async def confirm_watch_by_email(
                      "We couldn't confirm your watch just now. Please try the button again "
                      "shortly.", 503)
     email, digest = data["e"].strip().lower(), bool(data.get("d"))
+    old_form = data.get("v") is None
 
     from datetime import datetime, timedelta, timezone
 
     from src.api.account_matching import AccountUnavailableError, account_for_proven_email
-    from src.api.account_watches import attach_email_watches, watch_for_account
+    from src.api.account_watches import (
+        attach_email_watches,
+        digest_chosen,
+        watch_for_account,
+    )
     from src.audit import log_action
     from src.sign_in_links import mark_used
 
@@ -552,7 +569,8 @@ async def confirm_watch_by_email(
         db, "watch_confirm", token,
         issued + timedelta(hours=settings.watch_email_confirm_ttl_hours))
     try:
-        entity, _ = await account_for_proven_email(db, email, method="watch_confirm", ip=ip)
+        entity, created = await account_for_proven_email(
+            db, email, method="watch_confirm", ip=ip)
     except AccountUnavailableError:
         return _page("This address can't watch tools here",
                      "Use another email address, or sign in with GitHub or Google.", 400)
@@ -561,30 +579,54 @@ async def confirm_watch_by_email(
                      "Contact us if you think that is a mistake.", 403)
     await attach_email_watches(db, entity)
     watch, outcome = await watch_for_account(db, entity.id, surface, owner, repo)
-    if digest and entity.digest_opt_out:
-        entity.digest_opt_out = False
+    if digest:
+        if entity.digest_opt_out:
+            entity.digest_opt_out = False
+        await log_action(db, action="account.digest_on", entity_id=entity.id,
+                         details={"source": "watch_confirm_ticked"})
+    elif old_form and not entity.digest_opt_out and not await digest_chosen(db, entity.id):
+        # Asked under the old form, which offered the digest as an unticked box.
+        entity.digest_opt_out = True
+        await log_action(db, action="account.digest_off", entity_id=entity.id,
+                         details={"source": "watch_confirm_unticked"})
     if watch is not None:
         await log_action(db, action="watch.confirmed_by_email", entity_id=entity.id,
                          resource_type="tool_watch", resource_id=watch.id, ip_address=ip)
     entity_id, entity_type = entity.id, entity.type.value
+    sign_in = (first_use and created and not entity.is_admin
+               and _from_our_page(request))
     try:
         await db.commit()
     except IntegrityError:
         # The same button pressed twice at once: the other press stored it.
         await db.rollback()
-        first_use = False
+        sign_in = False
 
-    state = "limit" if outcome == "limit" else "confirmed"
-    if first_use:
+    if sign_in:
+        state = "limit" if outcome == "limit" else "confirmed"
         await log_action(db, action="auth.login.watch_confirm", entity_id=entity_id,
                          ip_address=ip)
         await db.commit()
         return _signed_in_redirect(entity_id, entity_type, f"/account?watch={state}")
     if outcome == "limit":
-        return _page("You're at the free limit", _limit_text(), 409)
+        return _page("You're at the free limit",
+                     _limit_text() + " Sign in on AgentAvow to manage your watches.", 409)
     return RedirectResponse(
-        _with_param(tool_page_url(surface, owner, repo), "watch", "confirmed"),
+        _with_param(tool_page_url(surface, owner, repo), "watch",
+                    "confirmed" if created else "added"),
         status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _from_our_page(request: Request) -> bool:
+    """Whether the POST came from our own confirm page (a browser says so in
+    Sec-Fetch-Site or Origin). Anything else may still add the watch, never sign in."""
+    from urllib.parse import urlsplit
+
+    if request.headers.get("sec-fetch-site", "").lower() == "same-origin":
+        return True
+    origin = (request.headers.get("origin") or "").rstrip("/").lower()
+    base = urlsplit(settings.base_url)
+    return bool(origin) and origin == f"{base.scheme}://{base.netloc}".lower()
 
 
 def _limit_text() -> str:

@@ -1,18 +1,27 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 import { safeReturnTo } from '../rebrand/lib/returnTo'
+
+/** The tokens arrive in the URL fragment (never sent to a server); older links used the
+ * query string. Read once, at first render. */
+function readParams(search: URLSearchParams): URLSearchParams {
+  const hash = typeof window === 'undefined' ? '' : window.location.hash.replace(/^#/, '')
+  const fromHash = new URLSearchParams(hash)
+  return fromHash.get('access_token') ? fromHash : search
+}
 
 export default function AuthCallback() {
   const { loginWithToken } = useAuth()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  const [params] = useState(() => readParams(searchParams))
 
   useEffect(() => {
-    const accessToken = searchParams.get('access_token')
-    const refreshToken = searchParams.get('refresh_token')
+    const accessToken = params.get('access_token')
+    const refreshToken = params.get('refresh_token')
     // Where to land (a same-site path only), e.g. the watch list after a watch confirm.
-    const next = safeReturnTo(searchParams.get('next'))
+    const next = safeReturnTo(params.get('next'))
 
     // Immediately clear tokens from the URL to prevent leakage via
     // Referer headers or browser history.
@@ -26,7 +35,7 @@ export default function AuthCallback() {
     } else {
       navigate('/login?error=oauth_failed', { replace: true })
     }
-  }, [loginWithToken, navigate, searchParams])
+  }, [loginWithToken, navigate, params])
 
   return (
     <div className="flex items-center justify-center mt-20">

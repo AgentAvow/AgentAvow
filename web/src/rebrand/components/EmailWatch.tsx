@@ -1,7 +1,9 @@
 import { useId, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import api from '../../lib/api'
 import { BTN_CLASS } from './PageBits'
+import { rp } from '../basePath'
+import { loginHref } from '../lib/returnTo'
 
 /**
  * "Get told if this changes or turns bad": watch a tool by email, no password
@@ -67,7 +69,7 @@ export function EmailWatch({ surface, owner, repo }: { surface: string; owner: s
   )
 }
 
-/** The line a confirm or unsubscribe link lands on (?watch=confirmed | stopped). */
+/** The line a confirm or unsubscribe link lands on (?watch=confirmed | added | stopped). */
 export function EmailWatchNotice() {
   const { search } = useLocation()
   const watch = new URLSearchParams(search).get('watch')
@@ -75,6 +77,14 @@ export function EmailWatchNotice() {
     return (
       <p role="status" className="mb-6 rounded-xl border border-success/40 bg-success/[0.08] px-4 py-3 text-[14.5px] text-text">
         <b className="text-success">You&apos;re watching this tool.</b> We&apos;ll email you if it changes or its answer gets worse.
+      </p>
+    )
+  }
+  if (watch === 'added') {
+    return (
+      <p role="status" className="mb-6 rounded-xl border border-success/40 bg-success/[0.08] px-4 py-3 text-[14.5px] text-text">
+        <b className="text-success">Added to your AgentAvow account.</b> We&apos;ll email you if it changes.{' '}
+        <Link to={loginHref(rp('/rebrand/account'))} className="text-primary-light hover:text-primary font-semibold">Sign in to manage it →</Link>
       </p>
     )
   }

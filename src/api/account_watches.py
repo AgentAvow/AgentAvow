@@ -78,9 +78,14 @@ async def watch_for_account(
 
 async def attach_email_watches(db: AsyncSession, entity: Entity) -> int:
     """Move the watches made by email to this account's address into the account.
-    Only for a confirmed address. A tool the account already watches just loses the
-    email copy. Returns how many moved. Not subject to the free limit: nothing that
-    was already watched is dropped."""
+    Only for a confirmed address. Returns how many moved. Not subject to the free
+    limit: nothing that was already watched is dropped.
+
+    * A tool the account already watches keeps the account's watch; it takes the email
+      watch's unsubscribe code if it had none (old links keep working), and is turned
+      back on if paused, since the email watch was on.
+    * The old form asked for the digest with an unticked box: if none of the moved
+      watches ticked it and the account never chose, the digest stays off for it."""
     if not entity.email or not entity.email_verified:
         return 0
     email = entity.email.strip().lower()
@@ -90,22 +95,45 @@ async def attach_email_watches(db: AsyncSession, entity: Entity) -> int:
         return 0
     moved = 0
     for ew in rows:
-        has = await db.scalar(select(ToolWatch.id).where(
+        mine = (await db.execute(select(ToolWatch).where(
             ToolWatch.watcher_id == entity.id, ToolWatch.surface == ew.surface,
-            ToolWatch.owner == ew.owner, ToolWatch.repo == ew.repo))
-        if has is None:
+            ToolWatch.owner == ew.owner, ToolWatch.repo == ew.repo))).scalar_one_or_none()
+        if mine is None:
             # One statement, so the row is never without an owner (ck_tool_watch_owner).
             res = await db.execute(
                 update(ToolWatch).where(ToolWatch.email_watch_id == ew.id)
                 .values(watcher_id=entity.id, email_watch_id=None,
                         unsubscribe_token=ew.unsubscribe_token))
             moved += res.rowcount or 0
+            token_kept = True
+        else:
+            token_kept = False
+            if not mine.active:
+                mine.active = True
         # The email watch itself goes (its tool_watches row, if still tied, with it).
         await db.execute(delete(EmailWatch).where(EmailWatch.id == ew.id))
+        if mine is not None and not mine.unsubscribe_token and not token_kept:
+            await db.flush()
+            mine.unsubscribe_token = ew.unsubscribe_token
+        await db.flush()
     await db.flush()
-    if moved:
-        from src.audit import log_action
+    from src.audit import log_action
 
+    if not any(ew.digest for ew in rows) and not await digest_chosen(db, entity.id):
+        entity.digest_opt_out = True
+        await log_action(db, action="account.digest_off", entity_id=entity.id,
+                         details={"source": "email_watch_unticked"})
+    if moved:
         await log_action(db, action="watch.moved_to_account", entity_id=entity.id,
                          details={"count": moved})
     return moved
+
+
+async def digest_chosen(db: AsyncSession, entity_id: uuid.UUID) -> bool:
+    """Whether the account ever turned the digest on or off itself."""
+    from src.models import AuditLog
+
+    return (await db.scalar(select(AuditLog.id).where(
+        AuditLog.entity_id == entity_id,
+        AuditLog.action.in_(("account.digest_on", "account.digest_off"))).limit(1))
+    ) is not None

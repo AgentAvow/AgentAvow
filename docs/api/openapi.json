@@ -6470,6 +6470,19 @@
         "title": "EditPostRequest",
         "type": "object"
       },
+      "EmailLinkPreview": {
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "EmailLinkPreview",
+        "type": "object"
+      },
       "EmailLinkRequest": {
         "properties": {
           "email": {
@@ -36911,7 +36924,7 @@
     },
     "/api/v1/auth/email-link": {
       "post": {
-        "description": "Email a one-time sign-in link. The same answer whether or not an account exists\nfor the address (no account enumeration).",
+        "description": "Email a one-time sign-in link. The same answer, sent at the same speed, whether\nor not an account exists for the address (no account enumeration). The email goes\nout after the answer.\n\nLimits: per client IP (429), and per address, counted per network plus a higher\noverall cap. Past a per-address limit the answer is the same 202 and nothing is\nsent, so nobody can keep someone else from signing in by asking for their links.",
         "operationId": "request_email_link_api_v1_auth_email_link_post",
         "requestBody": {
           "content": {
@@ -36945,13 +36958,55 @@
             "description": "Validation Error"
           },
           "429": {
-            "description": "Too many links asked for"
-          },
-          "502": {
-            "description": "The email couldn't be sent"
+            "description": "Too many requests from this network"
           }
         },
         "summary": "Request Email Link",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email-link/preview": {
+      "post": {
+        "description": "Which address a sign-in link is for (masked), shown on /login/link before the\nbutton so nobody is signed in to an account that isn't theirs without noticing.\nDoesn't use the link up.",
+        "operationId": "preview_email_link_api_v1_auth_email_link_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailLinkVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailLinkPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged or expired"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Email Link",
         "tags": [
           "auth"
         ]
@@ -57486,7 +57541,7 @@
         ]
       },
       "post": {
-        "description": "The confirm button. The click proves the address, so it creates the account for\nit (or finds it), watches the tool from that account, and signs the person in,\nlanding on their watch list (``/account?watch=confirmed``, or ``?watch=limit`` at\nthe free limit). Watches made by email earlier move into the account too.\n\nThe sign-in half works once: pressing the button again changes nothing and lands on\nthe tool's page. The first re-scan after this sets the watch's baseline from the\ntool as it is now (no alert), so an alert never reports a change from before.",
+        "description": "The confirm button. The click proves the address, so it creates the account for\nit (or finds it) and watches the tool from that account; watches made by email\nearlier move into the account too.\n\nIt signs the person in only when this click created the account, only once per\nlink, and only when the button was pressed on our own page (``_from_our_page``).\nThen it lands on the watch list (``/account?watch=confirmed``, or ``?watch=limit`` at\nthe free limit). For an account that already existed it adds the watch and lands on\nthe tool's page (``?watch=added``) with a prompt to sign in to manage it.\n\nThe first re-scan after this sets the watch's baseline from the tool as it is now\n(no alert), so an alert never reports a change from before.",
         "operationId": "confirm_watch_by_email_api_v1_public_watch_email_confirm_post",
         "parameters": [
           {
