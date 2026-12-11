@@ -52,6 +52,7 @@ so the answers are Claude Code's, sent in Grok's shape (top-level decision and r
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import importlib.util
@@ -64,7 +65,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.66"
+__version__ = "0.1.67"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -699,6 +700,13 @@ def _not_graded_line(t: dict, reason: str, pc, busy: bool = False) -> str:
             f"{f' ({why})' if why else ''}. The install goes ahead.")
 
 
+def _budget_ends(pc, deadline: float):
+    """The pre-check's budget block (the adoption lookup counts against PKG_BUDGET and is
+    skipped when little of it is left); a do-nothing block for a pre-check without it."""
+    ends = getattr(pc, "_budget_ends", None)
+    return ends(deadline) if callable(ends) else contextlib.nullcontext()
+
+
 def _check_packages(command: str, pc, cache: dict, now: float
                     ) -> tuple[list[str], bool, int]:
     """(lines, needs_decision, packages checked) for the package installs in
@@ -757,7 +765,8 @@ def _check_packages(command: str, pc, cache: dict, now: float
                 continue
             pc.TIMEOUT = min(TIMEOUT, max(1.0, left))
             try:
-                r = pc._scan(t, stored=True)
+                with _budget_ends(pc, started + PKG_BUDGET):
+                    r = pc._scan(t, stored=True)
                 reachable = True
             except pc._QueuedError:
                 # Never graded: one bounded fresh scan. Without one it is not checked yet,
@@ -770,7 +779,8 @@ def _check_packages(command: str, pc, cache: dict, now: float
                 fresh += 1
                 pc.TIMEOUT = min(TIMEOUT, left)
                 try:
-                    r = pc._scan(t)
+                    with _budget_ends(pc, started + PKG_BUDGET):
+                        r = pc._scan(t)
                 except pc._UnscannableError as e:
                     lines.append(_not_graded_line(t, str(e), pc))
                     continue
@@ -1882,7 +1892,8 @@ def _code_names_masked(command: str) -> str:
     A name after a `/` is changed only when the folder before it is plain path text
     written in the same string ('r/AgentAvow:'): a parent built from a variable, `%s`,
     `{}` or a string glued on in front ('.c' + 'ache/agentavow:') is judged as before,
-    and so is every name in a command that names a cache folder.
+    and so is every name in a command that names a cache folder. (A program that can cut
+    the character after the name off is asked about first: :func:`_code_name_can_be_cut`.)
     """
     try:
         if _CACHE_DIR.search(re.sub(r"[\"'`\\]", "", command).lower()):
@@ -1935,6 +1946,126 @@ def _plain_parent_before(command: str, a: int, i: int) -> bool:
         return True  # an absolute path, written out whole
     return not (command[start - 1:start] in ("'", '"', "`")
                 and _completes_cache_parent(parts[0]))
+
+
+_WORD_CHAR = re.compile(r"\w")
+# String surgery in program text (python, node, ruby, perl): a slice, or a call that
+# cuts, swaps, splits or decodes characters. Any of these anywhere in a program can turn
+# 'r/agentavow:' into a path into AgentAvow's folder.
+_STRING_SURGERY = re.compile(
+    r"\[\s*[-+\w.]*\s*:"                                   # a slice: [:-1], [1:], [::-1]
+    r"|\[\s*-?\w+\s*\.\."                                  # a ruby range: [0..-2]
+    r"|\.\s*(?:[lr]?strip|remove(?:suffix|prefix)|delete_(?:suffix|prefix)|delete|squeeze"
+    r"|replace(?:All)?|chop|chomp|slice|substr(?:ing)?|g?sub|tr(?:_s)?|translate"
+    r"|r?split(?:lines|ext)?|r?partition|trim(?:End|Start|Left|Right)?|with_(?:suffix|name)"
+    r"|unquote|unescape)\b"
+    r"|(?<![\w$.])(?:substr|chop|chomp|g?sub|translate|split|unquote|unescape"
+    r"|decodeURI(?:Component)?|fromCharCode|fromhex)\s*[($;]"
+    r"|(?<![\w$.])cho(?:m)?p\s+[$@]"                        # perl: chop $p
+    r"|=~|!~|(?<![\w$.])re\s*\.")
+# Program text that can change folder, make a link or run a command, directly or
+# through a name built at run time (getattr(os, 'ch' + 'dir')).
+_CODE_MOVES = re.compile(
+    r"\b(?:f?chdir|symlink(?:Sync|_to)?|hardlink_to|linkSync|ln_sf?|getattr|setattr"
+    r"|__import__|importlib|instance_eval|public_send|Reflect|subprocess|child_process"
+    r"|popen\d?|spawn(?:Sync)?|exec(?:Sync|File(?:Sync)?|vp?|lp?)|FileUtils|qx)\b"
+    r"|\b(?:eval|exec|system|send|link|Function|vars)\s*\(|\bcwd\s*[=:]|%x[({\[]"
+    r"|__dict__|\[\s*['\"`]\w*['\"`]\s*\+")                 # process['ch' + 'dir']
+# After the name, a character that leaves it whole: the string ends there, a path or an
+# escape goes on, or a value is put in (f'agentavow{x}', "agentavow$x", 'agentavow%s').
+_NAME_WHOLE_AFTER = frozenset("/'\"`\\{}$%#")
+
+
+def _parent_may_lead_in(command: str, a: int, i: int) -> bool:
+    """For a name at ``i`` (body from ``a``) right after a `/`: whether its parent could
+    be AgentAvow's cache folder's parent: a relative parent (the program can make it a
+    link first), or a `/` or `~` parent that is the cache folder's parent now (a link)."""
+    if i <= a or command[i - 1] != "/":
+        return False
+    start = i
+    while start > a and i - start < _MAX_PATH and (
+            command[start - 1] == "/" or _PLAIN_PATH_CHAR.match(command[start - 1])):
+        start -= 1
+    if command[start - 1:start] == ":" and command.startswith("//", start):
+        return False  # a web address (https://agentavow.com)
+    written = command[start:i]
+    if not written.startswith(("/", "~")):
+        return True
+    try:
+        real = os.path.realpath(os.path.expanduser(written.rstrip("/") or "/")).lower()
+        return real == os.path.realpath(_own_dir().parent).lower()
+    except Exception:
+        return True
+
+
+def _code_name_can_be_cut(command: str) -> bool:
+    """Whether program text (:func:`_code_bodies`) holds `agentavow` followed by a
+    character a program can cut off or decode into a `/` ('r/agentavow:'[:-1],
+    'r/agentavow-key'.replace('-', '/'), 'r/agentavow\\x2fkey'), where the result
+    could be AgentAvow's folder:
+
+    - after a parent that could be the cache folder's parent (a relative one, which the
+      program can make a link first, or a `/` or `~` one that is a link there now:
+      :func:`_parent_may_lead_in`), followed by a backslash, or by any other non-word
+      character when the program does string surgery (:data:`_STRING_SURGERY`);
+    - at the start of a string ('agentavow:'[:-1]), followed by a non-word character,
+      when the program does string surgery.
+
+    A name going on in a word (`agentavow_pre_install`), a program with no string
+    surgery, a name after a parent that leads elsewhere and a name in the middle of a
+    string (`npm i agentavow-gates`, `kenne@agentavow.com`) are not asked about here."""
+    for m in _code_bodies(command):
+        a, b = m.end(1), command.rfind("\n", m.end(1), m.end())
+        if b <= a:
+            continue
+        body = command[a:b]
+        surgery = bool(_STRING_SURGERY.search(body))
+        low = body.translate(_ASCII_LOWER)
+        i = low.find(_NAME)
+        while i >= 0:
+            end = i + len(_NAME)
+            nxt = body[end:end + 1]
+            if nxt and not _WORD_CHAR.match(nxt) and nxt not in "/'\"`":
+                prev = body[i - 1:i]
+                if prev == "/" and (surgery or nxt == "\\") and _parent_may_lead_in(body, 0, i):
+                    return True
+                if surgery and prev and prev in "'\"`":
+                    return True
+            i = low.find(_NAME, end)
+    return False
+
+
+def _code_moves_then_names(command: str) -> bool:
+    """Whether program text (:func:`_code_bodies`) that can change folder, make a link or
+    run a command (:data:`_CODE_MOVES`, the name of the call hidden or not) also names
+    AgentAvow's folder in a way a relative path could reach: the name whole (followed by
+    the string's end, a `/`, an escape or a value put in), or any `agentavow` at all when
+    the program also does string surgery. Where such a program ends up is not known, so a
+    bare name there is asked about. Without string surgery, emails and web addresses
+    (`@agentavow`, `://agentavow`, `.agentavow`) and names going on in a word
+    (`agentavow_x`, `agentavow-gates`) are not."""
+    for m in _code_bodies(command):
+        a, b = m.end(1), command.rfind("\n", m.end(1), m.end())
+        if b <= a:
+            continue
+        body = command[a:b]
+        if not _CODE_MOVES.search(body):
+            continue
+        surgery = bool(_STRING_SURGERY.search(body))
+        low = body.translate(_ASCII_LOWER)
+        i = low.find(_NAME)
+        while i >= 0:
+            end = i + len(_NAME)
+            if surgery:
+                return True
+            prev = body[i - 1:i]
+            nxt = body[end:end + 1]
+            if (not (prev and (_WORD_CHAR.match(prev) or prev in "@.-"))
+                    and (not nxt or nxt.isspace() or nxt in _NAME_WHOLE_AFTER)
+                    and not body[max(0, i - 3):i] == "://"):
+                return True
+            i = low.find(_NAME, end)
+    return False
 
 
 def _string_literals(command: str, a: int, b: int, raw_at: int) -> list[tuple[int, int]]:
@@ -2425,6 +2556,8 @@ def _read_shell_command(command: str, cwd: object = None) -> bool:
     never what a checkout or worktree is called."""
     raw = re.sub(r"[\"'`\\]", "", command)
     if _NAMED_FILE.search(raw.lower()):
+        return True
+    if _code_moves_then_names(command) or _code_name_can_be_cut(command):
         return True
     command = _code_names_masked(command)
     raw = re.sub(r"[\"'`\\]", "", command)

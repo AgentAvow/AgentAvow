@@ -92,7 +92,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.66"
+__version__ = "0.1.67"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -1295,7 +1295,8 @@ def _dep_lines_and_graded(cache: dict, deps: list[dict], now: float, started: fl
         refresh = _refresh_only(entry, t["id"], now)
         unscannable_reason = ""
         try:
-            r: dict | None = _scan(t, stored=True)
+            with _budget_ends(started + BUDGET):
+                r: dict | None = _scan(t, stored=True)
         except _UnscannableError as e:
             r = None
             unscannable_reason = str(e) if not str(e).isdigit() else ""
@@ -2347,7 +2348,9 @@ def _fetch(path: str, params: dict) -> dict:
 def _scan(target: dict, force: bool = False, stored: bool = False) -> dict:
     """``stored``: ask for the last stored grade only (instant, no fresh scan, no
     fresh-scan budget); the API refreshes in the background and answers 202 → _QueuedError
-    when it has nothing yet. Used for dependencies, which are many and already installed."""
+    when it has nothing yet. Used for dependencies, which are many and already installed.
+    Under :func:`_budget_ends`, the adoption lookup is skipped when too little of the
+    caller's time budget is left (:func:`_adoption`)."""
     if target["kind"] == "mcp":
         params = {"endpoint": target["url"]}
         if force:
@@ -2366,20 +2369,42 @@ def _scan(target: dict, force: bool = False, stored: bool = False) -> dict:
     return out
 
 
+# The time.monotonic() at which the current caller's time budget runs out (the session
+# start's BUDGET, the install check's PKG_BUDGET), while one is set by _budget_ends.
+_DEADLINE: list[float] = []
+
+
+@contextlib.contextmanager
+def _budget_ends(deadline: float):
+    """Scans inside this block count the adoption lookup against the caller's budget,
+    which runs out at ``deadline`` (a ``time.monotonic()``)."""
+    _DEADLINE.append(deadline)
+    try:
+        yield
+    finally:
+        _DEADLINE.pop()
+
+
 # The adoption score (real use: downloads, dependents, stars), asked for beside each
 # package grade so the plugin's lines carry both scores, as every AgentAvow surface does.
 ADOPTION_TIMEOUT = 3  # seconds; best-effort, never holds up a grade
+# Asked only while at least this much of the caller's time budget is left: the lookup's
+# own timeout plus a second for the rest of the run (session start BUDGET, PKG_BUDGET).
+ADOPTION_MIN_LEFT = 4.0
 _ADOPTION_SURFACES = frozenset({"npm", "pypi", "crates", "docker", "huggingface"})
 _ADOPTION_OFF: list[bool] = []  # set once AgentAvow did not answer: not asked again this run
 
 
 def _adoption(target: dict) -> dict | None:
     """{"score": 0-100 or None (no established public data)} for a package, from
-    AgentAvow's /adoption; None when unknown (another kind of target, or no answer).
+    AgentAvow's /adoption; None when unknown (another kind of target, no answer, or less
+    than ADOPTION_MIN_LEFT seconds left of the caller's budget, :func:`_budget_ends`).
     Fails open: one timeout or error stops the asking for the rest of this run."""
     registry = target.get("registry")
     if _ADOPTION_OFF or registry not in _ADOPTION_SURFACES or not target.get("pkg"):
         return None
+    if _DEADLINE and _DEADLINE[-1] - time.monotonic() < ADOPTION_MIN_LEFT:
+        return None  # the budget is nearly spent: the grade goes out without it
     url = f"{API}/adoption?" + urllib.parse.urlencode(
         {"surface": registry, "owner": registry, "repo": str(target["pkg"])})
     try:
@@ -3250,7 +3275,8 @@ def _stored_fallback(t: dict, e: BaseException, started: float) -> dict | None:
     if time.monotonic() - started + TIMEOUT > BUDGET:
         return None
     try:
-        return _scan(t, stored=True)
+        with _budget_ends(started + BUDGET):
+            return _scan(t, stored=True)
     except Exception:
         return None
 
@@ -3376,7 +3402,8 @@ def _main() -> None:
                 timed_out += state == "timed_out"
                 continue
             try:
-                results[t["id"]] = _scan(t, force=regraded)
+                with _budget_ends(started + BUDGET):
+                    results[t["id"]] = _scan(t, force=regraded)
             except _UnscannableError:
                 results[t["id"]] = None
             except Exception as e:
