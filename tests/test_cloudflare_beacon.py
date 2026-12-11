@@ -73,3 +73,19 @@ def test_csp_still_allows_the_beacon_script_without_inline_code():
         scripts = _directive(csp, "script-src")
         assert "https://static.cloudflareinsights.com" in scripts
         assert "'unsafe-inline'" not in scripts
+
+
+def test_token_pages_never_load_the_beacon():
+    """The pages whose address carries a one-time token in its fragment (sign-in link,
+    email change and its undo) are kept away from the beacon like check pages: never
+    loaded there, and blocked on the way in."""
+    m = re.search(r"export function isTokenPath[\s\S]*?return (/.*/)\.test\(path\)", LOADER)
+    assert m
+    rx = re.compile(m.group(1)[1:-1].replace("\\/", "/"))
+    for path in ("/login/link", "/settings/email", "/settings/email/undo",
+                 "/rebrand/settings/email/", "/login/link/"):
+        assert rx.match(path), path
+    for path in ("/login", "/settings", "/settings/emails", "/check"):
+        assert not rx.match(path), path
+    assert LOADER.count("isPrivatePath(") == 3  # definition + both guards
+    assert "isCheckPath(window.location.pathname)" not in LOADER
