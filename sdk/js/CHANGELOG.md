@@ -8,7 +8,6 @@
 - CLI output leads with the answer and its reason, then the trust score and the adoption score (from `/public/scan/adoption`; an MCP endpoint with no public data says so), the top finding and the report link. The trust tier is no longer printed.
 - CLI exit codes, now documented in the README: 0 answer below `--fail-on`, 1 answer matches `--fail-on`, 2 could not check, 3 still checking. A failed check (HTTP error, network error, bad arguments) now exits 2; before it exited 1. `npx agentavow-trust` with no arguments still prints the usage and exits 0.
 - The CLI sends `User-Agent: agentavow-trust-cli/<version> (js)`. Its logic moved to `src/cli.js` (tested in `test/cli.test.js`); `bin/cli.js` only runs it.
-- npm description trimmed to 248 characters (npm's limit is 255).
 - The User-Agent / `clientInfo` version now reads 0.4.8.
 
 ## 0.4.7 (released)

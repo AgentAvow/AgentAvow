@@ -174,3 +174,9 @@ def test_successful_ping_records_state_for_changed_only(monkeypatch, capsys, tmp
     assert ix.main(["--changed-only", "--state", str(state)]) == 0
     assert len(sent) == 1  # nothing moved, nothing sent
     assert "no changed URLs" in capsys.readouterr().out
+
+
+def test_npm_description_fits_the_registry_limit():
+    """npm cuts a package description at 255 characters on its page and in search."""
+    desc = json.loads((ROOT / "sdk/js/package.json").read_text())["description"]
+    assert len(desc) <= 255, len(desc)
