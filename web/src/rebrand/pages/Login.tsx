@@ -185,6 +185,7 @@ export default function RebrandLogin() {
         </form>
       )}
 
+      <p className="mt-5 text-[12.5px] text-text-muted text-center">You&apos;ll get a monthly email about unsafe tools. Turn it off any time.</p>
     </div>
   )
 }

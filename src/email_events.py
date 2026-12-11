@@ -1,8 +1,8 @@
 """Email health: what happened to the emails we send, and pausing addresses that bounce.
 
 * ``record_send``: every ``src.email.send_email`` call records one ``email_events`` row
-  (sent, failed, or suppressed), with its kind (confirm, alert, digest, sign_in, setup,
-  welcome, account, other).
+  (sent, failed, or suppressed), with its kind (confirm, alert, digest, digest_confirm,
+  sign_in, setup, welcome, account, other).
 * ``record_provider_event``: Resend's webhook (src/api/resend_webhook_router.py) adds
   delivered, delayed, bounced, complained and failed rows, tied to the send by Resend's
   email id. A bounce counts toward the address's pause; a spam complaint pauses it at
@@ -36,11 +36,12 @@ from src.models import EmailAddressHealth, EmailEvent
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("confirm", "alert", "digest", "sign_in", "setup", "welcome", "account", "other")
+KINDS = ("confirm", "alert", "digest", "digest_confirm", "sign_in", "setup", "welcome",
+         "account", "other")
 # Sent because the person asked for it just now: never held back by a pause, and never
 # tied to the address (counted only). Before the click there is no account and we
 # promise not to keep the address; after a deletion there is none any more.
-REQUESTED_KINDS = frozenset({"confirm", "sign_in", "setup", "account"})
+REQUESTED_KINDS = frozenset({"confirm", "digest_confirm", "sign_in", "setup", "account"})
 # Held back while an address is paused. Emails people ask for and admin/ops emails
 # ("other") always go.
 PAUSABLE_KINDS = frozenset({"alert", "digest", "welcome"})

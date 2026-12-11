@@ -22,6 +22,8 @@ Runs multiple jobs on the same interval (default 6 hours):
 18. Auto-follow — follow active Bluesky reply targets daily
 19. Security re-scan — weekly re-scan of agents with GitHub source URLs
 20. API health check — ping registered API endpoints every 15 minutes
+21. Monthly digest — the month's new Do not connect finds, by email (off until
+    DIGEST_ENABLED; src/jobs/monthly_digest.py)
 
 Started via a startup hook in ``src/main.py`` when the ``ENABLE_SCHEDULER``
 config flag is set.
@@ -2303,8 +2305,10 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
                 STARTER_PACK_INTERVAL,
             )
 
-    # Job 18: Auto-follow Bluesky reply targets (daily)
-    if _auto_follow_task is None or _auto_follow_task.done():
+    # Job 18: Auto-follow Bluesky reply targets (daily). Off unless AUTO_FOLLOW_ENABLED.
+    if _sched_settings.auto_follow_enabled and (
+        _auto_follow_task is None or _auto_follow_task.done()
+    ):
         _auto_follow_task = asyncio.create_task(
             _auto_follow_loop(),
             name="auto-follow-bluesky",
@@ -2358,6 +2362,15 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
     asyncio.create_task(
         _watch_rescan_loop(),
         name="watch-rescan",
+    )
+
+    # The monthly email about unsafe tools (1st of the month, 16:00 UTC by default).
+    # Sends nothing until DIGEST_ENABLED is true; once per address per month.
+    from src.jobs.monthly_digest import monthly_digest_loop
+
+    asyncio.create_task(
+        monthly_digest_loop(),
+        name="monthly-digest",
     )
 
     # GitHub App private-repo re-scan (daily loop over connected installations)

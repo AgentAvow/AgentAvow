@@ -15,6 +15,8 @@ import { here, loginHref } from './lib/returnTo'
 import { accountTabFor } from './lib/accountRoutes'
 import { dropSnapshot, inSnapshot } from './lib/snapshot'
 import { AppsLine } from './components/AppsStrip'
+import { DigestSignup } from './components/DigestSignup'
+import { showDigestSignup } from './lib/digestSignup'
 
 /**
  * Signed-in account controls: a notifications bell (unread count from the real
@@ -299,6 +301,8 @@ function FooterAnchor({ label, to }: { label: string; to: string }) {
 }
 
 function SiteFooter() {
+  // The monthly-email box is for signed-out visitors only: accounts already get it.
+  const { user, isLoading } = useAuth()
   return (
     <footer className="relative z-10 bg-background border-t border-border/60 mt-8">
       <div className="max-w-[1080px] mx-auto px-6 py-10 grid gap-8 grid-cols-2 md:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,1fr))]">
@@ -315,6 +319,7 @@ function SiteFooter() {
             ))}
           </div>
           <AppsLine className="mt-4" />
+          {showDigestSignup({ user, isLoading }) && <DigestSignup className="mt-5" />}
         </div>
         {/* Phones: two link columns side by side, then the last group full width in
             two columns, so nothing stacks unevenly. Desktop: three columns. */}
