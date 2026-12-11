@@ -104,6 +104,17 @@ def _fake_fetch(answers: dict, pc=None):
     return fetch
 
 
+def _offline_adoption(pc) -> None:
+    """The adoption lookup answered without the network, as AgentAvow answers for these
+    made-up packages ("no established public data": 'adoption: new'). Left live, it
+    reached agentavow.com from the test run and dropped the clause on a slow answer."""
+    def adoption(target: dict) -> dict | None:
+        if target.get("registry") in pc._ADOPTION_SURFACES and target.get("pkg"):
+            return {"score": None}
+        return None
+    pc._adoption = adoption
+
+
 @contextlib.contextmanager
 def _env(home: pathlib.Path, extra: dict | None = None):
     saved = {k: os.environ.get(k) for k in (*_CLEARED, "HOME", "AGENTAVOW_ANON_ID")}
@@ -153,6 +164,7 @@ class _Session:
     def _precheck(self):
         pc = _load("pins_precheck", SCRIPTS / "agentavow_precheck.py")
         pc._fetch = _fake_fetch(self.answers, pc)
+        _offline_adoption(pc)
         pc._start_active = lambda: None
         return pc
 
@@ -186,6 +198,7 @@ class _Session:
             def patched():
                 pc = real()
                 pc._fetch = _fake_fetch(self.answers, pc)
+                _offline_adoption(pc)
                 return pc
             mod._precheck = patched
             return _call(mod.main, payload)
