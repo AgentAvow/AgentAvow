@@ -165,7 +165,7 @@ export function InstallOffer({ kind, decision, placement = 'answer_offer', other
         </div>
 
         <p className="mt-3 text-[13px] text-text-muted">
-          <b className="font-semibold text-text">Free · No account · MIT licensed.</b> Cursor or another tool? {other}
+          <b className="font-semibold text-text">Free · No account · MIT licensed.</b> Grok Build, Cursor or another tool? {other}
         </p>
       </section>
     )

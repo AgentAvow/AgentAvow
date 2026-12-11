@@ -6,9 +6,10 @@ import { cursorInstall, vscodeInstall } from '../lib/installLinks'
 import { AppsButtons } from './AppsStrip'
 
 /**
- * "Where it works": six tiles. Claude Code first, then the Codex CLI: the two that
- * check by themselves. The rest say plainly that you ask (or that it runs in your
- * pipeline). Cursor and VS Code share one tile so the grid stays at six.
+ * "Where it works": seven tiles. Claude Code first, then the Codex CLI and Grok Build:
+ * the three that check by themselves (Grok Build runs the Claude Code plugin's hooks).
+ * The rest say plainly that you ask (or that it runs in your pipeline). Cursor and
+ * VS Code share one tile, so under the full-width lead the grid fills two rows of three.
  */
 
 const MCP_URL = 'https://agentavow.com/mcp'
@@ -55,21 +56,26 @@ export function WhereItWorks() {
         }>
           The Codex CLI plugin checks your servers at session start, and stops a <code className="font-mono text-[12px] text-primary-light">codex mcp add</code> or package install that reads Do not connect.
         </Tile>
-        <Tile n={3} tag="Checks when you ask" title="Claude and ChatGPT" act={<AppsButtons />}>
+        <Tile n={3} tag="Checks by itself" title="Grok Build" act={
+          <Link to={rp('/rebrand/get')} onClick={track('grok')} className={BTN_SM_GHOST}>Setup →</Link>
+        }>
+          xAI's coding agent runs the same plugin: your servers at session start, and new servers and packages before they install.
+        </Tile>
+        <Tile n={4} tag="Checks when you ask" title="Claude and ChatGPT" act={<AppsButtons />}>
           Add AgentAvow and ask before you connect anything. Nothing runs by itself in chat.
         </Tile>
-        <Tile n={4} tag="Checks when you ask" title="Cursor and VS Code" act={<>
+        <Tile n={5} tag="Checks when you ask" title="Cursor and VS Code" act={<>
           <a href={cursorInstall({ name: 'agentavow', url: MCP_URL })} target="_blank" rel="noopener noreferrer" onClick={track('cursor')} className={BTN_SM_GHOST}>Add to Cursor ↗</a>
           <a href={vscodeInstall({ name: 'agentavow', url: MCP_URL })} onClick={track('vscode')} className={BTN_SM}>Install in VS Code</a>
         </>}>
           One-click install of the connector; your agent checks when you ask.
         </Tile>
-        <Tile n={5} tag="Checks when you ask" title="Gemini CLI" act={
+        <Tile n={6} tag="Checks when you ask" title="Gemini CLI" act={
           <a href="https://github.com/AgentAvow/agentavow-gemini" target="_blank" rel="noopener noreferrer" onClick={track('gemini')} className={BTN_SM_GHOST}>Open ↗</a>
         }>
           Install the extension: <code className="font-mono text-[12px] text-primary-light [overflow-wrap:anywhere]">gemini extensions install https://github.com/AgentAvow/agentavow-gemini</code>
         </Tile>
-        <Tile n={6} tag="Checks in your pipeline" title="CI" act={
+        <Tile n={7} tag="Checks in your pipeline" title="CI" act={
           <Link to={rp('/rebrand/get')} className={BTN_SM_GHOST}>Set up CI →</Link>
         }>
           Fail the build on Do not connect. GitHub, GitLab, Bitbucket and Azure DevOps.

@@ -314,7 +314,7 @@ export default function RebrandHome() {
           </div>
           <p className="mt-3.5 text-[13px] text-text-muted">Free. No account. Every answer is signed.</p>
           <p className="mt-3.5 mx-auto max-w-[62ch] text-[14px] text-text-muted">
-            Works with Claude Code, Claude, ChatGPT, Codex, Cursor, VS Code, Gemini CLI and CI.{' '}
+            Works with Claude Code, Claude, ChatGPT, Codex, Grok Build, Cursor, VS Code, Gemini CLI and CI.{' '}
             <a href="#where" onClick={(e) => { e.preventDefault(); document.getElementById('where')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }}
               className="font-semibold text-primary-light hover:text-primary whitespace-nowrap">See where it works ↓</a>
           </p>
