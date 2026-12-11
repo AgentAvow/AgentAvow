@@ -355,7 +355,7 @@ _PARTIAL_WHY_V14 = (
 # page with ?watch=1 (the page opens its Watch box, #639) through the same ui/open-link
 # request as "View full report". Same URI: compatible card content, no tools/list change.
 # utm_source is "chatgpt" when the host is ChatGPT (window.openai, or a host name naming
-# OpenAI), else "claude". On ChatGPT it shows only when the server turns it on
+# OpenAI), else the server's watch_client ("claude", or "cursor" / "vscode"). On ChatGPT it shows only when the server turns it on
 # (CONNECTOR_WATCH_LINE_CHATGPT, default off) and the card has no other action besides
 # the report (OpenAI's inline-card cap: one primary and one secondary action), so never
 # beside the install "Copy" button there. The report URL never touches innerHTML.
@@ -367,7 +367,7 @@ _WATCH_RENDER_V14 = "\n    lastSc=sc; showWatch();"
 _WATCH_INIT_V14 = 'hostName=(init&&init.hostInfo&&init.hostInfo.name)||""; showWatch(); '
 _WATCH_JS_V14 = r"""
   var WATCH_ON_CHATGPT=__WATCH_ON_CHATGPT__, WATCHABLE={github:1,npm:1,pypi:1,docker:1,mcp:1}, lastSc=null, hostName="", watchUrl=null;
-  function watchClient(){ try{ if(window.openai) return "chatgpt"; }catch(e){} return /openai|chatgpt/i.test(String(hostName))?"chatgpt":"claude"; }
+  function watchClient(){ try{ if(window.openai) return "chatgpt"; }catch(e){} return /openai|chatgpt/i.test(String(hostName))?"chatgpt":"__WATCH_CLIENT__"; }
   function watchHref(u, client){
     var h="", i=u.indexOf("#"); if(i>=0){ h=u.slice(i); u=u.slice(0,i); }
     return u+(u.indexOf("?")>=0?"&":"?")+"watch=1&utm_source="+client+"&utm_medium=card_watch"+h;
@@ -386,10 +386,12 @@ _WATCH_JS_V14 = r"""
   document.getElementById("watch").addEventListener("click", function(){ if(watchUrl) request("ui/open-link",{url:watchUrl}); });"""
 
 CARD_VERSIONS = (13, 14)
+WATCH_CLIENTS = ("claude", "cursor", "vscode")
 
 
 def trust_card_html(headline_follows_decision: bool = True, card_version: int = 14,
-                    watch_on_chatgpt: bool = False, watch: bool = True) -> str:
+                    watch_on_chatgpt: bool = False, watch: bool = True,
+                    watch_client: str = "claude") -> str:
     """The card HTML. ``headline_follows_decision`` mirrors
     ``mcp_streamable.HEADLINE_FOLLOWS_DECISION``: True leads with the decision phrase
     always; False only where it agrees with the binary verdict. ``card_version`` 13 is
@@ -398,9 +400,13 @@ def trust_card_html(headline_follows_decision: bool = True, card_version: int = 
     ``watch_on_chatgpt`` (settings.connector_watch_line_chatgpt) lets the button show
     on ChatGPT too; v14 only. ``watch=False`` leaves the button out entirely: v14 is then
     byte-identical to v14 before the button (what a ChatGPT caller gets while the
-    setting is off, decided on the server, not by the card's host detection)."""
+    setting is off, decided on the server, not by the card's host detection).
+    ``watch_client`` is the button's utm_source on a host that is not ChatGPT, one of
+    WATCH_CLIENTS; the default "claude" gives the bytes Claude and Codex always got."""
     if card_version not in CARD_VERSIONS:
         raise ValueError(f"unknown card version {card_version}")
+    if watch_client not in WATCH_CLIENTS:
+        raise ValueError(f"unknown watch client {watch_client}")
     v14 = card_version >= 14
     w = v14 and watch
     return (_TRUST_CARD_TEMPLATE
@@ -414,7 +420,8 @@ def trust_card_html(headline_follows_decision: bool = True, card_version: int = 
             .replace("__WATCH_RENDER__", _WATCH_RENDER_V14 if w else "")
             .replace("__WATCH_INIT__", _WATCH_INIT_V14 if w else "")
             .replace("__WATCH_JS__", _WATCH_JS_V14 if w else "")
-            .replace("__WATCH_ON_CHATGPT__", "true" if watch_on_chatgpt else "false"))
+            .replace("__WATCH_ON_CHATGPT__", "true" if watch_on_chatgpt else "false")
+            .replace("__WATCH_CLIENT__", watch_client))
 
 
 TRUST_CARD_HTML = trust_card_html(True)

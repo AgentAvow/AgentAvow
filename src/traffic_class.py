@@ -61,6 +61,8 @@ _AGENT_MARKERS = (
     "openai-mcp", "chatgpt", "perplexity-user",
     "codex",  # OpenAI Codex (CLI / app); unconfirmed against prod logs, 2026-11-11
     "cursor", "vscode", "visual studio code",
+    "grok-cli",  # Grok Build's MCP client (xai-org/grok-build, xai-grok-mcp servers.rs)
+    "gemini-cli",  # Gemini CLI; only when a caller sends it (the CLI's MCP UA is "node")
     "github-camo",  # a README rendering our badge — real adoption, not a crawler
 )
 
