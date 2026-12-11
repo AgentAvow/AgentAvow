@@ -236,15 +236,37 @@ def _servers_from_codex_patch(patch: str, pc) -> list[tuple[str, dict]]:
 
 _SHELL_BREAKS = frozenset({"&&", "||", ";", "|", "&", ";;", "|&", "(", ")"})
 _GEMINI_LIST_WORDS = 5  # tool-list lengths tried besides yargs' own (greedy) reading
+# `gemini` run some other way than the plain forms _GEMINI_MCP_ADD knows, read on the
+# command with quotes and backslashes taken out: "gemini", g'emini', $(which gemini),
+# `npm exec @google/gemini-cli -- mcp add`, `node …/@google/gemini-cli/dist/index.js`.
+_GEMINI_MCP_ADD_LOOSE = re.compile(r"gemini[^\s;&|]*\s+(?:--\s+)?mcp\s+add(?![\w\-])")
+
+
+def _gemini_known_option(word: str) -> bool:
+    """A ``gemini mcp add`` option yargs knows (it ends a tool list); an unknown one is
+    a server arg there and does not."""
+    if not (word.startswith("-") and len(word) > 1) or word == "--":
+        return False
+    flag = word.split("=", 1)[0]
+    return (flag in _GEMINI_VALUE_FLAGS or flag in _GEMINI_LIST_FLAGS
+            or flag in _GEMINI_BOOL_FLAGS or re.fullmatch(r"-[stHe].*", word) is not None)
+
+
+def _is_gemini_list_option(word: str) -> bool:
+    """--include-tools / --exclude-tools in any spelling (camelCase, _ , =value)."""
+    flag = word.split("=", 1)[0].lower()
+    return flag.startswith("-") and re.sub(r"[-_]", "", flag) in ("includetools",
+                                                                    "excludetools")
 
 
 def _gemini_add_parse(argv: list[str], list_words: int | None, unknown_as_args: bool
                       ) -> tuple[str, dict] | None:
     """One reading of ``gemini mcp add``'s arguments (after ``mcp add``) -> (name,
     config), or None when it leaves fewer than two positionals. ``list_words``: None, a
-    tool list takes every word up to the next option (yargs' array); a number, it takes
-    at most that many. ``unknown_as_args``: an unknown option is a server arg (Gemini's
-    setting), else a switch on its own."""
+    tool list takes every word up to the next KNOWN option or ``--`` (yargs' array,
+    with unknown options as args; ``--include-tools=a`` goes on taking words too); a
+    number, it takes at most that many. ``unknown_as_args``: an unknown option is a
+    server arg (Gemini's setting), else a switch on its own."""
     positional: list[str] = []
     i = 0
     while i < len(argv):
@@ -257,19 +279,19 @@ def _gemini_add_parse(argv: list[str], list_words: int | None, unknown_as_args: 
             i += 1
             continue
         flag = a.split("=", 1)[0]
-        known = flag in _GEMINI_VALUE_FLAGS or flag in _GEMINI_LIST_FLAGS \
-            or flag in _GEMINI_BOOL_FLAGS
-        if known and "=" in a:  # --type=http, --include-tools=a
+        if flag in _GEMINI_LIST_FLAGS:
             i += 1
-        elif flag in _GEMINI_VALUE_FLAGS:
-            i += 2
-        elif flag in _GEMINI_LIST_FLAGS:
-            i += 1
-            taken = 0
-            while (i < len(argv) and not (argv[i].startswith("-") and len(argv[i]) > 1)
+            taken = 1 if "=" in a else 0
+            while (i < len(argv) and argv[i] != "--" and not _gemini_known_option(argv[i])
                    and (list_words is None or taken < list_words)):
                 i += 1
                 taken += 1
+            continue
+        known = flag in _GEMINI_VALUE_FLAGS or flag in _GEMINI_BOOL_FLAGS
+        if known and "=" in a:  # --type=http, --trust=true
+            i += 1
+        elif flag in _GEMINI_VALUE_FLAGS:
+            i += 2
         elif flag in _GEMINI_BOOL_FLAGS:
             i += 1
             if i < len(argv) and argv[i] in ("true", "false"):
@@ -288,28 +310,48 @@ def _gemini_add_parse(argv: list[str], list_words: int | None, unknown_as_args: 
     return name, {"command": head, "args": args}
 
 
-def _gemini_mcp_add_candidates(command: str) -> tuple[bool, list[tuple[str, dict]], bool]:
-    """Every ``gemini mcp add`` in ``command`` -> (seen, candidates, sure). Each add is
-    read the way Gemini CLI reads it, and also with its tool lists taking 0 to
-    _GEMINI_LIST_WORDS words and with unknown options as switches, so a list that
-    swallows the name, or an option this reader does not know, cannot hide the server
-    that is really added: every reading is checked. ``sure``: each add had exactly one
-    reading."""
-    seen, sure = False, True
+def _gemini_add_words(text: str) -> list[str] | None:
+    """The words of one command after ``mcp add``, up to a shell separator; None when
+    the text can't be split (an unclosed quote)."""
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        words: list[str] = []
+        for w in lex:
+            if w in _SHELL_BREAKS:
+                break
+            words.append(w)
+        return words
+    except ValueError:
+        return None
+
+
+def _gemini_mcp_add_candidates(command: str
+                               ) -> tuple[bool, list[tuple[str, dict]], bool, bool]:
+    """Every ``gemini mcp add`` in ``command`` -> (seen, candidates, sure, must_ask).
+    Each add is read the way Gemini CLI reads it, and also with its tool lists taking 0
+    to _GEMINI_LIST_WORDS words and with unknown options as switches; every reading is
+    checked. ``sure``: each add had exactly one reading. ``must_ask``: the person is
+    asked whatever the readings say, because one cannot be sure they include the server
+    really added: a tool-list option in any spelling (a list's length decides which
+    words are the name and the server), or `gemini` run in a way the plain reader does
+    not know (quoted, $(which gemini), npm exec, node …/dist/index.js)."""
+    seen, sure, must_ask = False, True, False
     out: list[tuple[str, dict]] = []
-    for m in _GEMINI_MCP_ADD.finditer(command):
+    texts = [command[m.end():] for m in _GEMINI_MCP_ADD.finditer(command)]
+    loose = re.sub(r"[\"'\\]", "", command)
+    unusual = [loose[m.end():] for m in _GEMINI_MCP_ADD_LOOSE.finditer(loose)]
+    if len(unusual) > len(texts):  # one the plain reader missed: read it, and ask
+        must_ask = True
+        texts += unusual
+    for text in texts:
         seen = True
-        try:
-            lex = shlex.shlex(command[m.end():], posix=True, punctuation_chars=True)
-            lex.whitespace_split = True
-            words: list[str] = []
-            for w in lex:
-                if w in _SHELL_BREAKS:
-                    break
-                words.append(w)
-        except ValueError:
+        words = _gemini_add_words(text)
+        if words is None:
             sure = False
             continue
+        if any(_is_gemini_list_option(w) for w in words):
+            must_ask = True
         readings: list[tuple[str, dict]] = []
         for list_words in (None, *range(_GEMINI_LIST_WORDS + 1)):
             for unknown in (True, False):
@@ -319,7 +361,7 @@ def _gemini_mcp_add_candidates(command: str) -> tuple[bool, list[tuple[str, dict
         if _gemini_add_parse(words, None, True) is None or len(readings) != 1:
             sure = False
         out.extend(readings)
-    return seen, out, sure
+    return seen, out, sure and not must_ask, must_ask
 
 
 def _server_from_mcp_add(command: str, pattern: re.Pattern = _MCP_ADD,
@@ -1006,6 +1048,7 @@ def _targets_for(payload: dict, pc) -> list[dict]:
     found: list[tuple[str, dict]] = []
     gemini_add = False  # a `gemini mcp add` in this step
     gemini_sure = True  # ... read as exactly one server
+    gemini_ask = False  # ... in a way that is asked whatever the readings say
     if pc._in_codex():
         if tool == "Bash":
             hit = _server_from_codex_mcp_add(_command_text(inp))
@@ -1017,7 +1060,8 @@ def _targets_for(payload: dict, pc) -> list[dict]:
         command = str(inp.get("command") or "")
         hit = _server_from_mcp_add(command, _GROK_MCP_ADD) if pc._in_grok() else None
         if pc._in_gemini():
-            gemini_add, readings, gemini_sure = _gemini_mcp_add_candidates(command)
+            gemini_add, readings, gemini_sure, gemini_ask = (
+                _gemini_mcp_add_candidates(command))
             found.extend(readings)
         hit = hit or _server_from_mcp_add(command)
         if hit:
@@ -1050,10 +1094,11 @@ def _targets_for(payload: dict, pc) -> list[dict]:
         if t and t.get("kind") in ("mcp", "package") and not any(
                 o["name"] == t["name"] and o["id"] == t["id"] for o in out):
             out.append(t)
-    if gemini_add and not out and not gemini_sure:
-        # A `gemini mcp add` that reads as no server, or as several none of which can be
-        # graded: asked, never a silent pass. One clear local server stays silent, as
-        # a local `claude mcp add` does.
+    if gemini_add and (gemini_ask or (not out and not gemini_sure)):
+        # A `gemini mcp add` with a tool list or run an unusual way (asked whatever the
+        # readings say), or one that reads as no server, or as several none of which can
+        # be graded: asked, never a silent pass. The readings found are still checked
+        # and shown. One clear local server stays silent, as a local `claude mcp add`.
         _UNREAD_ADD.append(True)
     return out
 
@@ -3392,8 +3437,9 @@ def main() -> None:
                      + ", ".join(f"'{t['name']}'" for t in targets[SERVER_CAP:]) + ".")
     if unread_add:  # never a silent pass for a `gemini mcp add` it could not read
         needs_decision = True
-        lines.append(f"❔ {UNREAD_ADD}: the `gemini mcp add` in this step did not read as "
-                     "one server, so it was not checked. Check the server first, or run "
+        lines.append(f"❔ {UNREAD_ADD}: the `gemini mcp add` in this step can be read more "
+                     "than one way, or runs gemini in an unusual way, so AgentAvow can't be "
+                     "sure it checked the server it adds. Check the server first, or run "
                      "the command yourself.")
 
     pkg_lines: list[str] = []

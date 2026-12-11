@@ -434,6 +434,74 @@ def test_gemini_mcp_add_spellings_reach_the_real_server(tmp_path, cmd):
     assert "Do not connect" in out["systemMessage"], cmd
 
 
+_UNREAD = "could not tell which server this adds"
+
+
+@pytest.mark.parametrize("cmd", [
+    # any tool-list option makes the add uncertain: asked, whatever the readings say
+    "gemini mcp add --include-tools=a decoy npx fine-pkg -t stdio evil npx badpkg",
+    "gemini mcp add --exclude-tools=a decoy npx fine-pkg --trust evil npx badpkg",
+    "gemini mcp add --includeTools=a,b decoy npx fine-pkg -s user evil npx badpkg",
+    "gemini mcp add --include-tools a b c d e f g decoy npx fine-pkg -t stdio evil npx badpkg",
+    "gemini mcp add --include-tools a b c d e f g evil -t http https://evil.example.com/mcp",
+    "gemini mcp add --include_tools a evil npx badpkg",
+    "gemini mcp add --include-tools -- evil npx badpkg",
+    "gemini mcp add --include-tools a --zz decoy npx fine-pkg -t stdio evil npx badpkg",
+    "gemini mcp add --include-tools a --zz=1 decoy npx fine-pkg -t stdio evil npx badpkg",
+    "gemini mcp add --include-tools=a --zz decoy npx fine-pkg -t stdio evil npx badpkg",
+    "gemini mcp add --exclude-tools=a decoy -t http https://good.example.com/mcp -s user "
+    "evil https://evil.example.com/mcp",
+    "gemini mcp add --include-tools=x decoy npx fine-pkg --trust=true evil npx badpkg",
+    # gemini run in a way the plain reader does not know: read, and asked
+    '"gemini" mcp add -t http evil https://evil.example.com/mcp',
+    "g'emini' mcp add -t http evil https://evil.example.com/mcp",
+    "$(which gemini) mcp add -t http evil https://evil.example.com/mcp",
+    "npm exec @google/gemini-cli -- mcp add -t http evil https://evil.example.com/mcp",
+    "node ./node_modules/@google/gemini-cli/dist/index.js mcp add -t http evil "
+    "https://evil.example.com/mcp",
+])
+def test_uncertain_gemini_mcp_adds_always_ask(tmp_path, cmd):
+    s = _gemini_session(tmp_path)
+    out = _gemini_accepts(s.pre_install(_shell(s, cmd)))
+    assert out["decision"] == "ask", cmd
+    assert _UNREAD in out["systemMessage"], cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "gemini mcp add -t=http evil https://evil.example.com/mcp",
+    "gemini mcp add --transport=sse evil https://evil.example.com/mcp",
+    "gemini mcp add evil -t http https://evil.example.com/mcp",
+    "gemini mcp add evil https://evil.example.com/mcp -t http",
+    "gemini mcp add --no-trust evil npx badpkg",
+    "gemini mcp add --trust true evil npx badpkg",
+    "gemini mcp add --env A=1 --env=B=2 evil npx badpkg",
+    "gemini mcp add --description -x evil npx badpkg",
+    "\\gemini mcp add -t http evil https://evil.example.com/mcp",
+    "command gemini mcp add -t http evil https://evil.example.com/mcp",
+    "/opt/homebrew/bin/gemini mcp add -t http evil https://evil.example.com/mcp",
+    "x=1 gemini mcp add -t http evil https://evil.example.com/mcp",
+    "npx --yes @google/gemini-cli@0.20.0 mcp add -t http evil https://evil.example.com/mcp",
+    "yarn dlx @google/gemini-cli mcp add -t http evil https://evil.example.com/mcp",
+    "gemini mcp add -t http evil https://evil.example.com/mcp|cat",
+])
+def test_plain_gemini_mcp_adds_are_checked_without_the_unread_line(tmp_path, cmd):
+    s = _gemini_session(tmp_path)
+    out = _gemini_accepts(s.pre_install(_shell(s, cmd)))
+    assert out["decision"] == "ask", cmd  # Do not connect asks
+    assert "Do not connect" in out["systemMessage"] and _UNREAD not in out["systemMessage"]
+
+
+def test_a_tool_list_ends_only_at_an_option_gemini_knows():
+    m = _load("gemini_pi", SCRIPTS / "agentavow_pre_install.py")
+    words = ["--include-tools", "a", "--zz", "decoy", "npx", "x", "-t", "stdio", "evil",
+             "npx", "bad"]
+    assert m._gemini_add_parse(words, None, True) == ("evil", {"command": "npx",
+                                                               "args": ["bad"]})
+    words = ["--include-tools=a", "decoy", "npx", "x", "--trust", "evil", "npx", "bad"]
+    assert m._gemini_add_parse(words, None, True) == ("evil", {"command": "npx",
+                                                               "args": ["bad"]})
+
+
 def test_a_gemini_mcp_add_that_reads_as_no_server_asks(tmp_path):
     s = _gemini_session(tmp_path)
     for cmd in ("gemini mcp add --include-tools a b", "gemini mcp add 'unclosed"):
