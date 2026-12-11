@@ -180,7 +180,6 @@ async def bulk_action(
         if (
             target.type != EntityType.AGENT
             or target.is_admin
-            or target.is_admin_viewer
             or target.operator_id is None
             or target.operator_id not in manager_ids
         ):
