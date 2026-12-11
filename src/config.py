@@ -720,6 +720,9 @@ class Settings(BaseSettings):
     # digest_send_hour_utc (and catches up within two days after a missed day).
     digest_enabled: bool = False
     digest_max_items: int = 5
+    # A month with fewer Do not connect tools to name than this is skipped (logged and
+    # written to the audit log), so nobody gets a thin email.
+    digest_min_items: int = 3
     digest_send_day: int = 1
     digest_send_hour_utc: int = 16
     # The footer sign-up (POST /api/v1/digest/subscribe, src/api/digest_router.py):
@@ -792,6 +795,13 @@ class Settings(BaseSettings):
     def _check_digest_max_items(cls, v: int) -> int:
         if not 1 <= v <= 20:
             raise ValueError("must be between 1 and 20")
+        return v
+
+    @field_validator("digest_min_items")
+    @classmethod
+    def _check_digest_min_items(cls, v: int) -> int:
+        if not 0 <= v <= 20:
+            raise ValueError("must be between 0 and 20")
         return v
 
     @field_validator("digest_send_day")

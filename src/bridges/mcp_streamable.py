@@ -888,8 +888,8 @@ async def _with_plugin_tip(content: list) -> list:
 #    that can be watched: a link to its report page with ?watch=1, which opens the Watch
 #    box. At most once per tool per network per day (CONNECTOR_WATCH_LINE_ENABLED).
 # 2. The weekly line: how many new Do not connect finds the public catalog had in the
-#    last 7 days, counting only ones a person confirmed or that need no judgment
-#    (src.jobs.monthly_digest.new_dnc_finds_count, the digest's and Trust Index's rule).
+#    last 7 days: tools first checked then whose final answer reads Do not connect
+#    (src.jobs.monthly_digest.new_dnc_finds_count, the digest's rule).
 #    First answer each week per network; skipped when the count is 0 or not yet known
 #    (CONNECTOR_WEEKLY_LINE_ENABLED). No personal counts: a network can be many people.
 #
