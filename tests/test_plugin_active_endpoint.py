@@ -156,6 +156,7 @@ async def test_owner_machines_are_left_out(redis, monkeypatch):
     ({"version": "0.1.41", "app": "cloud"}, "cloud", "0.1.41"),
     ({"version": "0.1.41", "app": "../../etc"}, "other", "0.1.41"),
     ({"version": "1.0; drop", "app": "sdk"}, "sdk", None),
+    ({"version": "\uff19.0.0", "app": "sdk"}, "sdk", None),
     ({}, "other", None),
     (b"not json", "other", None),
     (b"[1,2]", "other", None),
@@ -184,6 +185,7 @@ async def test_redis_failure_still_answers_200(monkeypatch):
 @pytest.mark.parametrize("override,latest", [
     ("", None), ("0.0.0", "0.0.0"), ("0.2.0", "0.2.0"), (" 0.2.0 ", "0.2.0"),
     ("junk", None), ("0.2", None), ("0.2.0\nx", None),
+    ("\uff19.0.0", None), ("\u0669\u0669.\u0660.\u0660", None),  # non-ASCII digits
 ])
 async def test_latest_can_be_held_back_by_a_setting(redis, monkeypatch, override, latest):
     monkeypatch.setattr("src.config.settings.plugin_latest_version", override)

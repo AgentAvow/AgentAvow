@@ -123,6 +123,29 @@ def test_version_compare_is_numeric(latest, current, newer):
     assert _load().is_newer(latest, current) is newer
 
 
+# Full-width and Arabic-Indic digits match Python's \d; only ASCII 0-9 is a version.
+NON_ASCII = ["\uff19.0.0", "\u0669\u0669.\u0660.\u0660"]
+
+
+@pytest.mark.parametrize("latest", NON_ASCII)
+def test_non_ascii_digits_are_not_versions(latest):
+    mod = _load()
+    assert mod.is_newer(latest, "0.1.45") is False
+    assert mod._version_key(latest) is None
+    assert mod._parse_latest(json.dumps({"latest": latest}).encode()) is None
+    assert mod._parse_latest(json.dumps({"latest": latest}, ensure_ascii=False)
+                             .encode()) is None
+
+
+@pytest.mark.parametrize("latest", NON_ASCII)
+def test_non_ascii_digits_kept_in_the_cache_show_nothing(pc, monkeypatch, capsys, latest):
+    pc.CACHE.parent.mkdir(parents=True, exist_ok=True)
+    pc.CACHE.write_text(json.dumps({pc.META_KEY: {pc.LATEST_KEY: latest,
+                                                  "intro_shown": "0.1.45"}}))
+    out = _run(pc, monkeypatch, capsys)
+    assert "out of date" not in json.dumps(out)
+
+
 @pytest.mark.parametrize("raw,latest", [
     (b'{"latest": "0.1.64"}', "0.1.64"),
     (b"", None),

@@ -240,7 +240,7 @@ PING_PREFIX = "ag:metrics:install:ping:"  # <day> and <day>:<app>
 PING_VERSIONS_PREFIX = "ag:metrics:install:ping_versions:"  # <day> -> {version: installs}
 PING_FIRST_DAY_KEY = "ag:metrics:install:ping_first_day"  # first day any was recorded
 PING_MAX_BODY = 512
-_VERSION = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
+_VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
 
 
 # The newest plugin release (agentavow-trust), named in the active request's answer so an

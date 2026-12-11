@@ -2161,7 +2161,7 @@ LATEST_MAX_BODY = 512
 LATEST_KEY = "latest_version"  # meta: the newest release AgentAvow named
 UPDATE_NUDGE_DAY_KEY = "update_nudged_day"  # meta: the UTC day the line was last shown
 _LATEST: list[str] = []  # set by the active request's thread
-_RELEASE = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
+_RELEASE = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
 
 
 def _parse_latest(raw: object) -> str | None:
@@ -2178,7 +2178,7 @@ def _parse_latest(raw: object) -> str | None:
 
 
 def _version_key(v: object) -> tuple[int, ...] | None:
-    if not isinstance(v, str) or not re.fullmatch(r"\d{1,4}(\.\d{1,4}){0,3}", v):
+    if not isinstance(v, str) or not re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){0,3}", v):
         return None
     parts = [int(x) for x in v.split(".")]
     return tuple(parts + [0] * (4 - len(parts)))
