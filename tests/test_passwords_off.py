@@ -92,7 +92,7 @@ async def test_email_link_still_signs_in_a_former_password_account(client, db):
         r = await client.post("/api/v1/auth/email-link", json={"email": ent.email})
     assert r.status_code == 202
     body = sent.await_args.args[2]
-    start = body.index("/login/link?token=") + len("/login/link?token=")
+    start = body.index("/login/link#token=") + len("/login/link#token=")
     from urllib.parse import unquote
     tok = unquote(body[start:body.index('"', start)])
     r = await client.post("/api/v1/auth/email-link/verify", json={"token": tok})
