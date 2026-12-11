@@ -762,3 +762,23 @@ def test_why_lines_say_what_the_email_is():
         assert "Trust Index" in why and "most relied-upon" in why and "newly Certified" in why
         assert "about unsafe tools, and nothing else" not in why
     assert "Checked a server yourself" not in " ".join(md.PLUGIN_TIPS)
+
+
+def test_footer_does_not_repeat_what_the_email_is():
+    """The why line already says what the email is; the footer is only the links
+    (Kenne, 12-11)."""
+    for first in (True, False):
+        for account in (True, False):
+            _, html = md.render_digest_email(CONTENT, unsubscribe_url="u", first=first,
+                                             account=account)
+            assert "The monthly Trust Index email from AgentAvow" not in html
+            assert html.count("relied-upon ones and newly Certified tools") == (1 if first else 0)
+            assert ">Turn off this email</a> (no sign-in)</p>" in html or (
+                account and ">Turn off this email</a> (no sign-in) &middot; " in html)
+            assert ("Email settings</a>" in html) is account
+
+
+def test_tips_say_the_plugin_checks_automatically():
+    tips = " ".join(md.PLUGIN_TIPS)
+    assert "only that server, is allowed" not in tips
+    assert "checks MCP servers before they're added" in tips
