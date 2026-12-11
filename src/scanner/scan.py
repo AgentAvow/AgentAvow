@@ -10163,6 +10163,8 @@ def _own_advisory_findings(name: str, version: str | None, advisories: list[dict
             continue
         fixed = a.get("fixed_in")
         ids = ", ".join([a.get("id") or ""] + list(a.get("aliases") or [])[:2]).strip(", ")
+        ranges = a.get("affected_ranges") or []
+        affected = f" · affected {ranges[0]}" if ranges else ""
         out.append(Finding(
             category="known_vulnerability",
             name=("Published advisory affects this version: "
@@ -10170,7 +10172,7 @@ def _own_advisory_findings(name: str, version: str | None, advisories: list[dict
             severity=a.get("severity") or "medium",
             file_path=a.get("source") or "registry advisory",
             line_number=0,
-            snippet=f"{name}@{version}: {ids}"[:300],
+            snippet=f"{name}@{version}: {ids}{affected}"[:300],
             remediation=(f"Upgrade to {fixed} or later, which fixes this advisory." if fixed
                          else "No fixed release is listed; avoid this package or isolate it."),
         ))

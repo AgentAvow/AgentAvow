@@ -2283,7 +2283,9 @@ def _scan_struct(
         "advisories_affecting_version": [
             {"id": a.get("id"), "aliases": _advisory_aliases(a),
              "severity": a.get("severity"), "cvss": _advisory_cvss(a),
-             "fixed_in": a.get("fixed_in"), "summary": (a.get("summary") or "")[:160]}
+             "fixed_in": a.get("fixed_in"),
+             "affected_ranges": list(a.get("affected_ranges") or [])[:3],
+             "summary": (a.get("summary") or "")[:160]}
             for a in (data.get("advisories") or []) if a.get("affects_scanned_version")
         ][:10],
         # What the sandbox observed (None until the first run completes; see `pending`).

@@ -12,7 +12,7 @@ import { rp } from '../basePath'
  */
 
 type Capability = { capability?: string; label?: string; count?: number; files?: string[] }
-type Advisory = { id?: string; aliases?: string[]; summary?: string; severity?: string; fixed_in?: string | null; last_affected?: string | null; affects_scanned_version?: boolean }
+type Advisory = { id?: string; aliases?: string[]; summary?: string; severity?: string; fixed_in?: string | null; last_affected?: string | null; affected_ranges?: string[]; affects_scanned_version?: boolean }
 type ScanLike = {
   repo?: string
   jws?: string
@@ -112,6 +112,21 @@ function clearedBy(a: Advisory): string {
   return "doesn't affect this version"
 }
 
+/** The mono line under an advisory: ids, then the versions it affects (">=0.8.0,
+ * <0.13.3", "all versions"), then the fix, on open and cleared rows alike. A range
+ * already says how far it reaches, so "affected up to X" is not repeated after it. */
+function advisoryMeta(a: Advisory): string {
+  const ranges = (a.affected_ranges ?? []).filter(Boolean)
+  const parts = [`${a.id ?? ''}${a.aliases?.length ? ` · ${a.aliases.join(', ')}` : ''}`]
+  if (ranges.length) parts.push(`affected ${ranges.join('; ')}`)
+  if (a.affects_scanned_version) {
+    if (a.fixed_in) parts.push(`fixed in ${a.fixed_in}`)
+  } else if (!(ranges.length && !a.fixed_in && a.last_affected)) {
+    parts.push(clearedBy(a))
+  }
+  return parts.join(' · ')
+}
+
 /** The target's own published advisories (OSV/GHSA for this package), split into the
  * ones that hit the scanned version and the ones that do not (fixed in it, or never
  * covering it). */
@@ -128,7 +143,7 @@ export function AdvisoriesPanel({ scan: raw }: { scan: unknown }) {
       <div className="min-w-0">
         <div className="text-text">{a.summary || a.id}</div>
         <div className="font-mono text-[11px] text-text-muted break-all">
-          {a.id}{a.aliases?.length ? ` · ${a.aliases.join(', ')}` : ''}{a.affects_scanned_version ? (a.fixed_in ? ` · fixed in ${a.fixed_in}` : '') : ` · ${clearedBy(a)}`}
+          {advisoryMeta(a)}
         </div>
       </div>
     </li>
