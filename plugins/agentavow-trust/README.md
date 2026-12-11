@@ -222,9 +222,15 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   something else, and a different folder that happens to be named AgentAvow, such as
   a checkout of this repo or the plugin's own install folder. Since 0.1.61 a `~`
   inside a folder name (like macOS iCloud's `com~apple~CloudDocs`) no longer counts
-  as your home folder. The plugin's own slash commands written inside a shell command
-  (in a script or note Claude writes through the shell) can still ask, because a shell
-  can turn that text into a path; the slash command itself, typed in Claude Code,
+  as your home folder. Since 0.1.65 a folder named AgentAvow somewhere else (an iCloud
+  folder, `r/AgentAvow` in a note) is judged by where it really is, including after a
+  `cd` to a plain folder and inside a program's text, and a plugin slash command such
+  as `/agentavow:link` in a note written with `echo`, `printf` or a quoted `cat` / `tee`
+  here-document no longer asks when the rest of the command only moves between folders
+  or reads and prints. It still asks for `~/.cache/AgentAvow` in any letter case, for a
+  folder named AgentAvow that is a link into AgentAvow's folder, after a `cd` it can't
+  follow, and for a slash command anywhere else in a shell command (a shell or program
+  can turn that text into a path). The slash command itself, typed in Claude Code,
   never asks.
 
 Settings, all optional, read from the environment and never sent anywhere:
@@ -257,7 +263,7 @@ start a new session or run `/reload-plugins`. Steps from
 [Claude Code's docs](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
 
 Since 0.1.64, an install that is behind says so once a day at session start, for
-example: "AgentAvow 0.1.45 is out of date (latest 0.1.64). Run claude plugin update
+example: "AgentAvow 0.1.45 is out of date (latest 0.1.65). Run claude plugin update
 agentavow-trust@agentavow in a terminal, or turn on auto-update in /plugin →
 Marketplaces → agentavow." It learns the latest version from the answer to the
 once-a-day active request (see below), so `AGENTAVOW_ANON_ID=off` turns it off too.
@@ -382,14 +388,14 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.64", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.65", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
 answers from its cache and sends nothing else. The day it was sent is kept in the
 hook's cache file so it never goes twice in a day; it waits at most 2 seconds, runs
 beside the check, prints nothing, and a failure is simply skipped. `AGENTAVOW_ANON_ID=off`
-turns it off too. Its answer is the same for everyone, `{"latest": "0.1.64"}`: the newest
+turns it off too. Its answer is the same for everyone, `{"latest": "0.1.65"}`: the newest
 plugin version, kept in the cache file so the hook can say when your copy is behind.
 
 **It does not send:**
