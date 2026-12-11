@@ -872,14 +872,15 @@ function MetricsBody() {
         // so, and list it last so the real surfaces read first.
         const surfaceLabels: Record<string, string> = {
           claude: 'Claude Directory', chatgpt: 'ChatGPT', 'claude-code': 'Claude Code',
-          cursor: 'Cursor', vscode: 'VS Code', codex: 'Codex', other: 'Crawlers / unknown',
+          cursor: 'Cursor', vscode: 'VS Code', codex: 'Codex', grok: 'Grok Build',
+          gemini: 'Gemini CLI', other: 'Crawlers / unknown',
         }
         const rowsBySurface = Object.entries(bySurface)
           .map(([k, d]) => ({ s: k, label: surfaceLabels[k] || k, ...d, calls: d.calls ?? 0 }))
           .sort((a, b) => (a.s === 'other' ? 1 : b.s === 'other' ? -1 : b.calls - a.calls))
         const anySurface = rowsBySurface.some((r) => r.calls > 0)
         return (
-          <Section title="MCP connector — usage by surface" scope={scope.label} note={`Use of the remote MCP server at agentavow.com/mcp from every place it's installed (Claude Directory, ChatGPT, the Claude Code plugin, Cursor, VS Code, Codex). The surface comes from the request's User-Agent and the rows add up to the total. Every surface is listed, so a zero means that channel has sent nothing yet. 'Crawlers / unknown' is MCP directory crawlers and uptime monitors, not users. The three answers are counted from ${COUNTED_FROM.answers}.`}>
+          <Section title="MCP connector — usage by surface" scope={scope.label} note={`Use of the remote MCP server at agentavow.com/mcp from every place it's installed (Claude Directory, ChatGPT, the Claude Code plugin, Cursor, VS Code, Codex, Grok Build, Gemini CLI). The surface comes from the request's User-Agent and the rows add up to the total. Every surface is listed, so a zero means that channel has sent nothing yet. 'Crawlers / unknown' is MCP directory crawlers and uptime monitors, not users. The three answers are counted from ${COUNTED_FROM.answers}.`}>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <Stat label="Total calls" value={fmt(calls)} sub={`${fmt(ok)} ok · ${pctOf(err, calls)} errors`} />
               <Stat label="Errors" value={fmt(err)} sub={`${fmt(mcp.failures_window ?? 0)} failures, the rest "can't answer that"`} />

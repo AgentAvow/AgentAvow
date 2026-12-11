@@ -586,12 +586,29 @@ def _is_via_plugin(query_string: bytes | str | None) -> bool:
 # "codex" before "chatgpt" (a Codex client may also name OpenAI). The Codex needle is
 # unconfirmed against prod logs (2026-11-11): if Codex sends no "codex" in its
 # User-Agent its calls stay in "chatgpt" or "other", as before.
+#
+# Where the strings come from (checked 2026-12-11):
+# - VS Code sends "Visual Studio Code/<version>" (product.nameLong/version;
+#   microsoft/vscode src/vs/workbench/api/common/extHostMcp.ts, _fetch). Insiders is
+#   "Visual Studio Code - Insiders/<version>".
+# - Cursor is closed source. As a VS Code fork its nameLong is "Cursor", and forum
+#   captures show "Cursor/<version> (<os> <arch>)"; some builds send plain "node".
+# - Grok Build sends "grok-cli/<version>" on every MCP data-plane request
+#   (xai-org/grok-build crates/codegen/xai-grok-mcp/src/servers.rs, DEFAULT_USER_AGENT;
+#   user guide 07-mcp-servers.md; changelog 1.0.9).
+# - Gemini CLI sets no User-Agent on MCP requests (google-gemini/gemini-cli
+#   packages/core/src/tools/mcp-client.ts passes only the configured headers), so it
+#   arrives as Node's default "node" and stays "other". "gemini-cli" matches only a
+#   caller that sends it on purpose, e.g. our Gemini extension through its
+#   mcpServers.headers. No matcher for Windsurf: no source for its string.
 _SURFACE_MATCHERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("codex", ("codex",)),
     ("chatgpt", ("openai", "chatgpt")),
     ("claude-code", ("claude-code", "claude code", "claudecode")),
     ("cursor", ("cursor",)),
     ("vscode", ("vscode", "visual studio code")),
+    ("grok", ("grok-cli",)),
+    ("gemini", ("gemini-cli",)),
     ("claude", ("claude", "anthropic")),
 )
 
@@ -879,11 +896,13 @@ async def _with_plugin_tip(content: list) -> list:
 
 
 # Two more lines after a scan answer, for Claude (Claude Code, claude.ai, Claude desktop:
-# surfaces 'claude-code' and 'claude') and Codex callers only. ChatGPT gets the watch
-# line alone, and only with CONNECTOR_WATCH_LINE_CHATGPT on (default off; OpenAI's rules
-# check is docs/internal/chatgpt-watch-cta-rules-2026-12-11.md). Every other or unknown
-# client never reaches Redis and gets its content back unchanged. Text content only:
-# structuredContent and the tool list are never touched.
+# surfaces 'claude-code' and 'claude'), Codex, Cursor, VS Code, Grok Build and Gemini CLI
+# callers only. ChatGPT gets the watch line alone, and only with
+# CONNECTOR_WATCH_LINE_CHATGPT on (default off; OpenAI's rules check is
+# docs/internal/chatgpt-watch-cta-rules-2026-12-11.md). Every other or unknown client
+# never reaches Redis and gets its content back unchanged. Both lines name no client and
+# no plugin feature, so the same text suits every client; only utm_content differs. Text
+# content only: structuredContent and the tool list are never touched.
 #
 # 1. The watch line, on Review before you connect and Do not connect answers for a tool
 #    that can be watched: a link to its report page with ?watch=1, which opens the Watch
@@ -902,7 +921,15 @@ async def _with_plugin_tip(content: list) -> list:
 # then the plugin tip or the weekly line, each after a blank line.
 #
 # "Network" is the salted client-IP hash the plugin tip uses (_plugin_tip_machine_key).
-_CONNECTOR_LINE_CLIENTS = {"claude-code": "claude", "claude": "claude", "codex": "codex"}
+_CONNECTOR_LINE_CLIENTS = {"claude-code": "claude", "claude": "claude", "codex": "codex",
+                           "cursor": "cursor", "vscode": "vscode", "gemini": "gemini",
+                           "grok": "grok"}
+# Of those, the surfaces whose host renders MCP Apps cards (Claude; Cursor since 2.6; VS
+# Code since 1.109), mapped to the card button's utm_source fallback. Codex keeps the
+# "claude" fallback it had, so its card bytes do not move. Gemini CLI and Grok Build are
+# terminals: no card, so no button.
+_CARD_WATCH_CLIENTS = {"claude-code": "claude", "claude": "claude", "codex": "claude",
+                       "cursor": "cursor", "vscode": "vscode"}
 # Surfaces POST /watches accepts (src/api/watch_router.py), as _scan_struct names them.
 _WATCHABLE_TARGET_TYPES = frozenset({"github", "npm", "pypi", "docker", "mcp"})
 WATCH_LINE_LEAD = "Get an email if this tool changes or its answer moves: Watch it \u2192 "
@@ -933,14 +960,15 @@ def weekly_line(n: int) -> str:
 
 
 def _connector_line_client() -> str | None:
-    """'claude' or 'codex' for a caller that may get the lines, else None."""
+    """The utm_content label ('claude', 'codex', 'cursor', 'vscode', 'gemini', 'grok')
+    for a caller that may get the lines, else None."""
     if _HEALTH_PROBE.get():
         return None
     return _CONNECTOR_LINE_CLIENTS.get(_SURFACE.get())
 
 
 def _watch_line_client() -> str | None:
-    """The client for the watch line: Claude and Codex as above, and ChatGPT only when
+    """The client for the watch line: the clients above, and ChatGPT only when
     CONNECTOR_WATCH_LINE_CHATGPT is on (default off; the owner switches it on after his
     look at the published app). The weekly line and the plugin tip never go to ChatGPT."""
     client = _connector_line_client()
@@ -2748,18 +2776,20 @@ def _watch_on_chatgpt() -> bool:
 async def _read_resource(uri: object) -> list[ReadResourceContents]:
     version = _CARD_VERSION_BY_URI.get(str(uri).rstrip("/"))
     if version is not None:
-        # The watch button goes only to callers positively identified as Claude or Codex
-        # (_CONNECTOR_LINE_CLIENTS: claude-code, claude, codex), and to ChatGPT once
-        # CONNECTOR_WATCH_LINE_CHATGPT is on. Every other caller (unknown, empty UA,
-        # bots, OpenAI's prober, ChatGPT with the setting off) gets the card without it:
-        # the exact bytes of v14 before the button.
+        # The watch button goes only to callers positively identified as a host that
+        # renders the card (_CARD_WATCH_CLIENTS: Claude, Codex, Cursor, VS Code), and to
+        # ChatGPT once CONNECTOR_WATCH_LINE_CHATGPT is on. Every other caller (unknown,
+        # empty UA, bots, OpenAI's prober, Gemini CLI, Grok Build, ChatGPT with the
+        # setting off) gets the card without it: the exact bytes of v14 before the
+        # button.
         on_chatgpt = _watch_on_chatgpt()
         surface = _SURFACE.get()
-        watch = surface in _CONNECTOR_LINE_CLIENTS or (surface == "chatgpt" and on_chatgpt)
+        fallback = _CARD_WATCH_CLIENTS.get(surface)
+        watch = fallback is not None or (surface == "chatgpt" and on_chatgpt)
         return [ReadResourceContents(
             content=trust_card_html(HEADLINE_FOLLOWS_DECISION, card_version=version,
                                     watch_on_chatgpt=on_chatgpt,
-                                    watch=watch),
+                                    watch=watch, watch_client=fallback or "claude"),
             mime_type=_CARD_MIME, meta=_CARD_CONTENTS_META)]
     return []
 
@@ -2881,7 +2911,7 @@ async def _call_tool(
         return types.CallToolResult(content=out, isError=True)
     content, struct = out
     # A scan answer (never an error): the watch line, the once-a-week plugin tip or the
-    # weekly line, Claude and Codex only (_with_connector_lines).
+    # weekly line, identified clients only (_with_connector_lines).
     content = await _with_connector_lines(content, struct)
     try:
         jsonschema.validate(instance=struct, schema=_SCAN_OUTPUT_SCHEMA)

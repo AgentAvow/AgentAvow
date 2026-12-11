@@ -48,6 +48,10 @@ AGENT = [
     "claude-code/2.1.286 (claude-vscode, agent-sdk/0.3.286)",
     "claude-code/2.1.285 (sdk-cli)",
     "claude-code/2.1.287 (cli)",
+    "grok-cli/1.0.9",  # Grok Build's MCP client
+    "gemini-cli/0.20.0",  # Gemini CLI, when a caller sends it
+    "Visual Studio Code/1.107.1",
+    "Cursor/2.4.28 (darwin arm64)",
     "claude-code/2.1.286 (local-agent, agent-sdk/0.3.286)",
     "claude-code/2.1.280 (sdk-ts, agent-sdk/0.3.280)",
     "openai-mcp/1.0.0",
