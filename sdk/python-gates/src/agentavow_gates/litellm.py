@@ -246,7 +246,7 @@ class AgentAvowGuardrail(_Base):
             logger.warning("AgentAvow guardrail: %s", w)
         if decision.allow:
             return data
-        if self.on_fail == "warn":
+        if self.on_fail == "warn" and decision.outcome != "bad_endpoint":
             logger.warning("AgentAvow guardrail (warn only): %s", decision.reason)
             return data
         raise _blocked(decision.reason)

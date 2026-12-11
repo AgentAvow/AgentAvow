@@ -185,15 +185,23 @@ unreachable, pass `fail_closed=False` and handle the warning (`on_warn=`).
   with the server's public coordinate. No account, no key, no tool arguments, no prompts.
 - An MCP endpoint is cut to scheme, host and path before it is sent. A `user:pass@`, the
   query string, the fragment and any `;params` on the path are dropped.
+- The path is percent-decoded once first, so an encoded `;`, `?` or `#` is cut as well.
 - If the path itself looks like a key, the gate sends nothing and treats the server as
-  unanswered, so `fail_closed` decides. Key-like means a UUID, a prefixed key (`sk-`, `sk_`,
-  `xoxb-` and the other Slack prefixes, `ghp_`, `github_pat_`, `AKIA`), or a long run of
-  letters and digits, including one split up by `-` or `_`.
-- A URL the gate can't read safely (a backslash, a malformed port or IPv6 host, no host)
-  is never sent, and the call is always refused, whatever `fail_closed` says.
+  unanswered, so `fail_closed` decides. Key-like means:
+  - a UUID;
+  - a prefixed key: `sk-` or `sk_` with 20+ characters including a digit, `xoxb-` and the
+    other Slack prefixes, `ghp_`, `github_pat_`, `hf_`, `AKIA`;
+  - a JWT;
+  - a `key=…`, `token=…` or `secret=…` style segment;
+  - anything still percent-encoded after one decode;
+  - a long run of letters and digits, including one split up by `-` or `_`.
+- A URL the gate can't read safely is never sent, and the call is always refused, whatever
+  `fail_closed` or `on_fail` says (`warn` and `confirm` don't let it run). That covers a
+  backslash, a malformed port or IPv6 host, no host, and a host label that looks like a key.
 - Reasons, confirmation payloads, LangGraph interrupts and `GateDecision.as_dict()` name
   the server in that same cut-down form.
-- No header you pass is sent to AgentAvow: only the gate's own `User-Agent` and `Accept`.
+- No header you pass is sent to AgentAvow except `Accept`. A `User-Agent` you pass is
+  dropped, whatever its case, so the gate's own always stands.
 - For the drift check the gate may call the MCP server's own `tools/list`, with your
   `server_headers` for that server only. Redirects are not followed there, and are followed
   to `https://` only on AgentAvow lookups.

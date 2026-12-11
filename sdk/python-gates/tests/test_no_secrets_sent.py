@@ -48,6 +48,16 @@ class Recorder:
     ("https://u:p@[2001:DB8::1]/mcp", "https://[2001:db8::1]/mcp"),
     ("https://mcp.example.com/mcp-server-2025-06-18/mcp",
      "https://mcp.example.com/mcp-server-2025-06-18/mcp"),
+    # names that only start like a key
+    ("https://mcp.example.com/sk-learn-mcp", "https://mcp.example.com/sk-learn-mcp"),
+    ("https://mcp.example.com/mcp/sk-tools-server", "https://mcp.example.com/mcp/sk-tools-server"),
+    ("https://mcp.example.com/monkey/mcp", "https://mcp.example.com/monkey/mcp"),
+    ("https://mcp.example.com/v1/auth/mcp", "https://mcp.example.com/v1/auth/mcp"),
+    # an encoded ; ? or # is cut like a plain one
+    ("https://mcp.example.com/mcp%3Fapi_key%3Ds3cret", "https://mcp.example.com/mcp"),
+    ("https://mcp.example.com/mcp%23frag", "https://mcp.example.com/mcp"),
+    ("https://mcp.example.com/mcp%3Bjsessionid%3Dx", "https://mcp.example.com/mcp"),
+    ("https://mcp.example.com/my%20server/mcp", "https://mcp.example.com/my%20server/mcp"),
 ])
 def test_public_endpoint_drops_userinfo_query_and_fragment(url, expected):
     assert tg.public_endpoint(url) == expected
@@ -57,8 +67,15 @@ def test_public_endpoint_drops_userinfo_query_and_fragment(url, expected):
     "https://mcp.example.com/u/123e4567-e89b-12d3-a456-426614174000/mcp",
     "https://mcp.example.com/" + "a" * 40 + "/mcp",
     "https://mcp.example.com/k/abcd1234efgh5678/mcp",
-    "https://mcp.example.com/s/sk_live_abcdefgh12/mcp",
-    "https://mcp.example.com/s/sk-proj-abcdefgh/mcp",
+    "https://mcp.example.com/s/sk_live_abcdefgh12ijklmnop/mcp",
+    "https://mcp.example.com/s/sk-proj-Ab3dEfGhIjKlMnOpQrSt/mcp",
+    "https://mcp.example.com/m/hf_AbCdEfGhIjKlMnOpQrStUv/mcp",
+    "https://mcp.example.com/t/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl/mcp",
+    "https://mcp.example.com/key=abc/mcp",
+    "https://mcp.example.com/x/api_key=abc/mcp",
+    "https://mcp.example.com/x/token=abc/mcp",
+    "https://mcp.example.com/x/client-secret=abc/mcp",
+    "https://mcp.example.com/x/%252Fhidden/mcp",       # double encoding
     "https://mcp.example.com/hooks/xoxb-12345678-abcd/mcp",
     "https://mcp.example.com/gh/ghp_abcdefghijkl/mcp",
     "https://mcp.example.com/gh/github_pat_11ABCDEFG/mcp",
@@ -106,7 +123,13 @@ def test_no_caller_header_goes_to_agentavow():
     for name in ("authorization", "cookie", "x-api-key", "x-session-token", "x-trace"):
         assert name not in h
     assert h["user-agent"].startswith("agentavow-tool-gate/")
-    assert tg.safe_api_headers({"X-Anything": "v", "user-agent": "u"}) == {"user-agent": "u"}
+    assert tg.safe_api_headers({"X-Anything": "v", "user-agent": "u", "ACCEPT": "a"}) == {
+        "Accept": "a"}
+    for ua in ("User-Agent", "user-agent", "USER-AGENT"):
+        net = Recorder()
+        tg.ToolGate(base_url=API, transport=net.transport, headers={ua: "mine"}).check(
+            "t", "owner/repo")
+        assert net.calls[0].headers.get_list("user-agent") == [tg._user_agent()]
 
 
 def test_only_get_requests_go_to_agentavow():
@@ -145,6 +168,8 @@ BAD_URLS = [
     "https://[::1/mcp",                           # broken IPv6 host
     "https://evil.example\\@mcp.example.com/mcp",  # backslash in the authority
     "https:///mcp",                               # no host
+    "https://sk-live-Ab3dEfGhIjKlMnOpQrSt1.example.com/mcp",          # key in a subdomain
+    "https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp",
 ]
 
 
@@ -165,15 +190,39 @@ def test_an_unreadable_url_is_never_sent_and_always_fails(url):
         assert (d.allow, d.outcome) == (False, "bad_endpoint")
 
 
+@pytest.mark.parametrize("on_fail", ["block", "warn", "confirm"])
 @pytest.mark.parametrize("url", BAD_URLS + ["ftp://mcp.example.com/mcp"])
-def test_the_claude_server_check_refuses_an_unreadable_url_without_raising(url):
+def test_the_claude_server_check_refuses_an_unreadable_url_without_raising(url, on_fail):
     from agentavow_gates.claude_agent_sdk import AgentAvowClaudeGate
 
     net = Recorder()
-    gate = AgentAvowClaudeGate(base_url=API, transport=net.transport, on_warn=lambda m: None)
+    gate = AgentAvowClaudeGate(base_url=API, transport=net.transport, on_warn=lambda m: None,
+                               on_fail=on_fail, confirm=(lambda d: True))
     allowed = asyncio.run(gate.check_mcp_servers({"srv": {"type": "http", "url": url}}))
     assert allowed == {} and net.calls == []
     assert not gate.server_decisions["srv"].allow
+
+
+@pytest.mark.parametrize("on_fail", ["warn", "confirm"])
+def test_a_bad_endpoint_is_refused_per_call_whatever_on_fail_says(on_fail):
+    from agentavow_gates import litellm as g
+    from agentavow_gates.claude_agent_sdk import AgentAvowClaudeGate
+
+    url = BAD_URLS[0]
+    gate = AgentAvowClaudeGate(base_url=API, transport=Recorder().transport,
+                               on_warn=lambda m: None, on_fail=on_fail,
+                               confirm=(lambda d: True), servers={"srv": url})
+    out = asyncio.run(gate.pre_tool_use({"tool_name": "mcp__srv__t"}))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    core = tg.ToolGate(base_url=API, transport=Recorder().transport, on_fail=on_fail,
+                       confirm=lambda d: True, on_warn=lambda m: None)
+    assert core.action(core.check("t", url)) == "block"
+    if on_fail == "warn":
+        guard = g.AgentAvowGuardrail(base_url=API, transport=Recorder().transport,
+                                     servers={"srv": url}, on_fail="warn")
+        data = {"mcp_tool_name": "t", "mcp_server_name": "srv", "mcp_arguments": {}}
+        with pytest.raises(Exception):
+            asyncio.run(guard.async_pre_call_hook(None, None, data, "call_mcp_tool"))
 
 
 # ── a response with no answer ─────────────────────────────────────────────────

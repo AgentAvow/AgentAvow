@@ -180,9 +180,8 @@ class AgentAvowClaudeGate:
                 d = evaluate(f"server {name}", coord, Grade(
                     server=coord, error="unrecognized server URL", bad_endpoint=True))
                 self.server_decisions[name] = d
-                if self._action(d) != "block":
-                    allowed[name] = config
-                continue
+                logger.info("AgentAvow refused MCP server %r: %s", name, d.reason)
+                continue  # never allowed, whatever on_fail says
             headers = config.get("headers") if isinstance(config, dict) else None
             if isinstance(headers, dict) and headers:
                 self.gate.server_headers.setdefault(coord, headers)
@@ -192,7 +191,7 @@ class AgentAvowClaudeGate:
                          fail_on=self.gate.fail_on)
             d.warnings = [w for w in d.warnings if not w.startswith("no served definition")]
             self.server_decisions[name] = d
-            action = self._action(d)
+            action = self._action(d)  # a bad_endpoint is always "block"
             if action == "block":
                 logger.info("AgentAvow refused MCP server %r (%s): %s", name, display_server(coord),
                             d.reason)

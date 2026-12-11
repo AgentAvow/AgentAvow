@@ -82,6 +82,8 @@ The Python gates for LangChain, Google ADK, the Claude Agent SDK, the OpenAI Age
 pip install "agentavow-gates[langchain]"   # or [google-adk], [claude-agent-sdk], [openai-agents], [litellm]
 ```
 
+Or install from a checkout of the repository: `pip install ./sdk/python-gates` (add the extra the same way, `"./sdk/python-gates[langchain]"`).
+
 It needs only `httpx` on top of your framework and talks to the free public API. An MCP endpoint is cut to scheme, host and path before it is sent, so a key in the query string is never sent to AgentAvow. When AgentAvow can't answer, the gates refuse the call by default (`fail_closed=False` lets it run with a warning).
 
 ### LangChain

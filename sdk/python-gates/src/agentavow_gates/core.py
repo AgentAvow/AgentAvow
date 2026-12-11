@@ -16,8 +16,9 @@ look up the server's signed answer on AgentAvow's free public API and decide:
 * A response with no answer (no ``decision``) fails whenever ``fail_on`` is not
   ``"none"`` (outcome ``no_decision``, with a warning): the gate never guesses one.
 * An MCP endpoint the gate cannot read safely (a backslash, a malformed port or IPv6
-  host) is never sent and always fails (outcome ``bad_endpoint``), whatever
-  ``fail_closed`` says; ``on_fail`` still decides what the fail does.
+  host, or a host label that looks like a key) is never sent and always refused
+  (outcome ``bad_endpoint``), whatever ``fail_closed`` or ``on_fail`` say: ``warn``
+  and ``confirm`` do not let it run, and ``raise`` raises.
 
 Every message leads with the tool's answer ("Safe to connect", "Review before you
 connect" or "Do not connect") and its one reason, read from the API's
@@ -33,9 +34,10 @@ coordinate. An MCP endpoint is reduced to scheme, host and path first: a
 ``user:pass@``, the query string and the fragment are never sent, and an endpoint
 whose path looks like a key is not sent at all (the gate treats it as an API
 error, so ``fail_closed`` decides). An endpoint the gate cannot read safely is not
-sent either, and the call is refused. No caller-supplied header is sent to AgentAvow:
-only the gate's own User-Agent and Accept. For the drift check the gate may also call
-the MCP server's own ``tools/list``; ``server_headers`` go only to that server.
+sent either, and the call is refused. No caller-supplied header except ``Accept`` is
+sent to AgentAvow; the gate's own User-Agent always stands. For the drift check the
+gate may also call the MCP server's own ``tools/list``; ``server_headers`` go only to
+that server.
 
 The only dependency is ``httpx``. The per-tool digest is derived exactly as the
 attestation signs it (``docs/standards/tool-manifest-digest-vectors-v1`` in the
@@ -252,17 +254,31 @@ class UnparseableURLError(ValueError):
 
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
-# Well-known key shapes: Stripe / OpenAI / Anthropic style sk- and sk_, Slack xox?-,
-# GitHub ghp_ / gho_ / ghs_ / ghu_ / ghr_ / github_pat_, AWS access key ids.
+# Well-known key shapes: Stripe / OpenAI / Anthropic style sk- and sk_ (20+ characters
+# after the prefix, at least one a digit, so names like sk-learn pass), Slack xox?-,
+# GitHub ghp_ / gho_ / ghs_ / ghu_ / ghr_ / github_pat_, Hugging Face hf_, AWS access
+# key ids, and JWTs (three base64url parts, the first a JSON object: eyJ...).
 _PREFIXED_KEY_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:sk[-_]|xox[abpr]-|gh[posur]_|github_pat_)[A-Za-z0-9_-]{8,}"
+    r"(?:^|[^A-Za-z0-9])(?:"
+    r"sk[-_](?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}"
+    r"|(?:xox[abpr]-|gh[posur]_|github_pat_)[A-Za-z0-9_-]{8,}"
+    r"|hf_[A-Za-z0-9]{20,}"
+    r"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"
     r"|AKIA[0-9A-Z]{12,}")
+# A segment that names its own secret: key=..., api_key=..., token=..., secret=...
+_NAMED_SECRET_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]*[-_])?"
+    r"(?:key|apikey|token|secret|password|passwd|pwd|auth|sig|signature|credential)s?"
+    r"\s*=\s*[^/]+", re.I)
+# Still percent-encoded after one decode: double encoding, which hides what's there.
+_STILL_ENCODED_RE = re.compile(r"%[0-9A-Fa-f]{2}")
 _JOINED_RUN_RE = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+")
 
 
 def _looks_like_key(segment: str) -> bool:
-    """A path segment that reads as a credential rather than a name."""
-    if _UUID_RE.search(segment) or _PREFIXED_KEY_RE.search(segment):
+    """A path segment (or host label) that reads as a credential rather than a name."""
+    if (_UUID_RE.search(segment) or _PREFIXED_KEY_RE.search(segment)
+            or _NAMED_SECRET_RE.search(segment) or _STILL_ENCODED_RE.search(segment)):
         return True
     for run in re.split(r"[-_.~]", segment):
         if len(run) >= 32 and run.isalnum():
@@ -283,14 +299,20 @@ def public_endpoint(url: str) -> str:
     lowercased host[:port] (an IPv6 host in brackets) and path.
 
     A ``user:pass@``, the query string, the fragment and any ``;params`` on the path
-    are dropped (they are not part of which server it is). A path segment that looks
-    like a key (a UUID; a prefixed key such as ``sk-``, ``sk_``, ``xoxb-``, ``ghp_``,
-    ``github_pat_`` or ``AKIA``; a 32+ character alphanumeric run; a 16+ character run
-    mixing letters with three or more digits; or a long run of letters and digits joined
-    by ``-`` or ``_``) cannot be dropped without changing the server, so
-    :class:`CredentialedURLError` is raised and nothing is sent. A URL that cannot be
-    read safely (a backslash, a malformed port or IPv6 host, no host) raises
-    :class:`UnparseableURLError`.
+    are dropped (they are not part of which server it is). The path is percent-decoded
+    once before that cut, so an encoded ``;``, ``?`` or ``#`` is cut too.
+
+    A path segment that looks like a key cannot be dropped without changing the
+    server, so :class:`CredentialedURLError` is raised and nothing is sent. Key-like
+    means: a UUID; a prefixed key (``sk-``/``sk_`` with 20+ characters including a
+    digit, ``xoxb-`` and the other Slack prefixes, ``ghp_``, ``github_pat_``, ``hf_``,
+    ``AKIA``); a JWT (``eyJ…`` in three dot-separated parts); a ``key=…``, ``token=…``
+    or ``secret=…`` style segment; anything still percent-encoded after one decode; a
+    32+ character alphanumeric run; a 16+ character run mixing letters with three or
+    more digits; or a long run of letters and digits joined by ``-`` or ``_``.
+
+    A URL that cannot be read safely raises :class:`UnparseableURLError`: a backslash,
+    a malformed port or IPv6 host, no host, or a host label that looks like a key.
     """
     if "\\" in url:
         raise UnparseableURLError("endpoint contains a backslash; not sent")
@@ -307,22 +329,30 @@ def public_endpoint(url: str) -> str:
         host = f"[{host}]"
     if port:
         host = f"{host}:{port}"
-    path = (p.path or "").split(";", 1)[0]
-    for segment in urllib.parse.unquote(path).split("/"):
+    if ":" not in hostname and not hostname.replace(".", "").isdigit():
+        for label in hostname.split("."):
+            if _looks_like_key(label):
+                raise UnparseableURLError("endpoint host looks like a credential; not sent")
+    # Decode once, then cut: an encoded ; ? or # (%3B %3F %23) is cut like a plain one,
+    # and anything still encoded after that one decode counts as key-like.
+    path = re.split(r"[;?#]", urllib.parse.unquote(p.path or ""), maxsplit=1)[0]
+    for segment in path.split("/"):
         if _looks_like_key(segment):
             raise CredentialedURLError("endpoint path looks like a credential; not sent")
+    path = urllib.parse.quote(path, safe="/:@!$&'()*+,=-._~")
     return urllib.parse.urlunsplit((p.scheme.lower(), host, path, "", ""))
 
 
-# The only headers sent to AgentAvow. The public API needs no caller headers, so
-# nothing a caller passes is forwarded: no credential can leak that way.
-_API_HEADER_ALLOWLIST = ("user-agent", "accept")
-
-
 def safe_api_headers(headers: dict[str, str] | None) -> dict[str, str]:
-    """The allowlisted subset of ``headers`` (User-Agent and Accept only)."""
-    return {k: v for k, v in (headers or {}).items()
-            if str(k).lower() in _API_HEADER_ALLOWLIST}
+    """What of ``headers`` may go to AgentAvow: an ``Accept`` at most, under its
+    canonical name. Everything else, a caller ``User-Agent`` included (in any case), is
+    dropped: the public API needs no caller headers, so no credential can leak that way
+    and the gate's own User-Agent always stands."""
+    out: dict[str, str] = {}
+    for k, v in (headers or {}).items():
+        if str(k).lower() == "accept":
+            out["Accept"] = v
+    return out
 
 
 def parse_coordinate(server: str) -> tuple[str, str]:
@@ -1215,12 +1245,15 @@ class ToolGate:
     def action(self, decision: GateDecision) -> str:
         """``allow`` | ``block`` | ``confirm`` for a decision under ``on_fail``.
 
-        ``warn`` resolves to ``allow`` after reporting; ``raise`` raises.
+        ``warn`` resolves to ``allow`` after reporting; ``raise`` raises. A
+        ``bad_endpoint`` decision is always ``block`` (or raises under ``raise``).
         """
         if decision.allow:
             return "allow"
         if self.on_fail == "raise":
             raise ToolGateBlockedError(decision)
+        if decision.outcome == "bad_endpoint":
+            return "block"  # never sent, never checked: no warn or confirm lets it run
         if self.on_fail == "warn":
             self.on_warn(decision.reason)
             return "allow"
