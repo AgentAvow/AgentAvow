@@ -105,15 +105,16 @@ PLUGIN_TIPS = (
     "/agentavow-trust:scan npm chalk.",
     "The same plugin works in OpenAI's Codex. Run codex plugin marketplace add "
     "AgentAvow/AgentAvow, then codex plugin add agentavow-trust@agentavow.",
-    "Trust a server the plugin flagged? It tells you the one line to add so that "
-    "server, and only that server, is allowed.",
+    "You don't have to look tools up one by one. With the plugin, Claude Code checks "
+    "every MCP server before it's added and every package before it's installed. It "
+    "only stops to ask when one reads Do not connect.",
 )
 DNC_LINE = ("Do not connect means the check found something that should stop you. In "
             "Claude Code, the AgentAvow plugin asks before you install it, and stops calls "
             "to a server that's already connected. In Codex it stops the install and tells "
             "you why, and in Claude and ChatGPT you can ask the AgentAvow connector \"is "
             "this safe to connect?\"")
-# What the email is, for the why lines and the footer.
+# What the email is, for the why lines.
 WHAT_IT_IS = ("It's one email a month: the Trust Index, with new unsafe tools, the most "
               "relied-upon ones and newly Certified tools.")
 WHY_ACCOUNT = ("You're getting this because you have an AgentAvow account. " + WHAT_IT_IS
@@ -806,10 +807,8 @@ def render_digest_email(content: dict, *, unsubscribe_url: str, first: bool,
                      "Email settings</a>" if account else "")
     footer = (
         '<p style="color:#63728f;font-size:12px;line-height:1.5;margin:0;">'
-        "The monthly Trust Index email from AgentAvow: new unsafe tools, the most "
-        "relied-upon ones and newly Certified tools."
-        f' <a href="{_esc(unsubscribe_url)}" {footer_a}>Turn off</a> (no sign-in)'
-        f"{settings_link}.</p>" + postal_address_line()
+        f'<a href="{_esc(unsubscribe_url)}" {footer_a}>Turn off</a> (no sign-in)'
+        f"{settings_link}</p>" + postal_address_line()
     )
     browse_url = base + BROWSE_DNC_PATH
     html = _load_template(
