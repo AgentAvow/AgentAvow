@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sys
 import urllib.request
+from urllib.parse import quote
 
 # AgentAvow scan category → ATD `SAFETY_` risk code (core stays opinion-free; these are
 # the risk codes that ride the generic container alongside the 0-100 score).
@@ -54,6 +55,17 @@ def _risk_codes(items: list) -> list:
     return ordered[:MAX_RISK_CODES]
 
 
+
+def _evidence_url(scan: dict) -> str | None:
+    """Public scan JSON for this subject: it carries the signed JWS, key id and JWKS URL.
+    ATD stores only provenance.aimId and provenance.evidenceUrl, so this is the link its
+    consumers get to our signed result."""
+    target = scan.get("repo") or scan.get("target")
+    if not isinstance(target, str) or not target or "://" in target:
+        return None
+    return f"https://agentavow.com/api/v1/public/scan/{quote(target, safe='/@')}"
+
+
 def to_observation(scan: dict) -> dict:
     score = scan.get("trust_score")
     findings = scan.get("findings") or {}
@@ -79,6 +91,9 @@ def to_observation(scan: dict) -> dict:
         "container": {"score": score, "riskCodes": risk_codes, "explanation": explanation},
         "provenance": {
             "aimId": "did:web:agentgraph.co",
+            "evidenceUrl": _evidence_url(scan),
+            # ATD drops everything below (it keeps only aimId + evidenceUrl); kept for local
+            # dry runs and for readers of the raw observation.
             "evidence": {
                 "type": "ed25519-jws",
                 "algorithm": scan.get("algorithm", "EdDSA"),

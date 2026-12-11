@@ -64,3 +64,13 @@ def test_no_letter_grade_and_no_recompute_claim(mod):
     ev = obs["provenance"]["evidence"]
     assert ev["recomputable"] is False
     assert ev["verifiable_offline"] is True
+
+
+@pytest.mark.parametrize("mod", MODULES, ids=lambda m: m.__name__)
+def test_evidence_url_points_at_the_signed_scan(mod):
+    # ATD keeps only provenance.aimId and provenance.evidenceUrl, so the link to our
+    # signed result has to be evidenceUrl.
+    obs = mod.to_observation(_scan([{"category": "secret", "severity": "high"}]))
+    assert obs["provenance"]["evidenceUrl"] == "https://agentavow.com/api/v1/public/scan/acme/x"
+    weird = dict(_scan([]), repo="a b/c?d")
+    assert mod.to_observation(weird)["provenance"]["evidenceUrl"].endswith("/a%20b/c%3Fd")
