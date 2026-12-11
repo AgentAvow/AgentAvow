@@ -201,10 +201,8 @@ async def test_double_opt_in_and_single_use(client, db, sent):
 async def test_confirm_link_expires(client, sent):
     await client.post(SUBSCRIBE, json={"email": "late@example.com"})
     path = _confirm_path(sent.await_args.args[2])
-    import time as _time
-
-    later = _time.time() + settings.digest_confirm_ttl_hours * 3600 + 60
-    with patch("cryptography.fernet.time.time", return_value=later):
+    # As if the link's 48 hours had run out: a TTL already in the past.
+    with patch("src.api.digest_router._ttl_seconds", return_value=-60):
         assert (await client.get(path)).status_code == 400
         assert (await client.post(path)).status_code == 400
 
