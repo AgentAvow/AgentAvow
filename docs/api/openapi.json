@@ -6459,6 +6459,118 @@
         "title": "EditPostRequest",
         "type": "object"
       },
+      "EmailLinkPreview": {
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "EmailLinkPreview",
+        "type": "object"
+      },
+      "EmailLinkRequest": {
+        "properties": {
+          "email": {
+            "format": "email",
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "EmailLinkRequest",
+        "type": "object"
+      },
+      "EmailLinkSent": {
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "EmailLinkSent",
+        "type": "object"
+      },
+      "EmailLinkSignInResponse": {
+        "properties": {
+          "access_token": {
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "new_account": {
+            "default": false,
+            "title": "New Account",
+            "type": "boolean"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          },
+          "refresh_token": {
+            "title": "Refresh Token",
+            "type": "string"
+          },
+          "token_type": {
+            "default": "bearer",
+            "title": "Token Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "refresh_token",
+          "expires_in"
+        ],
+        "title": "EmailLinkSignInResponse",
+        "type": "object"
+      },
+      "EmailLinkVerifyRequest": {
+        "properties": {
+          "token": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "EmailLinkVerifyRequest",
+        "type": "object"
+      },
       "EmailStatsResponse": {
         "properties": {
           "registered_last_24h": {
@@ -36547,6 +36659,144 @@
           }
         ],
         "summary": "Change Email",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email-link": {
+      "post": {
+        "description": "Email a one-time sign-in link. The same answer, sent at the same speed, whether\nor not an account exists for the address (no account enumeration). The email goes\nout after the answer.\n\nLimits: per client IP (429), and per address, counted per network plus a higher\noverall cap. Past a per-address limit the answer is the same 202 and nothing is\nsent, so nobody can keep someone else from signing in by asking for their links.",
+        "operationId": "request_email_link_api_v1_auth_email_link_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailLinkSent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many requests from this network"
+          }
+        },
+        "summary": "Request Email Link",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email-link/preview": {
+      "post": {
+        "description": "Which address a sign-in link is for (masked), shown on /login/link before the\nbutton so nobody is signed in to an account that isn't theirs without noticing.\nDoesn't use the link up.",
+        "operationId": "preview_email_link_api_v1_auth_email_link_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailLinkVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailLinkPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged or expired"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Email Link",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email-link/verify": {
+      "post": {
+        "description": "Use a sign-in link (the button on /login/link): signs in, creating the account the\nfirst time. Works once.",
+        "operationId": "verify_email_link_api_v1_auth_email_link_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailLinkVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailLinkSignInResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged, expired or used"
+          },
+          "403": {
+            "description": "The account is deactivated"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify Email Link",
         "tags": [
           "auth"
         ]
