@@ -144,8 +144,13 @@ def env(monkeypatch):
     redis = FakeRedis()
     import src.redis_client
 
-    monkeypatch.setattr(src.redis_client, "get_redis", lambda: redis)
+    # The OAuth state lives on the security Redis; the main one must stay untouched.
+    main = FakeRedis()
+    monkeypatch.setattr(src.redis_client, "get_security_redis", lambda: redis)
+    monkeypatch.setattr(src.redis_client, "get_redis", lambda: main)
     fake = FakeReddit()
+    fake.security_redis = redis
+    fake.main_redis = main
     monkeypatch.setattr(router_mod, "HTTP_TRANSPORT", httpx.MockTransport(fake))
     yield fake
     encryption._fernet = None  # do not leak the test key
@@ -294,6 +299,24 @@ async def test_full_flow_one_account_connects(client, db, env, caplog):
     for value in NEVER_SHOWN:
         assert value not in str(status)
         assert value not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_state_lives_on_the_security_redis(client, db, env):
+    """The OAuth state goes to the noeviction security Redis, never the main one, and
+    records the admin who started the connect."""
+    import json as _json
+
+    admin = await _person(db, admin=True)
+    state = await _start(client, admin)
+    key = router_mod._state_key(state)
+    assert key in env.security_redis.data
+    assert not any(k.startswith(router_mod.STATE_KEY) for k in env.main_redis.data)
+    assert _json.loads(env.security_redis.data[key])["admin_id"] == str(admin.id)
+    assert state not in env.security_redis.data[key]  # the key is a hash of the state
+    assert _redirect(await _callback(client, state=state, code=CODE))["reddit"] == \
+        "connected"
+    assert key not in env.security_redis.data  # consumed
 
 
 @pytest.mark.asyncio

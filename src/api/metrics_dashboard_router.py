@@ -1268,6 +1268,8 @@ _TRAFFIC_INT_COLUMNS = (
     "d1_cohort_plugin", "d1_returned_plugin", "d1_cohort_connector", "d1_returned_connector",
     "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
     "d7w_returned_connector",
+    "calls_grok", "callers_grok", "calls_gemini", "callers_gemini",
+    "checks_grok", "checks_gemini",
 )
 _TRAFFIC_NOTES = [
     "checked_machines_7d and cc_machines_7d are rolling 7-day counts of distinct machines, "

@@ -21,8 +21,9 @@ Endpoints (full admin only, except the callback, which Reddit's redirect opens):
 
 The callback carries no bearer token (it is a top-level browser navigation and the app
 authenticates with bearer tokens only), so the guard is ``state``: 32 random bytes,
-single use (Redis GETDEL), valid 10 minutes, bound server-side to the admin who started
-the connect, who must still be an active full admin when the browser comes back.
+single use (GETDEL on the security Redis, which never evicts), valid 10 minutes, bound
+server-side to the admin who started the connect, who must still be an active full
+admin when the browser comes back.
 
 Nothing here logs or answers the app secret, the refresh token or an access token.
 """
@@ -88,20 +89,22 @@ def _state_key(state: str) -> str:
 
 
 async def _save_state(state: str, admin_id: uuid.UUID) -> None:
-    from src.redis_client import get_redis
+    # The security Redis (noeviction in prod): the state guards a callback that carries
+    # no bearer token, so it must not share the evicting main Redis.
+    from src.redis_client import get_security_redis
 
     value = json.dumps({"admin_id": str(admin_id),
                         "exp": int(time.time()) + STATE_TTL_SECONDS})
-    await get_redis().set(_state_key(state), value, ex=STATE_TTL_SECONDS)
+    await get_security_redis().set(_state_key(state), value, ex=STATE_TTL_SECONDS)
 
 
 async def _take_state(state: str) -> uuid.UUID | None:
     """The admin id the state was issued to, consuming it (single use). None when the
     state is unknown, already used or older than STATE_TTL_SECONDS."""
-    from src.redis_client import get_redis
+    from src.redis_client import get_security_redis
 
     try:
-        raw = await get_redis().getdel(_state_key(state))
+        raw = await get_security_redis().getdel(_state_key(state))
     except Exception:
         logger.warning("Reddit Ads connect: could not read the OAuth state from Redis.")
         return None

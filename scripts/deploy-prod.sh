@@ -384,11 +384,13 @@ if not password:
 r = httpx.post(\"http://localhost:8000/api/v1/auth/login\", json={\"email\": email, \"password\": password})
 if r.status_code == 200:
     print(\"LOGIN_OK\")
+elif r.status_code == 410:
+    print(\"LOGIN_PASSWORDS_OFF\")
 else:
     print(f\"LOGIN_FAIL status={r.status_code} body={r.text[:200]}\")
     sys.exit(1)
 '" 2>&1) || true
-    if echo "$LOGIN_RESULT" | grep -q -e "LOGIN_OK" -e "LOGIN_SKIP"; then
+    if echo "$LOGIN_RESULT" | grep -q -e "LOGIN_OK" -e "LOGIN_SKIP" -e "LOGIN_PASSWORDS_OFF"; then
       break
     fi
     echo "    Attempt $attempt/5 — retrying in 2s..."
@@ -397,9 +399,15 @@ else:
 
   if echo "$LOGIN_RESULT" | grep -q "LOGIN_OK"; then
     ok "Login verified"
+  elif echo "$LOGIN_RESULT" | grep -q "LOGIN_PASSWORDS_OFF"; then
+    # ADMIN_PASSWORD is set but password sign-in is switched off
+    # (PASSWORD_SIGN_IN_ENABLED=false, PR #628): the route answering 410 to the real
+    # credentials means it is up and refusing passwords, as the probe below accepts.
+    ok "Password sign-in is off (410), as intended; sign-in is by email link, GitHub or Google"
   elif echo "$LOGIN_RESULT" | grep -q "LOGIN_SKIP"; then
     # No admin credentials in the container: a real login can't be tried, which is not
-    # a failure. Still prove the auth route is alive: bad credentials must get a 401.
+    # a failure. Still prove the auth route is alive: bad credentials must get a 401, or
+    # a 410 while password sign-in is switched off.
     # (Straight to the backend, like the login test: through nginx plain http is a 301.)
     PROBE=$(remote "cd ~/${PROJECT_DIR} && ${LOAD_ENV} && docker-compose -f ${COMPOSE_FILE} exec -T backend python3 -c 'import httpx; print(httpx.post(\"http://localhost:8000/api/v1/auth/login\", json={\"email\": \"deploy-probe@example.com\", \"password\": \"not-a-real-password\"}).status_code)'" 2>/dev/null | tail -1 | tr -d '[:space:]')
     PROBE="${PROBE:-000}"
