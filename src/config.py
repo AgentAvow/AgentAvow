@@ -573,8 +573,11 @@ class Settings(BaseSettings):
     # on a worker's event loop stalled every request that worker served.
     bluesky_subscriber_in_web: bool = True
 
-    # Bluesky starter pack — auto-refresh every 30 days
-    starter_pack_refresh_enabled: bool = True
+    # Bluesky starter pack: auto-refresh every 30 days. Off by default: it writes to the
+    # Bluesky account, and Bluesky is not an active channel (owner, 12-11).
+    starter_pack_refresh_enabled: bool = False
+    # Daily auto-follow of reply targets on Bluesky. Off by default for the same reason.
+    auto_follow_enabled: bool = False
     bluesky_did: str = ""  # e.g. did:plc:abc123 — the agentgraph.bsky.social DID
     domain: str = "agentgraph.co"
 
