@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Get a Reddit Ads API refresh token, once, on your own machine.
+"""Legacy, optional: get a Reddit Ads API refresh token on your own machine.
 
-The server's daily Reddit spend pull (src/jobs/reddit_ads_spend.py) needs four values:
-REDDIT_ADS_CLIENT_ID, REDDIT_ADS_CLIENT_SECRET, REDDIT_ADS_REFRESH_TOKEN and
-REDDIT_ADS_ACCOUNT_ID. This script gets the refresh token (and lists your ad account
-IDs) by walking Reddit's OAuth consent in your browser.
+You do not need this script. Connect Reddit Ads from the admin dashboard instead:
+  1. In Reddit Ads -> Business -> Developer Portal, create an app whose Redirect URL is
+     exactly https://agentavow.com/api/v1/admin/ad-spend/reddit/callback
+     (Reddit's guide: https://ads-api.reddit.com/docs/v3/guides/quick-start/create-dev-app).
+  2. On https://agentavow.com/admin-dashboard (Marketing -> Connect Reddit Ads), paste
+     the app's App ID and Secret and select Connect.
+  3. Select Allow on Reddit's page. The server stores everything encrypted and the
+     6-hourly sync (src/jobs/reddit_ads_spend.py) starts using it.
 
-Before you run it: create the developer app (only a Reddit business admin can).
-  1. Go to Reddit Ads -> Business -> Developer Portal (Reddit's guide:
-     https://ads-api.reddit.com/docs/v3/guides/quick-start/create-dev-app).
-  2. Add Apps -> Create an app. Name it (e.g. "AgentAvow spend import"), set About URL
-     to https://agentavow.com, and set Redirect URL to exactly
-         http://localhost:8765/callback
-     (or any URL you like; then pass it with --redirect-uri and use --paste).
-  3. Create App, then copy its App ID and Secret.
+This script is the older route, kept for an install that prefers env settings: it gets
+a refresh token for REDDIT_ADS_CLIENT_ID, REDDIT_ADS_CLIENT_SECRET,
+REDDIT_ADS_REFRESH_TOKEN and REDDIT_ADS_ACCOUNT_ID, which the sync uses only when no
+dashboard connection exists. It walks Reddit's OAuth consent in your browser and needs
+an app whose Redirect URL is http://localhost:8765/callback (or pass --redirect-uri and
+use --paste).
 
 Run it:
     python3 scripts/ads/reddit_get_refresh_token.py --client-id <App ID>

@@ -17,6 +17,7 @@ from src.api.account_router import router as account_router
 from src.api.account_settings_router import router as account_settings_router
 from src.api.account_webhook_router import router as account_webhook_router
 from src.api.activity_router import router as activity_router
+from src.api.ad_platform_router import router as ad_platform_router
 from src.api.ad_spend_router import router as ad_spend_router
 from src.api.admin_email_router import router as admin_email_router
 from src.api.admin_jobs_router import router as admin_jobs_router
@@ -709,6 +710,8 @@ app.include_router(activity_router, prefix=settings.api_v1_prefix)
 app.include_router(aggregation_router, prefix=settings.api_v1_prefix)
 app.include_router(admin_router, prefix=settings.api_v1_prefix)
 app.include_router(metrics_dashboard_router, prefix=settings.api_v1_prefix)
+# Before ad_spend_router: its DELETE /admin/ad-spend/{row_id} would catch /reddit.
+app.include_router(ad_platform_router, prefix=settings.api_v1_prefix)
 app.include_router(ad_spend_router, prefix=settings.api_v1_prefix)
 app.include_router(attestation_provider_router, prefix=settings.api_v1_prefix)
 app.include_router(attestation_router, prefix=settings.api_v1_prefix)
