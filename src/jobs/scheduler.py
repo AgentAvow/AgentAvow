@@ -170,15 +170,15 @@ async def _scheduler_loop(interval: int = SCHEDULER_INTERVAL) -> None:
             logger.exception("Daily admin metrics failed")
 
         # Job 2c: Reddit ad spend (last 7 days from the Reddit Ads API into ad_spend).
-        # A no-op until the REDDIT_ADS_* settings are set; failures are logged inside.
+        # Uses the /admin-dashboard connection, else the REDDIT_ADS_* settings; with
+        # neither it answers not_configured before any network call. Failures are
+        # logged inside.
         try:
-            from src.jobs.reddit_ads_spend import configured as _reddit_ads_on
+            async with async_session() as session:
+                from src.jobs.reddit_ads_spend import run_reddit_ads_sync
 
-            if _reddit_ads_on():
-                async with async_session() as session:
-                    from src.jobs.reddit_ads_spend import run_reddit_ads_sync
-
-                    await run_reddit_ads_sync(session)
+                out = await run_reddit_ads_sync(session)
+                if out.get("status") != "not_configured":
                     await session.commit()
         except Exception:
             logger.exception("Reddit ad spend sync failed")

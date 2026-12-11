@@ -1,4 +1,4 @@
-"""The monthly email about unsafe tools: the footer sign-up (double opt-in, no
+"""The monthly Trust Index email: the footer sign-up (double opt-in, no
 enumeration), who gets the digest, once per address per month, the one-click Turn off,
 and what the email says."""
 from __future__ import annotations
@@ -23,7 +23,6 @@ from src.models import (
     CommunityScan,
     DigestSend,
     DigestSubscriber,
-    DncReview,
     EmailAddressHealth,
     EmailWatch,
     Entity,
@@ -32,41 +31,135 @@ from src.models import (
 
 SUBSCRIBE = "/api/v1/digest/subscribe"
 NOW = datetime(2027, 1, 1, 16, 30, tzinfo=timezone.utc)
+def _it(name, score, decision, reason, adoption, *, certified=False, files=None,
+        surface="npm"):
+    page = (f"https://agentavow.com/check/pkg/npm/{name}" if surface == "npm"
+            else f"https://agentavow.com/check/{name}")
+    return {"name": f"npm package {name}" if surface == "npm" else name, "page_url": page,
+            "trust_score": score, "decision": decision, "decision_reason": reason,
+            "adoption": adoption, "certified": certified, "files": files}
+
+
 CONTENT = {
     "month": "December", "start": datetime(2026, 12, 1, tzinfo=timezone.utc),
-    "end": datetime(2027, 1, 1, tzinfo=timezone.utc), "count": 3,
-    "items": [{
-        "name": "npm package evil-pkg", "page_url": "https://agentavow.com/check/pkg/npm/evil-pkg",
-        "trust_score": 12, "decision_reason": "a known-malicious package",
-        "adoption": {"count": 48200, "unit": "downloads/wk", "score_0_100": 61},
-    }],
+    "end": datetime(2027, 1, 1, tzinfo=timezone.utc), "count": 520, "listed_count": 520,
+    "min_items": 3, "skip": False, "skip_reason": "",
+    "items": [
+        _it("evil-pkg", 12, "do_not_connect", "a known-malicious package",
+            {"count": 48200, "unit": "downloads/wk", "score_0_100": 61}),
+        _it("wallet-drain", 20, "do_not_connect", "Sends your wallet key to a remote server",
+            {"count": 838, "unit": "downloads/wk", "score_0_100": 33}),
+        _it("typo-chalk", 8, "do_not_connect", "a known-malicious package", None),
+    ],
+    "checked": 20655,
+    "risk": [{"id": "secrets", "name": "Exposed secrets", "tools": 1900, "pct": 9.2},
+             {"id": "code_execution", "name": "Unsafe code execution", "tools": 930,
+              "pct": 4.5}],
+    "relied": [
+        _it("browser-use/browser-use", 48, "review", "2 high findings",
+            {"count": 122854, "unit": "stars", "score_0_100": 56}, surface="github"),
+        _it("microsoft/playwright-mcp", 87, "safe", "nothing found",
+            {"count": 40881, "unit": "stars", "score_0_100": 51}, certified=True,
+            surface="github"),
+    ],
+    "certified_count": 41,
+    "certified": [
+        _it("microsoft/playwright-mcp", 87, "safe", "nothing found",
+            {"count": 40881, "unit": "stars", "score_0_100": 51}, certified=True, files=31,
+            surface="github"),
+        _it("kirbah/mcp-youtube", 100, "safe", "nothing found",
+            {"count": 36, "unit": "stars", "score_0_100": 18}, certified=True, files=12,
+            surface="github"),
+    ],
 }
 
 
 # --- pure: the email, the schedule --------------------------------------------------
 
 
-def test_email_has_both_scores_answer_plugin_and_turn_off():
+def test_email_has_every_section_both_scores_plugin_and_turn_off():
     subject, html = md.render_digest_email(
         CONTENT, unsubscribe_url="https://agentavow.com/api/v1/digest/unsubscribe?token=abc",
         first=True, account=True)
-    assert subject == "AgentAvow monthly: 3 new tools that read Do not connect"
-    assert "In December we found 3 new tools that read Do not connect." in html
-    assert "Do not connect" in html and "a known-malicious package" in html
-    # Both scores: the trust score (with its bar) and the adoption score.
-    assert ">Trust</div>" in html and ">12<span" in html
-    assert ">Adoption</div>" in html and ">61<span" in html and "48.2k downloads/wk" in html
+    assert subject == ("AgentAvow Trust Index, December 2026: 520 new Do not connect finds, "
+                       "the 3 most used inside")
+    assert ("In December we found 520 new tools that read Do not connect. Here are the 3 "
+            "most used.") in html
+    # The header and the stats row.
+    assert "Trust Index &middot; December" in html
+    assert "The state of agent tool safety this month" in html
+    assert "every answer is signed, so you can check it yourself" in html
+    assert ">520</div>" in html and ">41</div>" in html and ">20,655</div>" in html
+    assert "tools checked since Dec 1" in html
+    # Do not connect this month: answer, reason, both scores, the report link.
+    assert "Do not connect this month" in html and "a known-malicious package" in html
+    assert "npm package evil-pkg" in html and "https://agentavow.com/check/pkg/npm/evil-pkg" \
+        in html
+    assert ">Trust</td>" in html and ">Adoption</td>" in html
+    assert ">12</td>" in html and ">61</td>" in html and "48.2k downloads/wk" in html
     assert "adoption-gauge-060.png" in html
-    assert "https://agentavow.com/check/pkg/npm/evil-pkg" in html
-    assert "Get every install checked automatically" in html
+    assert "Not measured yet" in html  # typo-chalk has no adoption data
+    assert "+517 more: see every tool that reads Do not connect" in html
+    # Where the risk is: the categories' display names.
+    assert "Where the risk is" in html and "Exposed secrets" in html and "9.2%" in html
+    assert "Unsafe code execution" in html
+    # Most relied upon, with each tool's answer and both scores.
+    assert "Most relied upon \u00b7 by adoption" in html
+    assert "Review before you connect" in html and "browser-use/browser-use" in html
+    assert ">56</td>" in html and ">48</td>" in html
+    # Newly Certified: the rosette, the why line, the rule.
+    assert "AgentAvow Certified \u00b7 the earned mark" in html
+    assert "certified-rosette.png" in html
+    assert ("No critical or high findings in 31 files. Passed all six Certified checks."
+            in html)
+    assert md.certified_rule() in html.replace("&#x27;", "'")
+    assert "Safe to connect at 81 or higher" in html
+    assert "+39 more newly Certified" in html
+    # Tip, plugin button, Trust Index link.
+    assert "Get the plugin for Claude Code and Codex" in html
+    base = settings.base_url.rstrip("/")
+    assert f'href="{base}/claude-code"' in html
+    assert "Use Claude or ChatGPT? Add the AgentAvow connector" in html
+    assert f'href="{base}/get"' in html and f'href="{base}/chatgpt"' in html
+    assert "See the full Trust Index" in html
+    assert f'href="{settings.base_url.rstrip("/")}/index"' in html
     assert "Did you know" in html and any(t in html for t in (
         md.PLUGIN_TIPS[i].replace('"', "&quot;") for i in range(len(md.PLUGIN_TIPS))))
     assert ("asks before you install it, and stops calls to a server that&#x27;s already "
             "connected") in html
     assert md.WHY_ACCOUNT.replace("'", "&#x27;") in html
     assert "digest/unsubscribe?token=abc" in html and "Turn off" in html
+    assert "would NOT be sent" not in html
     low = html.lower()
     assert "letter grade" not in low and "reputation" not in low
+
+
+def test_certified_is_only_the_rosette_never_a_text_tag():
+    _, html = md.render_digest_email(CONTENT, unsubscribe_url="u", first=False, account=True)
+    import re
+
+    # Certified appears as the rosette image (its alt text) and in prose, never as a
+    # tag or pill: no element whose whole text is "Certified" / "Cert".
+    assert not re.search(r">\s*cert(ified)?\s*<", html, re.I)
+    assert "Safe to connect \u00b7 Certified" not in html
+    assert html.count("certified-rosette.png") >= 3  # stats tile, card, list rows
+
+
+def test_subject_and_count_line_agree():
+    for n, k, subject, tail in (
+            (520, 5, "520 new Do not connect finds, the 5 most used inside",
+             "Here are the 5 most used."),
+            (4, 4, "4 new Do not connect finds, all inside",
+             "Here they are, most used first."),
+            (1, 1, "1 new Do not connect find", "Here it is.")):
+        c = {**CONTENT, "count": n, "items": CONTENT["items"][:1] * k}
+        got, html = md.render_digest_email(c, unsubscribe_url="u", first=False, account=True)
+        assert got == "AgentAvow Trust Index, December 2026: " + subject
+        tools = "tool that reads" if n == 1 else "tools that read"
+        assert f"In December we found {n:,} new {tools} Do not connect. {tail}" in html
+        # One per card: the Do not connect cards, Most relied upon, newly Certified.
+        assert html.count("Full report &rarr;") == (
+            k + len(CONTENT["relied"]) + len(CONTENT["certified"]))
 
 
 def test_why_line_only_in_the_first_and_subscriber_wording():
@@ -110,7 +203,7 @@ def test_footer_signup_only_when_signed_out():
     rule = (root / "lib" / "digestSignup.ts").read_text()
     assert "export function showDigestSignup" in rule and "!isLoading && !user" in rule
     box = (root / "components" / "DigestSignup.tsx").read_text()
-    assert "/digest/subscribe" in box and "Monthly email: new unsafe tools we found" in box
+    assert "/digest/subscribe" in box and "Monthly email: the Trust Index, with new unsafe tools, the most relied upon and newly Certified" in box
 
 
 # --- API: the footer sign-up ---------------------------------------------------------
@@ -348,70 +441,183 @@ async def test_turn_off_button_for_a_footer_signup(client, db, sent, content, di
 # --- content ------------------------------------------------------------------------------
 
 
-def _row(name, *, score=10, reason="a known-malicious package", adoption=None):
-    return CatalogRow(surface="npm", name=name, trust_score=score, decision="do_not_connect",
-                      decision_reason=reason, adoption_score=adoption, scan_source="live")
+def _row(name, *, score=10, reason="a known-malicious package", adoption=None,
+         decision="do_not_connect", surface="npm", certified=False, count=None):
+    full = name if surface == "github" else None
+    return CatalogRow(surface=surface, name=name, full_name=full, trust_score=score,
+                      decision=decision, decision_reason=reason, adoption_score=adoption,
+                      adoption_count=count, adoption_unit="stars" if count else None,
+                      certified_mark=certified, scan_source="live")
+
+
+def _scan(name, *, first, last=None, decision="do_not_connect", adoption=None, score=10,
+          surface="npm", snapshot=None):
+    owner, repo = (name.split("/") if surface == "github" else ("npm", name))
+    return CommunityScan(
+        surface=surface, owner=owner, repo=repo,
+        full_name=name if surface == "github" else f"npm:{name}", trust_score=score,
+        decision=decision, decision_reason="r", adoption_score=adoption,
+        page_snapshot=snapshot, first_scanned_at=first, last_scanned_at=last or first)
 
 
 @pytest.mark.asyncio
-async def test_content_lists_only_checked_finds_by_adoption(db):
+async def test_content_names_every_final_new_find_by_adoption_no_review_needed(db):
+    """Owner, 2026-12-11: every new tool whose final answer reads Do not connect is
+    named, without a person confirming it. A provisional answer (sandbox still running)
+    and a tool first checked before the month are not."""
     in_month = datetime(2026, 12, 10, tzinfo=timezone.utc)
-    for name, adoption in (("pkg-a", 20), ("pkg-b", 80), ("pkg-c", 50), ("pkg-old", 99)):
-        db.add(CommunityScan(
-            surface="npm", owner="npm", repo=name, full_name=f"npm/{name}", trust_score=10,
-            decision="do_not_connect", decision_reason="a known-malicious package",
-            adoption_score=adoption,
-            first_scanned_at=in_month if name != "pkg-old" else in_month - timedelta(days=60)))
-    rows = [_row("pkg-a"), _row("pkg-b"), _row("pkg-c"), _row("pkg-old")]
-    from src.api.scan_catalog_router import page_key
-
-    key_c = page_key(rows[2])
-    # pkg-c: a person confirmed it. pkg-a: needs no judgment. pkg-b: nobody checked it.
-    db.add(DncReview(page_key=key_c, page_path=rows[2].page_path, surface="npm",
-                     name="pkg-c", decision_at_review="do_not_connect",
-                     reason_at_review="a known-malicious package", verdict="confirmed"))
+    names = {"pkg-a": 20, "pkg-b": 80, "pkg-c": 50, "pkg-old": 99, "pkg-wait": 95}
+    for name, adoption in names.items():
+        db.add(_scan(name, adoption=adoption, first=in_month if name != "pkg-old"
+                     else in_month - timedelta(days=60)))
     await db.flush()
-
-    async def kind(row):
-        return "known_malicious" if row.name == "pkg-a" else None
-
-    with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)), \
-            patch("src.api.trust_index_router.auto_kind", side_effect=kind):
+    rows = [_row(n) for n in ("pkg-a", "pkg-b", "pkg-c", "pkg-old")]
+    rows.append(_row("pkg-wait", reason="a high finding; sandbox still running"))
+    with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)):
         got = await md.build_digest_content(db, NOW)
     assert got["month"] == "December"
-    assert got["count"] == 3  # every new find counts
-    # Listed: only the checked ones, most adopted first; never the unchecked pkg-b.
-    assert [i["name"] for i in got["items"]] == ["npm package pkg-c", "npm package pkg-a"]
-    assert got["items"][0]["adoption"]["score_0_100"] == 50
+    assert got["count"] == got["listed_count"] == 3
+    assert [i["name"] for i in got["items"]] == [
+        "npm package pkg-b", "npm package pkg-c", "npm package pkg-a"]
+    assert got["items"][0]["adoption"]["score_0_100"] == 80
     assert got["items"][0]["trust_score"] == 10
+    assert got["skip"] is False
 
 
 @pytest.mark.asyncio
-async def test_weekly_count_is_only_checked_new_finds_in_the_last_7_days(db):
-    """The hosted connector's weekly line: new Do not connect finds in the last 7 days
-    that a person confirmed or that need no judgment. Never the unchecked ones."""
-    now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
-    ages = {"wk-a": 2, "wk-b": 3, "wk-c": 6, "wk-old": 8}
-    for name, days in ages.items():
-        db.add(CommunityScan(
-            surface="npm", owner="npm", repo=name, full_name=f"npm/{name}", trust_score=10,
-            decision="do_not_connect", decision_reason="a known-malicious package",
-            first_scanned_at=now - timedelta(days=days)))
-    rows = [_row(n) for n in ages]
-    from src.api.scan_catalog_router import page_key
+async def test_content_sections_from_real_rows(db):
+    """Where the risk is, Most relied upon and newly Certified come from the stored
+    scans: page snapshots, adoption and the scan history's first Certified point."""
+    from src.models import ScanHistory
 
-    # wk-c: a person confirmed it. wk-a and wk-old: need no judgment. wk-b: unchecked.
-    db.add(DncReview(page_key=page_key(rows[2]), page_path=rows[2].page_path,
-                     surface="npm", name="wk-c", decision_at_review="do_not_connect",
-                     reason_at_review="a known-malicious package", verdict="confirmed"))
+    in_month = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    before = in_month - timedelta(days=60)
+    crit = {"items": [{"category": "secret", "severity": "critical", "name": "key"},
+                      {"category": "unsafe_exec", "severity": "high", "name": "exec"}],
+            "files_scanned": 40}
+    secret_only = {"items": [{"category": "secret", "severity": "high", "name": "key"},
+                             {"category": "unsafe_exec", "severity": "high",
+                              "shipped": False, "name": "a test file"}]}
+    for n in ("d-1", "d-2", "d-3"):
+        db.add(_scan(n, first=in_month, snapshot=crit if n == "d-1" else secret_only))
+    db.add(_scan("acme/new-cert", surface="github", first=in_month, decision="safe",
+                 score=92, snapshot={"items": [], "files_scanned": 31}))
+    db.add(_scan("acme/old-cert", surface="github", first=before, last=in_month,
+                 decision="safe", score=95, snapshot={"items": [], "files_scanned": 12}))
+    db.add(_scan("acme/long-cert", surface="github", first=before, last=in_month,
+                 decision="safe", score=99))
+    # old-cert earned the mark this month; long-cert has had it since before.
+    db.add(ScanHistory(surface="github", owner="acme", repo="old-cert",
+                       full_name="acme/old-cert", trust_score=70, certified=False,
+                       scanned_at=before))
+    db.add(ScanHistory(surface="github", owner="acme", repo="old-cert",
+                       full_name="acme/old-cert", trust_score=95, certified=True,
+                       scanned_at=in_month))
+    db.add(ScanHistory(surface="github", owner="acme", repo="long-cert",
+                       full_name="acme/long-cert", trust_score=99, certified=True,
+                       scanned_at=before))
+    # new-cert: first checked this month and earned the mark this month.
+    db.add(ScanHistory(surface="github", owner="acme", repo="new-cert",
+                       full_name="acme/new-cert", trust_score=92, certified=True,
+                       scanned_at=in_month))
+    # fresh-nohist: first checked this month, Certified in the catalog, but no
+    # Certified point in the scan history this month: not newly Certified.
+    db.add(_scan("acme/fresh-nohist", surface="github", first=in_month, decision="safe",
+                 score=93))
+    # Tools checked since Dec 1: latest check on or after the month's start, up to the
+    # send (late-after counts); a tool last checked before it and x402 don't.
+    db.add(_scan("stale", first=before, last=before, decision="review", score=60))
+    db.add(_scan("late-after", first=before, last=NOW, decision="review", score=60))
+    x402 = _scan("pay", first=in_month, decision="review", score=50)
+    x402.surface, x402.owner, x402.full_name = "x402", "x402", "x402:pay"
+    db.add(x402)
     await db.flush()
+    rows = [_row("d-1", adoption=10), _row("d-2"), _row("d-3"),
+            _row("acme/new-cert", surface="github", decision="safe", score=92,
+                 certified=True, adoption=30, count=500),
+            _row("acme/old-cert", surface="github", decision="safe", score=95,
+                 certified=True, adoption=70, count=90000),
+            _row("acme/long-cert", surface="github", decision="safe", score=99,
+                 certified=True, adoption=90, count=900000),
+            _row("acme/popular", surface="github", decision="review", score=55,
+                 reason="2 high findings", adoption=80, count=400000),
+            _row("acme/fresh-nohist", surface="github", decision="safe", score=93,
+                 certified=True, adoption=95, count=5)]
+    with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)):
+        got = await md.build_digest_content(db, NOW)
+    # d-1..3, new-cert, old-cert, long-cert, fresh-nohist and late-after.
+    assert got["count"] == 3 and got["checked"] == 8
+    # The risk shares are over each tool's latest check (the same 8 tools here).
+    assert got["risk_base"] == 8
+    risk = {r["name"]: r for r in got["risk"]}
+    assert risk["Exposed secrets"]["tools"] == 3 and risk["Exposed secrets"]["pct"] == 37.5
+    # The unshipped exec finding in d-2 / d-3 does not count.
+    assert risk["Unsafe code execution"]["tools"] == 1
+    assert [r["name"] for r in got["risk"]][0] == "Exposed secrets"
+    assert [i["name"] for i in got["relied"]] == [
+        "acme/fresh-nohist", "acme/long-cert", "acme/popular"]
+    assert [i["decision"] for i in got["relied"]] == ["safe", "safe", "review"]
+    assert got["relied"][1]["certified"] is True and got["relied"][2]["certified"] is False
+    assert got["certified_count"] == 2
+    assert [i["name"] for i in got["certified"]] == ["acme/old-cert", "acme/new-cert"]
+    assert got["certified"][0]["files"] == 12
+    assert md.certified_why(got["certified"][1]) == (
+        "No critical or high findings in 31 files. Passed all six Certified checks.")
+    _, html = md.render_digest_email(got, unsubscribe_url="u", first=False, account=True)
+    assert "acme/old-cert" in html and "Exposed secrets" in html and "37.5%" in html
+    assert "Share of 8 tools with a critical or high finding of each kind, based on each " \
+        "tool&#x27;s latest check." in html
+    assert ">8</div>" in html and "tools checked since Dec 1" in html
 
-    async def kind(row):
-        return "known_malicious" if row.name in ("wk-a", "wk-old") else None
 
-    with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)), \
-            patch("src.api.trust_index_router.auto_kind", side_effect=kind):
-        assert await md.new_dnc_finds_count(db, now) == 2  # wk-a and wk-c
+@pytest.mark.asyncio
+async def test_thin_month_is_skipped_and_recorded(db, sent, digest_on):
+    from src.models import AuditLog
+
+    await _person(db, "a@example.com")
+    in_month = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    for n in ("t-1", "t-2"):
+        db.add(_scan(n, first=in_month))
+    await db.flush()
+    rows = [_row("t-1"), _row("t-2")]
+    with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)):
+        content = await md.build_digest_content(db, NOW)
+        assert content["skip"] is True and content["count"] == 2
+        got = await md.run_monthly_digest(db, NOW)
+    assert got["status"] == "skipped_thin" and got["count"] == 2
+    assert "minimum 3" in got["reason"]
+    assert sent.await_count == 0
+    logged = (await db.execute(select(AuditLog).where(
+        AuditLog.action == "digest.skipped"))).scalars().all()
+    assert len(logged) == 1 and logged[0].details["count"] == 2
+    assert await db.scalar(select(func.count()).select_from(DigestSend)) == 0
+
+
+@pytest.mark.asyncio
+async def test_min_items_is_a_setting(db, monkeypatch):
+    monkeypatch.setattr(settings, "digest_min_items", 2)
+    in_month = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    for n in ("m-1", "m-2"):
+        db.add(_scan(n, first=in_month))
+    await db.flush()
+    with patch("src.api.trust_index_router.catalog_rows",
+               AsyncMock(return_value=[_row("m-1"), _row("m-2")])):
+        assert (await md.build_digest_content(db, NOW))["skip"] is False
+
+
+@pytest.mark.asyncio
+async def test_weekly_count_is_every_final_new_find_in_the_last_7_days(db):
+    """The hosted connector's weekly line follows the digest's rule: every new tool in
+    the last 7 days whose final answer reads Do not connect, no review needed."""
+    now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    ages = {"wk-a": 2, "wk-b": 3, "wk-c": 6, "wk-old": 8, "wk-wait": 1}
+    for name, days in ages.items():
+        db.add(_scan(name, first=now - timedelta(days=days)))
+    await db.flush()
+    rows = [_row(n) for n in ages if n != "wk-wait"]
+    rows.append(_row("wk-wait", reason="a high finding; waiting for a sandbox slot"))
+    with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)):
+        assert await md.new_dnc_finds_count(db, now) == 3  # wk-a, wk-b, wk-c
 
 
 def test_digest_confirm_tokens_are_not_sign_in_tokens():
@@ -445,11 +651,27 @@ async def test_admin_preview_goes_to_the_admin_only(client, db, sent, content):
     assert md.WHY_SUBSCRIBER.replace("'", "&#x27;") in call.args[2]
 
 
-def test_one_tool_reads_right():
-    one = {**CONTENT, "count": 1}
-    subject, html = md.render_digest_email(one, unsubscribe_url="u", first=False, account=True)
-    assert subject == "AgentAvow monthly: 1 new tool that reads Do not connect"
-    assert "In December we found 1 new tool that reads Do not connect. Here it is." in html
+@pytest.mark.asyncio
+async def test_admin_preview_of_a_thin_month_sends_with_a_banner(client, db, sent):
+    from src.api.auth_service import create_access_token
+
+    admin = await _person(db, "boss@example.com")
+    admin.is_admin = True
+    await db.flush()
+    thin = {**CONTENT, "count": 2, "items": CONTENT["items"][:2], "skip": True,
+            "skip_reason": "only 2 Do not connect tools to name (minimum 3)"}
+    with patch.object(md, "build_digest_content", AsyncMock(return_value=thin)):
+        r = await client.post("/api/v1/admin/digest/preview", headers={
+            "Authorization": f"Bearer {create_access_token(admin.id, 'human')}"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["sent"] is True and body["would_send"] is False
+    assert "minimum 3" in body["skip_reason"]
+    html = sent.await_args.args[2]
+    assert ("[Preview] This month would NOT be sent: only 2 named tools (minimum 3)"
+            in html)
+    # The banner sits at the top, before the header.
+    assert html.index("would NOT be sent") < html.index("The state of agent tool safety")
 
 
 @pytest.mark.asyncio
@@ -494,3 +716,69 @@ async def test_no_confirm_to_an_address_that_complained(client, db, sent):
     ok = await client.post(SUBSCRIBE, json={"email": "fine@example.com"})
     assert r.status_code == ok.status_code == 202 and r.json() == ok.json()
     assert sent.await_count == 1 and sent.await_args.args[0] == "fine@example.com"
+
+
+def test_subject_is_unique_per_month_and_preview_keeps_its_prefix():
+    nov = {**CONTENT, "month": "November", "start": datetime(2026, 11, 1, tzinfo=timezone.utc)}
+    a, _ = md.render_digest_email(CONTENT, unsubscribe_url="u", first=False, account=True)
+    b, _ = md.render_digest_email(nov, unsubscribe_url="u", first=False, account=True)
+    assert a.startswith("AgentAvow Trust Index, December 2026: ")
+    assert b.startswith("AgentAvow Trust Index, November 2026: ") and a != b
+    nxt = {**CONTENT, "start": datetime(2027, 12, 1, tzinfo=timezone.utc)}
+    assert md.digest_subject(nxt) != a  # same month, next year
+    assert md.digest_subject(CONTENT, preview=True) == "[Preview] " + a
+
+
+def test_every_card_is_one_link_to_its_full_report():
+    """Owner, 2026-12-11: the whole card is the tap target, not a small text link."""
+    import re
+
+    _, html = md.render_digest_email(CONTENT, unsubscribe_url="u", first=False, account=True)
+    cards = re.findall(r'<a href="([^"]*)" class="ag-card" style="display:block;[^"]*">',
+                       html)
+    urls = ([i["page_url"] for i in CONTENT["items"]]
+            + [i["page_url"] for i in CONTENT["relied"]]
+            + [i["page_url"] for i in CONTENT["certified"]])
+    assert cards == urls
+    # Each card holds its own "Full report" cue and no link of its own inside.
+    for chunk in html.split('class="ag-card"')[1:]:
+        body = chunk.split("</a>", 1)[0]
+        assert "Full report &rarr;" in body and "<a " not in body
+
+
+def test_dnc_line_names_every_app():
+    line = md.DNC_LINE
+    assert "asks before you install it, and stops calls to a server that's already " \
+        "connected" in line
+    for where in ("In Claude Code,", "In Codex it stops the install and tells you why",
+                  "Claude and ChatGPT", "is this safe to connect?"):
+        assert where in line
+    assert "blocks" not in line.lower()
+    assert line.count(". ") <= 2  # three short sentences at most
+
+
+def test_why_lines_say_what_the_email_is():
+    for why in (md.WHY_ACCOUNT, md.WHY_SUBSCRIBER):
+        assert "Trust Index" in why and "most relied-upon" in why and "newly Certified" in why
+        assert "about unsafe tools, and nothing else" not in why
+    assert "Checked a server yourself" not in " ".join(md.PLUGIN_TIPS)
+
+
+def test_footer_does_not_repeat_what_the_email_is():
+    """The why line already says what the email is; the footer is only the links
+    (Kenne, 12-11)."""
+    for first in (True, False):
+        for account in (True, False):
+            _, html = md.render_digest_email(CONTENT, unsubscribe_url="u", first=first,
+                                             account=account)
+            assert "The monthly Trust Index email from AgentAvow" not in html
+            assert html.count("relied-upon ones and newly Certified tools") == (1 if first else 0)
+            assert ">Turn off this email</a> (no sign-in)</p>" in html or (
+                account and ">Turn off this email</a> (no sign-in) &middot; " in html)
+            assert ("Email settings</a>" in html) is account
+
+
+def test_tips_say_the_plugin_checks_automatically():
+    tips = " ".join(md.PLUGIN_TIPS)
+    assert "only that server, is allowed" not in tips
+    assert "With our plugins, your agents check automatically." in tips

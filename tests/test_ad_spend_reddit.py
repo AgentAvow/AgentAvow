@@ -365,7 +365,7 @@ async def test_network_error_is_logged_not_raised(db, reddit_on):
         raise httpx.ConnectError("no route", request=req)
 
     out = await job.run_reddit_ads_sync(db, transport=httpx.MockTransport(boom), now=NOW)
-    assert out == {"status": "failed", "error": "ConnectError"}
+    assert out == {"status": "failed", "error": "ConnectError", "credentials_from": "env"}
 
 
 @pytest.mark.asyncio
@@ -386,16 +386,18 @@ async def test_bad_account_id_never_reaches_reddit(db, reddit_on, monkeypatch):
     assert out["status"] == "failed" and fake.calls == []
 
 
-def test_scheduler_runs_the_job_only_when_configured():
-    """Job 2c in the scheduler loop is gated on configured(), so an unset install never
-    opens a session or touches the network for it."""
+def test_scheduler_runs_the_job_and_commits_only_when_it_ran():
+    """Job 2c: run_reddit_ads_sync answers not_configured (no network) when neither the
+    dashboard connection nor the env settings exist, and the scheduler commits only
+    when it ran."""
     import inspect
 
     import src.jobs.scheduler as sched
 
     text = inspect.getsource(sched._scheduler_loop)
-    gate = text.index("if _reddit_ads_on():")
-    assert gate < text.index("await run_reddit_ads_sync(session)")
+    run = text.index("out = await run_reddit_ads_sync(session)")
+    gate = text.index('if out.get("status") != "not_configured":', run)
+    assert gate < text.index("await session.commit()", gate)
 
 
 # --- last synced --------------------------------------------------------------------

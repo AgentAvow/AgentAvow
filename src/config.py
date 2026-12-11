@@ -539,6 +539,11 @@ class Settings(BaseSettings):
     # line (first answer each week per network, skipped when N is 0).
     connector_watch_line_enabled: bool = True
     connector_weekly_line_enabled: bool = True
+    # The watch line and the result card's "Watch for changes" button for ChatGPT too.
+    # Default off: the published ChatGPT app changes only when the owner turns this on
+    # (docs/internal/chatgpt-watch-cta-rules-2026-12-11.md). The weekly line and the
+    # plugin tip stay off for ChatGPT either way.
+    connector_watch_line_chatgpt: bool = False
 
     # MCP connector health alerting (src/jobs/mcp_health.py). On 2026-10-17..20 every
     # first request from current Claude clients got 400 "Unsupported protocol version"
@@ -629,12 +634,18 @@ class Settings(BaseSettings):
     # AD_SPEND_INGEST_TOKEN (prod: .env.secrets), 32+ random characters.
     ad_spend_ingest_token: str = ""
     # Reddit Ads API, for the scheduler's ad spend pull (src/jobs/reddit_ads_spend.py).
-    # All four set = on; any empty = the job does nothing. The refresh token comes from
-    # scripts/ads/reddit_get_refresh_token.py (prod: .env.secrets).
+    # Normally connected from /admin-dashboard ("Connect Reddit Ads"), which keeps the
+    # credentials encrypted in Postgres; these four are the older fallback, used only
+    # when no dashboard connection exists. All four set = on (prod: .env.secrets).
     reddit_ads_client_id: str = ""
     reddit_ads_client_secret: str = ""
     reddit_ads_refresh_token: str = ""
     reddit_ads_account_id: str = ""
+    # Where Reddit sends the admin back after Allow. Must equal the Redirect URL on the
+    # Reddit developer app exactly.
+    reddit_ads_redirect_uri: str = (
+        "https://agentavow.com/api/v1/admin/ad-spend/reddit/callback"
+    )
 
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30
@@ -714,6 +725,9 @@ class Settings(BaseSettings):
     # digest_send_hour_utc (and catches up within two days after a missed day).
     digest_enabled: bool = False
     digest_max_items: int = 5
+    # A month with fewer Do not connect tools to name than this is skipped (logged and
+    # written to the audit log), so nobody gets a thin email.
+    digest_min_items: int = 3
     digest_send_day: int = 1
     digest_send_hour_utc: int = 16
     # The footer sign-up (POST /api/v1/digest/subscribe, src/api/digest_router.py):
@@ -786,6 +800,13 @@ class Settings(BaseSettings):
     def _check_digest_max_items(cls, v: int) -> int:
         if not 1 <= v <= 20:
             raise ValueError("must be between 1 and 20")
+        return v
+
+    @field_validator("digest_min_items")
+    @classmethod
+    def _check_digest_min_items(cls, v: int) -> int:
+        if not 0 <= v <= 20:
+            raise ValueError("must be between 0 and 20")
         return v
 
     @field_validator("digest_send_day")

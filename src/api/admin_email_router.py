@@ -16,6 +16,7 @@ from sqlalchemy.types import Date
 
 from src.api.deps import get_current_entity, require_admin
 from src.api.rate_limit import rate_limit_reads
+from src.config import settings
 from src.database import get_db
 from src.email_events import DASHBOARD_EVENTS, KINDS
 from src.models import EmailAddressHealth, EmailEvent, Entity
@@ -84,4 +85,7 @@ async def email_events_dashboard(
             for at, kind, event, domain, err in errors
         ],
         "paused_addresses": int(paused or 0),
+        # Whether the monthly digest goes out (DIGEST_ENABLED); the Email tab shows it
+        # beside the preview buttons.
+        "digest_enabled": bool(settings.digest_enabled),
     }

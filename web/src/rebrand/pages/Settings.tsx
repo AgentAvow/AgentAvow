@@ -186,7 +186,7 @@ function SettingsBody() {
           <Toggle on={emailOn} disabled={updatePref.isPending} onClick={() => updatePref.mutate({ email_notifications_enabled: !emailOn })} label="Email alerts" />
         </div>
         <div className="flex justify-between items-center gap-3 py-2 text-[14px] border-t border-border/60">
-          <span>Monthly email about unsafe tools (the digest). It only covers safety findings.</span>
+          <span>Monthly Trust Index email: new unsafe tools, the most relied-upon tools and newly Certified ones.</span>
           <Toggle on={emailSettings?.digest ?? true} disabled={updateDigest.isPending || !emailSettings} onClick={() => updateDigest.mutate(!(emailSettings?.digest ?? true))} label="Monthly digest" />
         </div>
         {(prefsError || updatePref.isError || digestError || updateDigest.isError) && <div className="text-[12.5px] text-danger" role="alert">Couldn&apos;t {updatePref.isError || updateDigest.isError ? 'save' : 'load'} this setting. Try again.</div>}

@@ -90,6 +90,7 @@ def env(monkeypatch):
     monkeypatch.setattr(settings, "agentavow_plugin_tip", False)
     monkeypatch.setattr(settings, "connector_watch_line_enabled", True)
     monkeypatch.setattr(settings, "connector_weekly_line_enabled", True)
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", False)
     return {"redis": fake, "bumps": bumps, "state": state}
 
 
@@ -398,3 +399,54 @@ async def test_claude_and_codex_over_the_wire(env, ua, client):
     text = body["content"][-1]["text"]
     assert f"utm_content={client}" in text and "utm_medium=weekly_line" in text
     assert "watch_line" not in json.dumps(body["structuredContent"])
+
+
+# --- ChatGPT, behind CONNECTOR_WATCH_LINE_CHATGPT (default off) --------------------------
+
+
+def test_chatgpt_switch_defaults_off(monkeypatch):
+    from src.config import Settings
+
+    monkeypatch.delenv("CONNECTOR_WATCH_LINE_CHATGPT", raising=False)
+    assert Settings().connector_watch_line_chatgpt is False
+    monkeypatch.setenv("CONNECTOR_WATCH_LINE_CHATGPT", "true")
+    assert Settings().connector_watch_line_chatgpt is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", [_REVIEW, _DNC])
+async def test_chatgpt_gets_the_watch_line_only_when_switched_on(env, monkeypatch, data):
+    env["state"]["data"] = data
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", True)
+    _ctx("chatgpt")
+    res = await _call(*_REPO)
+    assert _text(res).endswith(
+        "\n\n" + mod.watch_line("https://agentavow.com/check/acme/tool", "chatgpt"))
+    assert not _weekly(res)  # the weekly line and the plugin tip never go to ChatGPT
+    assert "watch_line" not in json.dumps(res.structured_content)
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_switched_on_still_no_line_on_safe(env, monkeypatch):
+    env["state"]["data"] = _SAFE
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", True)
+    _ctx("chatgpt")
+    res = await _call(*_REPO)
+    assert not _watch(res) and not _weekly(res)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["cursor", "other"])
+async def test_chatgpt_switch_does_not_reach_unknown_clients(env, monkeypatch, surface):
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", True)
+    _ctx(surface)
+    res = await _call(*_REPO)
+    assert not _watch(res) and env["redis"].calls == []
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_switch_respects_the_watch_kill_switch(env, monkeypatch):
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", True)
+    monkeypatch.setattr(settings, "connector_watch_line_enabled", False)
+    _ctx("chatgpt")
+    assert not _watch(await _call(*_REPO))

@@ -30,7 +30,8 @@ And one machine endpoint, NOT behind an admin login:
     overwrites.
 
 Reddit spend needs no endpoint: the scheduler pulls it from the Reddit Ads API
-(src/jobs/reddit_ads_spend.py) through the same upsert.
+(src/jobs/reddit_ads_spend.py) through the same upsert, with the connection made on the
+dashboard (src/api/ad_platform_router.py, /admin/ad-spend/reddit/*).
 """
 from __future__ import annotations
 

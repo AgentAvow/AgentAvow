@@ -1,9 +1,10 @@
-/** Admin email dashboard: what happened to the emails we sent, by kind and per UTC day
+/** Admin email dashboard, the Email tab of /admin-dashboard (?tab=email): the monthly
+ * digest preview, then what happened to the emails we sent, by kind and per UTC day
  * (GET /api/v1/admin/email-events, src/api/admin_email_router.py). Full admins only.
- * Rows never hold an address: a hashed one and its domain. */
+ * Rows never hold an address: a hashed one and its domain. /admin-emails redirects here. */
 import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 
 import api from '../../lib/api'
 import { rp } from '../basePath'
@@ -20,6 +21,7 @@ interface EmailDash {
   series_by_kind: Record<string, Record<string, number[]>>
   recent_errors: { at: string; kind: string; event: string; domain: string | null; error: string | null }[]
   paused_addresses: number
+  digest_enabled?: boolean
 }
 
 const EMAIL_EVENTS: [string, string][] = [
@@ -47,7 +49,7 @@ export function EmailHealthTile() {
     <section className="mt-10">
       <div className="flex items-baseline justify-between gap-3 flex-wrap">
         <h2 className="text-lg font-bold">Email health <span className="text-text-muted text-[13px] font-normal">· last 30 days</span></h2>
-        <Link to={rp('/rebrand/admin-emails')} className="text-[12.5px] text-primary-light hover:text-primary font-semibold">Open the email dashboard →</Link>
+        <Link to={rp('/rebrand/admin-dashboard?tab=email')} className="text-[12.5px] text-primary-light hover:text-primary font-semibold">Open the email dashboard →</Link>
       </div>
       {isError ? <p className="mt-3 text-[13px] text-danger">Couldn&apos;t load email events.</p> : (
         <div className="mt-4 grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -59,56 +61,74 @@ export function EmailHealthTile() {
   )
 }
 
-/** "Send me a digest preview": this month's digest as it would go out now, to your own
- * address, marked [Preview] (POST /api/v1/admin/digest/preview). Works while the monthly
- * send is off. */
-function DigestPreview() {
+/** "Monthly email": send this month's digest as it would go out now to your own
+ * address, marked [Preview] (POST /api/v1/admin/digest/preview). Works while the
+ * monthly send is off. */
+function DigestPreview({ enabled }: { enabled?: boolean }) {
   const preview = useMutation({
     mutationFn: async (variant: 'account' | 'subscriber') =>
       (await api.post('/admin/digest/preview', null, { params: { variant } })).data as
         { sent: boolean; count: number; items: number; month: string },
   })
-  const btn = 'px-2.5 py-1 rounded-lg border border-border/60 text-text-muted hover:text-text disabled:opacity-60'
+  const btn = 'px-4 py-2 rounded-lg bg-primary text-white text-[13.5px] font-semibold hover:bg-primary/90 disabled:opacity-60'
   return (
-    <div className="mt-4 flex items-center gap-2 flex-wrap text-[12.5px]">
-      <span className="text-text-muted">Monthly digest preview to your address:</span>
-      <button type="button" className={btn} disabled={preview.isPending} onClick={() => preview.mutate('account')}>As an account</button>
-      <button type="button" className={btn} disabled={preview.isPending} onClick={() => preview.mutate('subscriber')}>As a footer sign-up</button>
-      {preview.isPending && <span className="text-text-muted">Sending…</span>}
-      {preview.data && (
-        <span className={preview.data.sent ? 'text-success' : 'text-warning'}>
-          {preview.data.sent
-            ? `Sent: ${preview.data.month}, ${preview.data.count} new, ${preview.data.items} listed.`
-            : 'Not sent (no address on your account, or sending to it is paused).'}
-        </span>
-      )}
-      {preview.isError && <span className="text-danger">Couldn&apos;t send the preview.</span>}
-    </div>
+    <section className="glass rounded-2xl p-5 mt-6">
+      <div className="flex items-baseline justify-between gap-3 flex-wrap">
+        <h2 className="text-lg font-bold">Monthly email</h2>
+        {enabled !== undefined && (
+          <span className={`text-[12.5px] font-mono px-2.5 py-1 rounded-lg border ${enabled ? 'border-success/60 text-success' : 'border-border/60 text-text-muted'}`}>
+            Sending: {enabled ? 'on' : 'off'}
+          </span>
+        )}
+      </div>
+      <p className="mt-1.5 text-text-muted text-[13.5px]">
+        {enabled
+          ? 'Sending is on (DIGEST_ENABLED=true). Send yourself a preview to see this month’s email.'
+          : 'Sending is off until DIGEST_ENABLED=true. Send yourself a preview first.'}
+      </p>
+      <div className="mt-4 flex gap-2 flex-wrap">
+        <button type="button" className={btn} disabled={preview.isPending} onClick={() => preview.mutate('account')}>Send me a preview (account version)</button>
+        <button type="button" className={btn} disabled={preview.isPending} onClick={() => preview.mutate('subscriber')}>Send me a preview (footer sign-up version)</button>
+      </div>
+      <div className="mt-3 text-[13px] min-h-[1.25rem]" aria-live="polite">
+        {preview.isPending && <span className="text-text-muted">Sending…</span>}
+        {!preview.isPending && preview.data && (
+          <span className={preview.data.sent ? 'text-success' : 'text-warning'}>
+            {preview.data.sent
+              ? `Sent to your address: ${preview.data.month}, ${preview.data.count} new, ${preview.data.items} listed.`
+              : 'Not sent (no address on your account, or sending to it is paused).'}
+          </span>
+        )}
+        {!preview.isPending && preview.isError && <span className="text-danger">Couldn&apos;t send the preview.</span>}
+      </div>
+    </section>
   )
 }
 
-export default function AdminEmails() {
+/** /admin-emails: the email dashboard is now the dashboard's Email tab. */
+export function AdminEmailsRedirect() {
+  return <Navigate to={rp('/rebrand/admin-dashboard?tab=email')} replace />
+}
+
+/** The Email tab body (no page header). Full admins only; viewers see the notice. */
+export default function AdminEmailsTab() {
   const { isLoading, isAdmin, isViewer } = useAdminAccess()
   const [days, setDays] = useState(30)
   const { data, isError } = useEmailDash(days, isAdmin)
 
-  if (isLoading) return <div className="max-w-[1080px] mx-auto px-6 py-24 text-center text-text-muted">Loading…</div>
+  if (isLoading) return <div className="py-16 text-center text-text-muted">Loading…</div>
   if (isViewer) return <ViewOnlyNotice />
-  if (!isAdmin) return <div className="max-w-[560px] mx-auto px-6 py-24 text-center"><h1 className="text-2xl font-extrabold">Admins only</h1></div>
+  if (!isAdmin) return <div className="py-16 text-center"><h2 className="text-2xl font-extrabold">Admins only</h2></div>
 
   const t = data?.totals ?? {}
   const kinds = data?.kinds ?? []
   const shownDays = [...(data?.days ?? [])].reverse()
 
   return (
-    <div className="max-w-[1080px] mx-auto px-6 py-14">
-      <div className="flex items-baseline justify-between gap-3 flex-wrap">
-        <div>
-          <span className="font-mono text-[12px] tracking-[0.16em] uppercase text-primary-light font-semibold">Operations</span>
-          <h1 className="mt-2 text-3xl font-extrabold tracking-tight">Email</h1>
-        </div>
-        <Link to={rp('/rebrand/admin-dashboard')} className="text-[12.5px] text-text-muted hover:text-text font-semibold">← Dashboard</Link>
-      </div>
+    <div>
+      <DigestPreview enabled={data?.digest_enabled} />
+
+      <h2 className="mt-10 text-lg font-bold">Sent email</h2>
       <p className="mt-2 text-text-muted text-[13.5px] max-w-[75ch]">
         Every email we send, by kind, and what Resend reported for it. Delivered, bounced and complained come from Resend&apos;s webhook, so they stay at zero until RESEND_WEBHOOK_SECRET is set. Sign-in links, watch and digest confirms and the setup email are counted but never tied to an address. Days are UTC.
       </p>
@@ -118,8 +138,6 @@ export default function AdminEmails() {
             className={`px-2.5 py-1 rounded-lg border ${days === d ? 'border-primary text-text' : 'border-border/60 text-text-muted hover:text-text'}`}>{d} days</button>
         ))}
       </div>
-
-      <DigestPreview />
 
       {isError && <p className="mt-6 text-danger text-[13.5px]">Couldn&apos;t load email events.</p>}
 

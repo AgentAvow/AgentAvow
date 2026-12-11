@@ -1,4 +1,4 @@
-"""The monthly email about unsafe tools: the footer sign-up, Turn off, and the admin
+"""The monthly Trust Index email: the footer sign-up, Turn off, and the admin
 preview. The sender is src/jobs/monthly_digest.py.
 
 * ``POST /api/v1/digest/subscribe`` {email} (the footer box, shown only when signed
@@ -22,7 +22,7 @@ preview. The sender is src/jobs/monthly_digest.py.
   (``?page=1``) answers a page.
 * ``POST /api/v1/admin/digest/preview`` (full admins): sends the digest as it would go
   out now to the admin's own address, marked [Preview]. Works while the monthly send is
-  off.
+  off, and for a month that would be skipped (a banner at the top says so).
 """
 from __future__ import annotations
 
@@ -77,6 +77,10 @@ class DigestPreviewAnswer(BaseModel):
     count: int = 0
     items: int = 0
     month: str = ""
+    # False when this month would be skipped (too few tools to name); the preview
+    # still sends, with a banner saying so.
+    would_send: bool = True
+    skip_reason: str = ""
 
 
 def _enabled() -> None:
@@ -253,7 +257,7 @@ async def unsubscribe_page(token: str = Query(..., max_length=128)):
     changes nothing."""
     return _page(
         "Turn off the monthly email?",
-        "You'll get no more monthly emails about unsafe tools. Alerts about tools you "
+        "You'll get no more monthly Trust Index emails. Alerts about tools you "
         "watch are separate and stay on.",
         action=_route("unsubscribe", token, page="1"), button="Turn off")
 
@@ -272,7 +276,7 @@ async def unsubscribe(
     await turn_off_by_token(db, token)
     if page == "1":
         return _page("The monthly email is off",
-                     "You won't get more monthly emails about unsafe tools from AgentAvow. "
+                     "You won't get more monthly Trust Index emails from AgentAvow. "
                      "Changed your mind? Sign up again at the bottom of any page.")
     return {"status": "unsubscribed"}
 
