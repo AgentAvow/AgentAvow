@@ -52,6 +52,10 @@ async def test_sends_one_fixed_email_with_the_ad_tags(client, sent):
     assert kwargs == {"private": True}
     for line in mod.PLUGIN_LINES:
         assert line in body
+    # The step after install: auto-update for the agentavow marketplace, and the update
+    # command, since Claude Code leaves third-party marketplaces off by default.
+    assert mod.AUTO_UPDATE_STEP in body and mod.UPDATE_COMMAND in body
+    assert "{{" not in body
     base = settings.base_url.rstrip("/")
     assert (
         f"{base}/claude-code?utm_source=x&amp;utm_medium=paid-social"

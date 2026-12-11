@@ -96,6 +96,13 @@ def test_versions_agree():
     assert _load(PLUGIN_DIR / "scripts" / "agentavow_pre_install.py").__version__ == plugin["version"]
     codex = json.loads((PLUGIN_DIR / ".codex-plugin" / "plugin.json").read_text())
     assert codex["version"] == plugin["version"]
+    # The server names the newest release to older installs (src/install_activity).
+    import ast
+
+    tree = ast.parse((ROOT / "src" / "install_activity.py").read_text())
+    server = next(n.value.value for n in tree.body if isinstance(n, ast.Assign)
+                  and any(getattr(t, "id", "") == "PLUGIN_LATEST_VERSION" for t in n.targets))
+    assert server == plugin["version"]
 
 
 def test_plugin_registers_both_hooks_with_short_timeouts():

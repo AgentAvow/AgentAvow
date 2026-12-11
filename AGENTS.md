@@ -187,6 +187,8 @@ change, add `agent:needs-product`, explain why in one comment, and stop.
   - `plugins/agentavow-trust/.codex-plugin/plugin.json` (`version`; Codex reads this one)
   - `.claude-plugin/marketplace.json` (`plugins[0].version`)
   - `__version__` in `plugins/agentavow-trust/scripts/agentavow_{precheck,pretool_gate,pre_install}.py`
+  - `PLUGIN_LATEST_VERSION` in `src/install_activity.py` (the server tells older installs
+    this is the latest, once the backend is deployed)
 
   `integrations/claude-code/agentavow_*.py` are byte-identical copies of those three
   scripts. Past bumps (#347, #356, #369) changed both copies together, so keep them in

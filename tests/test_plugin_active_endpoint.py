@@ -1,6 +1,7 @@
 """The plugin's once-a-day active request on the server: POST /api/v1/public/plugin/active
 records only a keyed hash of the install ID per UTC day, overall and per app type, never
-the raw ID or an IP, leaves owner machines out, always answers 204, is rate-limited, is
+the raw ID or an IP, leaves owner machines out, always answers 200 with the newest plugin
+release and nothing else, is rate-limited, is
 never counted as a scan, and reads back in GET /admin/metrics/traffic as the
 active-installs figure without touching any existing number."""
 from __future__ import annotations
@@ -102,7 +103,7 @@ async def test_records_only_the_hash_overall_and_per_app(redis):
     iid = str(uuid.uuid4())
     r = await _post({"user-agent": UA, "x-agentavow-install": iid},
                     {"version": "0.1.41", "app": "desktop"})
-    assert r.status_code == 204 and r.content == b""
+    assert r.status_code == 200 and r.json() == {"latest": ia.PLUGIN_LATEST_VERSION}
     day = _today()
     h = ia.hash_install_id(iid)
     assert redis.sets == {f"{ia.PING_PREFIX}{day}": {h}, f"{ia.PING_PREFIX}{day}:desktop": {h}}
@@ -137,7 +138,7 @@ _VALID = str(uuid.uuid4())
 ])
 async def test_ignored_unless_the_plugin_sends_a_valid_id(redis, headers):
     r = await _post(headers, {"version": "0.1.41", "app": "cli"})
-    assert r.status_code == 204
+    assert r.status_code == 200 and r.json() == {"latest": ia.PLUGIN_LATEST_VERSION}
     assert redis.sets == {} and redis.strings == {}
 
 
@@ -146,7 +147,7 @@ async def test_owner_machines_are_left_out(redis, monkeypatch):
     monkeypatch.setattr("src.config.settings.metrics_owner_ips", f"198.51.100.7, {client_ip}")
     r = await _post({"user-agent": UA, "x-agentavow-install": str(uuid.uuid4())},
                     {"version": "0.1.41", "app": "cli"})
-    assert r.status_code == 204
+    assert r.status_code == 200 and r.json() == {"latest": ia.PLUGIN_LATEST_VERSION}
     assert redis.sets == {} and redis.strings == {}
     assert not ia._is_owner_ip("203.0.113.1") and not ia._is_owner_ip(None)
 
@@ -163,21 +164,44 @@ async def test_owner_machines_are_left_out(redis, monkeypatch):
 async def test_body_is_validated(redis, body, app, version):
     iid = str(uuid.uuid4())
     r = await _post({"user-agent": UA, "x-agentavow-install": iid}, body)
-    assert r.status_code == 204
+    assert r.status_code == 200 and r.json() == {"latest": ia.PLUGIN_LATEST_VERSION}
     day = _today()
     assert redis.sets[f"{ia.PING_PREFIX}{day}:{app}"] == {ia.hash_install_id(iid)}
     versions = redis.hashes.get(f"{ia.PING_VERSIONS_PREFIX}{day}", {})
     assert versions == ({version: 1} if version else {})
 
 
-async def test_redis_failure_still_answers_204(monkeypatch):
+async def test_redis_failure_still_answers_200(monkeypatch):
     def boom():
         raise RuntimeError("down")
 
     monkeypatch.setattr("src.redis_client.get_redis", boom)
     r = await _post({"user-agent": UA, "x-agentavow-install": str(uuid.uuid4())},
                     {"version": "0.1.41", "app": "cli"})
-    assert r.status_code == 204
+    assert r.status_code == 200 and r.json() == {"latest": ia.PLUGIN_LATEST_VERSION}
+
+
+@pytest.mark.parametrize("override,latest", [
+    ("", None), ("0.0.0", "0.0.0"), ("0.2.0", "0.2.0"), (" 0.2.0 ", "0.2.0"),
+    ("junk", None), ("0.2", None), ("0.2.0\nx", None),
+])
+async def test_latest_can_be_held_back_by_a_setting(redis, monkeypatch, override, latest):
+    monkeypatch.setattr("src.config.settings.plugin_latest_version", override)
+    r = await _post({"user-agent": UA, "x-agentavow-install": str(uuid.uuid4())},
+                    {"version": "0.1.41", "app": "cli"})
+    assert r.status_code == 200
+    assert r.json() == {"latest": latest or ia.PLUGIN_LATEST_VERSION}
+    assert r.headers["cache-control"] == "no-store"
+
+
+async def test_answer_is_the_same_whoever_asks(redis):
+    """Nothing about the request changes the answer, so it reveals nothing."""
+    bodies = set()
+    for headers in ({"user-agent": UA, "x-agentavow-install": str(uuid.uuid4())},
+                    {"user-agent": "curl/8"}, {}):
+        r = await _post(headers, b"junk")
+        bodies.add(r.content)
+    assert len(bodies) == 1
 
 
 def test_route_is_rate_limited_and_outside_the_scan_prefix():
