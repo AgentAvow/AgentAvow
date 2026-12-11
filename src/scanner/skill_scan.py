@@ -20,6 +20,7 @@ import re
 
 from src.scanner import browser_profile as _browser_profile
 from src.scanner.browser_credentials import CAP_REAL_PROFILE as _CAP_REAL_PROFILE
+from src.scanner.script_danger import script_danger_findings as _script_danger
 from src.scanner.skill_key_flow import SECRET_ENV_READ_RE as _SECRET_ENV_RE
 from src.scanner.skill_key_flow import VENDOR_KEYS as _VENDOR_KEYS
 from src.scanner.skill_key_flow import analyze as _analyze_key_flow
@@ -290,12 +291,91 @@ def _frontmatter_read_spans(text: str) -> list[tuple[int, int]]:
                   if isinstance(fm.get(k), str) and k in spans)
 
 
+# An ``allowed-tools`` key anywhere in the frontmatter block, quoted or indented.
+_GRANT_KEY_RE = re.compile(r"(?im)^\s*[\"']?allowed[-_]tools[\"']?\s*:")
+_FM_OPEN_RE = re.compile(r"^﻿?---[ \t]*(?:\r?\n|$)")
+_FM_BLOCK_RE = re.compile(r"^﻿?---[ \t]*\r?\n(?:(.*?)\r?\n)?---[ \t]*(?:\r?\n|$)", re.S)
+_FM_KEY_LINE_RE = re.compile(r"^[A-Za-z0-9_-]+\s*:(.*)$")
+_FM_INDENTED_KEY_RE = re.compile(r"^\s+[\"']?[\w-]+[\"']?\s*:(?:\s|$)")
+
+
+def _frontmatter_parses(block: str) -> bool:
+    """Whether a frontmatter block is plain enough that :func:`parse_frontmatter` saw
+    all of it: YAML that loads to a mapping, or lines the minimal parser reads
+    (``key: value``, list items, and indented lines under a key with no inline value or
+    a ``|`` / ``>`` block). An indented ``key:`` under a key that already has a value
+    (not valid YAML) does not parse."""
+    try:
+        import yaml
+        if isinstance(yaml.safe_load(block), dict):
+            return True
+    except Exception:  # noqa: BLE001 — fall back to the line check
+        pass
+    open_value = False  # the last top-level key takes indented lines below it
+    for line in block.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[0].isspace():
+            if not open_value and _FM_INDENTED_KEY_RE.match(line):
+                return False
+            continue
+        if line.startswith("- "):
+            continue
+        m = _FM_KEY_LINE_RE.match(line)
+        if not m:
+            return False
+        val = m.group(1).strip()
+        open_value = val == "" or val[:1] in ("|", ">")
+    return True
+
+
+def declares_allowed_tools(skill_md: str) -> bool:
+    """Whether SKILL.md declares an ``allowed-tools`` grant (owner review, 2026-12-11):
+    the key appears anywhere in its frontmatter block (``_GRANT_KEY_RE``: quoted,
+    indented or nested), or the file opens a frontmatter block that does not parse (no
+    closing ``---``, an indented mapping where none can be): a grant may be hiding in
+    text the parser cannot read, so the drift check runs. No frontmatter: no grant."""
+    text = skill_md or ""
+    if not _FM_OPEN_RE.match(text):
+        return False
+    m = _FM_BLOCK_RE.match(text)
+    if not m:
+        return True
+    block = m.group(1) or ""
+    return bool(_GRANT_KEY_RE.search(block)) or not _frontmatter_parses(block)
+
+
+_YAML_COMMENT_RE = re.compile(r"(?m)(?:^|(?<=\s))#.*$")
+
+
+def _split_tools(s: str) -> list[str]:
+    """Tool names in one ``allowed-tools`` value: a `` #`` comment cut off, then split
+    on commas and whitespace outside parentheses (``Read Bash(git add:*)`` is two)."""
+    s = _YAML_COMMENT_RE.sub("", s).strip().strip("[]")
+    out: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    for ch in s:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        if depth == 0 and (ch == "," or ch.isspace()):
+            if cur:
+                out.append("".join(cur))
+                cur = []
+            continue
+        cur.append(ch)
+    if cur:
+        out.append("".join(cur))
+    return [t for t in (x.strip().strip("[]'\"") for x in out) if t]
+
+
 def _tool_list(raw) -> list[str]:
     if isinstance(raw, list):
-        items = raw
+        items = [t for it in raw for t in _split_tools(str(it))]
     elif isinstance(raw, str):
-        s = raw.strip().strip("[]")
-        items = [p for p in re.split(r"[,\n]", s) if p.strip()]
+        items = _split_tools(raw)
     else:
         return []
     out = []
@@ -375,9 +455,8 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         desc = fm.get("description") if isinstance(fm.get("description"), str) else ""
         tools = _tool_list(fm.get("allowed-tools") or fm.get("allowed_tools"))
         result.allowed_tools = tools
-        result.declares_allowed_tools = any(
-            fm.get(k) is not None for k in ("allowed-tools", "allowed_tools"))
-        dmi =str(fm.get("disable-model-invocation")
+        result.declares_allowed_tools = declares_allowed_tools(skill_md)
+        dmi = str(fm.get("disable-model-invocation")
                   or fm.get("disable_model_invocation") or "").lower()
 
         # auto-exec grant scoring
@@ -525,7 +604,10 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         if not text or not path.lower().endswith(_SCRIPT_EXT):
             continue
         result.script_count += 1
-        others = [t for p, t in files.items()
+        # Highs that hold whatever the grant says: a reverse shell, download then run,
+        # a bulk upload of the user's files (src/scanner/script_danger.py).
+        result.findings.extend(_script_danger(path, text))
+        others =[t for p, t in files.items()
                   if p != path and t and p.lower().endswith(_SCRIPT_EXT)]
         launch = _profile_launch_findings(path, text)
         result.findings.extend(launch)
