@@ -13,6 +13,14 @@ type ImageVulns = {
   error?: string
 }
 
+type ServerPackage = {
+  ecosystem?: string
+  name?: string
+  version?: string | null
+  origin?: 'registry' | 'source' | string
+  commit?: { sha?: string } | null
+}
+
 type ImageDetail = {
   depth?: 'full' | 'partial' | 'config'
   layers_total?: number
@@ -22,9 +30,28 @@ type ImageDetail = {
   reason?: string | null
   os?: string | null
   vulnerabilities?: ImageVulns
+  /** The npm / PyPI package the image runs. Missing on older results; [] means the
+   * scan couldn't tell from the entrypoint and contents. */
+  server_packages?: ServerPackage[]
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+const ECOSYSTEM_LABEL: Record<string, string> = { npm: 'npm', pypi: 'PyPI' }
+
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper co-located with the component it serves; HMR falls back to a full reload here
+export function runsText(img: ImageDetail): string | null {
+  const rows = img.server_packages
+  if (!Array.isArray(rows)) return null
+  if (rows.length === 0) return "couldn't tell which package this image runs"
+  return rows.map((p) => {
+    const eco = ECOSYSTEM_LABEL[(p.ecosystem ?? '').toLowerCase()] ?? p.ecosystem ?? ''
+    const id = `${eco ? `${eco} ` : ''}${p.name ?? '?'}${p.version ? ` ${p.version}` : ''}`
+    if (p.origin === 'registry') return `${id} (registry release)`
+    const sha = p.commit?.sha
+    return sha ? `${id}, built from source at ${sha.slice(0, 12)}` : `${id} (built from source)`
+  }).join(' · ')
+}
 
 // eslint-disable-next-line react-refresh/only-export-components -- pure helper co-located with the component it serves; HMR falls back to a full reload here
 export function imageDetail(scan: unknown): ImageDetail | null {
@@ -58,8 +85,11 @@ export default function ImageScanDepth({ scan }: { scan: unknown }) {
   } else if (img.packages) {
     pkgText = `${plural(img.packages, 'package')} found · CVE lookup unavailable`
   }
+  const runs = runsText(img)
   return (
     <>
+      {runs && <div className="flex justify-between gap-3"><span className="text-text-muted">Runs</span>
+        <span className={`font-mono text-right ${img.server_packages?.length ? '' : 'text-warning'}`}>{runs}</span></div>}
       <div className="flex justify-between gap-3"><span className="text-text-muted">Scan depth</span>
         <span className={`font-mono text-right ${img.depth === 'full' ? 'text-success' : 'text-warning'}`}>{depthText}</span></div>
       {img.os && <div className="flex justify-between gap-3"><span className="text-text-muted">Base OS</span><span className="font-mono text-right">{img.os}</span></div>}

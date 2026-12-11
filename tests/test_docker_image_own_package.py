@@ -456,6 +456,38 @@ def test_no_own_package_makes_no_lookup(monkeypatch):
     asyncio.run(scanmod._apply_image_own_package_advisories(
         r, _img(entrypoint=["npm", "start"])))
     assert seen == [] and r.findings == [] and not r.coverage_gaps
+    # Said plainly: an empty list (not a missing key) means "couldn't tell".
+    assert r.artifact_scan["image"]["server_packages"] == []
+
+
+def test_registry_release_is_listed_with_its_version(monkeypatch):
+    _fake_history(monkeypatch, [{"checked": True, "advisories": []}])
+    r = _result()
+    asyncio.run(scanmod._apply_image_own_package_advisories(r, _img(
+        entrypoint=["npx", "-y", "@acme/srv@1.2.3"])))
+    rows = r.artifact_scan["image"]["server_packages"]
+    assert rows == [{"ecosystem": "npm", "name": "@acme/srv", "version": "1.2.3",
+                     "origin": "registry"}]
+    assert r.findings == []
+
+
+def test_clean_source_build_still_lists_the_package_and_commit(monkeypatch):
+    commit = {"repo": "modelcontextprotocol/servers", "sha": SHA, "date": "2025-04-25"}
+    _fake_history(monkeypatch, [{"checked": True, "advisories": [], "commit": commit}])
+    r = _result()
+    asyncio.run(scanmod._apply_image_own_package_advisories(r, _img(**FS_IMAGE)))
+    (row,) = r.artifact_scan["image"]["server_packages"]
+    assert row["origin"] == "source" and row["commit"]["sha"] == SHA
+    assert r.findings == []
+
+
+def test_no_image_detail_is_left_alone(monkeypatch):
+    _fake_history(monkeypatch, [])
+    r = _result()
+    r.artifact_scan = {"version": "sha256:" + "a" * 64}
+    asyncio.run(scanmod._apply_image_own_package_advisories(
+        r, _img(entrypoint=["npm", "start"])))
+    assert "image" not in r.artifact_scan
 
 
 def test_scan_package_wires_it_for_docker(monkeypatch):
