@@ -20,6 +20,10 @@ describe it:
     unless ``time_zone_id`` says otherwise. SPEND is micro-currency (divide by 1e6).
   * the report carries IDs only, so the names come from GET /ads and /campaigns.
 
+Each run is an exact replace of its window: earlier API rows from the window's first
+day on are deleted before the upsert, and so are hand-entered or CSV Reddit rows for
+any (day, campaign) the API reports (``replace_window``).
+
 Which ad tag a row is stored under: the ``utm_content`` on the ad's own link
 (``click_url`` or ``click_url_query_parameters``) when it has one, else the ad name.
 The campaign likewise: the link's ``utm_campaign``, else the campaign name. Network or
@@ -28,6 +32,7 @@ failed sync; they never raise into the scheduler.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -46,7 +51,9 @@ LOOKBACK_DAYS = 7
 _MAX_PAGES = 50
 _PAGE_SIZE = 1000
 _TIMEOUT = 30.0
-# A rotated refresh token is kept here (Redis, no TTL) and used before the env value.
+# A rotated refresh token is kept in Redis (no TTL) under this prefix plus a short hash
+# of the REDDIT_ADS_REFRESH_TOKEN it descends from, so setting a new token in the env
+# (after re-authorizing) starts clean instead of reusing a dead rotated one.
 ROTATED_TOKEN_KEY = "ag:ad_spend:reddit:refresh_token"
 _ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SYNC_ACTION = "admin.ad_spend.sync"
@@ -168,11 +175,18 @@ def report_window(now: datetime) -> tuple[str, str]:
     return start.strftime(fmt), end.strftime(fmt)
 
 
-async def _stored_refresh_token() -> str | None:
+def rotated_token_key(settings_token: str) -> str:
+    """The Redis key for a token rotated from ``settings_token`` (a short hash of it,
+    never the token itself)."""
+    digest = hashlib.sha256(settings_token.encode("utf-8")).hexdigest()[:12]
+    return f"{ROTATED_TOKEN_KEY}:{digest}"
+
+
+async def _stored_refresh_token(key: str) -> str | None:
     try:
         from src.redis_client import get_redis
 
-        value = await get_redis().get(ROTATED_TOKEN_KEY)
+        value = await get_redis().get(key)
     except Exception:
         return None
     if isinstance(value, bytes):
@@ -180,11 +194,11 @@ async def _stored_refresh_token() -> str | None:
     return value or None
 
 
-async def _keep_rotated_token(token: str) -> None:
+async def _keep_rotated_token(key: str, token: str) -> None:
     try:
         from src.redis_client import get_redis
 
-        await get_redis().set(ROTATED_TOKEN_KEY, token)
+        await get_redis().set(key, token)
         logger.info("Reddit Ads returned a new refresh token; kept it for the next sync.")
     except Exception:
         logger.warning("Reddit Ads returned a new refresh token but it could not be kept; "
@@ -192,16 +206,41 @@ async def _keep_rotated_token(token: str) -> None:
                        "scripts/ads/reddit_get_refresh_token.py again.")
 
 
-async def access_token(client: httpx.AsyncClient) -> str:
+async def _drop_stored_token(key: str) -> None:
+    try:
+        from src.redis_client import get_redis
+
+        await get_redis().delete(key)
+    except Exception:
+        pass
+
+
+async def _refresh(client: httpx.AsyncClient, refresh: str) -> httpx.Response:
     from src.config import settings
 
-    refresh = await _stored_refresh_token() or settings.reddit_ads_refresh_token
-    resp = await client.post(
+    return await client.post(
         TOKEN_URL,
         auth=(settings.reddit_ads_client_id, settings.reddit_ads_client_secret),
         data={"grant_type": "refresh_token", "refresh_token": refresh},
         headers={"User-Agent": USER_AGENT},
     )
+
+
+async def access_token(client: httpx.AsyncClient) -> str:
+    """A fresh access token. Uses a token Reddit rotated earlier when there is one;
+    if Reddit refuses that one (400/401), forgets it and tries the settings token."""
+    from src.config import settings
+
+    key = rotated_token_key(settings.reddit_ads_refresh_token)
+    stored = await _stored_refresh_token(key)
+    refresh = stored or settings.reddit_ads_refresh_token
+    resp = await _refresh(client, refresh)
+    if stored and resp.status_code in (400, 401):
+        logger.warning("Reddit Ads refused the kept refresh token (HTTP %d); dropped it "
+                       "and trying REDDIT_ADS_REFRESH_TOKEN.", resp.status_code)
+        await _drop_stored_token(key)
+        refresh = settings.reddit_ads_refresh_token
+        resp = await _refresh(client, refresh)
     if resp.status_code != 200:
         raise RedditAdsError(f"token refresh answered HTTP {resp.status_code}")
     try:
@@ -213,7 +252,7 @@ async def access_token(client: httpx.AsyncClient) -> str:
         raise RedditAdsError("token refresh answered no access token")
     new_refresh = body.get("refresh_token")
     if isinstance(new_refresh, str) and new_refresh and new_refresh != refresh:
-        await _keep_rotated_token(new_refresh)
+        await _keep_rotated_token(key, new_refresh)
     return token
 
 
@@ -253,6 +292,35 @@ async def _paged(client: httpx.AsyncClient, method: str, url: str, token: str,
         next_url = _check_next_url((pagination or {}).get("next_url"))
         params = None  # next_url is followed as given
     return out
+
+
+def window_start(now: datetime) -> date:
+    """The first UTC day the report covers (see ``report_window``)."""
+    return now.astimezone(timezone.utc).date() - timedelta(days=LOOKBACK_DAYS)
+
+
+async def replace_window(db, rows: list[dict], start: date) -> tuple[int, int]:
+    """Clear what this sync replaces, before its upsert. Returns ``(stale, by_hand)``:
+      * every earlier API row (source reddit_ads) from ``start`` on, so an ad renamed
+        or removed since the last run leaves no stale row: each run is an exact
+        replace of its window;
+      * Reddit rows entered by hand or pasted from a CSV (source manual / csv) for a
+        (day, campaign) the API now reports, so the same spend is not counted twice
+        under two ad tags."""
+    from sqlalchemy import delete, func, tuple_
+
+    from src.models import AdSpend
+
+    reddit = func.lower(func.coalesce(AdSpend.utm_source, "")) == "reddit"
+    stale = (await db.execute(delete(AdSpend).where(
+        AdSpend.source == SOURCE, AdSpend.day >= start, reddit))).rowcount or 0
+    pairs = sorted({(r["day"], r["utm_campaign"]) for r in rows})
+    by_hand = 0
+    if pairs:
+        by_hand = (await db.execute(delete(AdSpend).where(
+            AdSpend.source.in_(("manual", "csv")), reddit,
+            tuple_(AdSpend.day, AdSpend.utm_campaign).in_(pairs)))).rowcount or 0
+    return stale, by_hand
 
 
 async def fetch_rows(client: httpx.AsyncClient, now: datetime) -> tuple[list[dict], int]:
@@ -298,13 +366,16 @@ async def run_reddit_ads_sync(db, *, transport: httpx.AsyncBaseTransport | None 
         await log_action(db, action=SYNC_ACTION, resource_type="ad_spend", details={
             "channel": "reddit", "source": SOURCE, "ok": False, "error": reason[:200]})
         return {"status": "failed", "error": reason}
+    stale, by_hand = await replace_window(db, rows, window_start(now))
     saved, problems = await _save_rows(db, rows)
     days = sorted({r["day"] for r in rows})
     summary = {"channel": "reddit", "source": SOURCE, "ok": True, "rows": len(rows),
                "imported": saved, "skipped": skipped + len(problems),
+               "replaced_stale": stale, "replaced_by_hand": by_hand,
                "first_day": days[0].isoformat() if days else None,
                "last_day": days[-1].isoformat() if days else None}
     await log_action(db, action=SYNC_ACTION, resource_type="ad_spend", details=summary)
-    logger.info("Reddit ad spend sync: %d rows, %d saved, %d skipped",
-                len(rows), saved, summary["skipped"])
+    logger.info("Reddit ad spend sync: %d rows, %d saved, %d skipped; replaced %d earlier "
+                "API rows and %d hand-entered / CSV Reddit rows",
+                len(rows), saved, summary["skipped"], stale, by_hand)
     return {"status": "ok", **summary}

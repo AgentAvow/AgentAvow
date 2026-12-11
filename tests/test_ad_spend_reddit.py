@@ -66,16 +66,24 @@ REPORT = {"data": {"metrics": [
 class FakeReddit:
     """Records the requests; answers like Reddit."""
 
-    def __init__(self, report=REPORT, token_status=200, new_refresh=None):
+    def __init__(self, report=REPORT, token_status=200, new_refresh=None, refused=()):
         self.report = report
         self.token_status = token_status
         self.new_refresh = new_refresh
+        self.refused = set(refused)  # refresh tokens Reddit answers 401 to
         self.calls: list[httpx.Request] = []
+        self.refresh_tokens_seen: list[str] = []
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         self.calls.append(req)
         path = req.url.path
         if req.url.host == "www.reddit.com" and path == "/api/v1/access_token":
+            from urllib.parse import parse_qs
+
+            sent = parse_qs(req.content.decode())["refresh_token"][0]
+            self.refresh_tokens_seen.append(sent)
+            if sent in self.refused:
+                return httpx.Response(401, json={"message": "Unauthorized"})
             if self.token_status != 200:
                 return httpx.Response(self.token_status, json={"message": "Unauthorized"})
             body = {"access_token": ACCESS, "token_type": "bearer", "expires_in": 86400,
@@ -100,17 +108,25 @@ def reddit_on(monkeypatch):
     monkeypatch.setattr(settings, "reddit_ads_client_secret", "csecret")
     monkeypatch.setattr(settings, "reddit_ads_refresh_token", REFRESH)
     monkeypatch.setattr(settings, "reddit_ads_account_id", ACCOUNT)
-    kept: list[str] = []
+    fake = FakeRedis()
+    import src.redis_client
 
-    async def no_stored():
-        return None
+    monkeypatch.setattr(src.redis_client, "get_redis", lambda: fake)
+    return fake
 
-    async def keep(token):
-        kept.append(token)
 
-    monkeypatch.setattr(job, "_stored_refresh_token", no_stored)
-    monkeypatch.setattr(job, "_keep_rotated_token", keep)
-    return kept
+class FakeRedis:
+    def __init__(self):
+        self.data: dict[str, str] = {}
+
+    async def get(self, key):
+        return self.data.get(key)
+
+    async def set(self, key, value):
+        self.data[key] = value
+
+    async def delete(self, key):
+        self.data.pop(key, None)
 
 
 async def _rows(db) -> list[AdSpend]:
@@ -241,10 +257,94 @@ async def test_sync_saves_rows_and_rerun_replaces(db, reddit_on, caplog):
 
 
 @pytest.mark.asyncio
-async def test_rotated_refresh_token_is_kept(db, reddit_on):
-    fake = FakeReddit(new_refresh="rotated-" + "z" * 30)
+async def test_rotated_refresh_token_is_kept_under_a_hash_of_the_settings_token(
+    db, reddit_on,
+):
+    rotated = "rotated-" + "z" * 30
+    fake = FakeReddit(new_refresh=rotated)
     await job.run_reddit_ads_sync(db, transport=httpx.MockTransport(fake), now=NOW)
-    assert reddit_on == ["rotated-" + "z" * 30]
+    key = job.rotated_token_key(REFRESH)
+    assert reddit_on.data == {key: rotated}
+    assert REFRESH not in key and key.startswith(job.ROTATED_TOKEN_KEY + ":")
+    # The next run uses the rotated one.
+    fake2 = FakeReddit()
+    await job.run_reddit_ads_sync(db, transport=httpx.MockTransport(fake2), now=NOW)
+    assert fake2.refresh_tokens_seen == [rotated]
+
+
+@pytest.mark.asyncio
+async def test_new_settings_token_starts_clean(db, reddit_on, monkeypatch):
+    reddit_on.data[job.rotated_token_key(REFRESH)] = "old-rotated"
+    monkeypatch.setattr(settings, "reddit_ads_refresh_token", "brand-new-" + "n" * 30)
+    fake = FakeReddit()
+    out = await job.run_reddit_ads_sync(db, transport=httpx.MockTransport(fake), now=NOW)
+    assert out["status"] == "ok"
+    assert fake.refresh_tokens_seen == ["brand-new-" + "n" * 30]
+
+
+@pytest.mark.asyncio
+async def test_refused_stored_token_is_dropped_and_settings_token_used(db, reddit_on):
+    key = job.rotated_token_key(REFRESH)
+    reddit_on.data[key] = "dead-rotated"
+    fake = FakeReddit(refused={"dead-rotated"})
+    out = await job.run_reddit_ads_sync(db, transport=httpx.MockTransport(fake), now=NOW)
+    assert out["status"] == "ok" and out["imported"] == 3
+    assert fake.refresh_tokens_seen == ["dead-rotated", REFRESH]
+    assert key not in reddit_on.data
+
+
+@pytest.mark.asyncio
+async def test_settings_token_refused_is_not_retried(db, reddit_on):
+    fake = FakeReddit(refused={REFRESH})
+    out = await job.run_reddit_ads_sync(db, transport=httpx.MockTransport(fake), now=NOW)
+    assert out["status"] == "failed"
+    assert fake.refresh_tokens_seen == [REFRESH]
+
+
+@pytest.mark.asyncio
+async def test_each_run_replaces_its_window_and_hand_entered_reddit_days(db, reddit_on):
+    from datetime import date
+
+    def add(day, campaign, content, source, utm_source="reddit", spend="9.00"):
+        db.add(AdSpend(id=uuid.uuid4(), day=date.fromisoformat(day), utm_campaign=campaign,
+                       utm_content=content, utm_source=utm_source,
+                       spend_usd=Decimal(spend), source=source))
+
+    other = f"2026-12-reddit-safe-{SUFFIX}"
+    add("2026-12-07", CAMPAIGN, "r3-verify", "reddit_ads")     # ad gone: stale, in window
+    add("2026-11-20", CAMPAIGN, "r3-verify", "reddit_ads")     # before the window: kept
+    add("2026-12-08", CAMPAIGN, "r1-fake-servers", "manual")  # API reports this day: replaced
+    add("2026-12-08", CAMPAIGN, "", "csv", utm_source="Reddit")  # same, campaign-level CSV
+    add("2026-12-08", other, "p1-safe", "manual")             # campaign the API didn't report
+    add("2026-12-09", CAMPAIGN, "r1-fake-servers", "manual")  # day the API didn't report
+    await db.flush()
+
+    out = await job.run_reddit_ads_sync(
+        db, transport=httpx.MockTransport(FakeReddit()), now=NOW)
+    assert out["replaced_stale"] == 1 and out["replaced_by_hand"] == 2
+    got = {(str(r.day), r.utm_campaign, r.utm_content, r.source) for r in await _rows(db)}
+    assert got == {
+        ("2026-11-20", CAMPAIGN, "r3-verify", "reddit_ads"),
+        ("2026-12-08", CAMPAIGN, "r1-fake-servers", "reddit_ads"),
+        ("2026-12-08", CAMPAIGN, "r2-automatic", "reddit_ads"),
+        ("2026-12-09", f"2026-12-reddit-chatgpt-{SUFFIX}", "c1-chatgpt", "reddit_ads"),
+        ("2026-12-08", other, "p1-safe", "manual"),
+        ("2026-12-09", CAMPAIGN, "r1-fake-servers", "manual"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_failed_sync_deletes_nothing(db, reddit_on):
+    from datetime import date
+
+    db.add(AdSpend(id=uuid.uuid4(), day=date(2026, 12, 8), utm_campaign=CAMPAIGN,
+                   utm_content="r1-fake-servers", utm_source="reddit",
+                   spend_usd=Decimal("9.00"), source="manual"))
+    await db.flush()
+    fake = FakeReddit(token_status=500)
+    out = await job.run_reddit_ads_sync(db, transport=httpx.MockTransport(fake), now=NOW)
+    assert out["status"] == "failed"
+    assert len(await _rows(db)) == 1
 
 
 @pytest.mark.asyncio
@@ -363,3 +463,12 @@ def test_helper_checks_state_and_strips_fragment_marker():
     with pytest.raises(SystemExit):
         h.code_from_redirect("http://localhost:8765/callback?state=st8&error=access_denied",
                              "st8")
+
+
+def test_helper_token_post_follows_no_redirect():
+    import urllib.request
+
+    h = _helper()
+    req = urllib.request.Request(h.TOKEN_URL, data=b"x", method="POST")
+    assert h._NoRedirect().redirect_request(req, None, 302, "Found", {},
+                                            "https://elsewhere.example/") is None

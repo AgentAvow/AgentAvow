@@ -20,7 +20,10 @@ Run it:
 It asks for the secret (hidden), opens the consent page, catches Reddit's redirect on
 localhost, and prints the refresh token and your ad account IDs in this terminal. It
 writes nothing to disk and sends the token nowhere else. Put the four values in the
-server's .env.secrets yourself; the scope is read-only (adsread).
+server's .env.secrets yourself; the scope is read-only (adsread). Then recreate the
+backend so it reads them (``docker compose -f docker-compose.prod.yml up -d backend``,
+or scripts/deploy-prod.sh; a plain restart does not re-read env_file), then restart
+nginx.
 
 Only the Python standard library is used. Reddit's flow, per
 https://ads-api.reddit.com/docs/v3/guides/quick-start/authenticate: authorize at
@@ -98,14 +101,22 @@ def wait_for_redirect(redirect_uri: str) -> str:
     return got["url"]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The token POST carries the app secret: never follow a redirect with it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _post_token(client_id: str, secret: str, form: dict) -> dict:
     basic = base64.b64encode(f"{client_id}:{secret}".encode()).decode()
     req = urllib.request.Request(
         TOKEN_URL, data=urllib.parse.urlencode(form).encode(), method="POST",
         headers={"Authorization": f"Basic {basic}", "User-Agent": USER_AGENT,
                  "Content-Type": "application/x-www-form-urlencoded"})
+    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 (fixed https URL)
+        with opener.open(req, timeout=30) as resp:
             return json.load(resp)
     except urllib.error.HTTPError as exc:
         raise SystemExit(f"Token exchange failed: HTTP {exc.code}") from None
@@ -180,7 +191,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    {acct_id}  {name}")
     else:
         print("REDDIT_ADS_ACCOUNT_ID=<from Reddit Ads Manager, the ad account's ID>")
-    print("\nThen restart the backend; the next scheduler run pulls the last 7 days.")
+    print("\nThen recreate the backend so it reads the new values (a plain restart does")
+    print("not re-read env_file):")
+    print("    docker compose -f docker-compose.prod.yml up -d backend")
+    print("(or run scripts/deploy-prod.sh), then restart nginx. The next scheduler run")
+    print("pulls the last 7 days.")
     return 0
 
 

@@ -231,7 +231,7 @@ function SyncStatus({ synced }: { synced?: LastSynced }) {
   }
   return (
     <p className="mt-3 font-mono text-[11.5px] text-text-muted">
-      Last synced: {one('google', 'Google')}, {one('reddit', 'Reddit')}. Automatic imports re-send recent days and replace them; X spend is still pasted below.
+      Last synced: {one('google', 'Google')}, {one('reddit', 'Reddit')}. Automatic imports re-send recent days and replace them; API rows replace hand-entered Reddit days. X spend is still pasted below.
     </p>
   )
 }
