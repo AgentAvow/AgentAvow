@@ -74,13 +74,23 @@ For a package or a live MCP server, call the scan endpoints under **Gate anythin
 
 Framework bridges ship in `sdk/bridges/` (LangChain, CrewAI, AutoGen, Pydantic AI) so the pre-flight check drops into an existing agent, and the **trust gateway** (`POST /api/v1/gateway/check`) enforces a policy server-side when you'd rather not embed the logic: it denies a Do not connect tool whatever its tier, takes the same `fail_on` (`do_not_connect` by default, or `review`), and keeps `min_tier` as an extra floor.
 
+### Python gates: install
+
+The Python gates for LangChain, Google ADK, the Claude Agent SDK, the OpenAI Agents SDK and the LiteLLM proxy are one MIT-licensed package, `agentavow-gates`, with an extra per framework:
+
+```bash
+pip install "agentavow-gates[langchain]"   # or [google-adk], [claude-agent-sdk], [openai-agents], [litellm]
+```
+
+It needs only `httpx` on top of your framework and talks to the free public API. An MCP endpoint is cut to scheme, host and path before it is sent, so a key in the query string never leaves your machine. If PyPI doesn't have it yet, install the same package from a checkout of the repository: `pip install "./sdk/python-gates[langchain]"`. When AgentAvow can't answer, the gates refuse the call by default (`fail_closed=False` lets it run with a warning).
+
 ### LangChain
 
 A one-line middleware gates **every tool call** in a LangChain 1.x agent. Before a tool runs it fetches the server's signed result, allows the call when the answer is Safe to connect (and the score clears the floor, 51 by default, with no critical/high finding), and checks the definition the agent was served against the per-tool digest in the attestation — so a tool that was redefined after it was graded is stopped, not run. A block comes back to the model as a tool message that says why, leading with the tool's answer and its reason ("Do not connect (one critical finding: …) · 40/100, tier minimal"); nothing raises. The result also carries `decision`.
 
 ```python
 from langchain.agents import create_agent
-from src.bridges.langchain.middleware import AgentAvowGate   # from the AgentAvow repo; not on PyPI yet
+from agentavow_gates.langchain import AgentAvowGate          # pip install "agentavow-gates[langchain]"
 
 gate = AgentAvowGate(
     servers={"deepwiki": "https://mcp.deepwiki.com/mcp"},    # or tool_to_server={tool: server}
@@ -100,7 +110,7 @@ The same gate is a `before_tool_callback`. For an `McpToolset` over HTTP it need
 ```python
 from google.adk.agents import LlmAgent
 from google.adk.tools.mcp_tool import McpToolset, StreamableHTTPConnectionParams
-from src.bridges.google_adk import AgentAvowToolGate            # from the AgentAvow repo; not on PyPI yet
+from agentavow_gates.google_adk import AgentAvowToolGate     # pip install "agentavow-gates[google-adk]"
 
 agent = LlmAgent(
     name="assistant", model="gemini-2.5-flash",
@@ -173,7 +183,7 @@ The gate verifies the EdDSA attestation against AgentAvow's public JWKS and deci
 
 ### Claude Agent SDK
 
-For an agent built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview), `agentavow-trust/claude-agent-sdk` (TypeScript) and `src/bridges/claude_agent_sdk` (Python) put the check at two points: before the session starts, and before every MCP tool call.
+For an agent built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview), `agentavow-trust/claude-agent-sdk` (TypeScript) and `agentavow_gates.claude_agent_sdk` (Python) put the check at two points: before the session starts, and before every MCP tool call.
 
 ```ts
 import { query } from '@anthropic-ai/claude-agent-sdk'
@@ -190,7 +200,7 @@ for await (const m of query({ prompt, options: { mcpServers: servers, disallowed
 
 ```python
 from claude_agent_sdk import ClaudeAgentOptions, query
-from src.bridges.claude_agent_sdk import AgentAvowClaudeGate     # from the AgentAvow repo; not on PyPI yet
+from agentavow_gates.claude_agent_sdk import AgentAvowClaudeGate  # pip install "agentavow-gates[claude-agent-sdk]"
 
 gate = AgentAvowClaudeGate(fail_on="review", on_fail="block")    # or on_fail="confirm" | "warn" | "raise"
 servers = await gate.check_mcp_servers({"deepwiki": {"type": "http", "url": "https://mcp.deepwiki.com/mcp"}})
@@ -201,7 +211,7 @@ options = ClaudeAgentOptions(mcp_servers=servers, hooks=gate.hooks())
 
 ### OpenAI Agents SDK
 
-For an agent built on the [OpenAI Agents SDK](https://openai.github.io/openai-agents-js/), `agentavow-trust/openai-agents` (TypeScript) and `src/bridges/openai_agents` (Python) wrap an MCP server object, so the same server you pass to `Agent({ mcpServers })` carries the check.
+For an agent built on the [OpenAI Agents SDK](https://openai.github.io/openai-agents-js/), `agentavow-trust/openai-agents` (TypeScript) and `agentavow_gates.openai_agents` (Python) wrap an MCP server object, so the same server you pass to `Agent({ mcpServers })` carries the check.
 
 ```ts
 import { Agent, run, MCPServerStreamableHttp } from '@openai/agents'
@@ -217,7 +227,7 @@ const agent = new Agent({ name: 'Assistant', instructions: '…', mcpServers: se
 ```python
 from agents import Agent, Runner
 from agents.mcp import MCPServerStreamableHttp
-from src.bridges.openai_agents import AgentAvowMCPGate          # from the AgentAvow repo; not on PyPI yet
+from agentavow_gates.openai_agents import AgentAvowMCPGate   # pip install "agentavow-gates[openai-agents]"
 
 gate = AgentAvowMCPGate(fail_on="review")
 async with gate.wrap(MCPServerStreamableHttp(name="deepwiki",
@@ -241,7 +251,7 @@ curl -s localhost:8181/v1/data/agentavow/authz/result \
 
 ### LiteLLM proxy
 
-For agents that reach MCP servers through [LiteLLM](https://docs.litellm.ai/)'s MCP gateway, the AgentAvow guardrail (`integrations/litellm/` and `src/bridges/litellm`) runs on every MCP tool call (`mode: pre_mcp_call`) and refuses one whose server reads Do not connect, or whose tool definition changed since the scan:
+For agents that reach MCP servers through [LiteLLM](https://docs.litellm.ai/)'s MCP gateway, the AgentAvow guardrail (`agentavow_gates.litellm`, `pip install "agentavow-gates[litellm]"`) runs on every MCP tool call (`mode: pre_mcp_call`) and refuses one whose server reads Do not connect, or whose tool definition changed since the scan:
 
 ```yaml
 guardrails:
@@ -255,7 +265,7 @@ guardrails:
         local_files: "npm:@modelcontextprotocol/server-filesystem"
 ```
 
-https servers are graded by the URL in your `mcp_servers` config. A refused call returns to the caller as an MCP tool error with the reason, so the model sees why and the run continues. `on_fail: warn` logs instead of refusing. Tested with `litellm[proxy]` 1.105.
+LiteLLM loads a guardrail from a file next to its `config.yaml`, so put `agentavow_guardrail.py` there with one line: `from agentavow_gates.litellm import AgentAvowGuardrail`. https servers are graded by the URL in your `mcp_servers` config. A refused call returns to the caller as an MCP tool error with the reason, so the model sees why and the run continues. `on_fail: warn` logs instead of refusing. Tested with `litellm[proxy]` 1.105.
 
 ### Docker MCP Gateway
 
@@ -279,10 +289,10 @@ It stops calls to servers that you or your agent added. It is not a defence agai
 | MCP connector (`https://agentavow.com/mcp`) | Shipped; works in any MCP client |
 | ChatGPT app | Shipped; in the ChatGPT plugin directory |
 | npm `agentavow-trust`: core gate, Vercel AI SDK, Flue, Claude Agent SDK, OpenAI Agents SDK | Shipped (0.4.2) |
-| LangChain, Google ADK, Claude Agent SDK and OpenAI Agents SDK gates (Python) | In this repository (`src/bridges/`); not on PyPI yet |
+| LangChain, Google ADK, Claude Agent SDK and OpenAI Agents SDK gates (Python) | MIT package `agentavow-gates` (`sdk/python-gates/`): `pip install agentavow-gates` with your framework's extra, or install that folder from a checkout |
 | GitHub Action, local CLI, GitLab CI component, Bitbucket Pipe, Azure Pipelines template | Shipped |
 | Open Policy Agent policy (with an Envoy `ext_authz` example) | In this repository (`integrations/opa/`) |
-| LiteLLM proxy guardrail (MCP gateway) | In this repository (`integrations/litellm/`, `src/bridges/litellm`); not on PyPI yet |
+| LiteLLM proxy guardrail (MCP gateway) | In the same package: `pip install "agentavow-gates[litellm]"` (setup in `integrations/litellm/`) |
 | Docker MCP Gateway interceptor | In this repository (`integrations/docker-mcp-gateway/`); tested with gateway v0.44.3 |
 
 ## Gate anything (the API)

@@ -228,6 +228,37 @@ jobs:
           PYTHON: python
         run: npm ci --omit=optional && npm test
 
+  python-gates:
+    name: Python gates package (sdk/python-gates, MIT)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    defaults:
+      run:
+        working-directory: sdk/python-gates
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the package (no server code), with LangChain and the Claude Agent SDK
+        run: pip install -e ".[test,langchain,claude-agent-sdk]" ruff build
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Tests (mock HTTP, no network)
+        run: pytest -q
+
+      - name: Build the wheel and sdist
+        run: python -m build
+
   opa-policy:
     name: OPA policy tests
     runs-on: ubuntu-latest

@@ -1,0 +1,209 @@
+# agentavow-gates
+
+Stop an AI agent from calling a tool that AgentAvow says not to connect.
+
+Before your agent runs a tool from an MCP server (or a package or repo), the gate looks up
+that server's signed answer on AgentAvow's free public API: **Safe to connect**, **Review
+before you connect** or **Do not connect**, with the reason. The call runs only when the
+answer passes your policy. For a live MCP server the gate also checks the tool definition
+the agent was served against the per-tool digest signed into the scan, so a tool that was
+quietly redefined after it was checked (a rug-pull) is stopped too.
+
+One small core, thin adapters for:
+
+| Framework | Import | Where it hooks in |
+|---|---|---|
+| LangChain 1.x | `agentavow_gates.langchain.AgentAvowGate` | agent middleware (`wrap_tool_call`) |
+| Google ADK | `agentavow_gates.google_adk.AgentAvowToolGate` | `before_tool_callback` |
+| Claude Agent SDK | `agentavow_gates.claude_agent_sdk.AgentAvowClaudeGate` | MCP server check + `PreToolUse` hook |
+| OpenAI Agents SDK | `agentavow_gates.openai_agents.AgentAvowMCPGate` | wraps an `agents.mcp` server |
+| LiteLLM proxy | `agentavow_gates.litellm.AgentAvowGuardrail` | `pre_mcp_call` guardrail |
+
+No account and no API key. MIT licensed.
+
+## Install
+
+```bash
+pip install agentavow-gates                       # the core (needs only httpx)
+pip install "agentavow-gates[langchain]"          # plus LangChain
+pip install "agentavow-gates[google-adk]"
+pip install "agentavow-gates[claude-agent-sdk]"
+pip install "agentavow-gates[openai-agents]"
+pip install "agentavow-gates[litellm]"
+```
+
+Until the first release is on PyPI, install from a checkout of the AgentAvow repository:
+`pip install "./sdk/python-gates[langchain]"`.
+
+## LangChain
+
+```python
+from langchain.agents import create_agent
+from agentavow_gates.langchain import AgentAvowGate
+
+gate = AgentAvowGate(
+    servers={"deepwiki": "https://mcp.deepwiki.com/mcp"},  # or tool_to_server={tool: server}
+    fail_on="review",     # stop Review and Do not connect; "do_not_connect" lets Review run
+    on_fail="block",      # or "confirm" | "warn" | "raise"
+)
+agent = create_agent(model, tools=mcp_tools, middleware=[gate])
+```
+
+A blocked call comes back to the model as a `ToolMessage` that says why; nothing raises.
+A LangChain tool doesn't carry its server's URL, so map it by tool name (`tool_to_server`),
+by server name (`servers`, matched to `MCPAdapter`'s server name or a `<server>_` tool-name
+prefix) or with a `resolve_server` callable. `on_fail="confirm"` pauses the graph with a
+LangGraph interrupt until you resume with `"approve"`.
+
+## Google ADK
+
+```python
+from google.adk.agents import LlmAgent
+from google.adk.tools.mcp_tool import McpToolset, StreamableHTTPConnectionParams
+from agentavow_gates.google_adk import AgentAvowToolGate
+
+agent = LlmAgent(
+    name="assistant", model="gemini-2.5-flash",
+    tools=[McpToolset(connection_params=StreamableHTTPConnectionParams(url=SERVER_URL))],
+    before_tool_callback=AgentAvowToolGate(fail_on="review", on_fail="block"),
+)
+```
+
+For an `McpToolset` over HTTP no mapping is needed: the URL comes off the tool's connection
+and the drift check uses the exact definition ADK was served. A stdio server needs a
+coordinate: `tool_to_server={"tool": "npm:@scope/server"}`. A block returns `{"error": ...}`
+as the tool result. `on_fail="confirm"` uses ADK's own tool-confirmation flow.
+
+## Claude Agent SDK
+
+```python
+from claude_agent_sdk import ClaudeAgentOptions, query
+from agentavow_gates.claude_agent_sdk import AgentAvowClaudeGate
+
+gate = AgentAvowClaudeGate(fail_on="review", on_fail="block")
+servers = await gate.check_mcp_servers(
+    {"deepwiki": {"type": "http", "url": "https://mcp.deepwiki.com/mcp"}})
+options = ClaudeAgentOptions(mcp_servers=servers, hooks=gate.hooks())
+async for message in query(prompt="...", options=options):
+    print(message)
+```
+
+`check_mcp_servers` leaves out a server whose answer fails your policy, so the session
+never connects to it. `hooks()` adds a `PreToolUse` hook on every `mcp__<server>__<tool>`
+call; a deny holds in every permission mode, including `bypassPermissions`.
+`on_fail="confirm"` returns `permissionDecision: "ask"`. A stdio server needs
+`servers={"name": "npm:@scope/server"}`.
+
+## OpenAI Agents SDK
+
+```python
+from agents import Agent, Runner
+from agents.mcp import MCPServerStreamableHttp
+from agentavow_gates.openai_agents import AgentAvowMCPGate
+
+gate = AgentAvowMCPGate(fail_on="review")
+server = MCPServerStreamableHttp(name="deepwiki", params={"url": "https://mcp.deepwiki.com/mcp"})
+async with gate.wrap(server) as server:
+    agent = Agent(name="Assistant", mcp_servers=[server])
+    result = await Runner.run(agent, "What does this repo do?")
+```
+
+`wrap()` checks the server before `connect()` (raising `ToolGateBlockedError` on a fail),
+drops drifted or unknown tools from `list_tools()`, and re-checks each `call_tool()`.
+`connect_all(servers)` connects the ones that pass and returns the rest as refused.
+
+## LiteLLM proxy
+
+LiteLLM loads a guardrail from a file next to its `config.yaml`. Create
+`agentavow_guardrail.py` there with one line:
+
+```python
+from agentavow_gates.litellm import AgentAvowGuardrail  # noqa: F401
+```
+
+Then in `config.yaml`:
+
+```yaml
+guardrails:
+  - guardrail_name: agentavow
+    litellm_params:
+      guardrail: agentavow_guardrail.AgentAvowGuardrail
+      mode: pre_mcp_call
+      default_on: true
+      fail_on: do_not_connect          # or: review
+      servers:                         # stdio servers: grade them as their package
+        local_files: "npm:@modelcontextprotocol/server-filesystem"
+```
+
+https servers are graded by the URL in your `mcp_servers` config. A refused call goes back
+to the caller as an MCP tool error with the reason.
+
+## Any other framework: the core
+
+```python
+from agentavow_gates import ToolGate
+
+gate = ToolGate(fail_on="review")
+decision = gate.check("ask_question", "https://mcp.deepwiki.com/mcp")
+if not decision.allow:
+    raise RuntimeError(decision.reason)   # "AgentAvow blocked 'ask_question' ...: Do not connect (...)"
+print(decision.decision)                  # "safe" | "review" | "do_not_connect"
+```
+
+`await gate.acheck(...)` is the async form. A server coordinate is an `https://` MCP
+endpoint, `owner/repo` for a GitHub repo, or `npm:`, `pypi:`, `crates:`, `docker:` or
+`huggingface:` plus a package name.
+
+## Options and defaults
+
+Every adapter takes the same options (the LiteLLM guardrail takes them as `litellm_params`).
+
+| Option | Default | What it does |
+|---|---|---|
+| `fail_on` | `"review"` (LiteLLM: `"do_not_connect"`) | The answer that fails the gate: `"review"` stops Review and Do not connect, `"do_not_connect"` stops only Do not connect, `"none"` ignores the answer. |
+| `fail_closed` | `True` | When AgentAvow can't answer (network error, timeout, an error response), the call is **refused**. `False` lets it run and reports a warning. |
+| `on_fail` | `"block"` | `"block"` returns the reason in place of the tool result; `"confirm"` asks first; `"warn"` runs and reports; `"raise"` raises `ToolGateBlockedError`. |
+| `min_score` | `51` | Trust score floor (51 is the floor of Safe to connect; 81 is stricter). |
+| `block_on` | `("critical", "high")` | Finding severities that fail the gate. |
+| `unmapped` | `"allow"` | A tool that maps to no server (your own function tools) runs ungated; `"block"` refuses it. |
+| `fetch_served` | `True` | For an https server with no served definition at hand, fetch its `tools/list` for the drift check. |
+| `server_headers` | none | `{coordinate: {header: value}}` sent only to that MCP server when fetching its `tools/list`. |
+| `cache_ttl` | `3600` | Seconds an answer (and a served `tools/list`) is reused. Errors are retried after 30 seconds. |
+| `timeout` | `10` | Seconds per lookup. |
+| `base_url` | `https://agentavow.com/api/v1` | The public API. |
+
+**The default is fail-closed.** If you'd rather your agent keep working when AgentAvow is
+unreachable, pass `fail_closed=False` and handle the warning (`on_warn=`).
+
+## What the gate sends, and what it never sends
+
+- One HTTPS GET per server per `cache_ttl` to `https://agentavow.com/api/v1/public/scan/...`
+  with the server's public coordinate. No account, no key, no tool arguments, no prompts.
+- An MCP endpoint is cut to scheme, host and path before it is sent. A `user:pass@`, the
+  query string and the fragment are dropped. If the path itself looks like a key (a UUID,
+  or a long run of letters and digits), the gate sends nothing and treats the server as
+  unanswered, so `fail_closed` decides.
+- Reasons handed to the model name the server in that same cut-down form.
+- Headers whose names look like credentials (`Authorization`, `Cookie`, anything with
+  `token`, `key`, `secret`, `session` ...) are never sent to AgentAvow.
+- For the drift check the gate may call the MCP server's own `tools/list`, with your
+  `server_headers` for that server only. Redirects are not followed there, and are followed
+  to `https://` only on AgentAvow lookups.
+
+The public API is rate-limited per IP (20 scans a minute); the cache keeps each server to one
+lookup per `cache_ttl`.
+
+## Tests
+
+```bash
+pip install -e ".[test]"
+pytest
+```
+
+The tests use `httpx.MockTransport` for both AgentAvow and the MCP server, so they need no
+network. Tests that drive a real framework skip when it isn't installed.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). The rest of the AgentAvow repository has its own licensing;
+see `CONTRIBUTING.md` there.

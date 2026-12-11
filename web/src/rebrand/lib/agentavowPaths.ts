@@ -92,7 +92,7 @@ export const AGENTAVOW_PATHS: AgentAvowPath[] = [
   },
   {
     key: 'pypi', label: 'PyPI', tag: 'Checks when you ask',
-    text: 'The AgentAvow MCP server for Python setups. The LangChain and Google ADK gates are in the repo.',
+    text: 'The AgentAvow MCP server for Python setups. The Python gates (LangChain, Google ADK, Claude Agent SDK, OpenAI Agents SDK, LiteLLM) are a separate MIT package, agentavow-gates.',
     snippet: 'pip install agentavow-trust',
     links: [{ label: 'PyPI ↗', href: 'https://pypi.org/project/agentavow-trust/' }],
   },
