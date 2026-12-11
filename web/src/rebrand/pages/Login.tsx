@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { rp } from '../basePath'
-import { useAuth } from '../../hooks/useAuth'
+import { useSearchParams } from 'react-router-dom'
 import { trackEvent } from '../../lib/analytics'
 import SEOHead from '../../components/SEOHead'
 import { safeReturnTo } from '../lib/returnTo'
@@ -9,29 +7,19 @@ import api from '../../lib/api'
 
 /**
  * Sign in: three ways into one account (matched by verified email): GitHub, Google,
- * or "Email me a link" (no password; the first link creates the account). The old
- * email + password form is still reachable behind "Use a password" while passwords
- * are phased out.
+ * or "Email me a link" (no password; the first link creates the account). There are
+ * no passwords: the emailed link replaces both sign-up and "Forgot password?".
  */
 export default function RebrandLogin() {
-  const { login, register } = useAuth()
-  const navigate = useNavigate()
   // Pages that need an account send ?returnTo=<where you were>; go back there after sign-in.
   const [params] = useSearchParams()
   const returnTo = safeReturnTo(params.get('returnTo'))
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [name, setName] = useState('')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
   // "Email me a link"
   const [linkEmail, setLinkEmail] = useState('')
   const [linkSentTo, setLinkSentTo] = useState('')
   const [linkError, setLinkError] = useState('')
   const [linkBusy, setLinkBusy] = useState(false)
   const [resendIn, setResendIn] = useState(0)
-  const [showPassword, setShowPassword] = useState(false)
 
   useEffect(() => {
     if (resendIn <= 0) return
@@ -62,28 +50,6 @@ export default function RebrandLogin() {
     }
   }
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setError('')
-    setBusy(true)
-    try {
-      if (mode === 'signup') {
-        trackEvent('register_start', '/rebrand/login')
-        await register(email, password, name.trim() || email.split('@')[0])
-        trackEvent('register_complete', '/rebrand/login')
-      } else {
-        await login(email, password)
-      }
-      navigate(returnTo ?? rp('/rebrand'), { replace: !!returnTo })
-    } catch {
-      setError(mode === 'signup'
-        ? 'Could not create your account — that email may already be registered.'
-        : 'Sign in failed — check your email and password.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
     <div className="max-w-[420px] mx-auto px-6 py-20">
       <SEOHead
@@ -94,7 +60,7 @@ export default function RebrandLogin() {
       />
       <div className="text-center">
         <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">
-          {mode === 'signup' && showPassword ? 'Create your ' : 'Sign in to '}<span className="gradient-text">AgentAvow</span>{mode === 'signup' && showPassword ? ' account' : ''}
+          Sign in to <span className="gradient-text">AgentAvow</span>
         </h1>
         <p className="mt-2 text-text-muted text-[14px]">To watch tools and get change alerts. Checking is always free and anonymous.</p>
       </div>
@@ -163,59 +129,6 @@ export default function RebrandLogin() {
         </form>
       )}
 
-      {!showPassword ? (
-        <p className="mt-5 text-center text-[13px] text-text-muted">
-          <button type="button" onClick={() => setShowPassword(true)} className="text-primary-light hover:text-primary">Use a password instead</button>
-        </p>
-      ) : (
-      <>
-      <form onSubmit={submit} className="glass rounded-2xl p-7 mt-5 flex flex-col gap-4">
-        {mode === 'signup' && (
-          <div>
-            <label htmlFor="rb-name" className="block text-[13px] text-text-muted mb-1">Display name</label>
-            <input
-              id="rb-name" type="text" autoComplete="name"
-              value={name} onChange={(e) => setName(e.target.value)}
-              className="w-full bg-surface border border-border rounded-xl px-3.5 py-2.5 text-[15px] text-text outline-none focus:border-primary-light"
-            />
-          </div>
-        )}
-        <div>
-          <label htmlFor="rb-email" className="block text-[13px] text-text-muted mb-1">Email</label>
-          <input
-            id="rb-email" type="email" required autoComplete="email"
-            value={email} onChange={(e) => setEmail(e.target.value)}
-            className="w-full bg-surface border border-border rounded-xl px-3.5 py-2.5 text-[15px] text-text outline-none focus:border-primary-light"
-          />
-        </div>
-        <div>
-          <label htmlFor="rb-pw" className="block text-[13px] text-text-muted mb-1">Password</label>
-          <input
-            id="rb-pw" type="password" required autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-            value={password} onChange={(e) => setPassword(e.target.value)}
-            className="w-full bg-surface border border-border rounded-xl px-3.5 py-2.5 text-[15px] text-text outline-none focus:border-primary-light"
-          />
-        </div>
-        {error && <div className="text-[13px] text-danger">{error}</div>}
-        <button
-          type="submit" disabled={busy}
-          className="font-semibold px-5 py-2.5 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark shadow-lg shadow-primary/25 hover:shadow-primary/40 transition-shadow disabled:opacity-60"
-        >
-          {busy ? (mode === 'signup' ? 'Creating…' : 'Signing in…') : (mode === 'signup' ? 'Create account' : 'Sign in')}
-        </button>
-      </form>
-
-      <p className="mt-5 text-center text-[13.5px] text-text-muted">
-        {mode === 'signup' ? (
-          <>Already have an account? <button type="button" onClick={() => { setMode('signin'); setError('') }} className="text-primary-light hover:text-primary">Sign in</button></>
-        ) : (
-          <>New here? <button type="button" onClick={() => { setMode('signup'); setError('') }} className="text-primary-light hover:text-primary">Create an account</button>
-          {' · '}
-          <a href="/forgot-password" className="text-primary-light hover:text-primary">Forgot password?</a></>
-        )}
-      </p>
-      </>
-      )}
     </div>
   )
 }

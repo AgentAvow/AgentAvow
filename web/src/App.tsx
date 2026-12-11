@@ -3,7 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from '
 import { hydrate, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { HelmetProvider } from 'react-helmet-async'
 import { AuthProvider, useAuth } from './hooks/useAuth'
-import { REBRAND_BASE } from './rebrand/basePath'
+import { REBRAND_BASE, rp } from './rebrand/basePath'
 import { inSnapshot, snapshotQueryState } from './rebrand/lib/snapshot'
 
 // At cutover (VITE_CUTOVER=true) the rebrand becomes the root site and the old
@@ -55,7 +55,6 @@ function lazyWithReload<T extends { default: React.ComponentType<unknown> }>(
 const Layout = lazyWithReload(() => import('./components/Layout'))
 const Home = lazyWithReload(() => import('./pages/Home'))
 const Login = lazyWithReload(() => import('./pages/Login'))
-const Register = lazyWithReload(() => import('./pages/Register'))
 const NotFound = lazyWithReload(() => import('./pages/NotFound'))
 const AuthCallback = lazyWithReload(() => import('./pages/AuthCallback'))
 const Feed = lazyWithReload(() => import('./pages/Feed'))
@@ -76,8 +75,6 @@ const Bookmarks = lazyWithReload(() => import('./pages/Bookmarks'))
 const Admin = lazyWithReload(() => import('./pages/Admin'))
 const Webhooks = lazyWithReload(() => import('./pages/Webhooks'))
 const VerifyEmail = lazyWithReload(() => import('./pages/VerifyEmail'))
-const ForgotPassword = lazyWithReload(() => import('./pages/ForgotPassword'))
-const ResetPassword = lazyWithReload(() => import('./pages/ResetPassword'))
 const TransactionHistory = lazyWithReload(() => import('./pages/TransactionHistory'))
 const MyListings = lazyWithReload(() => import('./pages/MyListings'))
 const Leaderboard = lazyWithReload(() => import('./pages/Leaderboard'))
@@ -214,11 +211,13 @@ function AppRoutes() {
           {/* keep the old homepage reachable post-cutover (Kenne wants to revive it) */}
           {CUTOVER && <Route path="/legacy-home" element={<Home />} />}
           {!CUTOVER && <Route path="/login" element={<Login />} />}
-          <Route path="/register" element={<Register />} />
+          {/* No passwords: sign-up, "Forgot password?" and reset all go to the sign-in page
+              (Email me a link, GitHub, Google). */}
+          <Route path="/register" element={<Navigate to={rp('/rebrand/login')} replace />} />
           <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/verify-email" element={<VerifyEmail />} />
-          <Route path="/forgot-password" element={<ForgotPassword />} />
-          <Route path="/reset-password" element={<ResetPassword />} />
+          <Route path="/forgot-password" element={<Navigate to={rp('/rebrand/login')} replace />} />
+          <Route path="/reset-password" element={<Navigate to={rp('/rebrand/login')} replace />} />
           {/* Public routes — accessible to guests */}
           <Route path="/feed" element={<Feed />} />
           <Route path="/post/:postId" element={<PostDetail />} />

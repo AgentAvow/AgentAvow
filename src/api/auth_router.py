@@ -53,6 +53,17 @@ _ALLOWED_OAUTH_PLATFORMS = {"", "ios"}
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+PASSWORDS_GONE = (
+    "Passwords are no longer used. Sign in with an emailed link (Email me a link), "
+    "GitHub or Google."
+)
+
+
+def passwords_off() -> None:
+    """410 while password sign-in is off (settings.password_sign_in_enabled)."""
+    if not settings.password_sign_in_enabled:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail=PASSWORDS_GONE)
+
 
 @router.post(
     "/register",
@@ -66,6 +77,7 @@ async def register(
     db: AsyncSession = Depends(get_db),
     session_id: str | None = Query(None, max_length=64),
 ):
+    passwords_off()
     # Content filter on display_name
     from src.content_filter import check_content, sanitize_text
 
@@ -155,6 +167,7 @@ async def login(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    passwords_off()
     # Progressive delay after failed login attempts (per-IP + per-email)
     body.email = body.email.lower()
 
@@ -348,6 +361,7 @@ async def forgot_password(
     Always returns success to prevent email enumeration.
     In production, the token would be emailed rather than returned.
     """
+    passwords_off()
     body.email = body.email.lower()
 
     entity = await get_entity_by_email(db, body.email)
@@ -399,6 +413,7 @@ async def reset_password(
     db: AsyncSession = Depends(get_db),
 ):
     """Reset password using a valid reset token."""
+    passwords_off()
     entity = await verify_password_reset_token(db, body.token)
     if entity is None:
         raise HTTPException(
@@ -450,6 +465,7 @@ async def change_email(
     db: AsyncSession = Depends(get_db),
 ):
     """Change email address. Requires current password. Sends verification."""
+    passwords_off()
     body.new_email = body.new_email.lower()
 
     # Verify current password
