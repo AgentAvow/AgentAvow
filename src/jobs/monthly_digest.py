@@ -13,13 +13,14 @@ public catalog, the Trust Index for the month before:
   An address paused after bounces or a spam complaint (src/email_events.py) is left out.
 * **Content** (``build_digest_content``), laid out like the Trust Index (/index):
   - the stats row: new Do not connect tools, tools that newly earned Certified, and
-    tools checked in the month;
+    tools checked since the month's first day (up to the send);
   - "Do not connect this month": every tool first checked last month whose answer
     reads Do not connect, final (no sandbox run still pending), counts and may be named
     (owner, 2026-12-11: no human confirmation needed). The top ``digest_max_items`` by
     adoption are shown with answer, reason, trust score and adoption score;
   - "Where the risk is": the detection categories (src/scanner/categories.py) with
-    the largest share of the month's checked tools holding a critical or high finding;
+    the largest share of tools holding a critical or high finding, based on each
+    tool's latest check;
   - "Most relied upon": the most adopted tools in the catalog with their answer and
     both scores;
   - "AgentAvow Certified": tools that earned the mark in the month (shown only as the
@@ -247,9 +248,9 @@ async def _new_dnc(db: AsyncSession, by_key: dict[str, Any], start: datetime,
 
 async def _newly_certified(db: AsyncSession, by_key: dict[str, Any], start: datetime,
                            end: datetime) -> tuple[list[Any], dict[str, dict], dict[str, int]]:
-    """Tools that carry the Certified mark now and first earned it in [start, end): the
-    earliest scan_history point with the mark falls in the window, or the tool was first
-    checked in the window."""
+    """Tools that carry the Certified mark now and first earned it in [start, end): their
+    earliest scan_history point with the mark falls in the window. A tool first checked
+    in the window counts only through that point, never through its first check alone."""
     first_mark = (
         select(ScanHistory.full_name)
         .where(ScanHistory.certified.is_(True))
@@ -259,9 +260,7 @@ async def _newly_certified(db: AsyncSession, by_key: dict[str, Any], start: date
     rows = (await db.execute(
         select(*_scan_cols()).where(
             CommunityScan.surface != "x402",
-            (CommunityScan.full_name.in_(first_mark))
-            | ((CommunityScan.first_scanned_at >= start)
-               & (CommunityScan.first_scanned_at < end))))).all()
+            CommunityScan.full_name.in_(first_mark)))).all()
     paths, adoption, files = _paths_of(rows)
     found = [row for row in by_key.values()
              if getattr(row, "certified_mark", False) and getattr(row, "decision", None) == "safe"
@@ -292,11 +291,20 @@ WHERE cs.last_scanned_at >= :start AND cs.first_scanned_at < :end
 """)
 
 
-async def _checked_and_risk(db: AsyncSession, start: datetime, end: datetime
-                            ) -> tuple[int, list[dict]]:
-    """(tools checked in the window, the top detection categories): for each detection
-    category (src/scanner/categories.py), the share of the tools checked in the window
-    whose top findings hold a critical or high finding of that kind."""
+async def _checked_since(db: AsyncSession, start: datetime) -> int:
+    """Tools whose latest check is on or after ``start`` (the stats row's "tools checked
+    since {Month} 1": it includes checks up to the send, and the label says so).
+    Monthly send and preview only."""
+    return int(await db.scalar(select(func.count()).select_from(CommunityScan).where(
+        CommunityScan.last_scanned_at >= start, CommunityScan.surface != "x402")) or 0)
+
+
+async def _risk(db: AsyncSession, start: datetime, end: datetime
+                ) -> tuple[int, list[dict]]:
+    """(tools the shares are of, the top detection categories): for each detection
+    category (src/scanner/categories.py), the share of the tools whose latest check is
+    in or after the window and whose top findings hold a critical or high finding of
+    that kind."""
     from src.scanner.categories import DETECTION_CATEGORIES, detection_category_for
 
     checked = int(await db.scalar(select(func.count()).select_from(CommunityScan).where(
@@ -325,7 +333,8 @@ async def build_digest_content(db: AsyncSession, now: datetime | None = None,
     connect), ``items`` (the top ``limit`` of them by adoption, every one named) and
     ``listed_count`` (how many could be named: all of them); ``skip`` / ``skip_reason``
     when fewer than ``digest_min_items`` can be named. With ``sections``: ``checked``
-    (tools checked in the window), ``risk`` (top detection categories), ``relied``
+    (tools whose latest check is on or after the window's start), ``risk`` (top detection
+    categories) over ``risk_base`` tools (latest check in or after the window), ``relied``
     (most adopted tools with their answer), ``certified`` (newly Certified, most
     adopted first) and ``certified_count``. Items are dicts with ``name``,
     ``page_url``, ``trust_score``, ``decision``, ``decision_reason``, ``adoption``
@@ -352,9 +361,11 @@ async def build_digest_content(db: AsyncSession, now: datetime | None = None,
     if not sections:
         return out
     cert, cert_adoption, cert_files = await _newly_certified(db, by_key, start, end)
-    checked, risk = await _checked_and_risk(db, start, end)
+    risk_base, risk = await _risk(db, start, end)
+    checked = await _checked_since(db, start)
     out.update({
         "checked": checked,
+        "risk_base": risk_base,
         "risk": risk,
         "relied": [_item(r, {}) for r in _most_relied(by_key, RELIED_MAX)],
         "certified_count": len(cert),
@@ -605,7 +616,6 @@ def _stat(number: str, label: str, color: str, mark: str = "") -> str:
 def _stats_html(content: dict) -> str:
     from src.email import _CERT_ROSETTE_URL
 
-    month = content["month"]
     n, c, checked = (int(content["count"]), int(content.get("certified_count") or 0),
                      int(content.get("checked") or 0))
     rosette = (f'<img src="{_CERT_ROSETTE_URL}" width="22" height="24" alt="AgentAvow '
@@ -617,8 +627,8 @@ def _stats_html(content: dict) -> str:
                 "#ef4444")
         + gap + _stat(f"{c:,}", f"{'tool' if c == 1 else 'tools'} earned AgentAvow Certified",
                       _TEAL, rosette)
-        + gap + _stat(f"{checked:,}", f"{'tool' if checked == 1 else 'tools'} checked in "
-                      f"{month}", "#eef2fb")
+        + gap + _stat(f"{checked:,}", f"{'tool' if checked == 1 else 'tools'} checked since "
+                      f"{content['start']:%b} {content['start'].day}", "#eef2fb")
         + '</tr></table>')
 
 
@@ -642,15 +652,15 @@ def _risk_html(content: dict) -> str:
             '</tr></table></td>'
             f'<td style="color:#eef2fb;font-size:13px;font-weight:700;padding:6px 0 6px 10px;'
             f'text-align:right;white-space:nowrap;width:44px;">{r["pct"]:g}%</td></tr>')
-    checked = int(content.get("checked") or 0)
+    base = int(content.get("risk_base") or 0)
     return _section(
         _kicker("Where the risk is")
         + f'<table width="100%" cellpadding="0" cellspacing="0" role="presentation" '
         f'style="{_CARD}"><tr><td style="padding:10px 16px;">'
         '<table width="100%" cellpadding="0" cellspacing="0" role="presentation">'
         + "".join(rows) + '</table>'
-        + _note(f"Share of the {checked:,} tools checked in {content['month']} with a "
-                "critical or high finding of each kind.", "6px 0 4px")
+        + _note(f"Share of {base:,} tools with a critical or high finding of each kind, "
+                "based on each tool's latest check.", "6px 0 4px")
         + '</td></tr></table>')
 
 

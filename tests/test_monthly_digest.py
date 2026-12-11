@@ -89,7 +89,7 @@ def test_email_has_every_section_both_scores_plugin_and_turn_off():
     assert "The state of agent tool safety this month" in html
     assert "every answer is signed, so you can check it yourself" in html
     assert ">520</div>" in html and ">41</div>" in html and ">20,655</div>" in html
-    assert "tools checked in December" in html
+    assert "tools checked since Dec 1" in html
     # Do not connect this month: answer, reason, both scores, the report link.
     assert "Do not connect this month" in html and "a known-malicious package" in html
     assert "npm package evil-pkg" in html and "https://agentavow.com/check/pkg/npm/evil-pkg" \
@@ -509,6 +509,21 @@ async def test_content_sections_from_real_rows(db):
     db.add(ScanHistory(surface="github", owner="acme", repo="long-cert",
                        full_name="acme/long-cert", trust_score=99, certified=True,
                        scanned_at=before))
+    # new-cert: first checked this month and earned the mark this month.
+    db.add(ScanHistory(surface="github", owner="acme", repo="new-cert",
+                       full_name="acme/new-cert", trust_score=92, certified=True,
+                       scanned_at=in_month))
+    # fresh-nohist: first checked this month, Certified in the catalog, but no
+    # Certified point in the scan history this month: not newly Certified.
+    db.add(_scan("acme/fresh-nohist", surface="github", first=in_month, decision="safe",
+                 score=93))
+    # Tools checked since Dec 1: latest check on or after the month's start, up to the
+    # send (late-after counts); a tool last checked before it and x402 don't.
+    db.add(_scan("stale", first=before, last=before, decision="review", score=60))
+    db.add(_scan("late-after", first=before, last=NOW, decision="review", score=60))
+    x402 = _scan("pay", first=in_month, decision="review", score=50)
+    x402.surface, x402.owner, x402.full_name = "x402", "x402", "x402:pay"
+    db.add(x402)
     await db.flush()
     rows = [_row("d-1", adoption=10), _row("d-2"), _row("d-3"),
             _row("acme/new-cert", surface="github", decision="safe", score=92,
@@ -518,26 +533,34 @@ async def test_content_sections_from_real_rows(db):
             _row("acme/long-cert", surface="github", decision="safe", score=99,
                  certified=True, adoption=90, count=900000),
             _row("acme/popular", surface="github", decision="review", score=55,
-                 reason="2 high findings", adoption=80, count=400000)]
+                 reason="2 high findings", adoption=80, count=400000),
+            _row("acme/fresh-nohist", surface="github", decision="safe", score=93,
+                 certified=True, adoption=95, count=5)]
     with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)):
         got = await md.build_digest_content(db, NOW)
-    assert got["count"] == 3 and got["checked"] == 6
+    # d-1..3, new-cert, old-cert, long-cert, fresh-nohist and late-after.
+    assert got["count"] == 3 and got["checked"] == 8
+    # The risk shares are over each tool's latest check (the same 8 tools here).
+    assert got["risk_base"] == 8
     risk = {r["name"]: r for r in got["risk"]}
-    assert risk["Exposed secrets"]["tools"] == 3 and risk["Exposed secrets"]["pct"] == 50.0
+    assert risk["Exposed secrets"]["tools"] == 3 and risk["Exposed secrets"]["pct"] == 37.5
     # The unshipped exec finding in d-2 / d-3 does not count.
     assert risk["Unsafe code execution"]["tools"] == 1
     assert [r["name"] for r in got["risk"]][0] == "Exposed secrets"
     assert [i["name"] for i in got["relied"]] == [
-        "acme/long-cert", "acme/popular", "acme/old-cert"]
-    assert [i["decision"] for i in got["relied"]] == ["safe", "review", "safe"]
-    assert got["relied"][0]["certified"] is True and got["relied"][1]["certified"] is False
+        "acme/fresh-nohist", "acme/long-cert", "acme/popular"]
+    assert [i["decision"] for i in got["relied"]] == ["safe", "safe", "review"]
+    assert got["relied"][1]["certified"] is True and got["relied"][2]["certified"] is False
     assert got["certified_count"] == 2
     assert [i["name"] for i in got["certified"]] == ["acme/old-cert", "acme/new-cert"]
     assert got["certified"][0]["files"] == 12
     assert md.certified_why(got["certified"][1]) == (
         "No critical or high findings in 31 files. Passed all six Certified checks.")
     _, html = md.render_digest_email(got, unsubscribe_url="u", first=False, account=True)
-    assert "acme/old-cert" in html and "Exposed secrets" in html and "50%" in html
+    assert "acme/old-cert" in html and "Exposed secrets" in html and "37.5%" in html
+    assert "Share of 8 tools with a critical or high finding of each kind, based on each " \
+        "tool&#x27;s latest check." in html
+    assert ">8</div>" in html and "tools checked since Dec 1" in html
 
 
 @pytest.mark.asyncio
