@@ -110,7 +110,7 @@ const SECTIONS: Section[] = [
       {
         id: 'grok',
         q: 'Does it work in Grok?',
-        a: 'Yes, in Grok Build, xAI\'s coding agent. It runs the Claude Code plugin as it is: it checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that\'s already connected. The skill check doesn\'t run there, because Grok Build has no skills tool.',
+        a: 'Yes, in Grok Build, xAI\'s coding agent. It runs the Claude Code plugin as it is: it checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that\'s already connected. The check on skills an MCP server ships doesn\'t run there yet.',
         extra: <p className="mt-2 text-text-muted text-[14px]"><Link to={rp('/rebrand/get')} className="text-primary-light hover:underline">Install steps for Grok Build</Link></p>,
       },
       { q: 'Can I scan a private repo?', a: 'Yes. Sign in and scan it through the GitHub App, or with a GitHub token you supply that\'s used once and never stored. Claiming with a GitHub topic proves ownership of a public repo only.' },
