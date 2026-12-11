@@ -234,7 +234,10 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   never asks. Since 0.1.66, in program text (a quoted here-document fed to python,
   node, ruby or perl) a name followed by other punctuation, such as `r/AgentAvow:` or
   `AgentAvow!`, is a name, not the folder, when the folder before it is written out
-  plainly; and a command nested more than 64 `$(` deep always asks.
+  plainly; and a command nested more than 64 `$(` deep always asks. Since 0.1.67 that
+  reading is kept only for a program that neither cuts or swaps characters in its
+  strings nor changes folder, makes a link or runs a command; for one that does, such
+  a name asks again.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
@@ -417,7 +420,8 @@ current folder, or one folder down in a workspace root with none of its own.
 For a package it also asks `https://agentavow.com/api/v1/public/scan/adoption` for the
 adoption score, with the same package name and registry and nothing else (since 0.1.66;
 it waits at most 3 seconds and is skipped for the rest of the run if AgentAvow doesn't
-answer).
+answer; since 0.1.67 it counts against the hook's time limit and is skipped when less
+than 4 seconds of it are left).
 
 Each of those requests also carries the install ID, as the `X-AgentAvow-Install`
 header: a random UUID made once, with Python's `uuid.uuid4()`, and kept in
