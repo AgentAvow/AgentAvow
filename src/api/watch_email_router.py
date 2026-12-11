@@ -504,12 +504,16 @@ def _signed_in_redirect(entity_id, entity_type: str, next_path: str, *,
     tokens once and clears them from the address bar, as after GitHub or Google."""
     from urllib.parse import urlencode
 
-    from src.api.auth_service import create_access_token, create_refresh_token
+    from src.api.auth_service import create_access_token, create_refresh_token, sign_in_now
 
+    # A used confirm link proves the mailbox: a real sign-in.
+    signed_in_at = sign_in_now()
     params = urlencode({
         "access_token": create_access_token(entity_id, entity_type,
-                                            token_version=token_version),
-        "refresh_token": create_refresh_token(entity_id, token_version=token_version),
+                                            token_version=token_version,
+                                            auth_time=signed_in_at),
+        "refresh_token": create_refresh_token(entity_id, token_version=token_version,
+                                              auth_time=signed_in_at),
         "expires_in": str(settings.jwt_access_token_expire_minutes * 60),
         "next": next_path,
     })
