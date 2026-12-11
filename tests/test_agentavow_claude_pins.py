@@ -43,7 +43,8 @@ ALLOW_KEY = "0123456789abcdef" * 4  # fixed, so the confirmation code is the sam
 _CLEARED = ("AGENTAVOW_GATE", "AGENTAVOW_GATE_DENY_BELOW", "AGENTAVOW_GATE_RECHECK_SECONDS",
             "AGENTAVOW_PRECHECK_DEPS", "AGENTAVOW_INSTALL_CHECKS", "AGENTAVOW_HOST",
             "CODEX_HOME", "PLUGIN_ROOT", "PLUGIN_DATA", "CLAUDE_CODE_ENTRYPOINT",
-            "GROK_HOOK_EVENT", "GROK_HOME", "GROK_SESSION_ID", "GROK_WORKSPACE_ROOT")
+            "GROK_HOOK_EVENT", "GROK_HOME", "GROK_SESSION_ID", "GROK_WORKSPACE_ROOT",
+            "GEMINI_SESSION_ID", "GEMINI_CLI_HOME", "GEMINI_PROJECT_DIR", "GEMINI_CWD")
 
 TOOL_V1 = {"name": "read", "description": "Read a document.",
            "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}}}
