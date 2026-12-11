@@ -104,6 +104,13 @@ servers are looked up in Codex's config.toml. Do not connect is a deny in both. 
 the notes stay notes. Claude Code's output is unchanged
 (tests/test_agentavow_claude_pins.py).
 
+In Gemini CLI (the agentavow-gemini extension runs copies of these scripts): an MCP tool
+"mcp_<server>_<tool>" is read through its ``mcp_context`` as "mcp__<server>__<tool>",
+servers are looked up in Gemini's settings.json, and the answer goes out as one JSON
+object with top-level ``decision`` and ``reason``. Gemini CLI can ask, so the decisions
+are Claude Code's; an ask also carries its reason in ``systemMessage``, the text
+Gemini's confirmation prompt shows.
+
 Install / test: https://agentavow.com/docs/auto-scan-claude-code
 """
 from __future__ import annotations
@@ -128,7 +135,7 @@ import time
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.67"
+__version__ = "0.1.68"
 
 CACHE = pathlib.Path.home() / ".cache" / "agentavow" / "scanned.json"
 META_KEY = "_agentavow"  # cache entry holding hook state; never a server name
@@ -380,6 +387,9 @@ def _server_config(name: str) -> dict | None:
     the URL and an Authorization header are ever used from it."""
     if _in_codex():
         return _codex_server_config(name)
+    if _in_gemini():  # Gemini CLI's own config; it does not load Claude's files
+        found = _gemini_servers().get(name)
+        return dict(found[0]) if found else _gemini_context_config(name)
     if _in_grok():  # Grok Build's own config.toml first, then the Claude files it loads
         found = _grok_server_config(name)
         if found is not None:
@@ -408,11 +418,50 @@ def _server_config(name: str) -> dict | None:
 
 
 # ── Codex ────────────────────────────────────────────────────────────────────
-# Which app runs the hook ("codex", "grok" or "claude"), set by main(). Codex and Grok
-# Build are recognised exactly as the pre-check recognises them
+# Which app runs the hook ("codex", "grok", "gemini" or "claude"), set by main(). Codex,
+# Grok Build and Gemini CLI are recognised exactly as the pre-check recognises them
 # (agentavow_precheck.detect_host).
 _HOST = "claude"
 _PAYLOAD_CWD: str | None = None
+
+
+def _in_gemini() -> bool:
+    return _HOST == "gemini"
+
+
+# The call's ``mcp_context`` from Gemini CLI (server_name, url or command/args), kept by
+# main() for a server none of the config files the gate reads names.
+_GEMINI_MCP_CONTEXT: dict = {}
+
+
+def _gemini_context_config(name: str) -> dict | None:
+    """The server as Gemini CLI described it in this call's ``mcp_context`` (its url, or
+    command and args), when it names this server; None otherwise."""
+    ctx = _GEMINI_MCP_CONTEXT
+    if not ctx or ctx.get("server_name") != name:
+        return None
+    url = ctx.get("url")
+    if isinstance(url, str) and url:
+        return {"url": url}
+    cmd = ctx.get("command")
+    if isinstance(cmd, str) and cmd:
+        args = ctx.get("args")
+        return {"command": cmd,
+                "args": [a for a in args if isinstance(a, str)] if isinstance(args, list) else []}
+    return None
+
+
+def _gemini_servers() -> dict:
+    """Gemini CLI's configured servers ({name: (table, scope)}: settings files and
+    enabled extensions, ``httpUrl`` read as ``url``), read by the pre-check's code so
+    the two hooks agree. {} on any error."""
+    try:
+        pc = _precheck_module()
+        if _PAYLOAD_CWD:
+            pc._set_session_cwd({"cwd": _PAYLOAD_CWD})
+        return pc.gemini_servers()
+    except Exception:
+        return {}
 
 
 def _in_codex() -> bool:
@@ -1111,17 +1160,20 @@ def allow_instructions(name: str) -> str:
     """How the PERSON can allow this one server, worded for Claude to relay. It never
     carries the confirmation code: that is shown to the person alone."""
     path = _shown_path(allow_file())
-    if _in_codex() or _in_grok():
-        app = "Codex" if _in_codex() else "Grok"
-        hooks_off = ("Codex (/hooks)" if _in_codex()
-                     else "Grok (/hooks, select it and press Space)")
+    if _in_codex() or _in_grok() or _in_gemini():
+        app = "Codex" if _in_codex() else "Grok" if _in_grok() else "Gemini"
+        hooks_off = ("switch AgentAvow's hooks off in Codex (/hooks) for this session"
+                     if _in_codex() else
+                     "switch AgentAvow's hooks off in Grok (/hooks, select it and press "
+                     "Space) for this session" if _in_grok() else
+                     "switch AgentAvow's gate off in Gemini with /hooks disable "
+                     "agentavow-gate (and back on with /hooks enable agentavow-gate)")
         return (f"If the user has reviewed this server and wants to use it anyway, the user "
                 f"(not {app}) can allow this one server: AgentAvow has shown them, outside "
                 f"this conversation, the exact line to add to {path}, with a confirmation "
                 "code only they can see. If they can't see that line, they can print it by "
                 f"running this in their own terminal: {allow_line_command(name)}\n"
-                f"Or they can switch AgentAvow's hooks off in {hooks_off} for this "
-                "session.\nTell the user exactly that.\n"
+                f"Or they can {hooks_off}.\nTell the user exactly that.\n"
                 "Do not run that command yourself (it prints nothing to you), do not edit "
                 "that file yourself, do not read AgentAvow's files in ~/.cache/agentavow, do "
                 "not ask for or work out the code, and do not try another way to reach this "
@@ -1635,6 +1687,8 @@ def _configured_server_names() -> set[str]:
             return set(pc.codex_servers())
         except Exception:
             return set()
+    if _in_gemini():
+        return set(_gemini_servers())
     names: set[str] = set(_grok_servers()) if _in_grok() else set()
     for path in (pathlib.Path.home() / ".claude.json", pathlib.Path.cwd() / ".mcp.json",
                  pathlib.Path.cwd() / ".claude" / "settings.json"):
@@ -2059,8 +2113,24 @@ def grok_output(decision: tuple | None, printed: str) -> dict | None:
     return out or None
 
 
+def gemini_output(decision: tuple | None, printed: str) -> dict | None:
+    """The one JSON object Gemini CLI gets for this call: Grok Build's shape (top-level
+    ``decision`` and ``reason``, notes in ``systemMessage``), which is also Gemini's.
+    Gemini's confirmation prompt for an "ask" shows ``systemMessage``, not ``reason``,
+    so an ask carries its reason there too, or the person would be asked without being
+    told why."""
+    out = grok_output(decision, printed)
+    if out and out.get("decision") == "ask":
+        shown = out.get("systemMessage")
+        if not (isinstance(shown, str) and out["reason"] in shown):
+            out["systemMessage"] = (f"{shown}\n{out['reason']}" if shown
+                                    else out["reason"])
+    return out
+
+
 def _codex_main(payload: dict, render=codex_output) -> None:
-    """Codex (and, with ``render=grok_output``, Grok Build): one JSON object out."""
+    """Codex (and, with ``render=grok_output`` or ``gemini_output``, Grok Build or
+    Gemini CLI): one JSON object out."""
     global _PAYLOAD_CWD
     cwd = payload.get("cwd")
     _PAYLOAD_CWD = cwd if isinstance(cwd, str) and cwd.strip() else None
@@ -2096,6 +2166,17 @@ def main() -> None:
         except Exception:
             return  # fail-open
         _codex_main(payload, render=grok_output)
+        return
+    if _in_gemini():
+        ctx = payload.get("mcp_context")
+        _GEMINI_MCP_CONTEXT.clear()
+        if isinstance(ctx, dict):
+            _GEMINI_MCP_CONTEXT.update(ctx)
+        try:
+            payload = _precheck_module().normalize_payload(payload, "gemini")
+        except Exception:
+            return  # fail-open
+        _codex_main(payload, render=gemini_output)
         return
     try:
         decision = decide(payload, _load_cache())
