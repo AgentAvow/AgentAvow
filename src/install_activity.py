@@ -240,7 +240,27 @@ PING_PREFIX = "ag:metrics:install:ping:"  # <day> and <day>:<app>
 PING_VERSIONS_PREFIX = "ag:metrics:install:ping_versions:"  # <day> -> {version: installs}
 PING_FIRST_DAY_KEY = "ag:metrics:install:ping_first_day"  # first day any was recorded
 PING_MAX_BODY = 512
-_VERSION = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
+_VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
+
+
+# The newest plugin release (agentavow-trust), named in the active request's answer so an
+# older install can say it is out of date. The backend image has no copy of the plugin
+# folder, so this is kept here and tests/test_agentavow_precheck.py::test_versions_agree
+# holds it equal to .claude-plugin/marketplace.json: bump it with the plugin. The answer
+# reaches people only once the backend is deployed, which follows the merge that
+# releases the plugin, so it never names a version the marketplace does not have yet.
+PLUGIN_LATEST_VERSION = "0.1.64"
+
+
+def latest_plugin_version() -> str:
+    """settings.plugin_latest_version when it is a plain N.N.N, else the constant."""
+    try:
+        from src.config import settings
+
+        override = parse_version((settings.plugin_latest_version or "").strip())
+    except Exception:
+        override = None
+    return override or PLUGIN_LATEST_VERSION
 
 
 def parse_app_type(value: object) -> str:

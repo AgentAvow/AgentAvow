@@ -37,6 +37,11 @@ PLUGIN_LINES = (
     "/plugin marketplace add AgentAvow/AgentAvow",
     "/plugin install agentavow-trust@agentavow",
 )
+# Claude Code updates plugins from a third-party marketplace such as ours only when the
+# person turns auto-update on for it (https://code.claude.com/docs/en/discover-plugins
+# #keep-plugins-updated), so the email says how, and how to update by hand.
+AUTO_UPDATE_STEP = "/plugin → Marketplaces → agentavow → turn on auto-update"
+UPDATE_COMMAND = "claude plugin update agentavow-trust@agentavow"
 SUBJECT = "Your AgentAvow setup for Claude Code"
 UTM_FIELDS = ("utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term")
 _UTM_VALUE = re.compile(r"^[A-Za-z0-9._~-]{1,64}$")
@@ -82,10 +87,14 @@ def render_setup_email(utm: dict[str, str] | None) -> str:
         "send_setup.html",
         line_1=PLUGIN_LINES[0],
         line_2=PLUGIN_LINES[1],
+        auto_update_step=AUTO_UPDATE_STEP,
+        update_command=UPDATE_COMMAND,
         setup_url=setup_link(utm),
         fallback=(
             "Paste these into Claude Code on your computer, one at a time: "
-            f"{PLUGIN_LINES[0]} then {PLUGIN_LINES[1]}. Setup page: {setup_link(utm)}"
+            f"{PLUGIN_LINES[0]} then {PLUGIN_LINES[1]}. To get fixes automatically, turn "
+            f"on auto-update: {AUTO_UPDATE_STEP}. To update by hand, run "
+            f"{UPDATE_COMMAND} in a terminal. Setup page: {setup_link(utm)}"
         ),
     )
 

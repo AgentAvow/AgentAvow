@@ -511,6 +511,13 @@ class Settings(BaseSettings):
     # as data/owner-ips.txt on the prod host. Empty = nothing excluded.
     metrics_owner_ips: str = ""
 
+    # The newest Claude Code plugin release, named in the answer to the plugin's
+    # once-a-day active request so an out-of-date install says so (plugin 0.1.64+).
+    # Empty: src.install_activity.PLUGIN_LATEST_VERSION, which a test keeps equal to
+    # .claude-plugin/marketplace.json. Set it (N.N.N) only to hold the line back, e.g.
+    # "0.0.0" stops every out-of-date line. Anything else is ignored.
+    plugin_latest_version: str = ""
+
     # The hosted MCP connector's once-a-week "make this automatic" tip (a link to the
     # Claude Code or Codex plugin page), shown only to Claude Code and Codex callers that
     # connected without the plugin (src/bridges/mcp_streamable._with_plugin_tip). Kill switch: env
