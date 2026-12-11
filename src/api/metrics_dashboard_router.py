@@ -645,7 +645,8 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
         for r in _MCP_ERROR_REASONS
     }
     mcp_safe_window = sum((await _read_daily_counter("mcp:verdict:safe", day_strs)).values())
-    mcp_surfaces = ["claude", "chatgpt", "claude-code", "cursor", "vscode", "codex", "other"]
+    mcp_surfaces = ["claude", "chatgpt", "claude-code", "cursor", "vscode", "codex", "grok",
+                    "gemini", "other"]
     mcp_error_detail = await _mcp_error_detail(day_strs, mcp_surfaces)
     mcp_review_window = sum(
         (await _read_daily_counter("mcp:verdict:needs_review", day_strs)).values()

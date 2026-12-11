@@ -46,7 +46,8 @@ MAX_VERSIONS_PER_SLOT = 20
 UNSUPPORTED_PROTOCOL_VERSION = -32022  # mcp_types.jsonrpc.UNSUPPORTED_PROTOCOL_VERSION
 _UPV_TEXT = b"unsupported protocol version"
 _VERSION_RE = re.compile(r"[^A-Za-z0-9._-]")
-_SURFACES = frozenset({"chatgpt", "claude-code", "cursor", "vscode", "claude", "other"})
+_SURFACES = frozenset({"chatgpt", "claude-code", "cursor", "vscode", "grok", "gemini",
+                       "claude", "other"})
 
 # The health probe marks its requests with this header so they never count as usage
 # or as client traffic. The value is an HMAC of MCP_INTERNAL_TOKEN (never the token
