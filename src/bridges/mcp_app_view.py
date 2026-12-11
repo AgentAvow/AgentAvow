@@ -389,28 +389,31 @@ CARD_VERSIONS = (13, 14)
 
 
 def trust_card_html(headline_follows_decision: bool = True, card_version: int = 14,
-                    watch_on_chatgpt: bool = False) -> str:
+                    watch_on_chatgpt: bool = False, watch: bool = True) -> str:
     """The card HTML. ``headline_follows_decision`` mirrors
     ``mcp_streamable.HEADLINE_FOLLOWS_DECISION``: True leads with the decision phrase
     always; False only where it agrees with the binary verdict. ``card_version`` 13 is
     byte-identical to the card the ChatGPT app was reviewed with (still served at its
     URI); 14 adds the partial-coverage 'why' line and the "Watch for changes" button.
     ``watch_on_chatgpt`` (settings.connector_watch_line_chatgpt) lets the button show
-    on ChatGPT too; v14 only."""
+    on ChatGPT too; v14 only. ``watch=False`` leaves the button out entirely: v14 is then
+    byte-identical to v14 before the button (what a ChatGPT caller gets while the
+    setting is off, decided on the server, not by the card's host detection)."""
     if card_version not in CARD_VERSIONS:
         raise ValueError(f"unknown card version {card_version}")
     v14 = card_version >= 14
+    w = v14 and watch
     return (_TRUST_CARD_TEMPLATE
             .replace("__TRUST_TIERS_JS__", tiers_js_table())
             .replace("__DECISIONS_JS__", _decisions_js())
             .replace("__HEADLINE_FOLLOWS_DECISION__",
                      "true" if headline_follows_decision else "false")
             .replace("__PARTIAL_WHY__", _PARTIAL_WHY_V14 if v14 else "")
-            .replace("__WATCH_CSS__", _WATCH_CSS_V14 if v14 else "")
-            .replace("__WATCH_BTN__", _WATCH_BTN_V14 if v14 else "")
-            .replace("__WATCH_RENDER__", _WATCH_RENDER_V14 if v14 else "")
-            .replace("__WATCH_INIT__", _WATCH_INIT_V14 if v14 else "")
-            .replace("__WATCH_JS__", _WATCH_JS_V14 if v14 else "")
+            .replace("__WATCH_CSS__", _WATCH_CSS_V14 if w else "")
+            .replace("__WATCH_BTN__", _WATCH_BTN_V14 if w else "")
+            .replace("__WATCH_RENDER__", _WATCH_RENDER_V14 if w else "")
+            .replace("__WATCH_INIT__", _WATCH_INIT_V14 if w else "")
+            .replace("__WATCH_JS__", _WATCH_JS_V14 if w else "")
             .replace("__WATCH_ON_CHATGPT__", "true" if watch_on_chatgpt else "false"))
 
 

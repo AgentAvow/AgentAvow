@@ -9,7 +9,9 @@ script runs in node against a stub DOM, as in tests/test_mcp_result_phrases.py.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import pathlib
 import shutil
 import subprocess
 
@@ -18,6 +20,13 @@ import pytest
 from src.bridges import mcp_app_view as view
 from src.bridges import mcp_streamable as ms
 from src.config import settings
+from tests import mcp_wire as wire
+
+# trust-card-v14 as main served it before the button (87a0f78d...). The ChatGPT caller
+# keeps getting exactly these bytes while CONNECTOR_WATCH_LINE_CHATGPT is off.
+MAIN_V14 = (pathlib.Path(__file__).parent / "fixtures" / "mcp_trust_card_v14_main.html"
+            ).read_text(encoding="utf-8")
+MAIN_V14_SHA256 = "87a0f78d8e269b877647960019cf0e4a3487d76b3731489e63568364720fd916"
 
 # argv: [structuredContent, {"openai": bool, "host": str|null}]. Renders through
 # window.openai.toolOutput (ChatGPT) or the ui/notifications/tool-result message
@@ -178,11 +187,58 @@ def test_button_copy():
         assert banned not in low
 
 
-def test_served_card_follows_the_setting(monkeypatch):
-    for on in (False, True):
-        monkeypatch.setattr(settings, "connector_watch_line_chatgpt", on)
-        v14 = asyncio.run(ms._read_resource(ms._CARD_URI))[0].content
-        assert v14 == view.trust_card_html(ms.HEADLINE_FOLLOWS_DECISION, watch_on_chatgpt=on)
-        assert f"WATCH_ON_CHATGPT={'true' if on else 'false'}" in v14
-        v13 = asyncio.run(ms._read_resource(ms._CARD_URI_V13))[0].content
-        assert "card_watch" not in v13
+def _served(uri: str, surface: str) -> str:
+    async def go():
+        ms._SURFACE.set(surface)
+        return (await ms._read_resource(uri))[0].content
+    return asyncio.run(go())
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_fixture_is_main_v14_before_the_button():
+    assert _sha(MAIN_V14) == MAIN_V14_SHA256
+    assert view.trust_card_html(True, watch=False) == MAIN_V14
+
+
+def test_chatgpt_gets_main_v14_bytes_while_the_setting_is_off(monkeypatch):
+    """Decided on the server by the caller's surface, not by the card's host detection:
+    the published app's card bytes do not change until the owner turns the setting on."""
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", False)
+    v14 = _served(ms._CARD_URI, "chatgpt")
+    assert _sha(v14) == MAIN_V14_SHA256 and 'id="watch"' not in v14
+
+
+@pytest.mark.parametrize("surface", ["claude", "claude-code", "codex", "other"])
+def test_other_callers_get_the_button(monkeypatch, surface):
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", False)
+    v14 = _served(ms._CARD_URI, surface)
+    assert v14 == view.trust_card_html(ms.HEADLINE_FOLLOWS_DECISION)
+    assert 'id="watch"' in v14 and "WATCH_ON_CHATGPT=false" in v14
+
+
+def test_chatgpt_gets_the_button_once_switched_on(monkeypatch):
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", True)
+    v14 = _served(ms._CARD_URI, "chatgpt")
+    assert v14 == view.trust_card_html(ms.HEADLINE_FOLLOWS_DECISION, watch_on_chatgpt=True)
+    assert 'id="watch"' in v14 and "WATCH_ON_CHATGPT=true" in v14
+
+
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("surface", ["chatgpt", "claude"])
+def test_v13_never_changes(monkeypatch, on, surface):
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", on)
+    assert "card_watch" not in _served(ms._CARD_URI_V13, surface)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ua,has", [(wire.UA_CHATGPT, False), (wire.UA_CLAUDE, True)])
+async def test_over_the_wire(monkeypatch, ua, has):
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", False)
+    r = await wire.post("resources/read", {"uri": ms._CARD_URI}, ua=ua)
+    text = json.loads(r.content)["result"]["contents"][0]["text"]
+    assert ('id="watch"' in text) is has
+    if not has:
+        assert _sha(text) == MAIN_V14_SHA256
