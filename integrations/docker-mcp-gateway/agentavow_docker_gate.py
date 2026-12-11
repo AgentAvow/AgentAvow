@@ -35,12 +35,29 @@ The gateway's own tools that run or add servers past interceptors (`mcp-exec`,
 When AgentAvow has no answer yet, or can't be reached, the call runs, unless
 AGENTAVOW_FAIL_CLOSED=1. The script never crashes (the gateway would fail the call).
 
+Changed tool definitions (the rug-pull check). An interceptor sees only `tools/call`,
+never the gateway's `tools/list`. For a remote (URL) server, AgentAvow's answer
+carries a signed attestation (Ed25519 JWS, verified offline against the key pinned
+below) with one digest per tool it saw (scan.toolDigests, `tool:<name>`). A call to
+a tool that isn't among them is blocked. Otherwise the script reads the server's own
+`tools/list` (initialize + tools/list, at most once per recheck window, no
+credentials), computes the tool's digest exactly as the attestation does
+(agentavow.mcp-tool-definition.v1, docs/standards/tool-manifest-digest-vectors-v1)
+and blocks the call when it differs, or when the definition can't be bound to a
+digest at all. AGENTAVOW_ON_DRIFT=warn logs instead. A server that runs a Docker
+image is graded on its code, so its answer has no per-tool digests to compare.
+
 Settings (environment of the gateway process, all optional):
   AGENTAVOW_GATE=off                     turn the check off.
   AGENTAVOW_FAIL_ON=review               also block "Review before you connect".
   AGENTAVOW_DENY_BELOW=<0-100>           also block a score below this number.
-  AGENTAVOW_DOCKER_ALLOW=a,b             server names you have reviewed and allow.
+  AGENTAVOW_DOCKER_ALLOW=a,b             server names you have reviewed and allow
+                                         (a changed tool definition still blocks).
   AGENTAVOW_FAIL_CLOSED=1                block when no answer can be had.
+  AGENTAVOW_ON_DRIFT=warn                log a changed or unknown tool definition and
+                                         let the call run (default: deny).
+  AGENTAVOW_DRIFT_RECHECK_SECONDS=<n>    how often a server's tools/list is read again
+                                         (default 300, at most 3600).
   AGENTAVOW_DOCKER_PROFILE=<id>          the profile, when the gateway's command
                                          line can't be read.
   AGENTAVOW_DOCKER_GATEWAY_TOOLS=allow   let the gateway tools above run, unchecked.
@@ -49,13 +66,18 @@ Settings (environment of the gateway process, all optional):
 What leaves your machine: one request to https://agentavow.com/api/v1/public/scan
 per image or URL per hour. A URL is sent without its user name, password, query or
 fragment, and never when its path looks like a key. Tool names, arguments and
-results are never sent.
+results are never sent. For a remote server whose answer carries tool digests, one
+initialize + tools/list exchange with that server itself, at the same URL, per
+recheck window.
 
 Standard library only; Python 3.9 or later.
 """
 from __future__ import annotations
 
+import base64
 import csv
+import datetime
+import hashlib
 import ipaddress
 import json
 import os
@@ -72,7 +94,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 API = "https://agentavow.com/api/v1"
 WEB = "https://agentavow.com"
@@ -82,6 +104,7 @@ TIMEOUT = 8.0
 TOTAL_BUDGET = 12.0     # seconds for all lookups of one call
 API_WAIT = 3            # seconds the API may wait on a first scan before answering 202
 MAX_STDIN = 32 * 1024 * 1024
+MAX_JWS = 1024 * 1024
 PHRASES = {
     "safe": "Safe to connect",
     "review": "Review before you connect",
@@ -1024,18 +1047,19 @@ def _cache_file() -> Path:
     return _cache_dir() / "docker-gate-answers.json"
 
 
-def _read_cache() -> dict[str, Any]:
+def _read_cache(path: Path | None = None) -> dict[str, Any]:
     try:
-        data = json.loads(_cache_file().read_text(encoding="utf-8"))
+        data = json.loads((path or _cache_file()).read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except Exception:  # noqa: BLE001
         return {}
 
 
-def _write_cache(updates: dict[str, Any]) -> None:
+def _write_cache(updates: dict[str, Any], path: Path | None = None) -> None:
+    path = path or _cache_file()
     try:
         now = time.time()
-        cache = {k: v for k, v in _read_cache().items()
+        cache = {k: v for k, v in _read_cache(path).items()
                  if isinstance(v, dict) and isinstance(v.get("at"), (int, float))
                  and 0 <= now - v["at"] < CACHE_TTL}
         cache.update(updates)
@@ -1044,14 +1068,15 @@ def _write_cache(updates: dict[str, Any]) -> None:
         fd, tmp = tempfile.mkstemp(dir=str(folder), prefix=".docker-gate-")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(cache, fh)
-        os.replace(tmp, _cache_file())
+        os.replace(tmp, path)
     except Exception:  # noqa: BLE001
         pass
 
 
 def fetch_answer(kind: str, target: str, version: str | None = None) -> dict[str, Any] | None:
-    """{"decision", "reason", "score"} from the public scan API, or None for an
-    explicit "no answer yet" (202). Network errors and timeouts raise."""
+    """{"decision", "reason", "score"} from the public scan API, plus "jws" (the signed
+    attestation) when the answer carries one, or None for an explicit "no answer yet"
+    (202). Network errors and timeouts raise."""
     req = urllib.request.Request(grade_url(kind, target, version), headers={
         "User-Agent": f"agentavow-docker-gate/{__version__}", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 — fixed https host
@@ -1061,15 +1086,20 @@ def fetch_answer(kind: str, target: str, version: str | None = None) -> dict[str
     if not isinstance(data, dict) or data.get("decision") not in PHRASES:
         return None
     score = data.get("trust_score")
-    return {"decision": data["decision"],
-            "reason": str(data.get("decision_reason") or "")[:300],
-            "score": score if isinstance(score, int) and not isinstance(score, bool) else None}
+    out = {"decision": data["decision"],
+           "reason": str(data.get("decision_reason") or "")[:300],
+           "score": score if isinstance(score, int) and not isinstance(score, bool) else None}
+    jws = data.get("jws")
+    if kind == "mcp" and isinstance(jws, str) and jws.isascii() and len(jws) <= MAX_JWS:
+        out["jws"] = jws    # verified when it is used (signed_scan), never trusted as stored
+    return out
 
 
 def _valid_answer(a: Any) -> bool:
     return (isinstance(a, dict) and a.get("decision") in PHRASES
             and (a.get("score") is None
-                 or (isinstance(a.get("score"), int) and not isinstance(a.get("score"), bool))))
+                 or (isinstance(a.get("score"), int) and not isinstance(a.get("score"), bool)))
+            and (a.get("jws") is None or isinstance(a.get("jws"), str)))
 
 
 _MISS = object()
@@ -1138,6 +1168,539 @@ def answers_for(coords: list[tuple], deadline: float) -> dict[tuple, Any]:
     return out
 
 
+# ── the per-tool digest, exactly as the attestation signs it ──────────────────
+# docs/standards/tool-manifest-digest-vectors-v1 (and its -annotations, -numbers and
+# -noncanonical packets). Same derivation as the Claude Code plugin's gate
+# (plugins/agentavow-trust/scripts/agentavow_pretool_gate.py) and sdk/js gate.ts;
+# tests/test_docker_mcp_gate.py checks it against every vector.
+
+PROFILE = "agentavow.mcp-tool-definition.v1"
+DIGEST_FIELDS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations")
+_MAX_SAFE_INT = 2**53 - 1
+_MAX_KEY_NAME = 128
+_MAX_TOOL_DIGESTS = 500  # beyond this the signed map is folded; nothing to compare
+
+
+class UnhashableError(Exception):
+    """A value RFC 8785 cannot represent (NaN, Infinity, an integer beyond 2^53 handed
+    to jcs() directly, a lone surrogate, a non-string key, a value that is not JSON)."""
+
+
+def _ijson(value: object) -> object:
+    """Read numbers as ECMAScript JSON.parse does: an integer outside the safe range
+    becomes its double, as the issuer does before it signs."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value if -_MAX_SAFE_INT <= value <= _MAX_SAFE_INT else float(value)
+    if isinstance(value, dict):
+        return {str(k): _ijson(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_ijson(v) for v in value]
+    return value
+
+
+def _es_number(value: float) -> str:
+    """ECMAScript Number::toString of a double (RFC 8785 section 3.2.2.3)."""
+    if value != value or value in (float("inf"), float("-inf")):
+        raise UnhashableError("NaN or Infinity")
+    if value == 0:
+        return "0"
+    if value < 0:
+        return "-" + _es_number(-value)
+    mantissa, _, exp = repr(value).partition("e")
+    whole, _, frac = mantissa.partition(".")
+    raw = whole + frac
+    significant = raw.lstrip("0")
+    point = len(whole) - (len(raw) - len(significant)) + int(exp or 0)
+    digits = significant.rstrip("0")
+    k = len(digits)
+    if k <= point <= 21:
+        return digits + "0" * (point - k)
+    if 0 < point <= 21:
+        return digits[:point] + "." + digits[point:]
+    if -6 < point <= 0:
+        return "0." + "0" * -point + digits
+    e = point - 1
+    return (digits[0] + ("." + digits[1:] if k > 1 else "")
+            + "e" + ("+" if e > 0 else "-") + str(abs(e)))
+
+
+def _jcs_str(value: str) -> str:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise UnhashableError("lone surrogate") from None
+    return json.dumps(value, ensure_ascii=False)
+
+
+def jcs(value: object) -> str:
+    """Canonical JSON per RFC 8785: keys sorted by UTF-16 code units, no whitespace,
+    strings escaped as JSON.stringify does, numbers as ECMAScript prints them."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        if abs(value) > _MAX_SAFE_INT:
+            raise UnhashableError("integer beyond 2^53")
+        return str(int(value))
+    if isinstance(value, str):
+        return _jcs_str(value)
+    if isinstance(value, float):
+        return _es_number(float(value))
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(jcs(v) for v in value) + "]"
+    if isinstance(value, dict):
+        if not all(isinstance(k, str) for k in value):
+            raise UnhashableError("non-string key")
+        try:
+            keys = sorted(value, key=lambda k: k.encode("utf-16-be"))
+        except UnicodeEncodeError:
+            raise UnhashableError("lone surrogate") from None
+        return "{" + ",".join(_jcs_str(k) + ":" + jcs(value[k]) for k in keys) + "}"
+    raise UnhashableError(type(value).__name__)
+
+
+def _sha256(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def tool_key(name: str) -> str:
+    """`tool:<name>`: everything outside printable ASCII, plus % and =, is
+    percent-encoded as UTF-8 bytes; an overlong key is cut and suffixed."""
+    out = []
+    for ch in name:
+        if "\x21" <= ch <= "\x7e" and ch not in "%=":
+            out.append(ch)
+        else:
+            out.extend(f"%{b:02X}" for b in ch.encode("utf-8", "surrogatepass"))
+    enc = "".join(out)
+    if len(enc) > _MAX_KEY_NAME:
+        enc = enc[:96] + "~" + hashlib.sha256(
+            name.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return "tool:" + enc
+
+
+def tool_digest(tool: dict) -> str:
+    """`sha256:<hex>` over JCS({"profile": PROFILE, "tool": <restricted definition>}).
+    A missing or null field is omitted; _meta and unknown fields are never hashed. A
+    definition JCS can't represent gets the issuer's digest under a distinct label."""
+    body = {f: tool[f] for f in DIGEST_FIELDS if tool.get(f) is not None}
+    try:
+        return _sha256(jcs({"profile": PROFILE, "tool": _ijson(body)}))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        text = PROFILE + ".noncanonical\n" + json.dumps(
+            body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        return "sha256:" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    except Exception:  # noqa: BLE001
+        return _sha256(PROFILE + ".unhashable")
+
+
+# The issuer's digest for a definition nothing can encode. It carries none of the
+# definition, so equal digests prove nothing: a check never binds to it.
+UNBOUND_DIGEST = _sha256(PROFILE + ".unhashable")
+
+
+def compute_digests(tools: list) -> dict[str, str]:
+    """{key: digest} for a served tools/list. Tools sharing a name fold into one entry
+    over their sorted digests, as the issuer does. Entries that are not objects are
+    skipped."""
+    by_key: dict[str, list[str]] = {}
+    for t in tools:
+        if isinstance(t, dict):
+            by_key.setdefault(tool_key(str(t.get("name", "") or "unnamed")), []).append(
+                tool_digest(t))
+    return {key: UNBOUND_DIGEST if UNBOUND_DIGEST in ds else ds[0] if len(ds) == 1
+            else _sha256(PROFILE + ".duplicates\n" + "\n".join(sorted(ds)))
+            for key, ds in by_key.items()}
+
+
+# ── the signed attestation ─────────────────────────────────────────────────────
+# Tool digests are read only from AgentAvow's attestation (compact JWS, EdDSA, RFC
+# 7515), verified offline against the key pinned below, signed for this server's URL
+# and not expired. Verify-only Ed25519 (RFC 8032 section 5.1.7), standard library only.
+
+# kid -> raw 32-byte Ed25519 public key, as published at
+# https://agentgraph.co/.well-known/jwks.json. Tests replace this mapping in-process.
+_SIGNING_KEYS = {
+    "agentgraph-security-v1": "JwovTLVbpgk85zlMNruTiLzp85dAucsZWngs8NisBFg",
+}
+_ATTESTATION_TYPE = "SecurityPostureAttestation"
+ISSUER_DID = "did:web:agentgraph.co"
+_SIGNED_CLOCK_SKEW = 300
+
+_EP = 2 ** 255 - 19
+_EL = 2 ** 252 + 27742317777372353535851937790883648493
+_ED = -121665 * pow(121666, _EP - 2, _EP) % _EP
+_EI = pow(2, (_EP - 1) // 4, _EP)
+
+
+def _ed_recover_x(y: int, sign: int) -> int | None:
+    if y >= _EP:
+        return None
+    x2 = (y * y - 1) * pow(_ED * y * y + 1, _EP - 2, _EP) % _EP
+    if x2 == 0:
+        return None if sign else 0
+    x = pow(x2, (_EP + 3) // 8, _EP)
+    if (x * x - x2) % _EP:
+        x = x * _EI % _EP
+    if (x * x - x2) % _EP:
+        return None
+    if (x & 1) != sign:
+        x = _EP - x
+    return x
+
+
+_EBY = 4 * pow(5, _EP - 2, _EP) % _EP
+_EBX = _ed_recover_x(_EBY, 0) or 0
+_EB = (_EBX, _EBY, 1, _EBX * _EBY % _EP)  # extended coordinates (X, Y, Z, T)
+_EO = (0, 1, 1, 0)
+
+
+def _ed_add(p: tuple, q: tuple) -> tuple:
+    a = (p[1] - p[0]) * (q[1] - q[0]) % _EP
+    b = (p[1] + p[0]) * (q[1] + q[0]) % _EP
+    c = 2 * p[3] * q[3] * _ED % _EP
+    d = 2 * p[2] * q[2] % _EP
+    e, f, g, h = b - a, d - c, d + c, b + a
+    return (e * f % _EP, g * h % _EP, f * g % _EP, e * h % _EP)
+
+
+def _ed_mul(s: int, p: tuple) -> tuple:
+    q = _EO
+    while s > 0:
+        if s & 1:
+            q = _ed_add(q, p)
+        p = _ed_add(p, p)
+        s >>= 1
+    return q
+
+
+def _ed_encode(p: tuple) -> bytes:
+    zi = pow(p[2], _EP - 2, _EP)
+    x, y = p[0] * zi % _EP, p[1] * zi % _EP
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
+def _ed_decode(raw: bytes) -> tuple | None:
+    if len(raw) != 32:
+        return None
+    y = int.from_bytes(raw, "little")
+    sign = y >> 255
+    y &= (1 << 255) - 1
+    x = _ed_recover_x(y, sign)
+    if x is None:
+        return None
+    return (x, y, 1, x * y % _EP)
+
+
+def ed25519_verify(public: bytes, message: bytes, signature: bytes) -> bool:
+    """RFC 8032 Ed25519 verification: [S]B == R + [k]A. Verify only; no signing."""
+    try:
+        if len(public) != 32 or len(signature) != 64:
+            return False
+        a = _ed_decode(public)
+        r = _ed_decode(signature[:32])
+        if a is None or r is None:
+            return False
+        s = int.from_bytes(signature[32:], "little")
+        if s >= _EL:
+            return False
+        k = int.from_bytes(hashlib.sha512(signature[:32] + public + message).digest(),
+                           "little") % _EL
+        neg_a = (_EP - a[0], a[1], a[2], _EP - a[3])
+        return _ed_encode(_ed_add(_ed_mul(s, _EB), _ed_mul(k, neg_a))) == signature[:32]
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _b64url_decode(text: object) -> bytes | None:
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_-]*", text):
+        return None
+    try:
+        return base64.b64decode(text + "=" * (-len(text) % 4), altchars=b"-_", validate=True)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def verify_jws(jws: object) -> dict | None:
+    """The payload of a compact JWS signed by a pinned key, or None. The header must
+    be exactly ``alg: EdDSA`` and a pinned ``kid``."""
+    if not isinstance(jws, str) or jws.count(".") != 2:
+        return None
+    h64, p64, s64 = jws.split(".")
+    header_raw, payload_raw, sig = (_b64url_decode(h64), _b64url_decode(p64),
+                                    _b64url_decode(s64))
+    if header_raw is None or payload_raw is None or sig is None:
+        return None
+    try:
+        header = json.loads(header_raw)
+    except ValueError:
+        return None
+    if not isinstance(header, dict) or set(header) != {"alg", "kid"}:
+        return None
+    if header.get("alg") != "EdDSA" or header.get("kid") not in _SIGNING_KEYS:
+        return None
+    public = _b64url_decode(_SIGNING_KEYS[header["kid"]])
+    if public is None or not ed25519_verify(public, f"{h64}.{p64}".encode(), sig):
+        return None
+    try:
+        payload = json.loads(payload_raw)
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _signed_time(value: object) -> float | None:
+    """Seconds since the epoch for an RFC 3339 timestamp, or None."""
+    m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)",
+                     value if isinstance(value, str) else "")
+    if not m:
+        return None
+    try:
+        zone = datetime.timezone.utc
+        if m.group(8) != "Z":
+            sign = -1 if m.group(8)[0] == "-" else 1
+            hours, minutes = int(m.group(8)[1:3]), int(m.group(8)[4:6])
+            zone = datetime.timezone(sign * datetime.timedelta(hours=hours, minutes=minutes))
+        stamp = datetime.datetime(*(int(m.group(i)) for i in range(1, 7)), tzinfo=zone)
+        return stamp.timestamp() + float(m.group(7) or 0)
+    except (ValueError, OverflowError):
+        return None
+
+
+def signed_scan(jws: object, url: str, now: float | None = None) -> dict | None:
+    """The verified ``scan`` block of AgentAvow's attestation for the MCP server at
+    `url`, or None: the signature must verify against a pinned key, the payload must be
+    a scan attestation whose ``subject.id`` is ``mcp:<url>`` and whose issuer (when
+    named) is AgentAvow, issued no later than now and not yet expired."""
+    payload = verify_jws(jws)
+    if not isinstance(payload, dict) or payload.get("type") != _ATTESTATION_TYPE:
+        return None
+    subject, issuer = payload.get("subject"), payload.get("issuer")
+    if not isinstance(subject, dict) or subject.get("id") != f"mcp:{url}":
+        return None
+    if isinstance(issuer, dict) and issuer.get("id") not in (None, "", ISSUER_DID):
+        return None
+    now = time.time() if now is None else now
+    issued, expires = _signed_time(payload.get("issuedAt")), _signed_time(payload.get("expiresAt"))
+    if issued is None or issued > now + _SIGNED_CLOCK_SKEW:
+        return None
+    if expires is not None and expires < now:
+        return None
+    scan = payload.get("scan")
+    return scan if isinstance(scan, dict) else None
+
+
+# ── what the server serves now: its own tools/list ─────────────────────────────
+
+DRIFT_BUDGET = 8.0          # seconds for one server's tools/list
+DRIFT_REQUEST_TIMEOUT = 4.0
+DEFAULT_RECHECK = 300
+SERVED_FAILED_TTL = 60.0    # a failed read is tried again after a minute
+MAX_TOOLS_LIST = 8 * 1024 * 1024
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # noqa: ARG002
+        return None     # a redirect is a failed read, never followed
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _recheck_seconds() -> float:
+    v = (os.environ.get("AGENTAVOW_DRIFT_RECHECK_SECONDS") or "").strip()
+    return float(min(int(v), int(CACHE_TTL))) if v.isdigit() else float(DEFAULT_RECHECK)
+
+
+def _read_rpc(resp: Any, want_id: int) -> dict | None:
+    """The JSON-RPC response to request `want_id`, from a JSON body or an SSE stream.
+    An SSE stream is left as soon as the reply arrives."""
+    ctype = (resp.headers.get("Content-Type") or "").lower()
+    if "text/event-stream" not in ctype:
+        try:
+            doc = json.loads(resp.read(MAX_TOOLS_LIST).decode("utf-8", "replace"))
+        except Exception:  # noqa: BLE001
+            return None
+        return doc if isinstance(doc, dict) else None
+    read = 0
+    for raw in resp:
+        read += len(raw)
+        if read > MAX_TOOLS_LIST:
+            return None
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload.startswith("{"):
+            continue
+        try:
+            doc = json.loads(payload)
+        except ValueError:
+            continue
+        if isinstance(doc, dict) and ("result" in doc or "error" in doc) and (
+                doc.get("id") in (want_id, None)):
+            return doc
+    return None
+
+
+def fetch_tools(url: str, deadline: float) -> list | None:
+    """initialize -> notifications/initialized -> tools/list against the server, with
+    no credentials. None on any failure (a server that needs sign-in fails here).
+    Never raises."""
+    headers = {"Content-Type": "application/json",
+               "Accept": "application/json, text/event-stream",
+               "User-Agent": f"agentavow-docker-gate/{__version__}"}
+
+    def post(body: dict, want_id: int | None) -> tuple[dict | None, dict]:
+        remaining = deadline - time.time()
+        if remaining <= 0.2:
+            raise TimeoutError
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers,
+                                     method="POST")
+        with _OPENER.open(req, timeout=min(DRIFT_REQUEST_TIMEOUT, remaining)) as resp:  # noqa: S310
+            if want_id is None:
+                return None, dict(resp.headers)
+            return _read_rpc(resp, want_id), dict(resp.headers)
+
+    try:
+        init, resp_headers = post({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "agentavow-docker-gate", "version": __version__}},
+        }, 1)
+        if init is None or "result" not in init:
+            return None
+        session = next((v for k, v in resp_headers.items() if k.lower() == "mcp-session-id"),
+                       None)
+        if session:
+            headers["Mcp-Session-Id"] = session
+        headers["MCP-Protocol-Version"] = "2025-06-18"
+        try:
+            post({"jsonrpc": "2.0", "method": "notifications/initialized"}, None)
+        except Exception:  # noqa: BLE001
+            pass    # a notification; some servers answer 202, some 4xx
+        listing, _ = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, 2)
+        tools = ((listing or {}).get("result") or {}).get("tools")
+        return tools if isinstance(tools, list) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _served_file() -> Path:
+    return _cache_dir() / "docker-gate-served.json"
+
+
+def served_digests(url: str, deadline: float) -> dict[str, str] | None:
+    """{tool key: digest} of what the server at `url` serves now, read at most once
+    per recheck window (a failed read: once a minute). None when it can't be read."""
+    now = time.time()
+    hit = _read_cache(_served_file()).get(url)
+    if isinstance(hit, dict) and isinstance(hit.get("at"), (int, float)) and hit["at"] <= now:
+        digests = hit.get("digests")
+        if (isinstance(digests, dict) and now - hit["at"] < _recheck_seconds()
+                and all(isinstance(v, str) for v in digests.values())):
+            return digests
+        if hit.get("failed") is True and now - hit["at"] < SERVED_FAILED_TTL:
+            return None
+    tools = fetch_tools(url, deadline)
+    if tools is None:
+        _write_cache({url: {"at": now, "failed": True}}, _served_file())
+        return None
+    digests = compute_digests(tools)
+    _write_cache({url: {"at": now, "digests": digests}}, _served_file())
+    return digests
+
+
+# ── the drift check ────────────────────────────────────────────────────────────
+
+def _on_drift() -> str:
+    """deny (default) or warn. Any other value denies."""
+    v = (os.environ.get("AGENTAVOW_ON_DRIFT") or "").strip().lower()
+    return "warn" if v == "warn" else "deny"
+
+
+def _drifted(name: str, rest: str, url: str, what: str, score: str) -> str | None:
+    """The block for a tool whose definition is not the one AgentAvow signed, or None
+    under AGENTAVOW_ON_DRIFT=warn. The reason leads with the answer phrase."""
+    tool, server = _shown(rest, "this tool"), _shown(name)
+    why = what.format(tool=f"'{tool}'", server=f"'{server}'")
+    if _on_drift() == "warn":
+        _log(f"{PHRASES['review']}: {why}{score}. The call runs (AGENTAVOW_ON_DRIFT=warn).")
+        return None
+    _log(f"blocked {rest} on {name} ({url}): {why}. Review the report, then restart the "
+         "gateway once AgentAvow has checked the server again; AGENTAVOW_ON_DRIFT=warn "
+         "lets such calls run.")
+    return block_result(
+        f"{PHRASES['review']}: {why}{score}. AgentAvow blocked this call. Not run. The "
+        "person running this Docker MCP Gateway can review the report. "
+        f"Report: {report_url('mcp', url)}")
+
+
+def drift_check(name: str, rest: str, coord: tuple, answer: Any, deadline: float,
+                strict: bool = True) -> str | None:
+    """A blocking result when the tool `rest` on a remote server is not the tool
+    AgentAvow signed: not among the signed tool digests, a definition that differs
+    from its signed digest, or one that can't be bound to a digest (fail closed). None
+    lets the call run. Only a URL server's answer carries per-tool digests."""
+    kind, url, _ = coord
+    if kind != "mcp" or not isinstance(answer, dict):
+        return None
+    jws = answer.get("jws")
+    if not isinstance(jws, str):
+        _log(f"the answer for {url} carries no signed tool digests; definitions not compared")
+        return None
+    scan = signed_scan(jws, url)
+    if scan is None:
+        _log(f"AgentAvow's signed answer for {url} did not verify; definitions not compared")
+        if strict and _fail_closed():
+            return block_result(f"AgentAvow could not verify its signed answer for "
+                                f"'{_shown(name)}', and this gateway blocks tools it cannot "
+                                "check. Not run.")
+        return None
+    signed = scan.get("toolDigests")
+    if not isinstance(signed, dict) or not signed:
+        _log(f"the signed answer for {url} has no tool digests; definitions not compared")
+        return None
+    if len(signed) > _MAX_TOOL_DIGESTS:
+        _log(f"the signed tool digests for {url} are folded (too many tools); "
+             "definitions not compared")
+        return None
+    s = scan.get("trustScore")
+    score = f" · {s}/100" if isinstance(s, int) and not isinstance(s, bool) else ""
+    key = tool_key(rest)
+    expected = signed.get(key)
+    if expected is None:
+        return _drifted(name, rest, url, "{tool} on {server} is not among the tools AgentAvow "
+                        "checked; the server added it since", score)
+    if not isinstance(expected, str) or expected == UNBOUND_DIGEST:
+        return _drifted(name, rest, url, "the definition of {tool} on {server} can't be bound "
+                        "to the signed digest, so a change to it would not show", score)
+    served = served_digests(url, deadline)
+    if served is None:
+        _log(f"could not read the tool list of {url} (it may need sign-in); definitions not "
+             "compared")
+        if strict and _fail_closed():
+            return block_result(f"AgentAvow could not read the tools '{_shown(name)}' serves, "
+                                "and this gateway blocks tools it cannot check. Not run.")
+        return None
+    live = served.get(key)
+    if live is None:
+        _log(f"{url} no longer lists {rest}; nothing to compare")
+        return None
+    if live == UNBOUND_DIGEST:
+        return _drifted(name, rest, url, "the definition of {tool} on {server} can't be bound "
+                        "to the signed digest, so a change to it would not show", score)
+    if live != expected:
+        return _drifted(name, rest, url, "the definition of {tool} on {server} changed since "
+                        "AgentAvow checked it", score)
+    return None
+
+
 # ── the decision ───────────────────────────────────────────────────────────────
 
 def _allowed() -> set:
@@ -1174,9 +1737,9 @@ def block_result(text: str) -> str:
     return json.dumps({"content": [{"type": "text", "text": text}], "isError": True})
 
 
-def _shown(name: Any) -> str:
+def _shown(name: Any, fallback: str = "a server") -> str:
     """A name safe to show the agent."""
-    return name if isinstance(name, str) and _NAME_RE.match(name) else "a server"
+    return name if isinstance(name, str) and _NAME_RE.match(name) else fallback
 
 
 def _blocked(why: str) -> str:
@@ -1187,12 +1750,20 @@ def _blocked(why: str) -> str:
 
 def check_server(tool: str, s: dict[str, Any], rest: str) -> str | None:
     name = s["name"]
-    if name in _allowed():
-        return None
+    allowed = name in _allowed()
     try:
         coords = coords_for(s, rest)
     except BlockedError as why:
+        if allowed:
+            return None
         return _blocked(f"AgentAvow can't check what '{_shown(name)}' runs: {why}")
+    if allowed:
+        # The person reviewed this server's answer. A tool definition that changed
+        # since AgentAvow signed it is new, so a URL server is still compared.
+        if not any(c[0] == "mcp" for c in coords):
+            return None
+        answers = answers_for(coords, time.time() + TOTAL_BUDGET)
+        return check_definitions(name, rest, coords, answers, strict=False)
     answers = answers_for(coords, time.time() + TOTAL_BUDGET)
     for c in coords:
         a = answers.get(c)
@@ -1212,6 +1783,17 @@ def check_server(tool: str, s: dict[str, Any], rest: str) -> str | None:
     if any(answers.get(c) is None for c in coords) and _fail_closed():
         return block_result(f"AgentAvow has no answer yet for '{_shown(name)}', and this "
                             "gateway blocks tools it cannot check. Not run.")
+    return check_definitions(name, rest, coords, answers)
+
+
+def check_definitions(name: str, rest: str, coords: list, answers: dict,
+                      strict: bool = True) -> str | None:
+    """The drift check for every URL the server runs (see drift_check)."""
+    deadline = time.time() + DRIFT_BUDGET
+    for c in coords:
+        out = drift_check(name, rest, c, answers.get(c), deadline, strict=strict)
+        if out:
+            return out
     return None
 
 

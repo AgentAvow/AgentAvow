@@ -279,7 +279,7 @@ docker mcp gateway run \
   --interceptor 'before:exec:python3 /path/to/agentavow_docker_gate.py'
 ```
 
-It's one Python file with no dependencies. It reads the gateway's own server list (your profile) read-only and never reads your secrets. When it can't tie a call to exactly one server it knows, it blocks the call and says why. `AGENTAVOW_FAIL_ON=review` also blocks Review. While the check is on, the gateway's own tools that run other servers' tools (`mcp-exec`, `code-mode`) are blocked, because they would skip it.
+It's one Python file with no dependencies. It reads the gateway's own server list (your profile) read-only and never reads your secrets. When it can't tie a call to exactly one server it knows, it blocks the call and says why. `AGENTAVOW_FAIL_ON=review` also blocks Review. For a remote server, it also blocks a tool whose definition changed since AgentAvow signed it, or that AgentAvow never saw; `AGENTAVOW_ON_DRIFT=warn` logs it instead. While the check is on, the gateway's own tools that run other servers' tools (`mcp-exec`, `code-mode`) are blocked, because they would skip it.
 
 It stops calls to servers that you or your agent added. It is not a defence against someone who already controls your Docker settings; the [README](https://github.com/AgentAvow/AgentAvow/tree/main/integrations/docker-mcp-gateway) lists the limits. Tested with gateway v0.44.3 on macOS.
 

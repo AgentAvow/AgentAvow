@@ -1,6 +1,6 @@
 # AgentAvow check for the Docker MCP Gateway
 
-An interceptor for the [Docker MCP Gateway](https://github.com/docker/mcp-gateway) (`docker mcp gateway run`). Before the gateway runs a tool, the interceptor finds the server the tool belongs to and looks up its AgentAvow answer. If the answer is **Do not connect**, it stops the call, and the agent gets a short notice instead of the tool's result.
+An interceptor for the [Docker MCP Gateway](https://github.com/docker/mcp-gateway) (`docker mcp gateway run`). Before the gateway runs a tool, the interceptor finds the server the tool belongs to and looks up its AgentAvow answer. If the answer is **Do not connect**, it stops the call, and the agent gets a short notice instead of the tool's result. For a remote server, it also stops a call to a tool whose definition changed after AgentAvow checked it, or that AgentAvow never saw (see [Changed tool definitions](#changed-tool-definitions)).
 
 A blocked call comes back to the agent as a tool error like this:
 
@@ -54,6 +54,35 @@ For each server it grades what the gateway runs:
 - the remote server's URL;
 - for a server that runs each tool in its own container, that tool's container image.
 
+## Changed tool definitions
+
+A server can pass AgentAvow's check and then change what its tools say, for example by adding an instruction to a tool's description. This is the rug-pull. For remote servers (a profile or catalog entry with a URL), the interceptor checks for it on every call.
+
+An interceptor only sees `tools/call` requests. The gateway's own `tools/list` never passes through it (gateway v0.44.3, `pkg/interceptors/interceptors.go`), so the interceptor reads the definitions from the server itself:
+
+1. AgentAvow's answer for the server's URL carries a signed attestation (Ed25519 JWS) with one digest per tool AgentAvow saw. The interceptor verifies the signature offline against AgentAvow's published key, which is pinned in the script, and checks that it was signed for this URL and has not expired. Digests are only ever read from a verified attestation.
+2. If the tool being called isn't among the signed tools, the server added it after the check. The call is blocked without contacting the server.
+3. Otherwise the interceptor reads the server's `tools/list` (an `initialize` and a `tools/list` request to the same URL, without credentials) and computes the tool's digest exactly as the attestation does: SHA-256 over RFC 8785 canonical JSON of the tool's `name`, `title`, `description`, `inputSchema`, `outputSchema` and `annotations` (profile `agentavow.mcp-tool-definition.v1`; the conformance vectors are in [`docs/standards/tool-manifest-digest-vectors-v1`](../../docs/standards/tool-manifest-digest-vectors-v1)). If it differs from the signed digest, the call is blocked.
+4. A definition that can't be bound to a digest is treated as changed, because a change to it would not show.
+
+A blocked call reads like this:
+
+```
+Review before you connect: the definition of 'ask_wiki_question' on 'deepwiki' changed since AgentAvow checked it · 74/100. AgentAvow blocked this call. Not run. The person running this Docker MCP Gateway can review the report. Report: https://agentavow.com/check/mcp?endpoint=https%3A%2F%2Fmcp.deepwiki.com%2Fmcp
+```
+
+A server's tool list is read at most once every 5 minutes (`AGENTAVOW_DRIFT_RECHECK_SECONDS`). After a failed read it is tried again a minute later. Once AgentAvow has checked the server again and signed its new definitions, calls run again.
+
+`AGENTAVOW_ON_DRIFT=warn` logs a changed or unknown tool in the gateway log and lets the call run. The default is `deny`. Any other value also denies.
+
+The check is skipped, with a line in the gateway log, when:
+- the server runs a Docker image. AgentAvow grades the image's code, not a live tool list, so its answer has no per-tool digests;
+- AgentAvow's answer carries no attestation, no tool digests, or more tools than the signed list can hold;
+- the attestation doesn't verify, or the server's tool list can't be read (for example, a server that needs you to sign in; the interceptor never reads your secrets or tokens). With `AGENTAVOW_FAIL_CLOSED=1`, these two cases block instead;
+- the server no longer lists the tool (the call then fails at the server).
+
+A server you allowed with `AGENTAVOW_DOCKER_ALLOW` is still checked for changed definitions. You reviewed the definitions that existed then, not the new ones.
+
 ## The gateway's own tools
 
 Some of the gateway's own tools run other servers' tools, or change which servers run, from inside the gateway, where no interceptor sees them. While the check is on, these are blocked, and the agent is told to call the server's tool directly:
@@ -67,6 +96,7 @@ Some of the gateway's own tools run other servers' tools, or change which server
 | Situation | What happens |
 |---|---|
 | The server's answer is Do not connect | Blocked. The agent sees the answer, the score and a link to the report. |
+| A remote server's tool changed since AgentAvow checked it, or isn't among the tools it checked | Blocked as Review before you connect (set `AGENTAVOW_ON_DRIFT=warn` to log it instead). |
 | Review before you connect | Runs (set `AGENTAVOW_FAIL_ON=review` to block it too). |
 | Safe to connect | Runs. |
 | The tool can't be tied to exactly one known server, or what it runs can't be checked | Blocked. |
@@ -81,10 +111,12 @@ All are environment variables of the gateway process. Only the person who starts
 
 | Variable | Effect |
 |---|---|
-| `AGENTAVOW_DOCKER_ALLOW=a,b` | Server names you have reviewed and want to allow anyway. |
+| `AGENTAVOW_DOCKER_ALLOW=a,b` | Server names you have reviewed and want to allow anyway. A changed tool definition still blocks. |
 | `AGENTAVOW_FAIL_ON=review` | Also block Review before you connect. |
 | `AGENTAVOW_DENY_BELOW=60` | Also block any server scoring below this. |
-| `AGENTAVOW_FAIL_CLOSED=1` | Block when there's no answer. |
+| `AGENTAVOW_FAIL_CLOSED=1` | Block when there's no answer, when AgentAvow's attestation doesn't verify, or when a remote server's tool list can't be read. |
+| `AGENTAVOW_ON_DRIFT=warn` | Log a changed or unknown tool definition and let the call run. Default `deny`. |
+| `AGENTAVOW_DRIFT_RECHECK_SECONDS=300` | How often a remote server's tool list is read again (default 300, at most 3600; 0 reads it on every call). |
 | `AGENTAVOW_DOCKER_PROFILE=id` | The profile, if the gateway's command line can't be read. Without it, every call is then blocked. |
 | `AGENTAVOW_DOCKER_GATEWAY_TOOLS=allow` | Let the gateway tools above run. They are then not checked. |
 | `AGENTAVOW_GATE=off` | Turn the check off. |
@@ -93,6 +125,8 @@ All are environment variables of the gateway process. Only the person who starts
 ## What leaves your machine
 
 One request to `https://agentavow.com/api/v1/public/scan` per image or URL per hour. A URL is sent without its user name, password, query or fragment. A URL whose path looks like a key is never sent: that server is blocked until you allow it. Tool names, arguments and results are never sent.
+
+For a remote server whose answer carries signed tool digests, one `initialize` and one `tools/list` request to that server itself, at the same URL (without user name, password, query or fragment), at most once per recheck window. No credentials, headers or tokens from your profile are sent. Nothing about it goes to AgentAvow.
 
 Lookups run in parallel, and a call waits at most about 12 seconds for them. If AgentAvow is still checking a server it hasn't seen before, the call runs (or is blocked with `AGENTAVOW_FAIL_CLOSED=1`), and AgentAvow is asked again 30 seconds later.
 
@@ -112,7 +146,8 @@ These are limits of an interceptor; it can't fix them.
 
 - **It stops tool calls only.** A Do not connect server in the profile still starts when the gateway starts, and its tool descriptions, prompts and resources still reach the agent. Remove such a server from the profile (`docker mcp profile server remove`).
 - **Transports.** It works with the stdio and SSE transports. With `--transport streaming`, gateway v0.44.3 fails every tool call that has an exec interceptor; the gateway log says so once a day.
-- It checks the server's published image or URL, not what the server does at run time.
+- It checks the server's published image or URL, not what the server does at run time. For a remote server it also compares the tool definitions the server serves now with the ones AgentAvow signed. It reads them from the server, not from the gateway, which listed them when it started.
+- Changed definitions are caught only on remote servers whose tool list can be read without signing in. Within a recheck window (5 minutes by default), a change isn't seen until the next read.
 - The allow list is by server name, so a different image under an allowed name is also allowed. It is an environment variable: anyone who can restart your gateway can change it, including an agent with shell access to the machine. The same is true of the answer cache in `~/.cache/agentavow`.
 - The gateway's command line is read with `ps`. If it can't be read, set `AGENTAVOW_DOCKER_PROFILE`; otherwise every call is blocked.
 - A gateway running inside a container (`DOCKER_MCP_IN_CONTAINER=1`): in profile mode the interceptor reads the container's own profile database, as the gateway does, and blocks every call when there is none. In legacy catalog mode the gateway reads Docker's catalog from the network, which the interceptor can't, so every call is blocked.
