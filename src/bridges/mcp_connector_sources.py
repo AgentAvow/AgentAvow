@@ -164,6 +164,14 @@ KNOWN_CONNECTORS: dict[str, KnownConnector] = {
     "huggingface": _KC("Hugging Face", "https://huggingface.co/mcp"),
     "stripe": _KC("Stripe", "https://mcp.stripe.com"),
     "square": _KC("Square", "https://mcp.squareup.com/mcp"),
+    # Public (no sign-in) servers whose catalog rows are named by their URL, so a name
+    # lookup cannot find them by name (checked 2026-12-11):
+    # docs.devin.ai/work-with-devin/deepwiki-mcp (Cognition's Devin docs): "URL:
+    # https://mcp.deepwiki.com/mcp" under Streamable HTTP.
+    "deepwiki": _KC("DeepWiki", "https://mcp.deepwiki.com/mcp", "Cognition"),
+    # upstash/context7 README: the Context7 server URL https://mcp.context7.com/mcp; the
+    # repo "hosts the MCP server's source code".
+    "context7": _KC("Context7", "https://mcp.context7.com/mcp", "Upstash"),
     # Common sign-in connectors with no endpoint or published server source we can name
     # with certainty: answer with the next step, never a guess.
     "googledrive": _KC("Google Drive", None, "Google"),
