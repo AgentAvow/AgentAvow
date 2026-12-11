@@ -135,3 +135,6 @@ whole API, the public scan included.
   with and without a key, exclusions, secret routes and the secret walk, TTL, caller
   separation, logged-out and revoked credentials through the real app),
   `tests/test_errors_catalog.py`.
+
+
+**API keys (12-11):** a request that sends an Idempotency-Key with an API key that is unknown, revoked or inactive answers 401 "Invalid API key" (the same body for all three), instead of running as if no key were sent. A bearer token that is not a valid access token still runs as if it sent no key.
