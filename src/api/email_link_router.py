@@ -13,8 +13,15 @@
 * The first sign-in for an address creates the account, its email confirmed. Signing in
   to an account whose email was never confirmed confirms it (see
   src/api/account_matching.py for what else that does).
+* The same email carries a 6-digit code, for when it opens on another device than the
+  one that asked (the link signs in whichever browser opens it). The 202 answers a
+  random ``request_id`` (always, so it reveals nothing); the asking browser sends
+  ``POST /api/v1/auth/email-link/code`` {request_id, code} and gets the same sign-in
+  answer as verify. The code works only with its request id, dies after
+  ``sign_in_code_max_attempts`` wrong tries, and using it uses up the link (and the
+  other way round). See src/sign_in_codes.py.
 
-Links work once, for ``sign_in_link_ttl_minutes``, and only for signing in. Sending is
+Links and codes work once, for ``sign_in_link_ttl_minutes``, and only for signing in. Sending is
 limited per client IP (429) and per address (a keyed hash of it, never the address):
 per network and overall, answering the same 202 past those.
 """
@@ -39,6 +46,16 @@ from src.audit import log_action
 from src.config import settings
 from src.database import get_db
 from src.models import EntityType
+from src.sign_in_codes import (
+    MAX_CODE_INPUT,
+    REQUEST_ID_PATTERN,
+    display_code,
+    new_code,
+    new_request_id,
+    normalize_code,
+    store_code,
+    take_code,
+)
 from src.sign_in_links import (
     MAX_NEXT_LENGTH,
     MAX_TOKEN_LENGTH,
@@ -55,8 +72,10 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 HOUR = 3600
 DAY = 86400
-SENT_MESSAGE = "If that address can sign in, we sent a link. Check your email."
+SENT_MESSAGE = "If that address can sign in, we sent a link and a code. Check your email."
 BAD_LINK = "This link has expired or was already used. Ask for a new one."
+PHISHING_LINE = "Only enter this code on agentavow.com. We'll never ask you for it."
+BAD_CODE = "That code is wrong, expired or already used. Check it, or ask for a new email."
 
 
 class EmailLinkRequest(BaseModel):
@@ -67,6 +86,15 @@ class EmailLinkRequest(BaseModel):
 
 class EmailLinkSent(BaseModel):
     message: str
+    # For the 6-digit code: send it back with the code to /email-link/code. Random, and
+    # returned every time, whether or not anything was sent.
+    request_id: str
+
+
+class EmailCodeRequest(BaseModel):
+    request_id: str = Field(..., pattern=REQUEST_ID_PATTERN)
+    # Six digits; spaces and a hyphen are ignored ("123 456").
+    code: str = Field(..., min_length=1, max_length=MAX_CODE_INPUT)
 
 
 class EmailLinkVerifyRequest(BaseModel):
@@ -98,14 +126,6 @@ def _ttl_seconds() -> int:
     return settings.sign_in_link_ttl_minutes * 60
 
 
-def _ttl_text() -> str:
-    m = settings.sign_in_link_ttl_minutes
-    if m % 60 == 0:
-        h = m // 60
-        return "1 hour" if h == 1 else f"{h} hours"
-    return f"{m} minutes"
-
-
 def sign_in_url(token: str) -> str:
     """The emailed link: the site's sign-in-link page (it shows a button). The token is
     in the URL fragment, which browsers never send to a server, so it isn't in any
@@ -126,11 +146,15 @@ def network_of(ip: str) -> str:
     return str(ipaddress.ip_network(f"{addr}/{prefix}", strict=False))
 
 
-async def _send_link(email: str, subject: str, html: str) -> None:
+async def _send_link(email: str, subject: str, html: str,
+                     code: tuple[str, str, str] | None = None) -> None:
     """The send itself, after the answer has gone (same timing whether or not anything
-    is sent). A failure is logged without the address."""
+    is sent). ``code`` is (request id, code, link token): stored first, so the code
+    works by the time the email arrives. A failure is logged without the address."""
     from src.email import send_email
 
+    if code is not None:
+        await store_code(*code, email, _ttl_seconds())
     try:
         if not await send_email(email, subject, html, private=True, kind="sign_in"):
             logger.warning("sign-in link email not sent")
@@ -138,7 +162,8 @@ async def _send_link(email: str, subject: str, html: str) -> None:
         logger.warning("sign-in link email failed: %s", type(exc).__name__)
 
 
-def render_sign_in_email(link_url: str, *, new_account: bool) -> tuple[str, str]:
+def render_sign_in_email(link_url: str, *, new_account: bool, code: str
+                         ) -> tuple[str, str]:
     """(subject, html) of a sign-in link email."""
     from src.email import _load_template, postal_address_line
 
@@ -153,7 +178,7 @@ def render_sign_in_email(link_url: str, *, new_account: bool) -> tuple[str, str]
     else:
         subject = "Your AgentAvow sign-in link"
         heading = "Sign in to AgentAvow"
-        body = "Click below to sign in. You'll stay signed in on that browser for 30 days."
+        body = "Click below to sign in."
         button = "Sign in"
         badge = "Sign-in link"
     html = _load_template(
@@ -165,10 +190,13 @@ def render_sign_in_email(link_url: str, *, new_account: bool) -> tuple[str, str]
         body=body,
         link_url=link_url,
         button=button,
-        ttl_text=_ttl_text(),
+        code=display_code(code),
+        phishing_line=PHISHING_LINE,
         ignore_line=("Someone asked for this link on agentavow.com. If it wasn't you, "
-                     "ignore this email: nothing happens unless the button is pressed."),
-        fallback=f"{heading}: {link_url}",
+                     "ignore this email: nothing happens unless the button is pressed "
+                     "or the code is entered."),
+        fallback=(f"{heading}: {link_url} Or enter this code: {display_code(code)}. "
+                  f"{PHISHING_LINE}"),
     )
     return subject, html
 
@@ -182,13 +210,16 @@ async def request_email_link(
 ) -> EmailLinkSent:
     """Email a one-time sign-in link. The same answer, sent at the same speed, whether
     or not an account exists for the address (no account enumeration). The email goes
-    out after the answer.
+    out after the answer. The answer carries a random ``request_id`` every time; the
+    email's 6-digit code works only with it (``/email-link/code``).
 
     Limits: per client IP (429), and per address, counted per network plus a higher
     overall cap. Past a per-address limit the answer is the same 202 and nothing is
     sent, so nobody can keep someone else from signing in by asking for their links."""
     _enabled()
     ip = _get_client_ip(request)
+    request_id = new_request_id()
+    sent = EmailLinkSent(message=SENT_MESSAGE, request_id=request_id)
     await _limit(f"sign_in_link:ip:h:{ip}", settings.sign_in_link_per_ip_per_hour, HOUR)
     await _limit(f"sign_in_link:ip:d:{ip}", settings.sign_in_link_per_ip_per_day, DAY)
     email = str(body.email).strip().lower()
@@ -203,20 +234,22 @@ async def request_email_link(
                                  settings.sign_in_link_per_address_per_day_all, DAY)
     )
     if not allowed:
-        return EmailLinkSent(message=SENT_MESSAGE)
+        return sent
 
     entity = await get_entity_by_email(db, email)
     if entity is not None and (entity.type != EntityType.HUMAN or not entity.is_active):
         # Can't sign in here: send nothing, answer the same.
-        return EmailLinkSent(message=SENT_MESSAGE)
+        return sent
 
     token = make_link_token(PURPOSE_SIGN_IN, email, body.next)
-    subject, html = render_sign_in_email(sign_in_url(token), new_account=entity is None)
-    background.add_task(_send_link, email, subject, html)
+    code = new_code()
+    subject, html = render_sign_in_email(sign_in_url(token), new_account=entity is None,
+                                         code=code)
+    background.add_task(_send_link, email, subject, html, (request_id, code, token))
     if entity is not None:
         await log_action(db, action="auth.email_link.sent", entity_id=entity.id,
                          ip_address=ip)
-    return EmailLinkSent(message=SENT_MESSAGE)
+    return sent
 
 
 def mask_email(email: str) -> str:
@@ -256,11 +289,42 @@ async def verify_email_link(
     data = await consume_link_token(db, PURPOSE_SIGN_IN, body.token, _ttl_seconds())
     if data is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=BAD_LINK)
+    return await _sign_in(db, data, ip, bad=BAD_LINK, action="auth.login.email_link")
+
+
+@router.post("/email-link/code", response_model=EmailLinkSignInResponse,
+             responses={400: {"description": "The code is wrong, expired, used or dead"},
+                        403: {"description": "The account is deactivated"},
+                        429: {"description": "Too many tries from this network"}})
+async def verify_email_code(
+    body: EmailCodeRequest, request: Request, db: AsyncSession = Depends(get_db),
+) -> EmailLinkSignInResponse:
+    """Sign in with the 6-digit code from the sign-in email, on the browser that asked
+    for it (``request_id`` from the 202). The same answer as verify. The code works once,
+    only with its request id, and dies after a few wrong tries; using it uses up the
+    link too."""
+    _enabled()
+    ip = _get_client_ip(request)
+    await _limit(f"sign_in_code:ip:h:{ip}", settings.sign_in_code_per_ip_per_hour, HOUR)
+    await _limit(f"sign_in_code:ip:d:{ip}", settings.sign_in_code_per_ip_per_day, DAY)
+    token = await take_code(body.request_id, normalize_code(body.code))
+    data = None
+    if token is not None:
+        # Uses the link up as a click would: a used link means a dead code.
+        data = await consume_link_token(db, PURPOSE_SIGN_IN, token, _ttl_seconds())
+    if data is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=BAD_CODE)
+    return await _sign_in(db, data, ip, bad=BAD_CODE, action="auth.login.email_code")
+
+
+async def _sign_in(db: AsyncSession, data: dict, ip: str, *, bad: str,
+                   action: str) -> EmailLinkSignInResponse:
+    """Sign in to the account for a proven address (a used link or code)."""
     try:
         entity, created = await account_for_proven_email(
             db, data["email"], method="email_link", ip=ip)
     except AccountUnavailableError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=BAD_LINK)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=bad)
     if not entity.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Account is deactivated")
@@ -271,7 +335,7 @@ async def verify_email_link(
     await attach_email_watches(db, entity)
     # The link arrived: the address receives mail again, so sending to it resumes.
     await clear_pause(db, entity.email)
-    await log_action(db, action="auth.login.email_link", entity_id=entity.id,
+    await log_action(db, action=action, entity_id=entity.id,
                      ip_address=ip)
     entity_id, entity_type = entity.id, entity.type.value
     await db.commit()

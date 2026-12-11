@@ -85,7 +85,6 @@ export default function RebrandLoginLink() {
                 ? <>This link signs in as <b className="text-text">{maskedEmail}</b>. If that isn&apos;t your address, close this page.</>
                 : 'Checking the link…'}
             </p>
-            <p className="text-[13px] text-text-muted">You&apos;ll stay signed in on this browser for 30 days.</p>
             <button
               type="button" onClick={signIn} disabled={busy || !maskedEmail}
               className="font-semibold px-5 py-2.5 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark shadow-lg shadow-primary/25 hover:shadow-primary/40 transition-shadow disabled:opacity-60"

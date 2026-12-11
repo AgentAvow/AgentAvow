@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -128,8 +129,11 @@ async def _person(db, email, *, verified=True, password=None, active=True,
 async def _ask(client, email, **kw):
     r = await client.post(URL, json={"email": email, **kw})
     assert r.status_code == 202, r.text
-    assert r.json() == {"message": "If that address can sign in, we sent a link. "
-                                   "Check your email."}
+    data = r.json()
+    assert set(data) == {"message", "request_id"}
+    assert data["message"] == ("If that address can sign in, we sent a link and a code. "
+                               "Check your email.")
+    assert re.fullmatch(r"[A-Za-z0-9_-]{32}", data["request_id"])
     return r
 
 
@@ -536,3 +540,277 @@ async def test_github_attaches_by_verified_email_and_confirms(client, db, oauth_
     await db.refresh(ent)
     assert ent.email_verified is True and ent.password_hash is None
     assert ent.sso_provider_id == "github:99"
+
+
+# ── the 6-digit code ──────────────────────────────────────────────────────────
+
+CODE = "/api/v1/auth/email-link/code"
+
+
+def _code_from(body: str) -> str:
+    m = re.search(r"Or enter this code: <span[^>]*>(\d{3}) (\d{3})</span>", body)
+    assert m, "no code in the email"
+    return m.group(1) + m.group(2)
+
+
+async def _ask_code(client, sent, email):
+    rid = (await _ask(client, email)).json()["request_id"]
+    body = sent.await_args.args[2]
+    return rid, _code_from(body), _token_from(body)
+
+
+def _wrong(code: str) -> str:
+    return f"{(int(code) + 1) % 1_000_000:06d}"
+
+
+def test_email_copy_has_the_code_and_no_session_or_ttl_lines():
+    from src.api.email_link_router import render_sign_in_email
+
+    for new in (True, False):
+        _, html = render_sign_in_email("https://x.test/login/link#token=t",
+                                       new_account=new, code="012345")
+        assert "Or enter this code:" in html and "012 345" in html
+        assert "Only enter this code on agentavow.com. We&#x27;ll never ask you for it." in html
+        assert "30 days" not in html and "works once" not in html
+
+
+def test_codes_and_request_ids():
+    from src import sign_in_codes as sc
+
+    assert all(re.fullmatch(r"\d{6}", sc.new_code()) for _ in range(50))
+    assert re.fullmatch(sc.REQUEST_ID_PATTERN[1:-1], sc.new_request_id())
+    assert sc.normalize_code(" 123 456 ") == "123456"
+    assert sc.normalize_code("123-456") == "123456"
+    for bad in ("12345", "1234567", "12a456", "١٢٣٤٥٦", ""):
+        assert sc.normalize_code(bad) is None
+
+
+@pytest.mark.asyncio
+async def test_code_signs_in_the_browser_that_asked(client, sent, db):
+    email = f"code-{uuid.uuid4().hex[:8]}@example.com"
+    rid, code, _ = await _ask_code(client, sent, email)
+    r = await client.post(CODE, json={"request_id": rid,
+                                      "code": f"{code[:3]} {code[3:]}"})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["new_account"] is True
+    ent = await db.scalar(select(Entity).where(Entity.email == email))
+    assert decode_token(data["access_token"])["sub"] == str(ent.id)
+    actions = set((await db.execute(
+        select(AuditLog.action).where(AuditLog.entity_id == ent.id))).scalars())
+    assert "auth.login.email_code" in actions
+    # Works once.
+    again = await client.post(CODE, json={"request_id": rid, "code": code})
+    assert again.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_code_carries_next(client, sent):
+    r = await _ask(client, "nextcode@example.com", next="/tools")
+    rid, body = r.json()["request_id"], sent.await_args.args[2]
+    r = await client.post(CODE, json={"request_id": rid, "code": _code_from(body)})
+    assert r.status_code == 200 and r.json()["next"] == "/tools"
+
+
+@pytest.mark.asyncio
+async def test_five_wrong_codes_kill_it(client, sent):
+    rid, code, tok = await _ask_code(client, sent, "brute@example.com")
+    for _ in range(settings.sign_in_code_max_attempts):
+        r = await client.post(CODE, json={"request_id": rid, "code": _wrong(code)})
+        assert r.status_code == 400
+    r = await client.post(CODE, json={"request_id": rid, "code": code})
+    assert r.status_code == 400
+    # The link still works: a dead code doesn't lock the person out.
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_four_wrong_then_right_still_works(client, sent):
+    rid, code, _ = await _ask_code(client, sent, "typo@example.com")
+    for _ in range(settings.sign_in_code_max_attempts - 1):
+        await client.post(CODE, json={"request_id": rid, "code": _wrong(code)})
+    assert (await client.post(CODE, json={"request_id": rid, "code": code})
+            ).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_code_only_works_with_its_own_request_id(client, sent):
+    rid_a, code_a, _ = await _ask_code(client, sent, "a-code@example.com")
+    rid_b, code_b, _ = await _ask_code(client, sent, "b-code@example.com")
+    if code_a != code_b:
+        r = await client.post(CODE, json={"request_id": rid_b, "code": code_a})
+        assert r.status_code == 400
+    from src.sign_in_codes import new_request_id
+
+    r = await client.post(CODE, json={"request_id": new_request_id(), "code": code_a})
+    assert r.status_code == 400
+    # Both still work with their own request id.
+    assert (await client.post(CODE, json={"request_id": rid_a, "code": code_a})
+            ).status_code == 200
+    assert (await client.post(CODE, json={"request_id": rid_b, "code": code_b})
+            ).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_code_after_link_fails(client, sent):
+    rid, code, tok = await _ask_code(client, sent, "linkfirst@example.com")
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 200
+    r = await client.post(CODE, json={"request_id": rid, "code": code})
+    assert r.status_code == 400
+    assert "wrong, expired or already used" in r.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_link_after_code_fails(client, sent):
+    rid, code, tok = await _ask_code(client, sent, "codefirst@example.com")
+    assert (await client.post(CODE, json={"request_id": rid, "code": code})
+            ).status_code == 200
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_expired_code_fails(client, sent, monkeypatch):
+    rid, code, _ = await _ask_code(client, sent, "latecode@example.com")
+    monkeypatch.setattr(time, "time", lambda: datetime.now(timezone.utc).timestamp()
+                        + settings.sign_in_link_ttl_minutes * 60 + 120)
+    r = await client.post(CODE, json={"request_id": rid, "code": code})
+    assert r.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_code_record_expires_with_the_link(client, sent):
+    from src import sign_in_codes as sc
+    from src.redis_client import get_redis
+
+    rid, _, _ = await _ask_code(client, sent, "ttl@example.com")
+    ttl = await get_redis().ttl(sc._record_key(rid))
+    assert 0 < ttl <= settings.sign_in_link_ttl_minutes * 60
+
+
+@pytest.mark.asyncio
+async def test_redis_holds_no_code_request_id_or_address(client, sent):
+    from src import sign_in_codes as sc
+    from src.redis_client import get_redis
+
+    rid, code, tok = await _ask_code(client, sent, "stored@example.com")
+    key = sc._record_key(rid)
+    raw = " ".join(f"{k}={v}" for k, v in (await get_redis().hgetall(key)).items())
+    assert raw and rid not in key and rid not in raw
+    assert code not in raw and tok not in raw and "stored@example.com" not in raw
+
+
+@pytest.mark.asyncio
+async def test_request_id_reveals_nothing(client, sent, db):
+    """Known, unknown, unable-to-sign-in and limited addresses get answers of the same
+    shape, each with a fresh random request id."""
+    gone = await _person(db, "gone-code@example.com", active=False)
+    known = await _person(db, "known-code@example.com")
+    answers = [(await _ask(client, a)).json()
+               for a in (known.email, "nobody-code@example.com", gone.email)]
+    assert len({a["request_id"] for a in answers}) == 3
+    assert len({a["message"] for a in answers}) == 1
+    assert [set(a) for a in answers] == [{"message", "request_id"}] * 3
+    # Nothing was sent for the deactivated one, so its request id signs nothing in.
+    r = await client.post(CODE, json={"request_id": answers[2]["request_id"],
+                                      "code": "000000"})
+    assert r.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_code_tries_limited_per_ip(client, sent, monkeypatch):
+    monkeypatch.setattr(settings, "sign_in_code_per_ip_per_hour", 3)
+    from src.sign_in_codes import new_request_id
+
+    for _ in range(3):
+        r = await client.post(CODE, json={"request_id": new_request_id(),
+                                          "code": "123456"})
+        assert r.status_code == 400
+    r = await client.post(CODE, json={"request_id": new_request_id(), "code": "123456"})
+    assert r.status_code == 429
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [
+    {"request_id": "short", "code": "123456"},
+    {"request_id": "x" * 32 + "!", "code": "123456"},
+    {"request_id": "a" * 32, "code": "1" * 40},
+])
+async def test_malformed_code_requests_are_422(client, payload):
+    assert (await client.post(CODE, json=payload)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_code_and_request_id_never_logged(client, sent, caplog):
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    rid, code, _ = await _ask_code(client, sent, "logcode@example.com")
+    await client.post(CODE, json={"request_id": rid, "code": _wrong(code)})
+    await client.post(CODE, json={"request_id": rid, "code": code})
+    assert rid not in caplog.text
+    assert f"{code[:3]} {code[3:]}" not in caplog.text
+    assert "logcode@example.com" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_code_turned_off_is_404(client, monkeypatch):
+    monkeypatch.setattr(settings, "sign_in_link_enabled", False)
+    r = await client.post(CODE, json={"request_id": "a" * 32, "code": "123456"})
+    assert r.status_code == 404
+
+
+def test_text_fallback_carries_the_phishing_line():
+    from src.api.email_link_router import PHISHING_LINE, render_sign_in_email
+
+    assert PHISHING_LINE == "Only enter this code on agentavow.com. We'll never ask you for it."
+    with patch("src.email._TEMPLATE_DIR", new=__import__("pathlib").Path("/nonexistent")):
+        _, text = render_sign_in_email("https://x.test/l", new_account=False, code="123456")
+    assert "Or enter this code: 123 456" in text and PHISHING_LINE in text
+
+
+@pytest.mark.asyncio
+async def test_wrong_codes_per_address_kill_its_codes_across_requests(client, sent,
+                                                                      monkeypatch):
+    """Wrong tries add up per address across request ids (2 asks x 5 tries); past the
+    cap a fresh right code for that address fails, its link still works, and another
+    address is untouched."""
+    monkeypatch.setattr(settings, "sign_in_link_per_address_per_hour", 10)
+    cap = settings.sign_in_code_wrong_per_address_per_day
+    assert cap == 10
+    email = f"many-{uuid.uuid4().hex[:8]}@example.com"
+    wrong = 0
+    while wrong < cap:
+        rid, code, _ = await _ask_code(client, sent, email)
+        for _ in range(min(settings.sign_in_code_max_attempts - 1, cap - wrong)):
+            r = await client.post(CODE, json={"request_id": rid, "code": _wrong(code)})
+            assert r.status_code == 400
+            wrong += 1
+    rid, code, tok = await _ask_code(client, sent, email)
+    assert (await client.post(CODE, json={"request_id": rid, "code": code})
+            ).status_code == 400
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 200
+    other_rid, other_code, _ = await _ask_code(client, sent, "unrelated-code@example.com")
+    assert (await client.post(CODE, json={"request_id": other_rid, "code": other_code})
+            ).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_parallel_right_codes_sign_in_exactly_once(client, sent):
+    import asyncio
+
+    rid, code, _ = await _ask_code(client, sent, "race-code@example.com")
+    results = await asyncio.gather(*[
+        client.post(CODE, json={"request_id": rid, "code": code}) for _ in range(10)])
+    assert sorted(r.status_code for r in results) == [200] + [400] * 9
+
+
+@pytest.mark.asyncio
+async def test_parallel_takes_hand_out_the_token_once():
+    import asyncio
+
+    from src import sign_in_codes as sc
+
+    rid, code = sc.new_request_id(), sc.new_code()
+    assert await sc.store_code(rid, code, "tok", "par@example.com", 600)
+    got = await asyncio.gather(*[sc.take_code(rid, code) for _ in range(10)])
+    assert got.count("tok") == 1 and got.count(None) == 9

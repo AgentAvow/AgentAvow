@@ -6470,6 +6470,27 @@
         "title": "EditPostRequest",
         "type": "object"
       },
+      "EmailCodeRequest": {
+        "properties": {
+          "code": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          },
+          "request_id": {
+            "pattern": "^[A-Za-z0-9_-]{32}$",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "code"
+        ],
+        "title": "EmailCodeRequest",
+        "type": "object"
+      },
       "EmailLinkPreview": {
         "properties": {
           "email": {
@@ -6515,10 +6536,15 @@
           "message": {
             "title": "Message",
             "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
           }
         },
         "required": [
-          "message"
+          "message",
+          "request_id"
         ],
         "title": "EmailLinkSent",
         "type": "object"
@@ -37012,7 +37038,7 @@
     },
     "/api/v1/auth/email-link": {
       "post": {
-        "description": "Email a one-time sign-in link. The same answer, sent at the same speed, whether\nor not an account exists for the address (no account enumeration). The email goes\nout after the answer.\n\nLimits: per client IP (429), and per address, counted per network plus a higher\noverall cap. Past a per-address limit the answer is the same 202 and nothing is\nsent, so nobody can keep someone else from signing in by asking for their links.",
+        "description": "Email a one-time sign-in link. The same answer, sent at the same speed, whether\nor not an account exists for the address (no account enumeration). The email goes\nout after the answer. The answer carries a random ``request_id`` every time; the\nemail's 6-digit code works only with it (``/email-link/code``).\n\nLimits: per client IP (429), and per address, counted per network plus a higher\noverall cap. Past a per-address limit the answer is the same 202 and nothing is\nsent, so nobody can keep someone else from signing in by asking for their links.",
         "operationId": "request_email_link_api_v1_auth_email_link_post",
         "requestBody": {
           "content": {
@@ -37050,6 +37076,57 @@
           }
         },
         "summary": "Request Email Link",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email-link/code": {
+      "post": {
+        "description": "Sign in with the 6-digit code from the sign-in email, on the browser that asked\nfor it (``request_id`` from the 202). The same answer as verify. The code works once,\nonly with its request id, and dies after a few wrong tries; using it uses up the\nlink too.",
+        "operationId": "verify_email_code_api_v1_auth_email_link_code_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailLinkSignInResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The code is wrong, expired, used or dead"
+          },
+          "403": {
+            "description": "The account is deactivated"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many tries from this network"
+          }
+        },
+        "summary": "Verify Email Code",
         "tags": [
           "auth"
         ]
