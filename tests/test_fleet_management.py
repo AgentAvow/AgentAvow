@@ -48,6 +48,23 @@ async def _create_agent(client, token, org_id, name):
     return agent_id
 
 
+async def _join_org(db, org_id, entity_id, role="member"):
+    """Make an account a member directly, as a consented join (e.g. SSO) would.
+
+    The members endpoint adds only agents the caller operates.
+    """
+    import uuid as _uuid
+
+    from src.models import OrganizationMembership, OrgRole
+
+    db.add(OrganizationMembership(
+        organization_id=_uuid.UUID(str(org_id)),
+        entity_id=_uuid.UUID(str(entity_id)),
+        role=OrgRole(role),
+    ))
+    await db.flush()
+
+
 @pytest.mark.asyncio
 async def test_fleet_dashboard_empty(client, db):
     token, _ = await _create_user(client, "fleet1@test.com", "Fleet1")
@@ -89,12 +106,20 @@ async def test_bulk_enable_agents(client, db):
     org_id = await _create_org(client, token, "fleet-enable")
     h = {"Authorization": f"Bearer {token}"}
     agent_id = await _create_agent(client, token, org_id, "Agent4")
-    # Disable first then enable
+    # The org's own fleet disable is the one thing its enable lifts.
     ba_url = f"{PREFIX}/{org_id}/fleet/bulk-action"
     await client.post(ba_url, json={"entity_ids": [agent_id], "action": "disable"}, headers=h)
     resp = await client.post(ba_url, json={"entity_ids": [agent_id], "action": "enable"}, headers=h)
     assert resp.status_code == 200
     assert resp.json()["affected"] == 1
+    assert resp.json()["results"] == [{"id": agent_id, "status": "enabled"}]
+    import uuid as _uuid
+
+    from src.models import Entity
+
+    agent = await db.get(Entity, _uuid.UUID(agent_id))
+    await db.refresh(agent)
+    assert agent.is_active is True
 
 
 @pytest.mark.asyncio
@@ -129,11 +154,9 @@ async def test_bulk_action_unauthorized(client, db):
     token1, _ = await _create_user(client, "fleet6@test.com", "Fleet6")
     token2, uid2 = await _create_user(client, "fleet6b@test.com", "Mem6")
     org_id = await _create_org(client, token1, "fleet-bulkunauth")
-    h1 = {"Authorization": f"Bearer {token1}"}
     h2 = {"Authorization": f"Bearer {token2}"}
     # Add as regular member (not admin)
-    mbody = {"entity_id": uid2, "role": "member"}
-    await client.post(f"{PREFIX}/{org_id}/members", json=mbody, headers=h1)
+    await _join_org(db, org_id, uid2, "member")
     ba_url = f"{PREFIX}/{org_id}/fleet/bulk-action"
     resp = await client.post(ba_url, json={"entity_ids": [], "action": "enable"}, headers=h2)
     assert resp.status_code == 403
@@ -363,3 +386,44 @@ async def test_appeal_overturn_clears_the_fleet_mark(client, db):
     await db.refresh(target)
     assert target.is_active is True
     assert target.fleet_disabled is False and target.fleet_disabled_by_org_id is None
+
+
+@pytest.mark.asyncio
+async def test_admin_deactivated_agent_cannot_be_fleet_enabled(client, db):
+    """A platform admin's deactivation (the admin route) is never lifted by a fleet
+    enable, even when the org had fleet-disabled the agent first."""
+    import uuid as _uuid
+
+    from src.models import Entity
+
+    token, _ = await _create_user(client, "fleet-admdeact@test.com", "FleetAdm")
+    org_id = await _create_org(client, token, "fleet-admdeact")
+    h = {"Authorization": f"Bearer {token}"}
+    agent_id = await _create_agent(client, token, org_id, "AgentAdm")
+    ba_url = f"{PREFIX}/{org_id}/fleet/bulk-action"
+
+    admin_token, admin_id = await _create_user(client, "platform-adm@test.com", "PlatAdm")
+    admin = await db.get(Entity, _uuid.UUID(admin_id))
+    admin.is_admin = True
+    await db.flush()
+    ah = {"Authorization": f"Bearer {admin_token}"}
+
+    for fleet_first in (False, True):
+        agent = await db.get(Entity, _uuid.UUID(agent_id))
+        agent.is_active = True
+        agent.fleet_disabled = False
+        agent.fleet_disabled_by_org_id = None
+        await db.flush()
+        if fleet_first:
+            resp = await client.post(
+                ba_url, json={"entity_ids": [agent_id], "action": "disable"}, headers=h)
+            assert resp.json()["affected"] == 1
+        resp = await client.patch(f"/api/v1/admin/entities/{agent_id}/deactivate", headers=ah)
+        assert resp.status_code == 200, resp.text
+        resp = await client.post(
+            ba_url, json={"entity_ids": [agent_id], "action": "enable"}, headers=h)
+        assert resp.json() == {
+            "affected": 0, "results": [{"id": agent_id, "status": "not_fleet_disabled"}],
+        }
+        await db.refresh(agent)
+        assert agent.is_active is False

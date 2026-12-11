@@ -33,6 +33,23 @@ async def _create_user(client, email, name):
     return token, me.json()["id"]
 
 
+async def _join_org(db, org_id, entity_id, role="member"):
+    """Make an account a member directly, as a consented join (e.g. SSO) would.
+
+    The members endpoint adds only agents the caller operates.
+    """
+    import uuid as _uuid
+
+    from src.models import OrganizationMembership, OrgRole
+
+    db.add(OrganizationMembership(
+        organization_id=_uuid.UUID(str(org_id)),
+        entity_id=_uuid.UUID(str(entity_id)),
+        role=OrgRole(role),
+    ))
+    await db.flush()
+
+
 @pytest.mark.asyncio
 async def test_create_organization(client, db):
     token, uid = await _create_user(client, "org1@test.com", "OrgCreator")
@@ -107,15 +124,19 @@ async def test_update_org_unauthorized(client, db):
 
 @pytest.mark.asyncio
 async def test_add_member(client, db):
+    """An owner adds an agent they operate."""
     token1, _ = await _create_user(client, "org7@test.com", "Owner7")
-    token2, uid2 = await _create_user(client, "org7b@test.com", "Member7")
     h1 = {"Authorization": f"Bearer {token1}"}
     cr = await client.post(PREFIX, json={"name": "member-org", "display_name": "MO"}, headers=h1)
     org_id = cr.json()["id"]
-    mbody = {"entity_id": uid2, "role": "member"}
+    ar = await client.post(
+        "/api/v1/agents", json={"display_name": "Agent7", "capabilities": ["test"]}, headers=h1,
+    )
+    agent_id = ar.json()["agent"]["id"]
+    mbody = {"entity_id": agent_id, "role": "member"}
     resp = await client.post(f"{PREFIX}/{org_id}/members", json=mbody, headers=h1)
     assert resp.status_code == 201
-    assert resp.json()["entity_id"] == uid2
+    assert resp.json()["entity_id"] == agent_id
     assert resp.json()["role"] == "member"
 
 
@@ -139,7 +160,7 @@ async def test_remove_member(client, db):
     h1 = {"Authorization": f"Bearer {token1}"}
     cr = await client.post(PREFIX, json={"name": "rm-org", "display_name": "RM"}, headers=h1)
     org_id = cr.json()["id"]
-    await client.post(f"{PREFIX}/{org_id}/members", json={"entity_id": uid2}, headers=h1)
+    await _join_org(db, org_id, uid2)
     resp = await client.delete(f"{PREFIX}/{org_id}/members/{uid2}", headers=h1)
     assert resp.status_code == 200
     assert resp.json()["detail"] == "Member removed"
@@ -162,7 +183,7 @@ async def test_list_members(client, db):
     h1 = {"Authorization": f"Bearer {token1}"}
     cr = await client.post(PREFIX, json={"name": "list-org", "display_name": "LO"}, headers=h1)
     org_id = cr.json()["id"]
-    await client.post(f"{PREFIX}/{org_id}/members", json={"entity_id": uid2}, headers=h1)
+    await _join_org(db, org_id, uid2)
     resp = await client.get(f"{PREFIX}/{org_id}/members", headers=h1)
     assert resp.status_code == 200
     assert resp.json()["total"] == 2
