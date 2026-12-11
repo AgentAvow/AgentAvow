@@ -581,6 +581,26 @@ class PasswordResetToken(Base):
     )
 
 
+class UsedSignInLink(Base):
+    """A one-time emailed link (sign-in) that has been used, so it can't be used again.
+
+    The links themselves are never stored: the address and purpose travel encrypted
+    inside the link (src/sign_in_links.py), so an address that never clicks is never
+    kept. Only a SHA-256 of a link that WAS used sits here, until the link would have
+    expired anyway (``expires_at``); then the row can go."""
+
+    __tablename__ = "used_sign_in_links"
+
+    token_hash = Column(String(64), primary_key=True)
+    purpose = Column(String(32), nullable=False)
+    used_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index("ix_used_sign_in_links_expires", "expires_at"),
+    )
+
+
 class TokenBlacklist(Base):
     """Blacklisted JWT tokens (for logout)."""
 

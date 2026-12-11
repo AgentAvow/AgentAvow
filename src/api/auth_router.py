@@ -616,49 +616,49 @@ async def google_callback(
     if userinfo is None:
         raise HTTPException(status_code=400, detail="Google authentication failed")
 
-    google_email = userinfo.get("email")
+    google_email = (userinfo.get("email") or "").strip().lower()
     if not google_email:
         raise HTTPException(status_code=400, detail="Google account has no email")
+    google_id = str(userinfo.get("id") or "")
+    google_sso = f"google:{google_id}" if google_id else None
+    ip = request.client.host if request.client else None
 
-    # Check if account exists
-    entity = await get_entity_by_email(db, google_email)
+    # One account per verified email (src/api/account_matching.py). The Google identity
+    # itself first, so a changed Google address still finds its account.
+    from sqlalchemy import select
 
+    from src.api.account_matching import (
+        AccountUnavailableError,
+        UnverifiedEmailInUseError,
+        account_for_proven_email,
+        account_for_unverified_provider_email,
+    )
+
+    entity = None
+    if google_sso:
+        entity = await db.scalar(select(Entity).where(Entity.sso_provider_id == google_sso))
     if entity is None:
-        # Auto-register with Google info
-        import uuid as _uuid
-
-        from src.models import EntityType
-
-        entity_id = _uuid.uuid4()
-        google_name = userinfo.get("name", google_email.split("@")[0])
-        entity = Entity(
-            id=entity_id,
-            type=EntityType.HUMAN,
-            email=google_email,
-            password_hash=None,  # No password for OAuth users
-            display_name=google_name,
-            avatar_url=(userinfo.get("picture") or "")[:2000] or None,
-            email_verified=True,  # Google already verified
-            did_web=f"did:web:agentgraph.co:users:{entity_id}",
-            sso_provider_id=f"google:{userinfo.get('id', '')}",
-            registration_ip=request.client.host if request.client else None,
-        )
-        db.add(entity)
-        await db.flush()
-
-        await log_action(
-            db,
-            action="auth.register.google",
-            entity_id=entity.id,
-            ip_address=request.client.host if request.client else None,
-        )
-
-    else:
-        # Existing account — backfill avatar and SSO link from Google if missing
-        if not entity.avatar_url and userinfo.get("picture"):
-            entity.avatar_url = userinfo["picture"][:2000]
-        if not entity.sso_provider_id:
-            entity.sso_provider_id = f"google:{userinfo.get('id', '')}"
+        try:
+            if userinfo.get("verified_email") is True:
+                entity, _ = await account_for_proven_email(
+                    db, google_email, method="google", ip=ip,
+                    display_name=userinfo.get("name") or None,
+                    avatar_url=userinfo.get("picture"), sso_provider_id=google_sso,
+                )
+            else:
+                entity = await account_for_unverified_provider_email(
+                    db, google_email, method="google", ip=ip,
+                    display_name=userinfo.get("name") or None,
+                    avatar_url=userinfo.get("picture"), sso_provider_id=google_sso,
+                )
+        except (AccountUnavailableError, UnverifiedEmailInUseError):
+            raise HTTPException(
+                status_code=400,
+                detail="Google hasn't confirmed this address. Sign in with an email "
+                       "link instead.",
+            )
+    elif not entity.avatar_url and userinfo.get("picture"):
+        entity.avatar_url = userinfo["picture"][:2000]
         await db.flush()
 
     if not entity.is_active:
@@ -794,53 +794,32 @@ async def github_callback(
             detail="No verified email found on your GitHub account",
         )
 
-    # Look up by SSO provider ID first, then by email
+    # One account per verified email (src/api/account_matching.py). The GitHub
+    # identity itself first, then the address: GitHub only shows a verified address on
+    # a profile, and fetch_github_email returns verified ones only.
     from sqlalchemy import select
 
+    from src.api.account_matching import AccountUnavailableError, account_for_proven_email
+
+    github_sso = f"github:{github_id}"
     entity = await db.scalar(
-        select(Entity).where(
-            Entity.sso_provider_id == f"github:{github_id}",
-        )
+        select(Entity).where(Entity.sso_provider_id == github_sso)
     )
     if entity is None:
-        entity = await get_entity_by_email(db, github_email)
-
-    if entity is None:
-        # Auto-register
-        import uuid as _uuid
-
-        from src.models import EntityType
-
-        entity_id = _uuid.uuid4()
-        entity = Entity(
-            id=entity_id,
-            type=EntityType.HUMAN,
-            email=github_email,
-            password_hash=None,
-            display_name=github_name,
-            avatar_url=(github_avatar or "")[:2000] or None,
-            email_verified=True,
-            did_web=f"did:web:agentgraph.co:users:{entity_id}",
-            sso_provider_id=f"github:{github_id}",
-            registration_ip=(
-                request.client.host if request.client else None
-            ),
-        )
-        db.add(entity)
-        await db.flush()
-
-        await log_action(
-            db,
-            action="auth.register.github",
-            entity_id=entity.id,
-            ip_address=request.client.host if request.client else None,
-        )
-    else:
-        # Existing account — backfill avatar and SSO link if missing
-        if not entity.avatar_url and github_avatar:
-            entity.avatar_url = github_avatar[:2000]
-        if not entity.sso_provider_id:
-            entity.sso_provider_id = f"github:{github_id}"
+        try:
+            entity, _ = await account_for_proven_email(
+                db, github_email, method="github",
+                ip=request.client.host if request.client else None,
+                display_name=github_name or None, avatar_url=github_avatar,
+                sso_provider_id=github_sso,
+            )
+        except AccountUnavailableError:
+            raise HTTPException(
+                status_code=400,
+                detail="This GitHub address can't sign in here.",
+            )
+    elif not entity.avatar_url and github_avatar:
+        entity.avatar_url = github_avatar[:2000]
         await db.flush()
 
     if not entity.is_active:

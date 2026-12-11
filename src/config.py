@@ -81,7 +81,9 @@ class Settings(BaseSettings):
     jwt_secret: str = _DEFAULT_SECRET
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 15
-    jwt_refresh_token_expire_days: int = 7
+    # How long a sign-in lasts without coming back: each refresh issues a new refresh
+    # token good for this many days (rolling), so a person stays signed in while active.
+    jwt_refresh_token_expire_days: int = 30
 
     # Key for the one-way hash of the Claude Code plugin's install ID (src/install_activity).
     # Empty: derived from jwt_secret. Set it once and keep it: a new key makes every
@@ -633,6 +635,16 @@ class Settings(BaseSettings):
     watch_email_per_ip_per_hour: int = 5
     watch_email_per_ip_per_day: int = 20
     watch_email_per_address_per_day: int = 5
+    # "Email me a link" sign-in (POST /api/v1/auth/email-link, src/api/email_link_router.py).
+    # The link works once and for sign_in_link_ttl_minutes. Nothing is stored before the
+    # click: the address travels encrypted inside the link. Limits key on the client IP
+    # and a keyed hash of the address. False = the endpoints answer 404.
+    sign_in_link_enabled: bool = True
+    sign_in_link_ttl_minutes: int = 60
+    sign_in_link_per_ip_per_hour: int = 10
+    sign_in_link_per_ip_per_day: int = 30
+    sign_in_link_per_address_per_hour: int = 3
+    sign_in_link_per_address_per_day: int = 10
     # The sender's postal address, shown in the footer of watch and digest emails (the
     # anti-spam laws ask for one in emails sent to a list). Empty = the line is left out.
     email_postal_address: str = ""
@@ -677,6 +689,9 @@ class Settings(BaseSettings):
         "send_setup_per_address_per_day",
         "watch_email_per_ip_per_hour", "watch_email_per_ip_per_day",
         "watch_email_per_address_per_day", "watch_email_confirm_ttl_hours",
+        "sign_in_link_ttl_minutes", "sign_in_link_per_ip_per_hour",
+        "sign_in_link_per_ip_per_day", "sign_in_link_per_address_per_hour",
+        "sign_in_link_per_address_per_day",
     )
     @classmethod
     def _check_send_setup_limit(cls, v: int) -> int:

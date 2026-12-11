@@ -213,6 +213,7 @@ class TestGoogleOAuthCallback:
                 return_value={
                     "id": "goog-12345",
                     "email": unique_email,
+                    "verified_email": True,
                     "name": "Google User",
                     "picture": "https://example.com/pic.jpg",
                 },
@@ -260,6 +261,7 @@ class TestGoogleOAuthCallback:
                 return_value={
                     "id": "goog-99999",
                     "email": existing_email,
+                    "verified_email": True,
                     "name": "Existing User",
                     "picture": "https://example.com/avatar.jpg",
                 },
@@ -305,6 +307,7 @@ class TestGoogleOAuthCallback:
                 return_value={
                     "id": "goog-deact",
                     "email": deactivated_email,
+                    "verified_email": True,
                     "name": "Deactivated",
                 },
             ):
@@ -334,6 +337,7 @@ class TestGoogleOAuthCallback:
                 return_value={
                     "id": "goog-ios",
                     "email": unique_email,
+                    "verified_email": True,
                     "name": "iOS User",
                 },
             ):
