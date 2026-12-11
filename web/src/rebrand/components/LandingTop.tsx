@@ -26,7 +26,8 @@ import { AdoptionMini, AdoptionRing, CertifiedBadge, CertifiedMini, TrustMini, T
  *      ring) so the install buttons stay on the first screen; computers get the result
  *      page's own answer card (components/ResultPage AnswerCard: trust bar and adoption
  *      needle).
- *   2  a "Check another server or package" box (InlineCheck, bare).
+ *   2  a "Check another server or package" box (InlineCheck, bare). On /chatgpt an
+ *      answer there offers the ChatGPT group instead of the Claude Code install offer.
  *   3  one install section with two matching groups, Claude and ChatGPT. Claude comes
  *      first everywhere except /chatgpt. On phones the Claude group leads with "Add to
  *      Claude", then Claude Code (it installs on a computer: email or link); on computers
@@ -384,7 +385,11 @@ export function LandingTop({ app, placement, first, example = 'dnc', onCopied, o
   example?: LeadExample
   checkLast?: boolean
 }) {
-  const check = <InlineCheck bare placement={placement} app={app === 'codex' ? 'codex' : 'claude_code'} onCopied={onCopied} onSelectionCopy={onSelectionCopy} />
+  // On /chatgpt an answer in the box offers the ChatGPT group, not Claude Code.
+  const offer = app === 'chatgpt'
+    ? <div className="mt-4" data-testid="check-offer-chatgpt"><ChatGptGroup placement={placement} codexHere={false} /></div>
+    : undefined
+  const check = <InlineCheck bare placement={placement} app={app === 'codex' ? 'codex' : 'claude_code'} offer={offer} onCopied={onCopied} onSelectionCopy={onSelectionCopy} />
   const other: LeadExample = example === 'dnc' ? 'safe' : 'dnc'
   return (
     <div className="relative z-[2] max-w-[860px] mx-auto px-5 md:px-6 pt-7 md:pt-16 pb-14 md:pb-20">

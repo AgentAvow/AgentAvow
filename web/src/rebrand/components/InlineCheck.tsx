@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { decisionOf, decisionPhrase, isCertified } from '../../components/trust/gradeSystem'
@@ -71,7 +71,7 @@ function errorText(error: unknown): string {
   return 'We couldn’t check that just now.'
 }
 
-export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_code_hero', chips = CLAUDE_CODE_CHIPS, app = 'claude_code', bare = false }: {
+export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_code_hero', chips = CLAUDE_CODE_CHIPS, app = 'claude_code', bare = false, offer }: {
   /** the install offer's counted copy (the page's ad pixel) */
   onCopied?: () => void
   onSelectionCopy?: () => void
@@ -85,6 +85,9 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
    * the box alone, no heading or examples. The install offer still follows an answer, so
    * its copy counts where the visitor is looking. */
   bare?: boolean
+  /** Shown under an answer in place of the Claude Code install offer (/chatgpt shows its
+   * ChatGPT group here). */
+  offer?: ReactNode
 }) {
   const inputId = useId()
   const [value, setValue] = useState('')
@@ -231,9 +234,11 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
                   </div>
                 </div>
               </div>
-              <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement={placement} app={app}
-                otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy}
-                phoneSetup={false} />
+              {offer ?? (
+                <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement={placement} app={app}
+                  otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy}
+                  phoneSetup={false} />
+              )}
             </>
           )}
         </div>
