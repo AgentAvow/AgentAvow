@@ -2296,8 +2296,10 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
                 STARTER_PACK_INTERVAL,
             )
 
-    # Job 18: Auto-follow Bluesky reply targets (daily)
-    if _auto_follow_task is None or _auto_follow_task.done():
+    # Job 18: Auto-follow Bluesky reply targets (daily). Off unless AUTO_FOLLOW_ENABLED.
+    if _sched_settings.auto_follow_enabled and (
+        _auto_follow_task is None or _auto_follow_task.done()
+    ):
         _auto_follow_task = asyncio.create_task(
             _auto_follow_loop(),
             name="auto-follow-bluesky",
