@@ -16,7 +16,7 @@ look up the server's signed answer on AgentAvow's free public API and decide:
 * A response with no answer (no ``decision``) fails whenever ``fail_on`` is not
   ``"none"`` (outcome ``no_decision``, with a warning): the gate never guesses one.
 * An MCP endpoint the gate cannot read safely (a backslash, a malformed port or IPv6
-  host, or a host label that looks like a key) is never sent and always refused
+  host) is never sent and always refused
   (outcome ``bad_endpoint``), whatever ``fail_closed`` or ``on_fail`` say: ``warn``
   and ``confirm`` do not let it run, and ``raise`` raises.
 
@@ -294,6 +294,17 @@ def _looks_like_key(segment: str) -> bool:
     return False
 
 
+def _host_looks_like_key(hostname: str) -> bool:
+    """A host that carries a known key shape (a prefixed key or a JWT) or a named
+    secret in a label. The long-run rules don't apply to hosts: opaque ids such as AWS
+    Lambda function URLs are names, not keys."""
+    if ":" in hostname or hostname.replace(".", "").isdigit():
+        return False  # an IP address
+    if _PREFIXED_KEY_RE.search(hostname):
+        return True
+    return any(_NAMED_SECRET_RE.search(label) for label in hostname.split("."))
+
+
 def public_endpoint(url: str) -> str:
     """The form of an MCP endpoint that is safe to send to AgentAvow: scheme,
     lowercased host[:port] (an IPv6 host in brackets) and path.
@@ -311,8 +322,11 @@ def public_endpoint(url: str) -> str:
     32+ character alphanumeric run; a 16+ character run mixing letters with three or
     more digits; or a long run of letters and digits joined by ``-`` or ``_``.
 
+    A host that carries a prefixed key, a JWT or a named secret raises
+    :class:`CredentialedURLError` too (the long-run rules are not applied to hosts).
+
     A URL that cannot be read safely raises :class:`UnparseableURLError`: a backslash,
-    a malformed port or IPv6 host, no host, or a host label that looks like a key.
+    a malformed port or IPv6 host, or no host.
     """
     if "\\" in url:
         raise UnparseableURLError("endpoint contains a backslash; not sent")
@@ -329,10 +343,8 @@ def public_endpoint(url: str) -> str:
         host = f"[{host}]"
     if port:
         host = f"{host}:{port}"
-    if ":" not in hostname and not hostname.replace(".", "").isdigit():
-        for label in hostname.split("."):
-            if _looks_like_key(label):
-                raise UnparseableURLError("endpoint host looks like a credential; not sent")
+    if _host_looks_like_key(hostname):
+        raise CredentialedURLError("endpoint host looks like a credential; not sent")
     # Decode once, then cut: an encoded ; ? or # (%3B %3F %23) is cut like a plain one,
     # and anything still encoded after that one decode counts as key-like.
     path = re.split(r"[;?#]", urllib.parse.unquote(p.path or ""), maxsplit=1)[0]
@@ -424,6 +436,8 @@ def display_server(server: str) -> str:
             host = (urllib.parse.urlsplit(target).hostname or "").lower()
         except ValueError:
             host = ""
+        if _host_looks_like_key(host):
+            return "an MCP server"
         if ":" in host:
             host = f"[{host}]"
         return f"https://{host}/… (path withheld)" if host else "an MCP server"

@@ -195,9 +195,11 @@ unreachable, pass `fail_closed=False` and handle the warning (`on_warn=`).
   - a `key=…`, `token=…` or `secret=…` style segment;
   - anything still percent-encoded after one decode;
   - a long run of letters and digits, including one split up by `-` or `_`.
+- The host gets the same treatment for a prefixed key, a JWT or a `key=…` style label,
+  but not the long-run rules, so opaque hostnames such as AWS Lambda function URLs work.
 - A URL the gate can't read safely is never sent, and the call is always refused, whatever
   `fail_closed` or `on_fail` says (`warn` and `confirm` don't let it run). That covers a
-  backslash, a malformed port or IPv6 host, no host, and a host label that looks like a key.
+  backslash, a malformed port or IPv6 host, or no host.
 - Reasons, confirmation payloads, LangGraph interrupts and `GateDecision.as_dict()` name
   the server in that same cut-down form.
 - No header you pass is sent to AgentAvow except `Accept`. A `User-Agent` you pass is

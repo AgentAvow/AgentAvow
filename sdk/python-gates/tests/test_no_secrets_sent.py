@@ -58,6 +58,13 @@ class Recorder:
     ("https://mcp.example.com/mcp%23frag", "https://mcp.example.com/mcp"),
     ("https://mcp.example.com/mcp%3Bjsessionid%3Dx", "https://mcp.example.com/mcp"),
     ("https://mcp.example.com/my%20server/mcp", "https://mcp.example.com/my%20server/mcp"),
+    # opaque hostnames are names, not keys
+    ("https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.us-east-1.on.aws/mcp",
+     "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.us-east-1.on.aws/mcp"),
+    ("https://my-mcp-server-a1b2c3d4e5-uc.a.run.app/mcp",
+     "https://my-mcp-server-a1b2c3d4e5-uc.a.run.app/mcp"),
+    ("https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp",
+     "https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp"),
 ])
 def test_public_endpoint_drops_userinfo_query_and_fragment(url, expected):
     assert tg.public_endpoint(url) == expected
@@ -86,6 +93,25 @@ def test_public_endpoint_drops_userinfo_query_and_fragment(url, expected):
 def test_public_endpoint_refuses_a_key_looking_path(url):
     with pytest.raises(tg.CredentialedURLError):
         tg.public_endpoint(url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://sk-live-Ab3dEfGhIjKlMnOpQrSt1.example.com/mcp",
+    "https://hf_AbCdEfGhIjKlMnOpQrStUv.example.com/mcp",
+    "https://token=abc.example.com/mcp",
+])
+@pytest.mark.parametrize("fail_closed", [True, False])
+def test_a_key_in_the_host_is_never_sent_and_fail_closed_decides(url, fail_closed):
+    with pytest.raises(tg.CredentialedURLError):
+        tg.public_endpoint(url)
+    assert tg.display_server(url) == "an MCP server"
+    net = Recorder()
+    d = tg.ToolGate(base_url=API, transport=net.transport, fail_closed=fail_closed,
+                    on_warn=lambda m: None).check("t", url)
+    assert net.calls == []
+    assert d.outcome == "api_error" and d.allow is (not fail_closed)
+    for secret in ("Ab3dEfGh", "AbCdEfGh", "token=abc"):
+        assert secret not in d.reason and secret not in json.dumps(d.as_dict(), default=str)
 
 
 def test_the_grade_request_carries_only_the_public_endpoint():
@@ -168,8 +194,6 @@ BAD_URLS = [
     "https://[::1/mcp",                           # broken IPv6 host
     "https://evil.example\\@mcp.example.com/mcp",  # backslash in the authority
     "https:///mcp",                               # no host
-    "https://sk-live-Ab3dEfGhIjKlMnOpQrSt1.example.com/mcp",          # key in a subdomain
-    "https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp",
 ]
 
 
