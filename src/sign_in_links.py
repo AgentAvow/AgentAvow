@@ -10,7 +10,9 @@ nothing is stored when a link is sent, and an address that never clicks is never
   be used for another.
 * **Expires.** ``consume_link_token`` refuses a token older than its TTL (Fernet
   checks the timestamp under its authentication tag).
-* **Works once.** Using a link records a SHA-256 of the token in
+* **One spelling.** A token must be the canonical URL-safe base64 of its bytes
+  (``canonical_token_bytes``); padding or stray characters are refused.
+* **Works once.** Using a link records a SHA-256 of the token's bytes in
   ``used_sign_in_links`` with an insert that conflicts on a second use, atomically, so
   two clicks at once can't both get in. Only hashes are ever stored.
 * **Constant time.** Fernet verifies its HMAC with a constant-time compare, and the
@@ -21,9 +23,11 @@ Never log a token or the address it carries.
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
 import logging
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -83,17 +87,39 @@ def make_link_token(purpose: str, email: str, next_path: str | None = None) -> s
     return _fernet(purpose).encrypt(body.encode()).decode()
 
 
-def token_hash(token: str) -> str:
-    """What is stored for a used link: a SHA-256 of the token, never the token."""
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+_TOKEN_CHARS = re.compile(r"^[A-Za-z0-9_-]+={0,2}$")
+
+
+def canonical_token_bytes(token: str) -> bytes | None:
+    """The token's bytes, only when ``token`` is exactly the canonical URL-safe base64
+    of them. Base64 decoders skip stray characters and spare bits, so one token could
+    be written many ways; anything but the one canonical spelling is refused, so a
+    used link can't come back with a character added."""
+    if not token or len(token) > MAX_TOKEN_LENGTH or not _TOKEN_CHARS.match(token):
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(token.encode("ascii"))
+    except (binascii.Error, ValueError):
+        return None
+    if base64.urlsafe_b64encode(raw).decode("ascii") != token:
+        return None
+    return raw
+
+
+def token_hash(purpose: str, token: str) -> str:
+    """What is stored for a used link: a SHA-256 of the purpose and the token's decoded
+    bytes (which hold its random IV), never the token."""
+    raw = canonical_token_bytes(token) or token.encode("utf-8")
+    return hashlib.sha256(purpose.encode() + b"|" + raw).hexdigest()
 
 
 def read_link_token(purpose: str, token: str, ttl_seconds: int) -> dict | None:
     """The token's ``{"email", "next", "issued"}``, or None when it is forged, damaged,
-    for another purpose, or older than ``ttl_seconds``. Doesn't mark it used."""
+    not in canonical form, for another purpose, or older than ``ttl_seconds``. Doesn't
+    mark it used."""
     from cryptography.fernet import InvalidToken
 
-    if not token or len(token) > MAX_TOKEN_LENGTH:
+    if canonical_token_bytes(token) is None:
         return None
     f = _fernet(purpose)
     try:
@@ -120,18 +146,36 @@ async def consume_link_token(
     data = read_link_token(purpose, token, ttl_seconds)
     if data is None:
         return None
-    now = datetime.now(timezone.utc)
     expires_at = datetime.fromtimestamp(data["issued"], tz=timezone.utc) + timedelta(
         seconds=ttl_seconds)
+    if not await mark_used(db, purpose, token, expires_at):
+        return None  # used before
+    return data
+
+
+# A used-link record is kept this long past the link's own expiry, so a link can't come
+# back at the edge of its window or after a small TTL increase.
+USED_LINK_KEEP = timedelta(days=1)
+
+
+async def mark_used(db: AsyncSession, purpose: str, token: str,
+                    expires_at: datetime) -> bool:
+    """Record that a one-time link was used: True the first time, False after (also for
+    a token that isn't in canonical form). Atomic (a primary-key insert), part of the
+    caller's transaction."""
+    if canonical_token_bytes(token) is None:
+        return False
+    now = datetime.now(timezone.utc)
     stored = await db.execute(
         pg_insert(UsedSignInLink)
-        .values(token_hash=token_hash(token), purpose=purpose, used_at=now,
+        .values(token_hash=token_hash(purpose, token), purpose=purpose, used_at=now,
                 expires_at=expires_at)
         .on_conflict_do_nothing(index_elements=["token_hash"])
         .returning(UsedSignInLink.token_hash)
     )
     if stored.scalar_one_or_none() is None:
-        return None  # used before
-    # Housekeeping: links past their expiry can't be used anyway.
-    await db.execute(delete(UsedSignInLink).where(UsedSignInLink.expires_at < now))
-    return data
+        return False
+    # Housekeeping: records well past their link's expiry.
+    await db.execute(delete(UsedSignInLink).where(
+        UsedSignInLink.expires_at < now - USED_LINK_KEEP))
+    return True
