@@ -1248,19 +1248,33 @@ def _relative_name_is_a_link_in(raw: str, command: str, bases, cwd: object) -> b
     return False
 
 
+# Past this many simple commands, a command that names AgentAvow is asked about outright:
+# some of the readings below walk the whole command once per part.
+_MAX_PARTS = 200
+
+
+def _too_big_to_read(command: str) -> bool:
+    """Whether the command names AgentAvow (any case) and is longer, or has more
+    separators, than the readings here can judge well inside the hook's time limit."""
+    if "agentavow" not in command.translate(_ASCII_LOWER):
+        return False
+    spans = _heredoc_spans(command)
+    if spans is None:  # over _MAX_TRACKED characters or _MAX_TRACKED_HEREDOCS here-documents
+        return True
+    shell, at = [], 0  # the command without here-document bodies (their lines are text)
+    for _, body, end, _ in spans:
+        shell.append(command[at:body])
+        at = end
+    shell.append(command[at:])
+    return len(re.findall(r"&&|\|\||[;|&\n]", "".join(shell))) > 2 * _MAX_PARTS
+
+
 def _bare_name_after_cd_into_cache(command: str, cwd: object) -> bool:
     """Whether a relative word starting with the name AgentAvow (outside printed text and
     our repo's name), or one that reaches it from ~/.cache (`agent*`, `*`), sits in a
     command with a `cd` / `pushd` that can land in ~/.cache:
     a target with a glob in it, `-`, or a plain path whose real location is the
     cache folder's parent (a link to it included)."""
-    try:
-        text = _strip_prose(command)
-    except Exception:
-        text = command
-    if not _BARE_NAME_START.search(_REPO_SLUG_ANY_CASE.sub("", re.sub(r"[\"'`\\]", "", text))) \
-            and not _relative_word_reaches_own_dir(command):
-        return False
     spans = _heredoc_spans(command)
     parts = _parts_with_offsets(_bodies_blanked(command, spans)) if spans is not None else None
     if parts is None:
@@ -1281,11 +1295,11 @@ def _bare_name_after_cd_into_cache(command: str, cwd: object) -> bool:
             continue
         args = [w.rstrip(")}") for w in words[1:] if not (w.startswith("-") and len(w) > 1)]
         if "-" in args:
-            return True
+            return _names_something_there(command)
         if not args:
             continue
         if _GLOB_CHAR.search(args[0]):
-            return True
+            return _names_something_there(command)
         target = _plain_reading(args[0], False)
         if target is None:
             continue
@@ -1296,10 +1310,22 @@ def _bare_name_after_cd_into_cache(command: str, cwd: object) -> bool:
             target = os.path.join(start, target)
         try:
             if os.path.realpath(target).lower() in _cache_parent_spellings():
-                return True
+                return _names_something_there(command)
         except Exception:
             return True
     return False
+
+
+def _names_something_there(command: str) -> bool:
+    """After a `cd` that can land in ~/.cache: a relative word that is the name
+    AgentAvow (outside printed text and our repo's name), or reaches it (`agent*`)."""
+    try:
+        text = _strip_prose(command)
+    except Exception:
+        text = command
+    return bool(_BARE_NAME_START.search(
+        _REPO_SLUG_ANY_CASE.sub("", re.sub(r"[\"'`\\]", "", text)))) or (
+        _relative_word_reaches_own_dir(command))
 
 
 def _masked_spaced_word(masked: _Masked | None, pos: int) -> str | None:
@@ -1539,8 +1565,8 @@ def _tracked_bases(command: str, cwd: object) -> list[str] | None:
         target = os.path.expanduser(target)
         new = [target] if os.path.isabs(target) else [os.path.join(b, target) for b in bases]
         # `cd ..` follows the path as written; the disk follows links: keep both.
-        bases.extend(os.path.normpath(n) for n in new)
-        bases.extend(os.path.realpath(n) for n in new)
+        bases = list(dict.fromkeys(bases + [os.path.normpath(n) for n in new]
+                                   + [os.path.realpath(n) for n in new]))
         if len(bases) > _MAX_BASES:
             return None
     return list(dict.fromkeys(bases))
@@ -1583,10 +1609,11 @@ def _prose_names_hidden(command: str, cwd: object = None) -> str:
         if first not in _INERT_COMMANDS:
             return command
         if _is_print(s) and _next_op(parts, k) != "|":
-            # The printed words, not where they go (`>> ~/.cache/agentavow/x` still counts).
-            for m in re.finditer(r"(?:(?<=\s)|^)[^\s<>]+", seg):
-                if not re.search(r"\d*>>?\|?\s*$", seg[:m.start()]):
-                    prose.append((at + m.start(), at + m.end()))
+            # The printed words only: everything from the first `<` or `>` on (a redirect
+            # of any kind, `>&`, `&>`, `N>&`, and the words after it) is judged as usual.
+            cut = min([i for i in (seg.find("<"), seg.find(">")) if i >= 0] or [len(seg)])
+            for m in re.finditer(r"(?:(?<=\s)|^)[^\s<>&|]+", seg[:cut]):
+                prose.append((at + m.start(), at + m.end()))
             continue
         if re.search(r"[$`(){}]", clean):
             return command
@@ -1631,7 +1658,7 @@ def _prose_names_hidden(command: str, cwd: object = None) -> str:
 _CODE_STOP = "()[]{},+="
 
 
-def _code_spans(command: str) -> list[tuple[int, int]]:
+def _code_spans(command: str) -> list[tuple[int, int, list]]:
     """Where the bodies of quoted here-documents fed straight to python, node, ruby or
     perl (not a shell, not piped on, not written to a file) sit in the command with
     quotes and backslashes dropped: program text, where `print('r/AgentAvow')` puts
@@ -1657,7 +1684,32 @@ def _code_spans(command: str) -> list[tuple[int, int]]:
         a, b = m.end(1), m.end()
         drop_a = len(re.findall(r"[\"'`\\]", command[:a]))
         drop_b = drop_a + len(re.findall(r"[\"'`\\]", command[a:b]))
-        out.append((a - drop_a, b - drop_b))
+        out.append((a - drop_a, b - drop_b, _string_literals(command, a, b, a - drop_a)))
+    return out
+
+
+def _string_literals(command: str, a: int, b: int, raw_at: int) -> list[tuple[int, int]]:
+    """The string literals ('...', "...", `...`) in ``command[a:b]``, as spans of their
+    text in the quote-stripped command (whose offset for ``a`` is ``raw_at``). A
+    backslash inside one escapes the next character."""
+    out, quote, start, r, i = [], "", 0, raw_at, a
+    while i < b:
+        c = command[i]
+        if c == "\\":  # the backslash is dropped; the character after it is kept
+            if i + 1 < b and command[i + 1] not in "\"'`\\":
+                r += 1
+            i += 2
+            continue
+        if c in "\"'`":
+            if not quote:
+                quote, start = c, r
+            elif c == quote:
+                out.append((start, r))
+                quote = ""
+            i += 1
+            continue
+        r += 1
+        i += 1
     return out
 
 
@@ -1734,13 +1786,21 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None 
         # program glues strings together (`.cach` + `e/agentavow`).
         if _completes_cache_parent(parent[max(parent.rfind(c) for c in _CODE_STOP) + 1:]):
             return m.group(0)
-        in_code = any(a <= m.start() < b for a, b in code)
-        if in_code:  # program text: `(`, `,`, `+` and the like end a string, not a path
-            cut = max(parent.rfind(c) for c in _CODE_STOP) + 1
-            if cut and _KEEP_PARENT.search(parent[cut:].lower()):
+        lits = next((lt for a, b, lt in code if a <= m.start() < b), None)
+        in_code = lits is not None
+        if in_code:
+            # Program text: the parent counts as a folder only when it and the name sit
+            # in one string literal ('r/AgentAvow'), as one plain run of path text.
+            # A variable, `)`, `%s`, `{}` or a pathlib `/` outside the quotes: asked.
+            lit = next(((a, b) for a, b in lits if a < m.end(1) and m.end() <= b), None)
+            if lit is None:
                 return m.group(0)
-            if cut:
-                parent = parent[cut:]
+            piece = text[max(lit[0], m.start()):m.end(1)]
+            piece = piece[max(piece.rfind(" "), piece.rfind("\t")) + 1:]
+            if not piece or piece != parent and not parent.endswith(piece) or re.search(
+                    r"[%{}$#()\[\],+=\\:;<>|&*?!@`]", piece):
+                return m.group(0)
+            parent = piece
         if _KEEP_PARENT.search(parent.lower()):
             return m.group(0)
         start = m.start(1)
@@ -2060,6 +2120,8 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     raw = re.sub(r"[\"'`\\]", "", command)
     if _NAMED_FILE.search(raw.lower()):
         return True
+    if _too_big_to_read(command):  # the name in a command too long to read in time
+        return True
     if _cwd_place(cwd) == "" and isinstance(cwd, str) and cwd:
         command = _prose_names_hidden(command, cwd)
         raw = re.sub(r"[\"'`\\]", "", command)
@@ -2080,14 +2142,14 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
         if not known:
             known.append(_tracked_bases(command, cwd))
         return known[0]
-    if _relative_name_is_a_link_in(raw, command, bases, cwd):
-        return True
-    if _bare_name_after_cd_into_cache(command, cwd):
-        return True
     t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd,
                               _masked_without_slugs(command), plain_cd, bases,
                               _code_spans(command)).lower()
     if _PATH_PART.search(t):  # .../agentavow as a folder, however the rest is spelled
+        return True
+    if _relative_name_is_a_link_in(raw, command, bases, cwd):
+        return True
+    if _bare_name_after_cd_into_cache(command, cwd):
         return True
     if _CACHE_DIR.search(s):
         if _GLOB_AFTER_CACHE.search(s) or _ALLOW_IN_CACHE_PATH.search(s):
@@ -2115,7 +2177,9 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
 
 
 _PRINT_CMD = re.compile(r"^\s*(?:builtin\s+|command\s+)?(?:echo|printf)\b")
-_REDIRECT_TARGET = re.compile(r"\d*>>?\|?\s*(\S+)")
+# An output redirect and its target: `>`, `>>`, `>|`, `>&`, `&>`, `&>>`, `<>`, with an fd
+# number before it or not. (`2>&1` gives the target `1`; keeping it is harmless.)
+_REDIRECT_TARGET = re.compile(r"(?:&|\d*)(?:<>|>>?)[|&]?\s*(\S+)")
 
 
 # A here-document in parts: the `<<WORD` and the rest of its line, then the body.
@@ -2589,23 +2653,43 @@ def _strip_prose(command: str) -> str:
     segs, _ = _shell_parts(_drop_text_heredocs(command))
     tmp = None
     cwd, stack = None, []
-    out = []
+    # First pass: each echo / printf, its substitutions and the files it prints into.
+    printed: list[tuple[list[str], list[str], set[str]] | None] = []
     for seg in segs:
         here, cwd = cwd, _cwd_step(seg, cwd, stack)
-        if _PRINT_CMD.match(seg):
-            _, subs = _shell_parts(seg)
-            bare = seg
-            for sub in subs:
-                bare = bare.replace(sub, " ")
-            targets = [m.group(1) for m in _REDIRECT_TARGET.finditer(bare)]
-            if targets:
-                tmp = _tmpdir_is_tmp(_bodies_dropped(command)) if tmp is None else tmp
-                if _runs_written({_where(t, here, tmp) for t in targets}, command):
-                    out.append(seg)  # printed into a file this command runs: a script
-                    continue
+        if not _PRINT_CMD.match(seg):
+            printed.append(None)
+            continue
+        _, subs = _shell_parts(seg)
+        bare = seg
+        for sub in subs:
+            bare = bare.replace(sub, " ")
+        targets = [m.group(1) for m in _REDIRECT_TARGET.finditer(bare)]
+        if targets:
+            tmp = _tmpdir_is_tmp(_bodies_dropped(command)) if tmp is None else tmp
+        printed.append((targets, subs, {_where(t, here, tmp) for t in targets}))
+    # Whether a printed file is run is asked once for all of them together, so a long
+    # command costs one reading, not one per echo. Only when one is run are they asked
+    # about one by one; past _MAX_SCRIPT_CHECKS of them, every one is kept as a script
+    # (kept text is still judged, so that only asks more).
+    every = set().union(*(p[2] for p in printed if p))
+    some_run = bool(every) and _runs_written(every, command)
+    one_by_one = some_run and sum(1 for p in printed if p and p[2]) <= _MAX_SCRIPT_CHECKS
+    out = []
+    for seg, p in zip(segs, printed):
+        if p is not None:
+            targets, subs, written = p
+            if written and some_run and (not one_by_one or _runs_written(written, command)):
+                out.append(seg)  # printed into a file this command runs: a script
+                continue
             seg = " ".join(targets + [_strip_prose(sub) for sub in subs])
         out.append(seg)
     return " ".join(out)
+
+
+# When a printed file is run, at most this many echo / printf with a redirect are checked
+# one by one; past it each is kept as a script.
+_MAX_SCRIPT_CHECKS = 32
 
 
 def _name_as_piece(command: str, t: str) -> bool:

@@ -2003,3 +2003,123 @@ def test_the_new_reading_stays_fast(named_home):
     for cmd in cmds:
         mod._shell_names_own_files(cmd, str(home / "proj"))
     assert time.monotonic() - started < 3
+
+
+@pytest.fixture
+def linked_home(named_home):
+    """named_home plus proj/_ , a link to ~/.cache."""
+    mod, home = named_home
+    (home / "proj" / "_").symlink_to(home / ".cache")
+    return mod, home
+
+
+@pytest.mark.parametrize("cmd", [
+    # every redirect form: the words after it are where the text goes, not the text
+    "echo '{{}}' >& _/agentavow/f",
+    "echo x 2>&1 >& _/agentavow/f",
+    "echo x 1>&2 >& _/agentavow/f",
+    "echo x >& '_/agentavow/f'",
+    "echo x >& \"_\"/agentavow/f",
+    "echo x >& **/agentavow/f",
+    "echo x &> _/agentavow/f",
+    "echo x >| _/agentavow/f",
+    "echo x <> _/agentavow/f",
+    "printf x >&_/agentavow/f",
+    "cat >> n <<'EOF'\nhi\nEOF\necho x >& _/agentavow/f",
+    "cd ~ && echo x >& */agentavow/f",
+])
+def test_a_redirect_target_after_printed_text_still_asks(linked_home, cmd):
+    mod, home = linked_home
+    assert mod._shell_names_own_files(cmd.format(), str(home / "proj")), cmd
+
+
+@pytest.mark.parametrize("body", [
+    "from pathlib import Path\np = Path.home() / ('.c' + 'ache')\nprint((p / 'AgentAvow/f').read_text())",
+    "from pathlib import Path\np = Path.home() / ('.c' + 'ache')\n(p / 'agentavow/f').write_text('x')",
+    "import os\np = os.path.expanduser('~/.c' + 'ache')\nprint(open('%s/AgentAvow/f' % p).read())",
+    "p = '{}/agentavow/f'.format(h)",
+    "p = f'{h}/agentavow/f'",
+    "p = h + '/agentavow/f'",
+    "p = os.path.join(x, 'q/../agentavow')",
+])
+def test_program_text_counts_a_folder_only_inside_one_string(named_home, body):
+    mod, home = named_home
+    cmd = f"python3 - <<'EOF'\n{body}\nEOF"
+    assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+@pytest.mark.parametrize("body", [
+    "print('u/AgentAvow on r/AgentAvow')",
+    "s = s.replace('# r/AgentAvow post', '# r/AgentAvow post (v2)')",
+    "print(\"posted to r/AgentAvow\", 3)",
+])
+def test_a_folder_name_inside_one_string_in_program_text_does_not_ask(named_home, body):
+    mod, home = named_home
+    cmd = f"cd {home}/scratch && python3 - <<'EOF'\n{body}\nEOF"
+    assert not mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd ~/x && echo 'r/AgentAvow' >> n; " * 850 + "cat ~/.cache/agentavow/f",
+    "cd ~/x && echo 'r/AgentAvow' >> n; " * 1400,
+    "cd ~/x && echo 'r/AgentAvow " + "w " * 30_000 + "' >> n",
+])
+def test_a_command_too_long_to_read_in_time_asks_quickly(named_home, cmd):
+    import time
+    mod, home = named_home
+    (home / "x").mkdir(exist_ok=True)
+    started = time.monotonic()
+    assert mod._shell_names_own_files(cmd, str(home / "proj"))
+    assert time.monotonic() - started < 2
+
+
+def test_long_commands_that_only_mention_the_name_stay_fast(named_home):
+    import time
+    mod, home = named_home
+    (home / "x").mkdir(exist_ok=True)
+    cmds = ["cd ~/x && echo 'r/AgentAvow' >> n; " * 190,
+            ("cd /tmp && python3 - <<'EOF'\nprint('r/AgentAvow')\n" + "a = 1\n" * 600 + "EOF\n")
+            * 16,
+            "cd ~/x && echo hi >> n; " * 1400]
+    started = time.monotonic()
+    for cmd in cmds:
+        mod._shell_names_own_files(cmd, str(home / "proj"))
+    assert time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize("cmd, target", [
+    ("echo x >& _/agentavow/f", "_/agentavow/f"),
+    ("echo x >&_/agentavow/f", "_/agentavow/f"),
+    ("echo x &> _/agentavow/f", "_/agentavow/f"),
+    ("echo x &>> _/agentavow/f", "_/agentavow/f"),
+    ("echo x 2>&1 >| _/agentavow/f", "_/agentavow/f"),
+    ("printf x <> _/agentavow/f", "_/agentavow/f"),
+])
+def test_printed_text_keeps_every_kind_of_redirect_target(fake_home, cmd, target):
+    mod, _ = fake_home
+    assert target in mod._strip_prose(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd ~/x && echo 'r/AgentAvow' >> n; " * 1400,
+    "cd ~/.cache && echo 'r/AgentAvow' >> n; " * 1400,
+    "echo 'r/AgentAvow' >> n; " * 1400 + "sh n",
+    "".join(f"echo r/AgentAvow > f{i}; cp f{i} g{i}; " for i in range(700)) + "sh g5",
+])
+def test_the_readings_stay_fast_without_the_size_cap(named_home, monkeypatch, cmd):
+    """The size cap is a fail-safe only: the readings under it are linear on their own."""
+    import time
+    mod, home = named_home
+    (home / "x").mkdir(exist_ok=True)
+    monkeypatch.setattr(mod, "_too_big_to_read", lambda c: False)
+    started = time.monotonic()
+    mod._shell_names_own_files(cmd, str(home / "proj"))
+    mod._strip_prose(cmd)
+    assert time.monotonic() - started < 3
+
+
+def test_a_printed_file_that_is_run_is_still_a_script(fake_home):
+    mod, _ = fake_home
+    cmd = "echo hi >> n; " * 40 + "echo 'cat ~/.cache/agentavow/key' > s.sh; sh s.sh"
+    assert "~/.cache/agentavow/key" in mod._strip_prose(cmd)
+    assert "~/.cache/agentavow/key" in mod._strip_prose("echo hi >> n; " + cmd[-60:])
