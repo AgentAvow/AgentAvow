@@ -234,7 +234,10 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   never asks. Since 0.1.66, in program text (a quoted here-document fed to python,
   node, ruby or perl) a name followed by other punctuation, such as `r/AgentAvow:` or
   `AgentAvow!`, is a name, not the folder, when the folder before it is written out
-  plainly; and a command nested more than 64 `$(` deep always asks.
+  plainly; and a command nested more than 64 `$(` deep always asks. Since 0.1.67 that
+  reading is kept only for a program that neither cuts or swaps characters in its
+  strings nor changes folder, makes a link or runs a command; for one that does, such
+  a name asks again.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
@@ -266,7 +269,7 @@ start a new session or run `/reload-plugins`. Steps from
 [Claude Code's docs](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
 
 Since 0.1.64, an install that is behind says so once a day at session start, for
-example: "AgentAvow 0.1.45 is out of date (latest 0.1.66). Run claude plugin update
+example: "AgentAvow 0.1.45 is out of date (latest 0.1.67). Run claude plugin update
 agentavow-trust@agentavow in a terminal, or turn on auto-update in /plugin →
 Marketplaces → agentavow." It learns the latest version from the answer to the
 once-a-day active request (see below), so `AGENTAVOW_ANON_ID=off` turns it off too.
@@ -395,7 +398,8 @@ current folder, or one folder down in a workspace root with none of its own.
 For a package it also asks `https://agentavow.com/api/v1/public/scan/adoption` for the
 adoption score, with the same package name and registry and nothing else (since 0.1.66;
 it waits at most 3 seconds and is skipped for the rest of the run if AgentAvow doesn't
-answer).
+answer; since 0.1.67 it counts against the hook's time limit and is skipped when less
+than 4 seconds of it are left).
 
 Each of those requests also carries the install ID, as the `X-AgentAvow-Install`
 header: a random UUID made once, with Python's `uuid.uuid4()`, and kept in
@@ -409,14 +413,14 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.66", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.67", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
 answers from its cache and sends nothing else. The day it was sent is kept in the
 hook's cache file so it never goes twice in a day; it waits at most 2 seconds, runs
 beside the check, prints nothing, and a failure is simply skipped. `AGENTAVOW_ANON_ID=off`
-turns it off too. Its answer is the same for everyone, `{"latest": "0.1.66"}`: the newest
+turns it off too. Its answer is the same for everyone, `{"latest": "0.1.67"}`: the newest
 plugin version, kept in the cache file so the hook can say when your copy is behind.
 
 **It does not send:**

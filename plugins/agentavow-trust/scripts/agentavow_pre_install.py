@@ -52,6 +52,7 @@ so the answers are Claude Code's, sent in Grok's shape (top-level decision and r
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import importlib.util
@@ -64,7 +65,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.66"
+__version__ = "0.1.67"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -699,6 +700,13 @@ def _not_graded_line(t: dict, reason: str, pc, busy: bool = False) -> str:
             f"{f' ({why})' if why else ''}. The install goes ahead.")
 
 
+def _budget_ends(pc, deadline: float):
+    """The pre-check's budget block (the adoption lookup counts against PKG_BUDGET and is
+    skipped when little of it is left); a do-nothing block for a pre-check without it."""
+    ends = getattr(pc, "_budget_ends", None)
+    return ends(deadline) if callable(ends) else contextlib.nullcontext()
+
+
 def _check_packages(command: str, pc, cache: dict, now: float
                     ) -> tuple[list[str], bool, int]:
     """(lines, needs_decision, packages checked) for the package installs in
@@ -757,7 +765,8 @@ def _check_packages(command: str, pc, cache: dict, now: float
                 continue
             pc.TIMEOUT = min(TIMEOUT, max(1.0, left))
             try:
-                r = pc._scan(t, stored=True)
+                with _budget_ends(pc, started + PKG_BUDGET):
+                    r = pc._scan(t, stored=True)
                 reachable = True
             except pc._QueuedError:
                 # Never graded: one bounded fresh scan. Without one it is not checked yet,
@@ -770,7 +779,8 @@ def _check_packages(command: str, pc, cache: dict, now: float
                 fresh += 1
                 pc.TIMEOUT = min(TIMEOUT, left)
                 try:
-                    r = pc._scan(t)
+                    with _budget_ends(pc, started + PKG_BUDGET):
+                        r = pc._scan(t)
                 except pc._UnscannableError as e:
                     lines.append(_not_graded_line(t, str(e), pc))
                     continue
@@ -1867,7 +1877,7 @@ def _code_spans(command: str) -> list[tuple[int, int, list]]:
 
 
 _NAME = "agentavow"
-_NAME_ENDS = frozenset("/'\"`\\")
+_NAME_ENDS = frozenset("/'\"`\\{}$%#")
 
 
 def _code_names_masked(command: str) -> str:
@@ -1882,7 +1892,8 @@ def _code_names_masked(command: str) -> str:
     A name after a `/` is changed only when the folder before it is plain path text
     written in the same string ('r/AgentAvow:'): a parent built from a variable, `%s`,
     `{}` or a string glued on in front ('.c' + 'ache/agentavow:') is judged as before,
-    and so is every name in a command that names a cache folder.
+    and so is every name in a command that names a cache folder. (A program that can cut
+    the character after the name off is asked about first: :func:`_code_name_can_be_cut`.)
     """
     try:
         if _CACHE_DIR.search(re.sub(r"[\"'`\\]", "", command).lower()):
@@ -1935,6 +1946,237 @@ def _plain_parent_before(command: str, a: int, i: int) -> bool:
         return True  # an absolute path, written out whole
     return not (command[start - 1:start] in ("'", '"', "`")
                 and _completes_cache_parent(parts[0]))
+
+
+_WORD_CHAR = re.compile(r"\w")
+# String surgery in program text (python, node, ruby, perl): a slice, or a call that
+# cuts, swaps, splits or decodes characters. Any of these anywhere in a program can turn
+# 'r/agentavow:' into a path into AgentAvow's folder.
+_STRING_SURGERY = re.compile(
+    r"\[\s*[-+\w.]*\s*:"                                   # a slice: [:-1], [1:], [::-1]
+    r"|\[\s*-?\w+\s*\.\."                                  # a ruby range: [0..-2]
+    r"|\.\s*(?:[lr]?strip|remove(?:suffix|prefix)|delete_(?:suffix|prefix)|delete|squeeze"
+    r"|replace(?:All)?|chop|chomp|slice|substr(?:ing)?|g?sub|tr(?:_s)?|translate"
+    r"|r?split(?:lines|ext)?|r?partition|trim(?:End|Start|Left|Right)?|with_(?:suffix|name)"
+    r"|unquote|unescape)\b"
+    r"|(?<![\w$.])(?:substr|chop|chomp|g?sub|translate|split|unquote|unescape"
+    r"|decodeURI(?:Component)?|fromCharCode|fromhex)\s*[($;]"
+    r"|(?<![\w$.])cho(?:m)?p\s+[$@]"                        # perl: chop $p
+    r"|=~|!~|(?<![\w$.])re\s*\.")
+# Program text that can change folder, make, move or copy a link, or run a shell,
+# directly or through a name built at run time (getattr(os, 'ch' + 'dir')).
+_CODE_MOVES = re.compile(
+    r"\b(?:f?chdir|symlink(?:Sync|_to)?|hardlink_to|linkSync|ln_sf?|getattr|setattr"
+    r"|attrgetter|methodcaller|__getattribute__|__import__|importlib|instance_eval"
+    r"|public_send|Reflect|popen\d?|execSync|FileUtils|qx|CORE)\b"
+    r"|\b(?:eval|exec|system|send|link|Function|vars|globals|copytree|renames?"
+    r"|renameSync|cpSync|move|mv|cp_r)\s*\(|\bos\s*\.\s*replace\b|\.\s*method\s*\("
+    r"|\bcwd\s*[=:]|%x[({\[]|&\s*\{|__dict__|\[\s*\[|\[\s*['\"`]\w*['\"`]\s*\+")
+# Running a command (a list of words, no shell) moves nothing by itself: it counts as
+# a move only beside a folder change, a shell or a link, copy or move program.
+_CODE_RUNS = re.compile(
+    r"\b(?:subprocess|child_process|spawn(?:Sync)?|execFile(?:Sync)?|exec[lv]\w*|Open3)\b")
+_RUN_MOVES = re.compile(
+    r"\b(?:cd|pushd)\b|(?<![\w-])-C\b|--(?:directory|cwd)\b|shell\s*=\s*True"
+    r"|['\"`](?:(?:ba|z|da|k)?sh|ln|mv|cp|rsync|tar|unzip|ditto|install|env|xargs)['\"`]")
+# A folder change to a plain written folder: `os.chdir('web')`.
+_LITERAL_CHDIR = re.compile(
+    r"\b(?:(?:os|process|Dir)\s*\.\s*)?chdir\s*\(\s*(['\"])([\w./-]+)\1\s*\)")
+
+
+def _leads_in(path: str) -> bool:
+    """Whether ``path`` (absolute) is the cache folder's parent, AgentAvow's folder or a
+    folder inside it, or holds an `agentavow` entry that is AgentAvow's folder (a link).
+    True when it can't be told."""
+    try:
+        real = os.path.realpath(path).lower()
+        own = os.path.realpath(_own_dir()).lower().rstrip(os.sep)
+        if real == os.path.realpath(_own_dir().parent).lower():
+            return True
+        if real == own or real.startswith(own + os.sep):
+            return True
+        return os.path.realpath(os.path.join(path, _NAME)).lower() == own
+    except Exception:
+        return True
+
+
+def _parent_written(body: str, i: int) -> str | None:
+    """The plain path text right before the name at ``i`` (after a `/`), or None for a
+    web address (https://agentavow.com)."""
+    start = i
+    while start > 0 and i - start < _MAX_PATH and (
+            body[start - 1] == "/" or _PLAIN_PATH_CHAR.match(body[start - 1])):
+        start -= 1
+    if body[start - 1:start] == ":" and body.startswith("//", start):
+        return None
+    return body[start:i]
+
+
+def _parent_may_lead_in(body: str, i: int, bases: list[str] | None) -> bool:
+    """For a name at ``i`` right after a `/`: whether its parent is the cache folder's
+    parent now (a link), judged from each folder in ``bases`` for a relative parent
+    (None: not known, so it may be). A relative parent that is not there now can only
+    become a link through a program that makes one, which :func:`_code_moves_then_names`
+    asks about."""
+    written = _parent_written(body, i)
+    if written is None:
+        return False
+    if written.startswith("~"):
+        if written != "~/" and not written.startswith("~/"):
+            return False  # ~user, or a folder named ~ (never expanded in a string)
+        return _leads_in(os.path.expanduser(written.rstrip("/") or "~"))
+    if written.startswith("/"):
+        return _leads_in(written.rstrip("/") or "/")
+    if bases is None:
+        return True
+    rel = written.rstrip("/")
+    return any(os.path.lexists(os.path.join(b, rel)) and _leads_in(os.path.join(b, rel))
+               for b in bases)
+
+
+def _shell_bases(command: str, cwd: object) -> list[str] | None:
+    """:func:`_tracked_bases` for the shell around the program text: every folder a
+    program fed a here-document (:func:`_code_bodies`) can start in, the bodies left
+    out (a folder change inside one is judged by :func:`_code_moves_then_names`)."""
+    chars = list(command)
+    for m in _code_bodies(command):
+        a, b = m.end(1), command.rfind("\n", m.end(1), m.end())
+        for k in range(a, b):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return _tracked_bases("".join(chars), cwd)
+
+
+def _name_glued(body: str, end: int) -> bool:
+    """`agentavow-gates`, `agentavow.com`, `'agentavow-'`, r'agentavow-\\w+': a `-` or
+    `.` after the name, then the string's end (a quote) or a word character within the
+    next two characters. A name, not the folder."""
+    after = body[end + 1:end + 3]
+    return body[end:end + 1] in ("-", ".") and (
+        after[:1] in ("", "'", '"', "`") or bool(_WORD_CHAR.search(after)))
+
+
+def _code_name_can_be_cut(command: str, cwd: object = None) -> bool:
+    """Whether program text (:func:`_code_bodies`) holds `agentavow` followed by a
+    character a program can cut off or decode into a `/` ('r/agentavow:'[:-1],
+    'r/agentavow-key'.replace('-', '/'), 'r/agentavow\\x2fkey'), where the result
+    could be AgentAvow's folder:
+
+    - after a parent that is the cache folder's parent now (:func:`_parent_may_lead_in`;
+      a relative parent judged from every folder the command can be in), followed by a
+      non-word character that does not glue it to a longer name; when where the
+      command runs is not known, only by a backslash, or by any non-word character in a
+      program that does string surgery (:data:`_STRING_SURGERY`);
+    - at the start of a string ('agentavow:'[:-1]), followed by a non-word character
+      that does not glue it to a longer name (:func:`_name_glued`), when the program
+      does string surgery.
+
+    A name going on in a word (`agentavow_pre_install`, `agentavow-trust`), a program
+    with no string surgery, a parent that is not the cache folder's parent and a name in
+    the middle of a string (`npm i agentavow-gates`, `kenne@agentavow.com`) are not
+    asked about here."""
+    known: list = []
+
+    def bases() -> list[str] | None:
+        if not known:
+            known.append(_shell_bases(command, cwd))
+        return known[0]
+    for m in _code_bodies(command):
+        a, b = m.end(1), command.rfind("\n", m.end(1), m.end())
+        if b <= a:
+            continue
+        body = command[a:b]
+        surgery = bool(_STRING_SURGERY.search(body))
+        low = body.translate(_ASCII_LOWER)
+        i = low.find(_NAME)
+        while i >= 0:
+            end = i + len(_NAME)
+            nxt = body[end:end + 1]
+            if nxt and not _WORD_CHAR.match(nxt) and nxt not in "/'\"`":
+                prev = body[i - 1:i]
+                if prev == "/" and _parent_may_lead_in(body, i, bases()):
+                    # A parent that is a link there now (not just maybe): any cut.
+                    sure = bases() is not None or (
+                        _parent_written(body, i) or "").startswith(("/", "~"))
+                    if surgery or nxt == "\\" or (sure and not _name_glued(body, end)):
+                        return True
+                if surgery and prev and prev in "'\"`" and not _name_glued(body, end):
+                    return True
+            i = low.find(_NAME, end)
+    return False
+
+
+def _chdir_stays_out(target: str, bases: list[str] | None) -> bool:
+    """Whether `chdir('<target>')`, from every folder in ``bases`` (None: not known),
+    lands anywhere but the cache folder's parent, AgentAvow's folder or a folder holding
+    a link to it. A folder not there now is not one of those: the program could only
+    make it one with a call that counts as a move by itself."""
+    if bases is None or target.startswith("~") or ".." in target.split("/"):
+        return False
+    paths = [target] if target.startswith("/") else [os.path.join(b, target) for b in bases]
+    try:
+        return not any(_leads_in(p) for p in paths)
+    except Exception:
+        return False
+
+
+def _code_moves(body: str, bases, surgery: bool) -> bool:
+    """Whether a program can change folder, make, move or copy a link, or run a shell
+    (:data:`_CODE_MOVES`; a command run as a list of words only beside
+    :data:`_RUN_MOVES`). A `chdir` to a plain written folder that leads nowhere near
+    AgentAvow's folder (:func:`_chdir_stays_out`; ``bases`` is a callable giving the
+    folders the command can be in) does not count, in a program with no string
+    surgery."""
+    if not surgery and _LITERAL_CHDIR.search(body):
+        where = bases()
+        body = _LITERAL_CHDIR.sub(
+            lambda m: " " if _chdir_stays_out(m.group(2), where) else m.group(0), body)
+    if _CODE_MOVES.search(body):
+        return True
+    return bool(_CODE_RUNS.search(body) and _RUN_MOVES.search(body))
+
+
+def _code_moves_then_names(command: str, cwd: object = None) -> bool:
+    """Whether program text (:func:`_code_bodies`) that can change folder, make a link or
+    run a shell (:func:`_code_moves`, the name of the call hidden or not) also names
+    AgentAvow's folder in a way a relative path could reach: the name followed by
+    anything but a word character or a `-` / `.` that glues it to a longer name
+    (:func:`_name_glued`), or any `agentavow` at all when the program also does string
+    surgery. Where such a program ends up is not known, so a bare name there is asked
+    about. The repo slug (AgentAvow/AgentAvow) is not a name
+    here. Without string surgery, emails and web addresses (`@agentavow`,
+    `://agentavow`, `.agentavow`) and names going on in a word (`agentavow_x`,
+    `agentavow-gates`) are not."""
+    known: list = []
+
+    def bases() -> list[str] | None:
+        # Where the program starts: the shell's own folder changes.
+        if not known:
+            known.append(_shell_bases(command, cwd))
+        return known[0]
+    for m in _code_bodies(command):
+        a, b = m.end(1), command.rfind("\n", m.end(1), m.end())
+        if b <= a:
+            continue
+        body = _REPO_SLUG_ANY_CASE.sub(" ", command[a:b])
+        surgery = bool(_STRING_SURGERY.search(body))
+        if not _code_moves(body, bases, surgery):
+            continue
+        low = body.translate(_ASCII_LOWER)
+        i = low.find(_NAME)
+        while i >= 0:
+            end = i + len(_NAME)
+            if surgery:
+                return True
+            prev = body[i - 1:i]
+            nxt = body[end:end + 1]
+            if (not (prev and (_WORD_CHAR.match(prev) or prev in "@.-"))
+                    and (not nxt or not _WORD_CHAR.match(nxt))
+                    and not _name_glued(body, end)
+                    and not body[max(0, i - 3):i] == "://"):
+                return True
+            i = low.find(_NAME, end)
+    return False
 
 
 def _string_literals(command: str, a: int, b: int, raw_at: int) -> list[tuple[int, int]]:
@@ -2425,6 +2667,8 @@ def _read_shell_command(command: str, cwd: object = None) -> bool:
     never what a checkout or worktree is called."""
     raw = re.sub(r"[\"'`\\]", "", command)
     if _NAMED_FILE.search(raw.lower()):
+        return True
+    if _code_moves_then_names(command, cwd) or _code_name_can_be_cut(command, cwd):
         return True
     command = _code_names_masked(command)
     raw = re.sub(r"[\"'`\\]", "", command)
@@ -3223,9 +3467,11 @@ def main() -> None:
     lines: list[str] = []
     needs_decision = False
     _WATCH_CANDIDATES.clear()
+    started = time.monotonic()
     for t in targets[:SERVER_CAP]:  # an install adds one server; cap the odd bulk edit
         try:
-            r: dict | None = pc._scan(t)
+            with _budget_ends(pc, started + PKG_BUDGET):
+                r: dict | None = pc._scan(t)
         except pc._UnscannableError:
             r = None
         except Exception:
