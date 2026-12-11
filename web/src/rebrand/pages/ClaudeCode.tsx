@@ -4,27 +4,25 @@ import { useLocation } from 'react-router-dom'
 import SEOHead from '../../components/SEOHead'
 import { startMetaPixel, trackMetaInstallCopy } from '../../lib/metaPixel'
 import { rp } from '../basePath'
-import { EmailSetup, ShareSetupLink, WalletAdExamples } from '../components/AdLanding'
-import { PluginLines } from '../components/PluginLines'
-import { InlineCheck } from '../components/InlineCheck'
-import { DIVIDER_CLASS, Eyebrow } from '../components/PageBits'
+import { LandingTop } from '../components/LandingTop'
+import { DIVIDER_CLASS } from '../components/PageBits'
+import { leadFromSearch } from '../lib/adLanding'
 
 /**
- * /claude-code: the landing page for the Claude Code plugin (Google search ads, and
- * any link to the plugin). Hero per the landing-conversion proposal 2026-11-30, Option 3
- * (mockup 3b, "copy, then check"): the H1, the two commands with one copy button and a
- * line of facts, then a check box that answers on this page (components/InlineCheck),
- * then three panels on what happens in a session. The real-results card is the first
- * section under the hero; session output and detail sit lower, under "How it works".
+ * /claude-code: the main landing page for every ad and shared link (approved mockup A,
+ * 2026-12-10). The result first (a real, signed answer read live), a "Check another
+ * server or package" box, then one install section with the Claude group first (Claude
+ * Code and Claude) and the ChatGPT group beside it, then one more real result
+ * (components/LandingTop). `?lead=safe` leads with the Safe to connect, Certified
+ * example instead of the Do not connect one (mockup A-safe), for an ad campaign's link;
+ * public/ad-hero.js hides the prerendered lead until the app swaps it in.
  *
- * Phones (below the md breakpoint, by CSS only): the plugin installs on a computer, so
- * the first screen offers "Email me the setup", then the same check box, then "Share
- * the link" and the commands for later. No "Add to ChatGPT" here: a Claude Code page
- * doesn't send people to ChatGPT (removed 2026-12-03). The full site nav stays (Kenne, 11-11).
- * The Meta Pixel loads here and nowhere else (lib/metaPixel.ts).
+ * Copies, emails, shares and listing clicks count as cta_click with
+ * `placement: claude_code_hero`; the copy button also fires the Meta Pixel's copy event.
+ * Below: how it works, the rug-pull check and why the answer can be trusted. The full
+ * site nav stays (Kenne, 11-11). The Meta Pixel loads here and nowhere else
+ * (lib/metaPixel.ts), so every link out is a full page load.
  */
-
-const H1 = 'Check every MCP server before Claude Code connects to it.'
 
 const SIGNED_DIGEST = 'sha256:811d1414506d36dccc1a273a29714fe29d1d2f7f2220dc16b61fec0f972d70da'
 const SERVED_DIGEST = 'sha256:b2163bf3f4aa19a65db1fc25b9bcf0609d8116603226490a708f2d7860be174f'
@@ -36,11 +34,6 @@ function metaSelectionCopied(): void {
   } catch {
     // Silently ignore
   }
-}
-
-/** Both commands in one block, with one "Copy both lines" button (components/PluginLines). */
-function Install({ id, side }: { id: string; side?: boolean }) {
-  return <PluginLines id={id} side={side} onCopied={trackMetaInstallCopy} onSelectionCopy={metaSelectionCopied} />
 }
 
 /** Real output from a Claude Code session, November 2026. */
@@ -56,37 +49,6 @@ function SessionOutput() {
     </div>
   )
 }
-
-const PLUGIN_SOURCE = 'https://github.com/AgentAvow/AgentAvow/tree/main/plugins/agentavow-trust'
-
-/** One line of facts under the install lines (computers). */
-function Facts() {
-  const tick = <span className="text-primary-light font-bold mr-1.5" aria-hidden="true">✓</span>
-  return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2.5 text-[13.5px] text-text-muted">
-      <span>{tick}Free, no account</span>
-      <span>{tick}MIT licensed, <a href={PLUGIN_SOURCE} target="_blank" rel="noopener noreferrer" className="text-primary-light hover:underline">read the code ↗</a></span>
-      <span>{tick}0 tokens per check</span>
-      {/* Full page load on purpose, like the footer links: the ad pixel stays on this page. */}
-      <span>Using Codex? <a href={rp('/rebrand/codex')} className="text-primary-light hover:underline">Set it up here →</a></span>
-    </div>
-  )
-}
-
-/** The three panels under the hero check (computers): what happens after the paste. */
-const STEPS: [string, string, React.ReactNode][] = [
-  ['1', 'Paste and restart', 'Two lines, then start a new session. Needs python3.'],
-  ['2', 'One line at session start', (
-    <div className="mt-1.5 bg-background border border-border rounded-[9px] px-2.5 py-2 font-mono text-[11.5px] leading-normal text-text [overflow-wrap:anywhere]">
-      <span className="text-primary-light">AgentAvow pre-check:</span> MCP servers unchanged. <span className="text-text-muted">Dependencies:</span> checked 8 of 27 — <span className="text-success">8 Safe</span>, 0 Review.
-    </div>
-  )],
-  ['3', 'Quiet until it matters', (
-    <p>
-      <b className="text-success font-semibold">Safe to connect</b>: nothing. <b className="text-warning font-semibold">Review before you connect</b>: one line with the reason. <b className="text-danger font-semibold">Do not connect</b>: asks before you install it, and stops calls to a server that&apos;s already connected.
-    </p>
-  )],
-]
 
 const LEGEND: [string, string, string, string][] = [
   ['Safe to connect', 'text-success', 'border-success/40', 'Nothing to act on. Claude Code says nothing.'],
@@ -112,62 +74,17 @@ export default function RebrandClaudeCode() {
         path="/claude-code"
       />
 
-      {/* HERO */}
-      <div className="relative pt-3 md:pt-12 pb-9 md:pb-12">
-        <div className="relative z-[2] max-w-[1080px] mx-auto px-6">
-          <div className="max-w-[720px]">
-            <Eyebrow className="hidden md:block">AgentAvow for Claude Code · free plugin</Eyebrow>
-            <h1 className="md:mt-3 text-[clamp(24px,4.4vw,44px)] font-extrabold leading-[1.1] tracking-[-.025em] [text-wrap:balance]">{H1}</h1>
-
-            {/* Computer: paste the two lines, then try a check right here. */}
-            <div className="hidden md:block">
-              <p className="mt-3 text-[16px] text-text-muted max-w-[60ch]">Paste two lines into Claude Code. From then on, each new server and package gets an answer before it&apos;s used.</p>
-              <div className="mt-4"><Install id="plugin-lines-hero" side /></div>
-              <Facts />
-            </div>
-
-            {/* Phone: the plugin needs a computer, so send the setup there. */}
-            <div className="md:hidden mt-2">
-              <p className="text-[14.5px] leading-snug text-text-muted mb-2.5">A free plugin for your computer. Email yourself the setup:</p>
-              {/* Share sits under the check on phones, so the check box starts higher. */}
-              <EmailSetup search={search} share={false} />
-            </div>
-
-            <div className="mt-5 md:mt-5"><InlineCheck onCopied={trackMetaInstallCopy} onSelectionCopy={metaSelectionCopied} /></div>
-          </div>
-
-          {/* Computer: what happens after you paste. */}
-          <div className="hidden md:grid grid-cols-3 gap-3 mt-5">
-            {STEPS.map(([n, title, body]) => (
-              <div key={n} className="glass rounded-[14px] border border-border/60 px-4 py-3.5">
-                <span className="inline-grid place-items-center w-[22px] h-[22px] rounded-full bg-primary/15 text-primary-light font-extrabold text-[12px]" aria-hidden="true">{n}</span>
-                <h3 className="mt-1.5 text-[15px] font-bold">{title}</h3>
-                <div className="mt-1 text-[13.5px] text-text-muted">{body}</div>
-              </div>
-            ))}
-          </div>
-
-          {/* Phone: more to do right now, then the commands for later. */}
-          <div className="md:hidden mt-6 grid gap-2.5">
-            <ShareSetupLink search={search} />
-            <p className="mt-4 text-[14.5px] text-text-muted">On a computer? Paste these into Claude Code. Free · No account.</p>
-            <Install id="plugin-lines-phone" />
-            <p className="mt-2 text-[14px] text-text-muted">Using Codex? <a href={rp('/rebrand/codex')} className="text-primary-light hover:underline">Set it up here →</a></p>
-          </div>
-        </div>
+      {/* HERO: the result, the check box, then Claude and ChatGPT side by side. */}
+      <div className="relative">
+        <LandingTop app="claude_code" placement="claude_code_hero" first="claude" example={leadFromSearch(search)}
+          onCopied={trackMetaInstallCopy} onSelectionCopy={metaSelectionCopied} />
       </div>
 
-      {/* REAL RESULTS: the card the X ad's homepage uses, read live (moved under the hero). */}
-      <div className={`${section} !py-9`}>
+      {/* HOW IT WORKS */}
+      <div className={section}>
         <div className="max-w-[1080px] mx-auto px-6">
-          <div className="max-w-[720px]"><WalletAdExamples compact /></div>
-        </div>
-      </div>
-
-      {/* THE THREE ANSWERS, one row */}
-      <div className={`${section} !py-9`}>
-        <div className="max-w-[1080px] mx-auto px-6">
-          <div className="grid sm:grid-cols-3 gap-3">
+          <h2 className={h2} id="how-it-works">How it works</h2>
+          <div className="mt-5 grid sm:grid-cols-3 gap-3">
             {LEGEND.map(([label, color, border, text]) => (
               <div key={label} className={`glass rounded-[14px] border ${border} px-4 py-3.5`}>
                 <b className={`block text-[15.5px] font-bold ${color}`}>{label}</b>
@@ -176,14 +93,7 @@ export default function RebrandClaudeCode() {
             ))}
           </div>
           <p className="mt-3 text-[13.5px] text-text-muted">Each answer has its reason, a signed 0-100 trust score and an adoption score, with a link to the full report.</p>
-        </div>
-      </div>
-
-      {/* HOW IT WORKS */}
-      <div className={section}>
-        <div className="max-w-[1080px] mx-auto px-6">
-          <h2 className={h2} id="how-it-works">How it works</h2>
-          <p className="mt-2.5 text-text-muted max-w-[60ch]">When a session starts, and when Claude Code adds a server or installs a package, the plugin checks it with AgentAvow. Your first session opens with one line, like this:</p>
+          <p className="mt-8 text-text-muted max-w-[60ch]">When a session starts, and when Claude Code adds a server or installs a package, the plugin checks it with AgentAvow. Your first session opens with one line, like this:</p>
           <div className="mt-4 max-w-[720px]"><SessionOutput /></div>
           <div className="grid sm:grid-cols-2 gap-3.5 mt-[22px]">
             <div className="glass rounded-2xl border border-border/60 p-5">
@@ -231,24 +141,10 @@ export default function RebrandClaudeCode() {
         </div>
       </div>
 
-      {/* ADD IT */}
-      <div className={section}>
-        <div className="max-w-[1080px] mx-auto px-6">
-          <h2 className={h2}>Add it now.</h2>
-          <div className="hidden md:block mt-5 max-w-[720px]">
-            <Install id="plugin-lines-end" />
-          </div>
-          <div className="md:hidden mt-4 max-w-[480px]">
-            <EmailSetup search={search} />
-          </div>
-          <p className="mt-3 text-[14px] text-text-muted">Needs Claude Code and <code className="font-mono text-[13px] text-primary-light">python3</code>. Remove it any time from <code className="font-mono text-[13px] text-primary-light">/plugin</code>.</p>
-        </div>
-      </div>
-
       <div className={`relative z-[2] pt-[26px] pb-[30px] ${DIVIDER_CLASS}`}>
         <div className="max-w-[1080px] mx-auto px-6">
           <p className="text-[12.5px] text-text-muted max-w-[70ch] leading-normal">
-            <b>What this page measures:</b> page views and clicks on the copy, email and share buttons, with the campaign tag from your link and a random ID stored in your browser. If you ask us to email you the setup, we send one email and don&apos;t keep your address. This page also loads the Meta Pixel, so we can see how many people our Meta ads bring here and how many copy the install command. It tells Meta about the page view and the first copy, and Meta may set a cookie. No other page on agentavow.com loads it, and it stays off if your browser sends Global Privacy Control or Do Not Track. Details and how to opt out are in our privacy policy.
+            <b>What this page measures:</b> page views and clicks on the copy, email, share and add buttons, with the campaign tag from your link and a random ID stored in your browser. If you ask us to email you the setup, we send one email and don&apos;t keep your address. This page also loads the Meta Pixel, so we can see how many people our Meta ads bring here and how many copy the install command. It tells Meta about the page view and the first copy, and Meta may set a cookie. No other page on agentavow.com loads it, and it stays off if your browser sends Global Privacy Control or Do Not Track. Details and how to opt out are in our privacy policy.
           </p>
           {/* Full page loads on purpose: this page's ad pixel must not ride along into the app. */}
           <div className="flex gap-4 mt-2.5 text-[13px]">

@@ -45,7 +45,7 @@ ROUTES = _route_components()
 
 
 def test_every_prerendered_route_is_covered():
-    assert len(ROUTES) == 18  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04)
+    assert len(ROUTES) == 19  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04), /chatgpt (12-10)
     assert all(p.exists() for p in ROUTES.values())
 
 

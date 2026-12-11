@@ -9,6 +9,7 @@ import { CLAUDE_CODE_CHIPS, routeCheckInput, type CheckTarget } from '../lib/che
 import type { ResultKind } from '../lib/resultPage'
 import { inSnapshot } from '../lib/snapshot'
 import { InstallOffer } from './InstallOffer'
+import { CertifiedBadge } from './TrustMark'
 import type { PluginApp } from './PluginLines'
 
 /**
@@ -70,7 +71,7 @@ function errorText(error: unknown): string {
   return 'We couldn’t check that just now.'
 }
 
-export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_code_hero', chips = CLAUDE_CODE_CHIPS, app = 'claude_code' }: {
+export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_code_hero', chips = CLAUDE_CODE_CHIPS, app = 'claude_code', bare = false }: {
   /** the install offer's counted copy (the page's ad pixel) */
   onCopied?: () => void
   onSelectionCopy?: () => void
@@ -80,6 +81,10 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
   chips?: { label: string; input: string }[]
   /** whose install lines the offer under the answer shows */
   app?: PluginApp
+  /** The landing pages' "Check another server or package" box (components/LandingTop):
+   * the box alone, no heading or examples, and no install offer under the answer (the
+   * page's own install section sits beside it). */
+  bare?: boolean
 }) {
   const inputId = useId()
   const [value, setValue] = useState('')
@@ -148,27 +153,35 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
 
   return (
     <section aria-labelledby={`${inputId}-h`} data-testid="inline-check"
-      className="glass rounded-2xl border border-border/60 px-4 py-3.5 md:px-5 md:py-4">
-      <h2 id={`${inputId}-h`} className="text-[16px] font-bold tracking-tight">See it work on a server you use</h2>
-      <p className="mt-0.5 text-[13.5px] text-text-muted">Free, no account. The answer shows right here.</p>
-      <form onSubmit={(e) => { e.preventDefault(); submit(value) }} className="mt-2.5 flex gap-2">
+      className={bare ? '' : 'glass rounded-2xl border border-border/60 px-4 py-3.5 md:px-5 md:py-4'}>
+      {bare ? (
+        <h2 id={`${inputId}-h`} className="sr-only">Check another server or package</h2>
+      ) : (
+        <>
+          <h2 id={`${inputId}-h`} className="text-[16px] font-bold tracking-tight">See it work on a server you use</h2>
+          <p className="mt-0.5 text-[13.5px] text-text-muted">Free, no account. The answer shows right here.</p>
+        </>
+      )}
+      <form onSubmit={(e) => { e.preventDefault(); submit(value) }} className={`${bare ? '' : 'mt-2.5 '}flex gap-2`}>
         <label htmlFor={inputId} className="sr-only">MCP server URL, package or GitHub repo to check</label>
         <input
           id={inputId}
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          placeholder="URL, package or repo"
+          placeholder={bare ? 'Check another server or package' : 'URL, package or repo'}
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
-          className="flex-1 min-w-0 rounded-xl border border-border bg-background px-3.5 py-[10px] font-mono text-[14.5px] text-text placeholder:font-sans placeholder:text-text-muted outline-none focus:border-primary-light"
+          className={`flex-1 min-w-0 rounded-xl border border-border bg-background font-mono text-text placeholder:font-sans placeholder:text-text-muted outline-none focus:border-primary-light ${bare ? 'px-3.5 md:px-4 py-3 text-[14.5px] md:text-[15px]' : 'px-3.5 py-[10px] text-[14.5px]'}`}
         />
         <button type="submit" disabled={isFetching}
-          className="shrink-0 font-semibold text-[15px] px-4 md:px-5 py-[10px] rounded-xl border border-primary-light text-primary-light hover:bg-primary/10 transition-colors whitespace-nowrap disabled:opacity-70">
-          Check it
+          className={bare
+            ? 'shrink-0 font-semibold text-[15px] px-4 md:px-5 py-3 rounded-xl border border-border text-text hover:border-primary-light hover:text-primary-light transition-colors whitespace-nowrap disabled:opacity-70'
+            : 'shrink-0 font-semibold text-[15px] px-4 md:px-5 py-[10px] rounded-xl border border-primary-light text-primary-light hover:bg-primary/10 transition-colors whitespace-nowrap disabled:opacity-70'}>
+          {bare ? 'Check' : 'Check it'}
         </button>
       </form>
-      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[12.5px] text-text-muted">
+      {!bare && <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[12.5px] text-text-muted">
         <span>Try:</span>
         {chips.map((c) => (
           <button key={c.label} type="button" title={c.input}
@@ -177,7 +190,7 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
             {c.label}
           </button>
         ))}
-      </div>
+      </div>}
 
       {message && (
         <p role="alert" className="mt-3 text-[13.5px] text-warning">
@@ -207,7 +220,8 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                       <b className={`text-[16px] font-bold ${tone.text}`}>{decisionPhrase(d.decision).phrase}</b>
-                      {isCertified(scan) && <span className="font-mono text-[11px] font-extrabold tracking-[0.14em] gradient-text">· CERTIFIED</span>}
+                      {/* Certified is the rosette, never a text tag. */}
+                      {isCertified(scan) && <CertifiedBadge score={scan.trust_score} size="sm" className="self-center" />}
                       {!d.final && <span className="font-mono text-[10.5px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted">provisional</span>}
                     </div>
                     <p className="mt-0.5 font-mono text-[12.5px] text-text-muted [overflow-wrap:anywhere]">{targetLabel(run.target)} · trust score {scan.trust_score}/100</p>
@@ -217,9 +231,11 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
                   </div>
                 </div>
               </div>
-              <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement={placement} app={app}
-                otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy}
-                phoneSetup={false} />
+              {!bare && (
+                <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement={placement} app={app}
+                  otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy}
+                  phoneSetup={false} />
+              )}
             </>
           )}
         </div>

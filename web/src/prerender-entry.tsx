@@ -16,6 +16,7 @@ import Browse from './rebrand/pages/Browse'
 import Certified from './rebrand/pages/Certified'
 import Check from './rebrand/pages/Check'
 import ClaudeCode from './rebrand/pages/ClaudeCode'
+import ChatGpt from './rebrand/pages/ChatGpt'
 import Codex from './rebrand/pages/Codex'
 import FAQ from './rebrand/pages/FAQ'
 import ForDevelopers from './rebrand/pages/ForDevelopers'
@@ -52,6 +53,7 @@ const PAGES: Record<string, ReactNode> = {
   '/sandbox': <Sandbox />,
   '/claude-code': <ClaudeCode />,
   '/codex': <Codex />,
+  '/chatgpt': <ChatGpt />,
   '/get': <Get />,
   '/teams': <Teams />,
   '/mcp-server-security': <McpServerSecurity />,

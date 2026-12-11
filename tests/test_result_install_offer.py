@@ -64,20 +64,21 @@ def test_placement_tags_are_allowed_metadata_not_first_touch_tags():
         "utm_source": "x"}
 
 
-def test_example_card_has_no_typed_in_scores():
-    src = (REBRAND / "components" / "AdLanding.tsx").read_text()
-    card = src[src.index("type Answer ="):]
-    rows = card[card.index("const EXAMPLE_ROWS"):card.index("const WALLET_PKG")]
-    assert not re.search(r"\b(score|answer)\s*:", rows), rows
-    # No number typed into the wallet row either: its scores come from the same reads.
-    wallet = card[card.index("function WalletRow"):card.index("export function WalletAdExamples")]
-    assert not re.search(r"\(\d{2}\)|score=\{\d", wallet), wallet
-    assert "fetchExamplePackageScan(" in card
-    assert "isCertified(data)" in card
+def test_example_cards_have_no_typed_in_scores():
+    """The landing pages' examples (components/LandingTop) and /codex's version example
+    read every answer, score and the Certified mark live."""
+    top = (REBRAND / "components" / "LandingTop.tsx").read_text()
+    examples = top[top.index("const EXAMPLES"):top.index("const cap")]
+    assert not re.search(r"\b(score|answer|trust_score|certified)\s*:", examples), examples
+    assert "fetchExamplePackageScan(" in top and "isCertified(scan)" in top
     # The wallet finding is about one fixed release: static, so it is in the prerendered HTML.
-    assert "Sends your wallet private key over the network (index.js:215)." in wallet
-    # Until the live result loads, a row shows no answer and no score.
-    assert "Loading the current result" in card
+    assert "Sends your wallet private key to a remote server (index.js:215)." in examples
+    # Until the live result loads, the card shows no answer and no score.
+    assert "Loading the current result" in top
+    src = (REBRAND / "components" / "AdLanding.tsx").read_text()
+    card = src[src.index("export function CodexVersionExample"):]
+    assert not re.search(r"\(\d{2}\)|score=\{\d", card), card
+    assert "fetchExamplePackageScan(" in src and "isCertified(data)" in src
 
 
 def test_example_reads_send_the_uncounted_marker_with_a_short_budget():

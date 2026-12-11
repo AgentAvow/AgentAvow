@@ -8,13 +8,12 @@ import { decisionOf, isCertified } from '../../components/trust/gradeSystem'
 import { trackCta, type CtaPlacement } from '../../lib/analytics'
 import { rp } from '../basePath'
 import { adTags, setupUrl } from '../lib/adLanding'
-import { CHATGPT_LISTING, trackListing } from '../lib/listings'
 import { BTN_CLASS, BTN_GHOST_CLASS } from './PageBits'
 
 /**
- * The pieces the ad landings share (approved 2026-11-16, "Landing page concept v2"):
- * the phone path on /claude-code (email me the setup, get the link) and the
- * X wallet-key ad's homepage hero (real example results, and "Add to ChatGPT").
+ * The pieces the ad landings share: the phone path to Claude Code (email me the setup,
+ * get the link; used by components/LandingTop and the result pages' install offer) and
+ * /codex's live one-package-two-versions example.
  */
 
 async function writeClipboard(text: string): Promise<boolean> {
@@ -85,9 +84,12 @@ export function ShareSetupLink({ search, className = '', target = CLAUDE_CODE_SE
  * to /claude-code that keeps the ad's tags. The address isn't kept (see
  * src/api/send_setup_router.py). The no-email option sits right under the button.
  */
-/** `share={false}` leaves out "Get the link instead" so a page can place it elsewhere. */
-export function EmailSetup({ search, label = 'Email me the setup', placement, share = true }: { search: string; label?: string; placement?: CtaPlacement; share?: boolean }) {
+/** `share={false}` leaves out "Get the link instead" so a page can place it elsewhere.
+ * `collapsed` starts as one "Email me the setup" button that opens the form (the
+ * landing pages' phone install section, so the buttons stay on the first screen). */
+export function EmailSetup({ search, label = 'Email me the setup', placement, share = true, collapsed = false }: { search: string; label?: string; placement?: CtaPlacement; share?: boolean; collapsed?: boolean }) {
   const inputId = useId()
+  const [open, setOpen] = useState(!collapsed)
   const [email, setEmail] = useState('')
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle')
   const [error, setError] = useState('')
@@ -108,6 +110,14 @@ export function EmailSetup({ search, label = 'Email me the setup', placement, sh
       setState('error')
     }
   }
+  if (!open) {
+    return (
+      <div className="grid gap-2.5">
+        <button type="button" onClick={() => setOpen(true)} className={`${BTN_GHOST_CLASS} w-full`}>{label}</button>
+        {share && <ShareSetupLink search={search} placement={placement} />}
+      </div>
+    )
+  }
   return (
     <div>
       {state === 'sent' ? (
@@ -127,6 +137,7 @@ export function EmailSetup({ search, label = 'Email me the setup', placement, sh
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
+            autoFocus={collapsed}
             className="w-full rounded-xl border border-border bg-background px-4 py-[11px] text-[15.5px] text-text placeholder:text-text-muted outline-none focus:border-primary-light"
           />
           <button type="submit" disabled={state === 'sending'} className={`${BTN_CLASS} w-full disabled:opacity-70`}>
@@ -138,17 +149,6 @@ export function EmailSetup({ search, label = 'Email me the setup', placement, sh
       <p className="mt-1.5 text-[12.5px] leading-snug text-text-muted">We send one email with the setup. We don&apos;t keep your address or add you to a list.</p>
       {share && <ShareSetupLink search={search} className="mt-2.5" placement={placement} />}
     </div>
-  )
-}
-
-/** Add to ChatGPT: the ChatGPT app works on a phone today. Counted as add_chatgpt.
- * Used on the wallet-key ad's homepage only, never on /claude-code. */
-export function ChatGptLink({ className = '' }: { className?: string }) {
-  return (
-    <a href={CHATGPT_LISTING} target="_blank" rel="noopener noreferrer" onClick={() => trackListing(CHATGPT_LISTING)}
-      className={`${BTN_GHOST_CLASS} ${className}`}>
-      Add to ChatGPT ↗
-    </a>
   )
 }
 
@@ -204,13 +204,6 @@ function useLiveExample(surface: string, name: string, version?: string): { resu
     failed: false,
   }
 }
-
-/** The example tools. Each row's answer, score and reason are read live (useLiveExample). */
-const EXAMPLE_ROWS: { name: string; short?: string; surface: string; pkg: string; report: string }[] = [
-  { name: 'context7', surface: 'npm', pkg: '@upstash/context7-mcp', report: '/rebrand/check/pkg/npm/@upstash/context7-mcp' },
-  { name: 'mcp-server-git', surface: 'pypi', pkg: 'mcp-server-git', report: '/rebrand/check/pkg/pypi/mcp-server-git' },
-  { name: '@modelcontextprotocol/server-puppeteer', short: 'server-puppeteer', surface: 'npm', pkg: '@modelcontextprotocol/server-puppeteer', report: '/rebrand/check/pkg/npm/@modelcontextprotocol/server-puppeteer' },
-]
 
 /** The wallet-key example: one old release that reads Do not connect, and the latest. */
 const WALLET_PKG = 'gadgethumans-mcp'
@@ -275,65 +268,6 @@ function Row({ name, live, failed, dnc, children, report, compact }: {
         {!compact && <Link to={rp(report)} className="mt-1 inline-block text-[13px] font-semibold text-primary-light hover:text-primary">See the report →</Link>}
       </div>
     </li>
-  )
-}
-
-function ExampleRow({ row, compact }: { row: (typeof EXAMPLE_ROWS)[number]; compact: boolean }) {
-  const { result, failed } = useLiveExample(row.surface, row.pkg)
-  return <Row name={compact ? row.short ?? row.name : row.name} live={result} failed={failed} report={row.report} compact={compact} />
-}
-
-/**
- * The wallet-key row. The finding is a fact about one fixed published release (1.0.15
- * reads the wallet private key and sends it over the network, index.js:215), so it is
- * static and in the prerendered HTML. The answer, the score and the latest release's line
- * are live.
- */
-function WalletRow({ compact }: { compact: boolean }) {
-  const old = useLiveExample('npm', WALLET_PKG, WALLET_OLD)
-  const latest = useLiveExample('npm', WALLET_PKG)
-  const latestReport = `/rebrand/check/pkg/npm/${WALLET_PKG}`
-  const l = latest.result
-  const gap = compact ? 'mt-1.5' : 'mt-2'
-  const latestLine = l ? (
-    compact
-      ? <p className={gap}>Latest <ReportLink to={latestReport} full className="font-semibold text-primary-light hover:text-primary underline underline-offset-2">{l.version || 'version'}</ReportLink>: <b className={`${TONE[l.answer].text} font-semibold`}>{TONE[l.answer].phrase}</b> ({l.score}).</p>
-      : <p className={gap}>The latest version{l.version ? `, ${l.version},` : ''} reads <b className={`${TONE[l.answer].text} font-semibold`}>{TONE[l.answer].phrase}</b> ({l.score}). <ReportLink to={latestReport} full={compact} className="font-semibold text-primary-light hover:text-primary">See it →</ReportLink></p>
-  ) : (
-    <p className={gap}><ReportLink to={latestReport} full={compact} className="font-semibold text-primary-light hover:text-primary">See the latest version →</ReportLink></p>
-  )
-  // The Do not connect line describes what AgentAvow does on that answer: it stays while
-  // the answer loads, and goes only if the live answer for 1.0.15 is something else.
-  const stillDnc = !old.result || old.result.answer === 'dnc'
-  return (
-    <Row name={`${WALLET_PKG} ${WALLET_OLD}`} live={old.result} failed={old.failed} dnc report={`/rebrand/check/pkg/npm/${WALLET_PKG}?version=${WALLET_OLD}`} compact={compact}>
-      {compact
-        ? <p>Sends your wallet private key over the network (index.js:215).</p>
-        : <p>Reads the wallet private key from your environment and sends it over the network (index.js, line 215).</p>}
-      {stillDnc && <p className={`${gap} rounded-lg bg-danger/[0.10] px-2.5 py-1.5 text-[13px] text-text`}>AgentAvow asks before you install it, and stops calls to a server that&apos;s already connected.</p>}
-      {latestLine}
-    </Row>
-  )
-}
-
-/**
- * "What a check looks like": mostly Safe, one Review, and the ad's Do not connect with
- * the fix beside it. `compact` (the /claude-code hero) keeps one line per Safe or Review
- * row and a shorter finding, so the phone actions stay on the first screen. Its links
- * are full page loads (see ReportLink). Every answer and score is read live from the
- * same public API the report pages use; no score is typed in here.
- */
-export function WalletAdExamples({ compact = false }: { compact?: boolean }) {
-  return (
-    <div className="glass rounded-2xl border border-border/60 overflow-hidden text-left">
-      <div className="px-4 py-2.5 border-b border-border/60 text-[12.5px] font-semibold text-text-muted">
-        {compact ? 'Real results and trust scores, read live from each report' : 'Real results, read live from each report.'}
-      </div>
-      <ul className="divide-y divide-border/60">
-        {EXAMPLE_ROWS.map((r) => <ExampleRow key={r.name} row={r} compact={compact} />)}
-        <WalletRow compact={compact} />
-      </ul>
-    </div>
   )
 }
 
