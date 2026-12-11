@@ -55228,7 +55228,7 @@
     },
     "/api/v1/organizations/{org_id}/fleet/bulk-action": {
       "post": {
-        "description": "Bulk enable/disable the org's agents. Only owner/admin.\n\nOnly agents operated by an owner or admin of the org are changed; any other\nentity gets the per-item status ``not_allowed``.",
+        "description": "Bulk enable/disable the org's agents. Only owner/admin.\n\nOnly agents operated by an owner or admin of the org are changed; any other\nentity gets the per-item status ``not_allowed``. Enable is off for now: every\ntarget answers ``not_allowed``.",
         "operationId": "fleet_bulk_action_api_v1_organizations__org_id__fleet_bulk_action_post",
         "parameters": [
           {
