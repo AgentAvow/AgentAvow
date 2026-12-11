@@ -405,8 +405,13 @@ else:
     PROBE="${PROBE:-000}"
     if [ "$PROBE" = "401" ]; then
       warn "Login not verified (no ADMIN_EMAIL/ADMIN_PASSWORD in the container); login endpoint answers 401 to bad credentials"
+    elif [ "$PROBE" = "410" ]; then
+      # Password sign-in is switched off (PASSWORD_SIGN_IN_ENABLED=false, PR #628): the
+      # route answering 410 means it is up and correctly refusing passwords. People sign
+      # in with an emailed link, GitHub or Google.
+      ok "Password sign-in is off (410), as intended; sign-in is by email link, GitHub or Google"
     else
-      fail "Login endpoint returned $PROBE to bad credentials (expected 401). Check backend logs."
+      fail "Login endpoint returned $PROBE to bad credentials (expected 401, or 410 with passwords off). Check backend logs."
     fi
   else
     echo "    $LOGIN_RESULT"
