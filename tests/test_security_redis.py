@@ -54,9 +54,17 @@ def test_security_url_loopback_refused_in_production():
     assert "SECURITY_REDIS_URL" in str(exc.value)
 
 
-def test_security_url_empty_passes_in_production():
+def test_security_url_empty_warns_in_production():
     s = _settings(**_PROD, security_redis_url="")
-    validate_startup(s)  # does not raise
+    warnings = validate_startup(s)  # starts, but says so
+    assert any("SECURITY_REDIS_URL" in w for w in warnings)
+    s = _settings(**_PROD, security_redis_url="redis://:pw@redis-security:6379/0")
+    assert not any("SECURITY_REDIS_URL" in w for w in validate_startup(s))
+
+
+def test_security_url_empty_is_quiet_outside_production():
+    s = _settings(debug=True, security_redis_url="")
+    assert not any("SECURITY_REDIS_URL" in w for w in validate_startup(s))
 
 
 # --- Client --------------------------------------------------------------------
@@ -113,8 +121,11 @@ class FakeRedis:
         self.calls.append("pipeline")
         return _Pipe(self)
 
-    async def eval(self, *a):
+    async def eval(self, script, *a):
         self.calls.append("eval")
+        if script is redis_client._INCR_TTL_LUA:
+            self.calls.append("incr")
+            return 1
         return [0]
 
     async def get(self, key):
@@ -287,3 +298,61 @@ async def test_eviction_check_never_raises(monkeypatch):
     out = await redis_client.check_eviction()
     assert out["main"] == {"error": "ConnectionError"}
     assert out["security"] == {"error": "ConnectionError"}
+
+
+# --- Atomic counters -------------------------------------------------------------
+
+async def test_incr_with_ttl_sets_ttl_once_atomically():
+    import uuid
+
+    r = redis_client.get_redis()  # tests: REDIS_URL db 15
+    key = f"test:incr_ttl:{uuid.uuid4()}"
+    try:
+        assert await redis_client.incr_with_ttl(r, key, 100) == 1
+        assert 0 < await r.ttl(key) <= 100
+        # A counter left without a TTL (an old INCR whose EXPIRE never ran) gets one.
+        await r.persist(key)
+        assert await redis_client.incr_with_ttl(r, key, 50) == 2
+        assert 0 < await r.ttl(key) <= 50
+    finally:
+        await r.delete(key)
+
+
+# --- Propagation freeze ----------------------------------------------------------
+
+async def test_propagation_freeze_lives_on_security_redis(sec):
+    from src.safety import propagation
+
+    await propagation.set_propagation_freeze(True)
+    assert sec.store.get(propagation._FREEZE_KEY) == "1"
+    assert await propagation.is_propagation_frozen() is True
+
+
+async def test_propagation_freeze_set_before_split_still_counts(monkeypatch):
+    from src.safety import propagation
+
+    class _Del(FakeRedis):
+        async def delete(self, key):
+            self.store.pop(key, None)
+
+    sec_fake, main_fake = _Del(), _Del()
+    main_fake.store[propagation._FREEZE_KEY] = "1"
+    monkeypatch.setattr(redis_client, "get_security_redis", lambda: sec_fake)
+    monkeypatch.setattr(redis_client, "get_redis", lambda: main_fake)
+    monkeypatch.setattr(redis_client, "security_redis_is_separate", lambda: True)
+    assert await propagation.is_propagation_frozen() is True
+    await propagation.set_propagation_freeze(False)  # lifting clears both
+    assert propagation._FREEZE_KEY not in main_fake.store
+    assert await propagation.is_propagation_frozen() is False
+
+
+async def test_propagation_freeze_unreadable_fails_open_and_logs_error(monkeypatch, caplog):
+    from src.safety import propagation
+
+    def down():
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(redis_client, "get_security_redis", down)
+    caplog.set_level(logging.ERROR, logger="src.safety.propagation")
+    assert await propagation.is_propagation_frozen() is False
+    assert any(r.levelno == logging.ERROR for r in caplog.records)

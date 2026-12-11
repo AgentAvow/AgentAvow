@@ -14,7 +14,7 @@ import time
 from typing import NamedTuple
 
 from src.config import settings
-from src.redis_client import get_security_redis
+from src.redis_client import get_security_redis, incr_with_ttl
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +59,7 @@ async def _check_rate_limit_redis() -> bool:
         r = get_security_redis()
         now_minute = int(time.time() // 60)
         key = f"ag:email:rate:{now_minute}"
-        count = await r.incr(key)
-        if count == 1:
-            await r.expire(key, 120)
+        count = await incr_with_ttl(r, key, 120)
         if count > settings.email_rate_limit_per_minute:
             # Undo the increment so future checks are accurate
             await r.decr(key)

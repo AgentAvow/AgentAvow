@@ -192,7 +192,7 @@ services:
     volumes:
       - redis-security-data:/data
     command: >
-      redis-server --appendonly yes --maxmemory 64mb
+      redis-server --appendonly yes --maxmemory 128mb
       --maxmemory-policy noeviction
       --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
     expose:
@@ -211,7 +211,8 @@ services:
     deploy:
       resources:
         limits:
-          memory: 96M
+          # Headroom over maxmemory for the AOF rewrite fork (copy-on-write).
+          memory: 192M
 
 volumes:
   postgres-data:

@@ -899,6 +899,9 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
             warnings.append("JWT_SECRET is shorter than 32 characters")
         if not s.attestation_signing_key_ed25519:
             warnings.append("ATTESTATION_SIGNING_KEY_ED25519 is not set")
+        if not s.security_redis_url:
+            warnings.append("SECURITY_REDIS_URL is not set; rate limits and sign-in codes"
+                            " share the evicting REDIS_URL cache")
         if s.pq_signing_enabled and not s.pq_signing_key_mldsa87:
             warnings.append("PQ_SIGNING_ENABLED is true but PQ_SIGNING_KEY_MLDSA87 is not set;"
                             " no post-quantum signatures are issued")

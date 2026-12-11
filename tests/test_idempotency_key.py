@@ -126,8 +126,17 @@ def _build_app(counter: Counter, redis_factory=_redis) -> FastAPI:
         counter.calls += 1
         return {"n": counter.calls}
 
+    @app.post("/api/v1/conflict")
+    async def conflict():
+        counter.calls += 1
+        raise HTTPException(status_code=409, detail="already there")
+
+    async def credential_ok(scope):
+        return None
+
     install_problem_handlers(app)
-    app.add_middleware(IdempotencyMiddleware, redis_factory=redis_factory)
+    app.add_middleware(IdempotencyMiddleware, redis_factory=redis_factory,
+                       credential_check=credential_ok)
     app.add_middleware(ObservabilityMiddleware)
     return app
 
@@ -137,8 +146,24 @@ async def counter():
     return Counter()
 
 
+def _caller() -> dict[str, str]:
+    # Records are only kept for callers with a credential; the small app's credential
+    # check always passes, so any API key value names a caller.
+    return {"X-API-Key": f"test-caller-{uuid.uuid4()}"}
+
+
 @pytest_asyncio.fixture
 async def client(counter):
+    transport = ASGITransport(app=_build_app(counter), raise_app_exceptions=False)
+    headers = _caller()
+    async with AsyncClient(transport=transport, base_url="http://test",
+                           headers=headers) as c:
+        c.subject = caller_subject({b"x-api-key": headers["X-API-Key"].encode()})
+        yield c
+
+
+@pytest_asyncio.fixture
+async def anon_client(counter):
     transport = ASGITransport(app=_build_app(counter), raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
@@ -148,7 +173,8 @@ async def client(counter):
 async def down_client(counter):
     app = _build_app(counter, redis_factory=_down_redis)
     transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+    async with AsyncClient(transport=transport, base_url="http://test",
+                           headers=_caller()) as c:
         yield c
 
 
@@ -200,11 +226,73 @@ async def test_same_key_on_another_path_is_another_record(client, counter):
 
 async def test_stored_4xx_is_replayed(client, counter):
     key = _key()
+    a = await client.post("/api/v1/conflict", headers={HEADER: key})
+    b = await client.post("/api/v1/conflict", headers={HEADER: key})
+    assert a.status_code == b.status_code == 409
+    assert b.headers[REPLAYED] == "true" and counter.calls == 1
+    assert b.json()["detail"] == "already there"
+
+
+async def test_404_is_not_stored(client, counter):
+    key = _key()
     a = await client.post("/api/v1/missing", headers={HEADER: key})
     b = await client.post("/api/v1/missing", headers={HEADER: key})
     assert a.status_code == b.status_code == 404
-    assert b.headers[REPLAYED] == "true" and counter.calls == 1
-    assert b.json()["detail"] == "no such thing"
+    assert REPLAYED not in b.headers and counter.calls == 2
+    assert not await _redis().exists(storage_key(client.subject, "POST",
+                                                 "/api/v1/missing", key))
+
+
+@pytest.mark.parametrize("method,path", [
+    ("POST", "/api/v1/no-such-route"),     # 404: no route matches
+    ("PATCH", "/api/v1/conflict"),         # 405: route exists, method doesn't
+])
+async def test_unmatched_routes_store_nothing(client, counter, method, path):
+    key = _key()
+    r = await client.request(method, path, json={}, headers={HEADER: key})
+    assert r.status_code in (404, 405)
+    assert not await _redis().exists(storage_key(client.subject, method, path, key))
+    assert counter.calls == 0
+
+
+async def test_anonymous_callers_store_nothing(anon_client, counter):
+    key = _key()
+    a = await anon_client.post("/api/v1/things", json={"a": 1}, headers={HEADER: key})
+    b = await anon_client.post("/api/v1/things", json={"a": 1}, headers={HEADER: key})
+    assert a.status_code == b.status_code == 201
+    assert REPLAYED not in b.headers and counter.calls == 2
+    assert not await _redis().exists(storage_key("anon", "POST", "/api/v1/things", key))
+    # The header is ignored outright: even a malformed key is not checked.
+    c = await anon_client.post("/api/v1/things", json={}, headers={HEADER: "x" * 300})
+    assert c.status_code == 201 and counter.calls == 3
+
+
+async def test_new_keys_per_caller_per_hour_are_capped(client, counter, monkeypatch):
+    monkeypatch.setattr(idempotency, "MAX_NEW_RECORDS_PER_HOUR", 2)
+    for _ in range(2):
+        r = await client.post("/api/v1/things", json={}, headers={HEADER: _key()})
+        assert r.status_code == 201
+    key = _key()
+    r = await client.post("/api/v1/things", json={}, headers={HEADER: key})
+    _assert_problem(r, 429, "rate_limited")
+    assert 0 < int(r.headers["retry-after"]) <= 3600
+    assert counter.calls == 2
+    assert not await _redis().exists(storage_key(client.subject, "POST",
+                                                 "/api/v1/things", key))
+    # A repeat of an already stored key still replays, and unkeyed writes still run.
+    r = await client.post("/api/v1/things", json={})
+    assert r.status_code == 201 and counter.calls == 3
+
+
+async def test_daily_byte_budget_stops_storing(client, counter, monkeypatch):
+    monkeypatch.setattr(idempotency, "MAX_STORED_BYTES_PER_DAY", 10)
+    key = _key()
+    a = await client.post("/api/v1/things", json={"a": 1}, headers={HEADER: key})
+    b = await client.post("/api/v1/things", json={"a": 1}, headers={HEADER: key})
+    assert a.status_code == b.status_code == 201
+    assert REPLAYED not in b.headers and counter.calls == 2
+    assert not await _redis().exists(storage_key(client.subject, "POST",
+                                                 "/api/v1/things", key))
 
 
 # --- misuse ----------------------------------------------------------------------
@@ -372,7 +460,7 @@ async def test_redis_down_without_key_works_as_today(down_client, counter):
 
 async def test_record_ttl_and_in_flight_ttl(client, counter):
     key = _key()
-    rkey = storage_key("anon", "POST", "/api/v1/things", key)
+    rkey = storage_key(client.subject, "POST", "/api/v1/things", key)
     redis = _redis()
     counter.gate = asyncio.Event()
     task = asyncio.create_task(client.post("/api/v1/things", json={}, headers={HEADER: key}))
@@ -571,7 +659,7 @@ async def test_answer_with_a_secret_is_not_stored(client, counter):
     b = await client.post("/api/v1/leaky", headers={HEADER: key})
     assert a.status_code == b.status_code == 200
     assert REPLAYED not in b.headers and counter.calls == 2
-    rkey = storage_key("anon", "POST", "/api/v1/leaky", key)
+    rkey = storage_key(client.subject, "POST", "/api/v1/leaky", key)
     assert not await _redis().exists(rkey)
 
 

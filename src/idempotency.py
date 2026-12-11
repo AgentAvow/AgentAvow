@@ -10,9 +10,14 @@ The header is optional everywhere. A request without it runs exactly as before, 
 Redis outage never touches it. See docs/adr/0007-idempotency-key.md.
 
 - Scope: the key is stored per (key, method, path, caller). The caller is the API key
-  (hashed), the JWT subject or ``anon``, so two accounts that pick the same key never
-  see each other's responses. A request whose bearer token is not a valid access
-  token runs as if it sent no key.
+  (hashed) or the JWT subject, so two accounts that pick the same key never see each
+  other's responses. A request without a credential (anonymous) or whose bearer
+  token is not a valid access token runs as if it sent no key: nothing is checked or
+  stored, so an anonymous caller can't fill the store.
+- Budget per caller: at most ``MAX_NEW_RECORDS_PER_HOUR`` new keys an hour (past it,
+  a keyed request answers 429 ``rate_limited`` and does not run), and at most
+  ``MAX_STORED_BYTES_PER_DAY`` of stored answers a day (past it, an answer goes out
+  but is not stored, like an oversized one).
 - Before anything stored is answered (replay, 409, 422) to a caller with a
   credential, the credential passes the check a protected route runs
   (``get_current_entity``): a logged-out token or a revoked key gets its 401.
@@ -26,7 +31,8 @@ Redis outage never touches it. See docs/adr/0007-idempotency-key.md.
   ``idempotency_key_invalid``.
 - Redis unreachable and the request sent a key: 503 ``idempotency_unavailable`` with
   ``Retry-After``. The write does not run unguarded.
-- Not stored, so a retry runs again: 5xx, 401, 408, 425 and 429 answers, an unhandled
+- Not stored, so a retry runs again: 5xx, 401, 404, 405, 408, 425 and 429 answers
+  (404 and 405 also cover a path no route matches), an unhandled
   exception, a streamed (``text/event-stream``) answer and a body over
   ``MAX_STORED_BODY_BYTES``.
 
@@ -134,7 +140,14 @@ IN_USE_RETRY_AFTER = "1"
 UNAVAILABLE_RETRY_AFTER = "5"
 
 # Answers that are not stored: the retry runs the write again.
-_NOT_STORED_STATUSES = frozenset({401, 408, 425, 429})
+# 404 and 405 also cover paths no route matches, which would otherwise let a caller
+# store a record per made-up path.
+_NOT_STORED_STATUSES = frozenset({401, 404, 405, 408, 425, 429})
+
+# Per-caller budget on the store (the security Redis is small and never evicts).
+MAX_NEW_RECORDS_PER_HOUR = 120
+MAX_STORED_BYTES_PER_DAY = 4 * 1024 * 1024
+_QUOTA = "quota:"
 # Response headers a replay repeats. Everything else (cookies, rate-limit counters,
 # request and trace ids) belongs to the request that produced it.
 _REPLAYED_HEADERS = frozenset({
@@ -152,6 +165,14 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
   return redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
 end
 return nil
+"""
+# Add ARGV[1] to a counter and give it a TTL of ARGV[2] when it has none, atomically.
+_COUNT_LUA = """
+local n = redis.call('INCRBY', KEYS[1], tonumber(ARGV[1]))
+if redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+return n
 """
 _RELEASE_LUA = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -207,6 +228,10 @@ def _sha256(*parts: bytes) -> str:
         digest.update(len(part).to_bytes(8, "big"))
         digest.update(part)
     return digest.hexdigest()
+
+
+def _quota_key(kind: str, subject: str, window: int) -> str:
+    return f"{_KEY_PREFIX}{_QUOTA}{kind}:{_sha256(subject.encode())[:32]}:{window}"
 
 
 def caller_subject(headers: dict[bytes, bytes]) -> str:
@@ -306,6 +331,14 @@ class IdempotencyMiddleware:
             await self.app(scope, receive, send)
             return
 
+        subject = caller_subject(dict(scope.get("headers") or []))
+        if subject in ("anon", INVALID_CREDENTIAL):
+            # Anonymous: the header is ignored and nothing is stored, so no one without
+            # an account can fill the store. An expired or unknown token: the route
+            # answers it (a 401 where auth is required) as it would without the key.
+            await self.app(scope, receive, send)
+            return
+
         if len(values) > 1:
             await self._problem(scope, receive, send, 400, "idempotency_key_invalid",
                                 "Send one Idempotency-Key header, not several.")
@@ -319,13 +352,6 @@ class IdempotencyMiddleware:
                 scope, receive, send, 400, "idempotency_key_invalid",
                 f"Idempotency-Key must be 1 to {MAX_KEY_LENGTH} printable ASCII characters.",
             )
-            return
-
-        subject = caller_subject(dict(scope.get("headers") or []))
-        if subject == INVALID_CREDENTIAL:
-            # An expired or unknown token: the route answers it (a 401 where auth is
-            # required) exactly as it would without the key. Nothing is stored.
-            await self.app(scope, receive, send)
             return
 
         body, disconnected = await _read_body(receive)
@@ -352,14 +378,34 @@ class IdempotencyMiddleware:
         if not acquired:
             # Nothing from the store goes out before the credential passes the check
             # the route runs: a logged-out token or a revoked key gets its 401.
-            if subject != "anon" and not await self._credential_ok(
-                scope, replay_receive, send,
-            ):
+            if not await self._credential_ok(scope, replay_receive, send):
                 return
             await self._answer_existing(scope, replay_receive, send, existing, fingerprint)
             return
 
-        await self._run_and_store(scope, replay_receive, send, rkey, marker, fingerprint)
+        try:
+            within = await self._charge(subject, "n", 1, 3600) <= MAX_NEW_RECORDS_PER_HOUR
+        except StoreUnavailableError:
+            await self._release(rkey, marker)
+            await self._problem(
+                scope, replay_receive, send, 503, "idempotency_unavailable",
+                "The Idempotency-Key store is unavailable, so this write was not run. "
+                "Retry later, or send the request without the key.",
+                {"Retry-After": UNAVAILABLE_RETRY_AFTER},
+            )
+            return
+        if not within:
+            await self._release(rkey, marker)
+            await self._problem(
+                scope, replay_receive, send, 429, "rate_limited",
+                f"More than {MAX_NEW_RECORDS_PER_HOUR} new Idempotency-Key values this "
+                "hour. Retry later, or send the request without the key.",
+                {"Retry-After": str(3600 - int(time.time()) % 3600)},
+            )
+            return
+
+        await self._run_and_store(scope, replay_receive, send, rkey, marker, fingerprint,
+                                  subject)
 
     # -- Redis ------------------------------------------------------------------------
 
@@ -383,8 +429,25 @@ class IdempotencyMiddleware:
             # It expired between SET and GET: try to take it again.
         raise StoreUnavailableError("could not take or read the key")
 
-    async def _finish(self, rkey: str, marker: str, record: dict) -> None:
+    async def _charge(self, subject: str, kind: str, amount: int, window: int) -> int:
+        """Add ``amount`` to the caller's ``kind`` counter for the current window."""
+        qkey = _quota_key(kind, subject, int(time.time()) // window)
+        return int(await self._redis_call(
+            lambda r: r.eval(_COUNT_LUA, 1, qkey, amount, window + 60),
+        ))
+
+    async def _finish(self, rkey: str, marker: str, record: dict, subject: str) -> bool:
+        """Store the answer. False when it was not stored (over the caller's daily
+        byte budget, or Redis failed); the caller then frees the key."""
         value = _DONE + json.dumps(record, separators=(",", ":"))
+        try:
+            used = await self._charge(subject, "b", len(value), 86400)
+        except StoreUnavailableError:
+            logger.warning("idempotency: could not store the response", exc_info=True)
+            return False
+        if used > MAX_STORED_BYTES_PER_DAY:
+            logger.warning("idempotency: caller over the daily store budget, not stored")
+            return False
         try:
             await self._redis_call(
                 lambda r: r.eval(_FINISH_LUA, 1, rkey, marker, value, RECORD_TTL_SECONDS),
@@ -392,6 +455,8 @@ class IdempotencyMiddleware:
         except StoreUnavailableError:
             # The write ran; only the replay is lost. The in-flight marker expires.
             logger.warning("idempotency: could not store the response", exc_info=True)
+            return False
+        return True
 
     async def _release(self, rkey: str, marker: str) -> None:
         try:
@@ -456,7 +521,7 @@ class IdempotencyMiddleware:
         await response(scope, receive, send)
 
     async def _run_and_store(self, scope, receive, send, rkey: str, marker: str,
-                             fingerprint: str) -> None:
+                             fingerprint: str, subject: str) -> None:
         state: dict[str, Any] = {"mode": None, "start": None, "chunks": [], "size": 0,
                                  "stored": False}
 
@@ -504,7 +569,7 @@ class IdempotencyMiddleware:
                 await send(start)
                 await send({"type": "http.response.body", "body": body, "more_body": False})
                 return
-            await self._finish(rkey, marker, {
+            state["stored"] = await self._finish(rkey, marker, {
                 "fp": fingerprint,
                 "status": start["status"],
                 "headers": [
@@ -514,8 +579,7 @@ class IdempotencyMiddleware:
                 ],
                 "body": base64.b64encode(body).decode("ascii"),
                 "stored_at": int(time.time()),
-            })
-            state["stored"] = True
+            }, subject)
             await send(start)
             await send({"type": "http.response.body", "body": body, "more_body": False})
 
@@ -573,7 +637,9 @@ OPENAPI_PARAMETER: dict[str, Any] = {
         "retry safe: a repeat with the same key and request gets the first answer "
         f"again, with `{REPLAYED_HEADER}: true`, for 24 hours. The same key with a "
         "different request answers 422, and a repeat while the first still runs "
-        "answers 409 with Retry-After. See docs/adr/0007-idempotency-key.md."
+        "answers 409 with Retry-After. Honoured for callers with an API key or "
+        "access token; an anonymous request ignores it. See "
+        "docs/adr/0007-idempotency-key.md."
     ),
     "schema": {"type": "string", "minLength": 1, "maxLength": MAX_KEY_LENGTH},
 }

@@ -8,7 +8,8 @@ Two clients:
 - ``get_security_redis()``: security state whose eviction would reset a limit or
   reopen a used link: request rate limits (``rl:*``), sign-in code records and the
   per-address wrong-code counter, idempotency records, the watch-email unsubscribe
-  marks, the email send counter and the ERC-8004 background budget. In prod it is
+  marks, the email send counter, the ERC-8004 background budget and the global
+  propagation freeze (no TTL, so an eviction would silently lift it). In prod it is
   its own Redis with ``noeviction`` (docker-compose.prod.yml ``redis-security``).
   ``SECURITY_REDIS_URL`` empty (dev, staging, tests) means the same server as
   ``REDIS_URL``.
@@ -16,7 +17,9 @@ Two clients:
 Failure behaviour is unchanged by the split and stays with each caller: rate
 limits and the email send counter fall back to in-memory counting (fail open to a
 per-worker count); sign-in codes, watch-email confirms and the ERC-8004 background
-budget fail closed; idempotency answers 503 to a request that sent a key and never
+budget fail closed; the propagation freeze fails open with an error log (failing
+closed would stop feed and crosslink writes on every Redis blip); idempotency
+answers 503 to a request that sent a key and never
 touches Redis for one that didn't (ADR 0007). When the noeviction Redis is full its
 writes fail, and the same fallbacks apply.
 """
@@ -89,6 +92,22 @@ async def memory_stats(client: aioredis.Redis) -> dict:
         "maxmemory_policy": str(mem.get("maxmemory_policy", "")),
         "evicted_keys": int(stats.get("evicted_keys", 0)),
     }
+
+
+# INCR, and set the TTL when the key has none, in one step (an INCR whose EXPIRE never
+# ran would leave a counter that never resets).
+_INCR_TTL_LUA = """
+local n = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+return n
+"""
+
+
+async def incr_with_ttl(client: aioredis.Redis, key: str, ttl_seconds: int) -> int:
+    """Atomically increment ``key`` and give it ``ttl_seconds`` if it has no TTL."""
+    return int(await client.eval(_INCR_TTL_LUA, 1, key, ttl_seconds))
 
 
 # Last evicted_keys seen on the main Redis by this process (check_eviction).
