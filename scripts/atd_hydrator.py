@@ -13,7 +13,7 @@ Targets the shapes that landed in agent-trust-discovery:
 
 The attestation rides `provenance.evidence` so a consumer re-derives the verdict
 offline (RFC 8785 JCS + Ed25519 against the public JWKS) rather than trusting the
-score. Live scan attestations are now JCS-canonical, so this is recomputable.
+score. Live scan attestations are JCS-canonical, so the signature verifies offline.
 
 Usage:
   python scripts/atd_hydrator.py <owner>/<repo>              # dry-run: print the observation
@@ -50,17 +50,36 @@ SUBJECT_CLASS = "tool"  # scores the tool / MCP server, not the agent that mount
 CONFIG_ENTRY = {"id": SIGNAL_ID, "dimension": DIMENSION, "threshold": 70, "subject": SUBJECT_CLASS}
 
 
+
+_SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+MAX_RISK_CODES = 16  # ATD scorecontainer rejects more than 16 riskCodes (maxRiskCodes)
+
+
+def _risk_codes(items: list) -> list:
+    """Risk codes worst-first (worst severity, then most findings, then name), at most
+    MAX_RISK_CODES; SAFETY_OTHER sorts last. The full findings stay in the signed report."""
+    best: dict = {}
+    for it in items:
+        code = _CATEGORY_TO_RISK.get(it.get("category"), "SAFETY_OTHER")
+        rank = _SEVERITY_RANK.get(str(it.get("severity", "")).lower(), 5)
+        worst, n = best.get(code, (9, 0))
+        best[code] = (min(worst, rank), n + 1)
+    ordered = sorted(best, key=lambda c: (c == "SAFETY_OTHER", best[c][0], -best[c][1], c))
+    return ordered[:MAX_RISK_CODES]
+
+
 def to_observation(scan: dict) -> dict:
     score = scan.get("trust_score")
     if not isinstance(score, int):
         raise ValueError(f"scan trust_score must be an int for the #15 container, got {score!r}")
     findings = scan.get("findings") or {}
     items = findings.get("items") or []
-    risk_codes = sorted({_CATEGORY_TO_RISK.get(it.get("category"), "SAFETY_OTHER") for it in items})
+    risk_codes = _risk_codes(items)
     tier = scan.get("trust_tier") or scan.get("tier")
-    grade = scan.get("grade")
+    decision = {"safe": "Safe to connect", "review": "Review before you connect",
+                "do_not_connect": "Do not connect"}.get(scan.get("decision"))
     total = findings.get("total", len(items))
-    tier_str = f"{tier}" + (f", grade {grade}" if grade else "")
+    tier_str = f"{tier}" + (f", answer: {decision}" if decision else "")
     explanation = (
         f"AgentAvow static-analysis safety score {score}/100 ({tier_str}). "
         f"{total} findings ({findings.get('critical', 0)} critical, {findings.get('high', 0)} high) "
@@ -83,7 +102,10 @@ def to_observation(scan: dict) -> dict:
                 "jws": scan.get("jws"),
                 "kid": scan.get("key_id"),
                 "jwks_url": scan.get("jwks_url", "https://agentgraph.co/.well-known/jwks.json"),
-                "recomputable": True,  # JCS-canonical payload; verifier re-derives offline
+                # The signature verifies offline. Re-running the scan would also need the scanner and
+                # scoring-rule versions, which the signed verdict does not pin yet.
+                "recomputable": False,
+                "verifiable_offline": True,  # Ed25519/JWS over the JCS-canonical verdict, public JWKS
             },
         },
     }
