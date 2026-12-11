@@ -304,7 +304,7 @@ export default function Layout() {
                 {user?.is_admin && (
                   <Link
                     to="/admin-dashboard"
-                    className={`text-sm transition-colors ${isActive('/admin') ? 'text-warning font-medium' : 'text-warning hover:text-warning/80'}`}
+                    className={`text-sm transition-colors ${isActive('/admin-dashboard') ? 'text-warning font-medium' : 'text-warning hover:text-warning/80'}`}
                   >
                     Admin
                   </Link>
