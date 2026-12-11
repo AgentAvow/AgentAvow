@@ -222,9 +222,10 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   something else, and a different folder that happens to be named AgentAvow, such as
   a checkout of this repo or the plugin's own install folder. Since 0.1.61 a `~`
   inside a folder name (like macOS iCloud's `com~apple~CloudDocs`) no longer counts
-  as your home folder. Since 0.1.63 the plugin's own slash commands
-  (`/agentavow:quiet` and the like, written as a word of their own) no longer count as
-  a path to the folder, so a script or note that mentions them doesn't ask.
+  as your home folder. The plugin's own slash commands written inside a shell command
+  (in a script or note Claude writes through the shell) can still ask, because a shell
+  can turn that text into a path; the slash command itself, typed in Claude Code,
+  never asks.
 
 Settings, all optional, read from the environment and never sent anywhere:
 

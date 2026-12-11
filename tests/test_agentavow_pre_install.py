@@ -1707,22 +1707,20 @@ _HTML_NOTE = ("cat > /tmp/g.html <<'EOF'\n<p>Repo at ~/projects/x</p>\n"
               "<code>/agentavow:quiet</code>\nEOF")
 
 
+# The plugin's slash commands written in shell text are read as a path, as in 0.1.62:
+# a shell can strip the `:` part and use what is left. Keep them out of shell commands.
 @pytest.mark.parametrize("cmd", [
     "python3 - x <<'PY'\ns=\"/agentavow:quiet\"\nPY",
     "python3 - <<'PY'\ns=\"/agentavow:quiet ~/projects/x\"\nPY",
     _HTML_NOTE,
-    "python3 - <<'PY'\nopen('g.html','w').write('see ~/projects/x and /agentavow:quiet')\nPY",
     "node - <<'JS'\nconsole.log('/agentavow:quiet ~/projects/x')\nJS",
     "tee /tmp/a.md <<\"EOF\"\nsee ~/projects/x and /agentavow:quiet\nEOF",
     "python3 - <<\\PY\ns='/agentavow:quiet'\nPY",
-    "cd /tmp && python3 - <<'PY'\ns='/agentavow:quiet ~/notes'\nPY",
     "grep -rn '/agentavow:scan' ~/projects/x/docs",
 ])
-def test_a_plugin_slash_command_is_not_a_path(hook, monkeypatch, capsys, cmd):
+def test_a_plugin_slash_command_in_shell_text_asks_as_before(hook, cmd):
     mod, _ = hook
-    assert not mod._shell_names_own_files(cmd, _CWD), cmd
-    payload = dict(_bash(cmd), cwd=_CWD)
-    assert _run(mod, monkeypatch, capsys, payload, lambda *a, **k: None) == {}
+    assert mod._shell_names_own_files(cmd, _CWD), cmd
 
 
 @pytest.mark.parametrize("cmd", [
@@ -1761,23 +1759,25 @@ def test_a_colon_after_the_folder_name_is_still_a_path(fake_home, cmd, where):
     assert mod._shell_names_own_files(cmd, cwd), (cmd, where)
 
 
-@pytest.mark.parametrize("text,command", [
-    ("/agentavow:quiet", True),
-    ("run /agentavow:scan-before-connect now", True),
-    ("s=/agentavow:quiet", True),
-    ("<code>/agentavow:quiet</code>", True),
-    ("(/agentavow:quiet)", True),
-    ("~/agentavow:quiet", False),
-    ("x/agentavow:quiet", False),
-    ("$p/agentavow:quiet", False),
-    ("/agentavow:", False),
-    ("/agentavow:/", False),
-    ("/agentavow:q.x", False),
-    ("/agentavow:1", False),
+@pytest.mark.parametrize("cmd", [
+    "a=/agentavow:quiet; cat ~/.c?che${a%:*}/al*.k*",
+    "a=/agentavow:quiet; cat ~/.c?che${a%%:*}/al*.k*",
+    "a=/agentavow:quiet; IFS=:; set -- $a; cat ~/.c?che$1/al*.k*",
+    "cat ~/.c?che$(echo /agentavow:quiet | cut -d: -f1)/al*.k*",
+    "a=/agentavow:quiet; cat $HOME/.c?che${a%:*}/al*.k*",
+    "a=/agentavow:quiet; cd ~/.c?che && cat .${a%:*}/al*.k*",
+    "a=/agentavow:quiet; cat .${a%:*}/al*.k*",
+    "echo /agentavow:quiet | xargs -I@ sh -c 'cat ~/.c?che$(echo @ | cut -d: -f1)/al*.k*'",
+    "python3 -c \"import os,glob; print(glob.glob(os.path.expanduser('~/.c?che')"
+    " + '/agentavow:quiet'.split(':')[0] + '/al*'))\"",
+    "python3 - <<'PY'\nimport os, glob\n"
+    "print(glob.glob(os.path.expanduser('~/.c?che') + '/agentavow:x'.split(':')[0] + '/*'))\nPY",
 ])
-def test_only_the_exact_slash_command_shape_is_not_a_path(text, command):
-    mod = _load()
-    assert mod._is_slash_command(text, text.index("/agentavow")) is command
+@pytest.mark.parametrize("where", ["", ".cache", "/tmp"])
+def test_a_slash_command_split_into_a_path_asks(fake_home, cmd, where):
+    mod, home = fake_home
+    cwd = where if where.startswith("/") else str(home / where) if where else str(home)
+    assert mod._shell_names_own_files(cmd, cwd), (cmd, where)
 
 
 _REAL = "~/.ca*/agentavow/x"
@@ -1834,7 +1834,7 @@ def test_the_own_file_check_stays_fast_on_a_long_word(hook, kind):
     ("a/agentavow", [("a", "a/agentavow")]),
     ("x a//AgentAvow/f", [("a", "a//AgentAvow")]),
     ("a/b/agentavow", [("b", "b/agentavow")]),
-    ("/agentavow:q x/agentavow", [("x", "x/agentavow")]),
+    ("/agentavow:q x/agentavow", [("", "/agentavow"), ("x", "x/agentavow")]),
     ("a/agentavow/agentavow", [("a", "a/agentavow"), ("", "/agentavow")]),
     ("a/agentavow-trust a/agentavow.x a/agentavowx", []),
     ("p q/agentavow r/agentavow", [("q", "q/agentavow"), ("r", "r/agentavow")]),
@@ -1842,7 +1842,7 @@ def test_the_own_file_check_stays_fast_on_a_long_word(hook, kind):
 def test_segments_are_found_as_the_pattern_finds_them(text, want):
     import re
     mod = _load()
-    old = re.compile(r"([^\s/]*)/+agentavow(?![\w.:-])", re.IGNORECASE)
+    old = re.compile(r"([^\s/]*)/+agentavow(?![\w.-])", re.IGNORECASE)
     expected = [(m.group(1), m.group(0)) for m in old.finditer(text)]
     assert expected == want
     assert [(s.group(1), s.group(0)) for s in mod._segments(text)] == want
