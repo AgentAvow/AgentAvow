@@ -117,6 +117,8 @@ SECRET_ROUTES: tuple[tuple[str, str], ...] = (
     ("/api/v1/sandbox/token", "returns a sandbox bearer token"),
     ("/api/v1/account/email-change/confirm",
      "returns new session tokens (access_token, refresh_token)"),
+    ("/api/v1/account/email-change/undo",
+     "returns new session tokens (access_token, refresh_token)"),
     (f"/api/v1/marketplace/{_SEG}/purchase", "returns a Stripe client_secret"),
     (f"/api/v1/marketplace/purchases/{_SEG}/confirm", "returns a Stripe client_secret"),
     (f"/api/v1/marketplace/purchases/{_SEG}/cancel", "returns a Stripe client_secret"),

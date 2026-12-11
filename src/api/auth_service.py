@@ -72,12 +72,24 @@ def verify_password(plain: str, hashed: str) -> bool:
     return matched and not too_long
 
 
+def sign_in_now() -> int:
+    """The ``auth_time`` for a token minted by a real sign-in (an emailed link or code,
+    Google, GitHub, SSO): now, in Unix seconds."""
+    return int(datetime.now(timezone.utc).timestamp())
+
+
 def create_access_token(
     entity_id: uuid.UUID, entity_type: str, *, token_version: int = 0,
+    auth_time: int | None = None,
 ) -> str:
     """``token_version`` is the account's ``Entity.token_version`` at issue time (the
     ``tv`` claim): the token is refused once it no longer matches. Pass it at every
-    issue site; a forgotten one fails closed after the account's first bump."""
+    issue site; a forgotten one fails closed after the account's first bump.
+
+    ``auth_time``: when the person last really signed in (``sign_in_now()`` at a
+    sign-in; /auth/refresh copies it from the refresh token and never renews it).
+    Sensitive routes (changing the email) ask for a recent one; a token without it
+    counts as an old sign-in."""
     expire = datetime.now(timezone.utc) + timedelta(
         minutes=settings.jwt_access_token_expire_minutes
     )
@@ -90,10 +102,21 @@ def create_access_token(
         "jti": secrets.token_urlsafe(16),
         "tv": int(token_version or 0),
     }
+    if auth_time is not None:
+        payload["auth_time"] = int(auth_time)
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_refresh_token(entity_id: uuid.UUID, *, token_version: int = 0) -> str:
+def auth_time_of(payload: dict | None) -> int | None:
+    """A decoded token's ``auth_time``, or None when it has none (or a bad one)."""
+    raw = (payload or {}).get("auth_time")
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw
+
+
+def create_refresh_token(entity_id: uuid.UUID, *, token_version: int = 0,
+                         auth_time: int | None = None) -> str:
     expire = datetime.now(timezone.utc) + timedelta(days=settings.jwt_refresh_token_expire_days)
     payload = {
         "sub": str(entity_id),
@@ -103,6 +126,8 @@ def create_refresh_token(entity_id: uuid.UUID, *, token_version: int = 0) -> str
         "jti": secrets.token_urlsafe(16),
         "tv": int(token_version or 0),
     }
+    if auth_time is not None:
+        payload["auth_time"] = int(auth_time)
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 

@@ -6584,21 +6584,6 @@
         "title": "EditPostRequest",
         "type": "object"
       },
-      "EmailChangeConfirm": {
-        "properties": {
-          "token": {
-            "maxLength": 2048,
-            "minLength": 1,
-            "title": "Token",
-            "type": "string"
-          }
-        },
-        "required": [
-          "token"
-        ],
-        "title": "EmailChangeConfirm",
-        "type": "object"
-      },
       "EmailChangeDone": {
         "properties": {
           "access_token": {
@@ -6632,6 +6617,24 @@
         "title": "EmailChangeDone",
         "type": "object"
       },
+      "EmailChangePreview": {
+        "properties": {
+          "current": {
+            "title": "Current",
+            "type": "string"
+          },
+          "new": {
+            "title": "New",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current",
+          "new"
+        ],
+        "title": "EmailChangePreview",
+        "type": "object"
+      },
       "EmailChangeRequest": {
         "properties": {
           "email": {
@@ -6658,6 +6661,21 @@
           "message"
         ],
         "title": "EmailChangeSent",
+        "type": "object"
+      },
+      "EmailChangeToken": {
+        "properties": {
+          "token": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "EmailChangeToken",
         "type": "object"
       },
       "EmailCodeRequest": {
@@ -22758,7 +22776,7 @@
     },
     "/api/v1/account/email-change": {
       "post": {
-        "description": "Email a one-time link to the new address; the change happens when it's clicked.\nThe same answer whether or not the address can be used (no account enumeration).",
+        "description": "Email a one-time link to the new address; the change happens when it's\nconfirmed. The same answer whether or not the address can be used (no account\nenumeration).",
         "operationId": "request_email_change_api_v1_account_email_change_post",
         "parameters": [
           {
@@ -22814,7 +22832,7 @@
             "description": "That's already the account's email"
           },
           "403": {
-            "description": "Not a person's account, or an API key"
+            "description": "Not a person's account, an API key, or the sign-in is too old (header X-Reauth-Required: true)"
           },
           "422": {
             "content": {
@@ -22843,13 +22861,31 @@
     },
     "/api/v1/account/email-change/confirm": {
       "post": {
-        "description": "Use an email-change link (the button on /settings/email): moves the account to\nthe new address, ends every other session and signs this browser in. Works once.",
+        "description": "Use an email-change link (the button on /settings/email), signed in to the\naccount that asked: moves the account to the new address, ends every other session\nand keeps this one. Works once.",
         "operationId": "confirm_email_change_api_v1_account_email_change_confirm_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmailChangeConfirm"
+                "$ref": "#/components/schemas/EmailChangeToken"
               }
             }
           },
@@ -22869,6 +22905,12 @@
           "400": {
             "description": "The link is damaged, expired, used or can't be used any more"
           },
+          "401": {
+            "description": "Not signed in"
+          },
+          "403": {
+            "description": "Signed in to another account than the one that asked, or an API key"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -22880,7 +22922,115 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Confirm Email Change",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/email-change/preview": {
+      "post": {
+        "description": "Which account a change link is for and where it moves it (both masked), shown on\n/settings/email before the button. Doesn't use the link up.",
+        "operationId": "preview_email_change_api_v1_account_email_change_preview_post",
+        "parameters": [
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailChangeToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailChangePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged or expired"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Email Change",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/email-change/undo": {
+      "post": {
+        "description": "The undo link in the notice to the old address (the button on\n/settings/email/undo): moves the email back, ends every session, drops a Google or\nGitHub link and revokes API keys added since the change, and signs this browser in.\nNo session needed. Works once.",
+        "operationId": "undo_email_change_api_v1_account_email_change_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailChangeToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailChangeDone"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged, expired or used, or the old address now has another account"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Undo Email Change",
         "tags": [
           "account"
         ]

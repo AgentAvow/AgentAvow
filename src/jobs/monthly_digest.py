@@ -864,10 +864,21 @@ async def digest_recipients(db: AsyncSession, now: datetime | None = None) -> li
             (Entity.suspended_until.is_(None)) | (Entity.suspended_until <= now),
         ).order_by(Entity.created_at, Entity.id)
     )).all()
+    # An account that already got this month's digest at another address (it changed
+    # its email since) isn't sent it again at the new one.
+    sent_at: dict[uuid.UUID, set[str]] = {}
+    for eid, h in (await db.execute(
+            select(DigestSend.entity_id, DigestSend.recipient_hash).where(
+                DigestSend.period == period_for(now), DigestSend.entity_id.isnot(None),
+                DigestSend.status == "sent"))).all():
+        sent_at.setdefault(eid, set()).add(h)
     for eid, email in accounts:
         addr = (email or "").strip().lower()
+        h = recipient_hash(addr) if addr else ""
+        if eid in sent_at and h not in sent_at[eid]:
+            continue
         if addr and addr not in out:
-            out[addr] = Recipient(addr, recipient_hash(addr), True, entity_id=eid)
+            out[addr] = Recipient(addr, h, True, entity_id=eid)
     # An address that has an account is the account's to decide: a footer sign-up or
     # email watch with the same address never sends past it (an account that is off,
     # deactivated, suspended or not a person's).

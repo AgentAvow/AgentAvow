@@ -1,7 +1,9 @@
-"""Changing an account's email by link (src/api/email_change_router.py): the link goes
-to the new address and the change happens only when it is used; the same answer
-whether or not the address is free; sessions end; the old address gets one notice;
-limits per account and per IP; Google/GitHub keep finding the account by provider id."""
+"""Changing an account's email by link (src/api/email_change_router.py): asking needs a
+recent sign-in; the link goes to the new address and the change happens only when it
+is confirmed by a session of the account that asked; the same answer whether or not
+the address is free; sessions end; the old address gets one notice with an undo link;
+limits per account, per IP and per new address; Google/GitHub keep finding the account
+by provider id; the old address gets no more mail."""
 from __future__ import annotations
 
 import time
@@ -16,14 +18,32 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from src import sign_in_links as links
-from src.api.auth_service import create_access_token, decode_token
+from src.api.auth_service import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    sign_in_now,
+)
 from src.config import settings
 from src.database import get_db
 from src.main import app
-from src.models import AuditLog, EmailWatch, Entity, EntityType, ToolWatch
+from src.models import (
+    APIKey,
+    AuditLog,
+    DigestSend,
+    DigestSubscriber,
+    EmailWatch,
+    Entity,
+    EntityType,
+    PasswordResetToken,
+    ToolWatch,
+)
 
 ASK = "/api/v1/account/email-change"
 CONFIRM = "/api/v1/account/email-change/confirm"
+PREVIEW = "/api/v1/account/email-change/preview"
+UNDO = "/api/v1/account/email-change/undo"
+REFRESH = "/api/v1/auth/refresh"
 ME = "/api/v1/auth/me"
 GENERIC = "We sent a link to the new address. Your email changes when you click it."
 
@@ -61,16 +81,23 @@ async def _person(db, email, *, verified=True, sso=None,
     return e
 
 
-def _auth(e: Entity) -> dict:
-    tok = create_access_token(e.id, e.type.value, token_version=e.token_version or 0)
+def _auth(e: Entity, *, signed_in_ago: int | None = 0) -> dict:
+    """A session of ``e``; ``signed_in_ago`` seconds since its sign-in (None: a token
+    without auth_time)."""
+    at = None if signed_in_ago is None else sign_in_now() - signed_in_ago
+    tok = create_access_token(e.id, e.type.value, token_version=e.token_version or 0,
+                              auth_time=at)
     return {"Authorization": f"Bearer {tok}"}
 
 
-def _token_from(body: str) -> str:
-    marker = "/settings/email#token="
+def _token_from(body: str, marker: str = "/settings/email#token=") -> str:
     start = body.index(marker) + len(marker)
     end = body.index('"', start)
     return unquote(body[start:end].replace("&amp;", "&"))
+
+
+async def _confirm(client, e, tok):
+    return await client.post(CONFIRM, json={"token": tok}, headers=_auth(e))
 
 
 async def _ask(client, e, email, status=202):
@@ -110,12 +137,15 @@ async def test_change_happens_only_on_click(client, sent, db):
     assert to == new
     assert subject == "Confirm your new AgentAvow email"
     assert "Confirm new email" in body and new not in body and old not in body
+    # It names the account that asked, masked.
+    assert f"Someone signed in as {old[0]}•••@example.com" in body
+    assert "Only confirm if that&#x27;s you" in body
     assert sent.await_args.kwargs.get("private") is True
     # Nothing changed yet.
     await db.refresh(e)
     assert e.email == old
 
-    r = await client.post(CONFIRM, json={"token": _token_from(body)})
+    r = await _confirm(client, e, _token_from(body))
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["email"] == new
@@ -133,6 +163,11 @@ async def test_change_happens_only_on_click(client, sent, db):
     assert subject == "Your AgentAvow email was changed"
     assert new[0] + "•••@example.com" in body and new not in body
     assert "security@agentavow.com" in body
+    assert "/settings/email/undo#token=" in body
+    assert "A linked Google or GitHub sign-in still opens the account." in body
+    assert "API keys and webhooks on the account are unchanged." in body
+    # The confirming session keeps its sign-in time (not renewed).
+    assert decode_token(data["access_token"])["auth_time"] <= sign_in_now()
     actions = set((await db.execute(
         select(AuditLog.action).where(AuditLog.entity_id == e.id))).scalars())
     assert {"account.email_change.requested", "account.email_changed"} <= actions
@@ -145,13 +180,13 @@ async def test_link_works_once_and_expires(client, sent, db, monkeypatch):
     tok = _token_from(sent.await_args.args[2])
     monkeypatch.setattr(time, "time", lambda: datetime.now(timezone.utc).timestamp()
                         + settings.email_change_ttl_minutes * 60 + 120)
-    assert (await client.post(CONFIRM, json={"token": tok})).status_code == 400
+    assert (await _confirm(client, e, tok)).status_code == 400
     monkeypatch.undo()
-    assert (await client.post(CONFIRM, json={"token": tok})).status_code == 200
-    again = await client.post(CONFIRM, json={"token": tok})
+    assert (await _confirm(client, e, tok)).status_code == 200
+    again = await _confirm(client, e, tok)
     assert again.status_code == 400
     assert "expired or was already used" in again.json()["detail"]
-    assert (await client.post(CONFIRM, json={"token": "garbage"})).status_code == 400
+    assert (await _confirm(client, e, "garbage")).status_code == 400
 
 
 @pytest.mark.asyncio
@@ -162,8 +197,8 @@ async def test_a_second_link_dies_after_the_first_is_used(client, sent, db):
     t1 = _token_from(sent.await_args.args[2])
     await _ask(client, e, second)
     t2 = _token_from(sent.await_args.args[2])
-    assert (await client.post(CONFIRM, json={"token": t1})).status_code == 200
-    assert (await client.post(CONFIRM, json={"token": t2})).status_code == 400
+    assert (await _confirm(client, e, t1)).status_code == 200
+    assert (await _confirm(client, e, t2)).status_code == 400
     await db.refresh(e)
     assert e.email == first
 
@@ -176,7 +211,7 @@ async def test_ending_every_session_kills_a_pending_link(client, sent, db):
     await _ask(client, e, _addr("new"))
     tok = _token_from(sent.await_args.args[2])
     await end_all_sessions(db, e.id)
-    assert (await client.post(CONFIRM, json={"token": tok})).status_code == 400
+    assert (await _confirm(client, e, tok)).status_code == 400
 
 
 # ── no enumeration ────────────────────────────────────────────────────────────
@@ -205,7 +240,7 @@ async def test_address_taken_after_the_request_is_refused_generically(client, se
     await _ask(client, e, new)
     tok = _token_from(sent.await_args.args[2])
     await _person(db, new)
-    r = await client.post(CONFIRM, json={"token": tok})
+    r = await _confirm(client, e, tok)
     assert r.status_code == 400
     assert "expired or was already used" in r.json()["detail"]
     await db.refresh(e)
@@ -229,7 +264,7 @@ async def test_unconfirmed_old_address_gets_no_notice(client, sent, db):
     e = await _person(db, _addr("old"), verified=False)
     await _ask(client, e, _addr("new"))
     tok = _token_from(sent.await_args.args[2])
-    assert (await client.post(CONFIRM, json={"token": tok})).status_code == 200
+    assert (await _confirm(client, e, tok)).status_code == 200
     assert sent.await_count == 1
 
 
@@ -274,7 +309,7 @@ async def test_new_address_email_watches_move_in(client, sent, db):
     await db.flush()
     await _ask(client, e, new)
     tok = _token_from(sent.await_args.args[2])
-    assert (await client.post(CONFIRM, json={"token": tok})).status_code == 200
+    assert (await _confirm(client, e, tok)).status_code == 200
     mine = (await db.execute(select(ToolWatch).where(
         ToolWatch.watcher_id == e.id))).scalars().all()
     assert [(w.owner, w.repo) for w in mine] == [("npm", "left-pad")]
@@ -288,7 +323,7 @@ async def test_digest_goes_to_the_new_address(client, sent, db):
     new = _addr("new")
     await _ask(client, e, new)
     tok = _token_from(sent.await_args.args[2])
-    assert (await client.post(CONFIRM, json={"token": tok})).status_code == 200
+    assert (await _confirm(client, e, tok)).status_code == 200
     addrs = {r.email for r in await digest_recipients(db) if r.entity_id == e.id}
     assert addrs == {new}
 
@@ -300,8 +335,212 @@ async def test_google_identity_still_finds_the_account(client, sent, db):
     e = await _person(db, _addr("old"), sso="google:12345")
     await _ask(client, e, _addr("new"))
     tok = _token_from(sent.await_args.args[2])
-    assert (await client.post(CONFIRM, json={"token": tok})).status_code == 200
+    assert (await _confirm(client, e, tok)).status_code == 200
     await db.refresh(e)
     assert e.sso_provider_id == "google:12345"
     found = await db.scalar(select(Entity).where(Entity.sso_provider_id == "google:12345"))
     assert found.id == e.id
+
+
+# ── a stolen session isn't enough ─────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_asking_needs_a_recent_sign_in(client, sent, db):
+    e = await _person(db, _addr("old"))
+    for headers in (_auth(e, signed_in_ago=16 * 60), _auth(e, signed_in_ago=None)):
+        r = await client.post(ASK, json={"email": _addr("n")}, headers=headers)
+        assert r.status_code == 403
+        assert r.headers.get("x-reauth-required") == "true"
+        assert "sign in again" in r.json()["detail"]
+    await _ask(client, e, _addr("n"))
+    assert sent.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_keeps_the_sign_in_time(client, db):
+    e = await _person(db, _addr("old"))
+    at = sign_in_now() - 3600
+    old = create_refresh_token(e.id, token_version=e.token_version or 0, auth_time=at)
+    r = await client.post(REFRESH, json={"refresh_token": old})
+    assert r.status_code == 200, r.text
+    assert decode_token(r.json()["access_token"])["auth_time"] == at
+    assert decode_token(r.json()["refresh_token"])["auth_time"] == at
+    # A refresh token without one stays without one.
+    bare = create_refresh_token(e.id, token_version=e.token_version or 0)
+    r = await client.post(REFRESH, json={"refresh_token": bare})
+    assert "auth_time" not in decode_token(r.json()["access_token"])
+
+
+@pytest.mark.asyncio
+async def test_email_link_sign_in_sets_the_sign_in_time(client, sent, db):
+    e = await _person(db, _addr("old"))
+    await client.post("/api/v1/auth/email-link", json={"email": e.email})
+    tok = _token_from(sent.await_args.args[2], "/login/link#token=")
+    r = await client.post("/api/v1/auth/email-link/verify", json={"token": tok})
+    assert r.status_code == 200
+    at = decode_token(r.json()["access_token"])["auth_time"]
+    assert abs(sign_in_now() - at) < 5
+    assert decode_token(r.json()["refresh_token"])["auth_time"] == at
+
+
+# ── confirming needs the account's own session ────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_confirm_needs_the_session_of_the_account_that_asked(client, sent, db):
+    e = await _person(db, _addr("old"))
+    new = _addr("new")
+    await _ask(client, e, new)
+    tok = _token_from(sent.await_args.args[2])
+    # Nobody signed in: refused, the link still works afterwards.
+    assert (await client.post(CONFIRM, json={"token": tok})).status_code == 401
+    # Signed in to another account: refused too.
+    other = await _person(db, _addr("other"))
+    r = await _confirm(client, other, tok)
+    assert r.status_code == 403
+    assert r.json()["detail"] == "Sign in to the account that asked for this, then press Confirm."
+    await db.refresh(other)
+    assert other.email != new
+    # An API key can't confirm.
+    r = await client.post(CONFIRM, json={"token": tok},
+                          headers={**_auth(e), "X-API-Key": "anything"})
+    assert r.status_code == 403
+    assert (await _confirm(client, e, tok)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_preview_names_the_account_masked(client, sent, db):
+    old, new = _addr("old"), _addr("new")
+    e = await _person(db, old)
+    await _ask(client, e, new)
+    tok = _token_from(sent.await_args.args[2])
+    r = await client.post(PREVIEW, json={"token": tok})
+    assert r.status_code == 200
+    assert r.json() == {"current": old[0] + "•••@example.com",
+                        "new": new[0] + "•••@example.com"}
+    assert (await client.post(PREVIEW, json={"token": "garbage"})).status_code == 400
+    # Previewing doesn't use the link up.
+    assert (await _confirm(client, e, tok)).status_code == 200
+
+
+# ── undo from the old address ─────────────────────────────────────────────────
+
+
+async def _changed(client, sent, db, e, new):
+    await _ask(client, e, new)
+    assert (await _confirm(client, e, _token_from(sent.await_args.args[2]))).status_code == 200
+    return _token_from(sent.await_args.args[2], "/settings/email/undo#token=")
+
+
+@pytest.mark.asyncio
+async def test_undo_moves_the_email_back_once(client, sent, db):
+    old, new = _addr("old"), _addr("new")
+    e = await _person(db, old, sso="github:1")
+    undo = await _changed(client, sent, db, e, new)
+    after_change = _auth(e)
+    # Since the change: a Google link and an API key appeared.
+    await db.execute(Entity.__table__.update().where(Entity.id == e.id)
+                     .values(sso_provider_id="google:attacker"))
+    key = APIKey(entity_id=e.id, key_hash=uuid.uuid4().hex * 2, label="x", is_active=True)
+    db.add(key)
+    await db.flush()
+
+    r = await client.post(UNDO, json={"token": undo})
+    assert r.status_code == 200, r.text
+    assert r.json()["email"] == old
+    await db.refresh(e)
+    await db.refresh(key)
+    assert e.email == old and e.email_verified is True
+    assert e.sso_provider_id is None
+    assert key.is_active is False
+    assert (await client.get(ME, headers=after_change)).status_code == 401
+    me = await client.get(ME, headers={"Authorization": f"Bearer {r.json()['access_token']}"})
+    assert me.status_code == 200 and me.json()["email"] == old
+    assert (await client.post(UNDO, json={"token": undo})).status_code == 400
+    # A change token isn't an undo token.
+    assert (await client.post(UNDO, json={"token": "garbage"})).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_undo_keeps_the_owners_own_provider_link(client, sent, db):
+    e = await _person(db, _addr("old"), sso="github:1")
+    undo = await _changed(client, sent, db, e, _addr("new"))
+    assert (await client.post(UNDO, json={"token": undo})).status_code == 200
+    await db.refresh(e)
+    assert e.sso_provider_id == "github:1"
+
+
+@pytest.mark.asyncio
+async def test_undo_refused_when_old_address_is_taken(client, sent, db):
+    old = _addr("old")
+    e = await _person(db, old)
+    undo = await _changed(client, sent, db, e, _addr("new"))
+    await _person(db, old)
+    r = await client.post(UNDO, json={"token": undo})
+    assert r.status_code == 400
+    assert "belongs to another account" in r.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_undo_expires(client, sent, db, monkeypatch):
+    e = await _person(db, _addr("old"))
+    undo = await _changed(client, sent, db, e, _addr("new"))
+    monkeypatch.setattr(time, "time", lambda: datetime.now(timezone.utc).timestamp()
+                        + settings.email_change_undo_ttl_days * 86400 + 120)
+    assert (await client.post(UNDO, json={"token": undo})).status_code == 400
+
+
+# ── the old address gets nothing more ─────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_old_address_sign_ups_and_pending_tokens_go(client, sent, db):
+    old = _addr("old")
+    e = await _person(db, old)
+    db.add(DigestSubscriber(email=old))
+    db.add(PasswordResetToken(entity_id=e.id, token=uuid.uuid4().hex,
+                              expires_at=datetime(2999, 1, 1, tzinfo=timezone.utc)))
+    await db.flush()
+    await _changed(client, sent, db, e, _addr("new"))
+    assert await db.scalar(select(DigestSubscriber).where(DigestSubscriber.email == old)) is None
+    reset = await db.scalar(select(PasswordResetToken).where(PasswordResetToken.entity_id == e.id))
+    await db.refresh(reset)
+    assert reset.is_used is True
+
+
+@pytest.mark.asyncio
+async def test_no_second_digest_this_month_at_the_new_address(client, sent, db):
+    from src.email_events import recipient_hash
+    from src.jobs.monthly_digest import digest_recipients, period_for
+
+    old = _addr("old")
+    e = await _person(db, old)
+    now = datetime.now(timezone.utc)
+    db.add(DigestSend(period=period_for(now), recipient_hash=recipient_hash(old),
+                      entity_id=e.id, status="sent", unsubscribe_token_hash="x" * 64))
+    await db.flush()
+    await _changed(client, sent, db, e, _addr("new"))
+    assert [r for r in await digest_recipients(db, now) if r.entity_id == e.id] == []
+
+
+# ── the per-address cap ───────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_new_address_cap_is_per_account_with_a_global_ceiling(client, sent, db,
+                                                                     monkeypatch):
+    monkeypatch.setattr(settings, "email_change_new_address_per_day", 1)
+    monkeypatch.setattr(settings, "email_change_new_address_per_day_all", 2)
+    monkeypatch.setattr(settings, "email_change_per_ip_per_hour", 100)
+    target = _addr("target")
+    a = await _person(db, _addr("a"))
+    await _ask(client, a, target)
+    await _ask(client, a, target)  # same answer, nothing sent
+    assert sent.await_count == 1
+    b = await _person(db, _addr("b"))
+    await _ask(client, b, target)  # another account still gets through
+    assert sent.await_count == 2
+    c = await _person(db, _addr("c"))
+    await _ask(client, c, target)  # past the overall ceiling: nothing sent
+    assert sent.await_count == 2

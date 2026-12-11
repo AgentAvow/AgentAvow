@@ -46,7 +46,10 @@ PURPOSE_SIGN_IN = "sign_in"
 PURPOSE_DIGEST_CONFIRM = "digest_confirm"
 # Moving an account to a new address (src/api/email_change_router.py).
 PURPOSE_EMAIL_CHANGE = "email_change"
-PURPOSES = frozenset({PURPOSE_SIGN_IN, PURPOSE_DIGEST_CONFIRM, PURPOSE_EMAIL_CHANGE})
+# The undo link in the notice to the old address.
+PURPOSE_EMAIL_UNDO = "email_change_undo"
+PURPOSES = frozenset({PURPOSE_SIGN_IN, PURPOSE_DIGEST_CONFIRM, PURPOSE_EMAIL_CHANGE,
+                      PURPOSE_EMAIL_UNDO})
 
 # A token never needs to be longer than this (Fernet over a short JSON body).
 MAX_TOKEN_LENGTH = 2048
