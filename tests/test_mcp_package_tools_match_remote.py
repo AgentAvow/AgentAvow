@@ -401,6 +401,26 @@ def test_name_resolution_rule_matches_the_remote(monkeypatch):
         mine = asyncio.run(srv._resolve_mcp_name(q))
         assert mine == asyncio.run(remote._resolve_mcp_name(q))
         assert mine[0] is None
+    # Rows named by their URL (as the live catalog names hosted endpoints): the host
+    # label decides, the same way on both sides.
+    url_row = {"name": "https://mcp.deepwiki.com/mcp", "full_name": "https://mcp.deepwiki.com/mcp",
+               "endpoint_url": "https://mcp.deepwiki.com/mcp"}
+    for case_rows, q, want in (
+            ([url_row], "DeepWiki", "https://mcp.deepwiki.com/mcp"),
+            ([url_row, {"name": "https://www.deepwiki.org/mcp",
+                        "endpoint_url": "https://www.deepwiki.org/mcp"}], "DeepWiki", None),
+            ([{"name": "https://mcp.superwiki.dev/mcp",
+               "endpoint_url": "https://mcp.superwiki.dev/mcp"}], "wiki", None),
+            ([{"name": "https://www.foo.co.uk/mcp",
+               "endpoint_url": "https://www.foo.co.uk/mcp"}], "foo", None)):
+        rows["rows"] = case_rows
+        mine = asyncio.run(srv._resolve_mcp_name(q))
+        assert mine == asyncio.run(remote._resolve_mcp_name(q))
+        assert mine[0] == want
+    for endpoint in ("https://mcp.deepwiki.com/mcp", "https://api.example.io/x",
+                     "http://mcp.a.com/", "https://10.0.0.4/mcp", "https://localhost/",
+                     "https://www.foo.co.uk/", "garbage"):
+        assert srv._host_label(endpoint) == remote._host_label(endpoint), endpoint
 
 
 # ── the endpoint cut is a copy of agentavow-gates' ──────────────────────────────

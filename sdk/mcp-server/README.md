@@ -88,11 +88,12 @@ read `structuredContent` or the last text block.
 ### MCP servers by name
 
 `scan_mcp_server` takes a name as well as a URL, for hosts that never show a
-connector's URL. Common vendor connectors (Notion, Linear, GitHub, Sentry, Atlassian,
-…) resolve through a reviewed list of their documented endpoints; any other name is
-matched against the AgentAvow catalog of scanned MCP servers. Only an exact match is
-scanned (the catalog name, or the part of its `full_name` after the `/`); otherwise you
-get up to five candidates and nothing is scanned. A server found by name gets a line
+connector's URL. Common connectors (Notion, Linear, GitHub, Sentry, Atlassian,
+DeepWiki, Context7, …) resolve through a reviewed list of their documented endpoints;
+any other name is matched against the AgentAvow catalog of scanned MCP servers. Only a
+single exact match is scanned (the catalog name, the part of its `full_name` after the
+`/`, or the main label of its https host, e.g. `mcp.deepwiki.com` → `deepwiki`);
+otherwise you get up to five candidates and nothing is scanned. A server found by name gets a line
 before the answer saying which catalog entry and URL it was matched to, so you can
 pass the URL instead if it is not the one you connected.
 

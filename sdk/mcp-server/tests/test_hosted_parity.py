@@ -23,9 +23,13 @@ DNC = {"trust_score": 30, "decision": "do_not_connect",
 ADOPTION = {"adoption_score_100": 58, "insufficient_data": False,
             "headline": {"count": 697642963, "unit": "downloads/wk"}}
 CATALOG = {"rows": [
-    {"name": "DeepWiki", "full_name": "cognition/deepwiki",
-     "endpoint_url": "https://mcp.deepwiki.com/mcp", "trust_score": 74},
+    {"name": "Fetchy", "full_name": "acme/fetchy",
+     "endpoint_url": "https://mcp.fetchy.dev/mcp", "trust_score": 74},
 ]}
+# How the live catalog names a hosted endpoint: by its URL.
+DEEPWIKI_ROW = {"name": "https://mcp.deepwiki.com/mcp",
+                "full_name": "https://mcp.deepwiki.com/mcp",
+                "endpoint_url": "https://mcp.deepwiki.com/mcp", "trust_score": 74}
 
 
 class Api:
@@ -65,20 +69,63 @@ def _text(result: dict) -> str:
 
 def test_a_name_is_matched_against_the_catalog_then_scanned(monkeypatch):
     api = Api(SAFE, catalog=CATALOG)
-    result = _call("scan_mcp_server", {"endpoint_url": "DeepWiki"}, api, monkeypatch)
-    assert api.calls[0] == ("/public/scan-catalog", {"surface": "mcp", "q": "DeepWiki",
+    result = _call("scan_mcp_server", {"endpoint_url": "Fetchy"}, api, monkeypatch)
+    assert api.calls[0] == ("/public/scan-catalog", {"surface": "mcp", "q": "Fetchy",
                                                      "limit": 8})
-    assert api.calls[1] == ("/public/scan/mcp", {"endpoint": "https://mcp.deepwiki.com/mcp"})
-    assert result["structuredContent"]["target"] == "https://mcp.deepwiki.com/mcp"
+    assert api.calls[1] == ("/public/scan/mcp", {"endpoint": "https://mcp.fetchy.dev/mcp"})
+    assert result["structuredContent"]["target"] == "https://mcp.fetchy.dev/mcp"
     assert "isError" not in result
     # Says which server the name was matched to, before the answer.
     first, second = _text(result).splitlines()[:2]
-    assert first == ("Matched 'DeepWiki' by name to DeepWiki (https://mcp.deepwiki.com/mcp) "
+    assert first == ("Matched 'Fetchy' by name to Fetchy (https://mcp.fetchy.dev/mcp) "
                      "in the AgentAvow catalog. If that is not the server you connected, "
                      "pass its URL.")
     assert second.startswith("Safe to connect")
     assert result["structuredContent"]["matched_by_name"] == {
-        "query": "DeepWiki", "name": "DeepWiki", "url": "https://mcp.deepwiki.com/mcp"}
+        "query": "Fetchy", "name": "Fetchy", "url": "https://mcp.fetchy.dev/mcp"}
+
+
+def test_deepwiki_resolves_through_the_reviewed_list_without_the_catalog(monkeypatch):
+    api = Api(SAFE, catalog={"rows": []})
+    result = _call("scan_mcp_server", {"endpoint_url": "DeepWiki"}, api, monkeypatch)
+    assert api.calls == [("/public/scan/mcp", {"endpoint": "https://mcp.deepwiki.com/mcp"})]
+    assert "isError" not in result and _text(result).startswith("Safe to connect")
+    api = Api(SAFE)
+    _call("scan_mcp_server", {"endpoint_url": "Context7 MCP"}, api, monkeypatch)
+    assert api.calls == [("/public/scan/mcp", {"endpoint": "https://mcp.context7.com/mcp"})]
+
+
+def _resolve(name: str, rows: list, monkeypatch) -> tuple:
+    monkeypatch.setattr(srv, "_http_get", Api(SAFE, catalog={"rows": rows}))
+    return asyncio.run(srv._resolve_mcp_name(name))
+
+
+def test_a_url_named_row_resolves_by_its_host_label(monkeypatch):
+    assert _resolve("DeepWiki", [DEEPWIKI_ROW], monkeypatch) == (
+        "https://mcp.deepwiki.com/mcp", [])
+    other = {"name": "deepwiki-mirror", "endpoint_url": "https://mirror.example/mcp"}
+    assert _resolve("deepwiki", [other, DEEPWIKI_ROW], monkeypatch)[0] == (
+        "https://mcp.deepwiki.com/mcp")
+
+
+def test_two_hosts_with_the_same_label_give_candidates(monkeypatch):
+    rows = [DEEPWIKI_ROW, {"name": "https://www.deepwiki.org/mcp",
+                           "endpoint_url": "https://www.deepwiki.org/mcp"}]
+    url, cands = _resolve("DeepWiki", rows, monkeypatch)
+    assert url is None and len(cands) == 2
+
+
+@pytest.mark.parametrize("endpoint,label", [
+    ("https://mcp.deepwiki.com/mcp", "deepwiki"),
+    ("https://api.example.io/v1", "example"),
+    ("https://www.foo.co.uk/mcp", "co"),         # multi-part suffix: fails to match
+    ("http://mcp.deepwiki.com/mcp", ""),          # not https
+    ("https://10.0.0.4/mcp", ""),
+    ("https://localhost/mcp", ""),
+    ("not a url", ""),
+])
+def test_host_label(endpoint, label):
+    assert srv._host_label(endpoint) == label
 
 
 def test_a_url_scan_carries_no_name_match(monkeypatch):
@@ -90,10 +137,12 @@ def test_a_url_scan_carries_no_name_match(monkeypatch):
 
 @pytest.mark.parametrize("rows,query", [
     # one search hit that only contains the name: a candidate, not a match
-    ([{"name": "deepwiki-mirror", "endpoint_url": "https://m.example/mcp"}], "mirror"),
+    ([{"name": "fetchy-mirror", "endpoint_url": "https://m.example/mcp"}], "mirror"),
+    ([{"name": "https://mcp.superfetchy.dev/mcp",
+       "endpoint_url": "https://mcp.superfetchy.dev/mcp"}], "fetchy"),
     # full_name must equal the name after its '/', not merely end with it
-    ([{"name": "x", "full_name": "acme/super-deepwiki",
-       "endpoint_url": "https://x.example/mcp"}], "deepwiki"),
+    ([{"name": "x", "full_name": "acme/super-fetchy",
+       "endpoint_url": "https://x.example/mcp"}], "fetchy"),
 ])
 def test_a_partial_match_is_never_scanned(rows, query, monkeypatch):
     api = Api(SAFE, catalog={"rows": rows})

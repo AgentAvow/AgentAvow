@@ -23,7 +23,7 @@ import os
 import re
 import time
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 import jsonschema
@@ -347,6 +347,28 @@ def _norm_name(s: str) -> str:
 
 
 _NAME_LOOKUP_TIMEOUT_S = 15.0
+_HOST_PREFIXES = ("mcp.", "www.", "api.")
+
+
+def _host_label(endpoint_url: object) -> str:
+    """The registrable label of an https endpoint's host ('https://mcp.deepwiki.com/mcp'
+    → 'deepwiki'): one leading mcp./www./api. dropped, then the label just left of the
+    last dot. '' for anything else (not https, no host, an IP address, a bare name). A
+    multi-part suffix (example.co.uk → 'co') simply fails to match the name."""
+    try:
+        parts = urlsplit(str(endpoint_url or "").strip())
+        host = (parts.hostname or "").lower().rstrip(".")
+        scheme = parts.scheme.lower()
+    except ValueError:
+        return ""
+    if scheme != "https" or not host or ":" in host or host.replace(".", "").isdigit():
+        return ""
+    for prefix in _HOST_PREFIXES:
+        if host.startswith(prefix):
+            host = host[len(prefix):]
+            break
+    labels = host.split(".")
+    return labels[-2] if len(labels) >= 2 else ""
 
 
 def _entity_uuid(value: object) -> str | None:
@@ -363,7 +385,8 @@ def _entity_uuid(value: object) -> str | None:
 async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
     """A connector/server NAME (not a URL) → its endpoint URL from the AgentAvow catalog
     of scanned MCP servers. Returns (url, candidates): url only when exactly one row
-    matches exactly (normalized name, or the part of full_name after its last '/');
+    matches exactly (normalized name, the part of full_name after its last '/', or the
+    registrable label of its https endpoint host, for rows named by their URL);
     otherwise None and up to five candidates so the person can pick. A single search
     hit that only contains the name is a candidate, never a match."""
     try:
@@ -380,7 +403,8 @@ async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
     want = _norm_name(name)
     exact = [r for r in rows if want and (
         _norm_name(str(r.get("name") or "")) == want
-        or _norm_name(str(r.get("full_name") or "").rsplit("/", 1)[-1]) == want)]
+        or _norm_name(str(r.get("full_name") or "").rsplit("/", 1)[-1]) == want
+        or _norm_name(_host_label(r.get("endpoint_url"))) == want)]
     if len(exact) == 1:
         return str(exact[0]["endpoint_url"]), []
     return None, (exact or rows)[:5]

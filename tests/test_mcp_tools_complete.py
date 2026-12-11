@@ -76,11 +76,15 @@ async def test_exact_name_resolves_even_among_several_hits(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_single_partial_hit_is_a_candidate_and_ambiguity_returns_candidates(
         monkeypatch):
-    one = {"rows": [CATALOG["rows"][1]]}
+    one = {"rows": [{"name": "deepwiki-mirror", "endpoint_url": "https://m.example/mcp"}]}
     monkeypatch.setattr(ms, "_get", _dispatch([], catalog=one))
     # A lone search hit that only contains the name is never taken as the match.
     url, cands = await ms._resolve_mcp_name("mirror")
-    assert url is None and [c["endpoint_url"] for c in cands] == ["https://mirror.example/mcp"]
+    assert url is None and [c["endpoint_url"] for c in cands] == ["https://m.example/mcp"]
+    sub = {"rows": [{"name": "https://mcp.superwiki.dev/mcp",
+                     "endpoint_url": "https://mcp.superwiki.dev/mcp"}]}
+    monkeypatch.setattr(ms, "_get", _dispatch([], catalog=sub))
+    assert (await ms._resolve_mcp_name("wiki"))[0] is None
     # The part of full_name after its '/' must equal the name, not merely end with it.
     tail = {"rows": [{"name": "x", "full_name": "acme/super-deepwiki",
                       "endpoint_url": "https://x.example/mcp"}]}
@@ -94,16 +98,47 @@ async def test_a_single_partial_hit_is_a_candidate_and_ambiguity_returns_candida
     assert await ms._resolve_mcp_name("nothing") == (None, [])
 
 
+URL_NAMED_DEEPWIKI = {"name": "https://mcp.deepwiki.com/mcp",
+                      "full_name": "https://mcp.deepwiki.com/mcp",
+                      "endpoint_url": "https://mcp.deepwiki.com/mcp", "trust_score": 74}
+
+
+@pytest.mark.asyncio
+async def test_a_url_named_row_resolves_by_its_host_label(monkeypatch):
+    """The live catalog names a hosted endpoint by its URL."""
+    monkeypatch.setattr(ms, "_get", _dispatch([], catalog={"rows": [URL_NAMED_DEEPWIKI]}))
+    assert await ms._resolve_mcp_name("DeepWiki") == ("https://mcp.deepwiki.com/mcp", [])
+    two = {"rows": [URL_NAMED_DEEPWIKI, {"name": "https://www.deepwiki.org/mcp",
+                                         "endpoint_url": "https://www.deepwiki.org/mcp"}]}
+    monkeypatch.setattr(ms, "_get", _dispatch([], catalog=two))
+    url, cands = await ms._resolve_mcp_name("DeepWiki")
+    assert url is None and len(cands) == 2  # same label on two hosts: the person picks
+    multi = {"rows": [{"name": "https://www.foo.co.uk/mcp",
+                       "endpoint_url": "https://www.foo.co.uk/mcp"}]}
+    monkeypatch.setattr(ms, "_get", _dispatch([], catalog=multi))
+    assert (await ms._resolve_mcp_name("foo"))[0] is None  # multi-part suffix: candidates
+    assert ms._host_label("http://mcp.deepwiki.com/mcp") == ""  # https only
+
+
+@pytest.mark.asyncio
+async def test_scan_mcp_server_deepwiki_by_name_needs_no_catalog_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ms, "_get", _dispatch(calls))
+    out = await ms._call_tool("scan_mcp_server", {"endpoint_url": "DeepWiki"})
+    assert calls == [("/public/scan/mcp", {"endpoint": "https://mcp.deepwiki.com/mcp"})]
+    assert out[1]["target"] == "https://mcp.deepwiki.com/mcp"
+
+
 @pytest.mark.asyncio
 async def test_scan_mcp_server_accepts_a_name_and_scans_the_resolved_url(monkeypatch):
     calls = []
     monkeypatch.setattr(ms, "_get", _dispatch(calls))
-    out = await ms._call_tool("scan_mcp_server", {"endpoint_url": "DeepWiki"})
+    out = await ms._call_tool("scan_mcp_server", {"endpoint_url": "deepwiki-mirror"})
     assert [p for p, _ in calls] == ["/public/scan-catalog", "/public/scan/mcp"]
-    assert calls[1][1] == {"endpoint": "https://mcp.deepwiki.com/mcp"}
+    assert calls[1][1] == {"endpoint": "https://mirror.example/mcp"}
     assert "74" in _text_of(out)
     struct = out[1]
-    assert struct["target"] == "https://mcp.deepwiki.com/mcp" and "rescan_pending" not in struct
+    assert struct["target"] == "https://mirror.example/mcp" and "rescan_pending" not in struct
 
 
 @pytest.mark.asyncio
