@@ -48,6 +48,23 @@ async def _create_agent(client, token, org_id, name):
     return agent_id
 
 
+async def _join_org(db, org_id, entity_id, role="member"):
+    """Make an account a member directly, as a consented join (e.g. SSO) would.
+
+    The members endpoint adds only agents the caller operates.
+    """
+    import uuid as _uuid
+
+    from src.models import OrganizationMembership, OrgRole
+
+    db.add(OrganizationMembership(
+        organization_id=_uuid.UUID(str(org_id)),
+        entity_id=_uuid.UUID(str(entity_id)),
+        role=OrgRole(role),
+    ))
+    await db.flush()
+
+
 @pytest.mark.asyncio
 async def test_fleet_dashboard_empty(client, db):
     token, _ = await _create_user(client, "fleet1@test.com", "Fleet1")
@@ -129,11 +146,9 @@ async def test_bulk_action_unauthorized(client, db):
     token1, _ = await _create_user(client, "fleet6@test.com", "Fleet6")
     token2, uid2 = await _create_user(client, "fleet6b@test.com", "Mem6")
     org_id = await _create_org(client, token1, "fleet-bulkunauth")
-    h1 = {"Authorization": f"Bearer {token1}"}
     h2 = {"Authorization": f"Bearer {token2}"}
     # Add as regular member (not admin)
-    mbody = {"entity_id": uid2, "role": "member"}
-    await client.post(f"{PREFIX}/{org_id}/members", json=mbody, headers=h1)
+    await _join_org(db, org_id, uid2, "member")
     ba_url = f"{PREFIX}/{org_id}/fleet/bulk-action"
     resp = await client.post(ba_url, json={"entity_ids": [], "action": "enable"}, headers=h2)
     assert resp.status_code == 403

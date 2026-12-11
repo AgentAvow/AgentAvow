@@ -57,6 +57,23 @@ async def _create_org(client, token, name=None):
 # =============================================================================
 
 
+async def _join_org(db, org_id, entity_id, role="member"):
+    """Make an account a member directly, as a consented join (e.g. SSO) would.
+
+    The members endpoint adds only agents the caller operates.
+    """
+    import uuid as _uuid
+
+    from src.models import OrganizationMembership, OrgRole
+
+    db.add(OrganizationMembership(
+        organization_id=_uuid.UUID(str(org_id)),
+        entity_id=_uuid.UUID(str(entity_id)),
+        role=OrgRole(role),
+    ))
+    await db.flush()
+
+
 @pytest.mark.asyncio
 async def test_audit_export_json(client, db):
     """Export audit logs as JSON returns list."""
@@ -144,14 +161,9 @@ async def test_audit_export_member_not_admin(client, db):
     token_member, member_id = await _create_user(client)
     org = await _create_org(client, token_owner)
     org_id = org["id"]
-    h_owner = {"Authorization": f"Bearer {token_owner}"}
 
     # Add as regular member
-    await client.post(
-        f"{PREFIX}/{org_id}/members",
-        json={"entity_id": member_id, "role": "member"},
-        headers=h_owner,
-    )
+    await _join_org(db, org_id, member_id, "member")
 
     resp = await client.get(
         f"{PREFIX}/{org_id}/audit-export",
@@ -249,13 +261,8 @@ async def test_usage_member_not_admin(client, db):
     token_member, member_id = await _create_user(client)
     org = await _create_org(client, token_owner)
     org_id = org["id"]
-    h_owner = {"Authorization": f"Bearer {token_owner}"}
 
-    await client.post(
-        f"{PREFIX}/{org_id}/members",
-        json={"entity_id": member_id, "role": "member"},
-        headers=h_owner,
-    )
+    await _join_org(db, org_id, member_id, "member")
 
     resp = await client.get(
         f"{PREFIX}/{org_id}/usage",
@@ -440,13 +447,8 @@ async def test_api_key_member_not_admin(client, db):
     token_member, member_id = await _create_user(client)
     org = await _create_org(client, token_owner)
     org_id = org["id"]
-    h_owner = {"Authorization": f"Bearer {token_owner}"}
 
-    await client.post(
-        f"{PREFIX}/{org_id}/members",
-        json={"entity_id": member_id, "role": "member"},
-        headers=h_owner,
-    )
+    await _join_org(db, org_id, member_id, "member")
 
     resp = await client.post(
         f"{PREFIX}/{org_id}/api-keys",

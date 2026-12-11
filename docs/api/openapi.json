@@ -54866,7 +54866,7 @@
     },
     "/api/v1/organizations/{org_id}/fleet/bulk-action": {
       "post": {
-        "description": "Bulk enable/disable agents. Only owner/admin.",
+        "description": "Bulk enable/disable the org's agents. Only owner/admin.\n\nOnly agents operated by an owner or admin of the org are changed; any other\nentity gets the per-item status ``not_allowed``.",
         "operationId": "fleet_bulk_action_api_v1_organizations__org_id__fleet_bulk_action_post",
         "parameters": [
           {
@@ -55042,7 +55042,7 @@
         ]
       },
       "post": {
-        "description": "Add a member to the organization. Only owner/admin.",
+        "description": "Add a member to the organization. Only owner/admin.\n\nOnly an agent the caller operates can be added this way. Adding any other\naccount needs its consent, so it is refused here (403).",
         "operationId": "add_member_api_v1_organizations__org_id__members_post",
         "parameters": [
           {
