@@ -1,4 +1,5 @@
-"""The monthly email about unsafe tools (the digest).
+"""The monthly Trust Index email (the digest): new unsafe tools, the most relied-upon
+ones and newly Certified tools.
 
 Once a month (``settings.digest_send_day``, at or after ``digest_send_hour_utc``; the
 scheduler's ``_monthly_digest_loop``) every recipient gets one email drawn from the
@@ -25,10 +26,16 @@ public catalog, the Trust Index for the month before:
     both scores;
   - "AgentAvow Certified": tools that earned the mark in the month (shown only as the
     rosette image), with the one-line why and the rule.
+* **Every tool card and row is one link** to its Full report (a block-level ``<a>``
+  around the card), so the whole card is the tap target; "Full report" stays inside
+  as the cue.
+* **The subject leads with the month and year** ("AgentAvow Trust Index, December
+  2026: ..."), so mail apps don't thread the months together.
 * **Thin months are skipped.** With fewer than ``digest_min_items`` Do not connect
   tools to name, nothing is sent; the reason is logged and written to the audit log
   (``digest.skipped``). The admin preview still sends, with a banner saying so.
-* Every email has the plugin line ("Get every install checked automatically") and one
+* Every email has the plugin button (Claude Code and Codex), a line for Claude and
+  ChatGPT users (the connector), one
   plugin "Did you know" tip, a one-click "Turn off" link that needs no sign-in, and the
   RFC 8058 ``List-Unsubscribe`` / ``List-Unsubscribe-Post`` headers. The first digest an
   address gets says why it gets it.
@@ -73,6 +80,10 @@ logger = logging.getLogger(__name__)
 
 DNC = "do_not_connect"
 PLUGIN_PATH = "/claude-code"
+# The connector in Claude (claude.ai, desktop) and the app in ChatGPT: /get lists the
+# Claude connector, /chatgpt is the ChatGPT app's page.
+CLAUDE_APPS_PATH = "/get"
+CHATGPT_PATH = "/chatgpt"
 BROWSE_DNC_PATH = "/browse?dec=do_not_connect"
 INDEX_PATH = "/index"
 DONE_KEY = "ag:digest:done:"
@@ -84,28 +95,31 @@ RISK_MAX = 5
 # The plugin "Did you know" tips: one per email, taking turns by month. Every line is
 # something the plugin does today (plugins/agentavow-trust/README.md).
 PLUGIN_TIPS = (
-    "When Claude runs npm install or pip install with a named package, the plugin checks "
-    "each package first and asks you before one that reads Do not connect.",
-    "If a server's tool definitions change after it was checked, the plugin asks before "
-    "the next call. That's the silent change a rug-pull hides behind.",
-    "At the start of each session the plugin checks the MCP servers Claude Code can use "
-    "and your project's direct dependencies, and Claude opens with a one-line summary.",
-    "You can ask in plain words (\"is this MCP server safe?\") or type "
+    "When Claude runs npm install or pip install, the plugin checks each package first. "
+    "If one reads Do not connect, it asks you before it installs.",
+    "If a server's tools change after it was checked, the plugin asks before the next "
+    "call. That's how a rug-pull works: a server that checked out fine quietly changes.",
+    "When a session starts, the plugin checks your MCP servers and your project's "
+    "dependencies. Claude's first reply opens with a one-line summary.",
+    "You can ask in plain words, like \"is this MCP server safe?\", or type "
     "/agentavow-trust:scan npm chalk.",
-    "The same plugin runs in OpenAI's Codex: codex plugin marketplace add "
-    "AgentAvow/AgentAvow.",
-    "Checked a server yourself and want it anyway? The plugin shows you one line to add "
-    "to allow that one server, and nothing else.",
+    "The same plugin works in OpenAI's Codex. Run codex plugin marketplace add "
+    "AgentAvow/AgentAvow, then codex plugin add agentavow-trust@agentavow.",
+    "Trust a server the plugin flagged? It tells you the one line to add so that "
+    "server, and only that server, is allowed.",
 )
-DNC_LINE = ("Do not connect means the check found something that should stop you. With "
-            "the plugin, Claude Code asks before you install it, and stops calls to a "
-            "server that's already connected.")
-WHY_ACCOUNT = ("You're getting this because you have an AgentAvow account. Accounts get "
-               "this one email a month about unsafe tools, and nothing else. Turn it off "
-               "any time with the link below.")
+DNC_LINE = ("Do not connect means the check found something that should stop you. In "
+            "Claude Code and Codex, the AgentAvow plugin asks before you install it, and "
+            "stops calls to a server that's already connected; in Claude and ChatGPT, the "
+            "AgentAvow connector gives you the answer when you ask \"is this safe to "
+            "connect?\"")
+# What the email is, for the why lines and the footer.
+WHAT_IT_IS = ("It's one email a month: the Trust Index, with new unsafe tools, the most "
+              "relied-upon ones and newly Certified tools.")
+WHY_ACCOUNT = ("You're getting this because you have an AgentAvow account. " + WHAT_IT_IS
+               + " Turn it off any time with the link below.")
 WHY_SUBSCRIBER = ("You're getting this because you signed up for it on agentavow.com. "
-                  "It's one email a month about unsafe tools, and nothing else. Turn it "
-                  "off any time with the link below.")
+                  + WHAT_IT_IS + " Turn it off any time with the link below.")
 
 
 def _now() -> datetime:
@@ -439,7 +453,7 @@ def _note(text_: str, margin: str = "8px 0 0") -> str:
 
 
 def _section(inner: str, bottom: int = 22) -> str:
-    return f'<tr><td style="padding:0 32px {bottom}px;">{inner}</td></tr>'
+    return f'<tr><td class="ag-pad" style="padding:0 32px {bottom}px;">{inner}</td></tr>'
 
 
 def _label(text_: str) -> str:
@@ -499,18 +513,31 @@ def _adoption_mark(adoption: dict | None) -> str:
 
 
 def _scores(item: dict) -> str:
-    """Both scores, side by side: trust and adoption."""
-    return ('<table cellpadding="0" cellspacing="0" role="presentation" '
-            'style="margin-top:10px;"><tr>'
-            + _trust_mark(item.get("trust_score"), bool(item.get("certified")))
-            + _adoption_mark(item.get("adoption")) + '</tr></table>')
+    """Both scores, side by side: trust and adoption. Two inline tables, so on a
+    narrow phone the adoption score wraps under the trust score instead of
+    overflowing."""
+    box = ('<table cellpadding="0" cellspacing="0" role="presentation" '
+           'style="display:inline-table;vertical-align:middle;margin-top:6px;"><tr>')
+    return ('<div style="margin-top:4px;">'
+            + box + _trust_mark(item.get("trust_score"), bool(item.get("certified")))
+            + '</tr></table>' + box + _adoption_mark(item.get("adoption"))
+            + '</tr></table></div>')
 
 
-def _report_link(url: str) -> str:
+def _report_cue() -> str:
+    """The "Full report" cue inside a card. Not a link of its own: the whole card is
+    the link (``_card_link``)."""
+    return (f'<div style="margin-top:8px;color:{_TEAL};font-size:13px;font-weight:600;">'
+            'Full report &rarr;</div>')
+
+
+def _card_link(url: str, inner: str) -> str:
+    """One big tap target: the whole card (or row) is a single link to its report.
+    A block-level <a> around the card's table; mail apps keep its text styles."""
     from src.email import _esc
 
-    return (f'<div style="margin-top:8px;"><a href="{_esc(url)}" style="color:{_TEAL};'
-            'font-size:13px;font-weight:600;text-decoration:none;">Full report &rarr;</a></div>')
+    return (f'<a href="{_esc(url)}" class="ag-card" style="display:block;'
+            'text-decoration:none;color:inherit;">' + inner + '</a>')
 
 
 def _name_html(name: str) -> str:
@@ -526,16 +553,17 @@ def _dnc_card(item: dict) -> str:
     from src.trust_tiers import decision_for
 
     phrase = decision_for(DNC)
-    return (
+    return _card_link(item.get("page_url") or "", (
         f'<table width="100%" cellpadding="0" cellspacing="0" role="presentation" '
-        f'style="{_CARD}margin:0 0 10px;"><tr>'
+        f'style="{_CARD}"><tr>'
         f'<td style="width:4px;background-color:{phrase.color};border-radius:12px 0 0 12px;'
         'font-size:0;">&nbsp;</td><td style="padding:14px 16px;">'
         f'<div style="color:{phrase.color};font-size:14px;font-weight:800;">'
         f'{_esc(phrase.phrase)}</div>' + _name_html(item.get("name") or "")
         + '<div style="color:#93a1c0;font-size:13px;line-height:1.5;">'
         f'{_esc(item.get("decision_reason") or "")}</div>'
-        + _scores(item) + _report_link(item.get("page_url") or "") + '</td></tr></table>')
+        + _scores(item) + _report_cue() + '</td></tr></table>')
+    ) + '<div style="height:10px;line-height:10px;font-size:0;">&nbsp;</div>'
 
 
 def _board(rows: list[str]) -> str:
@@ -546,7 +574,8 @@ def _board(rows: list[str]) -> str:
 
 
 def _board_row(rank: int, item: dict, last: bool) -> str:
-    """A ranked tool: its answer, its name (linked to its report) and both scores."""
+    """A ranked tool: its answer, its name and both scores; the whole row links to its
+    report."""
     from src.email import _esc
     from src.trust_tiers import decision_for
 
@@ -555,11 +584,13 @@ def _board_row(rank: int, item: dict, last: bool) -> str:
     return (
         f'<tr><td style="color:#63728f;font-size:12px;font-family:{_MONO};'
         f'padding:12px 10px 12px 0;width:14px;vertical-align:top;">{rank}</td>'
-        f'<td style="padding:12px 0;{border}">'
-        f'<div style="color:{phrase.color};font-size:13px;font-weight:800;">'
-        f'{_esc(phrase.phrase)}</div>'
-        f'<a href="{_esc(item.get("page_url") or "")}" style="text-decoration:none;">'
-        + _name_html(item.get("name") or "") + '</a>' + _scores(item) + '</td></tr>')
+        f'<td style="{border}">'
+        + _card_link(item.get("page_url") or "", (
+            '<div style="padding:12px 0;">'
+            f'<div style="color:{phrase.color};font-size:13px;font-weight:800;">'
+            f'{_esc(phrase.phrase)}</div>'
+            + _name_html(item.get("name") or "") + _scores(item) + _report_cue()
+            + '</div>')) + '</td></tr>')
 
 
 def certified_why(item: dict) -> str:
@@ -585,9 +616,9 @@ def _cert_card(item: dict) -> str:
     from src.trust_tiers import decision_for
 
     phrase = decision_for("safe")
-    return (
+    return _card_link(item.get("page_url") or "", (
         f'<table width="100%" cellpadding="0" cellspacing="0" role="presentation" '
-        f'style="{_CARD}margin:0 0 10px;"><tr>'
+        f'style="{_CARD}"><tr>'
         '<td style="padding:16px 4px 16px 16px;width:56px;vertical-align:top;">'
         f'<img src="{_CERT_ROSETTE_URL}" width="44" height="47" alt="AgentAvow Certified" '
         'style="display:block;border:0;width:44px;height:47px;" /></td>'
@@ -596,19 +627,22 @@ def _cert_card(item: dict) -> str:
         f'{_esc(phrase.phrase)}</div>' + _name_html(item.get("name") or "")
         + f'<div style="color:#93a1c0;font-size:13px;line-height:1.5;">'
         f'{_esc(certified_why(item))}</div>'
-        + _scores(item) + _report_link(item.get("page_url") or "") + '</td></tr></table>')
+        + _scores(item) + _report_cue() + '</td></tr></table>')
+    ) + '<div style="height:10px;line-height:10px;font-size:0;">&nbsp;</div>'
 
 
 def _stat(number: str, label: str, color: str, mark: str = "") -> str:
     from src.email import _esc
 
-    num = (f'<div style="color:{color};font-size:26px;font-weight:800;line-height:1;">'
+    num = (f'<div class="ag-stat-num" style="color:{color};font-size:26px;font-weight:800;'
+           'line-height:1;">'
            f'{number}</div>')
     if mark:
         num = ('<table cellpadding="0" cellspacing="0" role="presentation"><tr>'
                f'<td style="padding-right:6px;vertical-align:middle;">{mark}</td>'
                f'<td style="vertical-align:middle;">{num}</td></tr></table>')
-    return (f'<td style="{_CARD}padding:14px 12px;width:33%;vertical-align:top;">{num}'
+    return (f'<td class="ag-stat" style="{_CARD}padding:14px 12px;width:33%;'
+            f'vertical-align:top;">{num}'
             f'<div style="color:#93a1c0;font-size:12px;line-height:1.4;margin-top:6px;">'
             f'{_esc(label)}</div></td>')
 
@@ -694,8 +728,9 @@ def _dnc_html(content: dict, browse_url: str) -> str:
 
     items = content["items"]
     more = int(content["count"]) - len(items)
-    link = (f'<p style="margin:4px 0 0;font-size:13px;font-weight:600;"><a href="'
-            f'{_esc(browse_url)}" style="color:{_TEAL};text-decoration:none;">'
+    link = (f'<p style="margin:0;font-size:13px;font-weight:600;"><a href="'
+            f'{_esc(browse_url)}" style="display:block;padding:13px 0;line-height:18px;'
+            f'color:{_TEAL};text-decoration:none;">'
             + (f"+{more:,} more: see every tool that reads Do not connect" if more > 0
                else "See every tool that reads Do not connect") + ' &rarr;</a></p>')
     intro = (f'<p style="color:#c3ccdf;font-size:15px;line-height:1.6;margin:0 0 6px;">'
@@ -706,11 +741,22 @@ def _dnc_html(content: dict, browse_url: str) -> str:
                     + "".join(_dnc_card(i) for i in items) + link)
 
 
+def subject_month(content: dict) -> str:
+    """The reported month with its year ("December 2026") with its year, so each month's subject is
+    different and mail apps don't thread every month together."""
+    start = content.get("start")
+    if isinstance(start, datetime):
+        return start.strftime("%B %Y")
+    return str(content["month"])
+
+
 def digest_subject(content: dict, preview: bool = False) -> str:
-    """The subject: the month's count, and how many of them are inside."""
+    """The subject: the month and year first (unique per month), then the month's
+    count and how many of them are inside."""
     n, k = int(content["count"]), len(content["items"])
     finds = "find" if n == 1 else "finds"
-    subject = f"AgentAvow monthly: {n:,} new Do not connect {finds}"
+    subject = (f"AgentAvow Trust Index, {subject_month(content)}: {n:,} new Do not "
+               f"connect {finds}")
     if k and k < n:
         subject += f", the {k} most used inside"
     elif k and n > 1:
@@ -760,7 +806,8 @@ def render_digest_email(content: dict, *, unsubscribe_url: str, first: bool,
                      "Email settings</a>" if account else "")
     footer = (
         '<p style="color:#63728f;font-size:12px;line-height:1.5;margin:0;">'
-        "The monthly Trust Index email from AgentAvow."
+        "The monthly Trust Index email from AgentAvow: new unsafe tools, the most "
+        "relied-upon ones and newly Certified tools."
         f' <a href="{_esc(unsubscribe_url)}" {footer_a}>Turn off</a> (no sign-in)'
         f"{settings_link}.</p>" + postal_address_line()
     )
@@ -781,6 +828,8 @@ def render_digest_email(content: dict, *, unsubscribe_url: str, first: bool,
         month=content["month"],
         index_url=base + INDEX_PATH,
         plugin_url=base + PLUGIN_PATH,
+        claude_url=base + CLAUDE_APPS_PATH,
+        chatgpt_url=base + CHATGPT_PATH,
         tip=plugin_tip(content["start"]),
         fallback=f"{line} {base + INDEX_PATH}",
     )

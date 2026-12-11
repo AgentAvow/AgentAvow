@@ -1,4 +1,4 @@
-"""The monthly email about unsafe tools: the footer sign-up (double opt-in, no
+"""The monthly Trust Index email: the footer sign-up (double opt-in, no
 enumeration), who gets the digest, once per address per month, the one-click Turn off,
 and what the email says."""
 from __future__ import annotations
@@ -81,7 +81,8 @@ def test_email_has_every_section_both_scores_plugin_and_turn_off():
     subject, html = md.render_digest_email(
         CONTENT, unsubscribe_url="https://agentavow.com/api/v1/digest/unsubscribe?token=abc",
         first=True, account=True)
-    assert subject == "AgentAvow monthly: 520 new Do not connect finds, the 3 most used inside"
+    assert subject == ("AgentAvow Trust Index, December 2026: 520 new Do not connect finds, "
+                       "the 3 most used inside")
     assert ("In December we found 520 new tools that read Do not connect. Here are the 3 "
             "most used.") in html
     # The header and the stats row.
@@ -115,7 +116,11 @@ def test_email_has_every_section_both_scores_plugin_and_turn_off():
     assert "Safe to connect at 81 or higher" in html
     assert "+39 more newly Certified" in html
     # Tip, plugin button, Trust Index link.
-    assert "Get every install checked automatically" in html
+    assert "Get the plugin for Claude Code and Codex" in html
+    base = settings.base_url.rstrip("/")
+    assert f'href="{base}/claude-code"' in html
+    assert "Use Claude or ChatGPT? Add the AgentAvow connector" in html
+    assert f'href="{base}/get"' in html and f'href="{base}/chatgpt"' in html
     assert "See the full Trust Index" in html
     assert f'href="{settings.base_url.rstrip("/")}/index"' in html
     assert "Did you know" in html and any(t in html for t in (
@@ -149,10 +154,12 @@ def test_subject_and_count_line_agree():
             (1, 1, "1 new Do not connect find", "Here it is.")):
         c = {**CONTENT, "count": n, "items": CONTENT["items"][:1] * k}
         got, html = md.render_digest_email(c, unsubscribe_url="u", first=False, account=True)
-        assert got == "AgentAvow monthly: " + subject
+        assert got == "AgentAvow Trust Index, December 2026: " + subject
         tools = "tool that reads" if n == 1 else "tools that read"
         assert f"In December we found {n:,} new {tools} Do not connect. {tail}" in html
-        assert html.count("Full report &rarr;") == k + 1  # + the Certified card
+        # One per card: the Do not connect cards, Most relied upon, newly Certified.
+        assert html.count("Full report &rarr;") == (
+            k + len(CONTENT["relied"]) + len(CONTENT["certified"]))
 
 
 def test_why_line_only_in_the_first_and_subscriber_wording():
@@ -196,7 +203,7 @@ def test_footer_signup_only_when_signed_out():
     rule = (root / "lib" / "digestSignup.ts").read_text()
     assert "export function showDigestSignup" in rule and "!isLoading && !user" in rule
     box = (root / "components" / "DigestSignup.tsx").read_text()
-    assert "/digest/subscribe" in box and "Monthly email: new unsafe tools we found" in box
+    assert "/digest/subscribe" in box and "Monthly email: the Trust Index, with new unsafe tools, the most relied upon and newly Certified" in box
 
 
 # --- API: the footer sign-up ---------------------------------------------------------
@@ -709,3 +716,47 @@ async def test_no_confirm_to_an_address_that_complained(client, db, sent):
     ok = await client.post(SUBSCRIBE, json={"email": "fine@example.com"})
     assert r.status_code == ok.status_code == 202 and r.json() == ok.json()
     assert sent.await_count == 1 and sent.await_args.args[0] == "fine@example.com"
+
+
+def test_subject_is_unique_per_month_and_preview_keeps_its_prefix():
+    nov = {**CONTENT, "month": "November", "start": datetime(2026, 11, 1, tzinfo=timezone.utc)}
+    a, _ = md.render_digest_email(CONTENT, unsubscribe_url="u", first=False, account=True)
+    b, _ = md.render_digest_email(nov, unsubscribe_url="u", first=False, account=True)
+    assert a.startswith("AgentAvow Trust Index, December 2026: ")
+    assert b.startswith("AgentAvow Trust Index, November 2026: ") and a != b
+    nxt = {**CONTENT, "start": datetime(2027, 12, 1, tzinfo=timezone.utc)}
+    assert md.digest_subject(nxt) != a  # same month, next year
+    assert md.digest_subject(CONTENT, preview=True) == "[Preview] " + a
+
+
+def test_every_card_is_one_link_to_its_full_report():
+    """Owner, 2026-12-11: the whole card is the tap target, not a small text link."""
+    import re
+
+    _, html = md.render_digest_email(CONTENT, unsubscribe_url="u", first=False, account=True)
+    cards = re.findall(r'<a href="([^"]*)" class="ag-card" style="display:block;[^"]*">',
+                       html)
+    urls = ([i["page_url"] for i in CONTENT["items"]]
+            + [i["page_url"] for i in CONTENT["relied"]]
+            + [i["page_url"] for i in CONTENT["certified"]])
+    assert cards == urls
+    # Each card holds its own "Full report" cue and no link of its own inside.
+    for chunk in html.split('class="ag-card"')[1:]:
+        body = chunk.split("</a>", 1)[0]
+        assert "Full report &rarr;" in body and "<a " not in body
+
+
+def test_dnc_line_names_every_app():
+    line = md.DNC_LINE
+    assert "asks before you install it, and stops calls to a server that's already " \
+        "connected" in line
+    for where in ("Claude Code", "Codex", "Claude and ChatGPT", "is this safe to connect?"):
+        assert where in line
+    assert line.count(". ") + line.count("; ") <= 2  # two sentences at most
+
+
+def test_why_lines_say_what_the_email_is():
+    for why in (md.WHY_ACCOUNT, md.WHY_SUBSCRIBER):
+        assert "Trust Index" in why and "most relied-upon" in why and "newly Certified" in why
+        assert "about unsafe tools, and nothing else" not in why
+    assert "Checked a server yourself" not in " ".join(md.PLUGIN_TIPS)
