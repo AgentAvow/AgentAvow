@@ -82,8 +82,8 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
   /** whose install lines the offer under the answer shows */
   app?: PluginApp
   /** The landing pages' "Check another server or package" box (components/LandingTop):
-   * the box alone, no heading or examples, and no install offer under the answer (the
-   * page's own install section sits beside it). */
+   * the box alone, no heading or examples. The install offer still follows an answer, so
+   * its copy counts where the visitor is looking. */
   bare?: boolean
 }) {
   const inputId = useId()
@@ -231,11 +231,9 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
                   </div>
                 </div>
               </div>
-              {!bare && (
-                <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement={placement} app={app}
-                  otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy}
-                  phoneSetup={false} />
-              )}
+              <InstallOffer kind={KIND[run.target.kind]} decision={d.decision} placement={placement} app={app}
+                otherHref={rp('/rebrand/get')} onCopied={onCopied} onSelectionCopy={onSelectionCopy}
+                phoneSetup={false} />
             </>
           )}
         </div>

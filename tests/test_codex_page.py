@@ -50,6 +50,20 @@ def test_install_box_uses_the_site_commands() -> None:
     assert "codex mcp add agentavow --url" not in PAGE
 
 
+def _top_codex_text() -> str:
+    """What the shared top renders on /codex that isn't the Claude group: the card note
+    for app="codex", the ChatGPT group and the install section around it. The Claude group
+    (shared by every landing page, owner's rule 2026-12-10) is left out."""
+    top = (REBRAND / "components" / "LandingTop.tsx").read_text()
+    top = re.sub(r"/\*.*?\*/", " ", top, flags=re.S)
+    top = re.sub(r"(?m)^\s*//.*$", " ", top)
+    start = top.index("function ClaudeGroup(")
+    end = top.index("function ChatGptGroup(")
+    note = top[top.index("function pluginNote("):top.index("function Eyebrow(")]
+    codex_note = note.replace("'The plugin asks before you install it.'", "")
+    return codex_note + top[end:] + top[:start].replace(note, "")
+
+
 def test_wording_is_the_codex_wording() -> None:
     text = _visible_text()
     # The one directory this page names is OpenAI's (the ChatGPT listing); any other
@@ -60,6 +74,14 @@ def test_wording_is_the_codex_wording() -> None:
                    "asks before you install", "already connected", "every day",
                    "machines connect", "rug-pull", "rug pull", "metapixel", "meta pixel"):
         assert banned not in low, banned
+    # The same words stay out of what the shared top renders for app="codex" (bar the
+    # Claude group, and the Claude Code note it only shows on the other pages).
+    top_low = _top_codex_text().lower()
+    for banned in ("letter grade", "reputation", "already connected", "every day",
+                   "machines connect", "rug-pull", "rug pull", "meta pixel",
+                   "one click", "plugin directory", "asks before you install"):
+        assert banned not in top_low, banned
+    assert "in codex, the plugin stops the install and says why." in top_low
     for phrase in ("Safe to connect", "Review before you connect", "Do not connect"):
         assert phrase in text, phrase
     assert "Stops the step and says why" in text
@@ -69,12 +91,15 @@ def test_wording_is_the_codex_wording() -> None:
     assert "Knostic" in text
 
 
-def test_no_pixel_and_no_claude_code_email() -> None:
-    assert "metaPixel" not in PAGE and "startMetaPixel" not in PAGE
-    # The emailed setup carries the Claude Code commands, so this page doesn't offer it.
-    assert "EmailSetup" not in PAGE
-    # The Codex CLI's "Get the link" (in the shared top) sends this page, not /claude-code.
+def test_no_pixel() -> None:
     top = (REBRAND / "components" / "LandingTop.tsx").read_text()
+    for src in (PAGE, top):
+        assert "metaPixel" not in src and "startMetaPixel" not in src
+        assert "trackMetaInstallCopy" not in src
+    # /codex passes no copy hook, so nothing pixel-shaped rides on its copies.
+    tag = PAGE[PAGE.index("<LandingTop "):]
+    assert "onCopied" not in tag[:tag.index("/>")]
+    # The Codex CLI's "Get the link" (in the shared top) sends this page, not /claude-code.
     assert "target={CODEX_SETUP}" in top
     assert "page: '/codex'" in (REBRAND / "lib" / "adLanding.ts").read_text()
 

@@ -101,8 +101,10 @@ function useExample(ex: Example) {
 }
 
 /** The note under a Do not connect answer: what the plugin does, where that's true.
- * These examples are npm and PyPI packages, which the plugin checks before an install. */
-function pluginNote(app: LandingApp): string {
+ * These examples are npm and PyPI packages, which the plugin checks before an install.
+ * None on /chatgpt: the ChatGPT app answers when asked; it doesn't ask before installs. */
+function pluginNote(app: LandingApp): string | null {
+  if (app === 'chatgpt') return null
   return app === 'codex' ? 'In Codex, the plugin stops the install and says why.' : 'The plugin asks before you install it.'
 }
 
@@ -200,7 +202,8 @@ export function LeadResult({ example, app }: { example: LeadExample; app: Landin
   // The fixed finding describes the Do not connect release; it goes if the live answer
   // for that release is ever something else.
   const reason = ex.finding && dnc ? ex.finding : cap(decisionOf(scan).reason ?? '')
-  const note = dnc ? <Note>{pluginNote(app)}</Note> : null
+  const noteText = dnc ? pluginNote(app) : null
+  const note = noteText ? <Note>{noteText}</Note> : null
   const signed = typeof scan.jws === 'string' && !!scan.jws
   return (
     <div data-testid="lead-result" data-lead={example}>
@@ -290,11 +293,19 @@ function ClaudeGroup({ placement, onCopied, onSelectionCopy }: GroupProps) {
         <ListingButton href={CLAUDE_LISTING} primary placement={placement}>Add to Claude ↗</ListingButton>
         <div className="mt-3">{code}<p className="mt-1.5 text-[13.5px] text-text-muted">It installs on your computer.</p></div>
         <EmailSetup search={search} placement={placement} collapsed />
+        {/* Already on a computer with a narrow window: the lines, folded, so the copy
+            still counts (copy_plugin_cmd and the /claude-code pixel's copy event). */}
+        <details className="mt-1 group">
+          <summary className="cursor-pointer text-[14px] font-semibold text-primary-light hover:text-primary">On a computer? Copy the two lines</summary>
+          <div className="mt-2.5">
+            <PluginLines id={`cc-lines-${placement}-phone`} placement={placement} onCopied={onCopied} onSelectionCopy={onSelectionCopy} />
+          </div>
+        </details>
       </div>
       {/* Computer: the two Claude Code lines first, then Claude. */}
       <div className="hidden md:grid mt-3 gap-3">
         {code}
-        <PluginLines id={`plugin-lines-${placement}`} placement={placement} onCopied={onCopied} onSelectionCopy={onSelectionCopy} />
+        <PluginLines id={`cc-lines-${placement}`} placement={placement} onCopied={onCopied} onSelectionCopy={onSelectionCopy} />
         {/* Third-party marketplaces don't auto-update by default. */}
         <p className="-mt-1 text-[12px] text-text-muted whitespace-nowrap overflow-hidden text-ellipsis">Turn on auto-update: <code className="font-mono text-[11.5px]">/plugin</code> → Marketplaces → agentavow</p>
         <p className={`mt-2 ${muted}`}>Ask Claude about any tool.</p>
@@ -343,7 +354,9 @@ interface GroupProps {
 
 /** One install section, two matching groups. `first` says which leads. */
 export function InstallGroups({ first, codexHere = false, ...props }: GroupProps & { first: 'claude' | 'chatgpt'; codexHere?: boolean }) {
-  const claude = <ClaudeGroup key="claude" {...props} />
+  // On /codex, codex_hero means the Codex CLI lines (as before the redesign); the Claude
+  // group's copies, emails and listing clicks count as codex_hero_claude.
+  const claude = <ClaudeGroup key="claude" {...props} placement={codexHere ? 'codex_hero_claude' : props.placement} />
   const gpt = <ChatGptGroup key="chatgpt" {...props} codexHere={codexHere} />
   return (
     <section id="add" aria-labelledby="add-h" data-testid="install-groups" data-first={first}

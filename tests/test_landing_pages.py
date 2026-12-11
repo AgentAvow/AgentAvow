@@ -63,12 +63,22 @@ def test_result_first_compact_on_phones_full_card_on_computers():
 
 
 def test_plugin_note_only_on_do_not_connect_package_examples():
-    assert "const note = dnc ? <Note>{pluginNote(app)}</Note> : null" in TOP
+    assert "const noteText = dnc ? pluginNote(app) : null" in TOP
     examples = TOP[TOP.index("const EXAMPLES"):TOP.index("const cap")]
     assert re.findall(r"surface: '(\w+)'", examples) == ["npm", "pypi"]
     assert "'The plugin asks before you install it.'" in TOP
     # Codex hooks can't ask: its own wording.
     assert "In Codex, the plugin stops the install and says why." in TOP
+
+
+def test_chatgpt_page_makes_no_plugin_claim():
+    """The ChatGPT app answers when asked; it never asks before an install. So /chatgpt's
+    card carries no plugin note at all."""
+    fn = TOP[TOP.index("function pluginNote("):]
+    fn = fn[:fn.index("\n}\n")]
+    assert "if (app === 'chatgpt') return null" in fn
+    assert fn.index("return null") < fn.index("asks before you install")
+    assert "asks before you install" not in PAGES["ChatGpt"]
 
 
 def test_lead_is_selectable_for_ad_links():
@@ -88,8 +98,8 @@ def test_check_another_box_on_every_page():
     assert top.count("{check}") == 2  # under the result, or under the install section
     check = (REBRAND / "components" / "InlineCheck.tsx").read_text()
     assert "'Check another server or package'" in check
-    # The bare box shows no second install offer under its answer.
-    assert "{!bare && (" in check
+    # An answer in the bare box still gets the install offer, so a copy there counts.
+    assert "{!bare && (" not in check and "<InstallOffer " in check
 
 
 def test_two_matching_groups_and_their_order():
@@ -106,6 +116,10 @@ def test_two_matching_groups_and_their_order():
     assert phone.index("CLAUDE_LISTING") < phone.index("It installs on your computer.") \
         < phone.index("<EmailSetup ")
     assert "collapsed" in phone
+    # Phones keep a counted copy: the lines, folded, under the email and link buttons.
+    assert phone.index("<EmailSetup ") < phone.index("On a computer? Copy the two lines") \
+        < phone.index("<PluginLines ")
+    assert "onCopied={onCopied} onSelectionCopy={onSelectionCopy}" in phone
     # Computer: the two lines first, then Claude.
     assert desk.index("<PluginLines ") < desk.index("CLAUDE_LISTING")
     # One "Claude" heading only.
@@ -139,6 +153,9 @@ def test_every_cta_counts_with_its_placement():
     assert "target={CODEX_SETUP} placement={placement}" in TOP
     # The /claude-code ad pixel's copy event rides on the copy button.
     assert "onCopied={trackMetaInstallCopy}" in PAGES["ClaudeCode"]
+    # On /codex, codex_hero keeps meaning the Codex CLI lines; the Claude group counts apart.
+    assert "placement={codexHere ? 'codex_hero_claude' : props.placement}" in TOP
+    assert "'codex_hero_claude'" in (WEB / "src" / "lib" / "analytics.ts").read_text()
 
 
 def test_chatgpt_route_is_wired():
