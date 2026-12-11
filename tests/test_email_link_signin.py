@@ -817,3 +817,10 @@ async def test_parallel_takes_hand_out_the_token_once():
     assert await sc.store_code(rid, code, "tok", "par@example.com", 600)
     got = await asyncio.gather(*[sc.take_code(rid, code) for _ in range(10)])
     assert got.count("tok") == 1 and got.count(None) == 9
+
+
+def test_private_subjects_never_reach_logs():
+    from src.email_queue import subject_for_log
+
+    assert subject_for_log("482 913 is your AgentAvow sign-in code", True) == "<private subject>"
+    assert subject_for_log("AgentAvow monthly", False) == "AgentAvow monthly"
