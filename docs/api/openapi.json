@@ -6587,6 +6587,11 @@
           "digest": {
             "title": "Digest",
             "type": "boolean"
+          },
+          "sending_paused": {
+            "default": false,
+            "title": "Sending Paused",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6598,13 +6603,28 @@
       "EmailSettingsUpdate": {
         "properties": {
           "digest": {
-            "title": "Digest",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
+          },
+          "resume_sending": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume Sending"
           }
         },
-        "required": [
-          "digest"
-        ],
         "title": "EmailSettingsUpdate",
         "type": "object"
       },
@@ -25280,6 +25300,74 @@
         ]
       }
     },
+    "/api/v1/admin/email-events": {
+      "get": {
+        "operationId": "email_events_dashboard_api_v1_admin_email_events_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 90,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Email Events Dashboard Api V1 Admin Email Events Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Email Events Dashboard",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/email-stats": {
       "get": {
         "description": "Quick email verification health overview. Admin only.\n\nReturns:\n- unverified_count: active entities with email_verified=False\n- registered_last_24h: entities created in the last 24 hours\n- verified_last_24h: entities that verified their email in the last 24 hours",
@@ -42871,6 +42959,39 @@
         "summary": "List Docs",
         "tags": [
           "docs"
+        ]
+      }
+    },
+    "/api/v1/email/resend/webhook": {
+      "post": {
+        "description": "Record one Resend event (delivered / delayed / bounced / complained / failed).",
+        "operationId": "resend_webhook_api_v1_email_resend_webhook_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Resend Webhook Api V1 Email Resend Webhook Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Bad or missing signature"
+          },
+          "404": {
+            "description": "Not set up (no RESEND_WEBHOOK_SECRET)"
+          },
+          "413": {
+            "description": "Body too large"
+          }
+        },
+        "summary": "Resend Webhook",
+        "tags": [
+          "email"
         ]
       }
     },

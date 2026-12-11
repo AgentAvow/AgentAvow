@@ -439,6 +439,12 @@ async def _scheduler_loop(interval: int = SCHEDULER_INTERVAL) -> None:
                         if ip_total:
                             logger.info(
                                 "Analytics cleanup: cleared %d raw IPs", ip_total)
+                        # 5. Email dashboard records past their retention (180 days).
+                        from src.email_events import prune_email_events
+
+                        pruned = await prune_email_events(session)
+                        if pruned:
+                            logger.info("Email events cleanup: removed %d rows", pruned)
                         ev_total = r1.rowcount + r2.rowcount
                         prt_total = r3.rowcount
                         total = ev_total + prt_total
@@ -1567,7 +1573,8 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                             footer_html=footer,
                             adoption=await watch_adoption(w_surface, w.owner, w.repo),
                         )
-                        await send_email(watcher.email, subj, html, headers=unsub)
+                        await send_email(watcher.email, subj, html, headers=unsub,
+                                         kind="alert")
                 except Exception:
                     pass
                 # Webhook alert-delivery — POST to the watcher's configured URL.
@@ -1629,7 +1636,8 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                                 adoption=await watch_adoption(
                                     w_surface, w.owner, w.repo),
                             )
-                            await send_email(watcher.email, subj, html, headers=unsub)
+                            await send_email(watcher.email, subj, html, headers=unsub,
+                                             kind="alert")
                 except Exception:
                     logger.debug("good-news notification failed for %s/%s", w.owner, w.repo)
             # Sandbox, icon and sandbox-improved notes go to the in-app feed and the

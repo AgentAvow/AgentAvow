@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import html as html_mod
 import logging
 from email.mime.multipart import MIMEMultipart
@@ -361,6 +362,14 @@ def _load_template(
     return content
 
 
+# What the provider said about the last send in this task (read by send_email for the
+# email_events record): Resend's email id, or a short error.
+_LAST_PROVIDER_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "email_last_provider_id", default=None)
+_LAST_ERROR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "email_last_error", default=None)
+
+
 async def _send_via_resend(
     to: str, subject: str, html_body: str, *, private: bool = False,
     headers: dict[str, str] | None = None,
@@ -390,7 +399,12 @@ async def _send_via_resend(
                 logger.info(
                     "Email sent via Resend to %s: %s", recipient_for_log(to, private), subject,
                 )
+                try:
+                    _LAST_PROVIDER_ID.set(str((resp.json() or {}).get("id") or "") or None)
+                except Exception:
+                    _LAST_PROVIDER_ID.set(None)
                 return True
+            _LAST_ERROR.set(f"Resend HTTP {resp.status_code}")
             # A provider error can quote the address, so a private send logs the status only.
             logger.error(
                 "Resend API error %s: %s", resp.status_code,
@@ -398,6 +412,7 @@ async def _send_via_resend(
             )
             return False
     except Exception as exc:
+        _LAST_ERROR.set(f"Resend {type(exc).__name__}")
         if private:
             # The exception text can quote the address: log its type only.
             logger.error("Failed to send email via Resend to a private recipient: %s",
@@ -447,7 +462,7 @@ async def _send_via_smtp(
 
 async def send_email(
     to: str, subject: str, html_body: str, *, private: bool = False,
-    headers: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None, kind: str = "other",
 ) -> bool:
     """Send an email with rate limiting, retry, and overflow queuing.
 
@@ -460,12 +475,23 @@ async def send_email(
 
     ``headers``: extra message headers, e.g. List-Unsubscribe on watch emails.
 
+    ``kind`` (confirm, alert, digest, sign_in, setup, welcome, account, other) labels
+    the send in the email dashboard (src/email_events.py). Sending an alert, digest or
+    welcome email to an address paused after bounces is skipped (False); emails the
+    person asked for and admin/ops emails always go.
+
     Returns True on success (or queued), False on failure after retries.
     """
+    from src.email_events import PAUSABLE_KINDS, is_paused, record_send
     from src.email_queue import _headers_kw, send_email_rated
 
+    if kind in PAUSABLE_KINDS and await is_paused(to):
+        logger.info("Email not sent (%s): sending to this address is paused", kind)
+        await record_send(kind, to, "suppressed", error="sending paused after bounces")
+        return False
+    # Recorded where it is really sent (src/email_queue.py), also when it was queued.
     return await send_email_rated(
-        to, subject, html_body, private=private, **_headers_kw(headers))
+        to, subject, html_body, private=private, kind=kind, **_headers_kw(headers))
 
 
 async def send_verification_email(to: str, token: str) -> bool:
@@ -476,7 +502,7 @@ async def send_verification_email(to: str, token: str) -> bool:
         verify_url=verify_url,
         fallback=f"Verify your email: {verify_url}",
     )
-    return await send_email(to, "Verify your AgentAvow email", html)
+    return await send_email(to, "Verify your AgentAvow email", html, kind="confirm")
 
 
 async def send_password_reset_email(to: str, token: str) -> bool:
@@ -487,7 +513,7 @@ async def send_password_reset_email(to: str, token: str) -> bool:
         reset_url=reset_url,
         fallback=f"Reset your password: {reset_url}",
     )
-    return await send_email(to, "Reset your AgentAvow password", html)
+    return await send_email(to, "Reset your AgentAvow password", html, kind="sign_in")
 
 
 async def send_welcome_email(to: str, display_name: str) -> bool:
@@ -498,7 +524,7 @@ async def send_welcome_email(to: str, display_name: str) -> bool:
         app_url=settings.base_url,
         fallback=f"Welcome to AgentAvow, {display_name}!",
     )
-    return await send_email(to, "Welcome to AgentAvow!", html)
+    return await send_email(to, "Welcome to AgentAvow!", html, kind="welcome")
 
 
 async def send_moderation_flag_email(

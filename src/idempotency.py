@@ -72,9 +72,11 @@ EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/api/v1/auth/",
     # The SAML callback is posted by the identity provider, not by our clients.
     "/api/v1/sso/",
-    # Webhooks we receive: the sender has its own retry and delivery ids.
+    # Webhooks we receive: the sender has its own retry and delivery ids (Resend's
+    # email events are deduplicated by their svix-id).
     "/api/v1/marketplace/stripe/webhook",
     "/api/v1/gateway/webhook/rescan",
+    "/api/v1/email/resend/webhook",
     # The MCP bridge speaks JSON-RPC, which has its own retry semantics (like /mcp).
     "/api/v1/mcp/",
 )

@@ -115,6 +115,27 @@ function WatchRow({ w, delivery, onStop, stopping, onPause, pausing }: {
   )
 }
 
+/** After repeated bounces (or a spam complaint) we stop emailing the address. */
+function SendingPausedBanner() {
+  const qc = useQueryClient()
+  const { data } = useQuery<{ digest: boolean; sending_paused?: boolean }>({
+    queryKey: ['rebrand-email-settings'],
+    queryFn: async () => (await api.get('/account/email-settings')).data,
+    staleTime: 5 * 60_000,
+  })
+  const resume = useMutation({
+    mutationFn: () => api.patch('/account/email-settings', { resume_sending: true }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['rebrand-email-settings'] }),
+  })
+  if (!data?.sending_paused) return null
+  return (
+    <div role="alert" className="mb-4 rounded-xl border border-warning/40 bg-warning/[0.08] px-4 py-3 text-[14.5px] text-text flex items-center justify-between gap-3 flex-wrap">
+      <span><b className="text-warning">We couldn&apos;t reach your email address, so alerts are paused.</b> Fix the mailbox, then turn them back on.</span>
+      <button type="button" onClick={() => resume.mutate()} disabled={resume.isPending} className={btnSm}>{resume.isPending ? 'Turning on…' : 'Turn alerts back on'}</button>
+    </div>
+  )
+}
+
 /** The line a watch-confirm link lands on (/account?watch=confirmed | limit). */
 function WatchArrival() {
   const { search } = useLocation()
@@ -178,6 +199,7 @@ function WatchesBody() {
 
   return (
     <>
+      <SendingPausedBanner />
       <WatchArrival />
       <AccSection title="Recent alerts" right={alerts.length > 0 && <Link to={rp('/rebrand/notifications')} className="text-[12.5px] font-semibold text-primary-light hover:text-primary">See all →</Link>}>
         {nLoading ? <SkeletonRows n={1} />

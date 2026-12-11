@@ -345,7 +345,7 @@ async def send_email_watch_alert(
         adoption=await watch_adoption(surface, w.owner, w.repo),
     )
     return await send_email(ew.email, subj, body, private=True,
-                            headers=unsubscribe_headers(ew.unsubscribe_token))
+                            headers=unsubscribe_headers(ew.unsubscribe_token), kind="alert")
 
 
 async def account_watch_email_extras(
@@ -396,7 +396,7 @@ async def watch_by_email(body: WatchEmailRequest, request: Request) -> dict:
 
     ok = await send_email(
         email, CONFIRM_SUBJECT, render_confirm_email(tool, confirm_url, body.digest),
-        private=True,
+        private=True, kind="confirm",
     )
     if not ok:
         raise HTTPException(
@@ -578,6 +578,10 @@ async def confirm_watch_by_email(
         return _page("This account is turned off",
                      "Contact us if you think that is a mistake.", 403)
     await attach_email_watches(db, entity)
+    from src.email_events import clear_pause
+
+    # The confirm link arrived: the address receives mail, so sending to it resumes.
+    await clear_pause(db, email)
     watch, outcome = await watch_for_account(db, entity.id, surface, owner, repo)
     if digest:
         if entity.digest_opt_out:
