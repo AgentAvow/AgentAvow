@@ -258,7 +258,9 @@ function AppRoutes() {
           <Route path="/transactions" element={<ProtectedRoute><TransactionHistory /></ProtectedRoute>} />
           <Route path="/my-listings" element={<ProtectedRoute><MyListings /></ProtectedRoute>} />
           {!CUTOVER && <Route path="/tools" element={<ProtectedRoute><McpTools /></ProtectedRoute>} />}
-          <Route path="/admin" element={<AdminRoute><ErrorBoundary><Admin /></ErrorBoundary></AdminRoute>} />
+          {/* /admin used to be the old social-era admin; the live admin is /admin-dashboard. */}
+          <Route path="/admin" element={<Navigate to="/admin-dashboard" replace />} />
+          <Route path="/admin-legacy" element={<AdminRoute><ErrorBoundary><Admin /></ErrorBoundary></AdminRoute>} />
           <Route path="/onboarding" element={<Onboarding />} />
           {!CUTOVER && <Route path="/avatar" element={<ProtectedRoute><AvatarPicker /></ProtectedRoute>} />}
           <Route path="/disputes" element={<ProtectedRoute><Disputes /></ProtectedRoute>} />
