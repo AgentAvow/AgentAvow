@@ -12,6 +12,7 @@ from src.models import (
     EntityType,
     EvolutionRecord,
     OrganizationMembership,
+    OrgRole,
     TrustScore,
 )
 
@@ -124,11 +125,23 @@ async def bulk_action(
 ) -> dict:
     """Bulk enable/disable agents within an organization.
 
-    Only affects agents that are members of the given org.
-    Returns count of affected entities and per-entity results.
+    Only agents the organization operates are touched: the entity must be a member
+    of the org, be an agent, not be a platform admin, and have as its operator an
+    owner or admin of this org. Anything else gets a per-item status and is left
+    alone. Returns count of affected entities and per-entity results.
+
+    A disable records this org on the agent (``fleet_disabled``,
+    ``fleet_disabled_by_org_id``). An enable lifts only such a disable, made by this
+    org, with no suspension end date: a platform admin's deactivation, suspension or
+    ban (which clear the mark), a delete, or another org's disable stays as it is.
     """
     if not entity_ids:
         return {"affected": 0, "results": []}
+    if action not in ("enable", "disable"):
+        return {
+            "affected": 0,
+            "results": [{"id": str(eid), "status": "invalid_action"} for eid in entity_ids],
+        }
 
     # Verify these entities are members of the org
     membership_q = (
@@ -141,50 +154,69 @@ async def bulk_action(
     membership_result = await db.execute(membership_q)
     valid_ids = {row[0] for row in membership_result.fetchall()}
 
-    if action not in ("enable", "disable"):
-        return {
-            "affected": 0,
-            "results": [{"id": str(eid), "status": "invalid_action"} for eid in entity_ids],
-        }
+    # The org's managers: an agent is the org's to run only when one of them operates it.
+    managers_q = select(OrganizationMembership.entity_id).where(
+        OrganizationMembership.organization_id == org_id,
+        OrganizationMembership.role.in_([OrgRole.OWNER, OrgRole.ADMIN]),
+    )
+    manager_ids = {row[0] for row in (await db.execute(managers_q)).fetchall()}
 
-    rows = await db.execute(select(Entity).where(Entity.id.in_(valid_ids)))
-    entities = {e.id: e for e in rows.scalars().all()}
+    # Lock the target rows (in id order, so two bulk actions can't deadlock) and read
+    # them fresh, so a ban or change committed meanwhile isn't overwritten.
+    targets: dict[UUID, Entity] = {}
+    if valid_ids:
+        targets_q = (
+            select(Entity)
+            .where(Entity.id.in_(valid_ids))
+            .order_by(Entity.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        targets = {e.id: e for e in (await db.execute(targets_q)).scalars().all()}
 
     results = []
     affected = 0
 
     for eid in entity_ids:
-        entity = entities.get(eid)
-        if eid not in valid_ids or entity is None:
+        target = targets.get(eid)
+        if eid not in valid_ids or target is None:
             results.append({"id": str(eid), "status": "not_member"})
+            continue
+        if (
+            target.type != EntityType.AGENT
+            or target.is_admin
+            or target.operator_id is None
+            or target.operator_id not in manager_ids
+        ):
+            results.append({"id": str(eid), "status": "not_allowed"})
             continue
 
         if action == "enable":
-            if entity.is_active:
+            if target.is_active:
                 results.append({"id": str(eid), "status": "already_active"})
                 continue
-            # Fleet enable undoes only this org's fleet disable. An account a platform
-            # admin deactivated, suspended or banned, one that deactivated itself, a
-            # deleted agent, or one another org disabled stays off.
-            if not entity.fleet_disabled or entity.fleet_disabled_by_org_id != org_id:
+            # Only this org's own fleet disable, and never a timed suspension.
+            if (
+                not target.fleet_disabled
+                or target.fleet_disabled_by_org_id != org_id
+                or target.suspended_until is not None
+            ):
                 results.append({"id": str(eid), "status": "not_fleet_disabled"})
                 continue
-            entity.is_active = True
-            entity.suspended_until = None
-            entity.fleet_disabled = False
-            entity.fleet_disabled_by_org_id = None
+            target.is_active = True
+            target.fleet_disabled = False
+            target.fleet_disabled_by_org_id = None
         else:
-            # Already off for another reason (a ban, a suspension, a delete): leave it
-            # as it is, or marking it fleet-disabled would let a fleet enable revive it.
-            if not entity.is_active:
+            # Already off for another reason (a ban, a suspension, a delete): leave it,
+            # or marking it fleet-disabled would let a fleet enable revive it.
+            if not target.is_active:
                 results.append({"id": str(eid), "status": "already_inactive"})
                 continue
-            # A disable is for good until enabled: an old suspension end date must not
-            # lift it.
-            entity.is_active = False
-            entity.suspended_until = None
-            entity.fleet_disabled = True
-            entity.fleet_disabled_by_org_id = org_id
+            # A disable is for good until enabled: any old suspension end date goes too.
+            target.is_active = False
+            target.suspended_until = None
+            target.fleet_disabled = True
+            target.fleet_disabled_by_org_id = org_id
             # End its sessions too (bumps token_version), as cascade_deactivate does.
             from src.api.account_matching import end_all_sessions
 

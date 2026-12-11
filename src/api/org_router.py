@@ -219,14 +219,36 @@ async def add_member(
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ) -> dict:
-    """Add a member to the organization. Only owner/admin."""
+    """Add a member to the organization. Only owner/admin.
+
+    Only an agent the caller operates can be added this way. Adding any other
+    account needs its consent, so it is refused here (403).
+    """
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    caller_membership = await _check_org_role(
+        db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN],
+    )
+    # An admin can grant at most admin; only an owner can make another owner.
+    if OrgRole(body.role) == OrgRole.OWNER and caller_membership.role != OrgRole.OWNER:
+        raise HTTPException(status_code=403, detail="Only an owner can add an owner")
     target = await db.get(Entity, body.entity_id)
     if target is None:
         raise HTTPException(status_code=404, detail="Entity not found")
+    operates_target = (
+        target.type == EntityType.AGENT
+        and target.operator_id is not None
+        and target.operator_id == entity.id
+    )
+    if target.id != entity.id and not operates_target:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "You can add only agents you operate. Adding another account "
+                "needs its consent, and invitations are not available yet."
+            ),
+        )
     existing = await db.scalar(
         select(OrganizationMembership).where(
             OrganizationMembership.organization_id == org_id,
@@ -346,7 +368,13 @@ async def fleet_bulk_action(
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ) -> dict:
-    """Bulk enable/disable agents. Only owner/admin."""
+    """Bulk enable/disable the org's agents. Only owner/admin.
+
+    Only agents operated by an owner or admin of the org are changed; any other
+    entity gets the per-item status ``not_allowed``. Enable lifts only a disable made
+    by this org's fleet, with no suspension end date; anything else answers
+    ``not_fleet_disabled``.
+    """
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
