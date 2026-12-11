@@ -87,7 +87,8 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      ' straight away. After an unsubscribe we keep a keyed one-way hash of'
      ' the address and the tool for about two days, only so an older'
      ' confirm link can\'t turn the watch back on. Accounts get a monthly'
-     ' email about unsafe tools (safety findings only), on unless you turn'
+     ' Trust Index email (new unsafe tools, the most relied-upon tools and'
+     ' newly Certified ones), on unless you turn'
      ' it off in Settings or with the link in that email.'
      " Without an account, you can sign up for the same monthly email with"
      " the box at the bottom of the site (shown when you're signed out). We"

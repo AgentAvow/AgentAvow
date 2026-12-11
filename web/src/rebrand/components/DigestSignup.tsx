@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import api from '../../lib/api'
 
 /**
- * The footer's "Monthly email: new unsafe tools we found" box (POST
+ * The footer's "Monthly email: the Trust Index" box (POST
  * /api/v1/digest/subscribe, src/api/digest_router.py). Email only, not an account.
  * Double opt-in: we email a confirm link, and nothing is stored until it's clicked.
  * Shown only to signed-out visitors (`showDigestSignup` in lib/digestSignup.ts):
@@ -44,7 +44,7 @@ export function DigestSignup({ className = '' }: { className?: string }) {
   }
   return (
     <form onSubmit={submit} className={`grid gap-2 max-w-[340px] ${className}`}>
-      <label htmlFor={inputId} className="text-[13px] font-semibold text-text">Monthly email: new unsafe tools we found</label>
+      <label htmlFor={inputId} className="text-[13px] font-semibold text-text">Monthly email: the Trust Index, with new unsafe tools, the most relied upon and newly Certified</label>
       <div className="flex gap-2">
         <input
           id={inputId}
