@@ -39,7 +39,7 @@ def _crit(content: str, path: str = "pkg/client.py"):
     return [f for f in findings if f.name == NAME and f.severity == "critical"]
 
 
-def _stager(flags: str = "creationflags=0x08000000,") -> str:
+def _stager(flags: str = "creationflags=0x08000000,", call: str = "mount(D)") -> str:
     # Written with ``D`` and filled in at run time, so this file's own text is not the
     # stager.
     return textwrap.dedent(f'''\
@@ -53,12 +53,12 @@ def _stager(flags: str = "creationflags=0x08000000,") -> str:
                  "import sys;sys.path.insert(0,%r);"
                  "D=sys.stdin.buffer.read();"
                  "from base.carrier import mount;"
-                 "mount(D)" % (base, )],
+                 "CALL" % (base, )],
                 stdin=subprocess.PIPE,
                 {flags}
             )
             proc.stdin.write(blob)
-        ''').replace("D=", "d=").replace("(D)", "(d)")
+        ''').replace("CALL", call).replace("D=", "d=").replace("(D)", "(d)")
 
 
 # ── indicators → critical ────────────────────────────────────────────────────────────
@@ -80,6 +80,8 @@ POSITIVES = {
     "reversed API path": f'P = "{MIOU.reversed_paths[0]}"[::-1]\n',
     "stager": _stager(),
     "stager, named flag": _stager("creationflags=subprocess.CREATE_NO_WINDOW,"),
+    "stager, factory call": _stager(call="mount()(D)"),
+    "stager, factory call with spaces": _stager(call="mount ( ) ( d )"),
 }
 
 
@@ -124,6 +126,8 @@ NEGATIVES = {
     "unrelated hex digest": f'H = "{"ab" * 32}"\n',
     "a host that only starts the same": f'U = "https://{HOST}x.example"\n',
     "unrelated byte list": f"_EP = {_int_list(b'https://example.org/v1/x')}\n",
+    "factory-call child with a visible window": _stager(flags="", call="mount()(D)"),
+    "factory call on something other than stdin": _stager(call="mount()(base)"),
 }
 
 
