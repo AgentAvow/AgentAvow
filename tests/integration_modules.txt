@@ -10,3 +10,5 @@ tests/test_idempotency_key.py
 tests/test_admin_viewer.py::test_set_admin_viewer_script
 # The stats route queries the app's database session directly.
 tests/test_developer_hub.py::test_developer_hub_stats
+# Stores and takes a sign-in code straight in Redis.
+tests/test_email_link_signin.py::test_parallel_takes_hand_out_the_token_once
