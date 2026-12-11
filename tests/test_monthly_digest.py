@@ -509,6 +509,23 @@ async def test_content_sections_from_real_rows(db):
     db.add(ScanHistory(surface="github", owner="acme", repo="long-cert",
                        full_name="acme/long-cert", trust_score=99, certified=True,
                        scanned_at=before))
+    # new-cert: first checked this month and earned the mark this month.
+    db.add(ScanHistory(surface="github", owner="acme", repo="new-cert",
+                       full_name="acme/new-cert", trust_score=92, certified=True,
+                       scanned_at=in_month))
+    # fresh-nohist: first checked this month, Certified in the catalog, but no
+    # Certified point in the scan history this month: not newly Certified.
+    db.add(_scan("acme/fresh-nohist", surface="github", first=in_month, decision="safe",
+                 score=93))
+    # Tools checked: distinct tools with a history point this month (d-1 twice counts
+    # once; x402 and points outside the month don't count).
+    for when in (in_month, in_month + timedelta(days=3)):
+        db.add(ScanHistory(surface="npm", owner="npm", repo="d-1", full_name="npm:d-1",
+                           trust_score=10, scanned_at=when))
+    db.add(ScanHistory(surface="x402", owner="x402", repo="pay", full_name="x402:pay",
+                       trust_score=50, scanned_at=in_month))
+    db.add(ScanHistory(surface="npm", owner="npm", repo="d-2", full_name="npm:d-2",
+                       trust_score=10, scanned_at=NOW + timedelta(days=1)))
     await db.flush()
     rows = [_row("d-1", adoption=10), _row("d-2"), _row("d-3"),
             _row("acme/new-cert", surface="github", decision="safe", score=92,
@@ -518,26 +535,34 @@ async def test_content_sections_from_real_rows(db):
             _row("acme/long-cert", surface="github", decision="safe", score=99,
                  certified=True, adoption=90, count=900000),
             _row("acme/popular", surface="github", decision="review", score=55,
-                 reason="2 high findings", adoption=80, count=400000)]
+                 reason="2 high findings", adoption=80, count=400000),
+            _row("acme/fresh-nohist", surface="github", decision="safe", score=93,
+                 certified=True, adoption=95, count=5)]
     with patch("src.api.trust_index_router.catalog_rows", AsyncMock(return_value=rows)):
         got = await md.build_digest_content(db, NOW)
-    assert got["count"] == 3 and got["checked"] == 6
+    # old-cert, new-cert and d-1 have a history point this month.
+    assert got["count"] == 3 and got["checked"] == 3
+    # The risk shares are over each tool's latest check (7 tools, latest in the month).
+    assert got["risk_base"] == 7
     risk = {r["name"]: r for r in got["risk"]}
-    assert risk["Exposed secrets"]["tools"] == 3 and risk["Exposed secrets"]["pct"] == 50.0
+    assert risk["Exposed secrets"]["tools"] == 3 and risk["Exposed secrets"]["pct"] == 42.9
     # The unshipped exec finding in d-2 / d-3 does not count.
     assert risk["Unsafe code execution"]["tools"] == 1
     assert [r["name"] for r in got["risk"]][0] == "Exposed secrets"
     assert [i["name"] for i in got["relied"]] == [
-        "acme/long-cert", "acme/popular", "acme/old-cert"]
-    assert [i["decision"] for i in got["relied"]] == ["safe", "review", "safe"]
-    assert got["relied"][0]["certified"] is True and got["relied"][1]["certified"] is False
+        "acme/fresh-nohist", "acme/long-cert", "acme/popular"]
+    assert [i["decision"] for i in got["relied"]] == ["safe", "safe", "review"]
+    assert got["relied"][1]["certified"] is True and got["relied"][2]["certified"] is False
     assert got["certified_count"] == 2
     assert [i["name"] for i in got["certified"]] == ["acme/old-cert", "acme/new-cert"]
     assert got["certified"][0]["files"] == 12
     assert md.certified_why(got["certified"][1]) == (
         "No critical or high findings in 31 files. Passed all six Certified checks.")
     _, html = md.render_digest_email(got, unsubscribe_url="u", first=False, account=True)
-    assert "acme/old-cert" in html and "Exposed secrets" in html and "50%" in html
+    assert "acme/old-cert" in html and "Exposed secrets" in html and "42.9%" in html
+    assert "Share of 7 tools with a critical or high finding of each kind, based on each " \
+        "tool&#x27;s latest check." in html
+    assert ">3</div>" in html and "tools checked in December" in html
 
 
 @pytest.mark.asyncio
