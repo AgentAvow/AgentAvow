@@ -27,7 +27,10 @@ depends_on = None
 def upgrade() -> None:
     # entities is read on every request: give up rather than queue behind a long
     # reader while holding the ACCESS EXCLUSIVE lock (the adds themselves are instant).
-    # LOCAL: ends with this transaction, so it never reaches a later migration.
+    # LOCAL: lasts until the migration transaction commits. env.py runs a whole
+    # upgrade in one transaction, so later migrations in the same run share it until
+    # then; t45 commits it (autocommit_block) before its concurrent index build, so
+    # that build is not cut short by it.
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.add_column(
         "entities",

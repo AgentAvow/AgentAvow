@@ -45,14 +45,18 @@ async def cascade_deactivate(
     # calling this.
     # Not a fleet disable any more either: an org's fleet enable must not undo this one.
     # A real UPDATE, not attributes on a loaded copy: a stale copy in the session could
-    # otherwise leave the flag set in the row. The default synchronize_session also
-    # brings any loaded copy up to date.
+    # otherwise leave the row wrong. is_active=False is written here too, because a
+    # caller's ``entity.is_active = False`` on a copy that already read False is no
+    # change and never reaches the row: a fleet enable committed in between would
+    # leave the account on. The default synchronize_session also brings any loaded
+    # copy up to date.
     from src.models import Entity
 
     await db.execute(
         update(Entity)
         .where(Entity.id == entity_id)
-        .values(fleet_disabled=False, fleet_disabled_by_org_id=None, suspended_until=None)
+        .values(is_active=False, fleet_disabled=False, fleet_disabled_by_org_id=None,
+                suspended_until=None)
     )
 
     # 1. Revoke all active API keys
