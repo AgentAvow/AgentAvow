@@ -39,6 +39,7 @@ from src.api.auth_service import (
     create_access_token,
     create_refresh_token,
     get_entity_by_email,
+    lift_expired_suspension,
 )
 from src.api.rate_limit import _get_client_ip, _limiter
 from src.api.watch_email_router import _limit, address_key
@@ -237,6 +238,8 @@ async def request_email_link(
         return sent
 
     entity = await get_entity_by_email(db, email)
+    if entity is not None:
+        await lift_expired_suspension(db, entity)
     if entity is not None and (entity.type != EntityType.HUMAN or not entity.is_active):
         # Can't sign in here: send nothing, answer the same.
         return sent

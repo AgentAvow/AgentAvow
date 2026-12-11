@@ -1,6 +1,7 @@
 """Cascade cleanup when an entity is deactivated.
 
-Revokes API keys, deactivates webhooks, and logs the cascade.
+Ends every session (bumps token_version), revokes API keys, deactivates webhooks, and
+logs the cascade.
 """
 from __future__ import annotations
 
@@ -25,7 +26,14 @@ async def cascade_deactivate(
 
     Returns a summary dict of what was cleaned up.
     """
+    from src.api.account_matching import end_all_sessions
+
     now = datetime.now(timezone.utc)
+
+    # 0. End every session. is_active=False already refuses the tokens, but a
+    # suspension expires (deps.get_current_entity reactivates on the next request) and
+    # an admin can reactivate: the tokens issued before must not come back with it.
+    await end_all_sessions(db, entity_id)
 
     # 1. Revoke all active API keys
     result = await db.execute(

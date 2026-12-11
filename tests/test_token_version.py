@@ -210,6 +210,66 @@ async def committed_person(sessions):
         await s.commit()
 
 
+async def _admin(db) -> tuple[Entity, str]:
+    admin = await _person(db)
+    admin.is_admin = True
+    await db.flush()
+    return admin, create_access_token(admin.id, "human", token_version=0)
+
+
+@pytest.mark.asyncio
+async def test_suspension_ending_does_not_revive_old_tokens(client, db):
+    """An admin suspends an account; when the suspension runs out the account comes
+    back on its next request, but the tokens issued before the suspension stay dead."""
+    _, admin_token = await _admin(db)
+    ent = await _person(db)
+    access = create_access_token(ent.id, "human", token_version=0)
+    refresh = create_refresh_token(ent.id, token_version=0)
+    r = await client.patch(f"/api/v1/admin/entities/{ent.id}/suspend?days=1",
+                           headers=_bearer(admin_token))
+    assert r.status_code == 200, r.text
+    await db.refresh(ent)
+    assert ent.token_version == 1
+    # The suspension runs out.
+    ent.suspended_until = datetime.now(timezone.utc) - timedelta(minutes=1)
+    await db.flush()
+    assert (await client.get(ME, headers=_bearer(access))).status_code == 401
+    assert (await client.post(REFRESH, json={"refresh_token": refresh})).status_code == 401
+    # Signing in again (a proven address) lifts the expired suspension.
+    from src.api.account_matching import account_for_proven_email
+
+    back, created = await account_for_proven_email(db, ent.email, method="email_link")
+    assert back.id == ent.id and not created
+    assert back.is_active is True and back.suspended_until is None
+    fresh = create_access_token(ent.id, "human", token_version=back.token_version)
+    assert (await client.get(ME, headers=_bearer(fresh))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_admin_deactivate_then_reactivate_does_not_revive_old_tokens(client, db):
+    _, admin_token = await _admin(db)
+    ent = await _person(db)
+    access = create_access_token(ent.id, "human", token_version=0)
+    r = await client.patch(f"/api/v1/admin/entities/{ent.id}/deactivate",
+                           headers=_bearer(admin_token))
+    assert r.status_code == 200, r.text
+    r = await client.patch(f"/api/v1/admin/entities/{ent.id}/reactivate",
+                           headers=_bearer(admin_token))
+    assert r.status_code == 200, r.text
+    await db.refresh(ent)
+    assert ent.is_active is True and ent.token_version == 1
+    assert (await client.get(ME, headers=_bearer(access))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_cascade_deactivate_bumps(db):
+    from src.api.deactivation import cascade_deactivate
+
+    ent = await _person(db)
+    await cascade_deactivate(db, ent.id)
+    assert ent.token_version == 1
+
+
 @pytest.mark.asyncio
 async def test_websocket_auth_checks_the_version(sessions, committed_person, monkeypatch):
     from src.api import ws_router

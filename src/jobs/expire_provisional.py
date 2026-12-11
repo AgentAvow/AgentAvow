@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.api.account_matching import end_all_sessions
 from src.models import APIKey, Entity
 
 logger = logging.getLogger(__name__)
@@ -45,8 +46,9 @@ async def expire_provisional_agents(db: AsyncSession) -> dict:
     keys_revoked = 0
 
     for entity in expired_entities:
-        # Deactivate the entity
+        # Deactivate the entity and end its sessions (bumps token_version)
         entity.is_active = False
+        await end_all_sessions(db, entity.id)
 
         # Revoke all active API keys for this entity
         key_result = await db.execute(

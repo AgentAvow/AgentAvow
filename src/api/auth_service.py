@@ -250,9 +250,24 @@ async def authenticate_human(
         return None
     if not verify_password(password, entity.password_hash):
         return None
+    await lift_expired_suspension(db, entity)
     if not entity.is_active:
         return None
     return entity
+
+
+async def lift_expired_suspension(db: AsyncSession, entity: Entity) -> None:
+    """Reactivate an account whose suspension has run out.
+
+    Suspending ends every session (cascade_deactivate bumps token_version), so the
+    account comes back through a fresh sign-in, not an old token: every sign-in path
+    calls this before it checks ``is_active``, as get_current_entity does."""
+    if entity.is_active or entity.suspended_until is None:
+        return
+    if datetime.now(timezone.utc) >= entity.suspended_until:
+        entity.is_active = True
+        entity.suspended_until = None
+        await db.flush()
 
 
 # --- Password Reset ---

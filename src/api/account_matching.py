@@ -24,7 +24,11 @@ from datetime import datetime, timezone
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.auth_service import generate_did_web, get_entity_by_email
+from src.api.auth_service import (
+    generate_did_web,
+    get_entity_by_email,
+    lift_expired_suspension,
+)
 from src.audit import log_action
 from src.models import Entity, EntityType
 
@@ -149,6 +153,9 @@ async def account_for_proven_email(
 
     if entity.type != EntityType.HUMAN:
         raise AccountUnavailableError()
+    # A suspension that has run out ends here: the old sessions were ended when it
+    # started, so this sign-in is how the account comes back.
+    await lift_expired_suspension(db, entity)
 
     if not entity.email_verified:
         await _secure_unproven_account(db, entity, method=method, ip=ip,

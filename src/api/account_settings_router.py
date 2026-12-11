@@ -120,7 +120,6 @@ async def delete_account(
     if not body.confirm:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="Confirm to delete your account")
-    from src.api.account_matching import end_all_sessions
     from src.api.deactivation import cascade_deactivate
     from src.models import AlertWebhook, EmailWatch, LinkedAccount, ToolWatch
 
@@ -149,8 +148,8 @@ async def delete_account(
     current.digest_opt_out = True
     current.is_active = False
     await db.flush()
+    # Ends every session too (bumps token_version).
     await cascade_deactivate(db, entity_id, performed_by=entity_id, ip_address=ip)
-    await end_all_sessions(db, entity_id)
     await log_action(db, action="account.deleted", entity_id=entity_id,
                      resource_type="entity", resource_id=entity_id, ip_address=ip)
     await db.commit()

@@ -90,13 +90,9 @@ async def get_current_entity(
         )
 
     # Auto-reactivate if suspension has expired
-    if not entity.is_active and entity.suspended_until is not None:
-        from datetime import datetime, timezone
+    from src.api.auth_service import lift_expired_suspension
 
-        if datetime.now(timezone.utc) >= entity.suspended_until:
-            entity.is_active = True
-            entity.suspended_until = None
-            await db.flush()
+    await lift_expired_suspension(db, entity)
 
     if not entity.is_active:
         raise HTTPException(
