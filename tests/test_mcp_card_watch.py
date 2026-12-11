@@ -211,12 +211,21 @@ def test_chatgpt_gets_main_v14_bytes_while_the_setting_is_off(monkeypatch):
     assert _sha(v14) == MAIN_V14_SHA256 and 'id="watch"' not in v14
 
 
-@pytest.mark.parametrize("surface", ["claude", "claude-code", "codex", "other"])
-def test_other_callers_get_the_button(monkeypatch, surface):
+@pytest.mark.parametrize("surface", ["claude", "claude-code", "codex"])
+def test_claude_and_codex_get_the_button(monkeypatch, surface):
     monkeypatch.setattr(settings, "connector_watch_line_chatgpt", False)
     v14 = _served(ms._CARD_URI, surface)
     assert v14 == view.trust_card_html(ms.HEADLINE_FOLLOWS_DECISION)
     assert 'id="watch"' in v14 and "WATCH_ON_CHATGPT=false" in v14
+
+
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("surface", ["other", "cursor", "vscode", ""])
+def test_unidentified_callers_get_main_v14_bytes(monkeypatch, on, surface):
+    """Only callers positively identified as Claude or Codex (or ChatGPT with the
+    setting on) get the button; the ChatGPT setting never reaches anyone else."""
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", on)
+    assert _sha(_served(ms._CARD_URI, surface)) == MAIN_V14_SHA256
 
 
 def test_chatgpt_gets_the_button_once_switched_on(monkeypatch):
@@ -234,11 +243,19 @@ def test_v13_never_changes(monkeypatch, on, surface):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ua,has", [(wire.UA_CHATGPT, False), (wire.UA_CLAUDE, True)])
-async def test_over_the_wire(monkeypatch, ua, has):
-    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", False)
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("ua,has", [
+    (wire.UA_CHATGPT, False), ("OpenAI-Probe/1.0", False),
+    ("python-httpx/0.27", False), ("Mozilla/5.0 (compatible; SomeBot/2.1)", False), ("", False),
+    (wire.UA_CLAUDE, True), (wire.UA_CLAUDE_CODE, True),
+    ("codex_cli_rs/0.63.0 (Mac OS 15.1.0; arm64)", True)])
+async def test_over_the_wire(monkeypatch, on, ua, has):
+    monkeypatch.setattr(settings, "connector_watch_line_chatgpt", on)
     r = await wire.post("resources/read", {"uri": ms._CARD_URI}, ua=ua)
     text = json.loads(r.content)["result"]["contents"][0]["text"]
-    assert ('id="watch"' in text) is has
-    if not has:
+    # OpenAI-Probe is classed automated, so it lands in "other": never the button.
+    chatgpt = ua == wire.UA_CHATGPT
+    want = has or (chatgpt and on)
+    assert ('id="watch"' in text) is want
+    if not want:
         assert _sha(text) == MAIN_V14_SHA256

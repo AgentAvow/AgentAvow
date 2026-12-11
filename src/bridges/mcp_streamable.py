@@ -2748,13 +2748,18 @@ def _watch_on_chatgpt() -> bool:
 async def _read_resource(uri: object) -> list[ReadResourceContents]:
     version = _CARD_VERSION_BY_URI.get(str(uri).rstrip("/"))
     if version is not None:
-        # A ChatGPT caller gets the card without the watch button at all (the bytes of
-        # v14 before it) until CONNECTOR_WATCH_LINE_CHATGPT is on.
+        # The watch button goes only to callers positively identified as Claude or Codex
+        # (_CONNECTOR_LINE_CLIENTS: claude-code, claude, codex), and to ChatGPT once
+        # CONNECTOR_WATCH_LINE_CHATGPT is on. Every other caller (unknown, empty UA,
+        # bots, OpenAI's prober, ChatGPT with the setting off) gets the card without it:
+        # the exact bytes of v14 before the button.
         on_chatgpt = _watch_on_chatgpt()
+        surface = _SURFACE.get()
+        watch = surface in _CONNECTOR_LINE_CLIENTS or (surface == "chatgpt" and on_chatgpt)
         return [ReadResourceContents(
             content=trust_card_html(HEADLINE_FOLLOWS_DECISION, card_version=version,
                                     watch_on_chatgpt=on_chatgpt,
-                                    watch=on_chatgpt or _SURFACE.get() != "chatgpt"),
+                                    watch=watch),
             mime_type=_CARD_MIME, meta=_CARD_CONTENTS_META)]
     return []
 
