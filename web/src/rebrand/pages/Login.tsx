@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { rp } from '../basePath'
+import { useAuth } from '../../hooks/useAuth'
 import { trackEvent } from '../../lib/analytics'
 import SEOHead from '../../components/SEOHead'
 import { safeReturnTo } from '../lib/returnTo'
@@ -9,6 +11,8 @@ import api from '../../lib/api'
  * Sign in: three ways into one account (matched by verified email): GitHub, Google,
  * or "Email me a link" (no password; the first link creates the account). There are
  * no passwords: the emailed link replaces both sign-up and "Forgot password?".
+ * The email also carries a 6-digit code: when it opens on another device, typing the
+ * code here signs this browser in (it works only with the request id this page got).
  */
 export default function RebrandLogin() {
   // Pages that need an account send ?returnTo=<where you were>; go back there after sign-in.
@@ -20,6 +24,14 @@ export default function RebrandLogin() {
   const [linkError, setLinkError] = useState('')
   const [linkBusy, setLinkBusy] = useState(false)
   const [resendIn, setResendIn] = useState(0)
+  // The 6-digit code, bound to the request this page made.
+  const [requestId, setRequestId] = useState('')
+  const [sends, setSends] = useState(0)
+  const [code, setCode] = useState('')
+  const [codeError, setCodeError] = useState('')
+  const [codeBusy, setCodeBusy] = useState(false)
+  const { loginWithToken } = useAuth()
+  const navigate = useNavigate()
 
   useEffect(() => {
     if (resendIn <= 0) return
@@ -34,9 +46,13 @@ export default function RebrandLogin() {
     setLinkError('')
     setLinkBusy(true)
     try {
-      await api.post('/auth/email-link', { email: addr, next: returnTo ?? undefined })
+      const { data } = await api.post('/auth/email-link', { email: addr, next: returnTo ?? undefined })
       trackEvent('email_link_sent', '/rebrand/login')
       setLinkSentTo(addr)
+      setRequestId(data?.request_id ?? '')
+      setSends((n) => n + 1)
+      setCode('')
+      setCodeError('')
       setResendIn(60)
     } catch (err: unknown) {
       const status = (err as { response?: { status?: number } })?.response?.status
@@ -47,6 +63,27 @@ export default function RebrandLogin() {
           : "We couldn't send the email just now. Try again in a minute.")
     } finally {
       setLinkBusy(false)
+    }
+  }
+
+  const signInWithCode = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (code.length !== 6 || !requestId) return
+    setCodeError('')
+    setCodeBusy(true)
+    try {
+      const { data } = await api.post('/auth/email-link/code', { request_id: requestId, code })
+      await loginWithToken(data.access_token, data.refresh_token)
+      trackEvent(data.new_account ? 'register_complete' : 'email_code_signin', '/rebrand/login')
+      navigate(safeReturnTo(data.next) ?? rp('/rebrand/tools'), { replace: true })
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      setCodeError(status === 429
+        ? 'Too many tries. Try again later.'
+        : status === 403
+          ? 'This account is turned off. Contact us if you think that is a mistake.'
+          : 'That code is wrong, expired or already used. Check it, or send a new email.')
+      setCodeBusy(false)
     }
   }
 
@@ -91,14 +128,33 @@ export default function RebrandLogin() {
 
       {linkSentTo ? (
         <div className="glass rounded-2xl p-7 flex flex-col gap-3" role="status">
-          <h2 className="text-[17px] font-bold">Check {linkSentTo}</h2>
+          <h2 className="text-[17px] font-bold">Check your email — or enter the 6-digit code</h2>
           <p className="text-[14px] text-text-muted">
-            If that address can sign in, we sent a link. It signs you in, or creates your
-            account the first time. It works once, for 1 hour.
+            If {linkSentTo} can sign in, we sent it a link and a 6-digit code. Either one
+            signs you in, or creates your account the first time.
+            {sends > 1 && ' Use the code from the newest email.'}
           </p>
+          {requestId && (
+            <form onSubmit={signInWithCode} className="flex gap-2">
+              <label htmlFor="rb-link-code" className="sr-only">6-digit code</label>
+              <input
+                id="rb-link-code" type="text" inputMode="numeric" autoComplete="one-time-code"
+                placeholder="123456" maxLength={7}
+                value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                className="flex-1 min-w-0 bg-surface border border-border rounded-xl px-3.5 py-2.5 text-[17px] tracking-[0.3em] font-mono text-text outline-none focus:border-primary-light"
+              />
+              <button
+                type="submit" disabled={codeBusy || code.length !== 6}
+                className="font-semibold px-5 py-2.5 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark shadow-lg shadow-primary/25 hover:shadow-primary/40 transition-shadow disabled:opacity-60"
+              >
+                {codeBusy ? 'Signing in…' : 'Sign in'}
+              </button>
+            </form>
+          )}
+          {codeError && <div className="text-[13px] text-danger" role="alert">{codeError}</div>}
           <p className="text-[13.5px] text-text-muted">
             Wrong address?{' '}
-            <button type="button" onClick={() => { setLinkSentTo(''); setLinkError('') }} className="text-primary-light hover:text-primary">Change it</button>
+            <button type="button" onClick={() => { setLinkSentTo(''); setLinkError(''); setRequestId(''); setCode(''); setCodeError(''); setSends(0) }} className="text-primary-light hover:text-primary">Change it</button>
             {' · '}
             {resendIn > 0 ? (
               <span>Send again in {resendIn}s</span>

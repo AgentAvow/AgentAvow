@@ -661,6 +661,13 @@ class Settings(BaseSettings):
     sign_in_link_per_address_per_hour: int = 3
     sign_in_link_per_address_per_day: int = 10
     sign_in_link_per_address_per_day_all: int = 40
+    # The 6-digit code in the same email (for when it opens on another device): it works
+    # only with the request id the asking browser got, dies after this many wrong tries,
+    # and code tries are limited per client IP. Using the code uses up the link, and
+    # the other way round.
+    sign_in_code_max_attempts: int = 5
+    sign_in_code_per_ip_per_hour: int = 30
+    sign_in_code_per_ip_per_day: int = 100
     # Email health (src/email_events.py): record each send and Resend's later events for
     # the admin email dashboard, and pause sending to an address after this many
     # bounces (or one spam complaint). Emails the person asked for right then (sign-in
@@ -724,12 +731,20 @@ class Settings(BaseSettings):
         "sign_in_link_ttl_minutes", "sign_in_link_per_ip_per_hour",
         "sign_in_link_per_ip_per_day", "sign_in_link_per_address_per_hour",
         "sign_in_link_per_address_per_day", "sign_in_link_per_address_per_day_all",
+        "sign_in_code_per_ip_per_hour", "sign_in_code_per_ip_per_day",
         "free_watch_limit", "email_bounce_pause_after",
     )
     @classmethod
     def _check_send_setup_limit(cls, v: int) -> int:
         if not 1 <= v <= 1000:
             raise ValueError("must be between 1 and 1000")
+        return v
+
+    @field_validator("sign_in_code_max_attempts")
+    @classmethod
+    def _check_sign_in_code_attempts(cls, v: int) -> int:
+        if not 1 <= v <= 10:
+            raise ValueError("must be between 1 and 10")
         return v
 
     @field_validator("redis_url")

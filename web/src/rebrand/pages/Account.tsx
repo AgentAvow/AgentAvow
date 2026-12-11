@@ -143,7 +143,7 @@ function WatchArrival() {
   if (watch === 'confirmed') {
     return (
       <p role="status" className="mb-4 rounded-xl border border-success/40 bg-success/[0.08] px-4 py-3 text-[14.5px] text-text">
-        <b className="text-success">You&apos;re watching it.</b> You&apos;re signed in on this browser for 30 days. Add more tools from any result page.
+        <b className="text-success">You&apos;re watching it.</b> Add more tools from any result page.
       </p>
     )
   }
