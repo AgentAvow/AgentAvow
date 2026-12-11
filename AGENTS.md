@@ -16,7 +16,7 @@ them in passing.
 - `web/` React + TypeScript + Vite frontend, with prerendered public pages (`web/scripts/prerender.mjs`). Current site pages live under `web/src/rebrand/`.
 - `plugins/agentavow-trust/` the Claude Code plugin (MIT). `.claude-plugin/marketplace.json` at the root lists it. `plugins/langchain-trust/` is the LangChain plugin.
 - `integrations/` the claude-code hook scripts, plus docker-mcp-gateway (an interceptor for the Docker MCP Gateway), litellm, opa (policy tested in CI) and openai-plugin.
-- `sdk/` SDKs and packages: `js/` (npm gate, tested in CI), `python/`, `mcp-server/`, `bridges/`, and others. See `sdk/PUBLISHING.md`.
+- `sdk/` SDKs and packages: `js/` (npm gate, tested in CI), `python-gates/` (the MIT `agentavow-gates` PyPI package: LangChain, Google ADK, Claude Agent SDK, OpenAI Agents and LiteLLM gates, tested in CI; a standalone copy of `src/bridges/tool_gate.py` and the gate adapters, so a gate fix belongs in both), `python/`, `mcp-server/`, `bridges/`, and others. See `sdk/PUBLISHING.md`.
 - `docs/standards/` open specs and conformance vectors (Apache-2.0 / CC BY 4.0; see `CONTRIBUTING.md`). Each vector folder has `generate.mjs` and `verify.mjs`.
 - `docs/adr/` architecture decision records: decisions already made. Read the index before proposing to change a core layer.
 - `docs/` user and operator docs (quickstart, onboarding, moderation playbook, `security-scan-false-positives.md`).
@@ -26,9 +26,9 @@ them in passing.
 - `nginx/`, `Dockerfile`, `web/Dockerfile`, `docker-compose.yml`, `docker-compose.prod.yml` hold the deployment config.
 - `demos/rugpull/` is a rug-pull demo with a CI test.
 
-Licensing differs by folder: only the standards folders and `plugins/agentavow-trust/`
-take outside contributions; `src/`, `web/`, `sdk/` and `scripts/` are all rights reserved
-(`CONTRIBUTING.md`).
+Licensing differs by folder: only the standards folders, `plugins/agentavow-trust/` and
+`sdk/python-gates/` (MIT) take outside contributions; `src/`, `web/`, the rest of `sdk/`
+and `scripts/` are all rights reserved (`CONTRIBUTING.md`).
 
 ## Backend: lint and test (as `.github/workflows/ci.yml` does)
 
@@ -91,7 +91,7 @@ VITE_CUTOVER=true PRERENDER_STRICT=1 npm run prerender
 `PRERENDER_STRICT=1` makes CI fail when a public page stops rendering (on the host
 it only warns). ci.yml does not run eslint on `web/`; keep `npm run lint` clean anyway.
 
-Other CI jobs: `sdk/js` (`npm ci && npm test`, Node 22), `demos/rugpull`, OPA policy
+Other CI jobs: `sdk/js` (`npm ci && npm test`, Node 22), `sdk/python-gates` (Python 3.10 and 3.12: `pip install -c ci-constraints.txt -e ".[test,langchain,claude-agent-sdk]"`, `ruff check .`, `pytest`, `python -m build`, then the tests again against the built wheel in a fresh venv), `demos/rugpull`, OPA policy
 tests, Bitbucket/Azure template runs against the scanner image, and a non-blocking
 `pip-audit` / `npm audit`. On pushes to main only, CI builds the Docker images and
 publishes `ghcr.io/agentavow/scanner`.
@@ -206,6 +206,12 @@ change, add `agent:needs-product`, explain why in one comment, and stop.
 - **Scanner false positives** for users: `docs/security-scan-false-positives.md`
   covers inline `# ag-scan:ignore` and allowlist entries. Scanner precision fixes
   usually come with corpus or fixture tests.
+- **Scoring-rule changes bump a version.** Signed results name `scoringRulesVersion`
+  (ADR 0010). A change to how findings become the score, tier or decision
+  (`src/scanner/verdict.py`, the score functions in `src/scanner/scan.py`,
+  `src/trust_tiers.py`) fails `tests/test_scan_versions.py` until you bump
+  `SCORING_RULES_VERSION` in `src/scanner/version.py` and update the pinned
+  fingerprint there. The scanner version's `+src.` suffix updates by itself.
 - **Standards vectors:** `node generate.mjs` must reproduce the vector file
   byte-for-byte and `node verify.mjs` must pass (`CONTRIBUTING.md`).
 - **Commits for outside contributions** use DCO sign-off (`git commit -s`).
