@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ANSWER_STYLE } from '../lib/answerStyle'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { rp } from '../basePath'
 import { publicApi } from '../../lib/scanApi'
@@ -536,6 +536,20 @@ export function ResultPage(props: ResultPageProps) {
   const dnc = d.decision === 'do_not_connect'
   const kw = props.keepWatching ?? {}
   const canShare = !!props.sharePanel || !!props.shareAnchor
+  // ?watch=1 (the hosted connector's "Watch it" link) opens the page at the Watch step,
+  // with the email box focused when signed out.
+  const { search } = useLocation()
+  const openWatch = !oneTime && !!props.watch && new URLSearchParams(search).get('watch') === '1'
+  useEffect(() => {
+    if (!openWatch) return
+    const id = requestAnimationFrame(() => {
+      const step = document.getElementById('watch-it')
+      if (!step) return
+      step.scrollIntoView({ block: 'center' })
+      step.querySelector<HTMLInputElement>('input[type="email"]')?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(id)
+  }, [openWatch])
   return (
     <div className="max-w-[860px] mx-auto px-6 py-14" data-result-kind={kind}>
       {/* where a watch-by-email confirm or unsubscribe link lands (?watch=…) */}

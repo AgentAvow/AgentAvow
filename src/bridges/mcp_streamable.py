@@ -878,6 +878,190 @@ async def _with_plugin_tip(content: list) -> list:
     return [*content[:-1], tipped]
 
 
+# Two more lines after a scan answer, for Claude (Claude Code, claude.ai, Claude desktop:
+# surfaces 'claude-code' and 'claude') and Codex callers only. ChatGPT (its published
+# app pins the response bytes, and any change waits on OpenAI's rules check and a manual
+# Rescan) and every other or unknown client never reach Redis and get their content back
+# unchanged. Text content only: structuredContent and the tool list are never touched.
+#
+# 1. The watch line, on Review before you connect and Do not connect answers for a tool
+#    that can be watched: a link to its report page with ?watch=1, which opens the Watch
+#    box. At most once per tool per network per day (CONNECTOR_WATCH_LINE_ENABLED).
+# 2. The weekly line: how many new Do not connect finds the public catalog had in the
+#    last 7 days, counting only ones a person confirmed or that need no judgment
+#    (src.jobs.monthly_digest.new_dnc_finds_count, the digest's and Trust Index's rule).
+#    First answer each week per network; skipped when the count is 0 or not yet known
+#    (CONNECTOR_WEEKLY_LINE_ENABLED). No personal counts: a network can be many people.
+#
+# Precedence with the plugin tip (#616): the plugin tip keeps its own rules and goes
+# first. The weekly line is only tried in an answer that got no plugin tip, so the two
+# never share an answer; a network that saw the tip this week (or never gets it: claude.ai,
+# or the plugin's own connector) gets the weekly line instead. The watch line is about the
+# tool in this answer and can sit beside either. Order at the end of the text: watch line,
+# then the plugin tip or the weekly line, each after a blank line.
+#
+# "Network" is the salted client-IP hash the plugin tip uses (_plugin_tip_machine_key).
+_CONNECTOR_LINE_CLIENTS = {"claude-code": "claude", "claude": "claude", "codex": "codex"}
+# Surfaces POST /watches accepts (src/api/watch_router.py), as _scan_struct names them.
+_WATCHABLE_TARGET_TYPES = frozenset({"github", "npm", "pypi", "docker", "mcp"})
+WATCH_LINE_LEAD = "Get an email if this tool changes or its answer moves: Watch it \u2192 "
+_WATCH_LINE_PREFIX = "mcp:watch_line:"
+_WATCH_LINE_TTL = 24 * 3600
+_WEEKLY_LINE_URL = "https://agentavow.com/tools?utm_source=connector&utm_medium=weekly_line"
+_WEEKLY_LINE_PREFIX = "mcp:weekly_line:"
+_WEEKLY_LINE_TTL = 7 * 24 * 3600
+_WEEKLY_COUNT_KEY = "mcp:weekly_line:dnc_count"
+_WEEKLY_COUNT_TTL = 6 * 3600
+_WEEKLY_COUNT_LOCK = "mcp:weekly_line:dnc_count:lock"
+_WEEKLY_COUNT_LOCK_TTL = 15 * 60
+_WEEKLY_COUNT_TASKS: set = set()
+
+
+def watch_line(report_url: str, client: str) -> str:
+    """The watch line for a report page. A report URL can already carry a query
+    (?endpoint=, ?version=), so the tags join it with & then."""
+    sep = "&" if "?" in report_url else "?"
+    return (f"{WATCH_LINE_LEAD}{report_url}{sep}watch=1&utm_source=connector"
+            f"&utm_medium=watch_line&utm_content={client}")
+
+
+def weekly_line(n: int) -> str:
+    finds = "find" if n == 1 else "finds"
+    return (f"AgentAvow this week: {n} new Do not connect {finds}. Get told if a tool you "
+            f"use changes \u2192 {_WEEKLY_LINE_URL}")
+
+
+def _connector_line_client() -> str | None:
+    """'claude' or 'codex' for a caller that may get the lines, else None."""
+    if _HEALTH_PROBE.get():
+        return None
+    return _CONNECTOR_LINE_CLIENTS.get(_SURFACE.get())
+
+
+async def _watch_line_to_show(struct: dict | None, text: str) -> str | None:
+    """The watch line for this answer, or None. Fails closed."""
+    try:
+        client = _connector_line_client()
+        if client is None or not isinstance(struct, dict):
+            return None
+        if struct.get("decision") not in ("review", "do_not_connect"):
+            return None
+        if struct.get("target_type") not in _WATCHABLE_TARGET_TYPES:
+            return None
+        url = struct.get("report_url")
+        if not isinstance(url, str) or not url or "utm_medium=watch_line" in text:
+            return None
+        from src.config import settings
+
+        if not settings.connector_watch_line_enabled:
+            return None
+        machine = _plugin_tip_machine_key(_CLIENT_IP.get())
+        if machine is None:
+            return None
+        import hashlib
+
+        from src.redis_client import get_redis
+
+        tool = hashlib.sha256(url.lower().encode("utf-8", "ignore")).hexdigest()[:32]
+        won = await get_redis().set(f"{_WATCH_LINE_PREFIX}{machine}:{tool}", "1",
+                                    nx=True, ex=_WATCH_LINE_TTL)
+        return watch_line(url, client) if won else None
+    except Exception:  # noqa: BLE001 — Redis down or anything else: no line
+        return None
+
+
+async def _refresh_weekly_dnc_count() -> None:
+    """Count the week's new Do not connect finds and cache the number. Runs in the
+    background (it reads the whole catalog), never inside a tool call."""
+    try:
+        from src.database import async_session
+        from src.jobs.monthly_digest import new_dnc_finds_count
+        from src.redis_client import get_redis
+
+        async with async_session() as db:
+            n = await new_dnc_finds_count(db)
+        await get_redis().set(_WEEKLY_COUNT_KEY, str(int(n)), ex=_WEEKLY_COUNT_TTL)
+    except Exception:  # noqa: BLE001 — the next call after the lock expires tries again
+        logger.warning("weekly connector line: counting new Do not connect finds failed",
+                       exc_info=True)
+
+
+async def _weekly_dnc_count() -> int | None:
+    """The cached weekly count, or None when it is not known yet. A miss starts one
+    background count (one worker at a time, by a Redis lock) and answers None, so a tool
+    call never waits on it."""
+    from src.redis_client import get_redis
+
+    r = get_redis()
+    raw = await r.get(_WEEKLY_COUNT_KEY)
+    if raw is not None:
+        return int(raw)
+    if await r.set(_WEEKLY_COUNT_LOCK, "1", nx=True, ex=_WEEKLY_COUNT_LOCK_TTL):
+        task = asyncio.get_running_loop().create_task(_refresh_weekly_dnc_count())
+        _WEEKLY_COUNT_TASKS.add(task)
+        task.add_done_callback(_WEEKLY_COUNT_TASKS.discard)
+    return None
+
+
+async def _weekly_line_to_show(text: str) -> str | None:
+    """The weekly line for this caller, or None. Fails closed."""
+    try:
+        if _connector_line_client() is None or "utm_medium=weekly_line" in text:
+            return None
+        from src.config import settings
+
+        if not settings.connector_weekly_line_enabled:
+            return None
+        machine = _plugin_tip_machine_key(_CLIENT_IP.get())
+        if machine is None:
+            return None
+        n = await _weekly_dnc_count()
+        if not n or n < 0:
+            return None
+        from src.redis_client import get_redis
+
+        won = await get_redis().set(f"{_WEEKLY_LINE_PREFIX}{machine}", "1",
+                                    nx=True, ex=_WEEKLY_LINE_TTL)
+        return weekly_line(n) if won else None
+    except Exception:  # noqa: BLE001 — Redis down or anything else: no line
+        return None
+
+
+async def _with_connector_lines(content: list, struct: dict | None) -> list:
+    """`content` with the lines this caller gets appended to its last text block (see
+    the block comment above for which, and in what order); `content` itself when there
+    are none."""
+    if not content or getattr(content[-1], "text", None) is None:
+        return content
+    last = content[-1]
+    text = last.text
+    lines: list[str] = []
+    shown: list[str] = []
+    watch = await _watch_line_to_show(struct, text)
+    if watch:
+        lines.append(watch)
+        shown.append("watch_line_shown")
+    tip = None
+    if not any(t in text for t in _PLUGIN_TIPS.values()):
+        tip = await _plugin_tip_to_show()
+    if tip:
+        lines.append(tip)
+        shown.append("plugin_tip_shown")
+    else:
+        weekly = await _weekly_line_to_show(text)
+        if weekly:
+            lines.append(weekly)
+            shown.append("weekly_line_shown")
+    if not lines:
+        return content
+    out = types.TextContent(
+        type="text", text=text + "\n\n" + "\n\n".join(lines),
+        **({"annotations": last.annotations} if getattr(last, "annotations", None) else {}))
+    for metric in shown:
+        await _bump_s(metric)
+    return [*content[:-1], out]
+
+
 def _trust_bar(score: int) -> str:
     """20-cell 8-bit trust bar, filled proportionally to the 0-100 score."""
     filled = max(0, min(20, round(score / 5)))
@@ -2663,8 +2847,9 @@ async def _call_tool(
         # also keeps a model from reading "not scanned" as an answer.
         return types.CallToolResult(content=out, isError=True)
     content, struct = out
-    # A scan answer (never an error): the once-a-week plugin tip, Claude Code only.
-    content = await _with_plugin_tip(content)
+    # A scan answer (never an error): the watch line, the once-a-week plugin tip or the
+    # weekly line, Claude and Codex only (_with_connector_lines).
+    content = await _with_connector_lines(content, struct)
     try:
         jsonschema.validate(instance=struct, schema=_SCAN_OUTPUT_SCHEMA)
     except jsonschema.ValidationError as e:
