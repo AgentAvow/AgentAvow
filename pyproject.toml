@@ -69,7 +69,7 @@ erc8004 = [
 # Tool-call gates (src/bridges/{langchain,google_adk,claude_agent_sdk,openai_agents}):
 # optional, client-side.
 langchain = [
-    "langchain>=1.0,<2.0",  # AgentMiddleware.wrap_tool_call (langchain.agents.middleware)
+    "langchain>=1.5.2,<2.0",  # AgentMiddleware.wrap_tool_call (langchain.agents.middleware)
 ]
 adk = [
     "google-adk>=1.0,<3.0",  # LlmAgent(before_tool_callback=...)
