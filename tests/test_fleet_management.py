@@ -181,3 +181,86 @@ async def test_fleet_endpoint_requires_membership(client, db):
     h2 = {"Authorization": f"Bearer {token2}"}
     resp = await client.get(f"{PREFIX}/{org_id}/fleet", headers=h2)
     assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_bulk_enable_refuses_platform_banned_member(client, db):
+    """A fleet enable must not revive a member a platform admin deactivated."""
+    import uuid as _uuid
+
+    from src.api.deactivation import cascade_deactivate
+    from src.models import Entity
+
+    token, _ = await _create_user(client, "fleet-ban@test.com", "FleetBan")
+    org_id = await _create_org(client, token, "fleet-ban")
+    h = {"Authorization": f"Bearer {token}"}
+    agent_id = await _create_agent(client, token, org_id, "AgentBan")
+    ba_url = f"{PREFIX}/{org_id}/fleet/bulk-action"
+
+    agent = await db.get(Entity, _uuid.UUID(agent_id))
+    agent.is_active = False
+    await db.flush()
+    await cascade_deactivate(db, agent.id)
+
+    resp = await client.post(ba_url, json={"entity_ids": [agent_id], "action": "enable"}, headers=h)
+    assert resp.status_code == 200
+    assert resp.json()["affected"] == 0
+    assert resp.json()["results"][0]["status"] == "not_fleet_disabled"
+    await db.refresh(agent)
+    assert agent.is_active is False
+
+
+@pytest.mark.asyncio
+async def test_bulk_disable_then_ban_then_enable_stays_banned(client, db):
+    """A ban after a fleet disable clears the fleet mark; a disable of an account that
+    is already off does not set it."""
+    import uuid as _uuid
+
+    from src.api.deactivation import cascade_deactivate
+    from src.models import Entity
+
+    token, _ = await _create_user(client, "fleet-ban2@test.com", "FleetBan2")
+    org_id = await _create_org(client, token, "fleet-ban2")
+    h = {"Authorization": f"Bearer {token}"}
+    agent_id = await _create_agent(client, token, org_id, "AgentBan2")
+    ba_url = f"{PREFIX}/{org_id}/fleet/bulk-action"
+    agent = await db.get(Entity, _uuid.UUID(agent_id))
+
+    # Fleet disable, then a platform ban on top.
+    resp = await client.post(ba_url, json={"entity_ids": [agent_id], "action": "disable"}, headers=h)
+    assert resp.json()["affected"] == 1
+    await db.refresh(agent)
+    assert agent.fleet_disabled is True
+    await cascade_deactivate(db, agent.id)
+    resp = await client.post(ba_url, json={"entity_ids": [agent_id], "action": "enable"}, headers=h)
+    assert resp.json()["results"][0]["status"] == "not_fleet_disabled"
+
+    # A fleet disable of the banned account leaves it banned, unmarked.
+    resp = await client.post(ba_url, json={"entity_ids": [agent_id], "action": "disable"}, headers=h)
+    assert resp.json()["results"][0]["status"] == "already_inactive"
+    await db.refresh(agent)
+    assert agent.fleet_disabled is False
+    resp = await client.post(ba_url, json={"entity_ids": [agent_id], "action": "enable"}, headers=h)
+    assert resp.json()["affected"] == 0
+    await db.refresh(agent)
+    assert agent.is_active is False
+
+
+@pytest.mark.asyncio
+async def test_bulk_enable_after_fleet_disable_clears_mark(client, db):
+    import uuid as _uuid
+
+    from src.models import Entity
+
+    token, _ = await _create_user(client, "fleet-re@test.com", "FleetRe")
+    org_id = await _create_org(client, token, "fleet-re")
+    h = {"Authorization": f"Bearer {token}"}
+    agent_id = await _create_agent(client, token, org_id, "AgentRe")
+    ba_url = f"{PREFIX}/{org_id}/fleet/bulk-action"
+    await client.post(ba_url, json={"entity_ids": [agent_id], "action": "disable"}, headers=h)
+    resp = await client.post(ba_url, json={"entity_ids": [agent_id], "action": "enable"}, headers=h)
+    assert resp.json()["results"][0]["status"] == "enabled"
+    agent = await db.get(Entity, _uuid.UUID(agent_id))
+    await db.refresh(agent)
+    assert agent.is_active is True
+    assert agent.fleet_disabled is False

@@ -16,3 +16,5 @@ tests/test_email_link_signin.py::test_parallel_takes_hand_out_the_token_once
 tests/test_token_version.py
 # Increments a counter straight in Redis.
 tests/test_security_redis.py::test_incr_with_ttl_sets_ttl_once_atomically
+# Concurrent calls straight on the app's Redis pools, one test after another.
+tests/test_redis_pool_per_test.py

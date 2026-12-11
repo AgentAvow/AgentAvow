@@ -181,6 +181,11 @@ class Entity(Base):
     )
     is_quarantined = Column(Boolean, default=False)
     suspended_until = Column(DateTime(timezone=True), nullable=True)
+    # Set only by an org's fleet disable (enterprise.fleet.bulk_action), which is the
+    # only thing a fleet enable may undo; every other deactivation clears it
+    # (cascade_deactivate, agent delete), so a fleet enable cannot revive an account a
+    # platform admin banned or suspended. Migration t44.
+    fleet_disabled = Column(Boolean, default=False, server_default="false", nullable=False)
     # The monthly digest of unsafe tools is on for every account; this is its off
     # switch (Settings, or the digest's own one-click link). Migration t39.
     digest_opt_out = Column(Boolean, default=False, server_default="false", nullable=False)

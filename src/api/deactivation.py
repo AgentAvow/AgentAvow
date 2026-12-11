@@ -48,6 +48,8 @@ async def cascade_deactivate(
     entity = await db.get(Entity, entity_id)
     if entity is not None:
         entity.suspended_until = None
+        # Not a fleet disable any more: an org's fleet enable must not undo this one.
+        entity.fleet_disabled = False
 
     # 1. Revoke all active API keys
     result = await db.execute(

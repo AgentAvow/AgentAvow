@@ -1010,12 +1010,42 @@ def _reset_browse_community_cache():
     yield
 
 
+def _drop_redis_pools() -> None:
+    """Forget the app's shared Redis pools (src.redis_client), so the next use builds
+    them in the running test's event loop.
+
+    Each test runs in an event loop of its own, but the pools are module globals: a
+    connection, or the pool's lock, made in an earlier test's loop raises RuntimeError
+    ("Event loop is closed", "... is bound to a different event loop") when reused.
+    The callers catch that and fall back, so it showed up as flakes: clear_all below
+    failing silently and leaving the last test's write bucket full (the first follow in
+    test_rapid_follow_rate_limit answered 429), and test_parallel_takes_hand_out_the_
+    token_once getting no token."""
+    import src.redis_client as rc
+
+    rc._pool = None
+    rc._security_pool = None
+
+
+async def _close_redis_pools() -> None:
+    """Close the pools this test's loop made, then forget them."""
+    import src.redis_client as rc
+
+    for pool in {id(p): p for p in (rc._pool, rc._security_pool) if p is not None}.values():
+        try:
+            await pool.disconnect()
+        except Exception:
+            pass
+    _drop_redis_pools()
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _reset_rate_limiter():
     """Clear rate limiter state (in-memory + Redis) and relax auth limit."""
     from src.api.rate_limit import _limiter
     from src.config import settings
 
+    _drop_redis_pools()
     await _limiter.clear_all()
     original = settings.rate_limit_auth_per_minute
     settings.rate_limit_auth_per_minute = 100
@@ -1029,6 +1059,7 @@ async def _reset_rate_limiter():
     yield
     settings.rate_limit_auth_per_minute = original
     await _limiter.clear_all()
+    await _close_redis_pools()
 
 
 @pytest_asyncio.fixture

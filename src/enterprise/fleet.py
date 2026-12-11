@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
@@ -141,37 +141,52 @@ async def bulk_action(
     membership_result = await db.execute(membership_q)
     valid_ids = {row[0] for row in membership_result.fetchall()}
 
+    if action not in ("enable", "disable"):
+        return {
+            "affected": 0,
+            "results": [{"id": str(eid), "status": "invalid_action"} for eid in entity_ids],
+        }
+
+    rows = await db.execute(select(Entity).where(Entity.id.in_(valid_ids)))
+    entities = {e.id: e for e in rows.scalars().all()}
+
     results = []
     affected = 0
 
     for eid in entity_ids:
-        if eid not in valid_ids:
+        entity = entities.get(eid)
+        if eid not in valid_ids or entity is None:
             results.append({"id": str(eid), "status": "not_member"})
             continue
 
-        # Either way any timed-suspension end date goes: enabled is enabled, and a
-        # disable is for good until enabled (an old end date must not lift it).
         if action == "enable":
-            stmt = (
-                update(Entity)
-                .where(Entity.id == eid)
-                .values(is_active=True, suspended_until=None)
-            )
-        elif action == "disable":
-            stmt = (
-                update(Entity)
-                .where(Entity.id == eid)
-                .values(is_active=False, suspended_until=None)
-            )
+            if entity.is_active:
+                results.append({"id": str(eid), "status": "already_active"})
+                continue
+            # Fleet enable undoes only a fleet disable. An account a platform admin
+            # deactivated, suspended or banned, one that deactivated itself, or a
+            # deleted agent stays off: only a platform admin brings those back.
+            if not entity.fleet_disabled:
+                results.append({"id": str(eid), "status": "not_fleet_disabled"})
+                continue
+            entity.is_active = True
+            entity.suspended_until = None
+            entity.fleet_disabled = False
         else:
-            results.append({"id": str(eid), "status": "invalid_action"})
-            continue
-
-        await db.execute(stmt)
-        if action == "disable":
+            # Already off for another reason (a ban, a suspension, a delete): leave it
+            # as it is, or marking it fleet-disabled would let a fleet enable revive it.
+            if not entity.is_active:
+                results.append({"id": str(eid), "status": "already_inactive"})
+                continue
+            # A disable is for good until enabled: an old suspension end date must not
+            # lift it.
+            entity.is_active = False
+            entity.suspended_until = None
+            entity.fleet_disabled = True
             # End its sessions too (bumps token_version), as cascade_deactivate does.
             from src.api.account_matching import end_all_sessions
 
+            await db.flush()
             await end_all_sessions(db, eid)
         affected += 1
         results.append({"id": str(eid), "status": action + "d"})

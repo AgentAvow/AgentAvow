@@ -24,11 +24,13 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import os
 import secrets
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -142,6 +144,10 @@ COLUMNS = [
     "d1_cohort_plugin", "d1_returned_plugin", "d1_cohort_connector", "d1_returned_connector",
     "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
     "d7w_returned_connector",
+    # Added 2026-12-11. Grok Build and Gemini CLI (their own surfaces since #651), so
+    # calls_* per surface add up to calls_total again. Empty on earlier days.
+    "calls_grok", "callers_grok", "calls_gemini", "callers_gemini",
+    "checks_grok", "checks_gemini",
 ]
 
 # The hooks that tag a Codex request with "; codex" in their User-Agent comment.
@@ -228,8 +234,8 @@ day = sys.argv[1]
 async def main():
     r = get_redis()
     out = {}
-    for s in ("claude", "claude-code", "chatgpt", "cursor", "vscode", "codex", "other",
-              "total"):
+    for s in ("claude", "claude-code", "chatgpt", "cursor", "vscode", "codex", "grok",
+              "gemini", "other", "total"):
         # The aggregate keys carry no surface segment (mcp_streamable._bump_s bumps
         # "calls:total" and "calls:total:<surface>"), so "total" reads the bare key.
         sfx = "" if s == "total" else f"{s}:"
@@ -295,12 +301,38 @@ def _redis_counts(day: str) -> dict:
         return {}
 
 
+def _write_atomic(path: str, text: str, mode: int = 0o644) -> None:
+    """Write ``text`` to ``path`` through a temp file in the same directory and
+    os.replace, so a crash or a full disk mid-write leaves the old file, never a
+    truncated one (a truncated state file would read as empty and reset the rolling
+    sets). The temp file is created with ``mode`` from the start."""
+    directory = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".",
+                               suffix=".tmp")
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _write_json(path: str, data: dict) -> None:
+    _write_atomic(path, json.dumps(data))
+
+
 def _salt() -> str:
     os.makedirs(DATA, exist_ok=True)
     if not os.path.exists(SALT_PATH):
-        with open(SALT_PATH, "w") as fh:
-            fh.write(secrets.token_hex(32))
-        os.chmod(SALT_PATH, 0o600)
+        # Owner-only from the first byte (no window where it is world-readable).
+        _write_atomic(SALT_PATH, secrets.token_hex(32), 0o600)
     with open(SALT_PATH) as fh:
         return fh.read().strip()
 
@@ -582,18 +614,12 @@ def snapshot(day: str, since_hours: int) -> dict:
     activation["cc_machines_plugin"] = len(plugin_ips - owner)
     activation["checked_machines_plugin"] = len((plugin_ips & (hook_ips | pre_ips)) - owner)
     os.makedirs(DATA, exist_ok=True)
-    with open(SEEN_PATH, "w") as fh:
-        json.dump(seen, fh)
-    with open(CHECKED_PATH, "w") as fh:
-        json.dump(checked_last, fh)
-    with open(CLOUD_PATH, "w") as fh:
-        json.dump(cloud, fh)
-    with open(FIRST_CHECKED_PATH, "w") as fh:
-        json.dump(first_checked, fh)
-    with open(CODEX_CHECKED_PATH, "w") as fh:
-        json.dump(codex_last, fh)
-    with open(FIRST_PLUGIN_PATH, "w") as fh:
-        json.dump(first_plugin, fh)
+    _write_json(SEEN_PATH, seen)
+    _write_json(CHECKED_PATH, checked_last)
+    _write_json(CLOUD_PATH, cloud)
+    _write_json(FIRST_CHECKED_PATH, first_checked)
+    _write_json(CODEX_CHECKED_PATH, codex_last)
+    _write_json(FIRST_PLUGIN_PATH, first_plugin)
 
     row = {
         "day": day,
@@ -671,13 +697,12 @@ def write_row(row: dict, path: str = CSV_PATH) -> None:
             existing = [r for r in csv.DictReader(fh) if r.get("day") != row["day"]]
     existing.append(row)
     existing.sort(key=lambda r: r["day"])
-    tmp = path + ".tmp"
-    with open(tmp, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=COLUMNS, extrasaction="ignore")
-        w.writeheader()
-        for r in existing:
-            w.writerow({c: r.get(c, "") for c in COLUMNS})
-    os.replace(tmp, path)
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=COLUMNS, extrasaction="ignore")
+    w.writeheader()
+    for r in existing:
+        w.writerow({c: r.get(c, "") for c in COLUMNS})
+    _write_atomic(path, buf.getvalue())
 
 
 def main() -> int:
