@@ -15,7 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from src.api.account_watches import attach_email_watches
-from src.api.auth_service import create_access_token
+from src.api.auth_service import create_access_token, sign_in_now
 from src.config import settings
 from src.database import get_db
 from src.main import app
@@ -60,7 +60,9 @@ async def _person(db, email=None, *, verified=True) -> Entity:
 
 
 def _auth(e: Entity) -> dict:
-    return {"Authorization": f"Bearer {create_access_token(e.id, 'human')}"}
+    # A fresh sign-in (auth_time): deleting the account asks for one.
+    tok = create_access_token(e.id, "human", auth_time=sign_in_now())
+    return {"Authorization": f"Bearer {tok}"}
 
 
 async def _watch(client, e, repo):

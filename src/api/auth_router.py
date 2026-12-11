@@ -218,10 +218,15 @@ async def login(
         ip_address=request.client.host if request.client else None,
     )
 
+    from src.api.auth_service import sign_in_now
+
+    signed_in_at = sign_in_now()
     access_token = create_access_token(
         entity.id, entity.type.value, token_version=entity.token_version,
+        auth_time=signed_in_at,
     )
-    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version)
+    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version,
+                                         auth_time=signed_in_at)
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
@@ -294,10 +299,15 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     # while the old token stays usable.
     await db.commit()
 
+    # The sign-in time carries over unchanged: a refresh is not a new sign-in.
+    from src.api.auth_service import auth_time_of
+
+    auth_time = auth_time_of(payload)
     access_token = create_access_token(
-        entity_id, entity_type_value, token_version=token_version,
+        entity_id, entity_type_value, token_version=token_version, auth_time=auth_time,
     )
-    refresh_token = create_refresh_token(entity_id, token_version=token_version)
+    refresh_token = create_refresh_token(entity_id, token_version=token_version,
+                                         auth_time=auth_time)
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
@@ -699,10 +709,15 @@ async def google_callback(
         ip_address=request.client.host if request.client else None,
     )
 
+    from src.api.auth_service import sign_in_now
+
+    signed_in_at = sign_in_now()
     access_token = create_access_token(
         entity.id, entity.type.value, token_version=entity.token_version,
+        auth_time=signed_in_at,
     )
-    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version)
+    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version,
+                                         auth_time=signed_in_at)
 
     # Redirect with the tokens in the URL fragment: a fragment never reaches a server
     # (no access log, no Referer). The site reads them once and clears the address bar.
@@ -870,10 +885,15 @@ async def github_callback(
         ip_address=request.client.host if request.client else None,
     )
 
+    from src.api.auth_service import sign_in_now
+
+    signed_in_at = sign_in_now()
     access_token = create_access_token(
         entity.id, entity.type.value, token_version=entity.token_version,
+        auth_time=signed_in_at,
     )
-    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version)
+    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version,
+                                         auth_time=signed_in_at)
 
     from urllib.parse import urlencode as _urlencode
 

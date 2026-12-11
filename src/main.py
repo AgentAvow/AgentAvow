@@ -52,6 +52,7 @@ from src.api.disputes_router import router as disputes_router
 from src.api.dm_router import router as dm_router
 from src.api.docs_content_router import router as docs_ssr_router
 from src.api.docs_router import router as docs_content_router
+from src.api.email_change_router import router as email_change_router
 from src.api.email_link_router import router as email_link_router
 from src.api.endorsement_router import router as endorsement_router
 from src.api.enhanced_profile_router import router as enhanced_profile_router
@@ -740,6 +741,7 @@ app.include_router(docs_ssr_router, prefix=settings.api_v1_prefix)
 app.include_router(legal_router, prefix=settings.api_v1_prefix)
 app.include_router(auth_router, prefix=settings.api_v1_prefix)
 app.include_router(email_link_router, prefix=settings.api_v1_prefix)
+app.include_router(email_change_router, prefix=settings.api_v1_prefix)
 app.include_router(badge_embed_router, prefix=settings.api_v1_prefix)
 app.include_router(badge_router, prefix=settings.api_v1_prefix)
 app.include_router(badges_router, prefix=settings.api_v1_prefix)

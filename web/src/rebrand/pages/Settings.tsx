@@ -5,6 +5,8 @@ import { rp } from '../basePath'
 import api from '../../lib/api'
 import { useAuth } from '../../hooks/useAuth'
 import { useTheme } from '../../hooks/useTheme'
+import { loginHref } from '../lib/returnTo'
+import { pendingChange } from '../lib/emailChange'
 import { ConfirmAction, LoadError, SkeletonRows, btnGhostSm, btnSm, rowAct } from '../components/AccountBits'
 
 /**
@@ -89,6 +91,51 @@ function ApiKeys() {
   )
 }
 
+/** The sign-in is too old for this (403 + X-Reauth-Required): sign in again, then come back. */
+function needsReauth(err: unknown): boolean {
+  const res = (err as { response?: { status?: number; headers?: Record<string, string> } })?.response
+  return res?.status === 403 && res.headers?.['x-reauth-required'] === 'true'
+}
+
+/** Change the account's email: a link goes to the new address; nothing changes until it's clicked. */
+function ChangeEmail({ current }: { current: string | null | undefined }) {
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [email, setEmail] = useState('')
+  const [sentTo, setSentTo] = useState('')
+  const [pending] = useState(pendingChange)
+  const change = useMutation({
+    mutationFn: async (to: string) => (await api.post<{ message: string }>('/account/email-change', { email: to })).data,
+    onSuccess: (_d, to) => { setSentTo(to); setEmail(''); setOpen(false) },
+    onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
+  })
+  return (
+    <div className="mt-3 pt-3 border-t border-border/60">
+      {pending && (
+        <p className="mb-2 text-[13px]" role="status">
+          You have an email change to confirm. <Link to={rp('/rebrand/settings/email')} className="text-primary-light hover:text-primary font-semibold">Confirm it →</Link>
+        </p>
+      )}
+      <div className="flex items-center justify-between gap-3 flex-wrap text-[14px]">
+        <span className="min-w-0">Email: <span className="text-text break-all">{current || 'none'}</span></span>
+        {!open && <button type="button" onClick={() => { setOpen(true); setSentTo(''); change.reset() }} className={btnGhostSm}>Change email</button>}
+      </div>
+      {open && (
+        <form onSubmit={(e) => { e.preventDefault(); const to = email.trim(); if (to) change.mutate(to) }} className="mt-2.5">
+          <p className="text-text-muted text-[13px]">We&apos;ll email a link to the new address. Your email changes when you click it. For 3 days, your old address can undo this change. A linked Google or GitHub sign-in still opens your account.</p>
+          <div className="mt-2 flex gap-2 flex-wrap">
+            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="New email" aria-label="New email" autoComplete="email" className={`${inputCls} flex-[1_1_220px] w-auto`} />
+            <button type="submit" disabled={change.isPending} className={btnSm}>{change.isPending ? 'Sending…' : 'Send link'}</button>
+            <button type="button" onClick={() => { setOpen(false); change.reset() }} className={btnGhostSm}>Cancel</button>
+          </div>
+        </form>
+      )}
+      {sentTo && <p className="mt-2 text-[13px] text-success" role="status">Check {sentTo} for the link. Your email changes when you click it.</p>}
+      {change.isError && <div className="mt-2 text-[12.5px] text-danger" role="alert">{errText(change.error)}</div>}
+    </div>
+  )
+}
+
 function SettingsBody() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
@@ -132,10 +179,12 @@ function SettingsBody() {
   const deleteAccount = useMutation({
     mutationFn: () => api.post('/account/delete', { confirm: true }),
     onSuccess: () => { logout(); navigate(rp('/rebrand')) },
+    onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
   })
   const deactivate = useMutation({
     mutationFn: () => api.post('/account/deactivate'),
     onSuccess: () => { logout(); navigate(rp('/rebrand')) },
+    onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
   })
 
   if (!user) return null
@@ -167,9 +216,7 @@ function SettingsBody() {
           There&apos;s no password. Sign in with an emailed link to <span className="text-text break-all">{user.email}</span>,
           or with GitHub or Google using that same address: every way in opens this one account.
         </p>
-        <p className="text-text-muted text-[13px] mt-2">
-          Need to change your address? Email <a href="mailto:privacy@agentavow.com" className="text-primary-light hover:text-primary">privacy@agentavow.com</a> from it.
-        </p>
+        <ChangeEmail current={user.email} />
       </SetCard>
 
       <SetCard title="Appearance">
