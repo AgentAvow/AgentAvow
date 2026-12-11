@@ -1,7 +1,8 @@
 """The hosted connector's watch line and weekly line.
 
-Both go after a scan answer to Claude (Claude Code, claude.ai, Claude desktop) and Codex
-callers only. ChatGPT and unknown clients get exactly the bytes they got before. The
+Both go after a scan answer to Claude (Claude Code, claude.ai, Claude desktop), Codex,
+Cursor, VS Code, Grok Build and Gemini CLI callers only. ChatGPT (setting off) and
+unknown clients get exactly the bytes they got before. The
 watch line: Review before you connect and Do not connect answers only, once per tool per
 network per day. The weekly line: first answer each week per network, never in the same
 answer as the plugin tip, skipped when the week's count is 0 or not known yet.
@@ -39,6 +40,19 @@ _MCP = ("scan_mcp_server", {"endpoint_url": "https://mcp.example.com/mcp"})
 _CRATE = ("scan_package", {"registry": "crates", "name": "serde"})
 
 UA_CODEX = "codex_cli_rs/0.63.0 (Mac OS 15.1.0; arm64) iTerm.app/3.5.10"
+# The strings each client sends (sources in mcp_streamable._SURFACE_MATCHERS).
+UA_VSCODE = "Visual Studio Code/1.107.1"
+UA_CURSOR = "Cursor/2.4.28 (darwin arm64)"
+UA_GROK = "grok-cli/1.0.9"
+UA_GEMINI = "gemini-cli/0.20.0"  # only when sent on purpose; the CLI itself sends "node"
+NEW_SURFACES = [("cursor", "cursor"), ("vscode", "vscode"), ("gemini", "gemini"),
+                ("grok", "grok")]
+# Unknown and automated traffic: never a line.
+UNKNOWN_UAS = ["node", "undici", "python-httpx/0.27", "curl/8.4", "",
+               "Mozilla/5.0 (compatible; SomeBot/2.1)",
+               "mcpbeat/0.1 (+https://mcpbeat.com/bot/; liveness check)",
+               "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; "
+               "+claudebot@anthropic.com)"]
 
 
 class _FakeRedis:
@@ -149,9 +163,9 @@ def test_line_copy():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("surface,client", [("claude-code", "claude"), ("claude", "claude"),
-                                            ("codex", "codex")])
+                                            ("codex", "codex"), *NEW_SURFACES])
 @pytest.mark.parametrize("data", [_REVIEW, _DNC])
-async def test_both_lines_for_claude_and_codex_on_review_and_dnc(env, surface, client, data):
+async def test_both_lines_for_identified_clients_on_review_and_dnc(env, surface, client, data):
     env["state"]["data"] = data
     _ctx(surface)
     res = await _call(*_REPO)
@@ -194,7 +208,7 @@ async def test_no_watch_line_for_a_tool_that_cannot_be_watched(env):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("surface", ["chatgpt", "cursor", "vscode", "other"])
+@pytest.mark.parametrize("surface", ["chatgpt", "other"])
 @pytest.mark.parametrize("data", [_SAFE, _REVIEW, _DNC])
 async def test_never_for_chatgpt_or_unknown(env, surface, data):
     env["state"]["data"] = data
@@ -204,6 +218,34 @@ async def test_never_for_chatgpt_or_unknown(env, surface, data):
         assert not _watch(res) and not _weekly(res)
     assert env["redis"].calls == []  # never even consults Redis
     assert not [b for b in env["bumps"] if "line_shown" in b]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface,client", NEW_SURFACES)
+async def test_new_clients_weekly_line_on_safe_and_once_per_window(env, surface, client):
+    """Same rules as Claude: no watch line on Safe, the weekly line once a week per
+    network, the watch line once per tool per network per day."""
+    env["state"]["data"] = _SAFE
+    _ctx(surface)
+    res = await _call(*_REPO)
+    assert not _watch(res) and _text(res).endswith("\n\n" + mod.weekly_line(4))
+    env["state"]["data"] = _DNC
+    res = await _call(*_REPO)
+    assert _text(res).endswith(
+        "\n\n" + mod.watch_line("https://agentavow.com/check/acme/tool", client))
+    res = await _call(*_REPO)
+    assert not _watch(res) and not _weekly(res)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface,client", NEW_SURFACES)
+async def test_new_clients_get_no_plugin_tip(env, monkeypatch, surface, client):
+    """The plugin tip is for Claude Code and Codex; the new clients get the weekly line."""
+    monkeypatch.setattr(settings, "agentavow_plugin_tip", True)
+    _ctx(surface)
+    text = _text(await _call(*_REPO))
+    assert not any(t in text for t in mod._PLUGIN_TIPS.values())
+    assert text.endswith("\n\n" + mod.weekly_line(4))
 
 
 @pytest.mark.asyncio
@@ -337,6 +379,34 @@ async def test_weekly_kill_switch(env, monkeypatch):
     assert not [c for c in env["redis"].calls if "weekly" in c]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface,client", NEW_SURFACES)
+@pytest.mark.parametrize("watch_on,weekly_on", [(False, True), (True, False), (False, False)])
+async def test_kill_switches_for_new_clients(env, monkeypatch, surface, client, watch_on,
+                                             weekly_on):
+    monkeypatch.setattr(settings, "connector_watch_line_enabled", watch_on)
+    monkeypatch.setattr(settings, "connector_weekly_line_enabled", weekly_on)
+    _ctx(surface)
+    res = await _call(*_REPO)
+    assert _watch(res) is watch_on and _weekly(res) is weekly_on
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["cursor", "vscode", "gemini", "grok"])
+async def test_redis_down_means_no_lines_for_new_clients(env, monkeypatch, surface):
+    class _Down:
+        async def get(self, *a, **k):
+            raise ConnectionError("down")
+
+        async def set(self, *a, **k):
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(redis_client, "get_redis", lambda: _Down())
+    _ctx(surface)
+    res = await _call(*_REPO)
+    assert res.is_error is False and not _watch(res) and not _weekly(res)
+
+
 @pytest.mark.parametrize("name", ["CONNECTOR_WATCH_LINE_ENABLED",
                                   "CONNECTOR_WEEKLY_LINE_ENABLED"])
 def test_kill_switch_env(monkeypatch, name):
@@ -380,7 +450,7 @@ async def _identity(content, *_a):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ua", [wire.UA_CHATGPT, "Cursor/0.42", "python-httpx/0.27"])
+@pytest.mark.parametrize("ua", [wire.UA_CHATGPT, *UNKNOWN_UAS])
 async def test_chatgpt_and_unknown_bytes_identical_to_before(env, monkeypatch, ua):
     now = await wire.post("tools/call", {"name": _REPO[0], "arguments": _REPO[1]}, ua=ua)
     monkeypatch.setattr(mod, "_with_connector_lines", _identity)
@@ -392,8 +462,13 @@ async def test_chatgpt_and_unknown_bytes_identical_to_before(env, monkeypatch, u
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ua,client", [(wire.UA_CLAUDE, "claude"),
-                                       (wire.UA_CLAUDE_CODE, "claude"), (UA_CODEX, "codex")])
-async def test_claude_and_codex_over_the_wire(env, ua, client):
+                                       (wire.UA_CLAUDE_CODE, "claude"), (UA_CODEX, "codex"),
+                                       (UA_VSCODE, "vscode"),
+                                       ("Visual Studio Code - Insiders/1.108.0-insider",
+                                        "vscode"),
+                                       (UA_CURSOR, "cursor"), (UA_GROK, "grok"),
+                                       (UA_GEMINI, "gemini")])
+async def test_identified_clients_over_the_wire(env, ua, client):
     r = await wire.post("tools/call", {"name": _REPO[0], "arguments": _REPO[1]}, ua=ua)
     body = json.loads(r.content)["result"]
     text = body["content"][-1]["text"]
@@ -436,7 +511,7 @@ async def test_chatgpt_switched_on_still_no_line_on_safe(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("surface", ["cursor", "other"])
+@pytest.mark.parametrize("surface", ["other"])
 async def test_chatgpt_switch_does_not_reach_unknown_clients(env, monkeypatch, surface):
     monkeypatch.setattr(settings, "connector_watch_line_chatgpt", True)
     _ctx(surface)
