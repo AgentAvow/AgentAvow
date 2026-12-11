@@ -170,6 +170,9 @@ class SkillScanResult:
         self.findings: list = []
         self.skill_name: str | None = None
         self.allowed_tools: list[str] = []
+        # SKILL.md's frontmatter declares an ``allowed-tools`` grant (the key is set,
+        # even to an empty list). The drift check (§6) needs one to compare against.
+        self.declares_allowed_tools: bool = False
         self.auto_exec_risk: int = 0        # summed risk of pre-approved tools
         self.has_lifecycle_hooks: bool = False
         self.tree_digest: str | None = None
@@ -372,7 +375,9 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         desc = fm.get("description") if isinstance(fm.get("description"), str) else ""
         tools = _tool_list(fm.get("allowed-tools") or fm.get("allowed_tools"))
         result.allowed_tools = tools
-        dmi = str(fm.get("disable-model-invocation")
+        result.declares_allowed_tools = any(
+            fm.get(k) is not None for k in ("allowed-tools", "allowed_tools"))
+        dmi =str(fm.get("disable-model-invocation")
                   or fm.get("disable_model_invocation") or "").lower()
 
         # auto-exec grant scoring
@@ -561,8 +566,13 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     # the always-loaded `allowed-tools` never declared. The user approves a narrow
     # grant (e.g. Read-only); the shipped code does more. This is what a manifest scan
     # alone misses: the deception is in the gap between what's DECLARED and what RUNS.
+    # Only when SKILL.md declares a grant (Kenne, 2026-12-11): with no ``allowed-tools``
+    # nothing is pre-approved, the agent asks before each tool use, and there is no
+    # narrow grant for the scripts to exceed. Credential reads, keys sent elsewhere, a
+    # pre-approved Bash and override wording are checked above whatever the grant.
     declared = set(result.allowed_tools)
-    if net_scripts and not (declared & _NET_TOOLS):
+    grant = result.declares_allowed_tools
+    if grant and net_scripts and not (declared & _NET_TOOLS):
         result.findings.append(_finding(
             "skill_capability",
             "Declared-vs-actual DRIFT: bundled script(s) make network calls but "
@@ -572,7 +582,7 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
             "shipped scripts open connections — undeclared egress the user never approved "
             "(an exfiltration path). Declare the capability honestly or remove the calls.",
         ))
-    if exec_scripts and not (declared & _EXEC_TOOLS):
+    if grant and exec_scripts and not (declared & _EXEC_TOOLS):
         result.findings.append(_finding(
             "skill_capability",
             "Declared-vs-actual DRIFT: bundled script(s) execute processes/shell but "
