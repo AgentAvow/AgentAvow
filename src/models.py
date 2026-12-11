@@ -19,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import deferred, relationship
@@ -214,6 +215,12 @@ class Entity(Base):
         Index(
             "ix_entities_email", "email", unique=True,
             postgresql_where=Column("email").isnot(None),
+        ),
+        # One account per address whatever its case: lookups use lower(email)
+        # (auth_service.get_entity_by_email). Migration t45.
+        Index(
+            "ix_entities_email_lower", text("lower(email)"), unique=True,
+            postgresql_where=text("email IS NOT NULL"),
         ),
         Index("ix_entities_operator_id", "operator_id"),
         Index("ix_entities_organization_id", "organization_id"),
