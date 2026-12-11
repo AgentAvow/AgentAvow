@@ -1,6 +1,6 @@
 # agentavow-trust
 
-Ask your agent "is this MCP server, package or repo safe to connect?" and get **Safe to connect**, **Review before you connect** or **Do not connect**, with the reason and a signed 0–100 trust score.
+Ask your agent "is this MCP server, package or repo safe to connect?" and get **Safe to connect**, **Review before you connect** or **Do not connect**, with the reason, a signed 0–100 trust score and an adoption score.
 
 ```bash
 uvx agentavow-trust
@@ -36,6 +36,7 @@ Then ask your AI assistant:
 "Scan the npm package chalk before I install it"
 "Scan the repo modelcontextprotocol/servers and tell me if it's safe to connect"
 "Scan the MCP server at https://mcp.deepwiki.com/mcp"
+"Is the DeepWiki MCP server safe to connect?"
 ```
 
 This is the local/stdio build of the same service as the remote connector at
@@ -50,7 +51,7 @@ All read-only and anonymous — no account or API key required.
 |------|-------------|
 | `scan_repo` | Scan a public GitHub repo (`owner/name`) → Safe to connect / Review before you connect / Do not connect, the reason, a signed 0–100 trust score and the adoption score. |
 | `scan_package` | Scan an npm / PyPI / crates / Docker / Hugging Face package. |
-| `scan_mcp_server` | Scan a live MCP server's tool definitions for poisoning / prompt-injection. |
+| `scan_mcp_server` | Scan a live MCP server's tool definitions for poisoning / prompt-injection, by its https URL or by name (`DeepWiki`, `Notion`), matched against the AgentAvow catalog. |
 | `verify_trust` | Resolve an agent identity and return its current trust score. |
 | `check_interaction_safety` | Check whether a given interaction (delegate/trade/…) with an agent is safe. |
 | `lookup_identity` | Resolve a DID (`did:web:…` / `did:key:…`) or search agents by name. |
@@ -67,6 +68,45 @@ eligibility, the `adoption` score (count + unit), the findings behind it, and th
 binary `verdict` (`safe` / `needs_review`) with its `verdict_reason` (`clean` /
 `blocking_findings` / `thin_coverage` / `low_signals`), unchanged for existing
 consumers.
+
+The first text block of a scan answer says it in words, answer first and then both
+scores:
+
+```
+Review before you connect — one high finding: undeclared network call. Trust 72/100 (tier standard). Adoption 58/100 (697.6M downloads/wk).
+Checked: npm:example (version 1.2.3)
+Top finding: high: Undeclared network call (src/index.js:12)
+Full report: https://agentavow.com/check/pkg/npm/example
+
+Get an email if this tool changes or its answer moves: Watch it → https://agentavow.com/check/pkg/npm/example?watch=1&utm_source=claude-code&utm_medium=watch_line&utm_content=pypi-mcp
+```
+
+The JSON result follows as the last text block and as `structuredContent`.
+
+### MCP servers by name
+
+`scan_mcp_server` takes a name as well as a URL, for hosts that never show a
+connector's URL. Common vendor connectors (Notion, Linear, GitHub, Sentry, Atlassian,
+…) resolve through a reviewed list of their documented endpoints; any other name is
+matched against the AgentAvow catalog of scanned MCP servers. When the match is not
+clear, you get up to five candidates and nothing is scanned.
+
+### What leaves your machine
+
+Only the server's public address. An MCP URL is cut to scheme, host and path before it
+is sent: a `user:pass@`, the query string (`?api_key=…`), the fragment and `;params` are
+dropped. A URL whose path or host itself looks like a key or token is not sent at all.
+
+### The watch line
+
+On a **Review before you connect** or **Do not connect** answer for something AgentAvow
+can watch (a GitHub repo, an npm, PyPI or Docker package, or an MCP server), the text
+ends with a link that opens the Watch box on its report page, so you get an email if the
+tool changes or its answer moves. At most once per tool per day on this machine; the
+days are kept in `watch-shown.json` under `$XDG_CACHE_HOME/agentavow-mcp/` (default
+`~/.cache/agentavow-mcp/`, or `%LOCALAPPDATA%\agentavow-mcp\` on Windows). When that
+file cannot be written, no line is shown. The link's `utm_source` names your MCP client
+when it is a known one, else `pypi-mcp`. Set `AGENTAVOW_NO_WATCH_LINE=1` to turn it off.
 
 ## Signed attestations
 
@@ -86,6 +126,7 @@ https://agentgraph.co/.well-known/jwks.json
 | Env var | Default | Purpose |
 |---------|---------|---------|
 | `AGENTAVOW_URL` | `https://agentavow.com` | API/site base. `AGENTGRAPH_URL` is still honored for back-compat. |
+| `AGENTAVOW_NO_WATCH_LINE` | unset | Set to `1` to never add the watch line. |
 
 ## Links
 

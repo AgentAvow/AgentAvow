@@ -27,20 +27,29 @@ SNAPSHOT = ROOT / "tests" / "fixtures" / "mcp_tools_list_snapshot.json"
 
 
 def _load_package_server():
-    """Load the package's server.py by path, under its own module name, so an installed
-    agentgraph_trust (or one another test imported) never stands in for this tree's."""
-    name = "_pkg_agentgraph_trust_server"
+    """Load the package from this tree by path, under its own package name, so an
+    installed agentgraph_trust (or one another test imported) never stands in for this
+    tree's. Loaded as a package because server.py imports its sibling modules."""
+    pkg = "_pkg_agentgraph_trust"
+    name = f"{pkg}.server"
     if name in sys.modules:
         return sys.modules[name]
+    pkg_dir = PKG_DIR / "agentgraph_trust"
     spec = importlib.util.spec_from_file_location(
-        name, PKG_DIR / "agentgraph_trust" / "server.py")
+        pkg, pkg_dir / "__init__.py", submodule_search_locations=[str(pkg_dir)])
     mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
+    sys.modules[pkg] = mod
     spec.loader.exec_module(mod)
-    return mod
+    return importlib.import_module(name)
 
 
 srv = _load_package_server()
+
+
+@pytest.fixture(autouse=True)
+def _private_watch_state(tmp_path, monkeypatch):
+    """The watch line's day file goes to a temp folder, never the real cache dir."""
+    monkeypatch.setattr(srv, "_state_dir", lambda: tmp_path / "agentavow-mcp")
 
 
 def _wire(tools) -> list[dict]:
@@ -129,7 +138,9 @@ def test_scan_tools_return_structured_content_matching_the_schema(name, args, ap
     assert "isError" not in result
     struct = result["structuredContent"]
     jsonschema.validate(instance=struct, schema=srv._SCAN_OUTPUT_SCHEMA)
-    assert json.loads(result["content"][0]["text"]) == struct
+    # The answer in words leads (phrase first); the same JSON follows as the last block.
+    assert result["content"][0]["text"].startswith(struct["decision_phrase"])
+    assert json.loads(result["content"][-1]["text"]) == struct
 
 
 def test_a_failed_scan_is_a_tool_error_without_structured_content(monkeypatch):
@@ -343,3 +354,44 @@ def test_min_trust_range_matches_the_remote_schema():
     prop = next(t for t in srv._TOOLS if t["name"] == "verify_trust")[
         "inputSchema"]["properties"]["min_trust"]
     assert prop["description"] == "Min score, 0-1." and 0 <= prop["default"] <= 1
+
+
+# ── MCP servers by name: the same map and rule as the remote ────────────────────
+
+def test_known_connectors_match_the_remote_map():
+    from src.bridges import mcp_connector_sources as remote
+    mine = {k: (v[0], v[1], v[2]) for k, v in srv._KNOWN_CONNECTORS.items()}
+    theirs = {k: (v.vendor, v.endpoint, v.company)
+              for k, v in remote.KNOWN_CONNECTORS.items()}
+    assert mine == theirs
+    assert srv._NAME_SUFFIXES == remote._NAME_SUFFIXES
+
+
+@pytest.mark.parametrize("name", ["Notion", "GitHub MCP", "Google Drive connector",
+                                  "github mcp server app", "DeepWiki", "Gmail"])
+def test_known_connector_lookup_matches_the_remote(name):
+    from src.bridges import mcp_connector_sources as remote
+    kc = remote.known_connector(name)
+    mine = srv._known_connector(name)
+    assert (mine is None) == (kc is None)
+    if kc is not None:
+        assert mine[1] == kc.endpoint
+
+
+def test_name_resolution_rule_matches_the_remote(monkeypatch):
+    from src.bridges import mcp_streamable as remote
+    rows = {"rows": [
+        {"name": "DeepWiki", "full_name": "x/deepwiki", "endpoint_url": "https://a/mcp"},
+        {"name": "DeepWiki Pro", "full_name": "y/deepwiki-pro", "endpoint_url": "https://b/mcp"},
+        {"name": "no endpoint"},
+    ]}
+
+    async def fake(path, params=None):
+        assert path == "/public/scan-catalog"
+        assert params == {"surface": "mcp", "q": params["q"], "limit": 8}
+        return rows
+
+    monkeypatch.setattr(srv, "_http_get", fake)
+    monkeypatch.setattr(remote, "_get", fake)
+    for q in ("DeepWiki", "deepwiki pro", "wiki"):
+        assert asyncio.run(srv._resolve_mcp_name(q)) == asyncio.run(remote._resolve_mcp_name(q))

@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.6.8 (unreleased; prepared 2026-12-04)
+## 0.7.0 (unreleased; prepared 2026-12-11)
+
+Catches up with the hosted connector at https://agentavow.com/mcp. Tool names, input schemas and output schemas are unchanged.
+
+- `scan_mcp_server` takes a connector or server NAME in `endpoint_url` (for example `DeepWiki`, `Notion`), as the hosted connector does. Common vendor connectors resolve through the same reviewed list; anything else is matched against the AgentAvow catalog of scanned MCP servers (`GET /api/v1/public/scan-catalog?surface=mcp&q=<name>`). When the match is not clear you get up to five candidates with their URLs, and nothing is scanned.
+- MCP URLs are cut to scheme, host and path before they leave your machine: a `user:pass@`, the query string (`?api_key=…`), the fragment and `;params` are dropped. A URL whose path or host itself looks like a key or token is not sent at all. The rule is a copy of `public_endpoint` from the MIT `agentavow-gates` package.
+- Each scan answer now starts with a text block in words: the answer phrase and its reason first, then both scores, trust and adoption ("Review before you connect — one high finding: … Trust 85/100 (tier trusted). Adoption 58/100 (697.6M downloads/wk)."), then the top finding and the report link. The JSON result follows as the last text block, unchanged apart from the new field below, and `structuredContent` is the same object.
+- New `adoption` field ({count, unit, score_0_100}, or null) on `scan_repo` and `scan_package` results, from the public adoption API, the same shape the hosted connector returns. A hosted MCP endpoint has no downloads or stars, and the text says so. Adoption never changes the answer.
+- On a Review before you connect or Do not connect answer for a tool AgentAvow can watch (a GitHub repo, an npm, PyPI or Docker package, or an MCP server), the text ends with "Get an email if this tool changes or its answer moves: Watch it → <report link>". At most once per tool per day on this machine, kept in `watch-shown.json` under `$XDG_CACHE_HOME/agentavow-mcp/` (default `~/.cache/agentavow-mcp/`; `%LOCALAPPDATA%\agentavow-mcp\` on Windows). No line when that file cannot be written. The link's `utm_source` names the MCP client from `clientInfo` when it is a known one (claude-code, cursor, vscode, codex, …), else `pypi-mcp`. `AGENTAVOW_NO_WATCH_LINE=1` turns the line off.
+
+## 0.6.8 (2026-12)
 
 - Listing metadata only, no code change. The PyPI summary says what it answers (Safe to connect, Review before you connect or Do not connect, with a signed 0-100 trust score) and covers agent skills; the PyPI page gets Homepage, Documentation, Repository and Changelog links and keywords. `server.json` for the MCP registry gets `websiteUrl`, `repository` (this MIT mirror) and a shorter description.
 
