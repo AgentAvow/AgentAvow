@@ -231,7 +231,10 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   folder named AgentAvow that is a link into AgentAvow's folder, after a `cd` it can't
   follow, and for a slash command anywhere else in a shell command (a shell or program
   can turn that text into a path). The slash command itself, typed in Claude Code,
-  never asks.
+  never asks. Since 0.1.66, in program text (a quoted here-document fed to python,
+  node, ruby or perl) a name followed by other punctuation, such as `r/AgentAvow:` or
+  `AgentAvow!`, is a name, not the folder, when the folder before it is written out
+  plainly; and a command nested more than 64 `$(` deep always asks.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
@@ -263,7 +266,7 @@ start a new session or run `/reload-plugins`. Steps from
 [Claude Code's docs](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
 
 Since 0.1.64, an install that is behind says so once a day at session start, for
-example: "AgentAvow 0.1.45 is out of date (latest 0.1.65). Run claude plugin update
+example: "AgentAvow 0.1.45 is out of date (latest 0.1.66). Run claude plugin update
 agentavow-trust@agentavow in a terminal, or turn on auto-update in /plugin →
 Marketplaces → agentavow." It learns the latest version from the answer to the
 once-a-day active request (see below), so `AGENTAVOW_ANON_ID=off` turns it off too.
@@ -279,8 +282,21 @@ Ask Claude to "scan npm chalk", or run:
 Then add an MCP server and start a new session. The hook reports a line such as:
 
 ```
-⚠️ MCP 'example' (https://mcp.example.com/mcp): Review before you connect — one high finding: shell command built from user input · AgentAvow 66/100.
+⚠️ MCP 'example' (https://mcp.example.com/mcp): Review before you connect — one high finding: shell command built from user input · AgentAvow 66/100 · adoption n/a (hosted server).
 ```
+
+Every line that shows the trust score shows the adoption score beside it (real use:
+downloads, dependents or stars; "new" when there is no public data yet, "n/a" for a
+remote server). Since 0.1.66, a Review before you connect or Do not connect answer for
+a tool you can watch (a remote MCP server, an npm, PyPI or Docker package) adds one
+line, at most once per tool per day on your machine:
+
+```
+Get an email if this tool changes or its answer moves: Watch it → https://agentavow.com/check/mcp?endpoint=…&watch=1&utm_source=claude-code&utm_medium=watch_line
+```
+
+The days are kept in `~/.cache/agentavow/watch-shown.json`. In Codex the link says
+`utm_source=codex`, in Grok Build `utm_source=grok`.
 
 ## Works in Codex too
 
@@ -376,6 +392,11 @@ current folder, or one folder down in a workspace root with none of its own.
   string, and fragment are removed first), or
 - a package name and its registry (npm, PyPI or crates.io).
 
+For a package it also asks `https://agentavow.com/api/v1/public/scan/adoption` for the
+adoption score, with the same package name and registry and nothing else (since 0.1.66;
+it waits at most 3 seconds and is skipped for the rest of the run if AgentAvow doesn't
+answer).
+
 Each of those requests also carries the install ID, as the `X-AgentAvow-Install`
 header: a random UUID made once, with Python's `uuid.uuid4()`, and kept in
 `~/.cache/agentavow/install_id` (readable only by you). Nothing about you, your
@@ -388,14 +409,14 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.65", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.66", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
 answers from its cache and sends nothing else. The day it was sent is kept in the
 hook's cache file so it never goes twice in a day; it waits at most 2 seconds, runs
 beside the check, prints nothing, and a failure is simply skipped. `AGENTAVOW_ANON_ID=off`
-turns it off too. Its answer is the same for everyone, `{"latest": "0.1.65"}`: the newest
+turns it off too. Its answer is the same for everyone, `{"latest": "0.1.66"}`: the newest
 plugin version, kept in the cache file so the hook can say when your copy is behind.
 
 **It does not send:**

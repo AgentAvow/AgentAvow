@@ -480,8 +480,13 @@ def test_summary_does_not_claim_a_server_failed_when_only_dependencies_are_new(h
     out = _run(hook, monkeypatch, capsys, lambda t, force=False, stored=False: _ok(74, "needs review", 0, reason="thin_coverage", decision="review", decision_reason="the maintainer has deprecated this package")
                if t["kind"] == "mcp" and "url" in t else _ok(90, "safe"))
     assert out["systemMessage"].startswith("AgentAvow pre-check: checked 1 MCP server — 0 Safe, 1 Review (needs attention: 'dw' Review before you connect — the maintainer has deprecated this package).")
-    assert out["systemMessage"].endswith("3 more MCP servers configured for other projects, checked when you open them.")
-    assert "⚠️ MCP 'dw' (https://mcp.deepwiki.com/mcp): Review before you connect — the maintainer has deprecated this package · AgentAvow 74/100." in out["hookSpecificOutput"]["additionalContext"]
+    # The Review gets one watch line (0.1.66), after the summary.
+    summary, watch = out["systemMessage"].split("\n")
+    assert summary.endswith("3 more MCP servers configured for other projects, checked when you open them.")
+    assert watch == ("Get an email if this tool changes or its answer moves: Watch it → "
+                     "https://agentavow.com/check/mcp?endpoint=https%3A%2F%2Fmcp.deepwiki.com"
+                     "%2Fmcp&watch=1&utm_source=claude-code&utm_medium=watch_line")
+    assert "⚠️ MCP 'dw' (https://mcp.deepwiki.com/mcp): Review before you connect — the maintainer has deprecated this package · AgentAvow 74/100 · adoption n/a (hosted server)." in out["hookSpecificOutput"]["additionalContext"]
     # Session 2: a NEW dependency appears, the server is unchanged → no "could not be scanned".
     (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"chalk": "5", "lodash": "4"}}))
     out = _run(hook, monkeypatch, capsys, lambda t, force=False, stored=False: _ok(90, "safe"))
@@ -584,7 +589,8 @@ def test_compact_server_line_carries_the_reason(hook, monkeypatch, capsys, tmp_p
     monkeypatch.setattr(hook, "_targets", lambda: [dw])
     full = _run(hook, monkeypatch, capsys, lambda t, force=False, stored=False: _ok(
         74, "needs review", 0, reason="thin_coverage"))["hookSpecificOutput"]["additionalContext"]
-    want = "Safe to connect — nothing found; little code to inspect · AgentAvow 74/100"
+    want = ("Safe to connect — nothing found; little code to inspect · AgentAvow 74/100"
+            " · adoption n/a (hosted server)")
     assert f"✅ MCP 'dw' (https://mcp.deepwiki.com/mcp): {want}" in full
     compact = hook._previously_graded(json.loads(hook.CACHE.read_text()), [dw], [], [])
     assert compact == [f"  ✅ MCP 'dw': {want}"]

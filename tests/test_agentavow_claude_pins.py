@@ -13,6 +13,11 @@ Only rewrite it on purpose, for a change to what Claude Code users see.
 Rewritten on purpose for 0.1.45 (an exact version pin is graded at that version): one
 line changed, the 'rev' server launched as ``npx -y rev-pkg@1.2.0`` now reads
 ``(npm:rev-pkg@1.2.0)`` where it read ``(npm:rev-pkg)``.
+
+Rewritten on purpose for 0.1.66: every line with the trust score carries the adoption
+score beside it, and a Review or Do not connect answer for a watchable tool gets one
+"Watch it →" line (once per tool per day). The canned API has no adoption answer, so
+its packages read "adoption: new".
 """
 from __future__ import annotations
 

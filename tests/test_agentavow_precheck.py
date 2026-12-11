@@ -620,8 +620,8 @@ def test_verdict_line_carries_the_sandbox_clause(hook, monkeypatch, capsys):
                 "tool_digests": {}, "tool_manifest_digest": None,
                 "sandbox": "sandbox: called 9 tools, network only api.x.com"}
     out = _run(hook, monkeypatch, capsys, [_mcp("a", "https://mcp.example.com/mcp")], scan)
-    assert ("Safe to connect — nothing found · AgentAvow 92/100; sandbox: called 9 tools, network only "
-            "api.x.com.") in out
+    assert ("Safe to connect — nothing found · AgentAvow 92/100 · adoption n/a (hosted server); "
+            "sandbox: called 9 tools, network only api.x.com.") in out
 
 
 def test_verdict_line_flags_a_deprecated_package(hook, monkeypatch, capsys):
