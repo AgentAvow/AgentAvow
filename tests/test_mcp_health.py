@@ -806,3 +806,12 @@ async def test_scheduler_starts_the_loops_only_when_enabled(monkeypatch):
         if t is not asyncio.current_task() and not t.done():
             t.cancel()
     await asyncio.sleep(0)
+
+
+def test_every_streamable_surface_is_a_counter_surface():
+    """A surface the /mcp bridge names (Codex included) keeps its own bucket in the
+    response counter instead of falling into 'other'."""
+    from src.bridges import mcp_streamable
+
+    named = {name for name, _ in mcp_streamable._SURFACE_MATCHERS} | {"other"}
+    assert named <= counter._SURFACES

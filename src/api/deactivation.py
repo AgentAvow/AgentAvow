@@ -43,11 +43,21 @@ async def cascade_deactivate(
     # timed suspension, or an earlier suspension's end date would lift this one
     # (lift_expired_suspension). The timed-suspend route sets suspended_until after
     # calling this.
+    # Not a fleet disable any more either: an org's fleet enable must not undo this one.
+    # A real UPDATE, not attributes on a loaded copy: a stale copy in the session could
+    # otherwise leave the row wrong. is_active=False is written here too, because a
+    # caller's ``entity.is_active = False`` on a copy that already read False is no
+    # change and never reaches the row: a fleet enable committed in between would
+    # leave the account on. The default synchronize_session also brings any loaded
+    # copy up to date.
     from src.models import Entity
 
-    entity = await db.get(Entity, entity_id)
-    if entity is not None:
-        entity.suspended_until = None
+    await db.execute(
+        update(Entity)
+        .where(Entity.id == entity_id)
+        .values(is_active=False, fleet_disabled=False, fleet_disabled_by_org_id=None,
+                suspended_until=None)
+    )
 
     # 1. Revoke all active API keys
     result = await db.execute(

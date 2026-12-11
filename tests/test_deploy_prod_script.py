@@ -110,3 +110,45 @@ def test_one_deploy_at_a_time(tmp_path):
     assert "mv ${DEPLOY_LOCK} ${DEPLOY_LOCK}.stale." in block
     out = _dry_run(tmp_path)
     assert "Would take the deploy lock" in out
+
+
+def _login_check_source() -> str:
+    """The Python the login step runs inside the backend container, unescaped."""
+    text = SCRIPT.read_text()
+    block = text[text.index("# --- Step 7: Verify login ---"):text.index("# --- Step 8:")]
+    m = re.search(r"exec -T backend python3 -c '\n(.*?)'\" 2>&1\)", block, re.S)
+    assert m, "login check snippet missing"
+    return m.group(1).replace('\\"', '"')
+
+
+@pytest.mark.parametrize(
+    ("status", "marker", "code"),
+    [(200, "LOGIN_OK", 0), (410, "LOGIN_PASSWORDS_OFF", 0), (500, "LOGIN_FAIL", 1)],
+)
+def test_real_login_check_accepts_410_when_passwords_are_off(tmp_path, status, marker, code):
+    """With ADMIN_PASSWORD set, a 410 (password sign-in off) is not a failed deploy."""
+    import os
+    import sys
+
+    (tmp_path / "httpx.py").write_text(
+        "class _R:\n"
+        f"    status_code = {status}\n"
+        "    text = 'body'\n"
+        "def post(*a, **k):\n"
+        "    return _R()\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(tmp_path), "ADMIN_PASSWORD": "x",
+           "ADMIN_EMAIL": "a@example.com"}
+    proc = subprocess.run(
+        [sys.executable, "-c", _login_check_source()],
+        env=env, capture_output=True, text=True, cwd=tmp_path,
+    )
+    assert marker in proc.stdout
+    assert proc.returncode == code
+
+
+def test_login_step_treats_passwords_off_as_ok():
+    text = SCRIPT.read_text()
+    block = text[text.index("# --- Step 7: Verify login ---"):text.index("# --- Step 8:")]
+    assert '-e "LOGIN_PASSWORDS_OFF"' in block
+    assert 'grep -q "LOGIN_PASSWORDS_OFF"; then' in block

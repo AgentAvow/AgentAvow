@@ -228,9 +228,9 @@ def test_retention_window_columns_append_at_the_end():
 
 def test_snapshot_columns_cover_the_new_surfaces_and_checks():
     snap = _snapshot_module()
-    new = [f"calls_{s}" for s in ("cursor", "vscode", "codex")] + [
+    new = [f"calls_{s}" for s in ("cursor", "vscode", "codex", "grok", "gemini")] + [
         f"checks_{s}" for s in ("claude", "claude_code", "chatgpt", "cursor", "vscode",
-                                "codex", "other", "total")]
+                                "codex", "grok", "gemini", "other", "total")]
     for col in new:
         assert col in snap.COLUMNS, col
         assert col in md._TRAFFIC_INT_COLUMNS, col
@@ -401,10 +401,20 @@ _SPLIT_COLUMNS = [
 ]
 
 
+_GROK_GEMINI_COLUMNS = [
+    "calls_grok", "callers_grok", "calls_gemini", "callers_gemini",
+    "checks_grok", "checks_gemini",
+]
+
+
 def test_plugin_connector_split_columns_append_at_the_end():
+    """Each batch of new columns goes after the last one, so earlier rows line up."""
     snap = _snapshot_module()
-    assert snap.COLUMNS[-len(_SPLIT_COLUMNS):] == _SPLIT_COLUMNS
-    assert snap.COLUMNS[-len(_SPLIT_COLUMNS) - 1] == "codex_checked_machines_7d"
+    assert snap.COLUMNS[-len(_GROK_GEMINI_COLUMNS):] == _GROK_GEMINI_COLUMNS
+    i = snap.COLUMNS.index(_SPLIT_COLUMNS[0])
+    assert snap.COLUMNS[i:i + len(_SPLIT_COLUMNS)] == _SPLIT_COLUMNS
+    assert snap.COLUMNS[i - 1] == "codex_checked_machines_7d"
+    assert snap.COLUMNS[i + len(_SPLIT_COLUMNS)] == _GROK_GEMINI_COLUMNS[0]
     for col in _SPLIT_COLUMNS:
         assert col in md._TRAFFIC_INT_COLUMNS, col
 
@@ -537,3 +547,117 @@ async def test_split_columns_are_null_on_older_rows(redis):
     assert "d7w_cohort_plugin" not in body["rows"][0]
     assert body["rows"][1]["d7w_returned_connector"] == 14
     assert any("d7w_cohort_connector" in n for n in body["notes"])
+
+
+def test_snapshot_per_surface_calls_add_up_to_the_total(monkeypatch, capsys):
+    """Every surface the server counts has a calls_ column, so they sum to calls_total
+    (Grok Build and Gemini CLI were missing after #651)."""
+    import json
+    import sys
+
+    snap = _snapshot_module()
+    day = "2026-12-11"
+    per = {"claude": 1, "claude-code": 2, "chatgpt": 3, "cursor": 4, "vscode": 5,
+           "codex": 6, "grok": 7, "gemini": 8, "other": 9}
+    store = {f"ag:metrics:mcp:calls:total:{s}:{day}": str(n).encode() for s, n in per.items()}
+    store[f"ag:metrics:mcp:calls:total:{day}"] = str(sum(per.values())).encode()
+
+    class _R:
+        async def get(self, key):
+            return store.get(key)
+
+        async def pfcount(self, *keys):
+            return 0
+
+    monkeypatch.setattr("src.redis_client.get_redis", lambda: _R())
+    monkeypatch.setattr(sys, "argv", ["-", day])
+    exec(compile(snap.REDIS_PROGRAM, "<redis>", "exec"), {"__name__": "__main__"})
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    cols = [c for c in snap.COLUMNS if c.startswith("calls_") and c != "calls_total"]
+    row = {k.replace("-", "_"): v for k, v in out.items()}
+    assert sum(row[c] for c in cols) == row["calls_total"] == 45
+    for c in ("calls_grok", "calls_gemini", "callers_grok", "callers_gemini"):
+        assert c in md._TRAFFIC_INT_COLUMNS, c
+
+
+def test_snapshot_state_files_are_written_atomically(tmp_path, monkeypatch):
+    """A failed write leaves the old state file whole, and no temp file behind."""
+    import json
+    import os
+
+    snap = _snapshot_module()
+    path = tmp_path / "state.json"
+    snap._write_json(str(path), {"a": "2026-12-10"})
+    assert json.loads(path.read_text()) == {"a": "2026-12-10"}
+
+    def boom(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+    try:
+        snap._write_json(str(path), {"b": "2026-12-11"})
+    except OSError:
+        pass
+    assert json.loads(path.read_text()) == {"a": "2026-12-10"}
+    assert [p.name for p in tmp_path.iterdir()] == ["state.json"]
+
+
+def test_snapshot_salt_is_owner_only(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    snap = _snapshot_module()
+    monkeypatch.setattr(snap, "DATA", str(tmp_path))
+    monkeypatch.setattr(snap, "SALT_PATH", str(tmp_path / ".salt"))
+    salt = snap._salt()
+    assert len(salt) == 64
+    assert stat.S_IMODE(os.stat(tmp_path / ".salt").st_mode) == 0o600
+    assert snap._salt() == salt
+    assert [p.name for p in tmp_path.iterdir()] == [".salt"]  # no temp file left
+
+
+def test_snapshot_existing_loose_salt_is_tightened_and_kept(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    snap = _snapshot_module()
+    salt_path = tmp_path / ".salt"
+    salt_path.write_text("a" * 64)
+    os.chmod(salt_path, 0o644)
+    monkeypatch.setattr(snap, "DATA", str(tmp_path))
+    monkeypatch.setattr(snap, "SALT_PATH", str(salt_path))
+    assert snap._salt() == "a" * 64
+    assert stat.S_IMODE(os.stat(salt_path).st_mode) == 0o600
+
+
+def test_snapshot_empty_salt_is_refused(tmp_path, monkeypatch):
+    import pytest as _pytest
+
+    snap = _snapshot_module()
+    salt_path = tmp_path / ".salt"
+    salt_path.write_text("")
+    monkeypatch.setattr(snap, "DATA", str(tmp_path))
+    monkeypatch.setattr(snap, "SALT_PATH", str(salt_path))
+    with _pytest.raises(SystemExit):
+        snap._salt()
+
+
+def test_snapshot_salt_race_keeps_the_first_one(tmp_path, monkeypatch):
+    """Another run links its salt in between our check and our link: ours is dropped
+    and both read the winner's."""
+    import os
+
+    snap = _snapshot_module()
+    salt_path = tmp_path / ".salt"
+    monkeypatch.setattr(snap, "DATA", str(tmp_path))
+    monkeypatch.setattr(snap, "SALT_PATH", str(salt_path))
+    real_link = os.link
+
+    def link_after_winner(src, dst):
+        salt_path.write_text("w" * 64)
+        os.chmod(salt_path, 0o600)
+        return real_link(src, dst)
+
+    monkeypatch.setattr(os, "link", link_after_winner)
+    assert snap._salt() == "w" * 64
+    assert [p.name for p in tmp_path.iterdir()] == [".salt"]
