@@ -330,21 +330,33 @@ def _write_json(path: str, data: dict) -> None:
 
 def _salt() -> str:
     os.makedirs(DATA, exist_ok=True)
-    try:
-        # O_EXCL: two runs at once can't both create it (the loser reads the winner's).
-        # Owner-only from the first byte: no window where it is world-readable.
-        fd = os.open(SALT_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        # A salt made before this check could be group- or world-readable: tighten it.
-        if os.stat(SALT_PATH).st_mode & 0o077:
-            os.chmod(SALT_PATH, 0o600)
-    else:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(secrets.token_hex(32))
-            fh.flush()
-            os.fsync(fh.fileno())
+    if not os.path.exists(SALT_PATH):
+        # Written in full to a 0600 temp file, then hard-linked into place: the link
+        # fails if the salt already exists (two runs at once: the loser reads the
+        # winner's), and a reader never sees a partial or empty salt.
+        fd, tmp = tempfile.mkstemp(dir=DATA, prefix=".anthropic-traffic-salt.",
+                                   suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(secrets.token_hex(32))
+                fh.flush()
+                os.fsync(fh.fileno())
+            try:
+                os.link(tmp, SALT_PATH)
+            except FileExistsError:
+                pass
+        finally:
+            os.unlink(tmp)
+    # A salt made before this check could be group- or world-readable: tighten it.
+    if os.stat(SALT_PATH).st_mode & 0o077:
+        os.chmod(SALT_PATH, 0o600)
     with open(SALT_PATH) as fh:
-        return fh.read().strip()
+        salt = fh.read().strip()
+    if not salt:
+        # An empty salt would make the stored machine hashes plain hashes of IPs.
+        raise SystemExit(f"{SALT_PATH} is empty; refusing to hash without a salt")
+    return salt
 
 
 def _owner_ips() -> set[str]:
