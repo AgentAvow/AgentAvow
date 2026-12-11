@@ -676,6 +676,9 @@ async def google_callback(
     if not entity.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated")
 
+    from src.api.account_watches import attach_email_watches
+
+    await attach_email_watches(db, entity)
     await log_action(
         db,
         action="auth.login.google",
@@ -837,6 +840,9 @@ async def github_callback(
     if not entity.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated")
 
+    from src.api.account_watches import attach_email_watches
+
+    await attach_email_watches(db, entity)
     await log_action(
         db,
         action="auth.login.github",

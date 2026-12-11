@@ -19,6 +19,8 @@ from src.main import app
 from src.models import EmailWatch, ToolWatch
 
 URL = "/api/v1/public/watch-email"
+# What a browser sends when the button on our own confirm page is pressed.
+OUR_PAGE = {"Sec-Fetch-Site": "same-origin"}
 ADDRESS = "Watcher.One@Example.com"
 SAFE = {"decision": "safe", "decision_final": True,
         "decision_reason": "no blocking findings", "certified": False}
@@ -80,11 +82,43 @@ async def _confirm(client, path):
     """Open the confirm link (a page) and press its button (a POST)."""
     page = await client.get(path)
     assert page.status_code == 200 and "Start watching" in page.text
-    return await client.post(path)
+    return await client.post(path, headers=OUR_PAGE)
 
 
 async def _rows(db, model):
     return (await db.execute(select(model))).scalars().all()
+
+
+async def _legacy(db, email=ADDRESS.lower(), surface="npm", owner="npm", repo="left-pad",
+                  digest=False):
+    """A watch made by email before accounts existed (#619): an EmailWatch row and its
+    ToolWatch, as the old confirm stored them. Confirming now makes an account watch."""
+    import secrets as _s
+
+    ew = EmailWatch(email=email, surface=surface, owner=owner, repo=repo, digest=digest,
+                    unsubscribe_token=_s.token_urlsafe(32))
+    db.add(ew)
+    await db.flush()
+    db.add(ToolWatch(watcher_id=None, email_watch_id=ew.id, surface=surface, owner=owner,
+                     repo=repo))
+    await db.commit()
+    return ew
+
+
+async def _account(db, email=ADDRESS.lower()):
+    from src.models import Entity
+
+    return (await db.execute(select(Entity).where(Entity.email == email))).scalar_one()
+
+
+def _signed_in_to(location: str) -> tuple[str, str]:
+    """(entity id, next) from a sign-in redirect to the site's /auth/callback."""
+    from src.api.auth_service import decode_token
+
+    assert "access_token" not in urlsplit(location).query  # only in the fragment
+    q = parse_qs(urlsplit(location).fragment)
+    assert urlsplit(location).path == "/auth/callback"
+    return decode_token(q["access_token"][0])["sub"], q["next"][0]
 
 
 # ── subscribe ──────────────────────────────────────────────────────────────────
@@ -170,43 +204,109 @@ async def test_send_failure_is_502(client, monkeypatch):
 
 # ── confirm ─────────────────────────────────────────────────────────────────────
 @pytest.mark.asyncio
-async def test_confirm_stores_the_watch_and_lands_on_the_tool_page(client, db, sent):
+async def test_confirm_makes_the_account_watches_and_signs_in(client, db, sent):
     path = await _subscribe(client, sent, digest=True)
     # Opening the link (or a mail scanner opening it) changes nothing.
     page = await client.get(path)
     assert page.status_code == 200
     assert '<form method="post" action="/api/v1/public/watch-email/confirm?token=' in page.text
     assert "npm package left-pad" in page.text
-    assert await _rows(db, EmailWatch) == []
-    r = await client.post(path)
+    assert await _rows(db, ToolWatch) == []
+    r = await client.post(path, headers=OUR_PAGE)
     assert r.status_code == 303
-    base = settings.base_url.rstrip("/")
-    assert r.headers["location"] == f"{base}/check/pkg/npm/left-pad?watch=confirmed"
-    (ew,) = await _rows(db, EmailWatch)
-    assert (ew.email, ew.surface, ew.owner, ew.repo, ew.digest) == (
-        ADDRESS.lower(), "npm", "npm", "left-pad", True)
-    assert len(ew.unsubscribe_token) >= 32
+    sub, nxt = _signed_in_to(r.headers["location"])
+    assert nxt == "/account?watch=confirmed"
+    acct = await _account(db)
+    assert str(acct.id) == sub and acct.email_verified and acct.password_hash is None
+    assert acct.digest_opt_out is False
     (tw,) = await _rows(db, ToolWatch)
-    assert tw.email_watch_id == ew.id and tw.watcher_id is None and tw.active
+    assert (tw.watcher_id, tw.email_watch_id, tw.surface, tw.owner, tw.repo) == (
+        acct.id, None, "npm", "npm", "left-pad")
+    assert tw.active and len(tw.unsubscribe_token) >= 32
+    assert await _rows(db, EmailWatch) == []  # no email-only copy any more
 
-    # A second press changes nothing.
-    assert (await client.post(path)).status_code == 303
-    assert len(await _rows(db, EmailWatch)) == 1
+    # A second press signs nobody in and changes nothing: to the tool's page.
+    again = await client.post(path, headers=OUR_PAGE)
+    assert again.status_code == 303
+    base = settings.base_url.rstrip("/")
+    assert again.headers["location"] == f"{base}/check/pkg/npm/left-pad?watch=added"
+    # The same link with a character added is refused outright.
+    token = unquote(path.split("token=", 1)[1])
+    for extra in (".", "=", "!"):
+        r = await client.post(URL + "/confirm", params={"token": token + extra},
+                              headers=OUR_PAGE)
+        assert r.status_code == 400
     assert len(await _rows(db, ToolWatch)) == 1
 
 
 @pytest.mark.asyncio
-async def test_mcp_confirm_lands_on_the_live_check_page(client, db, sent):
+async def test_confirm_for_an_existing_account_adds_to_it(client, db, sent):
+    import uuid
+
+    from src.models import Entity, EntityType
+
+    acct = Entity(id=uuid.uuid4(), type=EntityType.HUMAN, display_name="Has account",
+                  email=ADDRESS.lower(), email_verified=True,
+                  did_web=f"did:web:test:{uuid.uuid4().hex[:8]}")
+    db.add(acct)
+    await db.commit()
+    r = await _confirm(client, await _subscribe(client, sent))
+    # An existing account gets the watch, but the 48-hour link doesn't sign anyone in.
+    assert r.status_code == 303
+    assert r.headers["location"].endswith("/check/pkg/npm/left-pad?watch=added")
+    (tw,) = await _rows(db, ToolWatch)
+    assert tw.watcher_id == acct.id
+
+
+@pytest.mark.asyncio
+async def test_confirm_from_elsewhere_adds_the_watch_but_signs_nobody_in(client, db, sent):
+    path = await _subscribe(client, sent)
+    r = await client.post(path, headers={"Origin": "https://elsewhere.example"})
+    assert r.status_code == 303
+    assert "/auth/callback" not in r.headers["location"]
+    assert r.headers["location"].endswith("?watch=confirmed")
+    (tw,) = await _rows(db, ToolWatch)
+    assert tw.watcher_id is not None
+
+
+@pytest.mark.asyncio
+async def test_origin_of_our_site_counts_as_our_page(client, db, sent):
+    from urllib.parse import urlsplit as _us
+
+    base = _us(settings.base_url)
+    path = await _subscribe(client, sent)
+    r = await client.post(path, headers={"Origin": f"{base.scheme}://{base.netloc}"})
+    assert urlsplit(r.headers["location"]).path == "/auth/callback"
+
+
+@pytest.mark.asyncio
+async def test_old_form_unticked_digest_stays_off_new_form_is_on(client, db, sent):
+    import json as _json
+
+    from src.models import Entity
+
+    # A link made by the old form (no "v"), box unticked.
+    old = mod._fernet().encrypt(_json.dumps(
+        {"e": "oldform@example.com", "s": "npm", "o": "npm", "r": "left-pad", "d": False},
+        separators=(",", ":")).encode()).decode()
+    r = await client.post(URL + "/confirm", params={"token": old}, headers=OUR_PAGE)
+    assert r.status_code == 303
+    ent = (await db.execute(select(Entity).where(Entity.email == "oldform@example.com"))
+           ).scalar_one()
+    assert ent.digest_opt_out is True
+    # The current form: the account gets the digest (the form says so).
+    await _confirm(client, await _subscribe(client, sent))
+    assert (await _account(db)).digest_opt_out is False
+
+
+@pytest.mark.asyncio
+async def test_mcp_confirm_stores_the_endpoint_without_its_query(client, db, sent):
     path = await _subscribe(client, sent, surface="mcp", owner="",
                             repo="https://mcp.example.com/mcp?key=secret")
     r = await _confirm(client, path)
     assert r.status_code == 303
-    loc = urlsplit(r.headers["location"])
-    assert loc.path == "/check/mcp"
-    assert parse_qs(loc.query) == {"endpoint": ["https://mcp.example.com/mcp"],
-                                   "watch": ["confirmed"]}
-    (ew,) = await _rows(db, EmailWatch)
-    assert ew.repo == "https://mcp.example.com/mcp"  # query (a token) dropped
+    (tw,) = await _rows(db, ToolWatch)
+    assert (tw.owner, tw.repo) == ("mcp", "https://mcp.example.com/mcp")
 
 
 @pytest.mark.asyncio
@@ -223,6 +323,7 @@ async def test_forged_or_expired_confirm_link_stores_nothing(client, db, sent, m
         assert r.status_code == 400
         assert "expired" in r.text
     assert await _rows(db, EmailWatch) == []
+    assert await _rows(db, ToolWatch) == []
 
 
 # ── alerts ─────────────────────────────────────────────────────────────────────
@@ -264,11 +365,11 @@ def rescan(db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_subscribe_confirm_then_an_alert_emails_with_unsubscribe(client, db, sent, rescan):
+async def test_old_email_watch_alert_emails_with_unsubscribe(client, db, sent, rescan):
     from src.api.watch_router import WatchScan
 
     state, run, notes = rescan
-    await _confirm(client, await _subscribe(client, sent))
+    await _legacy(db)
     sent.reset_mock()
 
     await run()  # first re-scan: sets the baseline silently
@@ -299,7 +400,7 @@ async def test_alert_footer_carries_the_postal_address_when_set(client, db, sent
 
     monkeypatch.setattr(settings, "email_postal_address", "1 Example St, Town, ST 00000")
     state, run, _ = rescan
-    await _confirm(client, await _subscribe(client, sent))
+    await _legacy(db)
     await run()
     state["scan"] = WatchScan(30, "sha256:a", {})
     state["decision"] = DNC
@@ -328,8 +429,7 @@ async def test_unsubscribe_link_stops_the_emails(client, db, sent, rescan):
     from src.api.watch_router import WatchScan
 
     state, run, _ = rescan
-    await _confirm(client, await _subscribe(client, sent))
-    (ew,) = await _rows(db, EmailWatch)
+    ew = await _legacy(db)
     # Opening the footer link (or a scanner opening it) changes nothing.
     page = await client.get(URL + "/unsubscribe", params={"token": ew.unsubscribe_token})
     assert page.status_code == 200 and "Unsubscribe" in page.text
@@ -355,8 +455,7 @@ async def test_unsubscribe_link_stops_the_emails(client, db, sent, rescan):
 
 @pytest.mark.asyncio
 async def test_one_click_post_unsubscribes(client, db, sent):
-    await _confirm(client, await _subscribe(client, sent))
-    (ew,) = await _rows(db, EmailWatch)
+    ew = await _legacy(db)
     r = await client.post(URL + "/unsubscribe", params={"token": ew.unsubscribe_token},
                           content="List-Unsubscribe=One-Click",
                           headers={"content-type": "application/x-www-form-urlencoded"})
@@ -370,8 +469,7 @@ async def test_one_click_post_unsubscribes(client, db, sent):
 
 @pytest.mark.asyncio
 async def test_unsubscribe_works_even_when_new_watches_are_off(client, db, sent, monkeypatch):
-    await _confirm(client, await _subscribe(client, sent))
-    (ew,) = await _rows(db, EmailWatch)
+    ew = await _legacy(db)
     monkeypatch.setattr(settings, "watch_email_enabled", False)
     r = await client.post(URL + "/unsubscribe", params={"token": ew.unsubscribe_token})
     assert r.status_code == 200
@@ -383,7 +481,7 @@ def test_confirm_token_round_trip_and_tamper():
     t = mod.make_confirm_token("a@example.com", "github", "o", "r", True)
     data = mod.read_confirm_token(t)
     assert abs(data.pop("issued") - time.time()) < 5
-    assert data == {"e": "a@example.com", "s": "github", "o": "o", "r": "r", "d": True}
+    assert data == {"e": "a@example.com", "s": "github", "o": "o", "r": "r", "d": True, "v": 2}
     assert "a@example.com" not in t
     assert mod.read_confirm_token(t[:-2] + "xx") is None
     assert mod.read_confirm_token("") is None
@@ -402,25 +500,25 @@ def test_account_watch_emails_keep_their_footer():
 async def test_confirm_link_replayed_after_unsubscribe_does_not_bring_it_back(client, db, sent):
     path = await _subscribe(client, sent)
     await _confirm(client, path)
-    (ew,) = await _rows(db, EmailWatch)
-    r = await client.post(URL + "/unsubscribe", params={"token": ew.unsubscribe_token})
+    (tw,) = await _rows(db, ToolWatch)
+    r = await client.post(URL + "/unsubscribe", params={"token": tw.unsubscribe_token})
     assert r.status_code == 200
+    assert await _rows(db, ToolWatch) == []
     r = await client.post(path)  # the old confirm link, still inside its 48 hours
     assert r.status_code == 400
-    assert await _rows(db, EmailWatch) == []
     assert await _rows(db, ToolWatch) == []
 
 
 @pytest.mark.asyncio
 async def test_new_confirm_link_after_unsubscribe_works(client, db, sent, monkeypatch):
     await _confirm(client, await _subscribe(client, sent))
-    (ew,) = await _rows(db, EmailWatch)
-    await client.post(URL + "/unsubscribe", params={"token": ew.unsubscribe_token})
+    (tw,) = await _rows(db, ToolWatch)
+    await client.post(URL + "/unsubscribe", params={"token": tw.unsubscribe_token})
     real = time.time
     monkeypatch.setattr(time, "time", lambda: real() + 5)  # asked again, later
     r = await _confirm(client, await _subscribe(client, sent))
     assert r.status_code == 303
-    assert len(await _rows(db, EmailWatch)) == 1
+    assert len(await _rows(db, ToolWatch)) == 1
 
 
 @pytest.mark.asyncio
@@ -470,9 +568,10 @@ async def test_first_alert_never_reports_a_change_from_before_subscribing(
     state["scan"] = WatchScan(30, "sha256:a", {})
     state["decision"] = DNC
     await run()
-    # The account watch alerts (its own baseline); the new email watch does not.
+    # The older watch alerts (its own baseline); the new one does not.
     assert all(c.args[0] != ADDRESS.lower() for c in sent.await_args_list)
-    tw = (await db.execute(select(ToolWatch).where(ToolWatch.email_watch_id.is_not(None)))
+    new_acct = await _account(db)
+    tw = (await db.execute(select(ToolWatch).where(ToolWatch.watcher_id == new_acct.id))
           ).scalar_one()
     assert (tw.last_score, tw.last_decision) == (30, "do_not_connect")
 

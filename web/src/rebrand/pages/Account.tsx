@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { rp } from '../basePath'
@@ -92,29 +92,57 @@ function AlertWebhook({ data, loading }: { data?: WebhookState; loading: boolean
   )
 }
 
-function WatchRow({ w, delivery, onRemove, removing }: { w: Watch; delivery: string; onRemove: () => void; removing: boolean }) {
+function WatchRow({ w, delivery, onStop, stopping, onPause, pausing }: {
+  w: Watch; delivery: string; onStop: () => void; stopping: boolean; onPause: () => void; pausing: boolean
+}) {
   const { label, badge, href } = toolLink(w.surface, w.owner, w.repo)
   const phrase = <PhraseText row={w} />
   return (
     <AccRow
       name={label}
       chip={badge}
-      sub={<>{w.trust_score != null ? phrase : 'Waiting for its first check'} · {delivery}</>}
+      sub={<>{w.trust_score != null ? phrase : 'Waiting for its first check'} · {w.active ? delivery : 'Paused: no checks or alerts'}</>}
       art={<ToolArt row={w} />}
       actions={<>
         <Link to={href} className={rowAct}>Re-check</Link>
-        <ConfirmAction label="Unwatch" question="Stop alerts for this tool?" confirmLabel="Unwatch" className={rowAct}
-          onConfirm={onRemove} pending={removing} pendingLabel="Removing…" />
+        <button type="button" onClick={onPause} disabled={pausing} className={rowAct}>
+          {pausing ? 'Saving…' : w.active ? 'Pause' : 'Resume'}
+        </button>
+        <ConfirmAction label="Stop" question="Stop watching this tool?" confirmLabel="Stop" className={rowAct}
+          onConfirm={onStop} pending={stopping} pendingLabel="Stopping…" />
       </>}
     />
   )
 }
 
+/** The line a watch-confirm link lands on (/account?watch=confirmed | limit). */
+function WatchArrival() {
+  const { search } = useLocation()
+  const watch = new URLSearchParams(search).get('watch')
+  if (watch === 'confirmed') {
+    return (
+      <p role="status" className="mb-4 rounded-xl border border-success/40 bg-success/[0.08] px-4 py-3 text-[14.5px] text-text">
+        <b className="text-success">You&apos;re watching it.</b> You&apos;re signed in on this browser for 30 days. Add more tools from any result page.
+      </p>
+    )
+  }
+  if (watch === 'limit') {
+    return (
+      <p role="status" className="mb-4 rounded-xl border border-warning/40 bg-warning/[0.08] px-4 py-3 text-[14.5px] text-text">
+        <b className="text-warning">That tool wasn&apos;t added.</b> {LIMIT_TEXT}
+      </p>
+    )
+  }
+  return null
+}
+
+const LIMIT_TEXT = "You're watching 25 tools. Stop one, or ask us about teams."
+
 function WatchesBody() {
   const qc = useQueryClient()
   const { data: watches, isLoading: wLoading, isError: wError, refetch: refetchWatches, isRefetching: wRefetching } = useQuery({
     queryKey: ['rebrand-watches'],
-    queryFn: async () => (await api.get<Watch[]>('/watches')).data,
+    queryFn: async () => (await api.get<Watch[]>('/watches', { params: { include_paused: true } })).data,
   })
   const { data: notifs, isLoading: nLoading, isError: nError, refetch: refetchNotifs, isRefetching: nRefetching } = useQuery({
     queryKey: ['rebrand-notifs'],
@@ -135,6 +163,10 @@ function WatchesBody() {
     mutationFn: (id: string) => api.delete(`/watches/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['rebrand-watches'] }),
   })
+  const pause = useMutation({
+    mutationFn: (w: Watch) => api.patch(`/watches/${w.id}`, { active: !w.active }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['rebrand-watches'] }),
+  })
   const invalidateNotifs = () => ALERT_QUERY_KEYS.forEach((k) => qc.invalidateQueries({ queryKey: [k] }))
   const markRead = useMutation({ mutationFn: (id: string) => api.post(`/notifications/${id}/read`), onSuccess: invalidateNotifs })
   const deleteNotif = useMutation({ mutationFn: (id: string) => api.delete(`/notifications/${id}`), onSuccess: invalidateNotifs })
@@ -146,6 +178,7 @@ function WatchesBody() {
 
   return (
     <>
+      <WatchArrival />
       <AccSection title="Recent alerts" right={alerts.length > 0 && <Link to={rp('/rebrand/notifications')} className="text-[12.5px] font-semibold text-primary-light hover:text-primary">See all →</Link>}>
         {nLoading ? <SkeletonRows n={1} />
           : nError ? <LoadError what="alerts" onRetry={() => void refetchNotifs()} retrying={nRefetching} />
@@ -153,7 +186,7 @@ function WatchesBody() {
               : <AccList>{alerts.map((n) => <NotifRow key={n.id} n={n} onRead={markRead.mutate} onDelete={deleteNotif.mutate} />)}</AccList>}
       </AccSection>
 
-      <AccSection title={<>Watching{rows.length > 0 && ` · ${rows.length}`}</>}>
+      <AccSection title={<>Watching{rows.length > 0 && ` · ${rows.filter((w) => w.active).length}`}</>}>
         {wLoading ? <SkeletonRows n={3} />
           : wError ? <LoadError what="your watches" note="Your watches and alerts still run." onRetry={() => void refetchWatches()} retrying={wRefetching} />
             : rows.length === 0 ? (
@@ -163,11 +196,15 @@ function WatchesBody() {
             ) : (
               <AccList>
                 {rows.map((w) => (
-                  <WatchRow key={w.id} w={w} delivery={delivery} onRemove={() => remove.mutate(w.id)} removing={remove.isPending && remove.variables === w.id} />
+                  <WatchRow key={w.id} w={w} delivery={delivery}
+                    onStop={() => remove.mutate(w.id)} stopping={remove.isPending && remove.variables === w.id}
+                    onPause={() => pause.mutate(w)} pausing={pause.isPending && pause.variables?.id === w.id} />
                 ))}
               </AccList>
             )}
       </AccSection>
+
+      {pause.isError && <div className="-mt-2 mb-3 text-[12.5px] text-danger" role="alert">{errText(pause.error)}</div>}
 
       <AlertWebhook data={hook} loading={hookLoading} />
 

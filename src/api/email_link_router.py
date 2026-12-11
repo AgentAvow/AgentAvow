@@ -265,6 +265,9 @@ async def verify_email_link(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Account is deactivated")
 
+    from src.api.account_watches import attach_email_watches
+
+    await attach_email_watches(db, entity)
     await log_action(db, action="auth.login.email_link", entity_id=entity.id,
                      ip_address=ip)
     entity_id, entity_type = entity.id, entity.type.value
