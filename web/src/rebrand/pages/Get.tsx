@@ -150,7 +150,7 @@ export default function RebrandGet() {
     <div>
       <SEOHead
         title="Install for Claude Code, Claude, ChatGPT, Codex, Grok, Cursor, VS Code and CI"
-        description="Install AgentAvow: Claude Code, Claude, ChatGPT, Codex, Grok Build, Cursor, VS Code, Gemini CLI, npm, PyPI, and CI on GitHub, GitLab, Bitbucket and Azure DevOps."
+        description="Install AgentAvow: Claude Code, Claude, ChatGPT, Codex, Grok, Cursor, VS Code, Gemini CLI, npm, PyPI, and CI on GitHub, GitLab, Bitbucket and Azure DevOps."
         path="/get"
       />
       <div className="relative pt-14 pb-[30px]">
