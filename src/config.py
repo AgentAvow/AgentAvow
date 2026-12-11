@@ -611,6 +611,13 @@ class Settings(BaseSettings):
     # it in the X-Ad-Spend-Token header). Empty = the endpoint answers 404. Set via env
     # AD_SPEND_INGEST_TOKEN (prod: .env.secrets), 32+ random characters.
     ad_spend_ingest_token: str = ""
+    # Reddit Ads API, for the scheduler's ad spend pull (src/jobs/reddit_ads_spend.py).
+    # All four set = on; any empty = the job does nothing. The refresh token comes from
+    # scripts/ads/reddit_get_refresh_token.py (prod: .env.secrets).
+    reddit_ads_client_id: str = ""
+    reddit_ads_client_secret: str = ""
+    reddit_ads_refresh_token: str = ""
+    reddit_ads_account_id: str = ""
 
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30

@@ -23791,7 +23791,7 @@
     },
     "/api/v1/admin/ad-spend": {
       "get": {
-        "description": "Spend rows from the last ``days`` UTC days (newest first) and their total.",
+        "description": "Spend rows from the last ``days`` UTC days (newest first), their total, and\n``last_synced``: when the Google and Reddit automatic imports last ran.",
         "operationId": "list_ad_spend_api_v1_admin_ad_spend_get",
         "parameters": [
           {
@@ -24110,7 +24110,7 @@
     },
     "/api/v1/admin/ad-spend/ingest": {
       "post": {
-        "description": "Machine ingest of daily spend per ad group (the nightly Google Ads Script).\nHeader ``X-Ad-Spend-Token`` must match AD_SPEND_INGEST_TOKEN. Each (day, campaign,\nad tag) replaces the stored row, so re-sending the last 7 days every night picks up\nthe platform's late adjustments and never duplicates.",
+        "description": "Machine ingest of daily spend per ad group (the nightly Google Ads Script).\nHeader ``X-Ad-Spend-Token`` must match AD_SPEND_INGEST_TOKEN. Each (day, campaign,\nad tag) replaces the stored row, so re-sending the last 14 days every night picks up\nthe platform's late adjustments and never duplicates.",
         "operationId": "ingest_ad_spend_api_v1_admin_ad_spend_ingest_post",
         "parameters": [
           {

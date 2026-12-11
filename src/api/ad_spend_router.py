@@ -13,7 +13,8 @@ for a (day, campaign, ad) another channel already holds is refused (409), so one
 channel can never silently overwrite another's row.
 
 Endpoints (all under ``/admin``, admin only):
-  * GET    /admin/ad-spend                  -> rows in the window + totals
+  * GET    /admin/ad-spend                  -> rows in the window + totals, and when
+    each automatic import last ran (``last_synced``: Google, Reddit)
   * PUT    /admin/ad-spend                  -> add or replace one day's spend
   * DELETE /admin/ad-spend/{id}             -> remove a row
   * POST   /admin/ad-spend/import           -> paste a CSV (Reddit, X or Google Ads
@@ -23,9 +24,13 @@ Endpoints (all under ``/admin``, admin only):
 
 And one machine endpoint, NOT behind an admin login:
   * POST   /admin/ad-spend/ingest           -> the nightly Google Ads Script
-    (docs/google-ads-script.js) sends the last 7 days per ad group. Authenticated by the
-    shared secret AD_SPEND_INGEST_TOKEN in the ``X-Ad-Spend-Token`` header; answers 404
-    while that is unset. Same upsert as the CSV import, so a re-send overwrites.
+    (scripts/ads/google_ads_spend_script.js) sends the last 14 days per ad group.
+    Authenticated by the shared secret AD_SPEND_INGEST_TOKEN in the ``X-Ad-Spend-Token``
+    header; answers 404 while that is unset. Same upsert as the CSV import, so a re-send
+    overwrites.
+
+Reddit spend needs no endpoint: the scheduler pulls it from the Reddit Ads API
+(src/jobs/reddit_ads_spend.py) through the same upsert.
 """
 from __future__ import annotations
 
@@ -55,7 +60,7 @@ from src.api.rate_limit import (
 from src.api.redaction import viewer_safe
 from src.audit import log_action
 from src.database import get_db
-from src.models import AdSpend, Entity
+from src.models import AdSpend, AuditLog, Entity
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +220,8 @@ async def list_ad_spend(
     current_entity: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Spend rows from the last ``days`` UTC days (newest first) and their total."""
+    """Spend rows from the last ``days`` UTC days (newest first), their total, and
+    ``last_synced``: when the Google and Reddit automatic imports last ran."""
     require_admin(current_entity)
     rows = (await db.execute(
         select(AdSpend).where(AdSpend.day >= _window_start(days))
@@ -225,7 +231,47 @@ async def list_ad_spend(
         "days": days,
         "rows": [_row_out(r) for r in rows],
         "total_usd": float(sum((r.spend_usd for r in rows), Decimal(0))),
+        "last_synced": await last_synced(db),
     }
+
+
+# Audit actions written by the automatic imports: the Google Ads Script's ingest call
+# and the scheduler's Reddit pull (src/jobs/reddit_ads_spend.SYNC_ACTION).
+SYNC_ACTIONS = ("admin.ad_spend.ingest", "admin.ad_spend.sync")
+AUTO_CHANNELS = ("google", "reddit")
+_SYNC_LABELS = {"google_ads": "Google Ads Script", "reddit_ads": "Reddit Ads API"}
+
+
+async def last_synced(db: AsyncSession) -> dict[str, dict | None]:
+    """Per automatic channel (google, reddit): the last successful import (``at``,
+    ``source``, ``rows``) and, when a later attempt failed, ``failed_at``. None for a
+    channel that never synced in the last 60 days."""
+    since = datetime.now(timezone.utc) - timedelta(days=60)
+    entries = (await db.execute(
+        select(AuditLog.created_at, AuditLog.details)
+        .where(AuditLog.action.in_(SYNC_ACTIONS), AuditLog.created_at >= since)
+        .order_by(AuditLog.created_at.desc()).limit(500)
+    )).all()
+    out: dict[str, dict | None] = {ch: None for ch in AUTO_CHANNELS}
+    failed: dict[str, datetime] = {}
+    for at, details in entries:
+        d = details if isinstance(details, dict) else {}
+        ch = channel_of(d.get("channel"))
+        if ch not in out or out[ch] is not None:
+            continue
+        if d.get("ok") is False:
+            failed.setdefault(ch, at)
+            continue
+        source = d.get("source") or _INGEST_SOURCE.get(ch, "ingest")
+        out[ch] = {"at": at.isoformat(), "source": source,
+                   "label": _SYNC_LABELS.get(source, source),
+                   "rows": d.get("rows"), "imported": d.get("imported"),
+                   "failed_at": failed[ch].isoformat() if ch in failed else None}
+    for ch, at in failed.items():
+        if out[ch] is None:
+            out[ch] = {"at": None, "source": None, "label": None, "rows": None,
+                       "imported": None, "failed_at": at.isoformat()}
+    return out
 
 
 @router.put("/ad-spend", dependencies=[Depends(rate_limit_writes)])
@@ -613,14 +659,16 @@ async def ingest_ad_spend(
 ) -> dict:
     """Machine ingest of daily spend per ad group (the nightly Google Ads Script).
     Header ``X-Ad-Spend-Token`` must match AD_SPEND_INGEST_TOKEN. Each (day, campaign,
-    ad tag) replaces the stored row, so re-sending the last 7 days every night picks up
+    ad tag) replaces the stored row, so re-sending the last 14 days every night picks up
     the platform's late adjustments and never duplicates."""
     rows = ingest_rows(body)
     imported, problems = await _save_rows(db, rows)
     days = sorted({r["day"] for r in rows})
     await log_action(
         db, action="admin.ad_spend.ingest", entity_id=None, resource_type="ad_spend",
-        details={"channel": channel_of(body.channel), "received": len(body.rows),
+        details={"channel": channel_of(body.channel), "ok": True,
+                 "source": _INGEST_SOURCE.get(channel_of(body.channel), "ingest"),
+                 "received": len(body.rows),
                  "rows": len(rows), "imported": imported, "skipped": len(problems),
                  "first_day": days[0].isoformat() if days else None,
                  "last_day": days[-1].isoformat() if days else None},

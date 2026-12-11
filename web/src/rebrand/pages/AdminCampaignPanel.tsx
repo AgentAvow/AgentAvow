@@ -36,6 +36,8 @@ interface CostRow {
 interface CostView { rows: CostRow[]; total: Omit<CostRow, 'utm_content' | 'impressions' | 'clicks'> }
 type ChannelRow = Omit<CostRow, 'utm_content'> & { channel: string; label?: string }
 interface ChannelView { rows: ChannelRow[]; total: CostView['total']; previous?: CostView['total'] }
+interface SyncInfo { at: string | null; source: string | null; label: string | null; rows: number | null; imported: number | null; failed_at: string | null }
+type LastSynced = Record<'google' | 'reddit', SyncInfo | null>
 interface SpendRow { id: string; day: string; utm_source: string | null; utm_campaign: string; utm_content: string | null; spend_usd: number; impressions: number | null; clicks: number | null; source: string }
 
 const fmt = (n: number | null | undefined) => (n ?? 0).toLocaleString()
@@ -69,7 +71,7 @@ export default function CampaignPanel() {
   // The spend rows and the editor are admin-only; a read-only viewer sees the funnel and
   // cost per action (the server 403s a viewer on /admin/ad-spend and its writes).
   const { isAdmin } = useAdminAccess()
-  const spend = useQuery<{ rows: SpendRow[]; total_usd: number }>({
+  const spend = useQuery<{ rows: SpendRow[]; total_usd: number; last_synced?: LastSynced }>({
     queryKey: ['admin-ad-spend'],
     queryFn: async () => (await api.get('/admin/ad-spend', { params: { days: 60 } })).data,
     enabled: isAdmin,
@@ -203,8 +205,34 @@ export default function CampaignPanel() {
         <p className="mt-2 text-[11px] text-text-muted/60">Spend is summed over the last {days} UTC days, today included; the funnel covers visits active in the last {days} × 24 hours. A cost shows once its count is above zero.</p>
       </div>
 
+      {isAdmin && <SyncStatus synced={spend.data?.last_synced} />}
       {isAdmin && <SpendEditor rows={spend.data?.rows || []} onChange={refresh} />}
     </section>
+  )
+}
+
+/** "2026-12-10 06:02 UTC" from an ISO time. */
+const utcTime = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
+
+/** When each automatic import last ran: Google (the Google Ads Script) and Reddit (the
+ *  server's daily Reddit Ads API pull). Spend from those needs no typing. */
+function SyncStatus({ synced }: { synced?: LastSynced }) {
+  if (!synced) return null
+  const one = (key: 'google' | 'reddit', name: string) => {
+    const s = synced[key]
+    if (!s) return <span key={key}>{name}: <span className="text-text-muted/70">not set up yet</span></span>
+    return (
+      <span key={key}>
+        {name}: {s.at ? <span className="text-text">{utcTime(s.at)}</span> : <span className="text-text-muted/70">never</span>}
+        {s.label && <span className="text-text-muted/70"> ({s.label}{s.rows != null ? `, ${s.rows} rows` : ''})</span>}
+        {s.failed_at && <span className="text-danger"> · last try failed {utcTime(s.failed_at)}</span>}
+      </span>
+    )
+  }
+  return (
+    <p className="mt-3 font-mono text-[11.5px] text-text-muted">
+      Last synced: {one('google', 'Google')}, {one('reddit', 'Reddit')}. Automatic imports re-send recent days and replace them; API rows replace hand-entered Reddit days. X spend is still pasted below.
+    </p>
   )
 }
 
