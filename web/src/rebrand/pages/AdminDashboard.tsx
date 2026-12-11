@@ -1665,7 +1665,7 @@ export default function AdminDashboard() {
             <h1 className="mt-2 text-3xl md:text-4xl font-extrabold tracking-tight">Admin dashboard</h1>
           </div>
           {isAdmin
-            ? <a href="/admin" className="text-[12.5px] text-text-muted hover:text-text font-semibold">Legacy admin ↗</a>
+            ? <a href="/admin-legacy" className="text-[12.5px] text-text-muted hover:text-text font-semibold">Legacy admin ↗</a>
             : <span className="text-[12.5px] font-mono px-2.5 py-1 rounded-lg border border-border/60 text-text-muted">View-only access</span>}
         </div>
         <div className="mt-6 flex gap-1 border-b border-border/60">

@@ -175,7 +175,7 @@ PII detection flags content but does not hard-block (weight 0.7 triggers `is_cle
 ## 9. Admin Panel Workflow
 
 ### Daily Review Process
-1. Log into admin panel (/admin)
+1. Log into the legacy admin panel (/admin-legacy; /admin now opens the admin dashboard)
 2. Check **Moderation** tab for pending flags
 3. Review each flag:
    - Read the flagged content in full context
