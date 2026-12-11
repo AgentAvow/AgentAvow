@@ -1567,7 +1567,8 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                             footer_html=footer,
                             adoption=await watch_adoption(w_surface, w.owner, w.repo),
                         )
-                        await send_email(watcher.email, subj, html, headers=unsub)
+                        await send_email(watcher.email, subj, html, headers=unsub,
+                                         kind="alert")
                 except Exception:
                     pass
                 # Webhook alert-delivery — POST to the watcher's configured URL.
@@ -1629,7 +1630,8 @@ async def _run_watch_rescan(limit: int = 200) -> None:
                                 adoption=await watch_adoption(
                                     w_surface, w.owner, w.repo),
                             )
-                            await send_email(watcher.email, subj, html, headers=unsub)
+                            await send_email(watcher.email, subj, html, headers=unsub,
+                                             kind="alert")
                 except Exception:
                     logger.debug("good-news notification failed for %s/%s", w.owner, w.repo)
             # Sandbox, icon and sandbox-improved notes go to the in-app feed and the

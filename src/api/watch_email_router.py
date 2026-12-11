@@ -342,7 +342,7 @@ async def send_email_watch_alert(
         adoption=await watch_adoption(surface, w.owner, w.repo),
     )
     return await send_email(ew.email, subj, body, private=True,
-                            headers=unsubscribe_headers(ew.unsubscribe_token))
+                            headers=unsubscribe_headers(ew.unsubscribe_token), kind="alert")
 
 
 async def account_watch_email_extras(
@@ -393,7 +393,7 @@ async def watch_by_email(body: WatchEmailRequest, request: Request) -> dict:
 
     ok = await send_email(
         email, CONFIRM_SUBJECT, render_confirm_email(tool, confirm_url, body.digest),
-        private=True,
+        private=True, kind="confirm",
     )
     if not ok:
         raise HTTPException(

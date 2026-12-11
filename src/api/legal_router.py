@@ -90,7 +90,14 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      ' email about unsafe tools (safety findings only), on unless you turn'
      ' it off in Settings or with the link in that email. Settings also has'
      ' Delete account: it removes your watches, the digest setting and your'
-     ' ways to sign in, and we send one email to confirm it. Watching by'
+     ' ways to sign in, and we send one email to confirm it. For each email'
+     ' we send we keep its type and what happened to it (sent, delivered,'
+     ' bounced, marked as spam, failed) with a keyed one-way hash of the'
+     ' address and its domain, never the address or the email itself; for'
+     ' sign-in links, watch confirms, the setup email and the'
+     ' account-deleted email we keep only the count. After repeated'
+     ' bounces or a spam complaint we stop sending alerts and the digest'
+     ' to that address until you turn them back on. Watching by'
      ' email is separate from "Email'
      ' me the setup": that address is still never stored.'),
     ('5. Logs, metrics and analytics',

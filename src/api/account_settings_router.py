@@ -33,10 +33,15 @@ router = APIRouter(prefix="/account", tags=["account"])
 class EmailSettings(BaseModel):
     # The monthly digest of unsafe tools (on by default for every account).
     digest: bool
+    # Sending to the account's address is paused after repeated bounces (or a spam
+    # complaint): no alerts or digest until it's turned back on.
+    sending_paused: bool = False
 
 
 class EmailSettingsUpdate(BaseModel):
-    digest: bool
+    digest: bool | None = None
+    # true: send to the address again (after fixing the mailbox).
+    resume_sending: bool | None = None
 
 
 class DeleteAccountRequest(BaseModel):
@@ -52,9 +57,15 @@ def _human(entity: Entity) -> None:
 
 @router.get("/email-settings", response_model=EmailSettings,
             dependencies=[Depends(rate_limit_reads)])
-async def get_email_settings(current: Entity = Depends(get_current_entity)) -> EmailSettings:
+async def get_email_settings(
+    current: Entity = Depends(get_current_entity),
+    db: AsyncSession = Depends(get_db),
+) -> EmailSettings:
+    from src.email_events import paused_in
+
     _human(current)
-    return EmailSettings(digest=not bool(current.digest_opt_out))
+    return EmailSettings(digest=not bool(current.digest_opt_out),
+                         sending_paused=await paused_in(db, current.email))
 
 
 @router.patch("/email-settings", response_model=EmailSettings,
@@ -65,13 +76,22 @@ async def update_email_settings(
     current: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ) -> EmailSettings:
+    from src.email_events import clear_pause, paused_in
+
     _human(current)
-    current.digest_opt_out = not body.digest
-    await log_action(db, action="account.digest_" + ("on" if body.digest else "off"),
-                     entity_id=current.id,
-                     ip_address=request.client.host if request.client else None)
+    ip = request.client.host if request.client else None
+    if body.digest is not None:
+        current.digest_opt_out = not body.digest
+        await log_action(db, action="account.digest_" + ("on" if body.digest else "off"),
+                         entity_id=current.id, ip_address=ip)
+    if body.resume_sending:
+        await clear_pause(db, current.email)
+        await log_action(db, action="account.email_sending_resumed", entity_id=current.id,
+                         ip_address=ip)
+    digest = not bool(current.digest_opt_out)
+    paused = await paused_in(db, current.email)
     await db.commit()
-    return EmailSettings(digest=body.digest)
+    return EmailSettings(digest=digest, sending_paused=paused)
 
 
 def render_account_deleted_email() -> tuple[str, str]:
@@ -140,7 +160,7 @@ async def delete_account(
 
         subject, html = render_account_deleted_email()
         try:
-            await send_email(email, subject, html, private=True)
+            await send_email(email, subject, html, private=True, kind="account")
         except Exception:
             logger.warning("account-deleted email failed", exc_info=False)
     return {"message": "Account deleted"}

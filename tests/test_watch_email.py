@@ -125,7 +125,7 @@ async def test_subscribe_sends_one_confirm_email_and_stores_nothing(client, db, 
     sent.assert_awaited_once()
     (to, subject, body), kwargs = sent.await_args
     assert to == ADDRESS.lower()
-    assert kwargs == {"private": True}
+    assert kwargs == {"private": True, "kind": "confirm"}
     assert subject == mod.CONFIRM_SUBJECT  # fixed: nothing typed goes in a subject
     assert "Start watching" in body
     # The address never shows in the link: the token is encrypted.

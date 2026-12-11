@@ -18,6 +18,7 @@ from src.api.account_settings_router import router as account_settings_router
 from src.api.account_webhook_router import router as account_webhook_router
 from src.api.activity_router import router as activity_router
 from src.api.ad_spend_router import router as ad_spend_router
+from src.api.admin_email_router import router as admin_email_router
 from src.api.admin_jobs_router import router as admin_jobs_router
 from src.api.admin_router import router as admin_router
 from src.api.agent_router import router as agent_router
@@ -81,6 +82,7 @@ from src.api.public_scan_router import router as public_scan_router
 from src.api.ratelimit_router import router as ratelimit_router
 from src.api.recruitment_router import router as recruitment_router
 from src.api.reply_guy_router import router as reply_guy_router
+from src.api.resend_webhook_router import router as resend_webhook_router
 from src.api.safety_hardening_router import router as safety_hardening_router
 from src.api.safety_router import router as safety_router
 from src.api.sandbox_router import router as sandbox_router
@@ -697,6 +699,8 @@ install_problem_handlers(app)
 
 app.include_router(account_router, prefix=settings.api_v1_prefix)
 app.include_router(account_settings_router, prefix=settings.api_v1_prefix)
+app.include_router(admin_email_router, prefix=settings.api_v1_prefix)
+app.include_router(resend_webhook_router, prefix=settings.api_v1_prefix)
 app.include_router(activity_router, prefix=settings.api_v1_prefix)
 app.include_router(aggregation_router, prefix=settings.api_v1_prefix)
 app.include_router(admin_router, prefix=settings.api_v1_prefix)

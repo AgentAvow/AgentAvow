@@ -167,7 +167,7 @@ async def request_email_link(
 
     from src.email import send_email
 
-    if not await send_email(email, subject, html, private=True):
+    if not await send_email(email, subject, html, private=True, kind="sign_in"):
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="We couldn't send the email just now. Try again in a minute.",
@@ -204,8 +204,11 @@ async def verify_email_link(
                             detail="Account is deactivated")
 
     from src.api.account_watches import attach_email_watches
+    from src.email_events import clear_pause
 
     await attach_email_watches(db, entity)
+    # The link arrived: the address receives mail again, so sending to it resumes.
+    await clear_pause(db, entity.email)
     await log_action(db, action="auth.login.email_link", entity_id=entity.id,
                      ip_address=ip)
     entity_id, entity_type = entity.id, entity.type.value
