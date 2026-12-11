@@ -651,6 +651,8 @@ class Settings(BaseSettings):
     sign_in_link_per_ip_per_day: int = 30
     sign_in_link_per_address_per_hour: int = 3
     sign_in_link_per_address_per_day: int = 10
+    # How many tools a free account can watch at once (paused watches don't count).
+    free_watch_limit: int = 25
     # The sender's postal address, shown in the footer of watch and digest emails (the
     # anti-spam laws ask for one in emails sent to a list). Empty = the line is left out.
     email_postal_address: str = ""
@@ -697,7 +699,7 @@ class Settings(BaseSettings):
         "watch_email_per_address_per_day", "watch_email_confirm_ttl_hours",
         "sign_in_link_ttl_minutes", "sign_in_link_per_ip_per_hour",
         "sign_in_link_per_ip_per_day", "sign_in_link_per_address_per_hour",
-        "sign_in_link_per_address_per_day",
+        "sign_in_link_per_address_per_day", "free_watch_limit",
     )
     @classmethod
     def _check_send_setup_limit(cls, v: int) -> int:

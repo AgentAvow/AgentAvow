@@ -120,9 +120,19 @@ async def consume_link_token(
     data = read_link_token(purpose, token, ttl_seconds)
     if data is None:
         return None
-    now = datetime.now(timezone.utc)
     expires_at = datetime.fromtimestamp(data["issued"], tz=timezone.utc) + timedelta(
         seconds=ttl_seconds)
+    if not await mark_used(db, purpose, token, expires_at):
+        return None  # used before
+    return data
+
+
+async def mark_used(db: AsyncSession, purpose: str, token: str,
+                    expires_at: datetime) -> bool:
+    """Record that a one-time link was used: True the first time, False after. Atomic
+    (a primary-key insert), part of the caller's transaction. Also used for the
+    sign-in half of a watch-confirm link (src/api/watch_email_router.py)."""
+    now = datetime.now(timezone.utc)
     stored = await db.execute(
         pg_insert(UsedSignInLink)
         .values(token_hash=token_hash(token), purpose=purpose, used_at=now,
@@ -131,7 +141,7 @@ async def consume_link_token(
         .returning(UsedSignInLink.token_hash)
     )
     if stored.scalar_one_or_none() is None:
-        return None  # used before
+        return False
     # Housekeeping: links past their expiry can't be used anyway.
     await db.execute(delete(UsedSignInLink).where(UsedSignInLink.expires_at < now))
-    return data
+    return True

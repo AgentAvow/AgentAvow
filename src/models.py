@@ -181,6 +181,9 @@ class Entity(Base):
     )
     is_quarantined = Column(Boolean, default=False)
     suspended_until = Column(DateTime(timezone=True), nullable=True)
+    # The monthly digest of unsafe tools is on for every account; this is its off
+    # switch (Settings, or the digest's own one-click link). Migration t39.
+    digest_opt_out = Column(Boolean, default=False, server_default="false", nullable=False)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
@@ -2506,12 +2509,17 @@ class ToolWatch(Base):
     # When the re-scan loop last TRIED this watch, scan failed or not. The loop takes
     # the least recently tried first, so failing watches can't hold the front.
     last_attempt_at = Column(DateTime(timezone=True), nullable=True)
+    # The one-click unsubscribe code in this watch's alert emails (no sign-in), for an
+    # account watch. A watch moved over from a watch made by email keeps that watch's
+    # code, so the links in emails already sent keep working. Migration t39.
+    unsubscribe_token = Column(String(64), nullable=True)
 
     __table_args__ = (
         # surface is part of the key: the same owner/repo can be watched both as a
         # github repo and as an openclaw skill (they share coordinates).
         UniqueConstraint("watcher_id", "surface", "owner", "repo", name="uq_tool_watch_target"),
         UniqueConstraint("email_watch_id", name="uq_tool_watches_email_watch_id"),
+        UniqueConstraint("unsubscribe_token", name="uq_tool_watches_unsubscribe_token"),
         CheckConstraint(
             "(watcher_id IS NULL) <> (email_watch_id IS NULL)", name="ck_tool_watch_owner",
         ),

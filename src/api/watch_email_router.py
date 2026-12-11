@@ -1,4 +1,4 @@
-""""Watch this tool" by email, with no account and no password (double opt-in).
+""""Watch this tool" by email, no password (double opt-in); the click makes the account.
 
 * ``POST /api/v1/public/watch-email`` {email, surface, owner, repo, digest} sends ONE
   confirm email. Nothing is stored yet: the request travels inside the confirm link's
@@ -6,23 +6,25 @@
   ``watch_email_confirm_ttl_hours``. So an address that never confirms is never kept,
   and never gets a second email.
 * ``GET /api/v1/public/watch-email/confirm?token=`` only shows a page with a button
-  (mail security scanners open links on their own); the button POSTs to the same path,
-  which stores the watch (an ``EmailWatch`` row plus the ``ToolWatch`` row the re-scan
-  loop in src/jobs/scheduler.py reads, with ``email_watch_id`` set and no
-  ``watcher_id``) and sends the visitor to the tool's page with ``?watch=confirmed``.
+  (mail security scanners open links on their own); the button POSTs to the same path.
+  The click proves the address, so it creates the account for it (or finds it; one
+  account per verified email, src/api/account_matching.py), watches the tool from that
+  account (src/api/account_watches.py, within the free limit), and signs the person in
+  once, landing on their watch list. Watches made by email before accounts existed
+  (``email_watches``) move into the account then too.
 * ``GET /api/v1/public/watch-email/unsubscribe?token=`` (the footer link) likewise shows
-  a page with a button. ``POST`` on the same path deletes the watch: the RFC 8058
-  one-click request a mail app sends from ``List-Unsubscribe`` /
-  ``List-Unsubscribe-Post`` answers 200 JSON; the page's button (``?page=1``) lands on
-  the tool's page with ``?watch=stopped``.
+  a page with a button. ``POST`` on the same path stops the watch (an old email watch,
+  or an account watch by its ``unsubscribe_token``): the RFC 8058 one-click request a
+  mail app sends from ``List-Unsubscribe`` / ``List-Unsubscribe-Post`` answers 200 JSON;
+  the page's button (``?page=1``) lands on the tool's page with ``?watch=stopped``.
 * A confirm link can't bring back a watch that was unsubscribed after the link was
   sent: unsubscribing keeps a keyed hash of (address, tool) in Redis, with the time,
   for as long as a confirm link lives (``_unsub_key``).
 
-Alerts fire on the same triggers and from the same loop as account watches
-(``send_email_watch_alert``); only the delivery differs: email only (no in-app
-notification or webhook, there is no account), with the unsubscribe footer and the
-sender's postal address (``settings.email_postal_address``).
+Watches made by email before accounts existed, not yet moved into an account, alert
+from the same loop (``send_email_watch_alert``): email only, with the unsubscribe footer
+and the sender's postal address (``settings.email_postal_address``). Account watches'
+alert emails carry the same one-click unsubscribe (``account_watch_email_extras``).
 
 Abuse: per-IP limits (hour and day) and a per-address limit on the shared rate
 limiter, keyed on a keyed hash of the address, as POST /public/send-setup does. The
@@ -37,7 +39,6 @@ import html
 import json
 import logging
 import re
-import secrets
 import time
 from urllib.parse import quote
 
@@ -344,6 +345,25 @@ async def send_email_watch_alert(
                             headers=unsubscribe_headers(ew.unsubscribe_token))
 
 
+async def account_watch_email_extras(
+    db: AsyncSession, w: ToolWatch,
+) -> tuple[str, dict[str, str]]:
+    """(footer_html, headers) for an account watch's alert email: the "Manage your
+    watches" link plus the one-click unsubscribe link (no sign-in) and its RFC 8058
+    headers."""
+    from src.api.account_watches import ensure_unsubscribe_token
+    from src.email import account_watch_email_footer
+
+    token = await ensure_unsubscribe_token(db, w)
+    surface = w.surface or "github"
+    footer = account_watch_email_footer(
+        tool_label(surface, w.owner, w.repo),
+        settings.base_url.rstrip("/") + "/account",
+        unsubscribe_url(token),
+    )
+    return footer, unsubscribe_headers(token)
+
+
 # --- routes ------------------------------------------------------------------------
 
 
@@ -464,20 +484,43 @@ async def confirm_page(token: str = Query(..., max_length=4096)):
         action=_route("confirm", token), button="Start watching")
 
 
+def _signed_in_redirect(entity_id, entity_type: str, next_path: str) -> RedirectResponse:
+    """Sign the person in and land on ``next_path``: the site's /auth/callback reads the
+    tokens once and clears them from the address bar, as after GitHub or Google."""
+    from urllib.parse import urlencode
+
+    from src.api.auth_service import create_access_token, create_refresh_token
+
+    params = urlencode({
+        "access_token": create_access_token(entity_id, entity_type),
+        "refresh_token": create_refresh_token(entity_id),
+        "expires_in": str(settings.jwt_access_token_expire_minutes * 60),
+        "next": next_path,
+    })
+    return RedirectResponse(settings.base_url.rstrip("/") + "/auth/callback?" + params,
+                            status_code=status.HTTP_303_SEE_OTHER)
+
+
 @router.post("/watch-email/confirm", response_class=RedirectResponse,
-             responses={303: {"description": "Confirmed: to the tool's page"},
+             responses={303: {"description": "Confirmed: signed in, to the watch list "
+                                             "(or the tool's page on a second press)"},
                         400: {"description": "The link is damaged, expired or was "
                                              "unsubscribed since"},
+                        403: {"description": "The account is deactivated"},
                         503: {"description": "Try again shortly"}})
 async def confirm_watch_by_email(
+    request: Request,
     token: str = Query(..., max_length=4096),
     db: AsyncSession = Depends(get_db),
 ):
-    """The confirm button: stores the watch and sends the visitor to the tool's page
-    (``?watch=confirmed``). Pressing it again changes nothing but the digest choice.
+    """The confirm button. The click proves the address, so it creates the account for
+    it (or finds it), watches the tool from that account, and signs the person in,
+    landing on their watch list (``/account?watch=confirmed``, or ``?watch=limit`` at
+    the free limit). Watches made by email earlier move into the account too.
 
-    The first re-scan after this sets the watch's baseline from the tool as it is now
-    (no alert), so an alert never reports a change from before the subscription."""
+    The sign-in half works once: pressing the button again changes nothing and lands on
+    the tool's page. The first re-scan after this sets the watch's baseline from the
+    tool as it is now (no alert), so an alert never reports a change from before."""
     _enabled()
     read = await _read_target(token)
     if read is None:
@@ -496,50 +539,99 @@ async def confirm_watch_by_email(
                      "shortly.", 503)
     email, digest = data["e"].strip().lower(), bool(data.get("d"))
 
-    async def _existing():
-        return (await db.execute(select(EmailWatch).where(
-            EmailWatch.email == email, EmailWatch.surface == surface,
-            EmailWatch.owner == owner, EmailWatch.repo == repo,
-        ))).scalar_one_or_none()
+    from datetime import datetime, timedelta, timezone
 
-    ew = await _existing()
-    if ew is None:
-        ew = EmailWatch(email=email, surface=surface, owner=owner, repo=repo, digest=digest,
-                        unsubscribe_token=secrets.token_urlsafe(32))
-        db.add(ew)
-        try:
-            await db.flush()
-            db.add(ToolWatch(watcher_id=None, email_watch_id=ew.id, surface=surface,
-                             owner=owner, repo=repo))
-            await db.commit()
-        except IntegrityError:
-            # The same button pressed twice at once: the other press stored it.
-            await db.rollback()
-    elif ew.digest != digest:
-        ew.digest = digest
+    from src.api.account_matching import AccountUnavailableError, account_for_proven_email
+    from src.api.account_watches import attach_email_watches, watch_for_account
+    from src.audit import log_action
+    from src.sign_in_links import mark_used
+
+    ip = _get_client_ip(request)
+    issued = datetime.fromtimestamp(int(data.get("issued") or 0), tz=timezone.utc)
+    first_use = await mark_used(
+        db, "watch_confirm", token,
+        issued + timedelta(hours=settings.watch_email_confirm_ttl_hours))
+    try:
+        entity, _ = await account_for_proven_email(db, email, method="watch_confirm", ip=ip)
+    except AccountUnavailableError:
+        return _page("This address can't watch tools here",
+                     "Use another email address, or sign in with GitHub or Google.", 400)
+    if not entity.is_active:
+        return _page("This account is turned off",
+                     "Contact us if you think that is a mistake.", 403)
+    await attach_email_watches(db, entity)
+    watch, outcome = await watch_for_account(db, entity.id, surface, owner, repo)
+    if digest and entity.digest_opt_out:
+        entity.digest_opt_out = False
+    if watch is not None:
+        await log_action(db, action="watch.confirmed_by_email", entity_id=entity.id,
+                         resource_type="tool_watch", resource_id=watch.id, ip_address=ip)
+    entity_id, entity_type = entity.id, entity.type.value
+    try:
         await db.commit()
+    except IntegrityError:
+        # The same button pressed twice at once: the other press stored it.
+        await db.rollback()
+        first_use = False
+
+    state = "limit" if outcome == "limit" else "confirmed"
+    if first_use:
+        await log_action(db, action="auth.login.watch_confirm", entity_id=entity_id,
+                         ip_address=ip)
+        await db.commit()
+        return _signed_in_redirect(entity_id, entity_type, f"/account?watch={state}")
+    if outcome == "limit":
+        return _page("You're at the free limit", _limit_text(), 409)
     return RedirectResponse(
         _with_param(tool_page_url(surface, owner, repo), "watch", "confirmed"),
         status_code=status.HTTP_303_SEE_OTHER)
 
 
+def _limit_text() -> str:
+    from src.api.account_watches import watch_limit_message
+
+    return watch_limit_message()
+
+
+async def _account_watch_for(db: AsyncSession, token: str) -> ToolWatch | None:
+    """An account watch by its one-click unsubscribe code (src/api/account_watches.py)."""
+    if not token:
+        return None
+    return (await db.execute(
+        select(ToolWatch).where(ToolWatch.unsubscribe_token == token)
+    )).scalar_one_or_none()
+
+
 async def _unsubscribe(db: AsyncSession, token: str) -> tuple[str, str, str] | None:
-    """Delete the email watch behind an unsubscribe token (its ToolWatch goes with it)
-    and remember the unsubscribe (``_mark_unsubscribed``). Returns the tool
-    (surface, owner, repo), or None for an unknown token."""
+    """Stop the watch behind an unsubscribe code: a watch made by email (its
+    ToolWatch goes with it) or an account watch. Remember the unsubscribe
+    (``_mark_unsubscribed``). Returns the tool (surface, owner, repo), or None for an
+    unknown code."""
     if not token:
         return None
     ew = (await db.execute(
         select(EmailWatch).where(EmailWatch.unsubscribe_token == token)
     )).scalar_one_or_none()
-    if ew is None:
+    if ew is not None:
+        gone = (ew.surface, ew.owner, ew.repo)
+        email = ew.email
+        await db.execute(delete(ToolWatch).where(ToolWatch.email_watch_id == ew.id))
+        await db.execute(delete(EmailWatch).where(EmailWatch.id == ew.id))
+        await db.commit()
+        await _mark_unsubscribed(email, *gone)
+        return gone
+    w = await _account_watch_for(db, token)
+    if w is None:
         return None
-    gone = (ew.surface, ew.owner, ew.repo)
-    email = ew.email
-    await db.execute(delete(ToolWatch).where(ToolWatch.email_watch_id == ew.id))
-    await db.execute(delete(EmailWatch).where(EmailWatch.id == ew.id))
+    gone = (w.surface or "github", w.owner, w.repo)
+    from src.models import Entity
+
+    watcher = await db.get(Entity, w.watcher_id) if w.watcher_id else None
+    email = (watcher.email or "") if watcher is not None else ""
+    await db.execute(delete(ToolWatch).where(ToolWatch.id == w.id))
     await db.commit()
-    await _mark_unsubscribed(email, *gone)
+    if email:
+        await _mark_unsubscribed(email, *gone)
     return gone
 
 
@@ -553,14 +645,23 @@ async def unsubscribe_page(
     ew = (await db.execute(
         select(EmailWatch).where(EmailWatch.unsubscribe_token == token)
     )).scalar_one_or_none() if token else None
-    if ew is None:
+    if ew is not None:
+        return _page(
+            "Stop emails about this tool?",
+            "You'll get no more emails about it, and we delete your address for this "
+            "watch.",
+            tool=tool_label(ew.surface, ew.owner, ew.repo),
+            action=_route("unsubscribe", token, page="1"), button="Unsubscribe")
+    w = await _account_watch_for(db, token)
+    if w is None:
         return _page("You're unsubscribed",
                      "This watch is already gone. You won't get more emails about it.")
     return _page(
         "Stop emails about this tool?",
-        "You'll get no more emails about it, and we delete your address for this watch.",
-        tool=tool_label(ew.surface, ew.owner, ew.repo),
-        action=_route("unsubscribe", token, page="1"), button="Unsubscribe")
+        "We stop watching it for your account, and you'll get no more emails about it. "
+        "Your other watches stay on.",
+        tool=tool_label(w.surface or "github", w.owner, w.repo),
+        action=_route("unsubscribe", token, page="1"), button="Stop this watch")
 
 
 @router.post("/watch-email/unsubscribe")
