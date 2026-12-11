@@ -63,7 +63,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.64"
+__version__ = "0.1.65"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -979,6 +979,15 @@ def _own_dir() -> pathlib.Path:
 # relative word (`agentavow/`, `agentavow`, a glob like `*`) reaches the folder. Words in
 # prose (allowed, scanned, the name AgentAvow in a status note) never count on their
 # own; no string match can catch every disguise.
+#
+# Since 0.1.65 a folder named AgentAvow is judged by where it really is in more places:
+# a relative one after `cd`s this hook can follow (each to a literal path), a path with a
+# quoted or escaped space that starts at `~`, and a string inside a program fed to
+# python, node, ruby or perl. Printed notes (echo, printf, a quoted cat / tee
+# here-document) may name the plugin's slash commands when nothing else in the command
+# can read the text back. A folder named AgentAvow that is a link into the plugin's
+# folder counts wherever it sits, and so does a relative name after a `cd` that can
+# land in ~/.cache.
 _NAMED_FILE = re.compile(
     r"allowed[-_]?servers|allow\.key|allow[-_]line|scanned\.json|gate[-_]denied")
 _OWN_FILE_NAMES = ("allowed-servers.txt", "allow.key", "scanned.json", "gate-denied.json")
@@ -1138,8 +1147,7 @@ def _quoted_spaces_masked(command: str) -> _Masked | None:
     bodies: list[tuple[int, int]] = []
     for m in _HEREDOC_PARTS.finditer(command):
         bodies.append((m.end(1), m.end()))
-    starts = {m.start() for m in _HEREDOC_PARTS.finditer(command)}
-    if any(m.start() not in starts for m in _HEREDOC_START.finditer(command)):
+    if not _heredocs_live(command):
         return None
     out: list[str] = []
     opens: set[int] = set()
@@ -1200,6 +1208,141 @@ def _masked_word(masked: _Masked | None, pos: int) -> str | None:
     return word.replace(_QUOTED_SPACE, " ").replace(_ESCAPED_SPACE, " ")
 
 
+# A relative word that starts with the name (`AgentAvow/x`, `./agentavow`).
+_BARE_NAME_START = re.compile(r"(?:^|(?<=[\s;&|<>()=,]))(?:\./+)*(agentavow)(?=/|[\s;&|<>()]|$)",
+                              re.IGNORECASE)
+
+
+def _relative_name_is_a_link_in(raw: str, command: str, bases, cwd: object) -> bool:
+    """Whether a relative word starting with the name AgentAvow is, from a folder the
+    command can be in, a link into AgentAvow's folder (`ln -s ~/.cache/agentavow
+    AgentAvow` made earlier). Checked from each tracked folder, else from the working
+    directory. Here-document text that is only written is skipped."""
+    if not _BARE_NAME_START.search(raw):
+        return False
+    found = _BARE_NAME_START.finditer(re.sub(r"[\"'`\\]", "", _drop_text_heredocs(command)))
+    first = next(found, None)
+    if first is None:
+        return False
+    places = bases() if callable(bases) else None
+    if not places:
+        places = [os.path.expanduser(cwd)] if isinstance(cwd, str) and cwd else []
+    try:
+        own = os.path.realpath(_own_dir()).lower().rstrip(os.sep)
+        # From ~/.cache itself the name is the real folder: the working-directory checks
+        # above judge that case.
+        if _cwd_place(cwd) == "cache":
+            here = os.path.realpath(os.path.expanduser(cwd)).lower()
+            places = [p for p in places if os.path.realpath(p).lower() != here]
+        names = {first.group(1)} | {m.group(1) for m in found}
+        if len(names) > 16:  # many spellings of one name: ask rather than resolve each
+            return True
+        for place in places:
+            for name in names:
+                real = os.path.realpath(os.path.join(place, name)).lower()
+                if real == own or real.startswith(own + os.sep):
+                    return True
+    except Exception:
+        return True
+    return False
+
+
+# Past this many simple commands, a command that names AgentAvow is asked about outright:
+# some of the readings below walk the whole command once per part.
+_MAX_PARTS = 200
+
+
+def _too_big_to_read(command: str) -> bool:
+    """Whether the command names AgentAvow (any case) and is longer, or has more
+    separators, than the readings here can judge well inside the hook's time limit."""
+    if "agentavow" not in command.translate(_ASCII_LOWER):
+        return False
+    spans = _heredoc_spans(command)
+    if spans is None:  # over _MAX_TRACKED characters or _MAX_TRACKED_HEREDOCS here-documents
+        return True
+    shell, at = [], 0  # the command without here-document bodies (their lines are text)
+    for _, body, end, _ in spans:
+        shell.append(command[at:body])
+        at = end
+    shell.append(command[at:])
+    return len(re.findall(r"&&|\|\||[;|&\n]", "".join(shell))) > 2 * _MAX_PARTS
+
+
+def _bare_name_after_cd_into_cache(command: str, cwd: object) -> bool:
+    """Whether a relative word starting with the name AgentAvow (outside printed text and
+    our repo's name), or one that reaches it from ~/.cache (`agent*`, `*`), sits in a
+    command with a `cd` / `pushd` that can land in ~/.cache:
+    a target with a glob in it, `-`, or a plain path whose real location is the
+    cache folder's parent (a link to it included)."""
+    spans = _heredoc_spans(command)
+    parts = _parts_with_offsets(_bodies_blanked(command, spans)) if spans is not None else None
+    if parts is None:
+        return False
+    start = os.path.expanduser(cwd) if isinstance(cwd, str) and cwd else None
+    for seg, _ in parts:
+        s = seg.strip().lstrip("({ \t")
+        if seg in _SEPARATORS or not s:
+            continue
+        try:
+            words = shlex.split(s)
+        except ValueError:
+            continue
+        while words and (re.match(r"^\w+=", words[0]) or words[0] in _LEAD_WORDS
+                         or words[0] in ("builtin", "command")):
+            words = words[1:]
+        if not words or words[0] not in ("cd", "pushd", "popd"):
+            continue
+        args = [w.rstrip(")}") for w in words[1:] if not (w.startswith("-") and len(w) > 1)]
+        if "-" in args:
+            return _names_something_there(command)
+        if not args:
+            continue
+        if _GLOB_CHAR.search(args[0]):
+            return _names_something_there(command)
+        target = _plain_reading(args[0], False)
+        if target is None:
+            continue
+        target = os.path.expanduser(target)
+        if not os.path.isabs(target):
+            if start is None:
+                continue
+            target = os.path.join(start, target)
+        try:
+            if os.path.realpath(target).lower() in _cache_parent_spellings():
+                return _names_something_there(command)
+        except Exception:
+            return True
+    return False
+
+
+def _names_something_there(command: str) -> bool:
+    """After a `cd` that can land in ~/.cache: a relative word that is the name
+    AgentAvow (outside printed text and our repo's name), or reaches it (`agent*`)."""
+    try:
+        text = _strip_prose(command)
+    except Exception:
+        text = command
+    return bool(_BARE_NAME_START.search(
+        _REPO_SLUG_ANY_CASE.sub("", re.sub(r"[\"'`\\]", "", text)))) or (
+        _relative_word_reaches_own_dir(command))
+
+
+def _masked_spaced_word(masked: _Masked | None, pos: int) -> str | None:
+    """The whole shell word that ends at ``pos`` (back to unquoted whitespace, spaces
+    restored), when a quoted or escaped space sits in the part after its last token
+    stop; else None."""
+    if masked is None:
+        return None
+    text = masked[0]
+    start = _masked_word_start(text, pos)
+    if _QUOTED_SPACE not in text[start:pos] and _ESCAPED_SPACE not in text[start:pos]:
+        return None
+    whole = start
+    while whole > 0 and not text[whole - 1].isspace():
+        whole -= 1
+    return text[whole:pos].replace(_QUOTED_SPACE, " ").replace(_ESCAPED_SPACE, " ")
+
+
 def _quoted_word_rules_out(masked: _Masked | None, pos: int, cwd: object,
                            sets_home: bool) -> bool:
     """Whether the whole shell word (quotes honoured) that ends at ``pos`` in ``masked``
@@ -1220,21 +1363,554 @@ def _quoted_word_rules_out(masked: _Masked | None, pos: int, cwd: object,
         _literally_cache_parent(word, cwd, sets_home))
 
 
+def _cache_parent_spellings() -> list[str]:
+    """The cache folder's parent as text, lower case: as spelled and as its real path."""
+    parent = _own_dir().parent
+    return list(dict.fromkeys(
+        [os.path.normpath(str(parent)).lower(), os.path.realpath(parent).lower()]))
+
+
+def _lands_on_own_files(path: str, name: str) -> bool:
+    """Whether the absolute ``path`` is the cache folder's parent, or ``path/name`` (a
+    folder named AgentAvow there, maybe a link) is AgentAvow's folder or inside it. Real
+    paths, compared in lower case (the disk may ignore case). Unknown: True."""
+    if len(path) + len(name) > _MAX_PATH:
+        return True
+    try:
+        own = os.path.realpath(_own_dir()).lower().rstrip(os.sep)
+        if os.path.realpath(path).lower() in _cache_parent_spellings():
+            return True
+        here = os.path.realpath(os.path.join(path, name)).lower()
+        return here == own or here.startswith(own + os.sep)
+    except Exception:
+        return True
+
+
+# A word that is a plain path: no variable, substitution, glob, brace or backslash, and a
+# `~` only at its start (`~` or `~/...`) or inside a folder name (com~apple~CloudDocs).
+_NOT_PLAIN = re.compile(r"[$`*?\[\]{}()\\\x00-\x1f]|(?:^|[^\w.@+-])~(?!/|$)|(?<=[^\w.@+-])~|^=")
+
+
+# A command that sets HOME (or might): `HOME=`, `read HOME`, `export HOME`, `typeset HOME`.
+_MAY_SET_HOME = re.compile(
+    r"\bhome=|\b(?:read|declare|typeset|local|export|readonly|unset|getopts|mapfile|"
+    r"readarray|let|printf|print|vared|zparseopts)\b[^;&|\n]*\bhome\b", re.IGNORECASE)
+
+
+def _plain_reading(word: str, sets_home: bool) -> str | None:
+    """``word`` (the text before an ``agentavow`` segment) as a plain path: `$HOME` or
+    `${HOME}` at its start read as `~`. None when it is not plain."""
+    if sets_home:
+        return None
+    w = re.sub(r"^\$(?:HOME\b|\{HOME\})", "~", word)
+    if not w or _NOT_PLAIN.search(w) or len(w) > _MAX_PATH:
+        return None
+    return w
+
+
+def _completes_cache_parent(word: str) -> bool:
+    """Whether ``word`` could finish the cache folder's parent when a program glues
+    another string in front of it (`"~/.ca" + "che/agentavow"`): its path ends in it."""
+    w = word.lower().rstrip("/")
+    return not w or any(p.endswith(w) for p in _cache_parent_spellings())
+
+
+def _reading_rules_out(word: str, bases: list[str] | None, name: str,
+                       sets_home: bool, literal: bool = False) -> bool:
+    """Whether one reading of the text before an ``agentavow`` segment is a plain path
+    that cannot be the cache folder's parent, and does not lead into AgentAvow's folder
+    under that name: resolved from its own start (`/`, `~`), or, for a relative one,
+    from every folder the command can be in (``bases``; None when that is unknown).
+    With ``literal`` the word is taken as the folder name it spells (`D=~/x`, `a,b`),
+    with nothing expanded; a `$` or backtick in it still leaves it unknown."""
+    if literal:
+        w = word if not sets_home and word and not re.search(r"[$`\\]", word) else None
+    else:
+        w = _plain_reading(word, sets_home)
+    if w is None or _completes_cache_parent(w) or len(w) > _MAX_PATH:
+        return False
+    if not literal:
+        w = os.path.expanduser(w)
+    if os.path.isabs(w):
+        return not _lands_on_own_files(w, name)
+    if not bases:
+        return False
+    return not any(_lands_on_own_files(os.path.join(b, w), name) for b in bases)
+
+
+# Text in a here-document body, or in a command, that changes the folder relative paths
+# start from, inside a program or a tool (os.chdir, cwd=, git -C, --work-tree, sudo -D).
+_CHDIR_TEXT = re.compile(
+    r"chdir|\bcd\b|pushd|popd|cwd|(?-i:(?<![\w-])-[A-Za-z]*C\b)|--(?:directory|work-?tree|"
+    r"git-dir|workdir|work-dir|working-dir|working-directory|prefix|root)\b|\bsudo\b|\bdoas\b"
+    r"|\bsu\b|\brunuser\b", re.IGNORECASE)
+_MAX_BASES = 32
+# Past this size, or this many here-documents, a command gets the older, stricter reading.
+_MAX_TRACKED = 50_000
+_MAX_TRACKED_HEREDOCS = 16
+
+
+def _heredocs_live(command: str) -> bool:
+    """Whether every `<<` the here-document pattern finds is one the shell reads as the
+    operator: not inside quotes, not after a backslash, not in a `#` comment, and with
+    its `<<WORD` line complete (no quote left open, no backslash at the end), so the
+    body starts on the next line. Also False for a `<<` the pattern does not take as a
+    here-document. Then no body can be trusted to be text."""
+    found = {m.start(): m for m in _HEREDOC_PARTS.finditer(command)}
+    if any(m.start() not in found for m in _HEREDOC_START.finditer(command)):
+        return False
+    quote, i, n, word_start = "", 0, len(command), True
+    while i < n:
+        m = found.get(i)
+        if m is not None:
+            if quote:
+                return False
+            if _line_left_open(m.group(1)):
+                return False
+            i, word_start = m.end(), True  # past the body and its closing word
+            continue
+        c = command[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            i += 1
+            continue
+        if c == "\\":
+            if i + 1 in found:
+                return False  # `\<<`: not the operator
+            i += 2
+            word_start = False
+            continue
+        if quote == '"':
+            quote = "" if c == '"' else quote
+            i += 1
+            continue
+        if c in "'\"":
+            if command[i - 1:i] == "$":
+                return False  # `$'...'` / `$"..."`: quoting this walk does not follow
+            quote, word_start = c, False
+            i += 1
+            continue
+        if c == "#" and word_start:
+            j = command.find("\n", i)
+            j = n if j < 0 else j
+            if any(i < k < j for k in found):
+                return False  # a `<<` in a comment
+            i = j
+            continue
+        word_start = c.isspace() or c in ";&|()<>"
+        i += 1
+    return not quote
+
+
+def _line_left_open(line: str) -> bool:
+    """Whether the rest of a `<<WORD` line leaves a quote open or ends in a backslash, so
+    the shell reads on into the next line as part of the command."""
+    quote, i = "", 0
+    while i < len(line):
+        c = line[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            if i + 1 >= len(line):
+                return True
+            i += 1
+        elif quote == '"':
+            quote = "" if c == '"' else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1].isspace()):
+            break
+        i += 1
+    return bool(quote)
+
+
+def _heredoc_spans(command: str) -> list[tuple[int, int, int, bool]] | None:
+    """Each here-document as (start of `<<`, end of its `<<WORD` line, end of the body
+    and closing word, whether the word was quoted so the body is not expanded). None
+    when the command is too big or holds too many to read quickly."""
+    if len(command) > _MAX_TRACKED or command.count("<<") > _MAX_TRACKED_HEREDOCS:
+        return None
+    if not _heredocs_live(command):
+        return None
+    out = []
+    for m in _HEREDOC_PARTS.finditer(command):
+        quoted = bool(m.group(2)) or "\\" in m.group(1).split(m.group(3))[0]
+        out.append((m.start(), m.end(1), m.end(), quoted))
+    return out
+
+
+def _bodies_blanked(command: str, spans: list) -> str:
+    """The command with each here-document body (and closing word) turned into spaces,
+    newlines kept, so offsets line up with ``command``."""
+    chars = list(command)
+    for _, body, end, _ in spans:
+        for i in range(body, end):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
+def _parts_with_offsets(text: str) -> list[tuple[str, int]] | None:
+    """:func:`_shell_parts`' top-level pieces with their offsets, or None when they do
+    not add up to ``text`` (then nothing here is trusted)."""
+    segs, _ = _shell_parts(text)
+    if "".join(segs) != text:
+        return None
+    out, at = [], 0
+    for seg in segs:
+        out.append((seg, at))
+        at += len(seg)
+    return out
+
+
+def _next_op(parts: list, k: int) -> str:
+    for seg, _ in parts[k + 1:]:
+        if seg in _SEPARATORS:
+            return seg
+        if seg.strip():
+            return ""
+    return ""
+
+
+def _is_print(seg: str) -> bool:
+    """An echo or printf that only prints (no substitution, no `printf -v`)."""
+    if not _PRINT_CMD.match(seg) or re.search(r"\$\(|`|[<>]\(", seg):
+        return False
+    return not (seg.lstrip().split(None, 1)[0] == "printf" and re.search(r"\s-\w*v", seg))
+
+
+def _tracked_bases(command: str, cwd: object) -> list[str] | None:
+    """Every folder a relative path in this command can start from: the working
+    directory and each literal `cd` / `pushd` target (relative ones joined to every
+    folder before). None when that is unknown: a `cd` to a variable, glob or `-`,
+    `popd`, a substitution, a shell, eval, source, xargs, a `-C` or `--directory`-style
+    option, sudo, a disguised command name, or a here-document body or command that
+    could change folder inside a program (os.chdir, cwd=). Text that echo or printf only
+    prints is skipped unless it names a folder change."""
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    start = os.path.expanduser(cwd)
+    if (not os.path.isabs(start) or _MAY_SET_HOME.search(command)
+            or re.search(r"\bcdpath\b", command, re.IGNORECASE)):
+        return None
+    spans = _heredoc_spans(command)
+    if spans is None or _quoted_spaces_masked(command) is None:
+        return None
+    if any(_CHDIR_TEXT.search(command[body:end]) for _, body, end, _ in spans):
+        return None
+    parts = _parts_with_offsets(_bodies_blanked(command, spans))
+    if parts is None:
+        return None
+    bases = [start]
+    for k, (seg, _) in enumerate(parts):
+        s = seg.strip()
+        if seg in _SEPARATORS or not s:
+            continue
+        if _is_print(s) and _next_op(parts, k) != "|":
+            if _CHDIR_TEXT.search(s):
+                return None
+            continue
+        if _HIDDEN_CD_OR_SHELL.search(s):
+            return None
+        s = s.lstrip("({ \t").rstrip(")} \t")
+        try:
+            words = shlex.split(s)
+        except ValueError:
+            return None
+        # Read as the shell reads it (`c'd'` is cd): the command's own name, after
+        # `VAR=x`, `command`, `if` and the like, must be spelled out.
+        while words and (re.match(r"^\w+=", words[0]) or words[0] in _LEAD_WORDS
+                         or words[0] in ("builtin", "command")):
+            words = words[1:]
+        if words and re.search(r"[$`\\]", words[0]):
+            return None
+        if _HIDDEN_CD_OR_SHELL.search(" ".join(words)):
+            return None
+        if not words or words[0] not in ("cd", "pushd"):
+            if _CHDIR_TEXT.search(s) or _CHDIR_TEXT.search(" ".join(words)):
+                return None
+            continue
+        args = [w for w in words[1:] if not (w.startswith("-") and len(w) > 1)]
+        if "-" in words[1:] or len(args) > 1:
+            return None
+        target = _plain_reading(args[0], False) if args else "~"
+        # A bare relative name can be looked up in CDPATH, which this hook can't see.
+        if target is None or not target.startswith(("/", "~", ".")):
+            return None
+        target = os.path.expanduser(target)
+        new = [target] if os.path.isabs(target) else [os.path.join(b, target) for b in bases]
+        # `cd ..` follows the path as written; the disk follows links: keep both.
+        bases = list(dict.fromkeys(bases + [os.path.normpath(n) for n in new]
+                                   + [os.path.realpath(n) for n in new]))
+        if len(bases) > _MAX_BASES:
+            return None
+    return list(dict.fromkeys(bases))
+
+
+# The plugin's slash commands (`/agentavow:link`) and other words that start with the
+# name, in text that is only printed or written to a file: an echo / printf, or a quoted
+# cat / tee here-document. They are left out only when every other part of the command
+# just moves between folders or reads and prints (cd, ls, cat, grep, ...) with no
+# variable, substitution, brace or group, so nothing in the command can turn the text
+# back into a path.
+_INERT_COMMANDS = {"cd", "pushd", "popd", "ls", "mkdir", "touch", "cat", "head", "tail",
+                   "wc", "grep", "date", "true", "false", "test", "[", "sleep", "pwd",
+                   "echo", "printf", ":", "tee"}
+_PROSE_PARENT = re.compile(r"^[\s(\[<\"'`*_-]*$")
+_TEXT_HEREDOC_CMD = re.compile(r"^\s*(?:cat|tee)\b")
+
+
+# Where printed text goes when it stays on the screen (or nowhere).
+_TERMINAL_TARGETS = {"1", "2", "-", "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
+
+
+def _writes_file(seg: str) -> bool:
+    """Whether an echo, printf, cat or tee sends what it prints to a file (a redirect to
+    anything but the screen or /dev/null, or a file named to tee)."""
+    for t in _REDIRECT_TARGET.findall(seg):
+        if re.sub(r"[\"'\\]", "", t).lstrip("&") not in _TERMINAL_TARGETS:
+            return True
+    words = re.sub(r"[\"'\\]", "", seg).split()
+    if words and words[0] == "tee":
+        args = [w for w in words[1:] if not w.startswith("-") and not re.match(r"^\d*[<>]", w)]
+        return any(w not in _TERMINAL_TARGETS for w in args)
+    return False
+
+
+def _text_goes_to_file(command: str) -> bool:
+    """Whether an echo, printf, cat or tee in the command writes to a file (see
+    :func:`_writes_file`). True when the command can't be split up."""
+    try:
+        spans = _heredoc_spans(command)
+        text = _bodies_blanked(command, spans) if spans is not None else command
+        segs, subs = _shell_parts(text)
+    except Exception:
+        return True
+    for seg in segs + subs:
+        if seg in _SEPARATORS:
+            continue
+        first = re.sub(r"[\"'\\]", "", seg).split(None, 1)
+        if first and first[0].rsplit("/", 1)[-1] in ("echo", "printf", "cat", "tee", "print"):
+            if _writes_file(seg):
+                return True
+    return False
+
+
+def _names_other_place(command: str, seg: _Segment, home_set: bool) -> bool:
+    """Whether the word before an ``/agentavow`` segment is a plain path from `/` or `~`
+    (`$HOME`) to a folder that exists now and is not the cache folder's parent, with no
+    AgentAvow folder in it that leads into ours (the iCloud folder)."""
+    start = seg.start(1)
+    while start > 0 and not command[start - 1].isspace():
+        start -= 1
+    word = re.sub(r"[\"'`\\]", "", command[start:seg.end(1)])
+    w = _plain_reading(word, home_set)
+    if w is None or not w.startswith(("/", "~")):
+        return False
+    try:
+        if not os.path.isdir(os.path.expanduser(w)):
+            return False
+    except Exception:
+        return False
+    name = command[seg.end() - len(_SEGMENT_NAME) + 1:seg.end()]
+    return _reading_rules_out(word, None, name, home_set)
+
+
+def _prose_names_hidden(command: str, cwd: object = None) -> str:
+    """``command`` with each ``/agentavow`` in printed text (see above) turned into
+    ``/_________`` (same length), or unchanged: one that starts a word or follows only
+    punctuation (`**/agentavow:link**`), and one under a plain folder that, read as the
+    word written, is not the cache folder's parent (`r/AgentAvow`, an iCloud path)."""
+    if "agentavow" not in command.translate(_ASCII_LOWER):
+        return command
+    spans = _heredoc_spans(command)
+    if spans is None or _quoted_spaces_masked(command) is None:
+        return command  # a quote, `$'...'` or `#` the word reading can't follow
+    blanked = _bodies_blanked(command, spans)
+    parts = _parts_with_offsets(blanked)
+    if parts is None:
+        return command
+    prose: list[tuple[int, int, bool]] = []  # (start, end, whether it goes to a file)
+    for k, (seg, at) in enumerate(parts):
+        s = seg.strip()
+        if seg in _SEPARATORS or not s:
+            continue
+        clean = re.sub(r"[\"'\\]", "", s)
+        first = clean.split(None, 1)[0]
+        if first not in _INERT_COMMANDS:
+            return command
+        if _is_print(s) and _next_op(parts, k) != "|":
+            # The printed words only: everything from the first `<` or `>` on (a redirect
+            # of any kind, `>&`, `&>`, `N>&`, and the words after it) is judged as usual.
+            cut = min([i for i in (seg.find("<"), seg.find(">")) if i >= 0] or [len(seg)])
+            to_file = _writes_file(seg)
+            for m in re.finditer(r"(?:(?<=\s)|^)[^\s<>&|]+", seg[:cut]):
+                prose.append((at + m.start(), at + m.end(), to_file))
+            continue
+        if re.search(r"[$`(){}]", clean):
+            return command
+        here = [sp for sp in spans if at <= sp[0] < at + len(seg)]
+        for _, body, end, quoted in here:
+            if not (_TEXT_HEREDOC_CMD.match(s) and _next_op(parts, k) != "|"):
+                return command
+            if not quoted and re.search(r"[$`\\]", command[body:end]):
+                return command
+            prose.append((body, end, _writes_file(seg)))
+    if not prose:
+        return command
+    out = list(command)
+    found = _segments(command)
+    if len(found) > _MAX_SEGMENTS:
+        return command
+    bases: list = []
+    home_set = bool(_MAY_SET_HOME.search(command))
+    for seg in found:
+        i = seg.end() - len(_SEGMENT_NAME)
+        where = [f for a, b, f in prose if a <= i < b]
+        if not where:
+            continue
+        parent = seg.group(1)
+        before = command[seg.start(1) - 1] if seg.start(1) else " "
+        word_start = not before.isalnum() and before not in "/._~$@+-"
+        after = command[seg.end():seg.end() + 2]
+        if where[0]:
+            # Text that goes to a file can be run later, from anywhere: only the slash
+            # command's shape (`/agentavow:link`, which is no folder) and a plain `/` or
+            # `~` path to a folder that is there now and is not the cache's parent.
+            slash_cmd = re.match(r":[A-Za-z]", after) and (
+                _PROSE_PARENT.match(parent) and word_start
+                or command[i - 1:i] in ("", ">", "(", "[", "{", " ", "\t", "\n"))
+            if not slash_cmd and not _names_other_place(command, seg, home_set):
+                continue
+        elif not (_PROSE_PARENT.match(parent) and word_start and not after.startswith("/")):
+            if _KEEP_PARENT.search(parent.lower()):
+                continue
+            if not bases:
+                bases.append(_tracked_bases(command, cwd))
+            start = seg.start(1)
+            while start > 0 and not command[start - 1].isspace():
+                start -= 1
+            word = re.sub(r"[\"'`\\]", "", command[start:seg.end(1)])
+            name = command[i + 1:seg.end()]
+            if not _reading_rules_out(word, bases[0], name, home_set):
+                continue
+        out[i + 1:seg.end()] = "_" * (len(_SEGMENT_NAME) - 1)
+    return "".join(out)
+
+
+_CODE_STOP = "()[]{},+="
+
+
+def _code_spans(command: str) -> list[tuple[int, int, list]]:
+    """Where the bodies of quoted here-documents fed straight to python, node, ruby or
+    perl (not a shell, not piped on, not written to a file) sit in the command with
+    quotes and backslashes dropped: program text, where `print('r/AgentAvow')` puts
+    `(` before a string and not into a path."""
+    spans = _heredoc_spans(command)
+    if not spans or _quoted_spaces_masked(command) is None:
+        return []
+    out = []
+    for m in _HEREDOC_PARTS.finditer(command):
+        start = command.rfind("\n", 0, m.start()) + 1
+        line = command[start:m.end(1)]
+        quoted = bool(m.group(2)) or "\\" in m.group(1).split(m.group(3))[0]
+        if not quoted or "|" in line[m.start() - start:] or ">" in line[m.start() - start:]:
+            continue
+        words = [w.rsplit("/", 1)[-1] for w in re.split(r"[\s;&|()]+", line) if w]
+        if any(re.match(r"^(?:sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|eval|source|\.|"
+                        r"exec|xargs)$", w) for w in words):
+            continue
+        if not any(re.match(r"^(?:python[\d.]*|node|nodejs|perl|ruby)$", w) for w in words):
+            continue
+        if _heredoc_written_then_run(command, m):
+            continue
+        a, b = m.end(1), m.end()
+        drop_a = len(re.findall(r"[\"'`\\]", command[:a]))
+        drop_b = drop_a + len(re.findall(r"[\"'`\\]", command[a:b]))
+        out.append((a - drop_a, b - drop_b, _string_literals(command, a, b, a - drop_a)))
+    return out
+
+
+def _string_literals(command: str, a: int, b: int, raw_at: int) -> list[tuple[int, int]]:
+    """The string literals ('...', "...", `...`) in ``command[a:b]``, as spans of their
+    text in the quote-stripped command (whose offset for ``a`` is ``raw_at``). A
+    backslash inside one escapes the next character."""
+    out, quote, start, r, i = [], "", 0, raw_at, a
+    while i < b:
+        c = command[i]
+        if c == "\\":  # the backslash is dropped; the character after it is kept
+            if i + 1 < b and command[i + 1] not in "\"'`\\":
+                r += 1
+            i += 2
+            continue
+        if c in "\"'`":
+            if not quote:
+                quote, start = c, r
+            elif c == quote:
+                out.append((start, r))
+                quote = ""
+            i += 1
+            continue
+        r += 1
+        i += 1
+    return out
+
+
 def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None = None,
-                          plain_cd: bool = False) -> str:
+                          plain_cd: bool = False, bases: object = None,
+                          code: list | None = None) -> str:
     """``text`` with each ``<parent>/agentavow`` segment blanked out when that parent is
     a plain folder whose real path is not the cache folder's parent (a checkout of this
     repo at ~/projects/AgentAvow, the plugin's install folder), so it counts neither as
     a path into AgentAvow's folder nor as a standalone name. Case is kept so the real
     path can be resolved. ``masked``, when given, is ``text`` as
     :func:`_quoted_spaces_masked` reads it (same length): a quoted absolute path with a
-    space in it ("/x/Mobile Documents/AgentAvow") is then judged as one word."""
+    space in it ("/x/Mobile Documents/AgentAvow") is then judged as one word.
+
+    ``bases``, when given, is a callable giving :func:`_tracked_bases` for the command
+    (each folder it can be in, or None): a segment the older reading keeps is still
+    blanked when every reading of its parent is a plain path that, from where it starts,
+    is not the cache folder's parent and does not lead into AgentAvow's folder. A segment
+    whose folder named AgentAvow is itself a link into AgentAvow's folder is kept."""
     if masked is not None and len(masked[0]) != len(text):
         masked = None
+    code = code if masked is not None and code else []
     if _MAKES_LINK.search(text):
         return text
     has_cd = bool(_CD_WORD.search(text.lower()))
     sets_home = bool(re.search(r"\bhome=", text, re.IGNORECASE))
+    may_set_home = sets_home or bool(_MAY_SET_HOME.search(text))
+    known: list = []
+
+    def where_from() -> list[str] | None:
+        if not known:
+            known.append(bases() if callable(bases) else None)
+        return known[0]
+
+    def ruled_out(readings: list[tuple[str, bool]], name: str) -> bool:
+        if masked is None or not callable(bases):
+            return False
+        return all(_reading_rules_out(r, where_from(), name, may_set_home, literal)
+                   for r, literal in readings)
+
+    def links_in(readings: list[tuple[str, bool]], name: str) -> bool:
+        """A reading that is a plain path whose `name` folder is a link into ours."""
+        places = (where_from() if callable(bases) else None) or (
+            [os.path.expanduser(cwd)] if isinstance(cwd, str) and cwd and not has_cd else [])
+        for r, literal in readings:
+            w = r if literal and not re.search(r"[$`\\]", r) else _plain_reading(r, sets_home)
+            if w is None:
+                continue
+            w = os.path.expanduser(w)
+            for p in ([w] if os.path.isabs(w) else [os.path.join(b, w) for b in places]):
+                try:
+                    real = os.path.realpath(os.path.join(p, name)).lower()
+                    own = os.path.realpath(_own_dir()).lower().rstrip(os.sep)
+                except Exception:
+                    return True
+                if real == own or real.startswith(own + os.sep):
+                    return True
+        return False
     # Where a relative path lands after a `cd` is known only for one literal `cd`, and
     # only when the word reading can be trusted (a quoted path is not cut in pieces).
     cd_dir = None
@@ -1249,21 +1925,68 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None 
 
     def blank(m: _Segment) -> str:
         parent = m.group(1)
+        # The last piece of the parent could finish the cache folder's name when a
+        # program glues strings together (`.cach` + `e/agentavow`).
+        if _completes_cache_parent(parent[max(parent.rfind(c) for c in _CODE_STOP) + 1:]):
+            return m.group(0)
+        lits = next((lt for a, b, lt in code if a <= m.start() < b), None)
+        in_code = lits is not None
+        if in_code:
+            # Program text: the parent counts as a folder only when it and the name sit
+            # in one string literal ('r/AgentAvow'), as one plain run of path text.
+            # A variable, `)`, `%s`, `{}` or a pathlib `/` outside the quotes: asked.
+            lit = next(((a, b) for a, b in lits if a < m.end(1) and m.end() <= b), None)
+            if lit is None:
+                return m.group(0)
+            piece = text[max(lit[0], m.start()):m.end(1)]
+            piece = piece[max(piece.rfind(" "), piece.rfind("\t")) + 1:]
+            if not piece or piece != parent and not parent.endswith(piece) or re.search(
+                    r"[%{}$#()\[\],+=\\:;<>|&*?!@`]", piece):
+                return m.group(0)
+            # A program can change folder or make a link first under a name the text
+            # doesn't show (getattr(os, 'ch' + 'dir')): a relative parent is asked about.
+            # Only a `/` or `~` path to a folder that is there now is judged on disk.
+            if not (piece == "~" or piece.startswith(("/", "~/"))):
+                return m.group(0)
+            try:
+                if not os.path.isdir(os.path.expanduser(piece)):
+                    return m.group(0)
+            except Exception:
+                return m.group(0)
+            parent = piece
         if _KEEP_PARENT.search(parent.lower()):
             return m.group(0)
         start = m.start(1)
         while start > 0 and not text[start - 1].isspace() and text[start - 1] not in _TOKEN_STOP:
             start -= 1
+        if in_code:
+            start = max(start, m.end(1) - len(parent))
         prefix = text[start:m.end(1)]
         qword = _masked_word(masked, m.end(1))
-        kept = could_be_cache_parent(prefix) or (
-            qword is not None and qword != prefix and could_be_cache_parent(qword))
-        if kept and not _quoted_word_rules_out(masked, m.end(1), cwd, sets_home):
-            return m.group(0)
         whole = m.start(1)
         while whole > 0 and not text[whole - 1].isspace():
             whole -= 1
-        if whole < start and _literally_cache_parent(text[whole:m.end(1)], cwd, sets_home):
+        name = m.group(0)[len(m.group(0)) - len(_SEGMENT_NAME) + 1:]
+        readings = [(prefix, False), (text[whole:m.end(1)], True)] + (
+            [(qword, False)] if qword is not None else [])
+        spaced = _masked_spaced_word(masked, m.end(1))
+        if spaced is not None:  # one shell word with a quoted or escaped space in it
+            readings = [(qword or "", False)] + ([(spaced, True)] if spaced != qword else [])
+        if masked is not None:  # a quoted `~` at the start is a folder named ~, not home
+            opens = masked[1]
+            readings = [("./" + r if r.startswith("~") and (
+                _masked_word_start(masked[0], m.end(1)) in opens
+                or (spaced is not None and m.end(1) - len(r) in opens)) else r, lit)
+                for r, lit in readings]
+        kept = could_be_cache_parent(prefix) or (
+            qword is not None and qword != prefix and could_be_cache_parent(qword))
+        if (kept and not _quoted_word_rules_out(masked, m.end(1), cwd, sets_home)
+                and not ruled_out(readings, name)):
+            return m.group(0)
+        if (whole < start and _literally_cache_parent(text[whole:m.end(1)], cwd, sets_home)
+                and not ruled_out(readings, name)):
+            return m.group(0)
+        if links_in(readings, name):
             return m.group(0)
         return parent + "/_"
     found = _segments(text)
@@ -1539,6 +2262,17 @@ def _links_or_copies_cache(command: str, cwd: object) -> bool:
 
 
 def _shell_names_own_files(command: str, cwd: object = None) -> bool:
+    """:func:`_read_shell_command`, failing safe: if reading the command breaks (a
+    RecursionError from thousands of nested `$(`, say), it is asked about whenever it
+    mentions the name, a cache folder or a glob that could stand for either."""
+    try:
+        return _read_shell_command(command, cwd)
+    except Exception:
+        raw = re.sub(r"[\"'`\\]", "", str(command)).lower()
+        return bool(re.search(r"agent|avow|cache|[*?\[]", raw))
+
+
+def _read_shell_command(command: str, cwd: object = None) -> bool:
     """Whether a shell command names AgentAvow's cache folder as a path or one of its
     files by name, in any of the spellings a person or a script would use: ~ / $HOME /
     ${HOME} / expanduser / XDG_CACHE_HOME, quotes or backslashes inside a word, `cd`
@@ -1548,6 +2282,13 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     where a folder sits (its parent, or the working directory for a relative `cd`),
     never what a checkout or worktree is called."""
     raw = re.sub(r"[\"'`\\]", "", command)
+    if _NAMED_FILE.search(raw.lower()):
+        return True
+    if _too_big_to_read(command):  # the name in a command too long to read in time
+        return True
+    if _cwd_place(cwd) == "" and isinstance(cwd, str) and cwd:
+        command = _prose_names_hidden(command, cwd)
+        raw = re.sub(r"[\"'`\\]", "", command)
     s = raw.lower()
     if _NAMED_FILE.search(s):
         return True
@@ -1559,9 +2300,23 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     if _links_or_copies_cache(command, cwd):
         return True
     plain_cd = _plain_single_cd(command)
+    known: list = []
+
+    def bases() -> list[str] | None:
+        if not known:
+            known.append(_tracked_bases(command, cwd))
+        return known[0]
+    # Text written to a file is read again when the file runs, with its quotes as code:
+    # then a quoted word is not judged as one folder name (the 0.1.64 reading).
     t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd,
-                              _masked_without_slugs(command), plain_cd).lower()
+                              _masked_without_slugs(command), plain_cd,
+                              None if _text_goes_to_file(command) else bases,
+                              _code_spans(command)).lower()
     if _PATH_PART.search(t):  # .../agentavow as a folder, however the rest is spelled
+        return True
+    if _relative_name_is_a_link_in(raw, command, bases, cwd):
+        return True
+    if _bare_name_after_cd_into_cache(command, cwd):
         return True
     if _CACHE_DIR.search(s):
         if _GLOB_AFTER_CACHE.search(s) or _ALLOW_IN_CACHE_PATH.search(s):
@@ -1582,19 +2337,21 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
         stripped = _strip_prose(command)
         prose_free = re.sub(r"[\"'`\\]", "", stripped)
         u = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", prose_free), cwd,
-                                  _masked_without_slugs(stripped), plain_cd).lower()
+                                  _masked_without_slugs(stripped), plain_cd, bases).lower()
         if _STANDALONE.search(u):
             return True
     return False
 
 
 _PRINT_CMD = re.compile(r"^\s*(?:builtin\s+|command\s+)?(?:echo|printf)\b")
-_REDIRECT_TARGET = re.compile(r"\d*>>?\|?\s*(\S+)")
+# An output redirect and its target: `>`, `>>`, `>|`, `>&`, `&>`, `&>>`, `<>`, with an fd
+# number before it or not. (`2>&1` gives the target `1`; keeping it is harmless.)
+_REDIRECT_TARGET = re.compile(r"(?:&|\d*)(?:<>|>>?)[|&]?\s*(\S+)")
 
 
 # A here-document in parts: the `<<WORD` and the rest of its line, then the body.
 _HEREDOC_PARTS = re.compile(
-    r"(<<-?[ \t]*\\?(['\"]?)(\w+)\2[^\n]*)\n.*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
+    r"(<<-?[ \t]*\\?(['\"]?)(\w+)\2[^\n]*)\n(?:.*?\n)??[ \t]*\3[ \t]*(?=\n|$)", re.S)
 # Shells and interpreters: a here-document fed to one is a script, not text.
 _INTERPRETER = re.compile(r"^(?:sh|bash|zsh|dash|ksh|mksh|fish|python[\d.]*|node|nodejs|"
                           r"perl|ruby)$")
@@ -1958,7 +2715,10 @@ def _runs_written(written: set[str], command: str) -> bool:
 
 
 def _bodies_dropped(command: str) -> str:
-    """The command with every here-document body removed (the `<<WORD` lines stay)."""
+    """The command with every here-document body removed (the `<<WORD` lines stay). When
+    a `<<` is not one the shell reads as the operator, nothing is removed."""
+    if not _heredocs_live(command):
+        return command
     return _HEREDOC_PARTS.sub(lambda m: m.group(1) + " ", command)
 
 
@@ -1985,7 +2745,10 @@ def _drop_text_heredocs(command: str) -> str:
     """The command without the bodies of here-documents that are only text (fed to `cat`,
     `tee` and the like). A body fed to a shell or an interpreter, or written to a file
     that the same command then runs, is a script and stays; the `<<WORD` line, with its
-    redirects and pipes, always stays."""
+    redirects and pipes, always stays. When a `<<` is not one the shell reads as the
+    operator, nothing is removed."""
+    if not _heredocs_live(command):
+        return command
     return _HEREDOC_PARTS.sub(
         lambda m: m.group(0) if (_heredoc_feeds_interpreter(command, m)
                                  or _heredoc_written_then_run(command, m))
@@ -2063,23 +2826,43 @@ def _strip_prose(command: str) -> str:
     segs, _ = _shell_parts(_drop_text_heredocs(command))
     tmp = None
     cwd, stack = None, []
-    out = []
+    # First pass: each echo / printf, its substitutions and the files it prints into.
+    printed: list[tuple[list[str], list[str], set[str]] | None] = []
     for seg in segs:
         here, cwd = cwd, _cwd_step(seg, cwd, stack)
-        if _PRINT_CMD.match(seg):
-            _, subs = _shell_parts(seg)
-            bare = seg
-            for sub in subs:
-                bare = bare.replace(sub, " ")
-            targets = [m.group(1) for m in _REDIRECT_TARGET.finditer(bare)]
-            if targets:
-                tmp = _tmpdir_is_tmp(_bodies_dropped(command)) if tmp is None else tmp
-                if _runs_written({_where(t, here, tmp) for t in targets}, command):
-                    out.append(seg)  # printed into a file this command runs: a script
-                    continue
+        if not _PRINT_CMD.match(seg):
+            printed.append(None)
+            continue
+        _, subs = _shell_parts(seg)
+        bare = seg
+        for sub in subs:
+            bare = bare.replace(sub, " ")
+        targets = [m.group(1) for m in _REDIRECT_TARGET.finditer(bare)]
+        if targets:
+            tmp = _tmpdir_is_tmp(_bodies_dropped(command)) if tmp is None else tmp
+        printed.append((targets, subs, {_where(t, here, tmp) for t in targets}))
+    # Whether a printed file is run is asked once for all of them together, so a long
+    # command costs one reading, not one per echo. Only when one is run are they asked
+    # about one by one; past _MAX_SCRIPT_CHECKS of them, every one is kept as a script
+    # (kept text is still judged, so that only asks more).
+    every = set().union(*(p[2] for p in printed if p))
+    some_run = bool(every) and _runs_written(every, command)
+    one_by_one = some_run and sum(1 for p in printed if p and p[2]) <= _MAX_SCRIPT_CHECKS
+    out = []
+    for seg, p in zip(segs, printed):
+        if p is not None:
+            targets, subs, written = p
+            if written and some_run and (not one_by_one or _runs_written(written, command)):
+                out.append(seg)  # printed into a file this command runs: a script
+                continue
             seg = " ".join(targets + [_strip_prose(sub) for sub in subs])
         out.append(seg)
     return " ".join(out)
+
+
+# When a printed file is run, at most this many echo / printf with a redirect are checked
+# one by one; past it each is kept as a script.
+_MAX_SCRIPT_CHECKS = 32
 
 
 def _name_as_piece(command: str, t: str) -> bool:
@@ -2111,8 +2894,12 @@ def _glob_matches_own_file(s: str) -> bool:
     folder's file names: `allow*`, `a*d-s*`, `sc*`. A part longer than any file name
     counts as a match, so the person is asked rather than the check running long."""
     for last in _glob_parts(s):
-        if len(last) > _MAX_NAME or (
-                last and any(fnmatch.fnmatchcase(n, last) for n in _OWN_FILE_NAMES)):
+        if len(last) > _MAX_NAME:
+            return True
+        try:
+            if last and any(fnmatch.fnmatchcase(n, last) for n in _OWN_FILE_NAMES):
+                return True
+        except re.error:  # a pattern Python can't read (`[:-1]`): the shell might
             return True
     return False
 
