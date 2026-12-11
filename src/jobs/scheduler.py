@@ -167,6 +167,20 @@ async def _scheduler_loop(interval: int = SCHEDULER_INTERVAL) -> None:
         except Exception:
             logger.exception("Daily admin metrics failed")
 
+        # Job 2c: Reddit ad spend (last 7 days from the Reddit Ads API into ad_spend).
+        # A no-op until the REDDIT_ADS_* settings are set; failures are logged inside.
+        try:
+            from src.jobs.reddit_ads_spend import configured as _reddit_ads_on
+
+            if _reddit_ads_on():
+                async with async_session() as session:
+                    from src.jobs.reddit_ads_spend import run_reddit_ads_sync
+
+                    await run_reddit_ads_sync(session)
+                    await session.commit()
+        except Exception:
+            logger.exception("Reddit ad spend sync failed")
+
         # Job 3: External reputation sync (linked accounts)
         try:
             async with async_session() as session:
