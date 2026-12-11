@@ -2034,18 +2034,22 @@ def test_a_redirect_target_after_printed_text_still_asks(linked_home, cmd):
 
 
 @pytest.mark.parametrize("body", [
-    "from pathlib import Path\np = Path.home() / ('.c' + 'ache')\nprint((p / 'AgentAvow/f').read_text())",
-    "from pathlib import Path\np = Path.home() / ('.c' + 'ache')\n(p / 'agentavow/f').write_text('x')",
+    "from pathlib import Path\np=Path.home()/('.c'+'ache')\nprint((p/'AgentAvow/f').read_text())",
+    "from pathlib import Path\np=Path.home()/('.c'+'ache')\n(p/'agentavow/f').write_text('x')",
+    "from pathlib import Path\np=Path.home()/'.cache'\n(p/'agentavow/f').write_text('x')",
     "import os\np = os.path.expanduser('~/.c' + 'ache')\nprint(open('%s/AgentAvow/f' % p).read())",
+    "import os\np = os.path.expanduser('~/.c' + 'ache')\nprint(open('%s/agentavow/f'%p).read())",
     "p = '{}/agentavow/f'.format(h)",
     "p = f'{h}/agentavow/f'",
     "p = h + '/agentavow/f'",
     "p = os.path.join(x, 'q/../agentavow')",
 ])
 def test_program_text_counts_a_folder_only_inside_one_string(named_home, body):
+    # Run from a folder with no link in it, so a case-insensitive disk (macOS) and a
+    # case-sensitive one (CI) read the command the same way.
     mod, home = named_home
     cmd = f"python3 - <<'EOF'\n{body}\nEOF"
-    assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+    assert mod._shell_names_own_files(cmd, str(home / "scratch")), cmd
 
 
 @pytest.mark.parametrize("body", [
