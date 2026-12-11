@@ -57,6 +57,7 @@ from agentavow_gates.core import (
     GateDecision,
     ToolGate,
     ToolGateBlockedError,
+    display_server,
 )
 
 logger = logging.getLogger(__name__)
@@ -158,7 +159,7 @@ class AgentAvowToolGate:
             "error": decision.reason,
             "agentavow": {
                 "outcome": decision.outcome,
-                "server": decision.server,
+                "server": display_server(decision.server) if decision.server else None,
                 "score": g.score if g else None,
                 "tier": g.tier if g else None,
                 "report_url": g.report_url if g else None,

@@ -13,6 +13,11 @@ look up the server's signed answer on AgentAvow's free public API and decide:
   blocking finding, a definition that drifted since the scan (the rug-pull), a
   tool the scan never saw, or, when ``fail_closed`` is on (the default), an
   AgentAvow API that could not answer.
+* A response with no answer (no ``decision``) fails whenever ``fail_on`` is not
+  ``"none"`` (outcome ``no_decision``, with a warning): the gate never guesses one.
+* An MCP endpoint the gate cannot read safely (a backslash, a malformed port or IPv6
+  host) is never sent and always fails (outcome ``bad_endpoint``), whatever
+  ``fail_closed`` says; ``on_fail`` still decides what the fail does.
 
 Every message leads with the tool's answer ("Safe to connect", "Review before you
 connect" or "Do not connect") and its one reason, read from the API's
@@ -27,9 +32,10 @@ What leaves the machine: one HTTPS GET per server (cached for ``cache_ttl``) to
 coordinate. An MCP endpoint is reduced to scheme, host and path first: a
 ``user:pass@``, the query string and the fragment are never sent, and an endpoint
 whose path looks like a key is not sent at all (the gate treats it as an API
-error, so ``fail_closed`` decides). Headers that look like credentials are never
-sent to AgentAvow. For the drift check the gate may also call the MCP server's own
-``tools/list``; ``server_headers`` go only to that server.
+error, so ``fail_closed`` decides). An endpoint the gate cannot read safely is not
+sent either, and the call is refused. No caller-supplied header is sent to AgentAvow:
+only the gate's own User-Agent and Accept. For the drift check the gate may also call
+the MCP server's own ``tools/list``; ``server_headers`` go only to that server.
 
 The only dependency is ``httpx``. The per-tool digest is derived exactly as the
 attestation signs it (``docs/standards/tool-manifest-digest-vectors-v1`` in the
@@ -240,47 +246,83 @@ class CredentialedURLError(ValueError):
     """An MCP endpoint whose path looks like a key: the gate will not send it."""
 
 
+class UnparseableURLError(ValueError):
+    """An MCP endpoint the gate cannot read safely (a malformed port or IPv6 host, a
+    backslash, no host). It is never sent, and the gate refuses the call."""
+
+
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+# Well-known key shapes: Stripe / OpenAI / Anthropic style sk- and sk_, Slack xox?-,
+# GitHub ghp_ / gho_ / ghs_ / ghu_ / ghr_ / github_pat_, AWS access key ids.
+_PREFIXED_KEY_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:sk[-_]|xox[abpr]-|gh[posur]_|github_pat_)[A-Za-z0-9_-]{8,}"
+    r"|AKIA[0-9A-Z]{12,}")
+_JOINED_RUN_RE = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+")
+
+
+def _looks_like_key(segment: str) -> bool:
+    """A path segment that reads as a credential rather than a name."""
+    if _UUID_RE.search(segment) or _PREFIXED_KEY_RE.search(segment):
+        return True
+    for run in re.split(r"[-_.~]", segment):
+        if len(run) >= 32 and run.isalnum():
+            return True
+        if len(run) >= 16 and re.search(r"[A-Za-z]", run) and len(re.findall(r"\d", run)) >= 3:
+            return True
+    # a long key split by - or _ (abcd12-ef34gh-...): judge the joined run
+    for m in _JOINED_RUN_RE.finditer(segment):
+        joined = re.sub(r"[-_]", "", m.group(0))
+        if (len(joined) >= 24 and len(re.findall(r"\d", joined)) >= 6
+                and len(re.findall(r"[A-Za-z]", joined)) >= 6):
+            return True
+    return False
 
 
 def public_endpoint(url: str) -> str:
     """The form of an MCP endpoint that is safe to send to AgentAvow: scheme,
-    lowercased host[:port] and path.
+    lowercased host[:port] (an IPv6 host in brackets) and path.
 
-    A ``user:pass@``, the query string and the fragment are dropped (they are not part
-    of which server it is, and AgentAvow drops them too). A path segment that looks
-    like a key (a UUID, a 32+ character alphanumeric run, or a 16+ character run mixing
-    letters with three or more digits) cannot be dropped without changing the server,
-    so :class:`CredentialedURLError` is raised and nothing is sent. Same rule the
-    AgentAvow API applies.
+    A ``user:pass@``, the query string, the fragment and any ``;params`` on the path
+    are dropped (they are not part of which server it is). A path segment that looks
+    like a key (a UUID; a prefixed key such as ``sk-``, ``sk_``, ``xoxb-``, ``ghp_``,
+    ``github_pat_`` or ``AKIA``; a 32+ character alphanumeric run; a 16+ character run
+    mixing letters with three or more digits; or a long run of letters and digits joined
+    by ``-`` or ``_``) cannot be dropped without changing the server, so
+    :class:`CredentialedURLError` is raised and nothing is sent. A URL that cannot be
+    read safely (a backslash, a malformed port or IPv6 host, no host) raises
+    :class:`UnparseableURLError`.
     """
-    p = urllib.parse.urlsplit(url)
-    host = (p.hostname or "").lower()
-    if p.port:
-        host = f"{host}:{p.port}"
-    path = p.path or ""
+    if "\\" in url:
+        raise UnparseableURLError("endpoint contains a backslash; not sent")
+    try:
+        p = urllib.parse.urlsplit(url)
+        hostname = p.hostname
+        port = p.port
+    except ValueError:
+        raise UnparseableURLError("endpoint is not a readable URL; not sent") from None
+    if not hostname:
+        raise UnparseableURLError("endpoint has no host; not sent")
+    host = hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    if port:
+        host = f"{host}:{port}"
+    path = (p.path or "").split(";", 1)[0]
     for segment in urllib.parse.unquote(path).split("/"):
-        if _UUID_RE.search(segment):
+        if _looks_like_key(segment):
             raise CredentialedURLError("endpoint path looks like a credential; not sent")
-        for run in re.split(r"[-_.~]", segment):
-            if len(run) >= 32 and run.isalnum():
-                raise CredentialedURLError("endpoint path looks like a credential; not sent")
-            if len(run) >= 16 and re.search(r"[A-Za-z]", run) and len(
-                    re.findall(r"\d", run)) >= 3:
-                raise CredentialedURLError("endpoint path looks like a credential; not sent")
     return urllib.parse.urlunsplit((p.scheme.lower(), host, path, "", ""))
 
 
-_SECRET_HEADER_RE = re.compile(r"auth|cookie|token|secret|key|session|password|signature",
-                               re.I)
+# The only headers sent to AgentAvow. The public API needs no caller headers, so
+# nothing a caller passes is forwarded: no credential can leak that way.
+_API_HEADER_ALLOWLIST = ("user-agent", "accept")
 
 
 def safe_api_headers(headers: dict[str, str] | None) -> dict[str, str]:
-    """``headers`` minus anything that looks like a credential. AgentAvow's public API
-    needs none, so none is ever sent to it."""
+    """The allowlisted subset of ``headers`` (User-Agent and Accept only)."""
     return {k: v for k, v in (headers or {}).items()
-            if not _SECRET_HEADER_RE.search(str(k))}
-
+            if str(k).lower() in _API_HEADER_ALLOWLIST}
 
 
 def parse_coordinate(server: str) -> tuple[str, str]:
@@ -305,7 +347,8 @@ def parse_coordinate(server: str) -> tuple[str, str]:
             return surface, s[len(surface) + 1:].strip()
     if s.count("/") == 1 and ":" not in s:
         return "github", s.strip("/")
-    raise ValueError(f"unrecognized server coordinate: {server!r}")
+    raise ValueError("unrecognized server coordinate (expected an https:// MCP URL, "
+                     "owner/repo, or <registry>:<name>)")
 
 
 def grade_url(base_url: str, server: str) -> str:
@@ -335,19 +378,27 @@ def report_url(server: str) -> str:
 
 
 def display_server(server: str) -> str:
-    """``server`` as it may be shown to a model or a log: an MCP endpoint in its
-    :func:`public_endpoint` form, or a placeholder when its path looks like a key."""
+    """``server`` as it may be shown to a model, a log or a payload: an MCP endpoint in
+    its :func:`public_endpoint` form, ``https://<host>/… (path withheld)`` when its path
+    looks like a key, or "an MCP server" when it cannot be read safely. Never raises."""
     try:
         kind, target = parse_coordinate(server)
     except ValueError:
-        return server
+        return "an unrecognized server"
     if kind != "mcp":
         return server
     try:
         return public_endpoint(target)
     except CredentialedURLError:
-        host = (urllib.parse.urlsplit(target).hostname or "").lower()
+        try:
+            host = (urllib.parse.urlsplit(target).hostname or "").lower()
+        except ValueError:
+            host = ""
+        if ":" in host:
+            host = f"[{host}]"
         return f"https://{host}/… (path withheld)" if host else "an MCP server"
+    except ValueError:
+        return "an MCP server"
 
 
 def is_mcp(server: str) -> bool:
@@ -411,6 +462,8 @@ class Grade:
     jws: str | None = None
     fetched_at: float = 0.0
     error: str | None = None  # set when AgentAvow could not answer
+    # The endpoint could not be read safely, so it was never sent: always a fail.
+    bad_endpoint: bool = False
     # The three-phrase decision: safe | review | do_not_connect (+ reason, final).
     decision: str = ""
     decision_reason: str = ""
@@ -458,7 +511,8 @@ class GateDecision:
     """The gate's verdict for one tool call."""
 
     allow: bool
-    # allow | low_score | finding | decision | drift | unknown_tool | api_error | unmapped
+    # allow | low_score | finding | decision | no_decision | drift | unknown_tool
+    # | api_error | bad_endpoint | unmapped
     outcome: str
     reason: str
     tool_name: str
@@ -477,11 +531,14 @@ class GateDecision:
         return self.grade.decision if self.grade is not None else ""
 
     def as_dict(self) -> dict:
+        """JSON-ready, with every server named by :func:`display_server` (this feeds
+        confirmation and interrupt payloads, which can reach the model)."""
         d = asdict(self)
         d["decision"] = self.decision
+        d["server"] = display_server(self.server) if self.server else self.server
         if self.grade is not None:
             d["grade"] = {
-                "server": self.grade.server, "score": self.grade.score,
+                "server": display_server(self.grade.server), "score": self.grade.score,
                 "tier": self.grade.tier, "critical": self.grade.critical,
                 "high": self.grade.high, "report_url": self.grade.report_url,
                 "error": self.grade.error, "decision": self.grade.decision,
@@ -568,6 +625,12 @@ def evaluate(
     a credential, since an adapter hands the reason to the model."""
     report = grade.report_url or report_url(server)
     label = display_server(server)
+    if grade.bad_endpoint:
+        return GateDecision(
+            False, "bad_endpoint",
+            f"AgentAvow blocked '{tool_name}' on {label}: the server's URL could not be read "
+            f"safely ({grade.error}), so it was not checked. Not run.",
+            tool_name, server, grade)
     if grade.error:
         reason = (f"AgentAvow could not grade {label} ({grade.error}); "
                   f"'{tool_name}' was {'not run' if fail_closed else 'run unchecked'}. "
@@ -592,6 +655,13 @@ def evaluate(
             tool_name, server, grade)
     failing = {"review": ("review", "do_not_connect"),
                "do_not_connect": ("do_not_connect",)}.get(fail_on, ())
+    if failing and grade.decision not in DECISION_PHRASES:
+        reason = (f"AgentAvow blocked '{tool_name}' on {label}: the response carried no "
+                  f"answer (decision), so the gate cannot apply fail_on={fail_on!r} "
+                  f"({_score_text(grade)}). Not run. Report: {report}")
+        d = GateDecision(False, "no_decision", reason, tool_name, server, grade)
+        d.warnings.append(reason)
+        return d
     if grade.decision in failing:
         return GateDecision(
             False, "decision",
@@ -818,7 +888,9 @@ class TrustGateClient:
         try:
             url = grade_url(self.base_url, server)
         except ValueError as e:
-            return self._store_grade(server, Grade(server=server, error=str(e)))
+            return self._store_grade(server, Grade(
+                server=server, report_url=report_url(server), error=str(e),
+                bad_endpoint=isinstance(e, UnparseableURLError)))
         try:
             with httpx.Client(**self._client_kwargs()) as client:
                 resp = self._get(client, url)
@@ -836,7 +908,9 @@ class TrustGateClient:
         try:
             url = grade_url(self.base_url, server)
         except ValueError as e:
-            return self._store_grade(server, Grade(server=server, error=str(e)))
+            return self._store_grade(server, Grade(
+                server=server, report_url=report_url(server), error=str(e),
+                bad_endpoint=isinstance(e, UnparseableURLError)))
         try:
             async with httpx.AsyncClient(**self._client_kwargs()) as client:
                 resp = await self._aget(client, url)
@@ -1160,7 +1234,8 @@ class ToolGate:
 __all__ = [
     "CredentialedURLError", "DECISION_PHRASES", "DEFAULT_BASE_URL", "DEFAULT_BLOCK_ON",
     "DEFAULT_CACHE_TTL", "DEFAULT_FAIL_ON", "DEFAULT_MIN_SCORE", "DEFAULT_TIMEOUT",
-    "GateDecision", "Grade", "public_endpoint", "safe_api_headers",
+    "GateDecision", "Grade", "UnparseableURLError", "display_server", "public_endpoint",
+    "safe_api_headers",
     "ToolGate", "ToolGateBlockedError", "TrustGateClient", "UnhashableError", "evaluate",
     "grade_url", "jcs", "parse_coordinate", "report_url", "served_tool_digest",
     "UNBOUND_DIGEST", "served_tool_key", "tool_digest", "tool_key",

@@ -49,7 +49,7 @@ gate = AgentAvowGate(
 agent = create_agent(model, tools=mcp_tools, middleware=[gate])
 ```
 
-A blocked call comes back to the model as a `ToolMessage` that says why; nothing raises.
+A refused call comes back to the model as a `ToolMessage` that says why; nothing raises.
 A LangChain tool doesn't carry its server's URL, so map it by tool name (`tool_to_server`),
 by server name (`servers`, matched to `MCPAdapter`'s server name or a `<server>_` tool-name
 prefix) or with a `resolve_server` callable. `on_fail="confirm"` pauses the graph with a
@@ -71,7 +71,7 @@ agent = LlmAgent(
 
 For an `McpToolset` over HTTP no mapping is needed: the URL comes off the tool's connection
 and the drift check uses the exact definition ADK was served. A stdio server needs a
-coordinate: `tool_to_server={"tool": "npm:@scope/server"}`. A block returns `{"error": ...}`
+coordinate: `tool_to_server={"tool": "npm:@scope/server"}`. A refusal returns `{"error": ...}`
 as the tool result. `on_fail="confirm"` uses ADK's own tool-confirmation flow.
 
 ## Claude Agent SDK
@@ -172,6 +172,10 @@ Every adapter takes the same options (the LiteLLM guardrail takes them as `litel
 | `timeout` | `10` | Seconds per lookup. |
 | `base_url` | `https://agentavow.com/api/v1` | The public API. |
 
+**A response with no answer fails.** If AgentAvow's response carries no `decision`, the
+gate doesn't guess one: the call is refused (outcome `no_decision`) and a warning is
+reported, unless `fail_on="none"`.
+
 **The default is fail-closed.** If you'd rather your agent keep working when AgentAvow is
 unreachable, pass `fail_closed=False` and handle the warning (`on_warn=`).
 
@@ -180,12 +184,16 @@ unreachable, pass `fail_closed=False` and handle the warning (`on_warn=`).
 - One HTTPS GET per server per `cache_ttl` to `https://agentavow.com/api/v1/public/scan/...`
   with the server's public coordinate. No account, no key, no tool arguments, no prompts.
 - An MCP endpoint is cut to scheme, host and path before it is sent. A `user:pass@`, the
-  query string and the fragment are dropped. If the path itself looks like a key (a UUID,
-  or a long run of letters and digits), the gate sends nothing and treats the server as
-  unanswered, so `fail_closed` decides.
-- Reasons handed to the model name the server in that same cut-down form.
-- Headers whose names look like credentials (`Authorization`, `Cookie`, anything with
-  `token`, `key`, `secret`, `session` ...) are never sent to AgentAvow.
+  query string, the fragment and any `;params` on the path are dropped.
+- If the path itself looks like a key, the gate sends nothing and treats the server as
+  unanswered, so `fail_closed` decides. Key-like means a UUID, a prefixed key (`sk-`, `sk_`,
+  `xoxb-` and the other Slack prefixes, `ghp_`, `github_pat_`, `AKIA`), or a long run of
+  letters and digits, including one split up by `-` or `_`.
+- A URL the gate can't read safely (a backslash, a malformed port or IPv6 host, no host)
+  is never sent, and the call is always refused, whatever `fail_closed` says.
+- Reasons, confirmation payloads, LangGraph interrupts and `GateDecision.as_dict()` name
+  the server in that same cut-down form.
+- No header you pass is sent to AgentAvow: only the gate's own `User-Agent` and `Accept`.
 - For the drift check the gate may call the MCP server's own `tools/list`, with your
   `server_headers` for that server only. Redirects are not followed there, and are followed
   to `https://` only on AgentAvow lookups.

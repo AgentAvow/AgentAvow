@@ -248,7 +248,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install the package (no server code), with LangChain and the Claude Agent SDK
-        run: pip install -e ".[test,langchain,claude-agent-sdk]" ruff build
+        run: pip install -c ci-constraints.txt -e ".[test,langchain,claude-agent-sdk]" ruff build
 
       - name: Lint
         run: ruff check .
@@ -258,6 +258,14 @@ jobs:
 
       - name: Build the wheel and sdist
         run: python -m build
+
+      - name: Tests against the built wheel, in a fresh venv
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          WHEEL=$(ls dist/*.whl)
+          "$RUNNER_TEMP/wheel-venv/bin/pip" install -c ci-constraints.txt "${WHEEL}[test,langchain,claude-agent-sdk]"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -c "import agentavow_gates as g, sys; assert 'site-packages' in g.__file__, g.__file__; print(g.__file__)"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pytest -q -p no:cacheprovider tests
 
   opa-policy:
     name: OPA policy tests

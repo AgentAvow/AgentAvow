@@ -51,6 +51,7 @@ from agentavow_gates.core import (
     DEFAULT_MIN_SCORE,
     DEFAULT_TIMEOUT,
     GateDecision,
+    Grade,
     ToolGate,
     ToolGateBlockedError,
     display_server,
@@ -173,7 +174,15 @@ class AgentAvowClaudeGate:
                     self.gate.on_warn(f"AgentAvow: MCP server '{name}' has no https URL and "
                                       "no coordinate (servers={...}); not gated.")
                 continue
-            self.register(name, coord)
+            try:
+                self.register(name, coord)
+            except ValueError:  # an unusable URL: refuse the server, never raise
+                d = evaluate(f"server {name}", coord, Grade(
+                    server=coord, error="unrecognized server URL", bad_endpoint=True))
+                self.server_decisions[name] = d
+                if self._action(d) != "block":
+                    allowed[name] = config
+                continue
             headers = config.get("headers") if isinstance(config, dict) else None
             if isinstance(headers, dict) and headers:
                 self.gate.server_headers.setdefault(coord, headers)

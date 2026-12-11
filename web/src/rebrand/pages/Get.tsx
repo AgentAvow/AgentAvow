@@ -62,7 +62,8 @@ const GROUPS: { title: string; sub: string; items: Item[] }[] = [
     sub: 'Check each tool before the call, from your own code.',
     items: [
       { name: 'npm gates', text: <>{code('npm install agentavow-trust')}. Gates for the Vercel AI SDK, Flue, Claude Agent SDK and OpenAI Agents SDK check each tool before the call.</>, actions: [{ kind: 'link', label: 'Gate docs →', href: '/rebrand/docs/gate-on-the-grade' }, { kind: 'link', label: 'npm ↗', href: 'https://www.npmjs.com/package/agentavow-trust' }] },
-      { name: 'PyPI', text: <>{code('pip install agentavow-trust')}. The AgentAvow MCP server for Python setups. The Python gates (LangChain, Google ADK, Claude Agent SDK, OpenAI Agents SDK, LiteLLM) are a separate MIT package, agentavow-gates.</>, actions: [{ kind: 'link', label: 'PyPI ↗', href: 'https://pypi.org/project/agentavow-trust/' }] },
+      { name: 'Python gates', text: <>{code('pip install agentavow-gates')}, or install from a checkout: {code('pip install ./sdk/python-gates')}. Gates for LangChain, Google ADK, the Claude Agent SDK, the OpenAI Agents SDK and LiteLLM check each tool before the call. MIT.</>, actions: [{ kind: 'link', label: 'Gate docs →', href: '/rebrand/docs/gate-on-the-grade' }, { kind: 'link', label: 'PyPI ↗', href: 'https://pypi.org/project/agentavow-gates/' }] },
+      { name: 'PyPI', text: <>{code('pip install agentavow-trust')}. The AgentAvow MCP server for Python setups.</>, actions: [{ kind: 'link', label: 'PyPI ↗', href: 'https://pypi.org/project/agentavow-trust/' }] },
     ],
   },
   {

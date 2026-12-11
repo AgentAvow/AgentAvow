@@ -91,7 +91,7 @@ VITE_CUTOVER=true PRERENDER_STRICT=1 npm run prerender
 `PRERENDER_STRICT=1` makes CI fail when a public page stops rendering (on the host
 it only warns). ci.yml does not run eslint on `web/`; keep `npm run lint` clean anyway.
 
-Other CI jobs: `sdk/js` (`npm ci && npm test`, Node 22), `sdk/python-gates` (`pip install -e ".[test]" && pytest`, Python 3.10 and 3.12), `demos/rugpull`, OPA policy
+Other CI jobs: `sdk/js` (`npm ci && npm test`, Node 22), `sdk/python-gates` (Python 3.10 and 3.12: `pip install -c ci-constraints.txt -e ".[test,langchain,claude-agent-sdk]"`, `ruff check .`, `pytest`, `python -m build`, then the tests again against the built wheel in a fresh venv), `demos/rugpull`, OPA policy
 tests, Bitbucket/Azure template runs against the scanner image, and a non-blocking
 `pip-audit` / `npm audit`. On pushes to main only, CI builds the Docker images and
 publishes `ghcr.io/agentavow/scanner`.

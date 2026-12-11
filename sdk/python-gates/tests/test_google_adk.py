@@ -40,6 +40,8 @@ def grade_json(score: int = 92, *, critical: int = 0, high: int = 0,
         "findings": {"critical": critical, "high": high, "medium": 0,
                      "total": critical + high, "items": items or []},
         "tool_digests": signed_map(TOOL, OTHER) if tool_digests is None else tool_digests,
+        # The live API always answers ``decision``; the fixture answers it as the API would.
+        "decision": "do_not_connect" if critical else "review" if high or score < 51 else "safe",
         "jws": "eyJ.eyJ.sig",
     }
 

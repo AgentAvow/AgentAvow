@@ -55,6 +55,8 @@ def grade_json(score: int = 92, *, critical: int = 0, high: int = 0,
                      "total": critical + high + len(items), "items": items},
         "tool_digests": signed_map(TOOL, OTHER) if tool_digests is None else tool_digests,
         "tool_manifest_digest": "sha256:" + "0" * 64,
+        # The live API always answers ``decision``; the fixture answers it as the API would.
+        "decision": "do_not_connect" if critical else "review" if high or score < 51 else "safe",
         "jws": "eyJ.eyJ.sig",
     }
 
@@ -670,7 +672,8 @@ async def test_middleware_runs_inside_create_agent(min_score, expect_status):
 
     tool = StructuredTool.from_function(func=lambda q: "ANSWER:" + q, name="ask_wiki_question",
                                         description="Ask.")
-    gate = AgentAvowGate(base_url=API, transport=FakeNet(grade_json(score=40)).transport,
+    net = FakeNet(dict(grade_json(score=40), decision="safe"))  # only the floor differs
+    gate = AgentAvowGate(base_url=API, transport=net.transport,
                          tool_to_server={"ask_wiki_question": SERVER}, min_score=min_score)
     agent = create_agent(FakeToolModel(messages=_tool_call_then_done()), tools=[tool],
                          middleware=[gate])

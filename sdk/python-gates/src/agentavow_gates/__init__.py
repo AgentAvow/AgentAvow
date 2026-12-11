@@ -24,6 +24,7 @@ from agentavow_gates.core import (
     ToolGate,
     ToolGateBlockedError,
     TrustGateClient,
+    UnparseableURLError,
     __version__,
     evaluate,
     parse_coordinate,
@@ -33,6 +34,6 @@ from agentavow_gates.core import (
 __all__ = [
     "DECISION_PHRASES", "DEFAULT_BASE_URL", "DEFAULT_BLOCK_ON", "DEFAULT_FAIL_ON",
     "DEFAULT_MIN_SCORE", "CredentialedURLError", "GateDecision", "Grade", "ToolGate",
-    "ToolGateBlockedError", "TrustGateClient", "__version__", "evaluate",
+    "ToolGateBlockedError", "TrustGateClient", "UnparseableURLError", "__version__", "evaluate",
     "parse_coordinate", "public_endpoint",
 ]
