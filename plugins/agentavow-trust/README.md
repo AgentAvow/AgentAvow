@@ -269,7 +269,7 @@ start a new session or run `/reload-plugins`. Steps from
 [Claude Code's docs](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
 
 Since 0.1.64, an install that is behind says so once a day at session start, for
-example: "AgentAvow 0.1.45 is out of date (latest 0.1.67). Run claude plugin update
+example: "AgentAvow 0.1.45 is out of date (latest 0.1.68). Run claude plugin update
 agentavow-trust@agentavow in a terminal, or turn on auto-update in /plugin →
 Marketplaces → agentavow." It learns the latest version from the answer to the
 once-a-day active request (see below), so `AGENTAVOW_ANON_ID=off` turns it off too.
@@ -340,6 +340,28 @@ can ask, so the answers are the ones Claude Code gives: Do not connect stops the
 with the report and the per-server allow line (shown only to you), and a changed tool
 definition asks first. To switch the hooks off for a session, open `/hooks`, select
 them and press Space. Grok Build has no Skill tool, so the skill gate does not run there.
+
+## Gemini CLI
+
+Gemini CLI does not load this plugin, but the AgentAvow extension for it carries copies
+of these same three hook scripts (since 0.1.68):
+
+```
+gemini extensions install https://github.com/AgentAvow/agentavow-gemini
+```
+
+There the session-start check reads the `mcpServers` in `~/.gemini/settings.json`, the
+project's `.gemini/settings.json`, Gemini's system settings and the extensions enabled
+for the folder (Gemini CLI does not load Claude Code's config). The install check
+watches `gemini mcp add` (and `claude mcp add`), writes to `.gemini/settings.json` or
+`.mcp.json`, and the package installs listed above. A `gemini mcp add` it can't read as
+one server asks first. `gemini extensions install` is not checked when it runs: the new
+extension's servers are checked at the next session start. The gate runs before every
+MCP tool call. Gemini CLI can ask, so the answers are the ones Claude
+Code gives: Do not connect stops the call, with the report and the per-server allow line
+(shown only to you), and a changed tool definition asks first. To switch the gate off,
+run `/hooks disable agentavow-gate`. In Gemini CLI the watch link says
+`utm_source=gemini`.
 
 ## The sandbox result in the line
 
@@ -413,14 +435,14 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.67", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.68", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
 answers from its cache and sends nothing else. The day it was sent is kept in the
 hook's cache file so it never goes twice in a day; it waits at most 2 seconds, runs
 beside the check, prints nothing, and a failure is simply skipped. `AGENTAVOW_ANON_ID=off`
-turns it off too. Its answer is the same for everyone, `{"latest": "0.1.67"}`: the newest
+turns it off too. Its answer is the same for everyone, `{"latest": "0.1.68"}`: the newest
 plugin version, kept in the cache file so the hook can say when your copy is behind.
 
 **It does not send:**
