@@ -6031,6 +6031,16 @@
           "sent": {
             "title": "Sent",
             "type": "boolean"
+          },
+          "skip_reason": {
+            "default": "",
+            "title": "Skip Reason",
+            "type": "string"
+          },
+          "would_send": {
+            "default": true,
+            "title": "Would Send",
+            "type": "boolean"
           }
         },
         "required": [

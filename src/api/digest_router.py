@@ -22,7 +22,7 @@ preview. The sender is src/jobs/monthly_digest.py.
   (``?page=1``) answers a page.
 * ``POST /api/v1/admin/digest/preview`` (full admins): sends the digest as it would go
   out now to the admin's own address, marked [Preview]. Works while the monthly send is
-  off.
+  off, and for a month that would be skipped (a banner at the top says so).
 """
 from __future__ import annotations
 
@@ -77,6 +77,10 @@ class DigestPreviewAnswer(BaseModel):
     count: int = 0
     items: int = 0
     month: str = ""
+    # False when this month would be skipped (too few tools to name); the preview
+    # still sends, with a banner saying so.
+    would_send: bool = True
+    skip_reason: str = ""
 
 
 def _enabled() -> None:

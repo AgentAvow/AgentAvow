@@ -6,32 +6,37 @@
   <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color:#0a0e18;padding:36px 16px;">
     <tr><td align="center">
       <table width="520" cellpadding="0" cellspacing="0" role="presentation" style="max-width:520px;width:100%;">
+{{banner}}
         <tr><td style="padding:2px 4px 20px;">
           <img src="https://agentavow.com/apple-touch-icon.png" width="28" height="28" alt="AgentAvow" style="border-radius:7px;vertical-align:middle;border:0;" />
           <span style="color:#eef2fb;font-size:19px;font-weight:800;letter-spacing:-0.3px;vertical-align:middle;padding-left:9px;">AgentAvow</span>
         </td></tr>
 
-        <tr><td style="background-color:#111a2e;border-radius:16px;border-top:4px solid #ef4444;">
+        <tr><td style="background-color:#111a2e;border-radius:16px;border-top:4px solid #2dd4bf;">
           <table width="100%" cellpadding="0" cellspacing="0" role="presentation">
             <tr><td style="padding:30px 32px 0;">
-              <span style="display:inline-block;background-color:#0a0e18;color:#ef4444;font-size:11px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;padding:5px 11px;border-radius:6px;">Monthly email · {{month}}</span>
-              <h1 style="color:#eef2fb;font-size:21px;font-weight:800;margin:16px 0 10px;line-height:1.3;">New unsafe tools we found</h1>
-              <p style="color:#c3ccdf;font-size:15px;line-height:1.6;margin:0 0 8px;">{{count_line}}</p>
-              <p style="color:#93a1c0;font-size:13px;line-height:1.55;margin:0 0 22px;">{{dnc_line}}</p>
+              <span style="display:inline-block;background-color:#0a0e18;color:#2dd4bf;font-size:11px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;padding:5px 11px;border-radius:6px;">Trust Index &middot; {{month}}</span>
+              <h1 style="color:#eef2fb;font-size:21px;font-weight:800;margin:16px 0 6px;line-height:1.3;">The state of agent tool safety this month</h1>
+              <p style="color:#93a1c0;font-size:15px;line-height:1.6;margin:0 0 20px;">From the Trust Index: every answer is signed, so you can check it yourself.</p>
             </td></tr>
 
-{{items}}
+{{stats}}
 
-            <tr><td style="padding:0 32px 26px;">
-              <p style="margin:0;font-size:13px;font-weight:600;"><a href="{{browse_url}}" style="color:#2dd4bf;text-decoration:none;">See every tool that reads Do not connect &rarr;</a></p>
+{{dnc}}
+{{risk}}
+{{relied}}
+{{certified}}
+
+            <tr><td style="padding:0 32px 22px;">
+              <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color:#0f2a2a;border-radius:12px;"><tr><td style="padding:18px 18px 20px;">
+                <p style="color:#63728f;font-size:10px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;font-family:'SF Mono',Menlo,Consolas,monospace;margin:0 0 8px;">Did you know</p>
+                <p style="color:#c3ccdf;font-size:14px;line-height:1.55;margin:0 0 16px;">{{tip}}</p>
+                <a href="{{plugin_url}}" style="display:inline-block;background-color:#2dd4bf;color:#06231f;text-decoration:none;padding:12px 24px;border-radius:10px;font-weight:700;font-size:15px;">Get every install checked automatically &rarr;</a>
+              </td></tr></table>
             </td></tr>
 
             <tr><td style="padding:0 32px 30px;">
-              <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color:#0a0e18;border-radius:14px;"><tr><td style="padding:20px 20px 22px;">
-                <a href="{{plugin_url}}" style="display:inline-block;background-color:#2dd4bf;color:#06231f;text-decoration:none;padding:12px 24px;border-radius:10px;font-weight:700;font-size:15px;">Get every install checked automatically &rarr;</a>
-                <p style="color:#63728f;font-size:10px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;font-family:'SF Mono',Menlo,Consolas,monospace;margin:18px 0 6px;">Did you know</p>
-                <p style="color:#c3ccdf;font-size:14px;line-height:1.55;margin:0;">{{tip}}</p>
-              </td></tr></table>
+              <p style="margin:0;font-size:14px;font-weight:600;"><a href="{{index_url}}" style="color:#2dd4bf;text-decoration:none;">See the full Trust Index &rarr;</a></p>
             </td></tr>
           </table>
         </td></tr>
