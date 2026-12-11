@@ -105,12 +105,17 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      " address) and a one-way hash of that email's Turn off code, so nobody"
      " gets it twice and the link keeps working. Settings also has"
      ' Delete account: it removes your watches, the digest setting and your'
-     ' ways to sign in, and we send one email to confirm it. For each email'
+     ' ways to sign in, and we send one email to confirm it. Settings also'
+     " lets you change your account's email: we email a link to the new"
+     ' address that works once, for one hour, and your email changes only'
+     ' when you use it. Until then we store nothing new: the new address'
+     ' travels, encrypted, inside the link. After the change we send one'
+     ' notice to the old address. For each email'
      ' we send we keep its type and what happened to it (sent, delivered,'
      ' bounced, marked as spam, failed) with a keyed one-way hash of the'
      ' address and its domain, never the address or the email itself; for'
-     ' sign-in links, watch confirms, the setup email and the'
-     ' account-deleted email we keep only the count. After repeated'
+     ' sign-in links, watch confirms, the setup email, email-change emails'
+     ' and the account-deleted email we keep only the count. After repeated'
      ' bounces or a spam complaint we stop sending alerts and the digest'
      ' to that address until you turn them back on. Watching by'
      ' email is separate from "Email'

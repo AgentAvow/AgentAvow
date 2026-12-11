@@ -699,6 +699,13 @@ class Settings(BaseSettings):
     # Wrong codes per address (keyed hash) per day, across all its requests; past it,
     # every code for that address is dead for the day (its links still work).
     sign_in_code_wrong_per_address_per_day: int = 10
+    # Changing an account's email (POST /api/v1/account/email-change,
+    # src/api/email_change_router.py): a one-time link to the new address, good for
+    # email_change_ttl_minutes. Requests are limited per account and per client IP.
+    email_change_ttl_minutes: int = 60
+    email_change_per_account_per_hour: int = 3
+    email_change_per_account_per_day: int = 6
+    email_change_per_ip_per_hour: int = 10
     # Email health (src/email_events.py): record each send and Resend's later events for
     # the admin email dashboard, and pause sending to an address after this many
     # bounces (or one spam complaint). Emails the person asked for right then (sign-in
@@ -785,6 +792,8 @@ class Settings(BaseSettings):
         "sign_in_link_per_address_per_day", "sign_in_link_per_address_per_day_all",
         "sign_in_code_per_ip_per_hour", "sign_in_code_per_ip_per_day",
         "sign_in_code_wrong_per_address_per_day",
+        "email_change_ttl_minutes", "email_change_per_account_per_hour",
+        "email_change_per_account_per_day", "email_change_per_ip_per_hour",
         "free_watch_limit", "email_bounce_pause_after",
         "digest_confirm_ttl_hours", "digest_signup_per_ip_per_hour",
         "digest_signup_per_ip_per_day", "digest_signup_per_address_per_day",

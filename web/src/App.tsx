@@ -127,6 +127,7 @@ const RebrandCheck = lazyWithReload(() => import('./rebrand/pages/Check'))
 const RebrandSubmit = lazyWithReload(() => import('./rebrand/pages/Submit'))
 const RebrandLogin = lazyWithReload(() => import('./rebrand/pages/Login'))
 const RebrandLoginLink = lazyWithReload(() => import('./rebrand/pages/LoginLink'))
+const RebrandEmailChangeConfirm = lazyWithReload(() => import('./rebrand/pages/EmailChangeConfirm'))
 const RebrandLegal = lazyWithReload(() => import('./rebrand/pages/Legal'))
 const RebrandAccount = lazyWithReload(() => import('./rebrand/pages/Account'))
 // The shared header + tabs for the four account routes: stays mounted across tab switches.
@@ -298,6 +299,7 @@ function AppRoutes() {
           <Route path="check/*" element={<RebrandCheck />} />
           <Route path="login" element={<RebrandLogin />} />
           <Route path="login/link" element={<RebrandLoginLink />} />
+          <Route path="settings/email" element={<RebrandEmailChangeConfirm />} />
           {/* Account area: one persistent layout, only the tab content swaps. URLs unchanged. */}
           <Route element={<RebrandAccountLayout />}>
             <Route path="tools" element={<RebrandMyTools />} />

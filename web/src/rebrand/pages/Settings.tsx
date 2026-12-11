@@ -89,6 +89,37 @@ function ApiKeys() {
   )
 }
 
+/** Change the account's email: a link goes to the new address; nothing changes until it's clicked. */
+function ChangeEmail({ current }: { current: string | null | undefined }) {
+  const [open, setOpen] = useState(false)
+  const [email, setEmail] = useState('')
+  const [sentTo, setSentTo] = useState('')
+  const change = useMutation({
+    mutationFn: async (to: string) => (await api.post<{ message: string }>('/account/email-change', { email: to })).data,
+    onSuccess: (_d, to) => { setSentTo(to); setEmail(''); setOpen(false) },
+  })
+  return (
+    <div className="mt-3 pt-3 border-t border-border/60">
+      <div className="flex items-center justify-between gap-3 flex-wrap text-[14px]">
+        <span className="min-w-0">Email: <span className="text-text break-all">{current || 'none'}</span></span>
+        {!open && <button type="button" onClick={() => { setOpen(true); setSentTo(''); change.reset() }} className={btnGhostSm}>Change email</button>}
+      </div>
+      {open && (
+        <form onSubmit={(e) => { e.preventDefault(); const to = email.trim(); if (to) change.mutate(to) }} className="mt-2.5">
+          <p className="text-text-muted text-[13px]">We&apos;ll email a link to the new address. Your email changes when you click it.</p>
+          <div className="mt-2 flex gap-2 flex-wrap">
+            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="New email" aria-label="New email" autoComplete="email" className={`${inputCls} flex-[1_1_220px] w-auto`} />
+            <button type="submit" disabled={change.isPending} className={btnSm}>{change.isPending ? 'Sending…' : 'Send link'}</button>
+            <button type="button" onClick={() => { setOpen(false); change.reset() }} className={btnGhostSm}>Cancel</button>
+          </div>
+        </form>
+      )}
+      {sentTo && <p className="mt-2 text-[13px] text-success" role="status">Check {sentTo} for the link. Your email changes when you click it.</p>}
+      {change.isError && <div className="mt-2 text-[12.5px] text-danger" role="alert">{errText(change.error)}</div>}
+    </div>
+  )
+}
+
 function SettingsBody() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
@@ -167,9 +198,7 @@ function SettingsBody() {
           There&apos;s no password. Sign in with an emailed link to <span className="text-text break-all">{user.email}</span>,
           or with GitHub or Google using that same address: every way in opens this one account.
         </p>
-        <p className="text-text-muted text-[13px] mt-2">
-          Need to change your address? Email <a href="mailto:privacy@agentavow.com" className="text-primary-light hover:text-primary">privacy@agentavow.com</a> from it.
-        </p>
+        <ChangeEmail current={user.email} />
       </SetCard>
 
       <SetCard title="Appearance">
