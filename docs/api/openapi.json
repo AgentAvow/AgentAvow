@@ -5974,6 +5974,73 @@
         "title": "DeleteAccountRequest",
         "type": "object"
       },
+      "DigestPreviewAnswer": {
+        "properties": {
+          "count": {
+            "default": 0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "default": 0,
+            "title": "Items",
+            "type": "integer"
+          },
+          "month": {
+            "default": "",
+            "title": "Month",
+            "type": "string"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sent"
+        ],
+        "title": "DigestPreviewAnswer",
+        "type": "object"
+      },
+      "DigestSubscribeAnswer": {
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "message"
+        ],
+        "title": "DigestSubscribeAnswer",
+        "type": "object"
+      },
+      "DigestSubscribeRequest": {
+        "properties": {
+          "email": {
+            "format": "email",
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "website": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Website",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "DigestSubscribeRequest",
+        "type": "object"
+      },
       "DiscoveredSourceResponse": {
         "properties": {
           "community_signals": {
@@ -25193,6 +25260,83 @@
         ]
       }
     },
+    "/api/v1/admin/digest/preview": {
+      "post": {
+        "description": "Send this month's digest, as it would go out now, to your own address (marked\n[Preview], with the first-time line for ``variant``: an account or a footer\nsign-up). Full admins only.",
+        "operationId": "send_preview_api_v1_admin_digest_preview_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "variant",
+            "required": false,
+            "schema": {
+              "default": "account",
+              "pattern": "^(account|subscriber)$",
+              "title": "Variant",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DigestPreviewAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Send Preview",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/dnc-reviews": {
       "get": {
         "description": "This week's shortlist (at most 3 Do not connect tools people checked, waiting for\na person's read) and, for reference, every Do not connect answer from the last 7\ndays. Full admin only.",
@@ -42306,6 +42450,273 @@
         "summary": "Get Did Status",
         "tags": [
           "did"
+        ]
+      }
+    },
+    "/api/v1/digest/confirm": {
+      "get": {
+        "description": "The confirm link: a page with one button. Opening the link changes nothing.",
+        "operationId": "confirm_page_api_v1_digest_confirm_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "maxLength": 2048,
+              "title": "Token",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged or expired"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Page",
+        "tags": [
+          "digest"
+        ]
+      },
+      "post": {
+        "description": "The confirm button: uses the link up and signs the address up. An address with\nan account turns that account's digest on instead of being stored again.",
+        "operationId": "confirm_api_v1_digest_confirm_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "maxLength": 2048,
+              "title": "Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged, expired or used"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm",
+        "tags": [
+          "digest"
+        ]
+      }
+    },
+    "/api/v1/digest/subscribe": {
+      "post": {
+        "description": "Sign up for the monthly email: sends one confirm email. No sign-in, nothing\nstored. The same answer every time (see the module docstring).",
+        "operationId": "subscribe_api_v1_digest_subscribe_post",
+        "parameters": [
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DigestSubscribeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DigestSubscribeAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many requests from this network"
+          }
+        },
+        "summary": "Subscribe",
+        "tags": [
+          "digest"
+        ]
+      }
+    },
+    "/api/v1/digest/unsubscribe": {
+      "get": {
+        "description": "The email's Turn off link: a page with one button (no sign-in). Opening the link\nchanges nothing.",
+        "operationId": "unsubscribe_page_api_v1_digest_unsubscribe_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "title": "Token",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unsubscribe Page",
+        "tags": [
+          "digest"
+        ]
+      },
+      "post": {
+        "description": "Turn the monthly email off for the address the email went to. A mail app's RFC\n8058 one-click request gets 200 JSON, always (an unknown code is already off). The\npage's button (``?page=1``) gets a page.",
+        "operationId": "unsubscribe_api_v1_digest_unsubscribe_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "title": "Token",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 1,
+              "title": "Page",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unsubscribe",
+        "tags": [
+          "digest"
         ]
       }
     },

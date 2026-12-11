@@ -1,8 +1,8 @@
 """Admin email dashboard: what happened to the emails we sent (src/email_events.py).
 
 ``GET /api/v1/admin/email-events?days=30``: counts of sent, delivered, bounced,
-complained and failed emails, by kind (confirm, alert, digest, sign_in, setup, welcome,
-account, other) and per UTC day, plus the latest errors. Full admins only. Rows hold no
+complained and failed emails, by kind (confirm, alert, digest, digest_confirm, sign_in, setup,
+welcome, account, other) and per UTC day, plus the latest errors. Full admins only. Rows hold no
 address, only a hashed one and its domain.
 """
 from __future__ import annotations

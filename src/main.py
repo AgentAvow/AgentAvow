@@ -45,6 +45,8 @@ from src.api.crosslink_router import router as crosslink_router
 from src.api.data_products_router import router as data_products_router
 from src.api.developer_hub_router import router as developer_hub_router
 from src.api.did_router import router as did_router
+from src.api.digest_router import admin_router as digest_admin_router
+from src.api.digest_router import router as digest_router
 from src.api.disputes_router import router as disputes_router
 from src.api.dm_router import router as dm_router
 from src.api.docs_content_router import router as docs_ssr_router
@@ -700,6 +702,8 @@ install_problem_handlers(app)
 app.include_router(account_router, prefix=settings.api_v1_prefix)
 app.include_router(account_settings_router, prefix=settings.api_v1_prefix)
 app.include_router(admin_email_router, prefix=settings.api_v1_prefix)
+app.include_router(digest_router, prefix=settings.api_v1_prefix)
+app.include_router(digest_admin_router, prefix=settings.api_v1_prefix)
 app.include_router(resend_webhook_router, prefix=settings.api_v1_prefix)
 app.include_router(activity_router, prefix=settings.api_v1_prefix)
 app.include_router(aggregation_router, prefix=settings.api_v1_prefix)
