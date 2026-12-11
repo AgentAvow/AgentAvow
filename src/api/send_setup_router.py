@@ -127,7 +127,8 @@ async def send_setup(body: SendSetupRequest, request: Request) -> dict:
 
     from src.email import send_email
 
-    ok = await send_email(str(body.email), SUBJECT, render_setup_email(body.utm), private=True)
+    ok = await send_email(str(body.email), SUBJECT, render_setup_email(body.utm), private=True,
+                          kind="setup")
     if not ok:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

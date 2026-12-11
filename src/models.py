@@ -604,6 +604,55 @@ class UsedSignInLink(Base):
     )
 
 
+class EmailEvent(Base):
+    """One thing that happened to an email we sent: we sent it (or it failed), or
+    Resend reported it delivered, bounced, complained or failed (src/email_events.py).
+    For the admin email dashboard and the bounce pause. Holds no email body and never
+    the address: a keyed hash of it, and its domain."""
+
+    __tablename__ = "email_events"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # confirm | alert | digest | sign_in | setup | welcome | account | other
+    kind = Column(String(16), nullable=False)
+    # sent | failed | suppressed | delivered | delayed | bounced | complained
+    event = Column(String(16), nullable=False)
+    # NULL for the emails people ask for before they have an account or after it's
+    # gone (sign-in links, watch confirms, "Email me the setup", the account-deleted
+    # note): those are counted, never tied to an address.
+    recipient_hash = Column(String(64), nullable=True)
+    recipient_domain = Column(String(253), nullable=True)
+    # Resend's id for the email, to tie its later events to the send.
+    provider_id = Column(String(64), nullable=True)
+    # The webhook delivery id (svix-id), so a retried delivery is counted once.
+    webhook_id = Column(String(64), nullable=True)
+    # A short reason for a failure, bounce or complaint, with any address removed.
+    error = Column(String(300), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("webhook_id", name="uq_email_events_webhook_id"),
+        Index("ix_email_events_created", "created_at"),
+        Index("ix_email_events_provider_id", "provider_id"),
+        Index("ix_email_events_recipient", "recipient_hash"),
+    )
+
+
+class EmailAddressHealth(Base):
+    """Per-address sending health, keyed by the same hash as email_events: bounces and
+    complaints so far, and when sending to it was paused (after
+    ``settings.email_bounce_pause_after`` bounces, or a complaint)."""
+
+    __tablename__ = "email_address_health"
+
+    recipient_hash = Column(String(64), primary_key=True)
+    bounces = Column(Integer, nullable=False, default=0, server_default="0")
+    complaints = Column(Integer, nullable=False, default=0, server_default="0")
+    paused_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(),
+                        onupdate=func.now(), nullable=False)
+
+
 class TokenBlacklist(Base):
     """Blacklisted JWT tokens (for logout)."""
 

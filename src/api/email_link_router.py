@@ -132,7 +132,7 @@ async def _send_link(email: str, subject: str, html: str) -> None:
     from src.email import send_email
 
     try:
-        if not await send_email(email, subject, html, private=True):
+        if not await send_email(email, subject, html, private=True, kind="sign_in"):
             logger.warning("sign-in link email not sent")
     except Exception as exc:
         logger.warning("sign-in link email failed: %s", type(exc).__name__)
@@ -266,8 +266,11 @@ async def verify_email_link(
                             detail="Account is deactivated")
 
     from src.api.account_watches import attach_email_watches
+    from src.email_events import clear_pause
 
     await attach_email_watches(db, entity)
+    # The link arrived: the address receives mail again, so sending to it resumes.
+    await clear_pause(db, entity.email)
     await log_action(db, action="auth.login.email_link", entity_id=entity.id,
                      ip_address=ip)
     entity_id, entity_type = entity.id, entity.type.value

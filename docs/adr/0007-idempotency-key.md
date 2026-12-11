@@ -67,7 +67,9 @@ whole API, the public scan included.
      `/api/v1/public/plugin/*`: anonymous clients; scans already cache for an hour.
    - `/api/v1/auth/*`: anonymous, and the answers carry tokens and cookies.
    - Webhooks we receive: `/api/v1/marketplace/stripe/webhook`,
-     `/api/v1/gateway/webhook/rescan`, and `/api/v1/sso/*` (posted by the IdP).
+     `/api/v1/gateway/webhook/rescan`, `/api/v1/email/resend/webhook` (Resend's
+     email events; a retry is counted once by its svix-id), and `/api/v1/sso/*`
+     (posted by the IdP).
    - **Routes that mint or rotate a secret** (`SECRET_ROUTES`, each with its reason):
      a plaintext secret shown once must never sit in Redis. Personal, agent, bot,
      attestation-provider and organization API keys (create, register, rotate,

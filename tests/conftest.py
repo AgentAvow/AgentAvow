@@ -83,6 +83,10 @@ auth_service._pwd_hasher = PasswordHash((BcryptHasher(rounds=4),))
 from src.config import settings as _settings  # noqa: E402
 
 _settings.password_sign_in_enabled = True
+# Email records (src/email_events.py) write through the app's global engine on every
+# send_email; across the suite's many event loops that leaks connections. Off for the
+# suite; tests/test_email_health.py turns it on over the test session.
+_settings.email_events_enabled = False
 
 DB_URL = os.environ.get("DATABASE_URL", _DEFAULT_DB_URL)
 _worker_db_created = False

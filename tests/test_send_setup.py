@@ -49,7 +49,7 @@ async def test_sends_one_fixed_email_with_the_ad_tags(client, sent):
     (to, subject, body), kwargs = sent.await_args
     assert to.lower() == ADDRESS.lower()
     assert subject == mod.SUBJECT
-    assert kwargs == {"private": True}
+    assert kwargs == {"private": True, "kind": "setup"}
     for line in mod.PLUGIN_LINES:
         assert line in body
     # The step after install: auto-update for the agentavow marketplace, and the update
@@ -170,7 +170,18 @@ async def test_address_is_not_persisted(client, db, caplog):
     ):
         resp = await client.post(URL, json={"email": ADDRESS, "utm": UTM})
     assert resp.status_code == 202
-    assert await _row_counts(db) == before
+    after = await _row_counts(db)
+    # The only row written is the email dashboard's count of the send (src/email_events
+    # .py), which keeps no address, no hash of it and no domain for this kind.
+    assert {k: v for k, v in after.items() if k != "email_events"} == {
+        k: v for k, v in before.items() if k != "email_events"}
+    from src.models import EmailEvent
+    new_events = (await db.execute(select(EmailEvent).where(EmailEvent.kind == "setup")
+                                   .order_by(EmailEvent.created_at.desc()).limit(
+                                       after["email_events"] - before["email_events"])
+                                   )).scalars().all()
+    assert all(e.recipient_hash is None and e.recipient_domain is None
+               for e in new_events)
 
     r = get_redis()
     needle = ADDRESS.lower()
