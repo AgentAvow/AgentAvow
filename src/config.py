@@ -690,6 +690,24 @@ class Settings(BaseSettings):
     # The sender's postal address, shown in the footer of watch and digest emails (the
     # anti-spam laws ask for one in emails sent to a list). Empty = the line is left out.
     email_postal_address: str = ""
+    # The monthly email about unsafe tools (src/jobs/monthly_digest.py): the month's new
+    # Do not connect finds, to accounts with the digest on and confirmed footer
+    # sign-ups. Off until the owner turns it on: false = the monthly job sends nothing
+    # (the admin "send preview to me" still works). Sent on digest_send_day at or after
+    # digest_send_hour_utc (and catches up within two days after a missed day).
+    digest_enabled: bool = False
+    digest_max_items: int = 5
+    digest_send_day: int = 1
+    digest_send_hour_utc: int = 16
+    # The footer sign-up (POST /api/v1/digest/subscribe, src/api/digest_router.py):
+    # double opt-in, the confirm link works once for digest_confirm_ttl_hours. Limits key
+    # on the client IP (429) and a keyed hash of the address (the same 202, nothing
+    # sent). False = the sign-up endpoints answer 404.
+    digest_signup_enabled: bool = True
+    digest_confirm_ttl_hours: int = 48
+    digest_signup_per_ip_per_hour: int = 5
+    digest_signup_per_ip_per_day: int = 20
+    digest_signup_per_address_per_day: int = 3
 
     # Error tracking
     sentry_dsn: str | None = None
@@ -737,11 +755,34 @@ class Settings(BaseSettings):
         "sign_in_code_per_ip_per_hour", "sign_in_code_per_ip_per_day",
         "sign_in_code_wrong_per_address_per_day",
         "free_watch_limit", "email_bounce_pause_after",
+        "digest_confirm_ttl_hours", "digest_signup_per_ip_per_hour",
+        "digest_signup_per_ip_per_day", "digest_signup_per_address_per_day",
     )
     @classmethod
     def _check_send_setup_limit(cls, v: int) -> int:
         if not 1 <= v <= 1000:
             raise ValueError("must be between 1 and 1000")
+        return v
+
+    @field_validator("digest_max_items")
+    @classmethod
+    def _check_digest_max_items(cls, v: int) -> int:
+        if not 1 <= v <= 20:
+            raise ValueError("must be between 1 and 20")
+        return v
+
+    @field_validator("digest_send_day")
+    @classmethod
+    def _check_digest_send_day(cls, v: int) -> int:
+        if not 1 <= v <= 28:
+            raise ValueError("must be between 1 and 28")
+        return v
+
+    @field_validator("digest_send_hour_utc")
+    @classmethod
+    def _check_digest_send_hour(cls, v: int) -> int:
+        if not 0 <= v <= 23:
+            raise ValueError("must be between 0 and 23")
         return v
 
     @field_validator("sign_in_code_max_attempts")

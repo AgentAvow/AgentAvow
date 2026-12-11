@@ -116,6 +116,34 @@ def _adoption_cell(adoption: dict | None) -> str:
     )
 
 
+def trust_bar_html(score: int | None, color: str) -> str:
+    """Email-native trust mark in the badge design (option C): the vertical 10-segment
+    bar drawn beside the score and tier word. SVG is stripped by Gmail, so the bar is
+    drawn with table cells (renders everywhere); filled = round(score/10) from the
+    bottom, in the tier colour, the rest neutral slate. Shared by the watch alert and
+    the monthly digest."""
+    lv = round((score or 0) / 10)
+    rows = []
+    for i in range(9, -1, -1):
+        fill = color if i < lv else "#243458"
+        rows.append(
+            f'<tr><td style="width:16px;height:7px;background-color:{fill};'
+            f'border-radius:1px;font-size:0;line-height:0;">&nbsp;</td></tr>'
+        )
+        if i > 0:
+            rows.append('<tr><td style="height:3px;font-size:0;line-height:0;">&nbsp;</td></tr>')
+    return ('<table cellpadding="0" cellspacing="0" role="presentation">'
+            + "".join(rows) + "</table>")
+
+
+def certified_rosette_html() -> str:
+    """The Certified rosette PNG an email shows IN PLACE of the trust bar when the mark
+    is earned (only ever beside a Safe answer)."""
+    return (f'<img src="{_CERT_ROSETTE_URL}" width="44" height="47"'
+            ' alt="AgentAvow Certified" style="display:block;border:0;width:44px;'
+            'height:47px;" />')
+
+
 def render_watch_notification(
     kind: str, owner: str, repo: str,
     old_score: int | None, new_score: int | None,
@@ -153,25 +181,8 @@ def render_watch_notification(
     grade, badge_color = _grade_and_color(new_score)
     delta = (new_score - old_score) if (new_score is not None and old_score is not None) else 0
 
-    # Email-native trust mark in the badge design (option C): the vertical 10-segment
-    # bar with the score + tier word to its right. SVG is stripped by Gmail, so the bar
-    # is drawn with table cells (renders everywhere); filled = round(score/10) from the
-    # bottom, in the tier colour, the rest neutral slate.
     from src.trust_tiers import tier_for_score
-    lv = round((new_score or 0) / 10)
-    _rows = []
-    for i in range(9, -1, -1):
-        fill = badge_color if i < lv else "#243458"
-        _rows.append(
-            f'<tr><td style="width:16px;height:7px;background-color:{fill};'
-            f'border-radius:1px;font-size:0;line-height:0;">&nbsp;</td></tr>'
-        )
-        if i > 0:
-            _rows.append('<tr><td style="height:3px;font-size:0;line-height:0;">&nbsp;</td></tr>')
-    trust_bar = (
-        '<table cellpadding="0" cellspacing="0" role="presentation">'
-        + "".join(_rows) + "</table>"
-    )
+    trust_bar = trust_bar_html(new_score, badge_color)
     tier_word = tier_for_score(new_score).display if new_score is not None else ""
 
     _d = decision or {}
@@ -188,10 +199,7 @@ def render_watch_notification(
         # the rosette with its CERTIFIED ribbon (web/public/email/), and the trust
         # score stays as text beside it. The visible answer line is the bare phrase;
         # the subject and the inbox preview keep the " · Certified" text.
-        trust_bar = (
-            f'<img src="{_CERT_ROSETTE_URL}" width="44" height="47"'
-            ' alt="AgentAvow Certified" style="display:block;border:0;width:44px;'
-            'height:47px;" />')
+        trust_bar = certified_rosette_html()
     _od = old_decision or {}
     old_phrase = (headline(_od.get("decision"), certified=(
         bool(_od.get("certified")) and decision_for(_od.get("decision")).value == "safe"))

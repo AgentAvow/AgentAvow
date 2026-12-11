@@ -2606,6 +2606,63 @@ class EmailWatch(Base):
     )
 
 
+class DigestSubscriber(Base):
+    """An address signed up for the monthly email about unsafe tools from the site
+    footer, with no account (double opt-in through src/api/digest_router.py). Nothing
+    is stored before the confirm link is clicked: the address travels inside the
+    encrypted, expiring confirm token. Turning the email off deletes the row.
+
+    An address that belongs to an account is never stored here: confirming turns that
+    account's digest on instead (``entities.digest_opt_out``)."""
+
+    __tablename__ = "digest_subscribers"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email = Column(String(254), nullable=False)  # stored lower-cased
+    confirmed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_digest_subscribers_email"),
+    )
+
+
+class DigestSend(Base):
+    """One monthly digest to one address (src/jobs/monthly_digest.py): at most one per
+    address per month, so a re-run after a crash never sends twice. Keyed by the same
+    keyed hash of the address as email_events, never the address itself.
+
+    ``unsubscribe_token_hash`` is a SHA-256 of the random code in that email's one-click
+    "Turn off" link; the code itself is never stored. The row points at what the address
+    was sent as (an account, a footer sign-up, or an email watch that asked for the
+    digest) so the link can turn the digest off without a sign-in."""
+
+    __tablename__ = "digest_sends"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # The month sent, "YYYY-MM"; an admin preview uses "p" + a timestamp.
+    period = Column(String(16), nullable=False)
+    recipient_hash = Column(String(64), nullable=False)
+    entity_id = Column(UUID(as_uuid=True), ForeignKey("entities.id", ondelete="SET NULL"),
+                       nullable=True)
+    subscriber_id = Column(UUID(as_uuid=True),
+                           ForeignKey("digest_subscribers.id", ondelete="SET NULL"),
+                           nullable=True)
+    email_watch_id = Column(UUID(as_uuid=True),
+                            ForeignKey("email_watches.id", ondelete="SET NULL"),
+                            nullable=True)
+    # claimed (being sent) | sent | failed | preview
+    status = Column(String(16), nullable=False, default="claimed")
+    unsubscribe_token_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("period", "recipient_hash", name="uq_digest_sends_period_recipient"),
+        UniqueConstraint("unsubscribe_token_hash", name="uq_digest_sends_unsubscribe"),
+        Index("ix_digest_sends_recipient", "recipient_hash"),
+    )
+
+
 class RepoClaim(Base):
     """A user's claim of ownership of a tool, across every graded surface. A verified
     claim unlocks the fix-it report, responding to findings, and (GitHub) private

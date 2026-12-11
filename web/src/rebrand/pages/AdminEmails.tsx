@@ -2,7 +2,7 @@
  * (GET /api/v1/admin/email-events, src/api/admin_email_router.py). Full admins only.
  * Rows never hold an address: a hashed one and its domain. */
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 
 import api from '../../lib/api'
@@ -26,7 +26,7 @@ const EMAIL_EVENTS: [string, string][] = [
   ['sent', 'Sent'], ['delivered', 'Delivered'], ['bounced', 'Bounced'], ['complained', 'Complained'], ['failed', 'Failed'],
 ]
 const KIND_LABELS: Record<string, string> = {
-  confirm: 'Watch confirm', alert: 'Alert', digest: 'Digest', sign_in: 'Sign-in link', setup: 'Setup',
+  confirm: 'Watch confirm', alert: 'Alert', digest: 'Digest', digest_confirm: 'Digest confirm', sign_in: 'Sign-in link', setup: 'Setup',
   welcome: 'Welcome', account: 'Account deleted', other: 'Other (admin, ops)',
 }
 const fmt = (n?: number) => (n ?? 0).toLocaleString()
@@ -59,6 +59,34 @@ export function EmailHealthTile() {
   )
 }
 
+/** "Send me a digest preview": this month's digest as it would go out now, to your own
+ * address, marked [Preview] (POST /api/v1/admin/digest/preview). Works while the monthly
+ * send is off. */
+function DigestPreview() {
+  const preview = useMutation({
+    mutationFn: async (variant: 'account' | 'subscriber') =>
+      (await api.post('/admin/digest/preview', null, { params: { variant } })).data as
+        { sent: boolean; count: number; items: number; month: string },
+  })
+  const btn = 'px-2.5 py-1 rounded-lg border border-border/60 text-text-muted hover:text-text disabled:opacity-60'
+  return (
+    <div className="mt-4 flex items-center gap-2 flex-wrap text-[12.5px]">
+      <span className="text-text-muted">Monthly digest preview to your address:</span>
+      <button type="button" className={btn} disabled={preview.isPending} onClick={() => preview.mutate('account')}>As an account</button>
+      <button type="button" className={btn} disabled={preview.isPending} onClick={() => preview.mutate('subscriber')}>As a footer sign-up</button>
+      {preview.isPending && <span className="text-text-muted">Sending…</span>}
+      {preview.data && (
+        <span className={preview.data.sent ? 'text-success' : 'text-warning'}>
+          {preview.data.sent
+            ? `Sent: ${preview.data.month}, ${preview.data.count} new, ${preview.data.items} listed.`
+            : 'Not sent (no address on your account, or sending to it is paused).'}
+        </span>
+      )}
+      {preview.isError && <span className="text-danger">Couldn&apos;t send the preview.</span>}
+    </div>
+  )
+}
+
 export default function AdminEmails() {
   const { isLoading, isAdmin, isViewer } = useAdminAccess()
   const [days, setDays] = useState(30)
@@ -82,7 +110,7 @@ export default function AdminEmails() {
         <Link to={rp('/rebrand/admin-dashboard')} className="text-[12.5px] text-text-muted hover:text-text font-semibold">← Dashboard</Link>
       </div>
       <p className="mt-2 text-text-muted text-[13.5px] max-w-[75ch]">
-        Every email we send, by kind, and what Resend reported for it. Delivered, bounced and complained come from Resend&apos;s webhook, so they stay at zero until RESEND_WEBHOOK_SECRET is set. Sign-in links, watch confirms and the setup email are counted but never tied to an address. Days are UTC.
+        Every email we send, by kind, and what Resend reported for it. Delivered, bounced and complained come from Resend&apos;s webhook, so they stay at zero until RESEND_WEBHOOK_SECRET is set. Sign-in links, watch and digest confirms and the setup email are counted but never tied to an address. Days are UTC.
       </p>
       <div className="mt-4 flex gap-1 font-mono text-[12px]" role="group" aria-label="Time window">
         {[7, 30, 90].map((d) => (
@@ -90,6 +118,8 @@ export default function AdminEmails() {
             className={`px-2.5 py-1 rounded-lg border ${days === d ? 'border-primary text-text' : 'border-border/60 text-text-muted hover:text-text'}`}>{d} days</button>
         ))}
       </div>
+
+      <DigestPreview />
 
       {isError && <p className="mt-6 text-danger text-[13.5px]">Couldn&apos;t load email events.</p>}
 

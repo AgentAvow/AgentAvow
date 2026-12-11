@@ -1,4 +1,4 @@
-"""One-time emailed links (sign-in).
+"""One-time emailed links (sign-in, and confirming the monthly email).
 
 A link's token is the request itself, encrypted and authenticated with a server key
 (Fernet), as the watch-confirm links of src/api/watch_email_router.py are: it carries
@@ -41,7 +41,9 @@ from src.models import UsedSignInLink
 logger = logging.getLogger(__name__)
 
 PURPOSE_SIGN_IN = "sign_in"
-PURPOSES = frozenset({PURPOSE_SIGN_IN})
+# The footer sign-up for the monthly email (src/api/digest_router.py).
+PURPOSE_DIGEST_CONFIRM = "digest_confirm"
+PURPOSES = frozenset({PURPOSE_SIGN_IN, PURPOSE_DIGEST_CONFIRM})
 
 # A token never needs to be longer than this (Fernet over a short JSON body).
 MAX_TOKEN_LENGTH = 2048

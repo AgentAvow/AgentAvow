@@ -88,7 +88,21 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      ' the address and the tool for about two days, only so an older'
      ' confirm link can\'t turn the watch back on. Accounts get a monthly'
      ' email about unsafe tools (safety findings only), on unless you turn'
-     ' it off in Settings or with the link in that email. Settings also has'
+     ' it off in Settings or with the link in that email.'
+     " Without an account, you can sign up for the same monthly email with"
+     " the box at the bottom of the site (shown when you're signed out). We"
+     " send one email asking you to confirm; until you press the button its"
+     " link leads to, we store nothing (the address travels, encrypted,"
+     " inside the link, which works once, for 48 hours). If the address"
+     " already has an account, confirming turns that account's monthly email"
+     " on; otherwise we store the address and when you confirmed. Every"
+     " monthly email has a Turn off link that needs no sign-in, and mail"
+     " apps' own Unsubscribe button works too: turning it off deletes a"
+     " sign-up made without an account, or switches the email off for an"
+     " account. For each monthly email we keep a record that it was sent"
+     " that month, with a keyed one-way hash of the address (never the"
+     " address) and a one-way hash of that email's Turn off code, so nobody"
+     " gets it twice and the link keeps working. Settings also has"
      ' Delete account: it removes your watches, the digest setting and your'
      ' ways to sign in, and we send one email to confirm it. For each email'
      ' we send we keep its type and what happened to it (sent, delivered,'

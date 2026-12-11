@@ -88,6 +88,26 @@ def _check_rate_limit_memory() -> bool:
     return True
 
 
+async def wait_for_send_capacity(max_wait: float = 90.0) -> None:
+    """Wait (up to ``max_wait`` seconds) until this minute's send count is under the
+    limit, without counting a send. For batch senders (the monthly digest) so a batch
+    stays inside the rate limit instead of overflowing the in-memory queue. Returns at
+    once when Redis can't be read (the send itself still checks the limit)."""
+    waited = 0.0
+    while waited < max_wait:
+        try:
+            r = get_redis()
+            raw = await r.get(f"ag:email:rate:{int(time.time() // 60)}")
+            used = int(raw or 0)
+        except Exception:
+            return
+        if used < settings.email_rate_limit_per_minute:
+            return
+        step = max(1.0, 60 - (time.time() % 60))
+        await asyncio.sleep(step)
+        waited += step
+
+
 # ---------------------------------------------------------------------------
 # Core send-with-retry
 # ---------------------------------------------------------------------------
