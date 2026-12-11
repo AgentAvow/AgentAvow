@@ -284,6 +284,7 @@ def test_pq_flag_without_key_warns_in_production():
         "debug": False, "environment": "",
         "database_url": "postgresql+asyncpg://agentgraph:pw@postgres:5432/agentgraph",
         "redis_url": "redis://:pw@redis:6379/0", "jwt_secret": "x" * 64,
+        "security_redis_url": "redis://:pw@redis-security:6379/0",
         "base_url": "https://agentavow.com", "cors_origins": ["https://agentavow.com"],
         "attestation_signing_key_ed25519": SEED_B64,
     }

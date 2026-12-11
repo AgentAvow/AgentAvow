@@ -521,6 +521,15 @@ async def _scheduler_loop(interval: int = SCHEDULER_INTERVAL) -> None:
         except Exception:
             logger.exception("Agent cleanup failed")
 
+        # Redis eviction check (each tick). Logs a warning when the main Redis evicted keys
+        # since the last tick, an error if the security Redis ever evicts (src/redis_client).
+        try:
+            from src.redis_client import check_eviction
+
+            await check_eviction()
+        except Exception:
+            logger.exception("Redis eviction check failed")
+
         # Job 12: AgentAvow's own ERC-8004 identity on Base (tokenURI + owner unchanged).
         try:
             from src.jobs.erc8004_self_watch import run_self_watch

@@ -126,8 +126,17 @@ def _build_app(counter: Counter, redis_factory=_redis) -> FastAPI:
         counter.calls += 1
         return {"n": counter.calls}
 
+    @app.post("/api/v1/conflict")
+    async def conflict():
+        counter.calls += 1
+        raise HTTPException(status_code=409, detail="already there")
+
+    async def credential_ok(scope):
+        return None
+
     install_problem_handlers(app)
-    app.add_middleware(IdempotencyMiddleware, redis_factory=redis_factory)
+    app.add_middleware(IdempotencyMiddleware, redis_factory=redis_factory,
+                       credential_check=credential_ok)
     app.add_middleware(ObservabilityMiddleware)
     return app
 
@@ -137,8 +146,24 @@ async def counter():
     return Counter()
 
 
+def _caller() -> dict[str, str]:
+    # Records are only kept for callers with a credential; the small app's credential
+    # check always passes, so any API key value names a caller.
+    return {"X-API-Key": f"test-caller-{uuid.uuid4()}"}
+
+
 @pytest_asyncio.fixture
 async def client(counter):
+    transport = ASGITransport(app=_build_app(counter), raise_app_exceptions=False)
+    headers = _caller()
+    async with AsyncClient(transport=transport, base_url="http://test",
+                           headers=headers) as c:
+        c.subject = caller_subject({b"x-api-key": headers["X-API-Key"].encode()})
+        yield c
+
+
+@pytest_asyncio.fixture
+async def anon_client(counter):
     transport = ASGITransport(app=_build_app(counter), raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
@@ -148,7 +173,8 @@ async def client(counter):
 async def down_client(counter):
     app = _build_app(counter, redis_factory=_down_redis)
     transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+    async with AsyncClient(transport=transport, base_url="http://test",
+                           headers=_caller()) as c:
         yield c
 
 
@@ -200,11 +226,73 @@ async def test_same_key_on_another_path_is_another_record(client, counter):
 
 async def test_stored_4xx_is_replayed(client, counter):
     key = _key()
+    a = await client.post("/api/v1/conflict", headers={HEADER: key})
+    b = await client.post("/api/v1/conflict", headers={HEADER: key})
+    assert a.status_code == b.status_code == 409
+    assert b.headers[REPLAYED] == "true" and counter.calls == 1
+    assert b.json()["detail"] == "already there"
+
+
+async def test_404_is_not_stored(client, counter):
+    key = _key()
     a = await client.post("/api/v1/missing", headers={HEADER: key})
     b = await client.post("/api/v1/missing", headers={HEADER: key})
     assert a.status_code == b.status_code == 404
-    assert b.headers[REPLAYED] == "true" and counter.calls == 1
-    assert b.json()["detail"] == "no such thing"
+    assert REPLAYED not in b.headers and counter.calls == 2
+    assert not await _redis().exists(storage_key(client.subject, "POST",
+                                                 "/api/v1/missing", key))
+
+
+@pytest.mark.parametrize("method,path", [
+    ("POST", "/api/v1/no-such-route"),     # 404: no route matches
+    ("PATCH", "/api/v1/conflict"),         # 405: route exists, method doesn't
+])
+async def test_unmatched_routes_store_nothing(client, counter, method, path):
+    key = _key()
+    r = await client.request(method, path, json={}, headers={HEADER: key})
+    assert r.status_code in (404, 405)
+    assert not await _redis().exists(storage_key(client.subject, method, path, key))
+    assert counter.calls == 0
+
+
+async def test_anonymous_callers_store_nothing(anon_client, counter):
+    key = _key()
+    a = await anon_client.post("/api/v1/things", json={"a": 1}, headers={HEADER: key})
+    b = await anon_client.post("/api/v1/things", json={"a": 1}, headers={HEADER: key})
+    assert a.status_code == b.status_code == 201
+    assert REPLAYED not in b.headers and counter.calls == 2
+    assert not await _redis().exists(storage_key("anon", "POST", "/api/v1/things", key))
+    # The header is ignored outright: even a malformed key is not checked.
+    c = await anon_client.post("/api/v1/things", json={}, headers={HEADER: "x" * 300})
+    assert c.status_code == 201 and counter.calls == 3
+
+
+async def test_new_keys_per_caller_per_hour_are_capped(client, counter, monkeypatch):
+    monkeypatch.setattr(idempotency, "MAX_NEW_RECORDS_PER_HOUR", 2)
+    for _ in range(2):
+        r = await client.post("/api/v1/things", json={}, headers={HEADER: _key()})
+        assert r.status_code == 201
+    key = _key()
+    r = await client.post("/api/v1/things", json={}, headers={HEADER: key})
+    _assert_problem(r, 429, "rate_limited")
+    assert 0 < int(r.headers["retry-after"]) <= 3600
+    assert counter.calls == 2
+    assert not await _redis().exists(storage_key(client.subject, "POST",
+                                                 "/api/v1/things", key))
+    # A repeat of an already stored key still replays, and unkeyed writes still run.
+    r = await client.post("/api/v1/things", json={})
+    assert r.status_code == 201 and counter.calls == 3
+
+
+async def test_daily_byte_budget_stops_storing(client, counter, monkeypatch):
+    monkeypatch.setattr(idempotency, "MAX_STORED_BYTES_PER_DAY", 10)
+    key = _key()
+    a = await client.post("/api/v1/things", json={"a": 1}, headers={HEADER: key})
+    b = await client.post("/api/v1/things", json={"a": 1}, headers={HEADER: key})
+    assert a.status_code == b.status_code == 201
+    assert REPLAYED not in b.headers and counter.calls == 2
+    assert not await _redis().exists(storage_key(client.subject, "POST",
+                                                 "/api/v1/things", key))
 
 
 # --- misuse ----------------------------------------------------------------------
@@ -372,7 +460,7 @@ async def test_redis_down_without_key_works_as_today(down_client, counter):
 
 async def test_record_ttl_and_in_flight_ttl(client, counter):
     key = _key()
-    rkey = storage_key("anon", "POST", "/api/v1/things", key)
+    rkey = storage_key(client.subject, "POST", "/api/v1/things", key)
     redis = _redis()
     counter.gate = asyncio.Event()
     task = asyncio.create_task(client.post("/api/v1/things", json={}, headers={HEADER: key}))
@@ -571,7 +659,7 @@ async def test_answer_with_a_secret_is_not_stored(client, counter):
     b = await client.post("/api/v1/leaky", headers={HEADER: key})
     assert a.status_code == b.status_code == 200
     assert REPLAYED not in b.headers and counter.calls == 2
-    rkey = storage_key("anon", "POST", "/api/v1/leaky", key)
+    rkey = storage_key(client.subject, "POST", "/api/v1/leaky", key)
     assert not await _redis().exists(rkey)
 
 
@@ -720,3 +808,134 @@ async def test_invalid_token_with_a_key_runs_as_unkeyed(main_client):
     h = {"Authorization": "Bearer not-a-jwt", HEADER: _key()}
     r = await main_client.post("/api/v1/watches", json={"owner": "a", "repo": "b"}, headers=h)
     assert r.status_code == 401 and REPLAYED not in r.headers
+
+
+# --- store budget: per account, per IP, and a nearly full store (#636) -------------
+
+
+async def test_new_keys_per_ip_per_hour_are_capped(client, counter, monkeypatch):
+    monkeypatch.setattr(idempotency, "MAX_NEW_RECORDS_PER_IP_PER_HOUR", 1)
+    # Every test client calls from the same address: start this hour's count afresh.
+    r = _redis()
+    async for k in r.scan_iter(match="idem:v1:quota:n:*", count=500):
+        await r.delete(k)
+    a = await client.post("/api/v1/things", json={},
+                          headers={HEADER: _key(), "X-API-Key": f"ip-a-{uuid.uuid4()}"})
+    assert a.status_code == 201
+    # Another caller from the same address: the address's budget is spent.
+    b = await client.post("/api/v1/things", json={},
+                          headers={HEADER: _key(), "X-API-Key": f"ip-b-{uuid.uuid4()}"})
+    _assert_problem(b, 429, "rate_limited")
+    assert counter.calls == 1
+
+
+class _FullnessRedis:
+    """The test Redis, with INFO memory reporting a chosen fill level."""
+
+    def __init__(self) -> None:
+        self.full = False
+        self.info_calls = 0
+
+    def __call__(self):
+        outer = self
+        real = _redis()
+
+        class _Proxy:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            async def info(self, section=None):
+                outer.info_calls += 1
+                used = 80 if outer.full else 10
+                return {"used_memory": used, "maxmemory": 100}
+
+        return _Proxy()
+
+
+async def test_nearly_full_store_runs_new_keys_unstored(counter, monkeypatch, caplog):
+    fake = _FullnessRedis()
+    monkeypatch.setattr(idempotency, "_store_check", None)
+    app = _build_app(counter, redis_factory=fake)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test",
+                           headers=_caller()) as c:
+        stored = _key()
+        await c.post("/api/v1/things", json={"a": 1}, headers={HEADER: stored})
+        fake.full = True
+        monkeypatch.setattr(idempotency, "_store_check", None)
+        caplog.set_level("WARNING", logger="src.idempotency")
+        # A stored key still replays.
+        r = await c.post("/api/v1/things", json={"a": 1}, headers={HEADER: stored})
+        assert r.headers[REPLAYED] == "true" and counter.calls == 1
+        # A new key runs, and runs again: nothing is stored for it.
+        new = _key()
+        a = await c.post("/api/v1/things", json={}, headers={HEADER: new})
+        b = await c.post("/api/v1/things", json={}, headers={HEADER: new})
+        assert a.status_code == b.status_code == 201
+        assert REPLAYED not in b.headers and counter.calls == 3
+        assert any("maxmemory" in rec.getMessage() for rec in caplog.records)
+
+
+async def test_store_fullness_check_is_cached(counter, monkeypatch):
+    fake = _FullnessRedis()
+    monkeypatch.setattr(idempotency, "_store_check", None)
+    app = _build_app(counter, redis_factory=fake)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test",
+                           headers=_caller()) as c:
+        for _ in range(3):
+            await c.post("/api/v1/things", json={}, headers={HEADER: _key()})
+    assert fake.info_calls == 1
+
+
+async def _api_key(c: AsyncClient, auth: dict) -> str:
+    r = await c.post("/api/v1/account/api-keys", json={"label": "k"}, headers=auth)
+    assert r.status_code == 201, r.text
+    return r.json()["key"]
+
+
+async def test_api_keys_of_one_account_share_its_budget(main_client, monkeypatch):
+    monkeypatch.setattr(idempotency, "MAX_NEW_RECORDS_PER_HOUR", 1)
+    auth = {"Authorization": f"Bearer {await _token(main_client)}"}
+    k1, k2 = await _api_key(main_client, auth), await _api_key(main_client, auth)
+    body = {"surface": "github", "owner": "acme", "repo": f"tool-{uuid.uuid4().hex[:6]}"}
+    a = await main_client.post("/api/v1/watches", json=body,
+                               headers={"X-API-Key": k1, HEADER: _key()})
+    assert a.status_code == 201, a.text
+    body2 = {**body, "repo": f"tool-{uuid.uuid4().hex[:6]}"}
+    b = await main_client.post("/api/v1/watches", json=body2,
+                               headers={"X-API-Key": k2, HEADER: _key()})
+    _assert_problem(b, 429, "rate_limited")
+    assert len(main_client.scans) == 1
+
+
+async def test_active_personal_api_keys_are_capped(main_client):
+    from src.api.account_keys_router import MAX_ACTIVE_KEYS
+
+    auth = {"Authorization": f"Bearer {await _token(main_client)}"}
+    ids = []
+    for _ in range(MAX_ACTIVE_KEYS):
+        r = await main_client.post("/api/v1/account/api-keys", json={}, headers=auth)
+        assert r.status_code == 201, r.text
+        ids.append(r.json()["id"])
+    r = await main_client.post("/api/v1/account/api-keys", json={}, headers=auth)
+    assert r.status_code == 409
+    assert "Revoke one" in r.text
+    revoked = await main_client.delete(f"/api/v1/account/api-keys/{ids[0]}", headers=auth)
+    assert revoked.status_code == 204
+    r = await main_client.post("/api/v1/account/api-keys", json={}, headers=auth)
+    assert r.status_code == 201
+
+
+async def test_watch_create_is_write_rate_limited(main_client, monkeypatch):
+    from src.config import settings
+
+    auth = {"Authorization": f"Bearer {await _token(main_client)}"}
+    monkeypatch.setattr(settings, "rate_limit_writes_per_minute", 1)
+    body = {"surface": "github", "owner": "acme", "repo": f"tool-{uuid.uuid4().hex[:6]}"}
+    a = await main_client.post("/api/v1/watches", json=body, headers=auth)
+    assert a.status_code == 201, a.text
+    b = await main_client.post("/api/v1/watches",
+                               json={**body, "repo": f"tool-{uuid.uuid4().hex[:6]}"},
+                               headers=auth)
+    assert b.status_code == 429

@@ -76,6 +76,11 @@ class Settings(BaseSettings):
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"
+    # Redis for security state (rate limits, sign-in codes, idempotency records; see
+    # src/redis_client.py). Empty: the same server as redis_url (dev, staging, tests).
+    # Prod points it at the noeviction `redis-security` service so a full cache can't
+    # evict a limit or a code record. Read effective_security_redis_url.
+    security_redis_url: str = ""
 
     # Auth
     jwt_secret: str = _DEFAULT_SECRET
@@ -811,6 +816,19 @@ class Settings(BaseSettings):
             raise ValueError("must be a Redis URL (redis://host:6379/0)")
         return v
 
+    @field_validator("security_redis_url")
+    @classmethod
+    def _check_security_redis_url(cls, v: str) -> str:
+        v = v.strip()
+        if v and urlsplit(v).scheme not in ("redis", "rediss", "unix"):
+            raise ValueError("must be empty or a Redis URL (redis://host:6379/0)")
+        return v
+
+    @property
+    def effective_security_redis_url(self) -> str:
+        """SECURITY_REDIS_URL when set, else REDIS_URL."""
+        return self.security_redis_url or self.redis_url
+
     @property
     def effective_environment(self) -> str:
         """ENVIRONMENT when set, else production unless DEBUG is true."""
@@ -916,8 +934,9 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
         problems.append("DEBUG: must be false when ENVIRONMENT=production")
 
     if s.is_production:
-        for name, value in (("DATABASE_URL", s.database_url), ("REDIS_URL", s.redis_url)):
-            if is_loopback_url(value):
+        for name, value in (("DATABASE_URL", s.database_url), ("REDIS_URL", s.redis_url),
+                            ("SECURITY_REDIS_URL", s.security_redis_url)):
+            if value and is_loopback_url(value):
                 problems.append(f"{name}: points at localhost in production")
 
         # Warnings only: unsure every one of these is set on the prod host yet.
@@ -933,6 +952,9 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
             warnings.append("JWT_SECRET is shorter than 32 characters")
         if not s.attestation_signing_key_ed25519:
             warnings.append("ATTESTATION_SIGNING_KEY_ED25519 is not set")
+        if not s.security_redis_url:
+            warnings.append("SECURITY_REDIS_URL is not set; rate limits and sign-in codes"
+                            " share the evicting REDIS_URL cache")
         if s.pq_signing_enabled and not s.pq_signing_key_mldsa87:
             warnings.append("PQ_SIGNING_ENABLED is true but PQ_SIGNING_KEY_MLDSA87 is not set;"
                             " no post-quantum signatures are issued")

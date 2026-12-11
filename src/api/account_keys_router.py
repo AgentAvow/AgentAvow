@@ -23,6 +23,10 @@ from src.models import APIKey, Entity
 
 router = APIRouter(prefix="/account/api-keys", tags=["account"])
 
+# Active personal keys one account may hold. Each key is a credential of its own, so
+# without a cap an account could mint keys without end.
+MAX_ACTIVE_KEYS = 10
+
 
 class CreateKeyRequest(BaseModel):
     label: str = Field("default", max_length=100)
@@ -44,6 +48,18 @@ async def create_key(
     _: None = Depends(rate_limit_writes),
 ):
     """Create a personal API key. The plaintext key is returned once — store it."""
+    from sqlalchemy import func as safunc
+
+    active = await db.scalar(
+        select(safunc.count()).select_from(APIKey)
+        .where(APIKey.entity_id == entity.id, APIKey.is_active.is_(True))
+    )
+    if (active or 0) >= MAX_ACTIVE_KEYS:
+        raise HTTPException(
+            status_code=409,
+            detail=f"You already have {MAX_ACTIVE_KEYS} active API keys. Revoke one "
+                   "before you create another.",
+        )
     raw_key = f"ag_live_{secrets.token_hex(24)}"
     key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
     api_key = APIKey(entity_id=entity.id, key_hash=key_hash, label=body.label[:100])

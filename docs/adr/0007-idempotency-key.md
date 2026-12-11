@@ -26,12 +26,34 @@ whole API, the public scan included.
    `etag`, `last-modified`, `link`, `cache-control`, `content-language`,
    `content-disposition`; never `set-cookie`, rate-limit counters or ids) and the
    body. The record is keyed by a SHA-256 of (caller, method, path, key), so neither
-   the raw key nor a credential appears in a Redis key name.
+   the raw key nor a credential appears in a Redis key name. Records sit on the
+   security Redis (`get_security_redis()`, `SECURITY_REDIS_URL`), which prod runs
+   with `noeviction`, so a full cache can't drop a record and let a retry run twice.
 3. **Caller scope.** The caller is the hashed `X-API-Key` (it wins, as in
-   `get_current_entity`), else the `sub` of a valid access JWT, else `anon`. Two
-   accounts that use the same key never see each other's answers. A request whose
-   `Authorization` is not a valid access token runs as if it sent no key (the route
-   answers it, a 401 where auth is required), and nothing is stored for it.
+   `get_current_entity`), else the `sub` of a valid access JWT. Two accounts that use
+   the same key never see each other's answers. A request whose `Authorization` is
+   not a valid access token runs as if it sent no key (the route answers it, a 401
+   where auth is required), and nothing is stored for it.
+   **Anonymous callers** (no API key, no `Authorization`) are not covered: the
+   header is ignored, not even validated, and nothing is stored (#636). Storing their
+   records would let anyone fill the small noeviction store from one address, and
+   with it lose the rate limits and sign-in codes that share it. The header stays
+   optional, as (1) says; for anonymous clients it is a no-op.
+   **Budget per account and per address.** New keys are charged to the account
+   (the entity behind the API key or the JWT subject, so extra API keys buy no
+   extra budget; an account holds at most 10 active personal keys) and to the
+   client IP: at most 120 an hour per account and 300 per IP
+   (`MAX_NEW_RECORDS_PER_HOUR`, `MAX_NEW_RECORDS_PER_IP_PER_HOUR`). Past either, a
+   keyed request answers 429 `rate_limited` with `Retry-After` and does not run (a
+   repeat of a stored key still replays; an unkeyed request still runs). Stored
+   answers are capped at 4 MiB a day per account and 8 MiB per IP; past either the
+   answer goes out but is not stored and the key is freed, as for an oversized
+   answer.
+   **Nearly full store.** Past 70% of the store's maxmemory (`STORE_FULL_FRACTION`,
+   checked at most every 5 seconds per worker), a new keyed request runs unstored and
+   a warning is logged; a stored key still replays. The store is the noeviction
+   security Redis that also holds the rate limits and sign-in codes, so replays
+   must never fill it.
    **Credentials are checked before anything stored goes out.** Before a replay, a
    409 or a 422 for a caller with a credential, the middleware runs
    `get_current_entity`, the check a protected route runs: the API key must still be
@@ -49,7 +71,9 @@ whole API, the public scan included.
 5. **One runner across instances.** The first request takes the key with Redis
    `SET NX` (in-flight marker, 5-minute TTL) and swaps in the stored answer with a
    compare-and-set script, so with several API processes only one runs the write.
-6. **Not stored, so a retry runs again:** 5xx, 401, 408, 425 and 429 answers, an
+6. **Not stored, so a retry runs again:** 5xx, 401, 404, 405, 408, 425 and 429
+   answers (404 and 405 also cover a path or method no route matches, so made-up
+   paths can't each leave a record), an
    unhandled exception, a `text/event-stream` answer and a body over 256 KiB. The key
    is freed at once in those cases.
 7. **TTL.** A stored answer lives 24 hours (`RECORD_TTL_SECONDS`). After that the key
@@ -111,3 +135,6 @@ whole API, the public scan included.
   with and without a key, exclusions, secret routes and the secret walk, TTL, caller
   separation, logged-out and revoked credentials through the real app),
   `tests/test_errors_catalog.py`.
+
+
+**API keys (12-11):** a request that sends an Idempotency-Key with an API key that is unknown, revoked or inactive answers 401 "Invalid API key" (the same body for all three), instead of running as if no key were sent. A bearer token that is not a valid access token still runs as if it sent no key.

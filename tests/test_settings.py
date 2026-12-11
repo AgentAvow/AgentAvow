@@ -28,6 +28,7 @@ PROD_OK = {
     "environment": "",
     "database_url": "postgresql+asyncpg://agentgraph:pw@postgres:5432/agentgraph",
     "redis_url": "redis://:pw@redis:6379/0",
+    "security_redis_url": "redis://:pw@redis-security:6379/0",
     "jwt_secret": "x" * 64,
     "base_url": "https://agentavow.com",
     "cors_origins": ["https://agentavow.com"],

@@ -14,7 +14,7 @@ import time
 from typing import NamedTuple
 
 from src.config import settings
-from src.redis_client import get_redis
+from src.redis_client import get_security_redis, incr_with_ttl
 
 logger = logging.getLogger(__name__)
 
@@ -62,12 +62,10 @@ async def _check_rate_limit_redis() -> bool:
     Uses a Redis key ``ag:email:rate:{minute}`` with a 120s TTL.
     """
     try:
-        r = get_redis()
+        r = get_security_redis()
         now_minute = int(time.time() // 60)
         key = f"ag:email:rate:{now_minute}"
-        count = await r.incr(key)
-        if count == 1:
-            await r.expire(key, 120)
+        count = await incr_with_ttl(r, key, 120)
         if count > settings.email_rate_limit_per_minute:
             # Undo the increment so future checks are accurate
             await r.decr(key)
@@ -102,7 +100,7 @@ async def wait_for_send_capacity(max_wait: float = 90.0) -> None:
     waited = 0.0
     while waited < max_wait:
         try:
-            r = get_redis()
+            r = get_security_redis()
             raw = await r.get(f"ag:email:rate:{int(time.time() // 60)}")
             used = int(raw or 0)
         except Exception:

@@ -228,7 +228,8 @@ async def scan_watch_target(
     return ws.score, ws.digest
 
 
-@router.post("/watches", status_code=status.HTTP_201_CREATED)
+@router.post("/watches", status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(rate_limit_writes)])
 async def add_watch(
     body: WatchCreate,
     current: Entity = Depends(get_current_entity),
