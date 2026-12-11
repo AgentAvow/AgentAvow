@@ -159,8 +159,8 @@ def test_do_not_connect_server_skill_is_denied_like_its_tools(gate, monkeypatch,
     decision, reason = _decision(skill)
     assert decision == "deny"
     assert reason.startswith("AgentAvow: Do not connect — one critical finding")
-    assert "MCP 'docs' scored 20/100 (tier restricted); its skill 'docs:pdf' was not " \
-           "loaded." in reason
+    assert "MCP 'docs' scored 20/100 (tier restricted), adoption n/a (hosted server); its " \
+           "skill 'docs:pdf' was not loaded." in reason
     assert REPORT in reason
     # The same allow-list instructions as the tool gate, and the code only in the
     # person-only message.
@@ -169,7 +169,12 @@ def test_do_not_connect_server_skill_is_denied_like_its_tools(gate, monkeypatch,
     tool = _run(gate, monkeypatch, capsys, _mcp_call("docs"))
     assert _decision(tool)[0] == "deny"
     assert skill["systemMessage"] == tool["systemMessage"]
-    assert reason.split("\n", 1)[1] == _decision(tool)[1].split("\n", 1)[1]
+    # The first deny today carries the watch line (0.1.66); the second, for the same
+    # server, does not. The allow-list instructions after it are the same.
+    first, watch, rest = reason.split("\n", 2)
+    assert watch.startswith("Get an email if this tool changes or its answer moves: ")
+    assert "Watch it" not in _decision(tool)[1]
+    assert rest == _decision(tool)[1].split("\n", 1)[1]
 
 
 def test_blocked_tier_without_decision_is_denied_like_the_tool_gate(gate, monkeypatch, capsys):

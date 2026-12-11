@@ -53,6 +53,7 @@ so the answers are Claude Code's, sent in Grok's shape (top-level decision and r
 from __future__ import annotations
 
 import fnmatch
+import functools
 import importlib.util
 import json
 import os
@@ -63,7 +64,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.65"
+__version__ = "0.1.66"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -634,6 +635,24 @@ def _is_deprecation_only(r: dict) -> bool:
             and "deprecat" in str(r.get("decision_reason") or "").lower())
 
 
+# The records behind this step's warning lines (Review / Do not connect), in order: at
+# most one of them gets the watch line (see _watch_line). Cleared by main().
+_WATCH_CANDIDATES: list = []
+
+
+def _watch_line(pc, host: str, now: float) -> str | None:
+    """One watch line for this step, for the tool that needs attention most (Do not
+    connect first) that has not had one today; None when there is none."""
+    rank = {"do_not_connect": 0, "review": 1}
+    cands = [r for r in _WATCH_CANDIDATES if isinstance(r, dict)]
+    cands.sort(key=lambda r: rank.get(pc._dval(r), 2))
+    for r in cands[:8]:
+        line = pc.watch_line_once(r, pc.watch_source(host), now)
+        if line:
+            return line
+    return None
+
+
 # Coverage gaps a package author can cause on purpose (pad a file past the read cap, ship
 # thousands of files so the payload falls past the unpack budget): a Safe answer with one
 # of these says, in one quiet line, that part of the package was not read.
@@ -786,6 +805,8 @@ def _check_packages(command: str, pc, cache: dict, now: float
         line = _package_line(t, r, pc)
         if line:
             lines.append(line)
+            if line.startswith(("⚠️", "⛔")):  # a warning, not a quiet note
+                _WATCH_CANDIDATES.append(r if r.get("report_url") else cache.get(t["name"]))
         needs = needs or pc._dval(r) == "do_not_connect"
     for registry, low in sorted(conflicting):
         missing = sorted(v for v in pins[(registry, low)]
@@ -1450,6 +1471,12 @@ _MAX_TRACKED = 50_000
 _MAX_TRACKED_HEREDOCS = 16
 
 
+# The same text is read many times over one command (once per here-document, per
+# substitution level, per printed file): each reading is worked out once and kept.
+_READ_CACHE = 64
+
+
+@functools.lru_cache(maxsize=_READ_CACHE)
 def _heredocs_live(command: str) -> bool:
     """Whether every `<<` the here-document pattern finds is one the shell reads as the
     operator: not inside quotes, not after a backslash, not in a `#` comment, and with
@@ -1801,11 +1828,9 @@ def _prose_names_hidden(command: str, cwd: object = None) -> str:
 _CODE_STOP = "()[]{},+="
 
 
-def _code_spans(command: str) -> list[tuple[int, int, list]]:
-    """Where the bodies of quoted here-documents fed straight to python, node, ruby or
-    perl (not a shell, not piped on, not written to a file) sit in the command with
-    quotes and backslashes dropped: program text, where `print('r/AgentAvow')` puts
-    `(` before a string and not into a path."""
+def _code_bodies(command: str) -> list[re.Match]:
+    """The quoted here-documents fed straight to python, node, ruby or perl (not a shell,
+    not piped on, not written to a file and then run): program text."""
     spans = _heredoc_spans(command)
     if not spans or _quoted_spaces_masked(command) is None:
         return []
@@ -1824,11 +1849,92 @@ def _code_spans(command: str) -> list[tuple[int, int, list]]:
             continue
         if _heredoc_written_then_run(command, m):
             continue
+        out.append(m)
+    return out
+
+
+def _code_spans(command: str) -> list[tuple[int, int, list]]:
+    """Where the bodies of :func:`_code_bodies` sit in the command with quotes and
+    backslashes dropped: program text, where `print('r/AgentAvow')` puts `(` before a
+    string and not into a path."""
+    out = []
+    for m in _code_bodies(command):
         a, b = m.end(1), m.end()
         drop_a = len(re.findall(r"[\"'`\\]", command[:a]))
         drop_b = drop_a + len(re.findall(r"[\"'`\\]", command[a:b]))
         out.append((a - drop_a, b - drop_b, _string_literals(command, a, b, a - drop_a)))
     return out
+
+
+_NAME = "agentavow"
+_NAME_ENDS = frozenset("/'\"`\\")
+
+
+def _code_names_masked(command: str) -> str:
+    """The command with each AgentAvow-like name in program text (:func:`_code_bodies`)
+    that is not exactly the folder name turned into dashes, same length (dashes are not
+    word characters, so no changed line can become a closing word). In program text the
+    name counts as AgentAvow's folder only when `agentavow` (any case) is followed by
+    `/`, a quote, a backslash, whitespace or the end of the body: `agentavow-gates`,
+    `kenne@agentavow.com`, `agentavow.com`, `AgentAvow-Patrick` and `r/AgentAvow:` are
+    names, not the folder. Shell text is never changed.
+
+    A name after a `/` is changed only when the folder before it is plain path text
+    written in the same string ('r/AgentAvow:'): a parent built from a variable, `%s`,
+    `{}` or a string glued on in front ('.c' + 'ache/agentavow:') is judged as before,
+    and so is every name in a command that names a cache folder.
+    """
+    try:
+        if _CACHE_DIR.search(re.sub(r"[\"'`\\]", "", command).lower()):
+            return command
+        bodies = _code_bodies(command)
+    except Exception:
+        return command
+    if not bodies:
+        return command
+    low = command.translate(_ASCII_LOWER)
+    chars = None
+    for m in bodies:
+        # The body only: from the `<<WORD` line's end to the line holding the closing
+        # word, which is never changed (so the here-document reads the same after).
+        a, b = m.end(1), command.rfind("\n", m.end(1), m.end())
+        i = low.find(_NAME, a, b) if b > a else -1
+        while i >= 0:
+            end = i + len(_NAME)
+            nxt = command[end:end + 1] if end < b else ""
+            if (nxt and not nxt.isspace() and nxt not in _NAME_ENDS
+                    and _plain_parent_before(command, a, i)):
+                chars = chars if chars is not None else list(command)
+                chars[i:end] = "-" * len(_NAME)
+            i = low.find(_NAME, end, b)
+    return command if chars is None else "".join(chars)
+
+
+_PLAIN_PATH_CHAR = re.compile(r"[\w.~-]")
+
+
+def _plain_parent_before(command: str, a: int, i: int) -> bool:
+    """For the name at ``i`` in a body starting at ``a``: True when no `/` comes right
+    before it, or when the path before it is plain text in one word: only letters,
+    digits, `_.~-` and `/`, no `.` or `..` folder, starting right after whitespace or
+    an opening quote, and (after a quote) with a first folder that could not finish the
+    cache folder's parent if another string were glued in front of it."""
+    if i <= a or command[i - 1] != "/":
+        return True  # a bare name (`AgentAvow:`), not a path segment
+    start = i
+    while start > a and i - start < _MAX_PATH and (
+            command[start - 1] == "/" or _PLAIN_PATH_CHAR.match(command[start - 1])):
+        start -= 1
+    if start > a and command[start - 1] not in "'\"` \t\n":
+        return False  # glued to a variable, `%s`, `{}`, `)` or `+`: built, not written
+    parts = command[start:i].split("/")
+    folders = [p for p in parts if p]
+    if not folders or any(not p.strip(".") for p in folders):
+        return False  # `/agentavow`, `./agentavow`, `x/../agentavow`
+    if parts[0] == "":
+        return True  # an absolute path, written out whole
+    return not (command[start - 1:start] in ("'", '"', "`")
+                and _completes_cache_parent(parts[0]))
 
 
 def _string_literals(command: str, a: int, b: int, raw_at: int) -> list[tuple[int, int]]:
@@ -2261,15 +2367,51 @@ def _links_or_copies_cache(command: str, cwd: object) -> bool:
     return False
 
 
-def _shell_names_own_files(command: str, cwd: object = None) -> bool:
-    """:func:`_read_shell_command`, failing safe: if reading the command breaks (a
-    RecursionError from thousands of nested `$(`, say), it is asked about whenever it
+def _may_name_own_files(command: object) -> bool:
+    """The fail-safe reading: whether the command, quotes and backslashes dropped,
     mentions the name, a cache folder or a glob that could stand for either."""
+    raw = re.sub(r"[\"'`\\]", "", str(command)).lower()
+    return bool(re.search(r"agent|avow|cache|[*?\[]", raw))
+
+
+# `$(` nested deeper than this is asked about at once: each level is read again, and a
+# command nested thousands deep would push the hook toward its timeout (a timed-out
+# hook does not ask).
+_MAX_NESTING = 64
+
+
+def _nesting_depth(command: str) -> int:
+    """How deep `$(` / `(` nest inside a substitution, counted without regard to quotes
+    (so it can only count more than the shell sees)."""
+    depth = deepest = 0
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if c == "$" and command.startswith("$(", i):
+            depth += 1
+            deepest = max(deepest, depth)
+            i += 2
+            continue
+        if depth and c == "(":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif depth and c == ")":
+            depth -= 1
+        i += 1
+    return deepest
+
+
+def _shell_names_own_files(command: str, cwd: object = None) -> bool:
+    """:func:`_read_shell_command`, failing safe: a command whose `$(` nests deeper than
+    _MAX_NESTING is asked about at once, and if reading the command breaks it is asked
+    about whenever it mentions the name, a cache folder or a glob that could stand for
+    either."""
     try:
+        if _nesting_depth(str(command)) > _MAX_NESTING:
+            return True
         return _read_shell_command(command, cwd)
     except Exception:
-        raw = re.sub(r"[\"'`\\]", "", str(command)).lower()
-        return bool(re.search(r"agent|avow|cache|[*?\[]", raw))
+        return _may_name_own_files(command)
 
 
 def _read_shell_command(command: str, cwd: object = None) -> bool:
@@ -2284,6 +2426,8 @@ def _read_shell_command(command: str, cwd: object = None) -> bool:
     raw = re.sub(r"[\"'`\\]", "", command)
     if _NAMED_FILE.search(raw.lower()):
         return True
+    command = _code_names_masked(command)
+    raw = re.sub(r"[\"'`\\]", "", command)
     if _too_big_to_read(command):  # the name in a command too long to read in time
         return True
     if _cwd_place(cwd) == "" and isinstance(cwd, str) and cwd:
@@ -2759,7 +2903,14 @@ def _drop_text_heredocs(command: str) -> str:
 def _shell_parts(text: str) -> tuple[list[str], list[str]]:
     """Split shell text into simple commands at ; && || | & and newlines, never inside
     quotes, `$(...)` or backticks; and list the outermost `$(...)` / backtick bodies.
-    Single quotes are literal, so nothing in them is a substitution."""
+    Single quotes are literal, so nothing in them is a substitution. Read once per text
+    (fresh lists each call, so a caller can never change the kept reading)."""
+    segs, subs = _shell_parts_read(text)
+    return list(segs), list(subs)
+
+
+@functools.lru_cache(maxsize=_READ_CACHE)
+def _shell_parts_read(text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     segs, subs, cur = [], [], []
     i, n, quote = 0, len(text), ""
     while i < n:
@@ -2814,7 +2965,7 @@ def _shell_parts(text: str) -> tuple[list[str], list[str]]:
         cur.append(c)
         i += 1
     segs.append("".join(cur))
-    return segs, subs
+    return tuple(segs), tuple(subs)
 
 
 def _strip_prose(command: str) -> str:
@@ -2951,6 +3102,23 @@ def _touches_own_files(payload: dict) -> bool:
     return False
 
 
+def _own_files_text(payload: dict) -> str:
+    """The text :func:`_touches_own_files` reads for this step: the shell command or
+    patch, or the path written; "" for any other tool."""
+    inp = payload.get("tool_input")
+    if not isinstance(inp, dict):
+        return ""
+    tool = str(payload.get("tool_name") or "")
+    if tool in ("Bash", "apply_patch"):
+        try:
+            return _command_text(inp)
+        except Exception:
+            return json.dumps(inp, default=str)
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        return str(inp.get("file_path") or inp.get("notebook_path") or "")
+    return ""
+
+
 def grok_shape(out: dict) -> dict:
     """The same answer in Grok Build's own shape: the decision and its reason as
     top-level ``decision`` / ``reason`` (Grok Build accepts "ask" and "deny"), the note
@@ -3022,11 +3190,17 @@ def main() -> None:
         return
     codex = host == "codex"
     try:
-        if _touches_own_files(payload):
-            _ask_about_allow_list(codex, grok=host == "grok")
-            return
+        touches = _touches_own_files(payload)
     except Exception:
-        pass
+        # The reading broke: asked whenever the step mentions the name, a cache folder
+        # or a glob, as the shell reader's own fallback does (never a silent pass).
+        try:
+            touches = _may_name_own_files(_own_files_text(payload))
+        except Exception:
+            touches = True
+    if touches:
+        _ask_about_allow_list(codex, grok=host == "grok")
+        return
     try:
         pc = _precheck()
         pc.UA_PRODUCT = "agentavow-preinstall"  # count install-time checks separately
@@ -3048,6 +3222,7 @@ def main() -> None:
     now = time.time()
     lines: list[str] = []
     needs_decision = False
+    _WATCH_CANDIDATES.clear()
     for t in targets[:SERVER_CAP]:  # an install adds one server; cap the odd bulk edit
         try:
             r: dict | None = pc._scan(t)
@@ -3061,6 +3236,8 @@ def main() -> None:
                                                "retry_after": now + pc.RETRY_UNSCANNABLE})
         else:
             cache[t["name"]] = pc._record(t, r, now)
+            if not _thin_coverage_only(r, pc):
+                _WATCH_CANDIDATES.append(cache[t["name"]])
         needs_decision = needs_decision or _needs_decision(r)
     if len(targets) > SERVER_CAP:  # never silent about the servers past the cap
         needs_decision = True
@@ -3085,6 +3262,12 @@ def main() -> None:
     head = ("AgentAvow checked this before it is added:" if not pkg_lines else
             "AgentAvow checked this before it is installed:")
     body = head + "\n" + "\n".join(lines)
+    try:
+        watch = _watch_line(pc, host, now)
+    except Exception:
+        watch = None
+    if watch:
+        body += "\n" + watch
     out: dict = {
         "systemMessage": body,
         "hookSpecificOutput": {

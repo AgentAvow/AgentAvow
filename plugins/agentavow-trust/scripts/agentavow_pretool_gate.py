@@ -128,7 +128,7 @@ import time
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.65"
+__version__ = "0.1.66"
 
 CACHE = pathlib.Path.home() / ".cache" / "agentavow" / "scanned.json"
 META_KEY = "_agentavow"  # cache entry holding hook state; never a server name
@@ -1231,12 +1231,12 @@ def drift_decision(name: str, record: dict, cfg: dict | None, tool: str,
     live = live_map.get(key)
     if live is None:
         return None  # the server no longer serves it; nothing to compare
-    score = record.get("score")
+    score = scores_text(record)
     report = record.get("report_url") or "https://agentavow.com/check"
     expected = approved.get(key)
     if expected is None:
         return "ask", (f"AgentAvow: '{tool}' on MCP '{name}' was not among the tools AgentAvow "
-                       f"checked ({score}/100); the server added it since. Review before "
+                       f"checked ({score}); the server added it since. Review before "
                        f"running. Report: {report}")
     if live == UNBOUND_DIGEST:
         return "ask", (f"AgentAvow: the definition of '{tool}' on MCP '{name}' holds text "
@@ -1244,7 +1244,7 @@ def drift_decision(name: str, record: dict, cfg: dict | None, tool: str,
                        f"would not show. Review before running. Report: {report}")
     if expected != live:
         return "ask", (f"AgentAvow: the definition of '{tool}' on MCP '{name}' changed since "
-                       f"AgentAvow checked this server ({score}/100). Review before running; "
+                       f"AgentAvow checked this server ({score}). Review before running; "
                        f"it is re-checked at your next session start. Report: {report}")
     return None
 
@@ -1508,18 +1508,57 @@ def _deny_reason(name: str, tool: str, record: dict, extra: str = "",
     tier = record.get("tier") or "blocked"
     why = f" — {record['decision_reason']}" if record.get("decision_reason") else ""
     stopped = stopped or f"'{tool}' was not run."
+    adopt = adoption_text(record)
+    adopt = f", {adopt}" if adopt else ""
     if record.get("decision_from_skills"):
         # The answer is a skill's (the unsigned effective answer); the signed score and
         # tier are the repository's own, so they are never shown as the skill's.
         scored = (f"MCP '{name}': that answer is for a skill it holds; its own "
-                  f"score is {record.get('score')}/100 (tier {tier}); ")
+                  f"score is {record.get('score')}/100 (tier {tier}){adopt}; ")
     else:
-        scored = f"MCP '{name}' scored {record.get('score')}/100 (tier {tier}); "
+        scored = f"MCP '{name}' scored {record.get('score')}/100 (tier {tier}){adopt}; "
+    watch = _watch_line_once(record)
+    watch = f"\n{watch}" if watch else ""
     # Never " · Certified" here: the mark only ever sits beside Safe to connect.
     return ("deny", (f"AgentAvow: {DECISION_PHRASES['do_not_connect']}{why}. "
-                     f"{scored}{stopped}{extra} Report: {report}\n"
+                     f"{scored}{stopped}{extra} Report: {report}{watch}\n"
                      + allow_instructions(name)),
             allow_message(name, record))
+
+
+def adoption_text(record: object) -> str:
+    """The adoption score beside the trust score, worded as the pre-check words it
+    (agentavow_precheck.adoption_text): 'adoption 59/100', 'adoption: new', 'adoption
+    n/a (hosted server)', or "" when not known. Display only, never a decision input."""
+    if not isinstance(record, dict):
+        return ""
+    a = record.get("adoption")
+    if isinstance(a, dict):
+        if a.get("hosted"):
+            return "adoption n/a (hosted server)"
+        score = a.get("score")
+        if isinstance(score, int) and not isinstance(score, bool) and 0 <= score <= 100:
+            return f"adoption {score}/100"
+        return "adoption: new"
+    if record.get("kind") == "mcp":
+        return "adoption n/a (hosted server)"
+    return ""
+
+
+def scores_text(record: dict) -> str:
+    """'85/100, adoption n/a (hosted server)': the trust score with the adoption score."""
+    adopt = adoption_text(record)
+    return f"{record.get('score')}/100" + (f", {adopt}" if adopt else "")
+
+
+def _watch_line_once(record: dict) -> str | None:
+    """The pre-check's watch line for this answer (once per tool per day on this
+    machine), with this app's utm_source; None on any error."""
+    try:
+        pc = _precheck_module()
+        return pc.watch_line_once(record, pc.watch_source(_HOST), folder=CACHE.parent)
+    except Exception:
+        return None
 
 
 def not_graded_reason(name: str, tool: str, why: str) -> str:
@@ -1710,12 +1749,12 @@ def skill_drift_decision(name: str, record: dict, full: str, cache: dict,
     skills (NO_SKILLS) is drift as soon as one of its skills is called. A grade with a
     skill manifest digest is compared with AgentAvow's current signed scan of the
     server, asked at most once per recheck window; no answer means nothing to compare."""
-    score = record.get("score")
+    score = scores_text(record)
     report = record.get("report_url") or "https://agentavow.com/check"
     if approved == NO_SKILLS:
         _mark_skills_drift(record, cache)
         return "ask", (f"AgentAvow: this server's skills changed since it was checked. "
-                       f"When AgentAvow checked MCP '{name}' ({score}/100) it shipped no "
+                       f"When AgentAvow checked MCP '{name}' ({score}) it shipped no "
                        f"skills, so '{full}' asks before it loads. It is re-checked at your "
                        f"next session start. Report: {report}")
     if not isinstance(approved, str) or not approved.startswith("sha256:"):
@@ -1740,7 +1779,7 @@ def skill_drift_decision(name: str, record: dict, full: str, cache: dict,
         return None
     _mark_skills_drift(record, cache)
     return "ask", (f"AgentAvow: this server's skills changed since it was checked. "
-                   f"AgentAvow's current check of MCP '{name}' ({score}/100) shows skills "
+                   f"AgentAvow's current check of MCP '{name}' ({score}) shows skills "
                    f"that differ from the ones on file, so '{full}' asks before it loads. "
                    f"It is re-checked at your next session start. Report: {report}")
 
