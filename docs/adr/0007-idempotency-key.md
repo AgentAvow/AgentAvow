@@ -26,7 +26,9 @@ whole API, the public scan included.
    `etag`, `last-modified`, `link`, `cache-control`, `content-language`,
    `content-disposition`; never `set-cookie`, rate-limit counters or ids) and the
    body. The record is keyed by a SHA-256 of (caller, method, path, key), so neither
-   the raw key nor a credential appears in a Redis key name.
+   the raw key nor a credential appears in a Redis key name. Records sit on the
+   security Redis (`get_security_redis()`, `SECURITY_REDIS_URL`), which prod runs
+   with `noeviction`, so a full cache can't drop a record and let a retry run twice.
 3. **Caller scope.** The caller is the hashed `X-API-Key` (it wins, as in
    `get_current_entity`), else the `sub` of a valid access JWT, else `anon`. Two
    accounts that use the same key never see each other's answers. A request whose

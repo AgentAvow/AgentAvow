@@ -281,9 +281,10 @@ def request_fingerprint(scope: dict, body: bytes) -> str:
 
 
 def _default_redis():
-    from src.redis_client import get_redis
+    # Security Redis: an evicted record would let a retried POST run twice.
+    from src.redis_client import get_security_redis
 
-    return get_redis()
+    return get_security_redis()
 
 
 class IdempotencyMiddleware:

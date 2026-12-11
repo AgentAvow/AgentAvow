@@ -14,7 +14,7 @@ import time
 from typing import NamedTuple
 
 from src.config import settings
-from src.redis_client import get_redis
+from src.redis_client import get_security_redis
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ async def _check_rate_limit_redis() -> bool:
     Uses a Redis key ``ag:email:rate:{minute}`` with a 120s TTL.
     """
     try:
-        r = get_redis()
+        r = get_security_redis()
         now_minute = int(time.time() // 60)
         key = f"ag:email:rate:{now_minute}"
         count = await r.incr(key)

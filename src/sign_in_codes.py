@@ -123,7 +123,7 @@ async def store_code(request_id: str, code: str, token: str, email: str,
     hash of the address the per-address wrong-try cap counts on), for ``ttl_seconds``.
     False when Redis can't be reached (the link still works)."""
     from src.api.watch_email_router import address_key
-    from src.redis_client import get_redis
+    from src.redis_client import get_security_redis
 
     key = _record_key(request_id)
     record = {
@@ -133,7 +133,7 @@ async def store_code(request_id: str, code: str, token: str, email: str,
         "t": 0,
     }
     try:
-        pipe = get_redis().pipeline(transaction=True)
+        pipe = get_security_redis().pipeline(transaction=True)
         pipe.hset(key, mapping=record)
         pipe.expire(key, ttl_seconds)
         await pipe.execute()
@@ -155,11 +155,11 @@ async def take_code(request_id: str, code: str | None) -> str | None:
     so its timing says nothing about the code."""
     from cryptography.fernet import InvalidToken
 
-    from src.redis_client import get_redis
+    from src.redis_client import get_security_redis
 
     given = _mac("code", request_id, code).hex() if code is not None else ""
     try:
-        out = await get_redis().eval(
+        out = await get_security_redis().eval(
             _TAKE_SCRIPT, 1, _record_key(request_id),
             settings.sign_in_code_max_attempts, given,
             settings.sign_in_code_wrong_per_address_per_day, DAY, _ADDR_PREFIX)

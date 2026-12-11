@@ -1,7 +1,24 @@
 """Shared Redis client for AgentGraph.
 
-Provides async Redis connections for rate limiting, caching,
-pub/sub event distribution, and WebSocket coordination.
+Two clients:
+
+- ``get_redis()``: the main Redis. Caches, pub/sub, WebSocket coordination, job
+  flags and counters. In prod it evicts (allkeys-lru), so nothing here may be
+  something whose loss weakens a security check.
+- ``get_security_redis()``: security state whose eviction would reset a limit or
+  reopen a used link: request rate limits (``rl:*``), sign-in code records and the
+  per-address wrong-code counter, idempotency records, the watch-email unsubscribe
+  marks, the email send counter and the ERC-8004 background budget. In prod it is
+  its own Redis with ``noeviction`` (docker-compose.prod.yml ``redis-security``).
+  ``SECURITY_REDIS_URL`` empty (dev, staging, tests) means the same server as
+  ``REDIS_URL``.
+
+Failure behaviour is unchanged by the split and stays with each caller: rate
+limits and the email send counter fall back to in-memory counting (fail open to a
+per-worker count); sign-in codes, watch-email confirms and the ERC-8004 background
+budget fail closed; idempotency answers 503 to a request that sent a key and never
+touches Redis for one that didn't (ADR 0007). When the noeviction Redis is full its
+writes fail, and the same fallbacks apply.
 """
 from __future__ import annotations
 
@@ -15,6 +32,9 @@ logger = logging.getLogger(__name__)
 
 # Shared connection pool — reused across all Redis consumers
 _pool: aioredis.ConnectionPool | None = None
+# Security pool: None until first use; stays None (main pool shared) when
+# SECURITY_REDIS_URL is empty or names the same URL as REDIS_URL.
+_security_pool: aioredis.ConnectionPool | None = None
 
 
 def _get_pool() -> aioredis.ConnectionPool:
@@ -33,6 +53,88 @@ def get_redis() -> aioredis.Redis:
     return aioredis.Redis(connection_pool=_get_pool())
 
 
+def security_redis_is_separate() -> bool:
+    """True when security state lives on its own Redis (SECURITY_REDIS_URL set and
+    different from REDIS_URL)."""
+    return settings.effective_security_redis_url != settings.redis_url
+
+
+def _get_security_pool() -> aioredis.ConnectionPool:
+    global _security_pool
+    if not security_redis_is_separate():
+        return _get_pool()
+    if _security_pool is None:
+        _security_pool = aioredis.ConnectionPool.from_url(
+            settings.effective_security_redis_url,
+            max_connections=50,
+            decode_responses=True,
+        )
+    return _security_pool
+
+
+def get_security_redis() -> aioredis.Redis:
+    """Redis client for security state (limits, sign-in codes, idempotency). See the
+    module docstring for what belongs here."""
+    return aioredis.Redis(connection_pool=_get_security_pool())
+
+
+async def memory_stats(client: aioredis.Redis) -> dict:
+    """Memory and eviction numbers from INFO: used/max memory, policy, evicted keys.
+    Raises when Redis can't be reached; callers decide what that means."""
+    mem = await client.info("memory")
+    stats = await client.info("stats")
+    return {
+        "used_memory": int(mem.get("used_memory", 0)),
+        "maxmemory": int(mem.get("maxmemory", 0)),
+        "maxmemory_policy": str(mem.get("maxmemory_policy", "")),
+        "evicted_keys": int(stats.get("evicted_keys", 0)),
+    }
+
+
+# Last evicted_keys seen on the main Redis by this process (check_eviction).
+_last_main_evicted: int | None = None
+
+
+async def check_eviction() -> dict:
+    """Read memory stats from both Redis servers and log when keys are evicted.
+
+    Main Redis: a warning when evicted_keys grew since the last call in this
+    process (expected now and then under allkeys-lru; frequent growth means
+    100 MB is too small). Security Redis: an error on any eviction (it is
+    noeviction, so it should never evict), and a warning above 80% of maxmemory
+    (at 100% its writes fail: limits fall back to memory, codes fail closed).
+    Never raises."""
+    global _last_main_evicted
+    out: dict = {"separate": security_redis_is_separate()}
+    try:
+        main = await memory_stats(get_redis())
+        out["main"] = main
+        prev = _last_main_evicted
+        _last_main_evicted = main["evicted_keys"]
+        if prev is not None and main["evicted_keys"] > prev:
+            logger.warning(
+                "redis: main Redis evicted %d keys since the last check (%d total, "
+                "%d of %d bytes used)", main["evicted_keys"] - prev,
+                main["evicted_keys"], main["used_memory"], main["maxmemory"])
+    except Exception as exc:
+        out["main"] = {"error": type(exc).__name__}
+    if out["separate"]:
+        try:
+            sec = await memory_stats(get_security_redis())
+            out["security"] = sec
+            if sec["evicted_keys"] > 0:
+                logger.error(
+                    "redis: security Redis has evicted %d keys; it must run noeviction "
+                    "(policy now %s)", sec["evicted_keys"], sec["maxmemory_policy"])
+            if sec["maxmemory"] and sec["used_memory"] > 0.8 * sec["maxmemory"]:
+                logger.warning(
+                    "redis: security Redis is above 80%% of maxmemory (%d of %d bytes)",
+                    sec["used_memory"], sec["maxmemory"])
+        except Exception as exc:
+            out["security"] = {"error": type(exc).__name__}
+    return out
+
+
 async def check_redis() -> bool:
     """Check Redis connectivity. Returns True if healthy."""
     try:
@@ -45,7 +147,10 @@ async def check_redis() -> bool:
 
 async def close_redis() -> None:
     """Close the Redis connection pool on shutdown."""
-    global _pool
+    global _pool, _security_pool
+    if _security_pool is not None:
+        await _security_pool.aclose()
+        _security_pool = None
     if _pool is not None:
         await _pool.aclose()
         _pool = None

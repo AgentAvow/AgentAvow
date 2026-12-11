@@ -84,6 +84,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      redis-security:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
@@ -181,6 +183,37 @@ services:
         limits:
           memory: 128M
 
+  # Security state only: rate limits, sign-in codes, idempotency records (backend
+  # SECURITY_REDIS_URL; see src/redis_client.py). noeviction, so a full cache can never
+  # evict a limit or a code record: when full, writes fail and each caller's own
+  # fallback applies. Internal network only, no host port.
+  redis-security:
+    image: redis:7-alpine
+    volumes:
+      - redis-security-data:/data
+    command: >
+      redis-server --appendonly yes --maxmemory 64mb
+      --maxmemory-policy noeviction
+      --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    expose:
+      - "6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$REDIS_PASSWORD redis-cli ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+
 volumes:
   postgres-data:
   redis-data:
+  redis-security-data:

@@ -153,10 +153,10 @@ async def _bg_budget_ok(request: Request | None) -> bool:
         return True
     try:
         from src.api.rate_limit import _get_client_ip
-        from src.redis_client import get_redis
+        from src.redis_client import get_security_redis
         ip = _get_client_ip(request)
         k = f"erc8004_bg:{ip}:{int(time.time() // 3600)}"
-        r = get_redis()
+        r = get_security_redis()
         n = await r.incr(k)
         if n == 1:
             await r.expire(k, 3700)

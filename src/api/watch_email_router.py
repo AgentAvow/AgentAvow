@@ -135,19 +135,26 @@ async def _mark_unsubscribed(email: str, surface: str, owner: str, repo: str) ->
     """Remember the unsubscribe for as long as a confirm link sent before it could
     still work, so replaying that link doesn't bring the watch back."""
     try:
-        from src.redis_client import get_redis
+        from src.redis_client import get_security_redis
         ttl = settings.watch_email_confirm_ttl_hours * HOUR + HOUR
-        await get_redis().set(_unsub_key(email, surface, owner, repo),
-                              str(int(time.time())), ex=ttl)
+        await get_security_redis().set(_unsub_key(email, surface, owner, repo),
+                                       str(int(time.time())), ex=ttl)
     except Exception:
         logger.warning("watch-email: could not record an unsubscribe", exc_info=True)
 
 
 async def _unsubscribed_after(data: dict, surface: str, owner: str, repo: str) -> bool:
     """True when (address, tool) unsubscribed at or after the token was issued.
-    Fails closed: if Redis can't answer, the confirm is refused for now."""
-    from src.redis_client import get_redis
-    raw = await get_redis().get(_unsub_key(data["e"], surface, owner, repo))
+    Fails closed: if Redis can't answer, the confirm is refused for now.
+
+    The marks live on the security Redis. Marks written to the main Redis before it
+    split off are still read there while one could be live (they expire within
+    watch_email_confirm_ttl_hours + 1 h of the switch); that second read can go after."""
+    from src.redis_client import get_redis, get_security_redis, security_redis_is_separate
+    key = _unsub_key(data["e"], surface, owner, repo)
+    raw = await get_security_redis().get(key)
+    if raw is None and security_redis_is_separate():
+        raw = await get_redis().get(key)
     if raw is None:
         return False
     try:

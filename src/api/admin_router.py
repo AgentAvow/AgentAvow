@@ -639,9 +639,9 @@ async def get_rate_limit_status(
 
     # Try Redis first for accurate cross-worker data
     try:
-        from src.redis_client import get_redis
+        from src.redis_client import get_security_redis
 
-        r = get_redis()
+        r = get_security_redis()
         keys = []
         async for rk in r.scan_iter(match="rl:*", count=100):
             keys.append(rk)
@@ -673,9 +673,14 @@ async def get_rate_limit_status(
         key=lambda x: x["requests_last_60s"], reverse=True,
     )
 
+    # Memory and eviction on both Redis servers (main evicts under allkeys-lru; the
+    # security one is noeviction and should never show evicted keys).
+    from src.redis_client import check_eviction
+
     return {
         "total_tracked_keys": len(active_keys),
         "active_keys": active_keys[:50],
+        "redis": await check_eviction(),
     }
 
 
