@@ -853,12 +853,18 @@ def _title(page: ToolPage) -> str:
             f"trust score {page.score}/100 · AgentAvow")
 
 
+def _sentence(reason: str) -> str:
+    """The reason as a sentence: one closing period, none after a cut-off "…"."""
+    reason = reason.rstrip(". ")
+    return reason if reason.endswith("…") else f"{reason}."
+
+
 def _description(page: ToolPage) -> str:
     from src.api.docs_content_router import _meta_description
     if page.answer is None or page.score is None:
         return _meta_description(f"AgentAvow has no answer for {_short(page)} yet.")
-    reason = page.answer.reason.rstrip(".")
-    text = (f"{page.answer.headline}: {reason}. Checked {_fmt_date(page.scanned_at)}. "
+    text = (f"{page.answer.headline}: {_sentence(page.answer.reason)} "
+            f"Checked {_fmt_date(page.scanned_at)}. "
             f"Signed trust score {page.score}/100 for {_short(page)}, verifiable offline.")
     return _meta_description(text)
 
@@ -1052,10 +1058,9 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
     snap = page.snapshot or {}
     parts: list[str] = [f"<h1>Is {_esc(_name(page))} safe?</h1>"]
     if page.answer is not None and page.score is not None:
-        reason = page.answer.reason.rstrip(".")
         parts.append(f'<p class="answer {_esc(page.answer.decision)}">'
                      f"{_esc(page.answer.headline)}</p>")
-        parts.append(f"<p><strong>Why:</strong> {_esc(reason)}.</p>")
+        parts.append(f"<p><strong>Why:</strong> {_esc(_sentence(page.answer.reason))}</p>")
         facts = [f"Trust score {page.score}/100",
                  f"As of {_esc(_fmt_date(_aware(page.scanned_at)))}"]
         if page.adoption_count:

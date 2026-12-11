@@ -51,6 +51,7 @@ from src.scanner.verdict import is_advisory_block
 from src.scanner.verdict import is_safe as _is_safe
 from src.scanner.verdict import verdict_label as _verdict_label
 from src.scanner.verdict import verdict_reason as _verdict_reason
+from src.scanner.version import scanner_version, scoring_rules_version
 from src.signing import (
     KID,
     create_jws,
@@ -1722,6 +1723,27 @@ def _signed_decision(result_data: dict, behavioral: dict | None, issued_at: str,
     }
 
 
+def _signed_versions(result_data: dict) -> dict:
+    """``scannerVersion`` / ``scoringRulesVersion`` for the signed ``scan`` block (ADR 0010).
+
+    Both come from the stamps the scan left in the result, never from the code running
+    now: a result re-signed from the cache names the scanner that read it. The score was
+    computed when the scan ran, but the decision is computed again here, so the rules id
+    is signed only when the stamp matches the rules running now; after a rules bump an
+    older cached result leaves it out until it is scanned again (one set of rules, or
+    none named). A result stamped before this existed carries neither: older
+    attestations simply lack both members.
+    """
+    out: dict = {}
+    sv = result_data.get("scanner_version")
+    if isinstance(sv, str) and sv:
+        out["scannerVersion"] = sv
+    rv = result_data.get("scoring_rules_version")
+    if isinstance(rv, str) and rv and rv == scoring_rules_version():
+        out["scoringRulesVersion"] = rv
+    return out
+
+
 def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None,
                         *, behavioral: dict | None) -> dict:
     """Build the JWS attestation payload for a public scan.
@@ -1807,6 +1829,7 @@ def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None,
     if _skill_md:
         scan_block["skillManifestDigest"] = _skill_md
         scan_block["skillDigests"] = result_data.get("skill_digests") or {}
+    scan_block.update(_signed_versions(result_data))
     payload = {
         "@context": "https://schema.agentgraph.co/attestation/security/v1",
         "type": "SecurityPostureAttestation",
@@ -1980,6 +2003,10 @@ def _scan_result_to_dict(result: object) -> dict:
         "package_version": (getattr(result, "artifact_scan", None) or {}).get("version"),
         "published_at": (getattr(result, "artifact_scan", None) or {}).get("published_at"),
         "scanned_at": rfc3339_ms(datetime.now(timezone.utc)),
+        # The scanner and scoring rules that produced this result, stamped when the scan
+        # runs so a result re-signed later from the cache still names them (ADR 0010).
+        "scanner_version": scanner_version(),
+        "scoring_rules_version": scoring_rules_version(),
     }
     # A+ follows the Certified MARK (static: no sandbox block yet), not raw eligibility.
     out["grade"] = _display_grade(result.trust_score, _certified_mark(out), ship_crit)
