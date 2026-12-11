@@ -85,6 +85,16 @@ export function codexCmd(t: McpTarget): string {
 /** The AgentAvow plugin for the Codex CLI (plugin 0.1.44+): checks MCP servers at session
  * start and stops a `codex mcp add` or package install that reads Do not connect. The
  * Codex IDE extension doesn't run plugins; there, the connector (codexCmd) is the path. */
+/** Grok Build (xAI) loads the Claude Code plugin's hooks as they are (plugin README,
+ * "Works in Grok Build too"). */
+export const GROK_PLUGIN_COMMANDS = [
+  'grok plugin marketplace add AgentAvow/AgentAvow',
+  'grok plugin install agentavow-trust --trust',
+]
+
+/** Where the plugin README explains what runs in Grok Build. */
+export const GROK_README = 'https://github.com/AgentAvow/AgentAvow/tree/main/plugins/agentavow-trust#works-in-grok-build-too'
+
 export const CODEX_PLUGIN_COMMANDS = [
   'codex plugin marketplace add AgentAvow/AgentAvow',
   'codex plugin add agentavow-trust@agentavow',

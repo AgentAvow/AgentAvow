@@ -107,6 +107,12 @@ const SECTIONS: Section[] = [
         a: 'Yes. In the Codex CLI, the AgentAvow plugin checks your MCP servers when a session starts, and stops a codex mcp add or package install that reads Do not connect, with the reason. The Codex IDE extension doesn\'t run plugins; add the connector there and ask your agent to check a tool before it connects.',
         extra: <p className="mt-2 text-text-muted text-[14px]"><a href={rp('/rebrand/codex')} className="text-primary-light hover:underline">AgentAvow for Codex</a> · <Link to={rp('/rebrand/docs/codex')} className="text-primary-light hover:underline">Codex setup guide</Link></p>,
       },
+      {
+        id: 'grok',
+        q: 'Does it work in Grok?',
+        a: 'Yes, in Grok Build, xAI\'s coding agent. It runs the Claude Code plugin as it is: it checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that\'s already connected. The skill check doesn\'t run there, because Grok Build has no skills tool.',
+        extra: <p className="mt-2 text-text-muted text-[14px]"><Link to={rp('/rebrand/get')} className="text-primary-light hover:underline">Install steps for Grok Build</Link></p>,
+      },
       { q: 'Can I scan a private repo?', a: 'Yes. Sign in and scan it through the GitHub App, or with a GitHub token you supply that\'s used once and never stored. Claiming with a GitHub topic proves ownership of a public repo only.' },
     ],
   },
