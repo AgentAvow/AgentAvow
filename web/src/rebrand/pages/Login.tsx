@@ -128,10 +128,10 @@ export default function RebrandLogin() {
 
       {linkSentTo ? (
         <div className="glass rounded-2xl p-7 flex flex-col gap-3" role="status">
-          <h2 className="text-[17px] font-bold">Check your email — or enter the 6-digit code</h2>
+          <h2 className="text-[17px] font-bold">Check your email</h2>
+          <p className="text-[15px] font-semibold break-all">{linkSentTo}</p>
           <p className="text-[14px] text-text-muted">
-            If {linkSentTo} can sign in, we sent it a link and a 6-digit code. Either one
-            signs you in, or creates your account the first time.
+            Click the link in the email, or type the 6-digit code from it here.
             {sends > 1 && ' Use the code from the newest email.'}
           </p>
           {requestId && (
