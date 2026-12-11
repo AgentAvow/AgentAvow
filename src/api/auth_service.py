@@ -261,13 +261,24 @@ async def lift_expired_suspension(db: AsyncSession, entity: Entity) -> None:
 
     Suspending ends every session (cascade_deactivate bumps token_version), so the
     account comes back through a fresh sign-in, not an old token: every sign-in path
-    calls this before it checks ``is_active``, as get_current_entity does."""
-    if entity.is_active or entity.suspended_until is None:
-        return
-    if datetime.now(timezone.utc) >= entity.suspended_until:
+    calls this before it checks ``is_active``, once the person is proven (password,
+    proven address), as get_current_entity does. Never on an unproven request: use
+    ``suspension_over`` there."""
+    if suspension_over(entity):
         entity.is_active = True
         entity.suspended_until = None
         await db.flush()
+
+
+def suspension_over(entity: Entity) -> bool:
+    """The account is inactive only because of a timed suspension that has run out.
+    Read-only: for checks made before the person has proven who they are.
+
+    Only a timed suspension leaves ``suspended_until`` set: every other deactivation
+    goes through cascade_deactivate, which clears it, and the suspend route sets it
+    after the cascade."""
+    return (not entity.is_active and entity.suspended_until is not None
+            and datetime.now(timezone.utc) >= entity.suspended_until)
 
 
 # --- Password Reset ---

@@ -39,7 +39,7 @@ from src.api.auth_service import (
     create_access_token,
     create_refresh_token,
     get_entity_by_email,
-    lift_expired_suspension,
+    suspension_over,
 )
 from src.api.rate_limit import _get_client_ip, _limiter
 from src.api.watch_email_router import _limit, address_key
@@ -238,9 +238,11 @@ async def request_email_link(
         return sent
 
     entity = await get_entity_by_email(db, email)
-    if entity is not None:
-        await lift_expired_suspension(db, entity)
-    if entity is not None and (entity.type != EntityType.HUMAN or not entity.is_active):
+    # Nothing is proven yet, so nothing changes here: an account whose timed suspension
+    # has run out gets its link, and using the link lifts the suspension
+    # (account_for_proven_email).
+    if entity is not None and (entity.type != EntityType.HUMAN or (
+            not entity.is_active and not suspension_over(entity))):
         # Can't sign in here: send nothing, answer the same.
         return sent
 

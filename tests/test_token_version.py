@@ -182,6 +182,111 @@ async def test_account_delete_bumps(client, db):
     assert (await client.post(REFRESH, json={"refresh_token": refresh})).status_code == 401
 
 
+class _TwoDaysLater(datetime):
+    """``datetime`` as seen two days from now, for src.api.auth_service."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now(tz) + timedelta(days=2)
+
+
+@pytest.fixture
+def sent():
+    from unittest.mock import AsyncMock, patch
+
+    with patch("src.email.send_email", new_callable=AsyncMock, return_value=True) as m:
+        yield m
+
+
+async def _suspend(client, admin_token, ent):
+    r = await client.patch(f"/api/v1/admin/entities/{ent.id}/suspend?days=1",
+                           headers=_bearer(admin_token))
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ban", ["admin_deactivate", "cascade"])
+async def test_suspend_then_ban_stays_banned_after_the_date(
+        client, db, sent, monkeypatch, ban):
+    """Suspended for a day, then banned for good: when the day passes nothing brings
+    the account back. No sign-in link is sent, and no sign-in path lifts it."""
+    from src import sign_in_links as links
+    from src.api import auth_service
+    from src.api.account_matching import account_for_proven_email
+    from src.api.auth_service import authenticate_human, hash_password
+    from src.api.rate_limit import _limiter
+
+    await _limiter.clear_all()
+    _, admin_token = await _admin(db)
+    ent = await _person(db)
+    ent.password_hash = hash_password("a-long-password-123")
+    await db.flush()
+    await _suspend(client, admin_token, ent)
+    if ban == "admin_deactivate":
+        r = await client.patch(f"/api/v1/admin/entities/{ent.id}/deactivate",
+                               headers=_bearer(admin_token))
+        assert r.status_code == 200, r.text
+    else:  # moderation suspend/ban and self-deactivate go through the cascade
+        from src.api.deactivation import cascade_deactivate
+
+        await cascade_deactivate(db, ent.id)
+    await db.refresh(ent)
+    assert ent.is_active is False and ent.suspended_until is None
+
+    monkeypatch.setattr(auth_service, "datetime", _TwoDaysLater)
+    # 1. An anonymous link request: same answer, nothing sent, nothing changed.
+    r = await client.post("/api/v1/auth/email-link", json={"email": ent.email})
+    assert r.status_code == 202
+    sent.assert_not_awaited()
+    # 2. A link anyway (say, one sent before the ban): refused.
+    tok = links.make_link_token(links.PURPOSE_SIGN_IN, ent.email, None)
+    r = await client.post("/api/v1/auth/email-link/verify", json={"token": tok})
+    assert r.status_code == 403
+    # 3. Google / GitHub land in account_for_proven_email; the routes then 403.
+    back, _ = await account_for_proven_email(db, ent.email, method="google")
+    assert back.is_active is False
+    # 4. Password.
+    assert await authenticate_human(db, ent.email, "a-long-password-123") is None
+    # 5. A token under the current version.
+    token = create_access_token(ent.id, "human", token_version=ent.token_version)
+    assert (await client.get(ME, headers=_bearer(token))).status_code == 401
+    await db.refresh(ent)
+    assert ent.is_active is False
+
+
+@pytest.mark.asyncio
+async def test_link_request_after_a_timed_suspension_changes_nothing(
+        client, db, sent, monkeypatch):
+    """A timed suspension that has run out: the link request sends the link but leaves
+    the account as it is; using the link (the address proven) lifts it."""
+    from src.api import auth_service
+    from src.api.rate_limit import _limiter
+
+    await _limiter.clear_all()
+    _, admin_token = await _admin(db)
+    ent = await _person(db)
+    await _suspend(client, admin_token, ent)
+    await db.refresh(ent)
+    assert ent.suspended_until is not None
+
+    monkeypatch.setattr(auth_service, "datetime", _TwoDaysLater)
+    r = await client.post("/api/v1/auth/email-link", json={"email": ent.email})
+    assert r.status_code == 202
+    await db.refresh(ent)
+    assert ent.is_active is False and ent.suspended_until is not None
+    sent.assert_awaited_once()
+
+    from urllib.parse import unquote
+
+    body = sent.await_args.args[2]
+    start = body.index("/login/link#token=") + len("/login/link#token=")
+    link = unquote(body[start:body.index('"', start)].replace("&amp;", "&"))
+    r = await client.post("/api/v1/auth/email-link/verify", json={"token": link})
+    assert r.status_code == 200, r.text
+    await db.refresh(ent)
+    assert ent.is_active is True and ent.suspended_until is None
+
+
 @pytest_asyncio.fixture
 async def sessions():
     """Sessions on a test-local engine without a pool: the app's global engine keeps
