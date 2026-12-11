@@ -57,6 +57,8 @@ class FakeReddit:
             else accounts
         self.exchange_status = exchange_status
         self.new_refresh = new_refresh
+        # What GET /ad_accounts/{id} answers as the name (None: a 404).
+        self.account_names: dict[str, str | None] = {}
         self.calls: list[httpx.Request] = []
 
     def forms(self, grant: str) -> list[tuple[httpx.Request, dict]]:
@@ -95,6 +97,11 @@ class FakeReddit:
                                              "pagination": {"next_url": None}})
         for acct in (ACCOUNT, ENV_ACCOUNT):
             base = f"/api/v3/ad_accounts/{acct}"
+            if path == base and req.method == "GET":
+                if self.account_names.get(acct) is None:
+                    return httpx.Response(404, json={})
+                return httpx.Response(200, json={"data": {
+                    "id": acct, "name": self.account_names[acct]}})
             if path == f"{base}/reports":
                 return httpx.Response(200, json={"data": {"metrics": [
                     {"ad_id": "1", "campaign_id": "9", "date": "2026-12-08",
@@ -397,6 +404,94 @@ async def test_no_accounts_found_lets_the_admin_type_one(client, db, env):
     r = await client.post(f"{BASE}/account", headers=_auth(admin),
                           json={"account_id": ACCOUNT})
     assert r.json()["status"] == "connected" and r.json()["account_id"] == ACCOUNT
+
+
+def _account_lookups(env) -> list[httpx.Request]:
+    return [c for c in env.calls if c.method == "GET"
+            and c.url.path.startswith("/api/v3/ad_accounts/")
+            and c.url.path.count("/") == 4]
+
+
+@pytest.mark.asyncio
+async def test_picking_a_listed_account_uses_its_name_without_a_lookup(client, db, env):
+    env.accounts = [{"id": ACCOUNT, "name": "Main"}, {"id": "a2_other", "name": "Other"}]
+    admin = await _person(db, admin=True)
+    await _callback(client, state=await _start(client, admin), code=CODE)
+    env.calls.clear()
+    r = await client.post(f"{BASE}/account", headers=_auth(admin),
+                          json={"account_id": ACCOUNT})
+    assert r.json()["account_name"] == "Main"
+    assert env.calls == []  # the choice's own name, no call to Reddit
+
+
+@pytest.mark.asyncio
+async def test_typed_account_id_gets_its_name_from_reddit(client, db, env, caplog):
+    caplog.set_level(logging.DEBUG)
+    env.accounts = []
+    env.account_names[ACCOUNT] = "AgentAvow ads"
+    env.new_refresh = ROTATED
+    admin = await _person(db, admin=True)
+    await _callback(client, state=await _start(client, admin), code=CODE)
+    r = await client.post(f"{BASE}/account", headers=_auth(admin),
+                          json={"account_id": ACCOUNT})
+    assert r.status_code == 200, r.text
+    assert r.json()["account_name"] == "AgentAvow ads"
+    [lookup] = _account_lookups(env)
+    assert lookup.url.path == f"/api/v3/ad_accounts/{ACCOUNT}"
+    assert lookup.headers["Authorization"] == f"Bearer {ACCESS}"
+    # The refresh token Reddit rotated during the lookup is the one kept (encrypted).
+    raw = await _raw_row(db)
+    assert ROTATED not in raw
+    env.calls.clear()
+    await client.post(f"{BASE}/sync", headers=_auth(admin))
+    assert env.forms("refresh_token")[0][1]["refresh_token"] == ROTATED
+    for value in NEVER_SHOWN:
+        assert value not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_listed_accounts_without_names_get_the_name_looked_up(client, db, env):
+    env.accounts = [{"id": ACCOUNT, "name": ""}, {"id": "a2_other", "name": ""}]
+    env.account_names[ACCOUNT] = "Looked up"
+    admin = await _person(db, admin=True)
+    await _callback(client, state=await _start(client, admin), code=CODE)
+    r = await client.post(f"{BASE}/account", headers=_auth(admin),
+                          json={"account_id": ACCOUNT})
+    assert r.json()["account_name"] == "Looked up"
+
+
+@pytest.mark.asyncio
+async def test_single_account_without_a_name_is_looked_up_on_connect(client, db, env):
+    env.accounts = [{"id": ACCOUNT, "name": ""}]
+    env.account_names[ACCOUNT] = "Only one"
+    admin = await _person(db, admin=True)
+    await _callback(client, state=await _start(client, admin), code=CODE)
+    status = (await client.get(BASE, headers=_auth(admin))).json()
+    assert status["status"] == "connected" and status["account_name"] == "Only one"
+
+
+@pytest.mark.asyncio
+async def test_name_lookup_failure_still_connects_and_the_sync_backfills(client, db, env):
+    env.accounts = []
+    admin = await _person(db, admin=True)
+    await _callback(client, state=await _start(client, admin), code=CODE)
+    r = await client.post(f"{BASE}/account", headers=_auth(admin),
+                          json={"account_id": ACCOUNT})
+    assert r.json()["status"] == "connected"
+    assert r.json()["account_name"] is None and r.json()["account_id"] == ACCOUNT
+
+    env.account_names[ACCOUNT] = "Backfilled"
+    env.calls.clear()
+    r = await client.post(f"{BASE}/sync", headers=_auth(admin))
+    assert r.json()["status"] == "ok"
+    assert len(env.forms("refresh_token")) == 1  # the sync's one token, reused
+    status = (await client.get(BASE, headers=_auth(admin))).json()
+    assert status["account_name"] == "Backfilled"
+
+    # Once named, later syncs do not look it up again.
+    env.calls.clear()
+    await client.post(f"{BASE}/sync", headers=_auth(admin))
+    assert _account_lookups(env) == []
 
 
 @pytest.mark.asyncio

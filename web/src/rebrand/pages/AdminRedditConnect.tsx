@@ -115,7 +115,7 @@ export default function RedditConnectPanel({ onSynced }: { onSynced?: () => void
         <div className="space-y-1.5">
           <p>
             <span className="text-primary-light font-semibold">Connected</span>
-            {' · '}ad account <span className="font-mono">{s.account_name ? `${s.account_name} (${s.account_id})` : s.account_id}</span>
+            {' · '}ad account <span className="font-mono">{s.account_name?.trim() ? `${s.account_name.trim()} (${s.account_id})` : (s.account_id || 'unknown')}</span>
           </p>
           <p className="text-text-muted">Last sync: {utc(s.last_sync_at)}{s.last_error && <span className="text-danger"> · last error: {s.last_error}</span>}</p>
           <div className="flex items-center gap-2 flex-wrap">

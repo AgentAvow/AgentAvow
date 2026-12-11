@@ -85,6 +85,10 @@ class Creds:
     account_id: str
     source: str
     rotated: str | None = None
+    # Dashboard connection only: the row has no account name yet, so the sync looks
+    # it up (``account_name`` holds what Reddit answered) and keeps it on the row.
+    needs_name: bool = False
+    account_name: str | None = None
 
     def __repr__(self) -> str:  # never print a credential by accident
         return f"Creds(source={self.source!r}, account_id={self.account_id!r})"
@@ -131,6 +135,7 @@ async def db_creds(db) -> Creds | None:
     if not all((creds.client_id, creds.client_secret, creds.refresh_token,
                 creds.account_id)):
         return None
+    creds.needs_name = not (conn.account_name or "").strip()
     return creds
 
 
@@ -185,6 +190,30 @@ async def list_ad_accounts(client: httpx.AsyncClient, token: str) -> list[dict]:
                 seen.add(acct_id)
                 out.append({"id": acct_id, "name": str(acct.get("name") or "")[:200]})
     return out
+
+
+async def fetch_account_name(client: httpx.AsyncClient, token: str,
+                             account_id: str) -> str:
+    """The ad account's name (GET /ad_accounts/{id}); empty when the id is not valid,
+    Reddit answers no name, or the call fails. Never raises."""
+    if not _ACCOUNT_ID_RE.match(account_id or ""):
+        return ""
+    url = f"{API_BASE}/ad_accounts/{quote(account_id, safe='')}"
+    try:
+        resp = await client.get(checked_url(url), headers={
+            "Authorization": f"Bearer {token}", "User-Agent": USER_AGENT})
+        if resp.status_code != 200:
+            logger.info("Reddit Ads: reading the ad account name answered HTTP %d.",
+                        resp.status_code)
+            return ""
+        payload = resp.json()
+    except (httpx.HTTPError, RedditAdsError, ValueError) as exc:
+        logger.info("Reddit Ads: could not read the ad account name (%s).",
+                    type(exc).__name__)
+        return ""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    name = data.get("name") if isinstance(data, dict) else None
+    return name.strip()[:200] if isinstance(name, str) else ""
 
 
 def valid_account_id(value: str) -> bool:
@@ -477,6 +506,8 @@ async def fetch_rows(client: httpx.AsyncClient, now: datetime,
     if not _ACCOUNT_ID_RE.match(account):
         raise RedditAdsError("the ad account id is not a valid ad account id")
     token = await access_token(client, creds)
+    if creds.needs_name:
+        creds.account_name = await fetch_account_name(client, token, account) or None
     base = f"{API_BASE}/ad_accounts/{account}"
     starts_at, ends_at = report_window(now)
     metrics = await _paged(client, "POST", f"{base}/reports", token, {"data": {
@@ -551,6 +582,8 @@ async def _record_on_connection(db, creds: Creds, now: datetime, *, error: str |
         except ConnectionCryptoError:
             logger.warning("Reddit Ads returned a new refresh token that could not be "
                            "stored; connect again if syncs start failing.")
+    if creds.account_name and not (conn.account_name or "").strip():
+        conn.account_name = creds.account_name
     if error is None:
         conn.last_sync_at = now
         conn.last_error = None
