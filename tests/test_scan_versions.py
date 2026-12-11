@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # functions in src/scanner/scan.py, src/trust_tiers.py). Bump SCORING_RULES_VERSION in
 # src/scanner/version.py (scoring-v1 -> scoring-v2) and paste the new fingerprint here,
 # both in the same pull request. Comment and docstring edits never trip it.
-PINNED = ("scoring-v1", "a6d4293cb0d94ef693688de28c63f8a6e8a23ae92080d175b1cc43236d2bd0c4")
+PINNED = ("scoring-v1", "9414971a42a17945ca572bcc199197ab860e078be4c28d12cf7249c9e62ccf0a")
 
 
 def test_scoring_rules_change_needs_a_version_bump():

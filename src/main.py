@@ -242,6 +242,17 @@ def _start_bluesky_subscriber_in_web() -> asyncio.Task[None] | None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Application lifespan — startup/shutdown hooks."""
+    # The scanner build every scan from this process signs (ADR 0010). Logged once so
+    # an operator can match it against the commit deployed (a stray file under
+    # src/scanner on the host would show up here as an unexpected digest).
+    try:
+        from src.scanner.version import scanner_version, scoring_rules_version
+
+        logging.getLogger(__name__).info(
+            "Scanner version %s, scoring rules %s", scanner_version(), scoring_rules_version()
+        )
+    except Exception:  # noqa: BLE001 — never block startup on a log line
+        logging.getLogger(__name__).warning("Scanner version unavailable", exc_info=True)
     # Startup: register bot event handlers
     from src.bots.engine import ensure_bots_exist, register_event_handlers, seed_initial_posts
 

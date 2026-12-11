@@ -3,8 +3,8 @@
 Every public scan result is stamped with these two values when the scan runs
 (``_scan_result_to_dict``), and the signed ``scan`` block of the attestation carries
 them as ``scannerVersion`` and ``scoringRulesVersion`` (ADR 0010). With both inside the
-signed bytes, a verifier can tell which code and which rules produced a score and
-recompute it with that exact version.
+signed bytes, a verifier can tell which scanner build and which scoring rules produced
+a result, and find and inspect the exact source commit.
 
 ``scannerVersion`` is ``SCANNER_VERSION`` plus build metadata: ``1.0.0+src.<12 hex>``.
 
@@ -53,7 +53,8 @@ _SOURCE_SUFFIXES = (".py", ".json")
 RULE_SOURCES: tuple[tuple[str, tuple[str, ...] | None], ...] = (
     ("src/scanner/verdict.py", None),
     ("src/scanner/scan.py",
-     ("_calculate_trust_score", "_calculate_category_scores", "_dependency_penalty")),
+     ("_calculate_trust_score", "_calculate_category_scores", "_dependency_penalty",
+      "_finding_is_blocking")),
     ("src/trust_tiers.py", ("trust_tier_value", "recommended_limits")),
 )
 
@@ -201,8 +202,8 @@ def main(argv: list[str]) -> int:
         if not hits:
             print("no commit on this branch matches", file=sys.stderr)
             return 1
-        # Each listed commit set src/scanner to exactly that code; a checkout of it (or
-        # of any later commit before the next scanner change) runs the same scanner.
+        # Each listed commit set the src/scanner source to exactly that content; it stays
+        # the same until the next listed commit.
         print("\n".join(hits))
         return 0
     print(f"scannerVersion      {scanner_version()}")
