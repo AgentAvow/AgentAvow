@@ -228,6 +228,45 @@ jobs:
           PYTHON: python
         run: npm ci --omit=optional && npm test
 
+  python-gates:
+    name: Python gates package (sdk/python-gates, MIT)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    defaults:
+      run:
+        working-directory: sdk/python-gates
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the package (no server code), with LangChain and the Claude Agent SDK
+        run: pip install -c ci-constraints.txt -e ".[test,langchain,claude-agent-sdk]" ruff build
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Tests (mock HTTP, no network)
+        run: pytest -q
+
+      - name: Build the wheel and sdist
+        run: python -m build
+
+      - name: Tests against the built wheel, in a fresh venv
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          WHEEL=$(ls dist/*.whl)
+          "$RUNNER_TEMP/wheel-venv/bin/pip" install -c ci-constraints.txt "${WHEEL}[test,langchain,claude-agent-sdk]"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -c "import agentavow_gates as g, sys; assert 'site-packages' in g.__file__, g.__file__; print(g.__file__)"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pytest -q -p no:cacheprovider tests
+
   opa-policy:
     name: OPA policy tests
     runs-on: ubuntu-latest
