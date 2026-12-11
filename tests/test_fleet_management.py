@@ -104,10 +104,24 @@ async def test_bulk_disable_agents(client, db):
     h = {"Authorization": f"Bearer {token}"}
     agent_id = await _create_agent(client, token, org_id, "Agent5")
     ba_url = f"{PREFIX}/{org_id}/fleet/bulk-action"
+    import uuid as _uuid
+    from datetime import datetime, timedelta, timezone
+
+    from src.models import Entity
+
+    agent = await db.get(Entity, _uuid.UUID(agent_id))
+    agent.suspended_until = datetime.now(timezone.utc) - timedelta(hours=1)
+    await db.flush()
+    before = agent.token_version
     payload = {"entity_ids": [agent_id], "action": "disable"}
     resp = await client.post(ba_url, json=payload, headers=h)
     assert resp.status_code == 200
     assert resp.json()["affected"] == 1
+    # The disable ends the agent's sessions and drops any old suspension end date.
+    await db.refresh(agent)
+    assert agent.is_active is False
+    assert agent.suspended_until is None
+    assert agent.token_version == before + 1
 
 
 @pytest.mark.asyncio

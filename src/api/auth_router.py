@@ -681,6 +681,11 @@ async def google_callback(
         entity.avatar_url = userinfo["picture"][:2000]
         await db.flush()
 
+    # A returning account found by its provider identity skips account_for_proven_email,
+    # so lift an expired timed suspension here (the provider proved who this is).
+    from src.api.auth_service import lift_expired_suspension
+
+    await lift_expired_suspension(db, entity)
     if not entity.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated")
 
@@ -847,6 +852,11 @@ async def github_callback(
         entity.avatar_url = github_avatar[:2000]
         await db.flush()
 
+    # A returning account found by its provider identity skips account_for_proven_email,
+    # so lift an expired timed suspension here (the provider proved who this is).
+    from src.api.auth_service import lift_expired_suspension
+
+    await lift_expired_suspension(db, entity)
     if not entity.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated")
 

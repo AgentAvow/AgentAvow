@@ -287,6 +287,68 @@ async def test_link_request_after_a_timed_suspension_changes_nothing(
     assert ent.is_active is True and ent.suspended_until is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["google", "github"])
+@pytest.mark.parametrize("state,expected", [
+    ("suspension_over", 307), ("suspended", 403), ("banned", 403),
+])
+async def test_returning_oauth_account_and_suspensions(client, db, provider, state,
+                                                       expected):
+    """A returning Google/GitHub account is found by its provider identity, which skips
+    account_for_proven_email: the callback itself lifts an expired timed suspension,
+    and only that."""
+    import hashlib
+    import hmac
+    import time
+    from unittest.mock import AsyncMock, patch
+    from urllib.parse import parse_qs, urlparse
+
+    ent = await _person(db)
+    pid = uuid.uuid4().hex[:12]
+    ent.sso_provider_id = f"{provider}:{pid}"
+    ent.is_active = False
+    now = datetime.now(timezone.utc)
+    ent.suspended_until = {"suspension_over": now - timedelta(hours=1),
+                           "suspended": now + timedelta(days=1),
+                           "banned": None}[state]
+    await db.flush()
+
+    # The provider reports another address, so only the provider identity finds the
+    # account (an address lookup would make a new one and answer 307).
+    other = f"other-{pid}@example.com"
+    ts = int(time.time())
+    data = f"{ts}:" if provider == "google" else f"login:{ts}:"
+    sig = hmac.new(settings.jwt_secret.encode(), data.encode(),
+                   hashlib.sha256).hexdigest()[:32]
+    if provider == "google":
+        target, info = "exchange_google_code", {
+            "id": pid, "email": other, "verified_email": True, "name": "P"}
+    else:
+        target, info = "exchange_github_code", {
+            "id": pid, "login": "p", "name": "P", "avatar_url": None, "email": other}
+    saved = (getattr(settings, f"{provider}_client_id"),
+             getattr(settings, f"{provider}_client_secret"))
+    setattr(settings, f"{provider}_client_id", "test-id")
+    setattr(settings, f"{provider}_client_secret", "test-secret")
+    try:
+        with patch(f"src.api.auth_router.{target}", new_callable=AsyncMock,
+                   return_value=info):
+            r = await client.get(
+                f"/api/v1/auth/{provider}/callback?code=ok&state={data}:{sig}")
+    finally:
+        setattr(settings, f"{provider}_client_id", saved[0])
+        setattr(settings, f"{provider}_client_secret", saved[1])
+    assert r.status_code == expected, r.text
+    await db.refresh(ent)
+    if expected == 307:
+        loc = urlparse(r.headers["location"])
+        params = parse_qs(loc.fragment or loc.query)
+        assert decode_token(params["access_token"][0])["sub"] == str(ent.id)
+        assert ent.is_active is True and ent.suspended_until is None
+    else:
+        assert ent.is_active is False
+
+
 @pytest_asyncio.fixture
 async def sessions():
     """Sessions on a test-local engine without a pool: the app's global engine keeps
