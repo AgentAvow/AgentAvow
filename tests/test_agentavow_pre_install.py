@@ -2250,3 +2250,45 @@ def test_a_reading_error_asks_only_when_the_command_could_name_the_folder(fake_h
     assert mod._shell_names_own_files("cat ~/.c'ache'/x", str(home))
     assert mod._shell_names_own_files("cat agent*/k", str(home))
     assert not mod._shell_names_own_files("ls -la", str(home))
+
+
+@pytest.fixture
+def worktree_home(fake_home):
+    """The fake HOME with a git worktree and a shared folder whose names start with the
+    name AgentAvow (folders of their own, not the plugin's)."""
+    mod, home = fake_home
+    (home / "projects" / "AgentAvow-wt-foo" / "src").mkdir(parents=True)
+    (home / "AgentAvow-Patrick" / "News").mkdir(parents=True)
+    return mod, home
+
+
+@pytest.mark.parametrize("cmd, at", [
+    ("cd ~/projects/AgentAvow-wt-foo && git status", "projects"),
+    ("git status", "projects/AgentAvow-wt-foo"),
+    ("cd {home}/projects/AgentAvow-wt-foo && pytest tests/x.py -q", "projects/AgentAvow-wt-foo"),
+    ("ls ~/projects/AgentAvow-wt-foo/src", "projects"),
+    ("cat {home}/projects/AgentAvow-wt-foo/src/x.py", "projects"),
+    ("git -C ~/projects/AgentAvow-wt-foo log -1", "projects"),
+    ("cd ../AgentAvow-wt-foo && ls", "projects/AgentAvow-wt-foo"),
+    ("ls agentavow-wt-x", "projects"),
+    ("ls ~/AgentAvow-Patrick/News", "projects"),
+    ("cat \"$HOME/AgentAvow-Patrick/News/n.md\"", "projects"),
+    ("cd ~/AgentAvow-Patrick && ls", "projects"),
+])
+def test_worktrees_and_folders_named_agentavow_dash_something_do_not_ask(worktree_home,
+                                                                        cmd, at):
+    mod, home = worktree_home
+    cmd = cmd.format(home=home)
+    assert not mod._shell_names_own_files(cmd, str(home / at)), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat ~/.cache/agentavow/key",
+    "cd ~/.cache && cat agent*/key",
+    "cat ~/.cache/agentavow-x/../agentavow/key",
+    "cat ~/.cache/*/key",
+    "cd ~/projects/AgentAvow-wt-foo && cat ~/.cache/agentavow/allow.json",
+])
+def test_the_cache_folder_still_asks_from_a_worktree(worktree_home, cmd):
+    mod, home = worktree_home
+    assert mod._shell_names_own_files(cmd, str(home / "projects" / "AgentAvow-wt-foo")), cmd
