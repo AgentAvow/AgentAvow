@@ -27,6 +27,7 @@ from src.api.auth_service import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    sign_in_now,
 )
 from src.config import settings
 from src.database import get_db
@@ -168,7 +169,9 @@ async def test_old_redis_mark_is_still_honoured(client, db):
 @pytest.mark.asyncio
 async def test_account_delete_bumps(client, db):
     ent = await _person(db)
-    access = create_access_token(ent.id, "human", token_version=0)
+    # Deleting needs a recent sign-in (auth_time).
+    access = create_access_token(ent.id, "human", token_version=0,
+                                 auth_time=sign_in_now())
     refresh = create_refresh_token(ent.id, token_version=0)
     r = await client.post("/api/v1/account/delete", json={"confirm": True},
                           headers=_bearer(access))
