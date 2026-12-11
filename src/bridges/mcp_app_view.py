@@ -103,7 +103,7 @@ _TRUST_CARD_TEMPLATE = r"""<!DOCTYPE html>
   button { font:inherit; font-weight:700; font-size:12px; color:#04201c; background:linear-gradient(120deg,#2dd4bf,#5eead4); border:0; border-radius:8px; padding:7px 12px; cursor:pointer; white-space:nowrap; }
   button.ghost { color:var(--muted); background:none; border:1px solid var(--line); }
   button:focus-visible { outline:2px solid var(--teal); outline-offset:2px; }
-</style>
+__WATCH_CSS__</style>
 </head>
 <body>
   <div class="card" id="card" role="group" aria-label="AgentAvow trust result">
@@ -128,7 +128,7 @@ _TRUST_CARD_TEMPLATE = r"""<!DOCTYPE html>
     <div class="finds" id="finds"></div>
     <div class="subs" id="subs" style="display:none"></div>
     <div class="cta" id="cta" style="display:none"><span class="ctalabel" id="ctalabel"></span><div class="ctarow"><code class="cmd" id="cmd"></code><button id="copy">Copy</button></div></div>
-    <div class="foot"><span class="signed" id="signed"></span><div class="btns"><button id="report" style="display:none">View full report ↗</button></div></div>
+    <div class="foot"><span class="signed" id="signed"></span><div class="btns">__WATCH_BTN__<button id="report" style="display:none">View full report ↗</button></div></div>
   </div>
 <script>
 (function () {
@@ -277,12 +277,12 @@ _TRUST_CARD_TEMPLATE = r"""<!DOCTYPE html>
     } else { cta.style.display="none"; }
     document.getElementById("signed").textContent = (sc.signed?"signed ✔ Ed25519":"unsigned") + " · " + (sc.cached?"cached ≤1h":"fresh scan");
     reportUrl=sc.report_url||null;
-    if(reportUrl){ document.getElementById("report").style.display="inline-block"; }
+    if(reportUrl){ document.getElementById("report").style.display="inline-block"; }__WATCH_RENDER__
     reportSize();
   }
   function fromResult(r){ if(r&&r.structuredContent) render(r.structuredContent); }
 
-  document.getElementById("report").addEventListener("click", function(){ if(reportUrl) request("ui/open-link",{url:reportUrl}); });
+  document.getElementById("report").addEventListener("click", function(){ if(reportUrl) request("ui/open-link",{url:reportUrl}); });__WATCH_JS__
   document.getElementById("copy").addEventListener("click", function(){
     var txt=document.getElementById("cmd").textContent, btn=this;
     function done(){ btn.textContent="Copied!"; setTimeout(function(){ btn.textContent="Copy"; },1400); }
@@ -320,7 +320,7 @@ _TRUST_CARD_TEMPLATE = r"""<!DOCTYPE html>
   hydrateFromOpenAI();
 
   request("ui/initialize", { appInfo:{name:"AgentAvow trust card",version:"1.0.0"}, appCapabilities:{availableDisplayModes:["inline"]}, protocolVersion:PROTO })
-    .then(function(init){ if(init&&init.hostContext&&init.hostContext.theme){ document.documentElement.dataset.theme=init.hostContext.theme; } markInitialized(); reportSize(); })
+    .then(function(init){ __WATCH_INIT__if(init&&init.hostContext&&init.hostContext.theme){ document.documentElement.dataset.theme=init.hostContext.theme; } markInitialized(); reportSize(); })
     .catch(function(){ markInitialized(); });
   setTimeout(function(){ if(!initialized) markInitialized(); }, 700);
 })();
@@ -349,23 +349,69 @@ _PARTIAL_WHY_V14 = (
     'why="No risks found in what was read, but "+nc+".";}'
 )
 
+# v14, 2026-12-11: a secondary "Watch for changes" button beside "View full report" on
+# Review before you connect and Do not connect answers for a watchable tool (the surfaces
+# POST /watches accepts, as mcp_streamable._WATCHABLE_TARGET_TYPES). It opens the report
+# page with ?watch=1 (the page opens its Watch box, #639) through the same ui/open-link
+# request as "View full report". Same URI: compatible card content, no tools/list change.
+# utm_source is "chatgpt" when the host is ChatGPT (window.openai, or a host name naming
+# OpenAI), else "claude". On ChatGPT it shows only when the server turns it on
+# (CONNECTOR_WATCH_LINE_CHATGPT, default off) and the card has no other action besides
+# the report (OpenAI's inline-card cap: one primary and one secondary action), so never
+# beside the install "Copy" button there. The report URL never touches innerHTML.
+_WATCH_CSS_V14 = ("  .btns { flex:none; flex-wrap:wrap; justify-content:flex-end; }\n"
+                  "  @media (max-width:400px){ .btns{ flex:0 1 auto; } }\n")
+_WATCH_BTN_V14 = ('<button id="watch" class="ghost" style="display:none">'
+                  'Watch for changes</button>')
+_WATCH_RENDER_V14 = "\n    lastSc=sc; showWatch();"
+_WATCH_INIT_V14 = 'hostName=(init&&init.hostInfo&&init.hostInfo.name)||""; showWatch(); '
+_WATCH_JS_V14 = r"""
+  var WATCH_ON_CHATGPT=__WATCH_ON_CHATGPT__, WATCHABLE={github:1,npm:1,pypi:1,docker:1,mcp:1}, lastSc=null, hostName="", watchUrl=null;
+  function watchClient(){ try{ if(window.openai) return "chatgpt"; }catch(e){} return /openai|chatgpt/i.test(String(hostName))?"chatgpt":"claude"; }
+  function watchHref(u, client){
+    var h="", i=u.indexOf("#"); if(i>=0){ h=u.slice(i); u=u.slice(0,i); }
+    return u+(u.indexOf("?")>=0?"&":"?")+"watch=1&utm_source="+client+"&utm_medium=card_watch"+h;
+  }
+  function showWatch(){
+    var b=document.getElementById("watch"), sc=lastSc; watchUrl=null;
+    if(sc && (sc.decision==="review"||sc.decision==="do_not_connect")
+       && Object.prototype.hasOwnProperty.call(WATCHABLE, sc.target_type)
+       && typeof reportUrl==="string" && /^https:\/\//i.test(reportUrl)){
+      var c=watchClient();
+      if(c!=="chatgpt" || (WATCH_ON_CHATGPT && document.getElementById("cta").style.display==="none")){ watchUrl=watchHref(reportUrl, c); }
+    }
+    b.style.display=watchUrl?"inline-block":"none";
+    reportSize();
+  }
+  document.getElementById("watch").addEventListener("click", function(){ if(watchUrl) request("ui/open-link",{url:watchUrl}); });"""
+
 CARD_VERSIONS = (13, 14)
 
 
-def trust_card_html(headline_follows_decision: bool = True, card_version: int = 14) -> str:
+def trust_card_html(headline_follows_decision: bool = True, card_version: int = 14,
+                    watch_on_chatgpt: bool = False) -> str:
     """The card HTML. ``headline_follows_decision`` mirrors
     ``mcp_streamable.HEADLINE_FOLLOWS_DECISION``: True leads with the decision phrase
     always; False only where it agrees with the binary verdict. ``card_version`` 13 is
     byte-identical to the card the ChatGPT app was reviewed with (still served at its
-    URI); 14 adds the partial-coverage 'why' line."""
+    URI); 14 adds the partial-coverage 'why' line and the "Watch for changes" button.
+    ``watch_on_chatgpt`` (settings.connector_watch_line_chatgpt) lets the button show
+    on ChatGPT too; v14 only."""
     if card_version not in CARD_VERSIONS:
         raise ValueError(f"unknown card version {card_version}")
+    v14 = card_version >= 14
     return (_TRUST_CARD_TEMPLATE
             .replace("__TRUST_TIERS_JS__", tiers_js_table())
             .replace("__DECISIONS_JS__", _decisions_js())
             .replace("__HEADLINE_FOLLOWS_DECISION__",
                      "true" if headline_follows_decision else "false")
-            .replace("__PARTIAL_WHY__", _PARTIAL_WHY_V14 if card_version >= 14 else ""))
+            .replace("__PARTIAL_WHY__", _PARTIAL_WHY_V14 if v14 else "")
+            .replace("__WATCH_CSS__", _WATCH_CSS_V14 if v14 else "")
+            .replace("__WATCH_BTN__", _WATCH_BTN_V14 if v14 else "")
+            .replace("__WATCH_RENDER__", _WATCH_RENDER_V14 if v14 else "")
+            .replace("__WATCH_INIT__", _WATCH_INIT_V14 if v14 else "")
+            .replace("__WATCH_JS__", _WATCH_JS_V14 if v14 else "")
+            .replace("__WATCH_ON_CHATGPT__", "true" if watch_on_chatgpt else "false"))
 
 
 TRUST_CARD_HTML = trust_card_html(True)

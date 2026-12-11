@@ -539,6 +539,11 @@ class Settings(BaseSettings):
     # line (first answer each week per network, skipped when N is 0).
     connector_watch_line_enabled: bool = True
     connector_weekly_line_enabled: bool = True
+    # The watch line and the result card's "Watch for changes" button for ChatGPT too.
+    # Default off: the published ChatGPT app changes only when the owner turns this on
+    # (docs/internal/chatgpt-watch-cta-rules-2026-12-11.md). The weekly line and the
+    # plugin tip stay off for ChatGPT either way.
+    connector_watch_line_chatgpt: bool = False
 
     # MCP connector health alerting (src/jobs/mcp_health.py). On 2026-10-17..20 every
     # first request from current Claude clients got 400 "Unsupported protocol version"

@@ -879,10 +879,11 @@ async def _with_plugin_tip(content: list) -> list:
 
 
 # Two more lines after a scan answer, for Claude (Claude Code, claude.ai, Claude desktop:
-# surfaces 'claude-code' and 'claude') and Codex callers only. ChatGPT (its published
-# app pins the response bytes, and any change waits on OpenAI's rules check and a manual
-# Rescan) and every other or unknown client never reach Redis and get their content back
-# unchanged. Text content only: structuredContent and the tool list are never touched.
+# surfaces 'claude-code' and 'claude') and Codex callers only. ChatGPT gets the watch
+# line alone, and only with CONNECTOR_WATCH_LINE_CHATGPT on (default off; OpenAI's rules
+# check is docs/internal/chatgpt-watch-cta-rules-2026-12-11.md). Every other or unknown
+# client never reaches Redis and gets its content back unchanged. Text content only:
+# structuredContent and the tool list are never touched.
 #
 # 1. The watch line, on Review before you connect and Do not connect answers for a tool
 #    that can be watched: a link to its report page with ?watch=1, which opens the Watch
@@ -938,10 +939,22 @@ def _connector_line_client() -> str | None:
     return _CONNECTOR_LINE_CLIENTS.get(_SURFACE.get())
 
 
+def _watch_line_client() -> str | None:
+    """The client for the watch line: Claude and Codex as above, and ChatGPT only when
+    CONNECTOR_WATCH_LINE_CHATGPT is on (default off; the owner switches it on after his
+    look at the published app). The weekly line and the plugin tip never go to ChatGPT."""
+    client = _connector_line_client()
+    if client is not None or _HEALTH_PROBE.get() or _SURFACE.get() != "chatgpt":
+        return client
+    from src.config import settings
+
+    return "chatgpt" if settings.connector_watch_line_chatgpt else None
+
+
 async def _watch_line_to_show(struct: dict | None, text: str) -> str | None:
     """The watch line for this answer, or None. Fails closed."""
     try:
-        client = _connector_line_client()
+        client = _watch_line_client()
         if client is None or not isinstance(struct, dict):
             return None
         if struct.get("decision") not in ("review", "do_not_connect"):
@@ -2722,11 +2735,22 @@ async def _on_list_resources(
     return types.ListResourcesResult(resources=await _list_resources())
 
 
+def _watch_on_chatgpt() -> bool:
+    """settings.connector_watch_line_chatgpt, read per request (False if unreadable)."""
+    try:
+        from src.config import settings
+
+        return bool(settings.connector_watch_line_chatgpt)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def _read_resource(uri: object) -> list[ReadResourceContents]:
     version = _CARD_VERSION_BY_URI.get(str(uri).rstrip("/"))
     if version is not None:
         return [ReadResourceContents(
-            content=trust_card_html(HEADLINE_FOLLOWS_DECISION, card_version=version),
+            content=trust_card_html(HEADLINE_FOLLOWS_DECISION, card_version=version,
+                                    watch_on_chatgpt=_watch_on_chatgpt()),
             mime_type=_CARD_MIME, meta=_CARD_CONTENTS_META)]
     return []
 

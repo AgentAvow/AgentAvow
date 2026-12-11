@@ -1,0 +1,188 @@
+"""The result card's "Watch for changes" button (card v14, same URI).
+
+Beside "View full report" on Review before you connect and Do not connect answers for a
+watchable tool. It opens the report page with ?watch=1 through the same ui/open-link
+request as the report button. On ChatGPT it shows only when the server switch is on
+and the card has no other action. v13 (the approved ChatGPT card) never has it. The card
+script runs in node against a stub DOM, as in tests/test_mcp_result_phrases.py.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from src.bridges import mcp_app_view as view
+from src.bridges import mcp_streamable as ms
+from src.config import settings
+
+# argv: [structuredContent, {"openai": bool, "host": str|null}]. Renders through
+# window.openai.toolOutput (ChatGPT) or the ui/notifications/tool-result message
+# (Claude), answers ui/initialize with hostInfo, clicks each visible button, and prints
+# what the card showed and every ui/open-link it asked for.
+_HARNESS = r"""
+const html = require("fs").readFileSync(0, "utf8");
+const src = html.match(/<script>([\s\S]*)<\/script>/)[1];
+const sc = JSON.parse(process.argv[1]);
+const opt = JSON.parse(process.argv[2]);
+const els = {}, sent = [];
+function el(id){ return els[id] || (els[id] = {id, style:{}, innerHTML:"", textContent:"",
+  className:"", scrollHeight:100, handlers:{},
+  addEventListener(t, f){ this.handlers[t] = f; }}); }
+const document = { getElementById: el, body:{scrollWidth:400},
+  documentElement:{dataset:{}} };
+const winHandlers = {};
+const parent = { postMessage(m){ sent.push(m); } };
+const window = { parent, addEventListener(t, f){ winHandlers[t] = f; } };
+if (opt.openai) window.openai = { toolOutput: sc };
+const navigator = {};
+new Function("window","document","navigator","setTimeout", src)(
+  window, document, navigator, function(){});
+if (!opt.openai) winHandlers.message({ source: parent, data: { jsonrpc:"2.0",
+  method:"ui/notifications/tool-result", params:{ structuredContent: sc } } });
+const init = sent.find(m => m.method === "ui/initialize");
+winHandlers.message({ source: parent, data: { jsonrpc:"2.0", id: init.id,
+  result: { hostInfo: opt.host ? { name: opt.host } : undefined } } });
+setTimeout(() => {
+  const opened = [];
+  for (const id of ["watch", "report"]) {
+    if (el(id).style.display === "inline-block" && el(id).handlers.click) {
+      const n = sent.length; el(id).handlers.click();
+      for (const m of sent.slice(n)) if (m.method === "ui/open-link") opened.push([id, m.params.url]);
+    }
+  }
+  console.log(JSON.stringify({ watch: el("watch").style.display || "",
+    report: el("report").style.display || "", cta: el("cta").style.display || "", opened }));
+}, 0);
+"""
+
+REPORT = "https://agentavow.com/check/pkg/npm/evil-pkg"
+_BASE = {"target": "evil-pkg", "target_type": "npm", "trust_score": 12, "tier": "blocked",
+         "critical": 1, "high": 0, "subscores": {}, "top_findings": [], "adoption": None,
+         "verdict": "needs_review", "verdict_reason": "blocking_findings",
+         "decision": "do_not_connect", "decision_reason": "a known-malicious package",
+         "report_url": REPORT, "signed": True}
+DNC = _BASE
+REVIEW = {**_BASE, "trust_score": 60, "decision": "review", "critical": 0, "high": 1,
+          "decision_reason": "a high finding to read first"}
+SAFE = {**_BASE, "trust_score": 90, "verdict": "safe", "verdict_reason": "clean",
+        "decision": "safe", "critical": 0, "decision_reason": "no blocking findings"}
+# A Review with no blocking findings keeps the install "Copy" button on the card.
+REVIEW_WITH_INSTALL = {**_BASE, "trust_score": 74, "verdict_reason": "low_signals",
+                       "decision": "review", "critical": 0,
+                       "decision_reason": "below the bar on non-finding signals",
+                       "install": "npm install evil-pkg"}
+
+
+def _render(sc: dict, *, openai: bool = False, host: str | None = None,
+            watch_on_chatgpt: bool = False, version: int = 14) -> dict:
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+    html = view.trust_card_html(True, card_version=version, watch_on_chatgpt=watch_on_chatgpt)
+    proc = subprocess.run(["node", "-e", _HARNESS, json.dumps(sc),
+                           json.dumps({"openai": openai, "host": host})],
+                          input=html, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def _watch_url(out: dict) -> str | None:
+    return next((u for b, u in out["opened"] if b == "watch"), None)
+
+
+@pytest.mark.parametrize("sc", [REVIEW, DNC])
+def test_claude_gets_the_button_on_review_and_do_not_connect(sc):
+    out = _render(sc, host="claude-ai")
+    assert out["watch"] == "inline-block" and out["report"] == "inline-block"
+    assert _watch_url(out) == REPORT + "?watch=1&utm_source=claude&utm_medium=card_watch"
+    # The report button is unchanged and uses the same ui/open-link request.
+    assert ["report", REPORT] in out["opened"]
+
+
+def test_no_button_on_safe():
+    out = _render(SAFE, host="claude-ai")
+    assert out["watch"] == "none" and _watch_url(out) is None
+
+
+def test_no_button_for_a_tool_that_cannot_be_watched():
+    out = _render({**DNC, "target_type": "crates",
+                   "report_url": "https://agentavow.com/check/pkg/crates/x"})
+    assert out["watch"] == "none"
+
+
+def test_no_button_without_a_report_url_or_a_non_https_one():
+    assert _render({**DNC, "report_url": None})["watch"] == "none"
+    assert _render({**DNC, "report_url": "javascript:alert(1)"})["watch"] == "none"
+
+
+def test_url_joins_an_existing_query_and_keeps_a_fragment():
+    mcp = "https://agentavow.com/check/mcp?endpoint=https%3A%2F%2Fmcp.example.com%2Fmcp"
+    out = _render({**DNC, "target_type": "mcp", "report_url": mcp})
+    assert _watch_url(out) == mcp + "&watch=1&utm_source=claude&utm_medium=card_watch"
+    out = _render({**DNC, "report_url": REPORT + "#findings"})
+    assert _watch_url(out) == (REPORT + "?watch=1&utm_source=claude&utm_medium=card_watch"
+                               "#findings")
+
+
+def test_report_url_is_never_written_as_html():
+    evil = 'https://agentavow.com/check/x"><img src=x onerror=alert(1)>'
+    html = view.trust_card_html(True)
+    assert "watchUrl" in html and "innerHTML=watch" not in html
+    out = _render({**DNC, "report_url": evil})
+    assert _watch_url(out).startswith(evil)  # passed as data to the host, not markup
+
+
+@pytest.mark.parametrize("sc", [REVIEW, DNC])
+def test_chatgpt_off_by_default(sc):
+    assert _render(sc, openai=True)["watch"] == "none"
+    assert _render(sc, host="ChatGPT")["watch"] == "none"
+
+
+@pytest.mark.parametrize("sc", [REVIEW, DNC])
+def test_chatgpt_when_switched_on(sc):
+    out = _render(sc, openai=True, watch_on_chatgpt=True)
+    assert out["watch"] == "inline-block"
+    assert _watch_url(out) == REPORT + "?watch=1&utm_source=chatgpt&utm_medium=card_watch"
+    # A host that names OpenAI without window.openai counts as ChatGPT too.
+    out = _render(sc, host="openai-chatgpt", watch_on_chatgpt=True)
+    assert "utm_source=chatgpt" in _watch_url(out)
+
+
+def test_chatgpt_keeps_two_actions_at_most():
+    """OpenAI's inline-card cap: one primary and one secondary action. Beside the
+    install Copy button, the watch button stays off on ChatGPT (and on on Claude)."""
+    out = _render(REVIEW_WITH_INSTALL, openai=True, watch_on_chatgpt=True)
+    assert out["cta"] == "flex" and out["watch"] == "none"
+    out = _render(REVIEW_WITH_INSTALL, host="claude-ai")
+    assert out["cta"] == "flex" and out["watch"] == "inline-block"
+
+
+def test_v13_has_no_button():
+    html = view.trust_card_html(True, card_version=13, watch_on_chatgpt=True)
+    assert 'id="watch"' not in html and "card_watch" not in html
+    assert "__WATCH" not in html
+    assert "__WATCH" not in view.trust_card_html(True)
+
+
+def test_button_copy():
+    html = view.trust_card_html(True)
+    assert ">Watch for changes</button>" in html
+    btn = html.index('id="watch"')
+    assert btn < html.index('id="report"')  # secondary, beside the primary report button
+    assert 'class="ghost"' in html[btn - 40:btn + 40]
+    low = html.lower()
+    for banned in ("letter grade", "reputation", "free trial", "upgrade", "sign up"):
+        assert banned not in low
+
+
+def test_served_card_follows_the_setting(monkeypatch):
+    for on in (False, True):
+        monkeypatch.setattr(settings, "connector_watch_line_chatgpt", on)
+        v14 = asyncio.run(ms._read_resource(ms._CARD_URI))[0].content
+        assert v14 == view.trust_card_html(ms.HEADLINE_FOLLOWS_DECISION, watch_on_chatgpt=on)
+        assert f"WATCH_ON_CHATGPT={'true' if on else 'false'}" in v14
+        v13 = asyncio.run(ms._read_resource(ms._CARD_URI_V13))[0].content
+        assert "card_watch" not in v13
