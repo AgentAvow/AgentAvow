@@ -15,7 +15,12 @@ from sqlalchemy.sql import func
 
 from src.api.auth_service import PasswordTooLongError, hash_password, verify_password
 from src.api.deactivation import cascade_deactivate
-from src.api.deps import get_current_entity, require_scope
+from src.api.deps import (
+    get_current_entity,
+    get_session_claims,
+    require_recent_sign_in,
+    require_scope,
+)
 from src.api.rate_limit import rate_limit_auth, rate_limit_reads, rate_limit_writes
 from src.audit import log_action
 from src.database import get_db
@@ -145,13 +150,20 @@ async def change_password(
 @router.post(
     "/deactivate",
     dependencies=[Depends(rate_limit_writes), require_scope("account:deactivate")],
+    responses={403: {"description": "An API key, or the sign-in is too old (header "
+                                    "X-Reauth-Required: true)"}},
 )
 async def deactivate_account(
     request: Request,
+    claims: dict = Depends(get_session_claims),
     current_entity: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ):
-    """Deactivate the current user's account."""
+    """Deactivate the current user's account. Needs a browser session (an API key is
+    refused) whose sign-in is no older than ``sensitive_action_reauth_minutes``, as
+    deleting does: a stolen session alone can't lock the owner out."""
+    require_recent_sign_in(claims, "For your security, sign in again to deactivate "
+                                   "your account.")
     ip = request.client.host if request.client else None
 
     current_entity.is_active = False
