@@ -11,6 +11,7 @@ Full docs in one file: [llms-full.txt](https://agentavow.com/llms-full.txt)
 - [x402 endpoints](https://agentavow.com/browse?surface=x402): paid x402 endpoints scored from their public listings (the endpoint's code isn't visible), under their own filter only. [How we check x402](https://agentavow.com/docs/x402)
 - [ERC-8004 agents](https://agentavow.com/docs/erc8004-agents): check any ERC-8004 agent on Ethereum, Base or BNB Chain; we read its registration and answer for every MCP server and A2A agent it lists. API: `GET /api/v1/public/scan/erc8004/{ethereum|base|bnb}/{agent_id}`. AgentAvow itself is ERC-8004 agent 1178486 on Base (registration: https://agentavow.com/.well-known/agent-registration.json)
 - [MCP server security scanner](https://agentavow.com/mcp-server-security): what can go wrong with an MCP server (tool poisoning, hidden instructions, rug-pulls, credential theft, malicious packages), a check box, and how AgentAvow compares with other MCP scanners
+- Tool pages ("Is <tool> safe?"): one page per checked tool with its answer, trust score, adoption figure, top findings and a link to the signed attestation. URL forms: `https://agentavow.com/check/{owner}/{repo}` for a GitHub repo, `https://agentavow.com/check/pkg/{npm|pypi}/{name}` for a package. Example: [Is microsoft/playwright-mcp safe?](https://agentavow.com/check/microsoft/playwright-mcp). The indexed set is in [sitemap-tools.xml](https://agentavow.com/sitemap-tools.xml)
 - [Public scan API](https://agentavow.com/docs/check-guide): no account needed, e.g. `GET /api/v1/public/scan/{owner}/{repo}` or `/api/v1/public/scan/package/npm/{name}`
 
 ## Use it from an agent
@@ -30,6 +31,11 @@ Full docs in one file: [llms-full.txt](https://agentavow.com/llms-full.txt)
 ## How it works
 - [How scoring works](https://agentavow.com/docs/how-grading-works)
 - [Verify an attestation offline](https://agentavow.com/docs/verify-attestations)
+- [Certified](https://agentavow.com/certified): the mark some Safe to connect tools earn beside their answer
+- [Trust Index](https://agentavow.com/index): answer mix across the catalog
+- [Add a trust badge to a README](https://agentavow.com/docs/trust-badges)
+- [Run the scanner locally and in CI](https://agentavow.com/docs/run-locally)
+- [Behavioral sandbox](https://agentavow.com/docs/behavioral-sandbox): runs a tool and reports what it actually did
 - [Safety model spec](https://github.com/AgentAvow/AgentAvow/blob/main/docs/standards/agentavow-safety-model-v1.md)
 - [FAQ](https://agentavow.com/faq)
 - [State of Agent Security, Q3 2026](https://agentavow.com/state-of-agent-security-q3-2026)

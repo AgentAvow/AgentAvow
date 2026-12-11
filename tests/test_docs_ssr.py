@@ -204,6 +204,17 @@ def test_meta_description_cuts_at_word_boundary():
     assert mod._meta_description(exact) == exact
 
 
+def test_meta_description_ends_on_a_full_sentence_when_one_fits():
+    first = "This opening sentence is long enough to stand alone as a search snippet " * 2
+    text = first.strip() + ". " + "and then it runs on " * 10
+    d = mod._meta_description(text, sentence_floor=mod._MIN_SENTENCE_CUT)
+    assert d == first.strip() + "."
+    # A sentence shorter than the floor still gets the word-boundary cut.
+    short = "Too short. " + "word " * 60
+    d = mod._meta_description(short, sentence_floor=mod._MIN_SENTENCE_CUT)
+    assert d.endswith("…") and len(d) <= mod._META_DESCRIPTION_MAX
+
+
 @pytest.mark.asyncio
 async def test_hub_endpoint_lists_all_docs(client: AsyncClient):
     resp = await client.get("/api/v1/docpages")

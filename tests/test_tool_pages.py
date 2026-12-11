@@ -821,3 +821,11 @@ async def test_pypi_spelling_redirect_keeps_the_version(client, db):
                          params={"version": "4.12.2"})
     assert r.status_code == 301
     assert r.headers["location"] == "/check/pkg/pypi/typing-extensions?version=4.12.2"
+
+
+def test_reason_sentence_never_doubles_up_on_a_cut_off_reason():
+    assert tp._sentence("no critical or high findings in 31 files") == (
+        "no critical or high findings in 31 files.")
+    assert tp._sentence("one finding.") == "one finding."
+    assert tp._sentence("network calls but al…") == "network calls but al…"
+
