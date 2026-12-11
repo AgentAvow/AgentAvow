@@ -623,39 +623,35 @@ async def google_callback(
     google_sso = f"google:{google_id}" if google_id else None
     ip = request.client.host if request.client else None
 
+    # Only an address Google itself has verified signs in: an unverified one could be
+    # anyone's, so it neither makes an account nor attaches to one.
+    if userinfo.get("verified_email") is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Google hasn't confirmed this address. Sign in with an email "
+                   "link instead.",
+        )
+
     # One account per verified email (src/api/account_matching.py). The Google identity
     # itself first, so a changed Google address still finds its account.
     from sqlalchemy import select
 
-    from src.api.account_matching import (
-        AccountUnavailableError,
-        UnverifiedEmailInUseError,
-        account_for_proven_email,
-        account_for_unverified_provider_email,
-    )
+    from src.api.account_matching import AccountUnavailableError, account_for_proven_email
 
     entity = None
     if google_sso:
         entity = await db.scalar(select(Entity).where(Entity.sso_provider_id == google_sso))
     if entity is None:
         try:
-            if userinfo.get("verified_email") is True:
-                entity, _ = await account_for_proven_email(
-                    db, google_email, method="google", ip=ip,
-                    display_name=userinfo.get("name") or None,
-                    avatar_url=userinfo.get("picture"), sso_provider_id=google_sso,
-                )
-            else:
-                entity = await account_for_unverified_provider_email(
-                    db, google_email, method="google", ip=ip,
-                    display_name=userinfo.get("name") or None,
-                    avatar_url=userinfo.get("picture"), sso_provider_id=google_sso,
-                )
-        except (AccountUnavailableError, UnverifiedEmailInUseError):
+            entity, _ = await account_for_proven_email(
+                db, google_email, method="google", ip=ip,
+                display_name=userinfo.get("name") or None,
+                avatar_url=userinfo.get("picture"), sso_provider_id=google_sso,
+            )
+        except AccountUnavailableError:
             raise HTTPException(
                 status_code=400,
-                detail="Google hasn't confirmed this address. Sign in with an email "
-                       "link instead.",
+                detail="This Google address can't sign in here.",
             )
     elif not entity.avatar_url and userinfo.get("picture"):
         entity.avatar_url = userinfo["picture"][:2000]
@@ -674,9 +670,9 @@ async def google_callback(
     access_token = create_access_token(entity.id, entity.type.value)
     refresh_token = create_refresh_token(entity.id)
 
-    # Redirect with tokens as query params (NOT fragments — fragments leak via
-    # Referer headers and persist in browser history).  The frontend reads the
-    # tokens once and immediately replaces the URL to clear them.
+    # Redirect with the tokens in the URL fragment: a fragment never reaches a server
+    # (no access log, no Referer). The site reads them once and clears the address bar.
+    # The iOS app's custom scheme keeps the query form it reads.
     from urllib.parse import urlencode as _urlencode
 
     from fastapi.responses import RedirectResponse
@@ -688,7 +684,7 @@ async def google_callback(
     })
     if platform == "ios":
         return RedirectResponse(url=f"com.agentgraph.ios://auth/callback?{token_params}")
-    return RedirectResponse(url=f"{settings.base_url}/auth/callback?{token_params}")
+    return RedirectResponse(url=f"{settings.base_url}/auth/callback#{token_params}")
 
 
 # ──────────────────────────── GitHub OAuth Login ────────────────────────────
@@ -848,4 +844,4 @@ async def github_callback(
         return RedirectResponse(
             url=f"com.agentgraph.ios://auth/callback?{token_params}",
         )
-    return RedirectResponse(url=f"{settings.base_url}/auth/callback?{token_params}")
+    return RedirectResponse(url=f"{settings.base_url}/auth/callback#{token_params}")

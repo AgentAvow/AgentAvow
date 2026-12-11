@@ -8,21 +8,25 @@ import SEOHead from '../../components/SEOHead'
 import { safeReturnTo } from '../lib/returnTo'
 
 /**
- * Where an emailed sign-in link lands (/login/link?token=…). Opening the link changes
- * nothing: mail security scanners open links on their own, so signing in takes a press
- * of the button, which POSTs the token. The token is read once and taken out of the
- * address bar right away, so it never sits in history or a Referer.
+ * Where an emailed sign-in link lands (/login/link#token=…; the fragment never reaches
+ * a server). Opening the link changes nothing: mail security scanners open links on
+ * their own, so signing in takes a press of the button, which POSTs the token. The page
+ * first shows which address the link is for (masked), so nobody is signed in to an
+ * account that isn't theirs without noticing. The token is read once and taken out of
+ * the address bar right away.
  */
 function readToken(): string {
   if (typeof window === 'undefined') return ''
-  return new URL(window.location.href).searchParams.get('token') || ''
+  const url = new URL(window.location.href)
+  return new URLSearchParams(url.hash.replace(/^#/, '')).get('token')
+    || url.searchParams.get('token') || ''
 }
 
 function dropTokenFromAddressBar() {
   const url = new URL(window.location.href)
-  if (!url.searchParams.has('token')) return
+  if (!url.hash && !url.searchParams.has('token')) return
   url.searchParams.delete('token')
-  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
+  window.history.replaceState(window.history.state, '', url.pathname + url.search)
 }
 
 export default function RebrandLoginLink() {
@@ -32,6 +36,16 @@ export default function RebrandLoginLink() {
   useEffect(dropTokenFromAddressBar, [])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(token ? '' : 'This link is incomplete.')
+  const [maskedEmail, setMaskedEmail] = useState('')
+
+  useEffect(() => {
+    if (!token) return
+    let live = true
+    api.post('/auth/email-link/preview', { token })
+      .then(({ data }) => { if (live) setMaskedEmail(data.email) })
+      .catch(() => { if (live) setError('This link has expired or was already used.') })
+    return () => { live = false }
+  }, [token])
 
   const signIn = async () => {
     setBusy(true)
@@ -67,10 +81,13 @@ export default function RebrandLoginLink() {
         ) : (
           <>
             <p className="text-[14px] text-text-muted">
-              Press the button to finish. You'll stay signed in on this browser for 30 days.
+              {maskedEmail
+                ? <>This link signs in as <b className="text-text">{maskedEmail}</b>. If that isn&apos;t your address, close this page.</>
+                : 'Checking the link…'}
             </p>
+            <p className="text-[13px] text-text-muted">You&apos;ll stay signed in on this browser for 30 days.</p>
             <button
-              type="button" onClick={signIn} disabled={busy}
+              type="button" onClick={signIn} disabled={busy || !maskedEmail}
               className="font-semibold px-5 py-2.5 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark shadow-lg shadow-primary/25 hover:shadow-primary/40 transition-shadow disabled:opacity-60"
             >
               {busy ? 'Signing in…' : 'Sign in'}
