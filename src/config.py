@@ -668,6 +668,9 @@ class Settings(BaseSettings):
     sign_in_code_max_attempts: int = 5
     sign_in_code_per_ip_per_hour: int = 30
     sign_in_code_per_ip_per_day: int = 100
+    # Wrong codes per address (keyed hash) per day, across all its requests; past it,
+    # every code for that address is dead for the day (its links still work).
+    sign_in_code_wrong_per_address_per_day: int = 10
     # Email health (src/email_events.py): record each send and Resend's later events for
     # the admin email dashboard, and pause sending to an address after this many
     # bounces (or one spam complaint). Emails the person asked for right then (sign-in
@@ -732,6 +735,7 @@ class Settings(BaseSettings):
         "sign_in_link_per_ip_per_day", "sign_in_link_per_address_per_hour",
         "sign_in_link_per_address_per_day", "sign_in_link_per_address_per_day_all",
         "sign_in_code_per_ip_per_hour", "sign_in_code_per_ip_per_day",
+        "sign_in_code_wrong_per_address_per_day",
         "free_watch_limit", "email_bounce_pause_after",
     )
     @classmethod

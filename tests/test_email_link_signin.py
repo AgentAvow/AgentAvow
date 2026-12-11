@@ -570,6 +570,7 @@ def test_email_copy_has_the_code_and_no_session_or_ttl_lines():
         _, html = render_sign_in_email("https://x.test/login/link#token=t",
                                        new_account=new, code="012345")
         assert "Or enter this code:" in html and "012 345" in html
+        assert "Only enter this code on agentavow.com. We&#x27;ll never ask you for it." in html
         assert "30 days" not in html and "works once" not in html
 
 
@@ -693,7 +694,7 @@ async def test_redis_holds_no_code_request_id_or_address(client, sent):
 
     rid, code, tok = await _ask_code(client, sent, "stored@example.com")
     key = sc._record_key(rid)
-    raw = await get_redis().get(key)
+    raw = " ".join(f"{k}={v}" for k, v in (await get_redis().hgetall(key)).items())
     assert raw and rid not in key and rid not in raw
     assert code not in raw and tok not in raw and "stored@example.com" not in raw
 
@@ -756,3 +757,60 @@ async def test_code_turned_off_is_404(client, monkeypatch):
     monkeypatch.setattr(settings, "sign_in_link_enabled", False)
     r = await client.post(CODE, json={"request_id": "a" * 32, "code": "123456"})
     assert r.status_code == 404
+
+
+def test_text_fallback_carries_the_phishing_line():
+    from src.api.email_link_router import PHISHING_LINE, render_sign_in_email
+
+    assert PHISHING_LINE == "Only enter this code on agentavow.com. We'll never ask you for it."
+    with patch("src.email._TEMPLATE_DIR", new=__import__("pathlib").Path("/nonexistent")):
+        _, text = render_sign_in_email("https://x.test/l", new_account=False, code="123456")
+    assert "Or enter this code: 123 456" in text and PHISHING_LINE in text
+
+
+@pytest.mark.asyncio
+async def test_wrong_codes_per_address_kill_its_codes_across_requests(client, sent,
+                                                                      monkeypatch):
+    """Wrong tries add up per address across request ids (2 asks x 5 tries); past the
+    cap a fresh right code for that address fails, its link still works, and another
+    address is untouched."""
+    monkeypatch.setattr(settings, "sign_in_link_per_address_per_hour", 10)
+    cap = settings.sign_in_code_wrong_per_address_per_day
+    assert cap == 10
+    email = f"many-{uuid.uuid4().hex[:8]}@example.com"
+    wrong = 0
+    while wrong < cap:
+        rid, code, _ = await _ask_code(client, sent, email)
+        for _ in range(min(settings.sign_in_code_max_attempts - 1, cap - wrong)):
+            r = await client.post(CODE, json={"request_id": rid, "code": _wrong(code)})
+            assert r.status_code == 400
+            wrong += 1
+    rid, code, tok = await _ask_code(client, sent, email)
+    assert (await client.post(CODE, json={"request_id": rid, "code": code})
+            ).status_code == 400
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 200
+    other_rid, other_code, _ = await _ask_code(client, sent, "unrelated-code@example.com")
+    assert (await client.post(CODE, json={"request_id": other_rid, "code": other_code})
+            ).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_parallel_right_codes_sign_in_exactly_once(client, sent):
+    import asyncio
+
+    rid, code, _ = await _ask_code(client, sent, "race-code@example.com")
+    results = await asyncio.gather(*[
+        client.post(CODE, json={"request_id": rid, "code": code}) for _ in range(10)])
+    assert sorted(r.status_code for r in results) == [200] + [400] * 9
+
+
+@pytest.mark.asyncio
+async def test_parallel_takes_hand_out_the_token_once():
+    import asyncio
+
+    from src import sign_in_codes as sc
+
+    rid, code = sc.new_request_id(), sc.new_code()
+    assert await sc.store_code(rid, code, "tok", "par@example.com", 600)
+    got = await asyncio.gather(*[sc.take_code(rid, code) for _ in range(10)])
+    assert got.count("tok") == 1 and got.count(None) == 9

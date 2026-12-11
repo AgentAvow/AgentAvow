@@ -74,6 +74,7 @@ HOUR = 3600
 DAY = 86400
 SENT_MESSAGE = "If that address can sign in, we sent a link and a code. Check your email."
 BAD_LINK = "This link has expired or was already used. Ask for a new one."
+PHISHING_LINE = "Only enter this code on agentavow.com. We'll never ask you for it."
 BAD_CODE = "That code is wrong, expired or already used. Check it, or ask for a new email."
 
 
@@ -153,7 +154,7 @@ async def _send_link(email: str, subject: str, html: str,
     from src.email import send_email
 
     if code is not None:
-        await store_code(*code, _ttl_seconds())
+        await store_code(*code, email, _ttl_seconds())
     try:
         if not await send_email(email, subject, html, private=True, kind="sign_in"):
             logger.warning("sign-in link email not sent")
@@ -190,10 +191,12 @@ def render_sign_in_email(link_url: str, *, new_account: bool, code: str
         link_url=link_url,
         button=button,
         code=display_code(code),
+        phishing_line=PHISHING_LINE,
         ignore_line=("Someone asked for this link on agentavow.com. If it wasn't you, "
                      "ignore this email: nothing happens unless the button is pressed "
                      "or the code is entered."),
-        fallback=f"{heading}: {link_url} Or enter this code: {display_code(code)}",
+        fallback=(f"{heading}: {link_url} Or enter this code: {display_code(code)}. "
+                  f"{PHISHING_LINE}"),
     )
     return subject, html
 
@@ -304,7 +307,7 @@ async def verify_email_code(
     ip = _get_client_ip(request)
     await _limit(f"sign_in_code:ip:h:{ip}", settings.sign_in_code_per_ip_per_hour, HOUR)
     await _limit(f"sign_in_code:ip:d:{ip}", settings.sign_in_code_per_ip_per_day, DAY)
-    token = await take_code(body.request_id, normalize_code(body.code), _ttl_seconds())
+    token = await take_code(body.request_id, normalize_code(body.code))
     data = None
     if token is not None:
         # Uses the link up as a click would: a used link means a dead code.
