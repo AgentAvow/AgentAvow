@@ -57,7 +57,7 @@ function pkgVersion() {
 }
 
 // ── MCP endpoint: only the public part of the URL is ever sent ───────────────
-// A port of public_endpoint() in the Python gates (PR #653), itself a stricter
+// A port of public_endpoint() in the Python gates (sdk/python-gates core.py), itself a stricter
 // superset of mcp_endpoint_identity() in src/ssrf.py, which the API applies again.
 
 /** The URL carries what looks like a credential in a place that cannot be dropped. */
