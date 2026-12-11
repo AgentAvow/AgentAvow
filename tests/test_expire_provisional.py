@@ -82,6 +82,23 @@ async def test_expired_provisional_agents_get_deactivated(db):
 
 
 @pytest.mark.asyncio
+async def test_expiry_clears_any_fleet_mark(db):
+    """An expired agent is off for good: an org's fleet enable must not revive it."""
+    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    agent = _make_entity(display_name="ExpiredFleet", is_provisional=True,
+                         provisional_expires_at=past)
+    agent.fleet_disabled = True
+    db.add(agent)
+    await db.flush()
+
+    await expire_provisional_agents(db)
+
+    await db.refresh(agent)
+    assert agent.is_active is False
+    assert agent.fleet_disabled is False and agent.fleet_disabled_by_org_id is None
+
+
+@pytest.mark.asyncio
 async def test_non_expired_provisional_agents_untouched(db):
     """Provisional agents whose expiry is in the future should remain active."""
     future = datetime.now(timezone.utc) + timedelta(hours=24)

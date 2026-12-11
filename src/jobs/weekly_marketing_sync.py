@@ -218,6 +218,8 @@ async def generate_weekly_digest() -> dict:
     try:
         with os.fdopen(fd, "w") as fh:
             fh.write(json.dumps(digest, indent=2))
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, DIGEST_PATH)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)

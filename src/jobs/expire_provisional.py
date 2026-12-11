@@ -49,6 +49,9 @@ async def expire_provisional_agents(db: AsyncSession) -> dict:
         # Deactivate the entity and end its sessions (bumps token_version)
         entity.is_active = False
         entity.suspended_until = None
+        # Expired, not fleet-disabled: an org's fleet enable must not revive it.
+        entity.fleet_disabled = False
+        entity.fleet_disabled_by_org_id = None
         await end_all_sessions(db, entity.id)
 
         # Revoke all active API keys for this entity
