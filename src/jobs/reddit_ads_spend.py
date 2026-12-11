@@ -5,9 +5,12 @@ so far included), so Reddit's late adjustments land and nothing is double counte
 each (day, campaign, ad) replaces the stored row, the same upsert as the CSV import
 and the Google ingest (``src/api/ad_spend_router._save_rows``).
 
-A no-op until REDDIT_ADS_CLIENT_ID, REDDIT_ADS_CLIENT_SECRET, REDDIT_ADS_REFRESH_TOKEN
-and REDDIT_ADS_ACCOUNT_ID are all set (``scripts/ads/reddit_get_refresh_token.py``
-gets the refresh token once).
+Credentials, first match wins (``load_creds``):
+  1. the connection made on /admin-dashboard ("Connect Reddit Ads",
+     src/api/ad_platform_router.py), kept encrypted in ad_platform_connections;
+  2. the older env settings REDDIT_ADS_CLIENT_ID, REDDIT_ADS_CLIENT_SECRET,
+     REDDIT_ADS_REFRESH_TOKEN and REDDIT_ADS_ACCOUNT_ID, all four set.
+With neither, the job is a no-op.
 
 Reddit Ads API v3, as its OpenAPI spec (https://ads-api.reddit.com/api/v3/openapi.json)
 and quick-start guide (https://ads-api.reddit.com/docs/v3/guides/quick-start/authenticate)
@@ -35,15 +38,22 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 
 logger = logging.getLogger(__name__)
 
 TOKEN_URL = "https://www.reddit.com/api/v1/access_token"
+AUTHORIZE_URL = "https://www.reddit.com/api/v1/authorize"
+REVOKE_URL = "https://www.reddit.com/api/v1/revoke_token"
+# Read-only Ads API scope (reports, accounts, ads, campaigns).
+SCOPE = "adsread"
+# Every request this module makes goes to one of these hosts, over https.
+ALLOWED_HOSTS = frozenset({"www.reddit.com", "ads-api.reddit.com"})
 API_BASE = "https://ads-api.reddit.com/api/v3"
 # Reddit asks API clients for a descriptive User-Agent.
 USER_AGENT = "server:agentavow-ad-spend:v1"
@@ -64,11 +74,134 @@ class RedditAdsError(Exception):
     """A Reddit API call failed. The message holds no token or response body."""
 
 
+@dataclass
+class Creds:
+    """What one sync needs. ``source`` is "db" (the dashboard connection) or "env".
+    ``rotated`` is set when Reddit hands back a new refresh token during the run."""
+
+    client_id: str
+    client_secret: str
+    refresh_token: str
+    account_id: str
+    source: str
+    rotated: str | None = None
+
+    def __repr__(self) -> str:  # never print a credential by accident
+        return f"Creds(source={self.source!r}, account_id={self.account_id!r})"
+
+
 def configured() -> bool:
+    """True when the four env settings are set (the fallback credentials)."""
     from src.config import settings
 
     return all((settings.reddit_ads_client_id, settings.reddit_ads_client_secret,
                 settings.reddit_ads_refresh_token, settings.reddit_ads_account_id))
+
+
+def env_creds() -> Creds | None:
+    from src.config import settings
+
+    if not configured():
+        return None
+    return Creds(settings.reddit_ads_client_id, settings.reddit_ads_client_secret,
+                 settings.reddit_ads_refresh_token, settings.reddit_ads_account_id, "env")
+
+
+async def db_creds(db) -> Creds | None:
+    """The dashboard connection's credentials, when it is fully connected (an account
+    chosen). A value that does not decrypt is recorded on the row and treated as no
+    connection, so the env fallback still runs."""
+    from src.ad_platform_connections import REDDIT, ConnectionCryptoError, get_connection
+    from src.ad_platform_connections import unseal as _unseal
+
+    try:
+        conn = await get_connection(db, REDDIT)
+    except Exception:
+        logger.warning("Could not read the Reddit Ads connection row.")
+        return None
+    if conn is None or conn.status != "connected":
+        return None
+    try:
+        creds = Creds(_unseal(conn.client_id_enc), _unseal(conn.client_secret_enc),
+                      _unseal(conn.refresh_token_enc), _unseal(conn.account_id_enc), "db")
+    except ConnectionCryptoError as exc:
+        logger.warning("Reddit Ads connection could not be decrypted: %s", exc)
+        conn.last_error = "stored credentials do not decrypt; connect again"
+        return None
+    if not all((creds.client_id, creds.client_secret, creds.refresh_token,
+                creds.account_id)):
+        return None
+    return creds
+
+
+async def load_creds(db) -> Creds | None:
+    """The dashboard connection first, then the env settings."""
+    return await db_creds(db) or env_creds()
+
+
+def checked_url(url: str) -> str:
+    """``url`` when it is https on a Reddit host this module may call; else an error.
+    All URLs here are built from constants, so this is a guard, not a filter."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS or parts.port:
+        raise RedditAdsError("refused a URL outside the Reddit API hosts")
+    return url
+
+
+async def exchange_code(client: httpx.AsyncClient, client_id: str, client_secret: str,
+                        code: str, redirect_uri: str) -> dict:
+    """Trade the consent's ``code`` for tokens (HTTP Basic app id / secret). Returns
+    the token JSON; raises RedditAdsError (status code only) on any failure."""
+    resp = await client.post(
+        checked_url(TOKEN_URL), auth=(client_id, client_secret),
+        data={"grant_type": "authorization_code", "code": code,
+              "redirect_uri": redirect_uri},
+        headers={"User-Agent": USER_AGENT})
+    if resp.status_code != 200:
+        raise RedditAdsError(f"code exchange answered HTTP {resp.status_code}")
+    try:
+        body = resp.json()
+    except ValueError as exc:
+        raise RedditAdsError("code exchange answered something other than JSON") from exc
+    if not isinstance(body, dict) or body.get("error"):
+        raise RedditAdsError("code exchange was refused")
+    return body
+
+
+async def list_ad_accounts(client: httpx.AsyncClient, token: str) -> list[dict]:
+    """``[{"id", "name"}]`` for every ad account in the consenting user's businesses
+    (GET /me/businesses, then /businesses/{id}/ad_accounts)."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for biz in await _paged(client, "GET", f"{API_BASE}/me/businesses", token, None,
+                            ("data",)):
+        biz_id = str(biz.get("id") or "")
+        if not _ACCOUNT_ID_RE.match(biz_id):
+            continue
+        url = f"{API_BASE}/businesses/{quote(biz_id, safe='')}/ad_accounts"
+        for acct in await _paged(client, "GET", url, token, None, ("data",)):
+            acct_id = str(acct.get("id") or "")
+            if _ACCOUNT_ID_RE.match(acct_id) and acct_id not in seen:
+                seen.add(acct_id)
+                out.append({"id": acct_id, "name": str(acct.get("name") or "")[:200]})
+    return out
+
+
+def valid_account_id(value: str) -> bool:
+    return bool(_ACCOUNT_ID_RE.match(value or ""))
+
+
+async def revoke(client: httpx.AsyncClient, client_id: str, client_secret: str,
+                 refresh_token: str) -> bool:
+    """Ask Reddit to revoke a refresh token. Best effort: False on any failure."""
+    try:
+        resp = await client.post(
+            checked_url(REVOKE_URL), auth=(client_id, client_secret),
+            data={"token": refresh_token, "token_type_hint": "refresh_token"},
+            headers={"User-Agent": USER_AGENT})
+    except httpx.HTTPError:
+        return False
+    return resp.status_code in (200, 204)
 
 
 def micros_to_usd(value: object) -> Decimal:
@@ -202,8 +335,8 @@ async def _keep_rotated_token(key: str, token: str) -> None:
         logger.info("Reddit Ads returned a new refresh token; kept it for the next sync.")
     except Exception:
         logger.warning("Reddit Ads returned a new refresh token but it could not be kept; "
-                       "if syncs start failing with 400/401, run "
-                       "scripts/ads/reddit_get_refresh_token.py again.")
+                       "if syncs start failing with 400/401, connect Reddit Ads "
+                       "again on /admin-dashboard.")
 
 
 async def _drop_stored_token(key: str) -> None:
@@ -215,32 +348,40 @@ async def _drop_stored_token(key: str) -> None:
         pass
 
 
-async def _refresh(client: httpx.AsyncClient, refresh: str) -> httpx.Response:
-    from src.config import settings
-
+async def _refresh(client: httpx.AsyncClient, refresh: str, creds: Creds) -> httpx.Response:
     return await client.post(
-        TOKEN_URL,
-        auth=(settings.reddit_ads_client_id, settings.reddit_ads_client_secret),
+        checked_url(TOKEN_URL),
+        auth=(creds.client_id, creds.client_secret),
         data={"grant_type": "refresh_token", "refresh_token": refresh},
         headers={"User-Agent": USER_AGENT},
     )
 
 
-async def access_token(client: httpx.AsyncClient) -> str:
-    """A fresh access token. Uses a token Reddit rotated earlier when there is one;
-    if Reddit refuses that one (400/401), forgets it and tries the settings token."""
-    from src.config import settings
+async def access_token(client: httpx.AsyncClient, creds: Creds | None = None) -> str:
+    """A fresh access token.
 
-    key = rotated_token_key(settings.reddit_ads_refresh_token)
-    stored = await _stored_refresh_token(key)
-    refresh = stored or settings.reddit_ads_refresh_token
-    resp = await _refresh(client, refresh)
-    if stored and resp.status_code in (400, 401):
-        logger.warning("Reddit Ads refused the kept refresh token (HTTP %d); dropped it "
-                       "and trying REDDIT_ADS_REFRESH_TOKEN.", resp.status_code)
-        await _drop_stored_token(key)
-        refresh = settings.reddit_ads_refresh_token
-        resp = await _refresh(client, refresh)
+    Env credentials: uses a token Reddit rotated earlier (kept in Redis) when there is
+    one; if Reddit refuses that one (400/401), forgets it and tries the settings token.
+    Dashboard credentials: a rotated token is put on ``creds.rotated`` and the caller
+    stores it, encrypted, on the connection row."""
+    creds = creds or env_creds()
+    if creds is None:
+        raise RedditAdsError("Reddit Ads is not connected")
+    if creds.source == "db":
+        refresh = creds.refresh_token
+        resp = await _refresh(client, refresh, creds)
+        key = None
+    else:
+        key = rotated_token_key(creds.refresh_token)
+        stored = await _stored_refresh_token(key)
+        refresh = stored or creds.refresh_token
+        resp = await _refresh(client, refresh, creds)
+        if stored and resp.status_code in (400, 401):
+            logger.warning("Reddit Ads refused the kept refresh token (HTTP %d); dropped "
+                           "it and trying REDDIT_ADS_REFRESH_TOKEN.", resp.status_code)
+            await _drop_stored_token(key)
+            refresh = creds.refresh_token
+            resp = await _refresh(client, refresh, creds)
     if resp.status_code != 200:
         raise RedditAdsError(f"token refresh answered HTTP {resp.status_code}")
     try:
@@ -252,7 +393,10 @@ async def access_token(client: httpx.AsyncClient) -> str:
         raise RedditAdsError("token refresh answered no access token")
     new_refresh = body.get("refresh_token")
     if isinstance(new_refresh, str) and new_refresh and new_refresh != refresh:
-        await _keep_rotated_token(key, new_refresh)
+        if key is None:
+            creds.rotated = new_refresh
+        else:
+            await _keep_rotated_token(key, new_refresh)
     return token
 
 
@@ -276,8 +420,8 @@ async def _paged(client: httpx.AsyncClient, method: str, url: str, token: str,
     for _ in range(_MAX_PAGES):
         if next_url is None:
             break
-        resp = await client.request(method, next_url, headers=headers, json=body,
-                                    params=params)
+        resp = await client.request(method, checked_url(next_url), headers=headers,
+                                    json=body, params=params)
         if resp.status_code != 200:
             raise RedditAdsError(f"{urlsplit(url).path} answered HTTP {resp.status_code}")
         try:
@@ -323,14 +467,16 @@ async def replace_window(db, rows: list[dict], start: date) -> tuple[int, int]:
     return stale, by_hand
 
 
-async def fetch_rows(client: httpx.AsyncClient, now: datetime) -> tuple[list[dict], int]:
+async def fetch_rows(client: httpx.AsyncClient, now: datetime,
+                     creds: Creds | None = None) -> tuple[list[dict], int]:
     """Read names and the report from Reddit; returns ``report_rows``' result."""
-    from src.config import settings
-
-    account = settings.reddit_ads_account_id.strip()
+    creds = creds or env_creds()
+    if creds is None:
+        raise RedditAdsError("Reddit Ads is not connected")
+    account = creds.account_id.strip()
     if not _ACCOUNT_ID_RE.match(account):
-        raise RedditAdsError("REDDIT_ADS_ACCOUNT_ID is not a valid ad account id")
-    token = await access_token(client)
+        raise RedditAdsError("the ad account id is not a valid ad account id")
+    token = await access_token(client, creds)
     base = f"{API_BASE}/ad_accounts/{account}"
     starts_at, ends_at = report_window(now)
     metrics = await _paged(client, "POST", f"{base}/reports", token, {"data": {
@@ -354,18 +500,23 @@ async def run_reddit_ads_sync(db, *, transport: httpx.AsyncBaseTransport | None 
     from src.api.ad_spend_router import _save_rows
     from src.audit import log_action
 
-    if not configured():
+    creds = await load_creds(db)
+    if creds is None:
         return {"status": "not_configured"}
     now = now or datetime.now(timezone.utc)
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT, transport=transport) as client:
-            rows, skipped = await fetch_rows(client, now)
+        async with httpx.AsyncClient(timeout=_TIMEOUT, transport=transport,
+                                     follow_redirects=False) as client:
+            rows, skipped = await fetch_rows(client, now, creds)
     except (httpx.HTTPError, RedditAdsError) as exc:
         reason = str(exc) if isinstance(exc, RedditAdsError) else type(exc).__name__
         logger.warning("Reddit ad spend sync failed: %s", reason)
+        await _record_on_connection(db, creds, now, error=reason)
         await log_action(db, action=SYNC_ACTION, resource_type="ad_spend", details={
-            "channel": "reddit", "source": SOURCE, "ok": False, "error": reason[:200]})
-        return {"status": "failed", "error": reason}
+            "channel": "reddit", "source": SOURCE, "ok": False, "error": reason[:200],
+            "credentials_from": creds.source})
+        return {"status": "failed", "error": reason, "credentials_from": creds.source}
+    await _record_on_connection(db, creds, now, error=None)
     stale, by_hand = await replace_window(db, rows, window_start(now))
     saved, problems = await _save_rows(db, rows)
     days = sorted({r["day"] for r in rows})
@@ -373,9 +524,36 @@ async def run_reddit_ads_sync(db, *, transport: httpx.AsyncBaseTransport | None 
                "imported": saved, "skipped": skipped + len(problems),
                "replaced_stale": stale, "replaced_by_hand": by_hand,
                "first_day": days[0].isoformat() if days else None,
-               "last_day": days[-1].isoformat() if days else None}
+               "last_day": days[-1].isoformat() if days else None,
+               "credentials_from": creds.source}
     await log_action(db, action=SYNC_ACTION, resource_type="ad_spend", details=summary)
     logger.info("Reddit ad spend sync: %d rows, %d saved, %d skipped; replaced %d earlier "
                 "API rows and %d hand-entered / CSV Reddit rows",
                 len(rows), saved, summary["skipped"], stale, by_hand)
     return {"status": "ok", **summary}
+
+
+async def _record_on_connection(db, creds: Creds, now: datetime, *, error: str | None) -> None:
+    """For dashboard credentials: keep a rotated refresh token (encrypted) and the
+    outcome (last_sync_at on success, last_error) on the connection row."""
+    if creds.source != "db":
+        return
+    from src.ad_platform_connections import REDDIT, ConnectionCryptoError, get_connection
+    from src.ad_platform_connections import seal as _seal
+
+    conn = await get_connection(db, REDDIT)
+    if conn is None:
+        return
+    if creds.rotated:
+        try:
+            conn.refresh_token_enc = _seal(creds.rotated)
+            logger.info("Reddit Ads returned a new refresh token; kept it (encrypted).")
+        except ConnectionCryptoError:
+            logger.warning("Reddit Ads returned a new refresh token that could not be "
+                           "stored; connect again if syncs start failing.")
+    if error is None:
+        conn.last_sync_at = now
+        conn.last_error = None
+    else:
+        conn.last_error = error[:200]
+    await db.flush()

@@ -629,12 +629,18 @@ class Settings(BaseSettings):
     # AD_SPEND_INGEST_TOKEN (prod: .env.secrets), 32+ random characters.
     ad_spend_ingest_token: str = ""
     # Reddit Ads API, for the scheduler's ad spend pull (src/jobs/reddit_ads_spend.py).
-    # All four set = on; any empty = the job does nothing. The refresh token comes from
-    # scripts/ads/reddit_get_refresh_token.py (prod: .env.secrets).
+    # Normally connected from /admin-dashboard ("Connect Reddit Ads"), which keeps the
+    # credentials encrypted in Postgres; these four are the older fallback, used only
+    # when no dashboard connection exists. All four set = on (prod: .env.secrets).
     reddit_ads_client_id: str = ""
     reddit_ads_client_secret: str = ""
     reddit_ads_refresh_token: str = ""
     reddit_ads_account_id: str = ""
+    # Where Reddit sends the admin back after Allow. Must equal the Redirect URL on the
+    # Reddit developer app exactly.
+    reddit_ads_redirect_uri: str = (
+        "https://agentavow.com/api/v1/admin/ad-spend/reddit/callback"
+    )
 
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30

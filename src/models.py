@@ -1462,6 +1462,43 @@ class AdSpend(Base):
     )
 
 
+class AdPlatformConnection(Base):
+    """An ad platform API connection made from the admin dashboard (today only
+    ``reddit``): the app id and secret the admin pasted, the refresh token from the
+    OAuth consent and the chosen ad account. Every credential column holds Fernet
+    ciphertext (src/encryption.py, WEBHOOK_ENCRYPTION_KEY), never plaintext, and none
+    is ever sent back to the browser. One row per platform."""
+
+    __tablename__ = "ad_platform_connections"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    platform = Column(String(32), nullable=False)
+    # pending: app id + secret saved, waiting for the consent; choose_account: token
+    # held, the admin picks an ad account; connected: the sync uses it.
+    status = Column(String(16), nullable=False, default="pending")
+    client_id_enc = Column(Text, nullable=False)
+    client_secret_enc = Column(Text, nullable=False)
+    refresh_token_enc = Column(Text, nullable=True)
+    account_id_enc = Column(Text, nullable=True)
+    # The ad accounts the consent can see, [{"id", "name"}] as encrypted JSON.
+    account_choices_enc = Column(Text, nullable=True)
+    account_name = Column(String(200), nullable=True)
+    connected_by = Column(
+        UUID(as_uuid=True), ForeignKey("entities.id", ondelete="SET NULL"), nullable=True,
+    )
+    connected_at = Column(DateTime(timezone=True), nullable=True)
+    last_sync_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(String(200), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False,
+    )
+
+    __table_args__ = (
+        UniqueConstraint("platform", name="uq_ad_platform_connections_platform"),
+    )
+
+
 class ModerationAppeal(Base):
     """Appeal against a moderation decision."""
 

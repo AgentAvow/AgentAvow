@@ -10,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '../../lib/api'
 import { useAdminAccess } from './adminAccess'
 import { Info } from './AdminGlossary'
+import RedditConnectPanel from './AdminRedditConnect'
 import { useDashWindow } from './adminMetricsUtil'
 
 /** The dropdown opens on every campaign added up; each campaign is still a choice. */
@@ -205,6 +206,7 @@ export default function CampaignPanel() {
         <p className="mt-2 text-[11px] text-text-muted/60">Spend is summed over the last {days} UTC days, today included; the funnel covers visits active in the last {days} × 24 hours. A cost shows once its count is above zero.</p>
       </div>
 
+      {isAdmin && <RedditConnectPanel onSynced={refresh} />}
       {isAdmin && <SyncStatus synced={spend.data?.last_synced} />}
       {isAdmin && <SpendEditor rows={spend.data?.rows || []} onChange={refresh} />}
     </section>
