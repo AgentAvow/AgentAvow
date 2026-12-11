@@ -67,7 +67,7 @@ export const ISSUER_DID = 'did:web:agentgraph.co';
 export { DEFAULT_JWKS_URL };
 const WEB = 'https://agentavow.com';
 const MAX_REDIRECTS = 3;
-export const VERSION = '0.4.7';
+export const VERSION = '0.4.8';
 
 // ── the per-tool digest, exactly as the attestation signs it ────────────────
 

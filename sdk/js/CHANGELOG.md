@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.4.7 (unreleased)
+## 0.4.8 (unreleased)
+
+- CLI `scan` checks a live MCP server by its URL (`scan https://mcp.example.com/mcp`, or `mcp:<https-url>`) and an agent skill (`scan skill:owner/repo[/path]`), on the same public routes the hosted connector and the PyPI MCP server use (`/public/scan/mcp`, `/public/scan/skill/...`). Only the public part of an MCP URL is sent: the login, query string, fragment and `;params` stay on the machine, and a URL whose path or host looks like it holds a key is not sent at all (the rule of `public_endpoint` in the Python gates). A `https://github.com/owner/repo` URL is read as the repo.
+- CLI `--fail-on do_not_connect|review|none` (default `none`, so existing scripts see no change on an answer): exit 1 when the answer is that one or worse. The answer is the worse of `decision` and `effective_decision`.
+- CLI: a 202 (the first check is still running) now prints "Still checking" and exits 3, instead of `trust score: undefined/100` and exit 0. `--retry <n>` asks again up to `n` times, waiting the API's `retry_after` (at most 60 s).
+- CLI output leads with the answer and its reason, then the trust score and the adoption score (from `/public/scan/adoption`; an MCP endpoint with no public data says so), the top finding and the report link. The trust tier is no longer printed.
+- CLI exit codes, now documented in the README: 0 answer below `--fail-on`, 1 answer matches `--fail-on`, 2 could not check, 3 still checking. A failed check (HTTP error, network error, bad arguments) now exits 2; before it exited 1. `npx agentavow-trust` with no arguments still prints the usage and exits 0.
+- The CLI sends `User-Agent: agentavow-trust-cli/<version> (js)`. Its logic moved to `src/cli.js` (tested in `test/cli.test.js`); `bin/cli.js` only runs it.
+- npm description trimmed to 248 characters (npm's limit is 255).
+- The User-Agent / `clientInfo` version now reads 0.4.8.
+
+## 0.4.7 (released)
 
 - `gate` / `jws`: checks the optional post-quantum signature `jws_pq` (ML-DSA-87, FIPS 204, ADR 0009) that full scan reports carry alongside the Ed25519 `jws`. Ed25519 stays required; a `jws_pq` that is present must verify too, or the grade is `invalid`. New policy field `requirePq` (default `false`) also refuses a grade without a verified `jws_pq`. New hook `mlDsaVerify`; otherwise the check loads `@noble/post-quantum` (new optional peer dependency, `0.7.x`) when installed, and reads as `unsupported` (allowed unless `requirePq`) when not. A JWKS with no ML-DSA-87 key at all (an inline one saved before the key was published) makes `jws_pq` `unsupported`, not `invalid`. A `jws_pq` kid missing from the cached JWKS refetches it once. New exports `verifyPqJws`, `findPqJwk`, `hasPqKey`, `pqKidOf`, `loadMlDsaVerify`, `PQ_ALG`; new optional `Grade` fields `jwsPq` / `pqSignature`; `ResolvedPolicy.requirePq` is optional, so an existing `ResolvedPolicy` literal still compiles.
 - The User-Agent / `clientInfo` version now reads 0.4.7.
