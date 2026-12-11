@@ -131,8 +131,7 @@ async def _ask(client, email, **kw):
     assert r.status_code == 202, r.text
     data = r.json()
     assert set(data) == {"message", "request_id"}
-    assert data["message"] == ("If that address can sign in, we sent a link and a code. "
-                               "Check your email.")
+    assert data["message"] == "Check your email for a sign-in link and a 6-digit code."
     assert re.fullmatch(r"[A-Za-z0-9_-]{32}", data["request_id"])
     return r
 
@@ -143,8 +142,8 @@ async def test_new_address_gets_a_create_account_link_and_signs_in(client, sent,
     await _ask(client, email.upper(), next="/tools")
     to, subject, body = sent.await_args.args[:3]
     assert to == email
-    assert subject == "Confirm and create your AgentAvow account"
-    assert "Confirm and create my account" in body
+    assert re.fullmatch(r"\d{3} \d{3} is your code to create your AgentAvow account", subject)
+    assert "Create my account" in body
     assert sent.await_args.kwargs.get("private") is True
     # Nothing was stored for the address before the click.
     assert await db.scalar(select(Entity).where(Entity.email == email)) is None
@@ -193,7 +192,7 @@ async def test_existing_account_gets_a_sign_in_link(client, sent, db):
     ent = await _person(db, f"old-{uuid.uuid4().hex[:8]}@example.com")
     await _ask(client, ent.email)
     subject, body = sent.await_args.args[1:3]
-    assert subject == "Your AgentAvow sign-in link"
+    assert re.fullmatch(r"\d{3} \d{3} is your AgentAvow sign-in code", subject)
     r = await client.post(VERIFY, json={"token": _token_from(body)})
     assert r.status_code == 200
     assert r.json()["new_account"] is False
@@ -553,7 +552,7 @@ CODE = "/api/v1/auth/email-link/code"
 
 
 def _code_from(body: str) -> str:
-    m = re.search(r"Or enter this code: <span[^>]*>(\d{3}) (\d{3})</span>", body)
+    m = re.search(r"monospace[^>]*>(\d{3}) (\d{3})</div>", body)
     assert m, "no code in the email"
     return m.group(1) + m.group(2)
 
@@ -574,8 +573,8 @@ def test_email_copy_has_the_code_and_no_session_or_ttl_lines():
     for new in (True, False):
         _, html = render_sign_in_email("https://x.test/login/link#token=t",
                                        new_account=new, code="012345")
-        assert "Or enter this code:" in html and "012 345" in html
-        assert "Only enter this code on agentavow.com. We&#x27;ll never ask you for it." in html
+        assert "Or type this code on the page where you asked to sign in:" in html and "012 345" in html
+        assert "never ask you for it" not in html
         assert "30 days" not in html and "works once" not in html
 
 
@@ -764,13 +763,12 @@ async def test_code_turned_off_is_404(client, monkeypatch):
     assert r.status_code == 404
 
 
-def test_text_fallback_carries_the_phishing_line():
-    from src.api.email_link_router import PHISHING_LINE, render_sign_in_email
+def test_text_fallback_carries_link_and_code():
+    from src.api.email_link_router import render_sign_in_email
 
-    assert PHISHING_LINE == "Only enter this code on agentavow.com. We'll never ask you for it."
     with patch("src.email._TEMPLATE_DIR", new=__import__("pathlib").Path("/nonexistent")):
         _, text = render_sign_in_email("https://x.test/l", new_account=False, code="123456")
-    assert "Or enter this code: 123 456" in text and PHISHING_LINE in text
+    assert "https://x.test/l" in text and "type this code on the page where you asked to sign in: 123 456" in text
 
 
 @pytest.mark.asyncio
@@ -819,3 +817,10 @@ async def test_parallel_takes_hand_out_the_token_once():
     assert await sc.store_code(rid, code, "tok", "par@example.com", 600)
     got = await asyncio.gather(*[sc.take_code(rid, code) for _ in range(10)])
     assert got.count("tok") == 1 and got.count(None) == 9
+
+
+def test_private_subjects_never_reach_logs():
+    from src.email_queue import subject_for_log
+
+    assert subject_for_log("482 913 is your AgentAvow sign-in code", True) == "<private subject>"
+    assert subject_for_log("AgentAvow monthly", False) == "AgentAvow monthly"

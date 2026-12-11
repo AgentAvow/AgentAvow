@@ -39,6 +39,12 @@ def recipient_for_log(to: str, private: bool) -> str:
     return "<private recipient>" if private else to
 
 
+def subject_for_log(subject: str, private: bool) -> str:
+    """What a log line says about the subject. Private sends (sign-in, confirms) can carry
+    a one-time code in the subject, so it never reaches the logs."""
+    return "<private subject>" if private else subject
+
+
 _queue: collections.deque[_QueuedEmail] = collections.deque(maxlen=500)
 
 # In-memory fallback counter (used when Redis is unavailable)
@@ -175,7 +181,7 @@ async def _send_with_retry(
                 attempts,
                 delay,
                 recipient_for_log(to, private),
-                subject,
+                subject_for_log(subject, private),
             )
             await asyncio.sleep(delay)
             delay *= 2  # exponential backoff
@@ -184,7 +190,7 @@ async def _send_with_retry(
                 "Email send failed after %d attempts — to=%s subject=%s",
                 attempts,
                 recipient_for_log(to, private),
-                subject,
+                subject_for_log(subject, private),
             )
     await record_send(kind, to, "failed", error=_LAST_ERROR.get() or "send failed")
     return False
@@ -211,7 +217,7 @@ async def send_email_rated(
             "Email rate limit reached (%d/min), queuing email to=%s subject=%s",
             settings.email_rate_limit_per_minute,
             recipient_for_log(to, private),
-            subject,
+            subject_for_log(subject, private),
         )
         _queue.append(_QueuedEmail(to, subject, html_body, 0, private, headers, kind))
         return True  # queued, will be sent (and recorded) later
