@@ -217,11 +217,12 @@ def _no_skill_pass(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_repo_with_eight_or_more_files_gets_the_skill_checks(monkeypatch):
     """Owner decision 2026-12-11: a repo of any size holding one SKILL.md gets the
-    skill checks. A 12-file repo with one network-using skill that declares no network
-    tool gets the drift finding, the skill read in its selection, and no
-    coverage.skill_repo (the thin exemption cannot apply)."""
+    skill checks. A 12-file repo with one network-using skill whose allowed-tools grant
+    declares no network tool gets the drift finding, the skill read in its selection,
+    and no coverage.skill_repo (the thin exemption cannot apply)."""
     files = {f"src/m{i}.py": "def f(x):\n    return x + 1\n" for i in range(12)}
     files["skills/x/SKILL.md"] = ("---\nname: weather\ndescription: Gets the weather.\n"
+                                  "allowed-tools: Read\n"
                                   "---\nRun `python scripts/get.py <city>`.\n")
     files["skills/x/scripts/get.py"] = (
         "import sys, json, urllib.request\n"
