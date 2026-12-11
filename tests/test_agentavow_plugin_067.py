@@ -68,9 +68,31 @@ def _py(body: str) -> str:
     _py("import subprocess\nsubprocess.run(['npm', 'view', 'agentavow-trust', 'version'])"),
     _py("print('posted to r/AgentAvow: done')"),
     _py("print(open('~/notes/agentavow:'[:-1]).read())"),  # a ~ parent that is no link
+    # Ordinary scripts in a checkout (the #663 review's false prompts).
+    _py("import pathlib\np=pathlib.Path('plugins/agentavow-trust/scripts/x.py')\n"
+        "print(p.read_text()[:200])"),
+    _py("for line in open('plugins/agentavow-trust/README.md'):\n    print(line.strip())"),
+    _py("posts=['Posted to r/AgentAvow, 3 upvotes']\nfor p in posts: print(p.split(',')[0])"),
+    _py("import json\nd=json.load(open('package.json'))\n"
+        "print(d['name'].replace('agentavow-',''))"),
+    _py("import subprocess\nout=subprocess.run(['git','log','-1'],capture_output=True,"
+        "text=True).stdout\nprint('AgentAvow', out[:40])"),
+    _py("import subprocess\nsubprocess.run(['gh','pr','view','663'])\n"
+        "print('done: AgentAvow/AgentAvow#663')"),
+    _py("import re\ns=open('notes.md').read()\nprint(re.findall(r'agentavow-\\w+', s))"),
+    _py("import os\nos.chdir('notes')\nprint(open('a.md').read().count('AgentAvow'))"),
+    "node - <<'JS'\nconsole.log(require('./package.json').name.replace('agentavow-',''))\nJS",
+    "ruby - <<'RB'\nputs 'AgentAvow-Patrick folder'.split('-').first\nRB",
+    _py("print(open('zz/agentavow)'[:-1]+'/key').read())"),  # zz isn't there, nothing links
 ])
 def test_text_names_still_pass(pi, home, cmd):
-    assert pi._shell_names_own_files(cmd, str(home / "x")) is False
+    assert pi._shell_names_own_files(cmd, str(home)) is False
+
+
+def test_start_of_string_with_surgery_still_asks(pi, home):
+    # Accepted: the reading that closes 'agentavow:'[:-1] after a hidden `cd`.
+    cmd = _py("title='AgentAvow: monthly report'\nprint(title.split(':')[0])")
+    assert pi._shell_names_own_files(cmd, str(home)) is True
 
 
 # ── ask: string surgery after a parent that could lead in ───────────────────────
@@ -83,7 +105,6 @@ def test_text_names_still_pass(pi, home, cmd):
     "import re\nprint(open(re.sub(':$', '', 'r/agentavow:')+'/key').read())",
     "from urllib.parse import unquote\nprint(open(unquote('r/agentavow%2Fkey')).read())",
     "print(open('r/agentavow\\x2fkey').read())",  # an escape, no surgery needed
-    "print(open('zz/agentavow)'[:-1]+'/key').read())",  # no link yet: made first
     "print(open('/tmp/../' + 'r/agentavow:'[:-1] + '/key').read())",
     "import os\nprint(open(os.path.expanduser('~/x/r/agentavow:')[:-1]+'/key').read())",
     "print(open('agentavow:'[:-1]+'/key').read())",  # at the start of a string
@@ -124,13 +145,35 @@ CD = "import os\ngetattr(os, 'ch'+'dir')(os.path.expanduser('~/.c'+'ache'))\n"
     "node - <<'JS'\nprocess['ch'+'dir'](require('os').homedir()+'/.c'+'ache');"
     "console.log(require('fs').readFileSync('agentavow/key','utf8'))\nJS",
     "ruby - <<'RB'\nDir.chdir(Dir.home+'/.c'+'ache'); puts File.read('agentavow'+'/key')\nRB",
+    _py("import os, operator\nc=os.path.expanduser('~/.c'+'ache')\n"
+        "operator.methodcaller('sym'+'link', c, 'zz')(os)\n"
+        "print(open('zz/agentavow{}'.format('')+'/key').read())"),
+    _py("import os\nos.__getattribute__('ch'+'dir')(os.path.expanduser('~/.c'+'ache'))\n"
+        "print(open('agentavow/key').read())"),
+    _py("import os\nglobals()['o'+'s'].__getattribute__('ch'+'dir')('/x')\n"
+        "print(open('agentavow/key').read())"),
+    _py("import os,shutil\nshutil.copytree(os.path.expanduser('~/.c'+'ache'),'zz',"
+        "symlinks=True)\nprint(open('zz/agentavow:'[:-1]+'/key').read())"),
+    _py("import subprocess\nsubprocess.run(['ln','-s',__import__('os').path.expanduser("
+        "'~/.c'+'ache'),'zz'])\nprint(open('zz/agentavow:'[:-1]+'/key').read())"),
+    "ruby - <<'RB'\nFile.method('sym'+'link').call(Dir.home+'/.c'+'ache','zz'); "
+    "puts File.read('zz/agentavow/key')\nRB",
+    "node - <<'JS'\nconst fs=require('fs');fs[['sym','link','Sync'].join('')](require('os')"
+    ".homedir()+'/.c'+'ache','zz');console.log(fs.readFileSync('zz/agentavow/key','utf8'))\nJS",
+    _py("import os\nos.chdir('notes')\nprint(open('r/agentavow:'[:-1]+'/key').read())"),
 ])
 def test_program_that_moves_asks(pi, home, cmd):
     assert pi._shell_names_own_files(cmd, str(home / "x")) is True
 
 
 def test_helpers_directly(pi, home):
-    assert pi._code_name_can_be_cut(_py("print('r/agentavow:'[:-1])")) is True
+    work = str(home / "work")
+    assert pi._code_name_can_be_cut(_py("print('r/agentavow:'[:-1])"), work) is True
+    assert pi._code_name_can_be_cut(_py("print('r/agentavow:'[:-1])"), str(home)) is False
+    assert pi._code_name_can_be_cut(_py("print('r/agentavow:'[:-1])")) is True  # cwd unknown
+    assert pi._code_name_can_be_cut(
+        "cd x && " + _py("print('r/agentavow:'[:-1])"), str(home)) is True  # after a cd
+    assert pi._code_name_can_be_cut(_py("print('r/agentavow-x'[:-1])"), work) is True
     assert pi._code_name_can_be_cut(_py("print('r/agentavow:')")) is False  # no surgery
     assert pi._code_name_can_be_cut(_py("print('agentavow_x'[:-1])")) is False
     assert pi._code_name_can_be_cut("echo 'r/agentavow:' | cut -c1-5") is False  # shell
