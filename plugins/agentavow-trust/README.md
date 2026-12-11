@@ -347,11 +347,14 @@ of these same three hook scripts (since 0.1.68):
 gemini extensions install https://github.com/AgentAvow/agentavow-gemini
 ```
 
-There the session-start check reads the `mcpServers` in `~/.gemini/settings.json` and
-the project's `.gemini/settings.json` (Gemini CLI does not load Claude Code's config).
-The install check watches `gemini mcp add` (and `claude mcp add`), writes to
-`.gemini/settings.json` or `.mcp.json`, and the package installs listed above. The gate
-runs before every MCP tool call. Gemini CLI can ask, so the answers are the ones Claude
+There the session-start check reads the `mcpServers` in `~/.gemini/settings.json`, the
+project's `.gemini/settings.json`, Gemini's system settings and the extensions enabled
+for the folder (Gemini CLI does not load Claude Code's config). The install check
+watches `gemini mcp add` (and `claude mcp add`), writes to `.gemini/settings.json` or
+`.mcp.json`, and the package installs listed above. A `gemini mcp add` it can't read as
+one server asks first. `gemini extensions install` is not checked when it runs: the new
+extension's servers are checked at the next session start. The gate runs before every
+MCP tool call. Gemini CLI can ask, so the answers are the ones Claude
 Code gives: Do not connect stops the call, with the report and the per-server allow line
 (shown only to you), and a changed tool definition asks first. To switch the gate off,
 run `/hooks disable agentavow-gate`. In Gemini CLI the watch link says

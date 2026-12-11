@@ -387,9 +387,9 @@ def _server_config(name: str) -> dict | None:
     the URL and an Authorization header are ever used from it."""
     if _in_codex():
         return _codex_server_config(name)
-    if _in_gemini():  # Gemini CLI's settings.json only; it does not load Claude's files
+    if _in_gemini():  # Gemini CLI's own config; it does not load Claude's files
         found = _gemini_servers().get(name)
-        return dict(found[0]) if found else None
+        return dict(found[0]) if found else _gemini_context_config(name)
     if _in_grok():  # Grok Build's own config.toml first, then the Claude files it loads
         found = _grok_server_config(name)
         if found is not None:
@@ -429,9 +429,32 @@ def _in_gemini() -> bool:
     return _HOST == "gemini"
 
 
+# The call's ``mcp_context`` from Gemini CLI (server_name, url or command/args), kept by
+# main() for a server none of the config files the gate reads names.
+_GEMINI_MCP_CONTEXT: dict = {}
+
+
+def _gemini_context_config(name: str) -> dict | None:
+    """The server as Gemini CLI described it in this call's ``mcp_context`` (its url, or
+    command and args), when it names this server; None otherwise."""
+    ctx = _GEMINI_MCP_CONTEXT
+    if not ctx or ctx.get("server_name") != name:
+        return None
+    url = ctx.get("url")
+    if isinstance(url, str) and url:
+        return {"url": url}
+    cmd = ctx.get("command")
+    if isinstance(cmd, str) and cmd:
+        args = ctx.get("args")
+        return {"command": cmd,
+                "args": [a for a in args if isinstance(a, str)] if isinstance(args, list) else []}
+    return None
+
+
 def _gemini_servers() -> dict:
-    """Gemini CLI's settings.json servers ({name: (table, scope)}, ``httpUrl`` read as
-    ``url``), read by the pre-check's code so the two hooks agree. {} on any error."""
+    """Gemini CLI's configured servers ({name: (table, scope)}: settings files and
+    enabled extensions, ``httpUrl`` read as ``url``), read by the pre-check's code so
+    the two hooks agree. {} on any error."""
     try:
         pc = _precheck_module()
         if _PAYLOAD_CWD:
@@ -2145,6 +2168,10 @@ def main() -> None:
         _codex_main(payload, render=grok_output)
         return
     if _in_gemini():
+        ctx = payload.get("mcp_context")
+        _GEMINI_MCP_CONTEXT.clear()
+        if isinstance(ctx, dict):
+            _GEMINI_MCP_CONTEXT.update(ctx)
         try:
             payload = _precheck_module().normalize_payload(payload, "gemini")
         except Exception:

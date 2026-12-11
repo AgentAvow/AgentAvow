@@ -61,8 +61,9 @@ In Grok Build (which also runs this plugin's hooks), the servers in ~/.grok/conf
 ($GROK_HOME) and each project .grok/config.toml are read first, then the Claude Code
 sources above, which Grok Build also loads.
 In Gemini CLI (the agentavow-gemini extension ships copies of these scripts), the servers
-are the ``mcpServers`` in ~/.gemini/settings.json ($GEMINI_CLI_HOME) and the project's
-.gemini/settings.json; Gemini CLI does not load Claude Code's files, so those are not read.
+are the ``mcpServers`` in ~/.gemini/settings.json ($GEMINI_CLI_HOME), the project's
+.gemini/settings.json, Gemini's system settings, and the extensions enabled for this
+folder; Gemini CLI does not load Claude Code's files, so those are not read.
 
 Design guarantees (deliberate):
   • OPT-IN — nothing runs unless YOU install this hook. AgentAvow's MCP server never
@@ -610,6 +611,17 @@ def normalize_payload(payload: object, host: str | None = None) -> object:
         if isinstance(event, str):
             out["hook_event_name"] = _GEMINI_EVENTS.get(event, event)
         name = out.get("tool_name")
+        inp = out.get("tool_input")
+        if name == "run_shell_command" and isinstance(inp, dict):
+            # The command runs in path.resolve(cwd, dir_path); the own-files check reads
+            # it from there. A dir_path that can't be resolved is flagged, and asked.
+            raw = inp.get("dir_path", inp.get("directory"))
+            if raw is not None:
+                where = gemini_shell_cwd(out.get("cwd"), raw)
+                if where is None:
+                    out[GEMINI_CWD_UNREAD] = True
+                else:
+                    out["cwd"] = where
         if isinstance(name, str):
             ctx = out.get("mcp_context")
             servers: object = ()
@@ -673,10 +685,12 @@ def grok_servers() -> dict[str, tuple[dict, str]]:
 # hook's whole stdout as one JSON value; a BeforeTool hook answers with top-level
 # ``decision`` ("allow", "deny", or "ask", which forces Gemini's confirmation prompt
 # and shows ``systemMessage`` in it) and ``reason`` (sent to the model on a deny).
-# MCP servers live in ``mcpServers`` of ~/.gemini/settings.json and the project's
-# .gemini/settings.json (JSON with comments), with ``httpUrl`` (streamable HTTP) or
-# ``url`` (SSE). Source: github.com/google-gemini/gemini-cli, docs/hooks/reference.md,
-# packages/core/src/hooks (hookRunner.ts, types.ts) and scheduler/scheduler.ts.
+# MCP servers live in ``mcpServers`` of ~/.gemini/settings.json, the project's
+# .gemini/settings.json, the system settings and system defaults (JSON with comments),
+# and the enabled extensions' gemini-extension.json, with ``httpUrl`` (streamable HTTP)
+# or ``url``. Source: github.com/google-gemini/gemini-cli, docs/hooks/reference.md,
+# packages/core/src/hooks (hookRunner.ts, types.ts), scheduler/scheduler.ts,
+# packages/cli/src/config (settings.ts, extensions/extensionEnablement.ts).
 _GEMINI_EVENTS = {"BeforeTool": "PreToolUse"}
 _GEMINI_ONLY_EVENTS = frozenset({"BeforeTool", "AfterTool", "BeforeAgent", "AfterAgent",
                                  "BeforeModel", "AfterModel", "BeforeToolSelection",
@@ -685,13 +699,19 @@ _GEMINI_TOOLS = {"run_shell_command": "Bash", "write_file": "Write", "replace": 
 
 
 def _is_gemini_payload(payload: object) -> bool:
-    """A payload only Gemini CLI sends: an event name Claude Code does not have, or a
-    session_id equal to GEMINI_SESSION_ID (Gemini CLI sets it from the same value for
-    each hook; a Claude Code session started from Gemini has its own session_id)."""
+    """A payload only Gemini CLI sends: an event name Claude Code does not have
+    (BeforeTool, ...), or a SessionStart whose session_id equals GEMINI_SESSION_ID
+    (Gemini CLI sets it from the same value for each hook). The session-id match counts
+    for SessionStart only: a tool-call payload is Gemini's only by its own event name,
+    so a Claude Code PreToolUse can never be answered in Gemini's shape (Claude Code
+    would read it as no decision)."""
     if not isinstance(payload, dict):
         return False
-    if payload.get("hook_event_name") in _GEMINI_ONLY_EVENTS:
+    event = payload.get("hook_event_name")
+    if event in _GEMINI_ONLY_EVENTS:
         return True
+    if event != "SessionStart":
+        return False
     sid = os.environ.get("GEMINI_SESSION_ID", "").strip()
     return bool(sid) and payload.get("session_id") == sid
 
@@ -700,13 +720,36 @@ def _in_gemini() -> bool:
     return _HOST == "gemini"
 
 
+# Set on a normalized Gemini payload whose shell dir_path could not be resolved: the
+# install hook then treats the command as touching AgentAvow's files (it asks).
+GEMINI_CWD_UNREAD = "_agentavow_cwd_unread"
+
+
+def gemini_shell_cwd(cwd: object, dir_path: object) -> str | None:
+    """Where Gemini CLI runs a shell command: path.resolve(cwd, dir_path) (an absolute
+    dir_path stands alone; "~" is not expanded, as in Node). "" or None leaves ``cwd``.
+    None when it cannot be worked out (no absolute session folder, a dir_path that is
+    not a string or has a NUL)."""
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return None
+    if dir_path is None or dir_path == "":
+        return os.path.normpath(cwd)
+    if not isinstance(dir_path, str) or "\x00" in dir_path:
+        return None
+    try:
+        return os.path.normpath(os.path.join(cwd, dir_path))
+    except Exception:
+        return None
+
+
 def gemini_tool_name(name: object, mcp_context: object = None,
                      servers: object = ()) -> object:
     """A Gemini CLI tool name in Claude Code's spelling: its shell and edit tools by
     their Claude names, and an MCP tool as "mcp__<server>__<tool>". The server and tool
     come from ``mcp_context`` (Gemini's own split); without it, from the longest
-    configured server name in ``servers`` that "mcp_<server>_" starts. Anything else is
-    returned as it is."""
+    configured server name in ``servers`` that "mcp_<server>_" starts, else the first
+    "_" after "mcp_" (so the gate still reads the call, e.g. for AgentAvow's own files).
+    Anything else is returned as it is."""
     if not isinstance(name, str):
         return name
     if name in _GEMINI_TOOLS:
@@ -723,6 +766,9 @@ def gemini_tool_name(name: object, mcp_context: object = None,
             head = f"mcp_{server}_"
             if name.startswith(head) and len(name) > len(head):
                 return f"mcp__{server}__{name[len(head):]}"
+        server, sep, tool = name[len("mcp_"):].partition("_")
+        if sep and server and tool:
+            return f"mcp__{server}__{tool}"
     return name
 
 
@@ -782,25 +828,127 @@ def gemini_server_table(cfg: dict) -> dict:
     return out
 
 
+OWN_GEMINI_EXTENSION = "agentavow"  # this extension: its connector is not graded
+
+
+def _gemini_system_settings_path() -> pathlib.Path:
+    """Gemini CLI's system settings (getSystemSettingsPath in its settings.ts)."""
+    raw = os.environ.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "").strip()
+    if raw:
+        return pathlib.Path(raw)
+    if sys.platform == "darwin":
+        return pathlib.Path("/Library/Application Support/GeminiCli/settings.json")
+    if sys.platform.startswith("win"):
+        return pathlib.Path("C:\\ProgramData\\gemini-cli\\settings.json")
+    return pathlib.Path("/etc/gemini-cli/settings.json")
+
+
+def _gemini_system_defaults_path() -> pathlib.Path:
+    raw = os.environ.get("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", "").strip()
+    if raw:
+        return pathlib.Path(raw)
+    return _gemini_system_settings_path().parent / "system-defaults.json"
+
+
+def _gemini_rule_matches(rule: str, folder: str) -> tuple[bool, bool] | None:
+    """One extension-enablement override against ``folder`` (slashes at both ends):
+    (matches, disables), as Override.fromFileRule / matchesPath in Gemini CLI's
+    extensionEnablement.ts ("!" disables; a trailing "*" takes subfolders too)."""
+    if not isinstance(rule, str):
+        return None
+    off = rule.startswith("!")
+    base = rule[1:] if off else rule
+    subdirs = base.endswith("*")
+    glob = base[:-1] + "*" if subdirs else base
+    pattern = re.sub(r"[.+?^${}()|\[\]\\]", lambda m: "\\" + m.group(0), glob)
+    pattern = re.sub(r"(/?)\*", r"(\1.*)?", pattern)
+    try:
+        return re.fullmatch(pattern, folder) is not None, off
+    except re.error:
+        return None
+
+
+def _gemini_extension_enabled(name: str, rules: object, cwd: pathlib.Path) -> bool:
+    """Enabled unless the last override matching the session folder disables it."""
+    folder = str(cwd).replace("\\", "/")
+    folder = ("" if folder.startswith("/") else "/") + folder
+    folder = folder if folder.endswith("/") else folder + "/"
+    enabled = True
+    overrides = rules.get("overrides") if isinstance(rules, dict) else None
+    for rule in overrides if isinstance(overrides, list) else []:
+        hit = _gemini_rule_matches(rule, folder)
+        if hit and hit[0]:
+            enabled = not hit[1]
+    return enabled
+
+
+def _gemini_extension_servers() -> dict[str, dict]:
+    """{name: server table} from the mcpServers of each extension installed in
+    ~/.gemini/extensions/<dir>/gemini-extension.json and enabled for this folder
+    (extension-enablement.json), AgentAvow's own extension left out. ${extensionPath}
+    and ${/} in a command or args are filled in as Gemini CLI fills them in."""
+    out: dict[str, dict] = {}
+    base = _gemini_home() / ".gemini" / "extensions"
+    enablement = _read_jsonc(base / "extension-enablement.json")
+    enablement = enablement if isinstance(enablement, dict) else {}
+    try:
+        cwd = _cwd().resolve()
+    except Exception:
+        cwd = _cwd()
+    try:
+        dirs = sorted(d for d in base.iterdir() if d.is_dir())
+    except Exception:
+        return out
+    for d in dirs[:PLUGIN_DIRS_CAP]:
+        manifest = _read_jsonc(d / "gemini-extension.json")
+        if not isinstance(manifest, dict):
+            continue
+        name = manifest.get("name") if isinstance(manifest.get("name"), str) else d.name
+        if name == OWN_GEMINI_EXTENSION:
+            continue
+        if not _gemini_extension_enabled(name, enablement.get(name), cwd):
+            continue
+        servers = manifest.get("mcpServers")
+        if not isinstance(servers, dict):
+            continue
+        for sname, cfg in servers.items():
+            if not (isinstance(sname, str) and isinstance(cfg, dict)):
+                continue
+            filled = json.loads(json.dumps(cfg).replace("${extensionPath}", str(d))
+                                .replace("${/}", os.sep.replace("\\", "\\\\")))
+            out.setdefault(sname, gemini_server_table(filled))
+    _note_past_cap("installed Gemini CLI extensions", [x.name for x in dirs[PLUGIN_DIRS_CAP:]],
+                   "they are read at a later session start")
+    return out
+
+
 def gemini_servers() -> dict[str, tuple[dict, str]]:
-    """{name: (server table, scope)} for the MCP servers in Gemini CLI's settings:
-    ``mcpServers`` in ~/.gemini/settings.json ("user") and the session folder's
-    .gemini/settings.json ("project"; it wins a name clash). Names in a ``mcp.excluded``
-    list are left out, and when a ``mcp.allowed`` list is set only those are kept.
-    Never raises."""
+    """{name: (server table, scope)} for the MCP servers a Gemini CLI session here can
+    use, lowest precedence first (a later layer wins a name clash, as Gemini CLI merges
+    them): the enabled extensions' mcpServers ("extension"), then ``mcpServers`` in the
+    system defaults ("system"), ~/.gemini/settings.json ("user"), the session folder's
+    .gemini/settings.json ("project") and the system settings ("system"). Names in a
+    ``mcp.excluded`` list are left out, and when a ``mcp.allowed`` list is set only
+    those are kept. Never raises."""
     out: dict[str, tuple[dict, str]] = {}
     excluded: set = set()
     allowed: set | None = None
     try:
+        try:
+            for name, table in _gemini_extension_servers().items():
+                out[name] = (table, "extension")
+        except Exception:
+            pass  # fail-open: an extension's manifest never breaks the settings list
         user_path = _gemini_home() / ".gemini" / "settings.json"
         project_path = _cwd() / ".gemini" / "settings.json"
-        layers = [(user_path, "user")]
+        layers = [(_gemini_system_defaults_path(), "system"), (user_path, "user")]
         try:
             same = os.path.realpath(project_path) == os.path.realpath(user_path)
         except Exception:
             same = False
         if not same:
             layers.append((project_path, "project"))
+        layers.append((_gemini_system_settings_path(), "system"))
         for path, scope in layers:
             data = _read_jsonc(path)
             if not isinstance(data, dict):
@@ -822,8 +970,8 @@ def gemini_servers() -> dict[str, tuple[dict, str]]:
 
 
 def _gemini_targets() -> list[dict]:
-    """The Gemini CLI counterpart of _targets(): the servers in its settings.json files
-    (AgentAvow's own connector comes from the extension, not from these files)."""
+    """The Gemini CLI counterpart of _targets(): the servers in its settings files and
+    enabled extensions (AgentAvow's own extension, and so its connector, left out)."""
     seen: dict[str, dict] = {}
     for name, (server, scope) in gemini_servers().items():
         if name == META_KEY:
