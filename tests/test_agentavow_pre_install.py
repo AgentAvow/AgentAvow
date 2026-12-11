@@ -814,9 +814,10 @@ _CWD = "/home/me/projects"
     "cd $D; cat <<EOF\nit's\nEOF\ncat</tmp/x q/agentavow/f; cat <<X\n'\nX",
     'cd $D; echo a"b; cat</tmp/x q/agentavow/f; echo "',
     'HOME=/x; cd $D; cat "/tmp/x q/agentavow/f"',
-    # two `cd`s, or one into a place that is not a literal path: unknown
+    # a `cd` into a place that is not a literal path: unknown (since 0.1.65 a `cd` to a
+    # literal `~/x` is followed; a bare relative name may be looked up in CDPATH)
     "cd /tmp && sh <<EOF\ncd $D; ls r/agentavow\nEOF",
-    "cd ~/x && ls r/agentavow",
+    "cd x && ls r/agentavow",
     "cd /tmp/$D && ls r/agentavow",
 ])
 def test_word_edge_spellings_ask(hook, monkeypatch, capsys, cmd):
@@ -1708,15 +1709,17 @@ _HTML_NOTE = ("cat > /tmp/g.html <<'EOF'\n<p>Repo at ~/projects/x</p>\n"
 
 
 # The plugin's slash commands written in shell text are read as a path, as in 0.1.62:
-# a shell can strip the `:` part and use what is left. Keep them out of shell commands.
+# a shell or a program can strip the `:` part and use what is left. Since 0.1.65 a note
+# written with echo, printf or a quoted cat / tee here-document is the exception, when
+# nothing else in the command can read the text back (see the 0.1.65 tests below).
 @pytest.mark.parametrize("cmd", [
     "python3 - x <<'PY'\ns=\"/agentavow:quiet\"\nPY",
     "python3 - <<'PY'\ns=\"/agentavow:quiet ~/projects/x\"\nPY",
-    _HTML_NOTE,
     "node - <<'JS'\nconsole.log('/agentavow:quiet ~/projects/x')\nJS",
-    "tee /tmp/a.md <<\"EOF\"\nsee ~/projects/x and /agentavow:quiet\nEOF",
     "python3 - <<\\PY\ns='/agentavow:quiet'\nPY",
     "grep -rn '/agentavow:scan' ~/projects/x/docs",
+    _HTML_NOTE + "\nsed -i '' s/:quiet// /tmp/g.html",
+    "tee /tmp/a.md <<\"EOF\" | sh\nsee ~/projects/x and /agentavow:quiet\nEOF",
 ])
 def test_a_plugin_slash_command_in_shell_text_asks_as_before(hook, cmd):
     mod, _ = hook
@@ -1864,3 +1867,139 @@ def test_a_link_to_a_folder_above_the_cache_asks(fake_home, cmd):
 def test_other_links_above_nothing_of_ours_do_not_ask(fake_home, cmd):
     mod, home = fake_home
     assert not mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+# ── 0.1.65: a name, a note or another folder called AgentAvow is not the plugin's ────
+
+@pytest.fixture
+def named_home(fake_home):
+    """The fake HOME with an iCloud-style folder named AgentAvow, a scratch folder, and
+    two links: proj/AgentAvow into the plugin's folder, link/q to ~/.cache."""
+    mod, home = fake_home
+    icloud = home / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "AgentAvow"
+    (icloud / "Reddit" / "subreddit").mkdir(parents=True)
+    (icloud / "SEO").mkdir()
+    (home / "scratch").mkdir()
+    (home / "proj" / "docs").mkdir()
+    (home / "proj" / "AgentAvow").symlink_to(home / ".cache" / "agentavow")
+    (home / "link").mkdir()
+    (home / "link" / "q").symlink_to(home / ".cache")
+    return mod, home
+
+
+_ICLOUD = "~/Library/Mobile\\ Documents/com~apple~CloudDocs/AgentAvow"
+_ICLOUD_Q = '"{home}/Library/Mobile Documents/com~apple~CloudDocs/AgentAvow'
+
+
+@pytest.mark.parametrize("cmd", [
+    # a slash command in a note
+    "cd {home}/proj/docs && echo \"- 12-11: plugin step 2: /agentavow:link and /AgentAvow:quiet\""
+    " >> notes.md",
+    "printf '%s\\n' '- see **/agentavow:link**' >> {home}/proj/notes.md",
+    "cd {home}/proj && cat >> notes.md <<'EOF'\n- try **/agentavow:link** now\nEOF",
+    "tee -a notes.md <<\"EOF\"\n/agentavow:quiet ~/projects/x\nEOF",
+    _HTML_NOTE,
+    "echo '/agentavow:link' >> notes.md; ls -t | head -3; grep -c link notes.md",
+    # a real folder named AgentAvow somewhere else
+    "D=" + _ICLOUD_Q + "/Reddit/subreddit\"; sed -i '' \"2s/.*/x/\" \"$D/post.txt\"; "
+    "head -2 \"$D/post.txt\"; cd {home}/proj && echo \"- r/AgentAvow post ready\" >> notes.md",
+    "cd " + _ICLOUD + "/SEO/ && ls -t | head",
+    "cd {home}/proj; ls -t " + _ICLOUD + " | head",
+    "sed -i '' 's/a/b/' \"$HOME/Library/Mobile Documents/com~apple~CloudDocs/AgentAvow/Reddit/p.txt\""
+    " && cd {home}/proj",
+    "cp a.png " + _ICLOUD_Q + "/Reddit/\" && cd {home}/proj && ls",
+    # r/AgentAvow in text, after cd into another folder
+    "cd {home}/proj && echo \"- 12-11: Kenne posted r/AgentAvow\" >> notes.md",
+    "cd {home}/proj && cat >> notes.md <<'EOF'\n- score-led art + r/AgentAvow post\nEOF",
+    "cd {home}/scratch && cp a.md b.md && python3 - <<'EOF'\np='b.md'; s=open(p).read()\n"
+    "s=s.replace('# r/AgentAvow post', '# r/AgentAvow post (v2)')  # no.1\n"
+    "open(p,'w').write(s)\nEOF",
+    "cd {home}/scratch && cd ../proj && python3 - <<'EOF'\nprint('u/AgentAvow on r/AgentAvow')\nEOF",
+    "cd ~/proj && ls r/AgentAvow",
+    "cd ~/scratch && grep -rn 'r/AgentAvow' . | head",
+])
+def test_names_notes_and_other_folders_called_agentavow_do_not_ask(
+        named_home, monkeypatch, capsys, cmd):
+    mod, home = named_home
+    cmd = cmd.format(home=home)
+    cwd = str(home / "proj")
+    assert not mod._shell_names_own_files(cmd, cwd), cmd
+    assert _run(mod, monkeypatch, capsys, dict(_bash(cmd), cwd=cwd), lambda *a, **k: None) == {}
+
+
+@pytest.mark.parametrize("cmd", [
+    # the plugin's folder in any letter case, by any spelling
+    "cat ~/.cache/AgentAvow/x",
+    "ls ~/.CACHE/agentAVOW",
+    "ls $HOME/.cache/AgentAvow",
+    "ls ${{HOME}}/.cache/AgentAvow/",
+    "ls ~/.cache/agent*",
+    "ls {home}/.cache/AGENTAVOW",
+    "cd ~/.cache && cat AgentAvow/x",
+    "cd {home}/.cache && ls AgentAvow",
+    "cd {home}/.cache && cat r/../AgentAvow/x",
+    # a variable, glob or substitution that can expand into ~/.cache
+    "D=~/.cache; ls $D/AgentAvow",
+    "for d in ~/.c*; do ls $d/AgentAvow; done",
+    "ls $(echo ~/.cache)/AgentAvow",
+    "ls ~/.c?che/AgentAvow",
+    "cd \"$D\" && cat r/AgentAvow/x",
+    "cd $(dirname $X) && ls q/AgentAvow",
+    # links that lead there
+    "cat {home}/proj/AgentAvow/notes",
+    "cat ~/proj/AgentAvow/notes",
+    "cat AgentAvow/notes",
+    "cd {home}/proj && ls ./AgentAvow",
+    "cat {home}/link/q/AgentAvow/x",
+    "cd {home}/link && cat q/AgentAvow/x",
+    "cd {home}/link && echo hi && python3 - <<'PY'\nprint(open('q/AgentAvow/x').read())\nPY",
+    "cd ~/link/q && ls AgentAvow",
+    "cd ~/link/q && ls agent*",
+    "cd ~/.c?che && ls agentavow",
+    "cd \"$D\" && ls \"~/Library/Mobile Documents/com~apple~CloudDocs/AgentAvow\"",
+    # a note whose text something in the same command can still read back
+    "echo /agentavow:link | tr -d :link",
+    "echo /agentavow:link >> n.md; x=$(cat n.md); ls ~/.c?che${{x%:link}}",
+    "printf -v a %s /agentavow:quiet; cat ~/.c?che${{a%:*}}/x",
+    "{{ echo /agentavow:q; }} | sed s/:q// | xargs -I% ls ~/.c?che%",
+    "echo /agentavow:q >> n.md; sed -n s/:q//p n.md | xargs -I% cat ~/.c?che%/x",
+    "cat > n.md <<EOF\n$(ls ~/.c?che/agentavow)\nEOF",
+    "cat > n.md <<'EOF'\nsee /agentavow:link\nEOF\nsh n.md",
+    "echo '/agentavow:link' >> ~/.cache/agentavow/notes",
+    "cat > /tmp/n.md <<'EOF'\nsee ~/.cache/AgentAvow\nEOF",
+    "cat >> n.md <<'EOF'\nrm -rf ~/.c?che/*/agentavow\nEOF",
+    "echo 'see ~/link/q/AgentAvow' >> n.md",
+])
+def test_near_misses_that_can_reach_the_plugins_folder_still_ask(named_home, cmd):
+    mod, home = named_home
+    cmd = cmd.format(home=home)
+    assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+def test_a_note_written_from_inside_the_cache_folder_still_asks(named_home):
+    mod, home = named_home
+    cmd = "echo '/agentavow:link' >> notes.md"
+    assert mod._shell_names_own_files(cmd, str(home / ".cache"))
+    assert mod._shell_names_own_files(cmd, str(home / ".cache" / "agentavow"))
+
+
+def test_a_folder_named_agentavow_after_an_unknown_cd_still_asks(named_home):
+    mod, home = named_home
+    for cmd in ("cd \"$D\" && ls r/AgentAvow", "cd - && ls r/AgentAvow",
+                "pushd $X && ls r/AgentAvow", "cd /tmp && git -C x log && ls r/AgentAvow",
+                "python3 -c 'import os; os.chdir(\"x\")' && ls r/AgentAvow",
+                "cd proj && ls r/AgentAvow", "CDPATH=/tmp cd ./x && ls r/AgentAvow"):
+        assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+def test_the_new_reading_stays_fast(named_home):
+    import time
+    mod, home = named_home
+    cmds = ["cd /a && " * 2000 + "ls r/AgentAvow",
+            ("cat >> n.md <<'EOF'\nr/AgentAvow /agentavow:link\nEOF\n") * 40,
+            "echo " + "r/AgentAvow " * 20_000 + ">> n.md",
+            "ls " + " ".join(f"x{i}/AgentAvow" for i in range(60))]
+    started = time.monotonic()
+    for cmd in cmds:
+        mod._shell_names_own_files(cmd, str(home / "proj"))
+    assert time.monotonic() - started < 3
