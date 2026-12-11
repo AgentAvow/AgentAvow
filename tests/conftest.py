@@ -77,6 +77,13 @@ from src.api import auth_service  # noqa: E402
 # hash of any cost still verifies. Production code keeps its fixed cost.
 auth_service._pwd_hasher = PasswordHash((BcryptHasher(rounds=4),))
 
+# Password sign-in is off in the product (settings.password_sign_in_enabled, migration
+# t38), but many tests still make their accounts through /auth/register and /auth/login.
+# Keep those routes on for the suite; tests/test_passwords_off.py checks the real default.
+from src.config import settings as _settings  # noqa: E402
+
+_settings.password_sign_in_enabled = True
+
 DB_URL = os.environ.get("DATABASE_URL", _DEFAULT_DB_URL)
 _worker_db_created = False
 

@@ -635,6 +635,12 @@ class Settings(BaseSettings):
     watch_email_per_ip_per_hour: int = 5
     watch_email_per_ip_per_day: int = 20
     watch_email_per_address_per_day: int = 5
+    # Password sign-in and sign-up are gone (accounts use the emailed link, GitHub or
+    # Google; migration t38 removed every stored password). False: /auth/login,
+    # /auth/register, /auth/forgot-password, /auth/reset-password, /auth/change-email and
+    # /account/change-password answer 410. The password code stays only until the test
+    # suite stops creating accounts through it; turn this on only for that.
+    password_sign_in_enabled: bool = False
     # "Email me a link" sign-in (POST /api/v1/auth/email-link, src/api/email_link_router.py).
     # The link works once and for sign_in_link_ttl_minutes. Nothing is stored before the
     # click: the address travels encrypted inside the link. Limits key on the client IP
