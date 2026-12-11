@@ -187,6 +187,10 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
     names next to a `.cache` path;
   - uses the name AgentAvow next to a `.cache` path, either after a `cd` or `pushd` into
     a `.cache` folder, or as a path or string piece (`agentavow/...`, or quoted);
+  - since 0.1.63, makes a link to, or a copy, move or archive of, that folder or the
+    `~/.cache` folder that holds it (`ln`, `cp`, `mv`, `rsync`, `ditto`, `tar`, `zip`
+    and the like), however the path is spelled, or makes a link to any folder above it
+    (your home folder, `/`);
   - runs with Claude's working directory inside that folder (any command), or in
     `~/.cache` with a relative path that reaches it (`agentavow/...`, `agentavow`, or a
     glob such as `agent*` or `*`);
@@ -218,7 +222,10 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   something else, and a different folder that happens to be named AgentAvow, such as
   a checkout of this repo or the plugin's own install folder. Since 0.1.61 a `~`
   inside a folder name (like macOS iCloud's `com~apple~CloudDocs`) no longer counts
-  as your home folder.
+  as your home folder. The plugin's own slash commands written inside a shell command
+  (in a script or note Claude writes through the shell) can still ask, because a shell
+  can turn that text into a path; the slash command itself, typed in Claude Code,
+  never asks.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
@@ -352,7 +359,7 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.62", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.63", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook

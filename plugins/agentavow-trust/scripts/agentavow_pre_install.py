@@ -63,7 +63,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.62"
+__version__ = "0.1.63"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -991,7 +991,6 @@ _NAME_QUOTED = re.compile(r"(['\"])agentavow\1")
 _CD_INTO_CACHE = re.compile(r"\b(?:cd|pushd)\b[\s(]+[^;&|\n]*(?:\.cache\b|xdg_cache_home)")
 # A name starting with "allow" anywhere in a path under .cache (~/.cache/x/allowed.json).
 _ALLOW_IN_CACHE_PATH = re.compile(r"\.cache/+(?:[^\s/;&|<>]+/+)*allow")
-_GLOB_TOKEN = re.compile(r"[^\s;&|<>()=]*[*?\[][^\s;&|<>()]*")
 # The GitHub org and repo (AgentAvow/AgentAvow, github.com/AgentAvow/...), not the folder.
 _REPO_SLUG = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)\.com/+agentavow")
 _PATH_PART = re.compile(r"/agentavow(?![\w.-])")
@@ -1008,7 +1007,60 @@ _CD_INTO = re.compile(r"\b(?:cd|pushd|chdir)\b[\s(]+[^;&|\n]*(?<![\w.@-])agentav
 # for anything (a variable, substitution, glob, `~`, `.` or `..`) still counts. A `~`
 # right after a letter, digit or `.@+-` sits inside a folder name (macOS iCloud's
 # com~apple~CloudDocs) and is a plain character; any other `~` still counts.
-_SEGMENT = re.compile(r"([^\s/]*)/+agentavow(?![\w.-])", re.IGNORECASE)
+#
+# Found in one pass (see :func:`_segments`): a regex with a leading `[^\s/]*` retries at
+# every character of a long slash-free word and takes quadratic time.
+_SEGMENT_NAME = "/agentavow"
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+# More `<parent>/agentavow` segments than this in one command are all kept (asked):
+# judging each walks back over its word, which would be slow on a padded command.
+_MAX_SEGMENTS = 64
+
+
+class _Segment:
+    """One `<parent>/+agentavow` segment, shaped like the regex match it replaces:
+    group 1 is the parent (the slash-free run before the slashes), group 0 the whole."""
+
+    def __init__(self, text: str, start: int, parent_end: int, end: int):
+        self._text, self._start, self._parent_end, self._end = text, start, parent_end, end
+
+    def group(self, n: int = 0) -> str:
+        return self._text[self._start:self._end if n == 0 else self._parent_end]
+
+    def start(self, n: int = 0) -> int:
+        return self._start
+
+    def end(self, n: int = 0) -> int:
+        return self._end if n == 0 else self._parent_end
+
+
+def _segments(text: str) -> list[_Segment]:
+    """Every `<parent>/+agentavow` segment of ``text`` (name in any ASCII case, not
+    followed by a word character, `.` or `-`), left to right and not overlapping, in
+    linear time. The parent is the run of characters before the slashes that holds no
+    whitespace or `/`, starting no earlier than the end of the previous segment."""
+    low = text.translate(_ASCII_LOWER)
+    out: list[_Segment] = []
+    last_end = 0
+    i = low.find(_SEGMENT_NAME)
+    while i >= 0:
+        end = i + len(_SEGMENT_NAME)
+        nxt = text[end:end + 1]
+        if nxt and (nxt.isalnum() or nxt in "_.-"):
+            i = low.find(_SEGMENT_NAME, i + 1)
+            continue
+        slashes = i
+        while slashes > last_end and text[slashes - 1] == "/":
+            slashes -= 1
+        start = slashes
+        while start > last_end and text[start - 1] != "/" and not text[start - 1].isspace():
+            start -= 1
+        out.append(_Segment(text, start, slashes, end))
+        last_end = end
+        i = low.find(_SEGMENT_NAME, end)
+    return out
+
+
 _KEEP_PARENT = re.compile(r"\.cache\b|cache_home|[*?\[\]${}()]|(?:^|[^\w.@+-])~|^\.{0,2}$")
 _REPO_SLUG_ANY_CASE = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)"
                                  r"\.com/+agentavow", re.IGNORECASE)
@@ -1018,6 +1070,10 @@ _MAKES_LINK = re.compile(r"\bln\b|symlink|\bmount\b|\bbindfs\b", re.IGNORECASE)
 _UNRESOLVED = re.compile(r"[*?\[\]${}()`]")
 _HOME_VAR = re.compile(r"\$(?:home\b|\{home\})", re.IGNORECASE)
 _TOKEN_STOP = set(";&|<>=([,")  # `[` and `,` end a token: ["/a/AgentAvow", ...]
+
+
+# Longer than any path the system will open (PATH_MAX is 1024 on macOS, 4096 on Linux).
+_MAX_PATH = 4096
 
 
 def _is_cache_parent(prefix: str, cwd: object, has_cd: bool, sets_home: bool) -> bool:
@@ -1034,6 +1090,8 @@ def _is_cache_parent(prefix: str, cwd: object, has_cd: bool, sets_home: bool) ->
         if has_cd or not isinstance(cwd, str) or not cwd:
             return True
         p = os.path.join(os.path.expanduser(cwd), p)
+    if len(p) > _MAX_PATH:  # resolving it would take one lookup per part: ask instead
+        return True
     try:
         here = os.path.realpath(p).lower()
         return here == os.path.realpath(_own_dir().parent).lower()
@@ -1053,6 +1111,8 @@ def _literally_cache_parent(prefix: str, cwd: object, sets_home: bool) -> bool:
         if not isinstance(cwd, str) or not cwd:
             return False
         p = os.path.join(os.path.expanduser(cwd), p)
+    if len(p) > _MAX_PATH:
+        return True
     try:
         return os.path.realpath(p).lower() == os.path.realpath(_own_dir().parent).lower()
     except Exception:
@@ -1187,7 +1247,7 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None 
                     or _is_cache_parent(p, cd_dir, False, sets_home))
         return _is_cache_parent(p, cwd, has_cd, sets_home)
 
-    def blank(m: re.Match) -> str:
+    def blank(m: _Segment) -> str:
         parent = m.group(1)
         if _KEEP_PARENT.search(parent.lower()):
             return m.group(0)
@@ -1206,7 +1266,16 @@ def _other_agentavow_dirs(text: str, cwd: object = None, masked: _Masked | None 
         if whole < start and _literally_cache_parent(text[whole:m.end(1)], cwd, sets_home):
             return m.group(0)
         return parent + "/_"
-    return _SEGMENT.sub(blank, text)
+    found = _segments(text)
+    if len(found) > _MAX_SEGMENTS:
+        return text
+    pieces, at = [], 0
+    for seg in found:
+        pieces.append(text[at:seg.start()])
+        pieces.append(blank(seg))
+        at = seg.end()
+    pieces.append(text[at:])
+    return "".join(pieces)
 
 
 _CD_WORD = re.compile(r"\b(?:cd|pushd|chdir)\b")
@@ -1216,17 +1285,46 @@ _CD_LITERAL = re.compile(r"\b(?:cd|pushd)[ \t]+([^\s;&|<>()]+)", re.IGNORECASE)
 # Other ways a command can change folder or run a shell the plain text does not show.
 _HIDDEN_CD_OR_SHELL = re.compile(
     r"(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory)\b"
-    r"|\b(?:eval|source|exec|sh|bash|zsh|dash|ksh|mksh|fish)\b"
-    r"|(?:^|[\s;&|(])\.[ \t]|\$[({]|`")
+    r"|\b(?:eval|source|exec|sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|xargs|osascript)\b"
+    r"|-execdir\b|-ok(?:dir)?\b|(?:^|[\s;&|(])\.[ \t]|\$[({]|`")
 _CD_TARGET_RAW = re.compile(r"\b(?:cd|pushd)[ \t]+([^\s;&|<>()]+)[ \t]*(.?)")
+# Words after which the next word is still in command position.
+_LEAD_WORDS = {"sudo", "doas", "exec", "command", "builtin", "nohup", "time", "env", "nice",
+               "timeout", "stdbuf", "if", "then", "else", "elif", "do", "while", "until",
+               "!", "{", "(", "&&", "||"}
+# A command word the plain text can't name: a variable, a quote or a backslash in it.
+_DISGUISED_WORD = re.compile(r"[\\\"']|\$[A-Za-z_{(\d@*#?!$-]")
+
+
+def _command_word_disguised(command: str) -> bool:
+    """Whether any simple command's own name (the word in command position, after
+    `VAR=x`, `sudo`, `env`, `if` and the like) holds a variable, a quote or a backslash:
+    the command it runs (a `cd`, a shell) is then unknown. Here-document bodies are
+    skipped: one fed to a shell already fails the gate by the shell's name."""
+    segs, subs = _shell_parts(_bodies_dropped(command))
+    for seg in segs + subs:
+        if seg in _SEPARATORS:
+            continue
+        for word in seg.replace("(", " ( ").replace("{", " { ").split():
+            if re.match(r"^\w+=", word) or word in ("(", "{"):
+                continue
+            if _DISGUISED_WORD.search(word):
+                return True
+            if word in _LEAD_WORDS or word.startswith("-") or word[:1].isdigit():
+                continue
+            break
+    return False
 
 
 def _plain_single_cd(command: str) -> bool:
     """Whether ``command`` (as written) changes folder exactly once, with `cd` or
     `pushd` and one plain target (no quote or backslash in it, no second argument),
     and has no other way to change folder or run a hidden shell: a `-C` option, eval,
-    source or `.`, a shell, `$(`, `${` or a backtick."""
+    source or `.`, a shell, xargs, find -exec, osascript, `$(`, `${`, a backtick, or a
+    command name holding a variable, a quote or a backslash."""
     if len(_CD_WORD.findall(command.lower())) != 1 or _HIDDEN_CD_OR_SHELL.search(command):
+        return False
+    if _command_word_disguised(command):
         return False
     m = _CD_TARGET_RAW.search(command)
     if not m or re.search(r"[\"'\\]", m.group(1)):
@@ -1309,6 +1407,137 @@ def _masked_without_slugs(command: str) -> _Masked | None:
     return _quoted_spaces_masked(command)
 
 
+# Making a link to, or a copy of, the cache folder or the folder that holds it: once a
+# link exists under a plain name, a later step can reach the folder by a path that never
+# spells it. So any command that links, copies, moves or archives, and names either
+# folder (any spelling: ~, $HOME, ${HOME}, the absolute path, a glob, a brace list),
+# asks the person.
+_LINK_OR_COPY = re.compile(
+    r"(?<![\w.-])(?:ln|cp|gcp|mv|install|rsync|ditto|tar|gtar|bsdtar|zip|7z|7za|cpio|pax|"
+    r"mount|bindfs|rclone|scp|unison)(?![\w.-])|symlink|hardlink|copytree|copyfile|copy2",
+    re.IGNORECASE)
+_MAKES_LINK_ONLY = re.compile(
+    r"(?<![\w.-])(?:ln|mount|bindfs)(?![\w.-])|symlink|\blink\b", re.IGNORECASE)
+_DIR_CHANGE = re.compile(
+    r"\b(?:cd|pushd|chdir)\b|(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory)\b")
+_LINK_WORD_SPLIT = re.compile(r"[\s;&|<>()=]+")
+_MAX_BRACE = 64
+
+
+def _brace_expanded(word: str) -> list[str] | None:
+    """``word`` with its `{a,b}` lists expanded as a shell would; None past
+    ``_MAX_BRACE`` words (too many to judge one by one)."""
+    out, todo = [], [word]
+    while todo:
+        w = todo.pop()
+        m = re.search(r"\{([^{}]*,[^{}]*)\}", w)
+        if not m:
+            out.append(w)
+        else:
+            todo.extend(w[:m.start()] + alt + w[m.end():] for alt in m.group(1).split(","))
+        if len(out) + len(todo) > _MAX_BRACE:
+            return None
+    return out
+
+
+def _part_matches(pat: str, name: str) -> bool:
+    """One path part against one glob part; a leading dot is matched only by a dot."""
+    if name.startswith(".") and not pat.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(name, pat)
+
+
+def _path_hits(path: str, target: str, under: bool) -> bool:
+    """Whether the absolute, normalised ``path`` (it may be a glob) is ``target``, or
+    with ``under``, is ``target`` or somewhere inside it. Both lower case."""
+    if not _GLOB_CHAR.search(path):
+        return path == target or (under and path.startswith(target.rstrip("/") + "/"))
+    if "**" in path:
+        return fnmatch.fnmatchcase(target, path) or (
+            under and fnmatch.fnmatchcase(target + "/x", path))
+    pc = [c for c in path.split("/") if c]
+    tc = [c for c in target.split("/") if c]
+    if len(pc) < len(tc) or (not under and len(pc) != len(tc)):
+        return False
+    return all(_part_matches(p, t) for p, t in zip(pc, tc))
+
+
+def _links_or_copies_cache(command: str, cwd: object) -> bool:
+    """Whether a command that makes a link or a copy (`ln`, `cp`, `rsync`, `ditto`, `mv`,
+    `tar`, `zip`, ...) names AgentAvow's cache folder or the folder that holds it
+    (~/.cache), in any spelling, or runs inside either. When the command also changes
+    folder, any word inside ~/.cache counts: a relative `..` after it could reach the
+    folder. A word built from another variable cannot be judged and does not count."""
+    if not _LINK_OR_COPY.search(command):
+        return False
+    try:
+        text = _strip_prose(command)  # what echo prints and text here-documents hold
+    except Exception:
+        text = command
+    if not _LINK_OR_COPY.search(text):
+        return False
+    raw = re.sub(r"[\"'`\\]", "", text)
+    sets_home = bool(re.search(r"\bhome=", raw, re.IGNORECASE))
+    moves = bool(_DIR_CHANGE.search(raw))
+    try:
+        parent, own = _own_dir().parent, _own_dir()
+        targets = {os.path.normpath(str(parent)).lower(), os.path.realpath(parent).lower(),
+                   os.path.normpath(str(own)).lower(), os.path.realpath(own).lower()}
+        parents = {os.path.normpath(str(parent)).lower(), os.path.realpath(parent).lower()}
+        # A link (not a copy) to any folder above it, `/` and home included, reaches it
+        # too through a path that never names it.
+        ancestors: set[str] = set()
+        if _MAKES_LINK_ONLY.search(raw):
+            for base in (os.path.normpath(str(own)), os.path.realpath(own)):
+                ancestors.update(str(a).lower() for a in pathlib.PurePosixPath(base).parents)
+        if moves and isinstance(cwd, str) and cwd:  # where a relative word lands is unknown
+            here = os.path.realpath(os.path.expanduser(cwd)).lower()
+            if any(_path_hits(here, p, True) for p in parents):
+                return True
+    except Exception:
+        return True
+    # Split at commas too (`os.symlink(a,b)`), and also not (a brace list `{a,b}`).
+    words = dict.fromkeys(_LINK_WORD_SPLIT.split(raw) + re.split(r"[\s;&|<>()=,]+", raw))
+    for word in words:
+        if not word:
+            continue
+        if "xdg_cache_home" in word.lower():
+            return True
+        if _HOME_VAR.search(word):
+            if sets_home:
+                return True
+            word = _HOME_VAR.sub("~", word)
+        if "$" in word:
+            continue
+        expanded = _brace_expanded(word)
+        if expanded is None:
+            return True
+        for w in expanded:
+            if w.startswith("~"):
+                w = os.path.expanduser(w)
+            if not os.path.isabs(w):
+                rel = os.path.normpath(w).lower()
+                last = rel.rsplit("/", 1)[-1]
+                if moves or not isinstance(cwd, str) or not cwd:
+                    if (_part_matches(last, ".cache") or rel.endswith(".cache/agentavow")
+                            or (last == "agentavow" and "cache" in rel)):
+                        return True
+                    continue
+                w = os.path.join(os.path.expanduser(cwd), w)
+            p = os.path.normpath(w).lower()
+            try:  # no real path is this long: compare it as written
+                real = p if _GLOB_CHAR.search(p) or len(p) > _MAX_PATH else (
+                    os.path.realpath(w).lower())
+            except Exception:
+                return True
+            for cand in {p, real}:
+                if any(_path_hits(cand, t, False) for t in targets | ancestors):
+                    return True
+                if moves and any(_path_hits(cand, t, True) for t in parents):
+                    return True
+    return False
+
+
 def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     """Whether a shell command names AgentAvow's cache folder as a path or one of its
     files by name, in any of the spellings a person or a script would use: ~ / $HOME /
@@ -1326,6 +1555,8 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     if place == "own":  # every relative path, and the implied one (tar -x, `> f`), is ours
         return True
     if place == "cache" and _relative_word_reaches_own_dir(command):
+        return True
+    if _links_or_copies_cache(command, cwd):
         return True
     plain_cd = _plain_single_cd(command)
     t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd,
@@ -1866,9 +2097,9 @@ _MAX_NAME = 255
 
 
 def _glob_parts(s: str):
-    """The last path part of each glob in the command: the same tokens `_GLOB_TOKEN`
-    finds (a word holding `*`, `?` or `[`, from just after the last `=` before its first
-    glob character), found in one pass so a very long word costs linear time."""
+    """The last path part of each glob in the command: each word (split at whitespace
+    and `;&|<>()`) holding `*`, `?` or `[`, from just after the last `=` before its first
+    glob character, found in one pass so a very long word costs linear time."""
     for word in _WORD_BREAK.split(s):
         g = _GLOB_CHAR.search(word)
         if g:
