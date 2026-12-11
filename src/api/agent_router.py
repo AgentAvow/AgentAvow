@@ -788,7 +788,9 @@ async def delete_agent(
     # A background job hard-deletes inactive agents periodically.
     agent.is_active = False
     agent.suspended_until = None
-    agent.fleet_disabled = False  # deleted: a fleet enable must not revive it
+    # Deleted: a fleet enable must not revive it.
+    agent.fleet_disabled = False
+    agent.fleet_disabled_by_org_id = None
     from src.api.account_matching import end_all_sessions
 
     await end_all_sessions(db, agent.id)

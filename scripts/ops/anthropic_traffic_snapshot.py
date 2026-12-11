@@ -330,9 +330,19 @@ def _write_json(path: str, data: dict) -> None:
 
 def _salt() -> str:
     os.makedirs(DATA, exist_ok=True)
-    if not os.path.exists(SALT_PATH):
-        # Owner-only from the first byte (no window where it is world-readable).
-        _write_atomic(SALT_PATH, secrets.token_hex(32), 0o600)
+    try:
+        # O_EXCL: two runs at once can't both create it (the loser reads the winner's).
+        # Owner-only from the first byte: no window where it is world-readable.
+        fd = os.open(SALT_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        # A salt made before this check could be group- or world-readable: tighten it.
+        if os.stat(SALT_PATH).st_mode & 0o077:
+            os.chmod(SALT_PATH, 0o600)
+    else:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(secrets.token_hex(32))
+            fh.flush()
+            os.fsync(fh.fileno())
     with open(SALT_PATH) as fh:
         return fh.read().strip()
 

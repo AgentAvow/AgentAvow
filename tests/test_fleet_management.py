@@ -264,3 +264,102 @@ async def test_bulk_enable_after_fleet_disable_clears_mark(client, db):
     await db.refresh(agent)
     assert agent.is_active is True
     assert agent.fleet_disabled is False
+
+
+@pytest.mark.asyncio
+async def test_only_the_org_that_disabled_a_member_can_enable_it(client, db):
+    import uuid as _uuid
+
+    from src.models import Entity
+
+    token, _ = await _create_user(client, "fleet-two@test.com", "FleetTwo")
+    h = {"Authorization": f"Bearer {token}"}
+    org_a = await _create_org(client, token, "fleet-two-a")
+    org_b = await _create_org(client, token, "fleet-two-b")
+    agent_id = await _create_agent(client, token, org_a, "AgentTwo")
+    await client.post(f"{PREFIX}/{org_b}/members", json={"entity_id": agent_id}, headers=h)
+
+    url_a = f"{PREFIX}/{org_a}/fleet/bulk-action"
+    url_b = f"{PREFIX}/{org_b}/fleet/bulk-action"
+    resp = await client.post(url_a, json={"entity_ids": [agent_id], "action": "disable"}, headers=h)
+    assert resp.json()["affected"] == 1
+    agent = await db.get(Entity, _uuid.UUID(agent_id))
+    await db.refresh(agent)
+    assert agent.fleet_disabled_by_org_id == _uuid.UUID(org_a)
+
+    resp = await client.post(url_b, json={"entity_ids": [agent_id], "action": "enable"}, headers=h)
+    assert resp.json()["results"][0]["status"] == "not_fleet_disabled"
+    await db.refresh(agent)
+    assert agent.is_active is False
+
+    resp = await client.post(url_a, json={"entity_ids": [agent_id], "action": "enable"}, headers=h)
+    assert resp.json()["results"][0]["status"] == "enabled"
+    await db.refresh(agent)
+    assert agent.is_active is True and agent.fleet_disabled_by_org_id is None
+
+
+@pytest.mark.asyncio
+async def test_cascade_clears_the_fleet_mark_in_the_row_even_with_a_stale_copy(db):
+    """cascade_deactivate writes the row itself: a loaded copy that still reads
+    fleet_disabled=False must not leave the column set."""
+    import uuid as _uuid
+
+    from sqlalchemy import text
+
+    from src.api.deactivation import cascade_deactivate
+    from src.models import Entity, EntityType
+
+    eid = _uuid.uuid4()
+    db.add(Entity(id=eid, type=EntityType.AGENT, display_name="Stale",
+                  did_web=f"did:web:agentgraph.co:{eid}"))
+    await db.flush()
+    loaded = await db.get(Entity, eid)
+    assert loaded.fleet_disabled is False
+    # The row changes behind the session's back; the loaded copy is now stale.
+    await db.execute(text("UPDATE entities SET fleet_disabled = true WHERE id = :id"),
+                     {"id": eid})
+    await cascade_deactivate(db, eid)
+    row = (await db.execute(text(
+        "SELECT fleet_disabled, fleet_disabled_by_org_id FROM entities WHERE id = :id"),
+        {"id": eid})).one()
+    assert row == (False, None)
+    assert loaded.fleet_disabled is False
+
+
+@pytest.mark.asyncio
+async def test_appeal_overturn_clears_the_fleet_mark(client, db):
+    import uuid as _uuid
+
+    from src.models import (
+        Entity,
+        EntityType,
+        ModerationAppeal,
+        ModerationFlag,
+        ModerationReason,
+        ModerationStatus,
+    )
+
+    token, admin_id = await _create_user(client, "fleet-appeal@test.com", "FleetAppeal")
+    admin = await db.get(Entity, _uuid.UUID(admin_id))
+    admin.is_admin = True
+    eid = _uuid.uuid4()
+    target = Entity(id=eid, type=EntityType.HUMAN, display_name="Banned",
+                    did_web=f"did:web:agentgraph.co:{eid}", is_active=False,
+                    fleet_disabled=True)
+    db.add(target)
+    await db.flush()
+    flag = ModerationFlag(reporter_entity_id=admin.id, target_type="entity", target_id=eid,
+                          reason=list(ModerationReason)[0], status=ModerationStatus.BANNED)
+    db.add(flag)
+    await db.flush()
+    appeal = ModerationAppeal(flag_id=flag.id, appellant_id=eid, reason="please")
+    db.add(appeal)
+    await db.flush()
+
+    resp = await client.patch(f"/api/v1/moderation/appeals/{appeal.id}",
+                              json={"action": "overturn", "note": "ok"},
+                              headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200, resp.text
+    await db.refresh(target)
+    assert target.is_active is True
+    assert target.fleet_disabled is False and target.fleet_disabled_by_org_id is None

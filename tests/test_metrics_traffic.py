@@ -613,3 +613,17 @@ def test_snapshot_salt_is_owner_only(tmp_path, monkeypatch):
     assert len(salt) == 64
     assert stat.S_IMODE(os.stat(tmp_path / ".salt").st_mode) == 0o600
     assert snap._salt() == salt
+
+
+def test_snapshot_existing_loose_salt_is_tightened_and_kept(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    snap = _snapshot_module()
+    salt_path = tmp_path / ".salt"
+    salt_path.write_text("a" * 64)
+    os.chmod(salt_path, 0o644)
+    monkeypatch.setattr(snap, "DATA", str(tmp_path))
+    monkeypatch.setattr(snap, "SALT_PATH", str(salt_path))
+    assert snap._salt() == "a" * 64
+    assert stat.S_IMODE(os.stat(salt_path).st_mode) == 0o600

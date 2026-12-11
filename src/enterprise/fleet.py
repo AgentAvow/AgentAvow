@@ -163,15 +163,16 @@ async def bulk_action(
             if entity.is_active:
                 results.append({"id": str(eid), "status": "already_active"})
                 continue
-            # Fleet enable undoes only a fleet disable. An account a platform admin
-            # deactivated, suspended or banned, one that deactivated itself, or a
-            # deleted agent stays off: only a platform admin brings those back.
-            if not entity.fleet_disabled:
+            # Fleet enable undoes only this org's fleet disable. An account a platform
+            # admin deactivated, suspended or banned, one that deactivated itself, a
+            # deleted agent, or one another org disabled stays off.
+            if not entity.fleet_disabled or entity.fleet_disabled_by_org_id != org_id:
                 results.append({"id": str(eid), "status": "not_fleet_disabled"})
                 continue
             entity.is_active = True
             entity.suspended_until = None
             entity.fleet_disabled = False
+            entity.fleet_disabled_by_org_id = None
         else:
             # Already off for another reason (a ban, a suspension, a delete): leave it
             # as it is, or marking it fleet-disabled would let a fleet enable revive it.
@@ -183,6 +184,7 @@ async def bulk_action(
             entity.is_active = False
             entity.suspended_until = None
             entity.fleet_disabled = True
+            entity.fleet_disabled_by_org_id = org_id
             # End its sessions too (bumps token_version), as cascade_deactivate does.
             from src.api.account_matching import end_all_sessions
 

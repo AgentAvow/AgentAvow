@@ -407,6 +407,7 @@ async def reactivate_entity(
     entity.is_active = True
     entity.suspended_until = None
     entity.fleet_disabled = False
+    entity.fleet_disabled_by_org_id = None
     await db.flush()
     return {"message": f"Entity {entity.display_name} reactivated"}
 
