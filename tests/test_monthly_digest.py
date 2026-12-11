@@ -750,9 +750,11 @@ def test_dnc_line_names_every_app():
     line = md.DNC_LINE
     assert "asks before you install it, and stops calls to a server that's already " \
         "connected" in line
-    for where in ("Claude Code", "Codex", "Claude and ChatGPT", "is this safe to connect?"):
+    for where in ("In Claude Code,", "In Codex it stops the install and tells you why",
+                  "Claude and ChatGPT", "is this safe to connect?"):
         assert where in line
-    assert line.count(". ") + line.count("; ") <= 2  # two sentences at most
+    assert "blocks" not in line.lower()
+    assert line.count(". ") <= 2  # three short sentences at most
 
 
 def test_why_lines_say_what_the_email_is():

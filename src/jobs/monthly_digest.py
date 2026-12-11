@@ -109,10 +109,10 @@ PLUGIN_TIPS = (
     "server, and only that server, is allowed.",
 )
 DNC_LINE = ("Do not connect means the check found something that should stop you. In "
-            "Claude Code and Codex, the AgentAvow plugin asks before you install it, and "
-            "stops calls to a server that's already connected; in Claude and ChatGPT, the "
-            "AgentAvow connector gives you the answer when you ask \"is this safe to "
-            "connect?\"")
+            "Claude Code, the AgentAvow plugin asks before you install it, and stops calls "
+            "to a server that's already connected. In Codex it stops the install and tells "
+            "you why, and in Claude and ChatGPT you can ask the AgentAvow connector \"is "
+            "this safe to connect?\"")
 # What the email is, for the why lines and the footer.
 WHAT_IT_IS = ("It's one email a month: the Trust Index, with new unsafe tools, the most "
               "relied-upon ones and newly Certified tools.")
