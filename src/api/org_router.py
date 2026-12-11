@@ -371,8 +371,9 @@ async def fleet_bulk_action(
     """Bulk enable/disable the org's agents. Only owner/admin.
 
     Only agents operated by an owner or admin of the org are changed; any other
-    entity gets the per-item status ``not_allowed``. Enable is off for now: every
-    target answers ``not_allowed``.
+    entity gets the per-item status ``not_allowed``. Enable lifts only a disable made
+    by this org's fleet, with no suspension end date; anything else answers
+    ``not_fleet_disabled``.
     """
     org = await db.get(Organization, org_id)
     if org is None:
