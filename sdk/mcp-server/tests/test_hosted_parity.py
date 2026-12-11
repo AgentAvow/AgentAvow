@@ -117,8 +117,18 @@ def test_two_hosts_with_the_same_label_give_candidates(monkeypatch):
 
 @pytest.mark.parametrize("endpoint,label", [
     ("https://mcp.deepwiki.com/mcp", "deepwiki"),
+    ("https://mcp.context7.com/mcp", "context7"),
+    ("https://mcp.vercel.com", "vercel"),
     ("https://api.example.io/v1", "example"),
-    ("https://www.foo.co.uk/mcp", "co"),         # multi-part suffix: fails to match
+    ("https://www.foo.co.uk/mcp", ""),            # multi-part suffix
+    ("https://deepwiki.vercel.app/mcp", ""),      # free subdomains
+    ("https://deepwiki.smithery.ai/mcp", ""),
+    ("https://deepwiki.github.io/mcp", ""),
+    ("https://deepwiki.acme.workers.dev/mcp", ""),
+    ("https://deep-wiki.com/mcp", ""),            # hyphen
+    ("https://xn--deepwik-8ya.com/mcp", ""),      # punycode
+    ("https://deepwikié.com/mcp", ""),       # IDN, é
+    ("https://dееpwiki.com/mcp", ""),   # IDN, Cyrillic е
     ("http://mcp.deepwiki.com/mcp", ""),          # not https
     ("https://10.0.0.4/mcp", ""),
     ("https://localhost/mcp", ""),
@@ -126,6 +136,29 @@ def test_two_hosts_with_the_same_label_give_candidates(monkeypatch):
 ])
 def test_host_label(endpoint, label):
     assert srv._host_label(endpoint) == label
+
+
+@pytest.mark.parametrize("endpoint", [
+    "https://deepwiki.vercel.app/mcp", "https://deepwiki.smithery.ai/mcp",
+    "https://deepwiki.github.io/mcp", "https://deepwiki.acme.workers.dev/mcp",
+    "https://deep-wiki.com/mcp", "https://xn--deepwik-8ya.com/mcp",
+    "https://deepwikié.com/mcp", "https://dееpwiki.com/mcp",
+    "https://www.deepwiki.co.uk/mcp",
+])
+def test_a_steered_host_falls_to_candidates(endpoint, monkeypatch):
+    row = {"name": endpoint, "full_name": endpoint, "endpoint_url": endpoint}
+    url, cands = _resolve("deepwiki", [row], monkeypatch)
+    assert url is None and [c["endpoint_url"] for c in cands] == [endpoint]
+
+
+@pytest.mark.parametrize("name,endpoint", [
+    ("DeepWiki", "https://mcp.deepwiki.com/mcp"),
+    ("context7", "https://mcp.context7.com/mcp"),
+    ("Vercel", "https://mcp.vercel.com"),
+])
+def test_real_url_named_rows_still_resolve(name, endpoint, monkeypatch):
+    row = {"name": endpoint, "full_name": endpoint, "endpoint_url": endpoint}
+    assert _resolve(name, [row], monkeypatch) == (endpoint, [])
 
 
 def test_a_url_scan_carries_no_name_match(monkeypatch):

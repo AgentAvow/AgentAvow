@@ -417,10 +417,25 @@ def test_name_resolution_rule_matches_the_remote(monkeypatch):
         mine = asyncio.run(srv._resolve_mcp_name(q))
         assert mine == asyncio.run(remote._resolve_mcp_name(q))
         assert mine[0] == want
-    for endpoint in ("https://mcp.deepwiki.com/mcp", "https://api.example.io/x",
-                     "http://mcp.a.com/", "https://10.0.0.4/mcp", "https://localhost/",
-                     "https://www.foo.co.uk/", "garbage"):
+    steered = ("https://deepwiki.vercel.app/mcp", "https://deepwiki.smithery.ai/mcp",
+               "https://deepwiki.github.io/mcp", "https://deepwiki.acme.workers.dev/mcp",
+               "https://deep-wiki.com/mcp", "https://xn--deepwik-8ya.com/mcp",
+               "https://deepwikié.com/mcp", "https://dееpwiki.com/mcp",
+               "https://www.deepwiki.co.uk/mcp")
+    real = ("https://mcp.deepwiki.com/mcp", "https://mcp.context7.com/mcp",
+            "https://mcp.vercel.com")
+    for endpoint in (*steered, *real, "https://api.example.io/x", "http://mcp.a.com/",
+                     "https://10.0.0.4/mcp", "https://localhost/", "garbage"):
         assert srv._host_label(endpoint) == remote._host_label(endpoint), endpoint
+    for endpoint in steered:
+        rows["rows"] = [{"name": endpoint, "full_name": endpoint, "endpoint_url": endpoint}]
+        mine = asyncio.run(srv._resolve_mcp_name("deepwiki"))
+        assert mine == asyncio.run(remote._resolve_mcp_name("deepwiki"))
+        assert mine[0] is None, endpoint
+    for q, endpoint in zip(("DeepWiki", "context7", "Vercel"), real):
+        rows["rows"] = [{"name": endpoint, "full_name": endpoint, "endpoint_url": endpoint}]
+        mine = asyncio.run(srv._resolve_mcp_name(q))
+        assert mine == asyncio.run(remote._resolve_mcp_name(q)) == (endpoint, [])
 
 
 # ── the endpoint cut is a copy of agentavow-gates' ──────────────────────────────

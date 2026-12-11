@@ -120,6 +120,39 @@ async def test_a_url_named_row_resolves_by_its_host_label(monkeypatch):
     assert ms._host_label("http://mcp.deepwiki.com/mcp") == ""  # https only
 
 
+STEERED_HOSTS = [
+    "https://deepwiki.vercel.app/mcp", "https://deepwiki.smithery.ai/mcp",
+    "https://deepwiki.github.io/mcp", "https://deepwiki.acme.workers.dev/mcp",
+    "https://deep-wiki.com/mcp", "https://xn--deepwik-8ya.com/mcp",
+    "https://deepwikié.com/mcp", "https://dееpwiki.com/mcp",
+    "https://www.deepwiki.co.uk/mcp",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", STEERED_HOSTS)
+async def test_a_steered_host_falls_to_candidates(endpoint, monkeypatch):
+    """Free subdomains, hyphens, punycode, IDN lookalikes and multi-part suffixes never
+    match a name by host."""
+    assert ms._host_label(endpoint) == ""
+    row = {"name": endpoint, "full_name": endpoint, "endpoint_url": endpoint}
+    monkeypatch.setattr(ms, "_get", _dispatch([], catalog={"rows": [row]}))
+    url, cands = await ms._resolve_mcp_name("deepwiki")
+    assert url is None and [c["endpoint_url"] for c in cands] == [endpoint]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,endpoint", [
+    ("DeepWiki", "https://mcp.deepwiki.com/mcp"),
+    ("context7", "https://mcp.context7.com/mcp"),
+    ("Vercel", "https://mcp.vercel.com"),
+])
+async def test_real_url_named_rows_still_resolve(name, endpoint, monkeypatch):
+    row = {"name": endpoint, "full_name": endpoint, "endpoint_url": endpoint}
+    monkeypatch.setattr(ms, "_get", _dispatch([], catalog={"rows": [row]}))
+    assert await ms._resolve_mcp_name(name) == (endpoint, [])
+
+
 @pytest.mark.asyncio
 async def test_scan_mcp_server_deepwiki_by_name_needs_no_catalog_call(monkeypatch):
     calls = []
