@@ -29,8 +29,9 @@
 // load: rdt and gtag become no-ops and Google's own opt-out flag is set (stopAdPixels). The
 // nginx CSP only backstops direct loads; after in-app navigation this file is what protects.
 //
-// Google gets a trimmed address and referrer (no query string except its click ids) and a
-// fixed page title, so a result title like "Is X safe?" never goes out.
+// Google gets a trimmed address and referrer (no query string except its click ids). It also
+// reads the public page's own title (tiba), whatever page_title says; a result title like
+// "Is X safe?" never goes out because the tags never run on result pages.
 //
 // Nothing is queued: the vendor calls start once the script has loaded, and every event is
 // sent at once from an allowed page, so a check that navigates to its result page can't
@@ -196,6 +197,20 @@ function googlePage(): Record<string, string> {
   return { page_location: pageLocation(), page_referrer: pageReferrer(), page_title: PAGE_TITLE }
 }
 
+/**
+ * Every Google call goes through here. Checked against gtag.js in Chrome (12-11): the page
+ * fields in a call's own params don't reach every hit. The config hit (en=gtag.config, sent
+ * to rmkt/collect, viewthroughconversion and ccm/collect) takes url/dl from location.href
+ * unless page_location is set globally, so the trimmed fields are set globally first.
+ * Hits still take tiba (and the config hit's ccm dt) from document.title whatever
+ * page_title says. That is the public page's own fixed title (the tags never run on a
+ * check result page), and the privacy policy says Google receives it.
+ */
+function withGooglePage(send: () => void): void {
+  gtag('set', googlePage())
+  send()
+}
+
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function gtag(..._args: unknown[]): void {
   // gtag.js reads Arguments objects, not arrays, so push `arguments` as Google's snippet does.
@@ -246,7 +261,7 @@ function redditPageVisit(): void {
 
 function googlePageVisit(): void {
   if (googleReady && onPublicPage()) {
-    gtag('event', 'page_view', { send_to: GOOGLE_ADS_ID, ...googlePage() })
+    withGooglePage(() => gtag('event', 'page_view', { send_to: GOOGLE_ADS_ID, ...googlePage() }))
   }
 }
 
@@ -273,12 +288,15 @@ function startGoogle(): void {
   addScript(`${GOOGLE_SRC}?id=${encodeURIComponent(GOOGLE_ADS_ID)}`, () => {
     googleReady = true
     if (!onPublicPage()) return
-    gtag('js', new Date())
-    // Page views are sent by hand, with the address trimmed (pageLocation).
-    gtag('config', GOOGLE_ADS_ID, {
-      send_page_view: false,
-      allow_enhanced_conversions: false,
-      ...googlePage(),
+    // Page views are sent by hand, with the address trimmed (pageLocation). The config call
+    // sends a hit of its own, so it too runs inside withGooglePage.
+    withGooglePage(() => {
+      gtag('js', new Date())
+      gtag('config', GOOGLE_ADS_ID, {
+        send_page_view: false,
+        allow_enhanced_conversions: false,
+        ...googlePage(),
+      })
     })
     googlePageVisit()
   })
@@ -320,11 +338,11 @@ export function trackAdConversion(action: AdAction): void {
       any = true
     }
     if (googleReady && GOOGLE_LABELS[action]) {
-      gtag('event', 'conversion', {
+      withGooglePage(() => gtag('event', 'conversion', {
         send_to: `${GOOGLE_ADS_ID}/${GOOGLE_LABELS[action]}`,
         transaction_id: id,
         ...googlePage(),
-      })
+      }))
       any = true
     }
     if (any) sent.add(action)
