@@ -106,6 +106,22 @@ function CampaignRow({ c, list, onDone }: { c: Campaign; list: CampaignList; onD
     onSuccess: (_d, s) => after(`${c.name}: ${s === 'PAUSED' ? 'paused' : 'resumed'}`),
     onError: (e) => after(detailOf(e, 'could not change the status')),
   })
+  // In-page confirm step (no native dialog) for Remove spend cap, Pause and Resume.
+  const [asking, setAsking] = useState<'cap' | 'pause' | 'resume' | null>(null)
+  const name = c.name || c.id
+  const QUESTION = {
+    cap: <>Remove the <b>{dollars(c.spend_cap_usd)}</b> spend cap on {name}? It can then spend without a lifetime limit.</>,
+    pause: <>Pause {name}?</>,
+    resume: <>Resume {name}? It starts spending again.</>,
+  }
+  const busy = removeCap.isPending || status.isPending
+  const confirmAsk = () => {
+    const what = asking
+    setAsking(null)
+    if (what === 'cap') removeCap.mutate()
+    else if (what === 'pause') status.mutate('PAUSED')
+    else if (what === 'resume') status.mutate('ACTIVE')
+  }
   const shownStatus = c.effective_status && c.effective_status !== c.configured_status
     ? `${(c.configured_status || '').toLowerCase()} (${c.effective_status.toLowerCase().replace(/_/g, ' ')})`
     : (c.configured_status || 'unknown').toLowerCase()
@@ -126,19 +142,23 @@ function CampaignRow({ c, list, onDone }: { c: Campaign; list: CampaignList; onD
           <BudgetEditor label={c.name || c.id} current={c.daily_budget_usd} min={list.daily_budget_min_usd} max={list.daily_budget_max_usd}
             path={`/admin/reddit-ads/campaigns/${encodeURIComponent(c.id)}/daily-budget`} disabled={locked} onDone={after} />
         )}
-        {c.spend_cap_usd != null && (
-          <button className={quiet} disabled={locked || removeCap.isPending}
-            onClick={() => { if (window.confirm(`Remove the ${dollars(c.spend_cap_usd)} spend cap on ${c.name}? It can then spend without a lifetime limit.`)) removeCap.mutate() }}>
+        {asking === null && c.spend_cap_usd != null && (
+          <button className={quiet} disabled={locked || removeCap.isPending} onClick={() => setAsking('cap')}>
             Remove spend cap
           </button>
         )}
-        {c.can_pause && (
-          <button className={quiet} disabled={locked || status.isPending}
-            onClick={() => { if (window.confirm(`Pause ${c.name}?`)) status.mutate('PAUSED') }}>Pause</button>
+        {asking === null && c.can_pause && (
+          <button className={quiet} disabled={locked || status.isPending} onClick={() => setAsking('pause')}>Pause</button>
         )}
-        {c.can_resume && (
-          <button className={btn} disabled={locked || status.isPending}
-            onClick={() => { if (window.confirm(`Resume ${c.name}? It starts spending again.`)) status.mutate('ACTIVE') }}>Resume</button>
+        {asking === null && c.can_resume && (
+          <button className={btn} disabled={locked || status.isPending} onClick={() => setAsking('resume')}>Resume</button>
+        )}
+        {asking !== null && (
+          <span className="inline-flex items-center gap-2 flex-wrap">
+            <span>{QUESTION[asking]}</span>
+            <button className={btn} disabled={busy} onClick={confirmAsk}>{busy ? 'saving…' : 'Confirm'}</button>
+            <button className={quiet} disabled={busy} onClick={() => setAsking(null)}>Cancel</button>
+          </span>
         )}
       </div>
       {c.budget_target === 'per_ad_group' && (
