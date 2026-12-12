@@ -14,7 +14,8 @@ says what it is:
   does a warning turned around: a negation before "avoid" ("can't avoid", "no need to
   avoid") or a later instruction to run in the same sentence ("…, then run it").
 * ``OFFICIAL``: exactly one HTTPS URL on :data:`VENDOR_INSTALLERS` (uv from astral.sh,
-  rustup, Docker, Claude Code …), no other argument, and no curl / wget flag that reads
+  rustup, Docker, Claude Code …) or the ``.ps1`` twin of a listed ``.sh`` installer
+  (:data:`_PS1_TWINS`), no other argument, and no curl / wget flag that reads
   a config, adds a URL or proxy, or writes a file. Reported **high** (Review). Never in
   an install-lifecycle file (package.json scripts, setup.py): those stay critical.
 * ``NO_URL``: the only argument is a URL whose host is literally elided
@@ -79,13 +80,11 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     ("aider.chat", "/install.sh"),                        # aider
     ("func-e.io", "/install.sh"),                         # func-e (Tetrate)
     # Round 3 (2026-11-10): the `hf` CLI installer, as huggingface.co/docs/
-    # huggingface_hub/installation gives it (hf.co redirects to huggingface.co).
+    # huggingface_hub/installation gives it (hf.co redirects to huggingface.co). Its
+    # PowerShell twin (`irm https://hf.co/cli/install.ps1 | iex`) is covered by
+    # :data:`_PS1_TWINS`.
     ("hf.co", "/cli/install.sh"),                         # Hugging Face hf CLI
     ("huggingface.co", "/cli/install.sh"),                # Hugging Face hf CLI
-    # The PowerShell twin of the same installer, at the same vendor path (the hf
-    # install docs give `irm https://hf.co/cli/install.ps1 | iex` for Windows).
-    ("hf.co", "/cli/install.ps1"),                        # Hugging Face hf CLI (Windows)
-    ("huggingface.co", "/cli/install.ps1"),               # Hugging Face hf CLI (Windows)
     # Round 4 (2026-11-13): agent CLIs that packages tell agents / containers to install.
     # cursor.com/install serves cursor-agent-installer.sh (Cursor CLI docs give
     # `curl https://cursor.com/install -fsS | bash`); .google is a registry only Google
@@ -105,6 +104,23 @@ _EXACT_PATHS = frozenset({
     ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),
     ("cli.stripe.com", "/install.sh"),
 })
+
+# The Windows twin of each `.sh` installer: the same host, the same directory, `.ps1`
+# for `.sh` (`irm https://antigravity.google/cli/install.ps1 | iex` beside `curl -fsSL
+# https://antigravity.google/cli/install.sh | bash`, Gemini CLI's antigravity skill,
+# 2026-12-11; hf, Deno, Claude Code, pnpm, Ollama and aider publish theirs the same
+# way). The sibling sits where the `.sh` entry already trusts the owner, so it widens
+# nothing past that path, and it is checked with the same rules: HTTPS, the listed
+# host, no dot segments, an exact entry stays exact. The PowerShell forms themselves
+# (`irm|iex`, `iwr|iex`, `Invoke-RestMethod … | Invoke-Expression`, `iex (irm …)`,
+# `iex ((New-Object Net.WebClient).DownloadString(…))`) already share the target and
+# argument checks with curl / wget (``_TOOL_RE``, ``_target``, ``_args_clean``).
+_PS1_TWINS: tuple[tuple[str, str], ...] = tuple(
+    (host, prefix[:-3] + ".ps1") for host, prefix in VENDOR_INSTALLERS
+    if prefix.endswith(".sh"))
+_EXACT_PATHS = _EXACT_PATHS | frozenset(
+    (host, prefix[:-3] + ".ps1") for host, prefix in _EXACT_PATHS if prefix.endswith(".sh"))
+_ALL_INSTALLERS: tuple[tuple[str, str], ...] = VENDOR_INSTALLERS + _PS1_TWINS
 
 # The fetch in a match: curl / wget, or a PowerShell web request (the rule's PowerShell
 # forms, see patterns.py). `DownloadString` is the WebClient method; its target is the
@@ -350,7 +366,7 @@ def _is_official(url: str) -> bool:
         return False
     return any(host == vhost and (path == prefix if (vhost, prefix) in _EXACT_PATHS
                                   else path.startswith(prefix))
-               for vhost, prefix in VENDOR_INSTALLERS)
+               for vhost, prefix in _ALL_INSTALLERS)
 
 
 # Shell command separators. Only the command after the last one feeds the pipe.
