@@ -7,6 +7,7 @@ import { useAuth } from '../../hooks/useAuth'
 import { useTheme } from '../../hooks/useTheme'
 import { loginHref } from '../lib/returnTo'
 import { pendingChange } from '../lib/emailChange'
+import { forgetEmail } from '../lib/rememberedEmail'
 import { maskEmail, reauthLine, reauthLoginHref, saveReauthHint } from '../lib/reauth'
 import { ConfirmAction, LoadError, SkeletonRows, btnGhostSm, btnSm, rowAct } from '../components/AccountBits'
 
@@ -192,7 +193,7 @@ function SettingsBody() {
   })
   const deleteAccount = useMutation({
     mutationFn: () => api.post('/account/delete', { confirm: true }),
-    onSuccess: () => { logout(); navigate(rp('/rebrand')) },
+    onSuccess: () => { forgetEmail(); logout(); navigate(rp('/rebrand')) },
     onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
   })
   const deactivate = useMutation({

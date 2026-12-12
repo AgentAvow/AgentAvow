@@ -6,7 +6,8 @@ interface AuthContextType {
   user: Entity | null
   token: string | null
   login: (email: string, password: string) => Promise<void>
-  loginWithToken: (accessToken: string, refreshToken: string) => Promise<void>
+  /** Store the session and load the profile before resolving (the signed-in account, or null). */
+  loginWithToken: (accessToken: string, refreshToken: string) => Promise<Entity | null>
   register: (email: string, password: string, displayName: string, sessionId?: string) => Promise<void>
   logout: () => void
   isLoading: boolean
@@ -49,10 +50,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(data.access_token)
   }, [])
 
-  const loginWithToken = useCallback(async (accessToken: string, refreshToken: string) => {
+  const loginWithToken = useCallback(async (accessToken: string, refreshToken: string): Promise<Entity | null> => {
     localStorage.setItem('token', accessToken)
     localStorage.setItem('refreshToken', refreshToken)
+    // Loading until the profile is in: the caller navigates right after this, and an
+    // account page that sees "not loading, no user" sends the person back to sign-in.
+    setIsLoading(true)
     setToken(accessToken)
+    try {
+      const { data: me } = await api.get<Entity>('/auth/me', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+      setUser(me)
+      setIsLoading(false)
+      return me
+    } catch {
+      // fetchMe (the token effect) settles the state.
+      return null
+    }
   }, [])
 
   const register = useCallback(async (email: string, password: string, displayName: string, sessionId?: string) => {

@@ -6,6 +6,7 @@ import { trackEvent } from '../../lib/analytics'
 import api from '../../lib/api'
 import SEOHead from '../../components/SEOHead'
 import { safeReturnTo } from '../lib/returnTo'
+import { rememberEmail } from '../lib/rememberedEmail'
 import { clearReauthHint, notTheAccountLine, reauthHint } from '../lib/reauth'
 
 /**
@@ -53,7 +54,8 @@ export default function RebrandLoginLink() {
     setError('')
     try {
       const { data } = await api.post('/auth/email-link/verify', { token })
-      await loginWithToken(data.access_token, data.refresh_token)
+      const me = await loginWithToken(data.access_token, data.refresh_token)
+      rememberEmail(me?.email)
       clearReauthHint()
       trackEvent(data.new_account ? 'register_complete' : 'email_link_signin', '/rebrand/login/link')
       navigate(safeReturnTo(data.next) ?? rp('/rebrand/tools'), { replace: true })

@@ -5,6 +5,7 @@ import { useAuth } from '../../hooks/useAuth'
 import { trackEvent } from '../../lib/analytics'
 import SEOHead from '../../components/SEOHead'
 import { safeReturnTo } from '../lib/returnTo'
+import { rememberEmail, rememberedEmail } from '../lib/rememberedEmail'
 import { clearReauthHint, maskEmail, notTheAccountLine, reauthHint, reauthLine, sameAddress } from '../lib/reauth'
 import api from '../../lib/api'
 
@@ -28,6 +29,10 @@ export default function RebrandLogin() {
   // "Email me a link" (null until typed in: a re-auth shows the current address)
   const [typedEmail, setLinkEmail] = useState<string | null>(null)
   const linkEmail = typedEmail ?? reauthEmail
+  // The address last signed in with on this device: offered as "Continue as k•••@…".
+  const [remembered] = useState(rememberedEmail)
+  const [useOther, setUseOther] = useState(false)
+  const offerRemembered = !reauth && !!remembered && !useOther
   const [linkSentTo, setLinkSentTo] = useState('')
   const [linkError, setLinkError] = useState('')
   const [linkBusy, setLinkBusy] = useState(false)
@@ -46,9 +51,9 @@ export default function RebrandLogin() {
     return () => clearTimeout(t)
   }, [resendIn])
 
-  const sendLink = async (e?: React.FormEvent) => {
+  const sendLink = async (e?: React.FormEvent, to?: string) => {
     e?.preventDefault()
-    const addr = linkEmail.trim()
+    const addr = (to ?? linkEmail).trim()
     if (!addr) return
     if (reauthEmail && !sameAddress(addr, reauthEmail)) {
       setLinkError(notTheAccountLine(reauthAs))
@@ -84,7 +89,8 @@ export default function RebrandLogin() {
     setCodeBusy(true)
     try {
       const { data } = await api.post('/auth/email-link/code', { request_id: requestId, code })
-      await loginWithToken(data.access_token, data.refresh_token)
+      const me = await loginWithToken(data.access_token, data.refresh_token)
+      rememberEmail(me?.email)
       clearReauthHint()
       trackEvent(data.new_account ? 'register_complete' : 'email_code_signin', '/rebrand/login')
       navigate(safeReturnTo(data.next) ?? rp('/rebrand/tools'), { replace: true })
@@ -170,7 +176,7 @@ export default function RebrandLogin() {
           {codeError && <div className="text-[13px] text-danger" role="alert">{codeError}</div>}
           <p className="text-[13.5px] text-text-muted">
             Wrong address?{' '}
-            <button type="button" onClick={() => { setLinkSentTo(''); setLinkError(''); setRequestId(''); setCode(''); setCodeError(''); setSends(0) }} className="text-primary-light hover:text-primary">Change it</button>
+            <button type="button" onClick={() => { setLinkSentTo(''); setLinkError(''); setUseOther(true); setRequestId(''); setCode(''); setCodeError(''); setSends(0) }} className="text-primary-light hover:text-primary">Change it</button>
             {' · '}
             {resendIn > 0 ? (
               <span>Send again in {resendIn}s</span>
@@ -180,12 +186,24 @@ export default function RebrandLogin() {
           </p>
           {linkError && <div className="text-[13px] text-danger">{linkError}</div>}
         </div>
+      ) : offerRemembered ? (
+        <div className="glass rounded-2xl p-7 flex flex-col gap-3">
+          <button
+            type="button" disabled={linkBusy}
+            onClick={() => { setLinkEmail(remembered); void sendLink(undefined, remembered) }}
+            className="font-semibold px-5 py-2.5 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark shadow-lg shadow-primary/25 hover:shadow-primary/40 transition-shadow disabled:opacity-60 break-all"
+          >
+            {linkBusy ? 'Sending…' : `Continue as ${maskEmail(remembered)}`}
+          </button>
+          {linkError && <div className="text-[13px] text-danger">{linkError}</div>}
+          <button type="button" onClick={() => { setUseOther(true); setLinkError('') }} className="text-[13.5px] text-primary-light hover:text-primary">Use another email</button>
+        </div>
       ) : (
         <form onSubmit={sendLink} className="glass rounded-2xl p-7 flex flex-col gap-4">
           <div>
             <label htmlFor="rb-link-email" className="block text-[13px] text-text-muted mb-1">Email</label>
             <input
-              id="rb-link-email" type="email" required autoComplete="email"
+              id="rb-link-email" name="email" type="email" required autoComplete="username"
               value={linkEmail} onChange={(e) => setLinkEmail(e.target.value)}
               className="w-full bg-surface border border-border rounded-xl px-3.5 py-2.5 text-[15px] text-text outline-none focus:border-primary-light"
             />
