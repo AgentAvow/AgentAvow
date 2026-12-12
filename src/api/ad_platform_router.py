@@ -14,6 +14,9 @@ Endpoints (full admin only, except the callback, which Reddit's redirect opens):
   * GET    /admin/ad-spend/reddit/callback  -> Reddit redirects the browser here after
     Allow; checks ``state``, trades the code for tokens, lists the ad accounts, then
     redirects to /admin-dashboard?reddit=connected (or ?reddit=error&reason=...)
+  * POST   /admin/ad-spend/reddit/reconnect -> "Reconnect to allow edits": a new consent
+    with the saved app, asking for adsread + adsedit; the callback swaps the token in
+    and keeps the ad account (src/api/reddit_ads_router.py makes the edits)
   * POST   /admin/ad-spend/reddit/account   -> pick the ad account when there are several
   * POST   /admin/ad-spend/reddit/sync      -> run one sync now
   * DELETE /admin/ad-spend/reddit           -> disconnect: revoke at Reddit (best
@@ -55,7 +58,7 @@ from src.ad_platform_connections import (
     unseal,
     unseal_json,
 )
-from src.api.deps import get_current_entity, require_admin
+from src.api.deps import get_current_entity, require_admin, require_admin_session
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.audit import log_action
 from src.config import settings
@@ -88,19 +91,20 @@ def _state_key(state: str) -> str:
     return f"{STATE_KEY}:{hashlib.sha256(state.encode('ascii')).hexdigest()[:40]}"
 
 
-async def _save_state(state: str, admin_id: uuid.UUID) -> None:
+async def _save_state(state: str, admin_id: uuid.UUID, mode: str = "connect") -> None:
     # The security Redis (noeviction in prod): the state guards a callback that carries
     # no bearer token, so it must not share the evicting main Redis.
     from src.redis_client import get_security_redis
 
-    value = json.dumps({"admin_id": str(admin_id),
+    value = json.dumps({"admin_id": str(admin_id), "mode": mode,
                         "exp": int(time.time()) + STATE_TTL_SECONDS})
     await get_security_redis().set(_state_key(state), value, ex=STATE_TTL_SECONDS)
 
 
-async def _take_state(state: str) -> uuid.UUID | None:
-    """The admin id the state was issued to, consuming it (single use). None when the
-    state is unknown, already used or older than STATE_TTL_SECONDS."""
+async def _take_state(state: str) -> tuple[uuid.UUID, str] | None:
+    """``(admin id, mode)`` the state was issued with, consuming it (single use); mode
+    is "connect" or "reconnect". None when the state is unknown, already used or
+    older than STATE_TTL_SECONDS."""
     from src.redis_client import get_security_redis
 
     try:
@@ -116,7 +120,8 @@ async def _take_state(state: str) -> uuid.UUID | None:
         data = json.loads(raw)
         if int(data["exp"]) < int(time.time()):
             return None
-        return uuid.UUID(str(data["admin_id"]))
+        mode = "reconnect" if data.get("mode") == "reconnect" else "connect"
+        return uuid.UUID(str(data["admin_id"])), mode
     except (ValueError, KeyError, TypeError):
         return None
 
@@ -147,6 +152,11 @@ def _status_out(conn: AdPlatformConnection | None) -> dict:
         "connected_at": conn.connected_at.isoformat() if conn.connected_at else None,
         "last_sync_at": conn.last_sync_at.isoformat() if conn.last_sync_at else None,
         "last_error": conn.last_error,
+        # Edits (budget, spend cap, pause) need Reddit's adsedit scope; a connection
+        # made before edits existed has only adsread and must be reconnected once.
+        "can_edit": conn.status == "connected" and reddit.can_edit(conn.granted_scope),
+        "edit_scope_missing": conn.status == "connected"
+        and not reddit.can_edit(conn.granted_scope),
     }
     try:
         out["account_id"] = unseal(conn.account_id_enc) or None
@@ -249,13 +259,16 @@ async def reddit_callback(
     connect) is the guard. Always answers a redirect to /admin-dashboard."""
     if not _STATE_RE.match(state or ""):
         return _back("error", "state")
-    admin_id = await _take_state(state)
-    if admin_id is None:
+    taken = await _take_state(state)
+    if taken is None:
         return _back("error", "state")
+    admin_id, mode = taken
     admin = await db.get(Entity, admin_id)
     if admin is None or not admin.is_active or not admin.is_admin:
         return _back("error", "not_admin")
     conn = await get_connection(db, REDDIT)
+    if mode == "reconnect":
+        return await _finish_reconnect(db, conn, admin_id, code, error)
     if conn is None or conn.status != "pending" or conn.connected_by != admin_id:
         return _back("error", "not_started")
     if error:
@@ -298,6 +311,7 @@ async def reddit_callback(
         return _back("error", "token_exchange")
 
     conn.refresh_token_enc = seal(refresh)
+    conn.granted_scope = _granted(tokens)
     conn.last_error = None
     if len(accounts) == 1:
         conn.account_id_enc = seal(accounts[0]["id"])
@@ -316,6 +330,120 @@ async def reddit_callback(
     logger.info("Reddit Ads connected from the dashboard (%d ad accounts found).",
                 len(accounts))
     return _back("connected")
+
+
+def _granted(tokens: dict) -> str:
+    """The scopes Reddit says it granted, normalized; the scopes the consent asked for
+    when Reddit's answer names none."""
+    return reddit.normalize_scope(tokens.get("scope")) or reddit.normalize_scope(
+        reddit.SCOPE)
+
+
+async def _finish_reconnect(db: AsyncSession, conn: AdPlatformConnection | None,
+                            admin_id: uuid.UUID, code: str | None,
+                            error: str | None) -> RedirectResponse:
+    """The callback for "Reconnect to allow edits": same app, same ad account, a new
+    refresh token with the scopes the consent now asks for (adsread adsedit). The live
+    connection keeps working until the new token is in hand; nothing changes when the
+    consent fails or comes back for a login that cannot see the chosen ad account."""
+    if conn is None or conn.status != "connected":
+        return _back("error", "not_started")
+    if error:
+        return _back("error", "denied")
+    code = (code or "").strip().removesuffix("#_")
+    if not code:
+        return _back("error", "no_code")
+    try:
+        client_id, client_secret = unseal(conn.client_id_enc), unseal(conn.client_secret_enc)
+        account_id = unseal(conn.account_id_enc)
+        old_refresh = unseal(conn.refresh_token_enc)
+    except ConnectionCryptoError:
+        return _back("error", "crypto")
+    try:
+        async with _client() as client:
+            tokens = await reddit.exchange_code(client, client_id, client_secret, code,
+                                                settings.reddit_ads_redirect_uri)
+            refresh = tokens.get("refresh_token")
+            access = tokens.get("access_token")
+            if not isinstance(refresh, str) or not refresh:
+                return _back("error", "no_refresh_token")
+            # Fail closed: the new token must itself read the connected ad account.
+            # No access token, an error, or another account: drop the NEW token and
+            # keep the working one.
+            readable = isinstance(access, str) and bool(access) and \
+                await reddit.can_read_account(client, access, account_id)
+            if not readable:
+                await reddit.revoke(client, client_id, client_secret, refresh)
+                await log_action(db, action="admin.ad_spend.reddit.reconnect_refused",
+                                 entity_id=admin_id, resource_type="ad_platform_connection",
+                                 details={"platform": REDDIT, "reason": "other_account"})
+                await db.commit()
+                return _back("error", "other_account")
+    except (httpx.HTTPError, reddit.RedditAdsError) as exc:
+        reason = str(exc) if isinstance(exc, reddit.RedditAdsError) else type(exc).__name__
+        logger.warning("Reddit Ads reconnect: token exchange failed: %s", reason)
+        return _back("error", "token_exchange")
+    # Store and commit the new token first; only then let go of the old one.
+    before = conn.granted_scope
+    try:
+        conn.refresh_token_enc = seal(refresh)
+    except ConnectionCryptoError:
+        async with _client() as client:
+            await reddit.revoke(client, client_id, client_secret, refresh)
+        return _back("error", "crypto")
+    conn.granted_scope = _granted(tokens)
+    conn.last_error = None
+    await log_action(db, action="admin.ad_spend.reddit.reconnected", entity_id=admin_id,
+                     resource_type="ad_platform_connection",
+                     details={"platform": REDDIT, "scope_before": before,
+                              "scope_after": conn.granted_scope})
+    await db.commit()
+    logger.info("Reddit Ads reconnected from the dashboard (scope: %s).",
+                conn.granted_scope)
+    if old_refresh and old_refresh != refresh:
+        try:
+            async with _client() as client:
+                await reddit.revoke(client, client_id, client_secret, old_refresh)
+        except (httpx.HTTPError, reddit.RedditAdsError) as exc:
+            logger.info("Reddit Ads reconnect: revoking the old token failed (%s).",
+                        type(exc).__name__)
+    return _back("reconnected" if reddit.can_edit(conn.granted_scope) else "read_only")
+
+
+@router.post("/ad-spend/reddit/reconnect", dependencies=[Depends(rate_limit_writes)])
+async def reddit_reconnect(
+    current_entity: Entity = Depends(require_admin_session),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Start "Reconnect to allow edits": a new Reddit consent with the saved app id
+    and secret, asking for adsread and adsedit. The connection keeps syncing until the
+    admin selects Allow; then its token is replaced and its ad account kept. Dashboard
+    sign-in only (no API key)."""
+    conn = await get_connection(db, REDDIT)
+    if conn is None or conn.status != "connected":
+        raise HTTPException(status_code=409, detail="Connect Reddit Ads first.")
+    try:
+        client_id = unseal(conn.client_id_enc)
+    except ConnectionCryptoError:
+        raise HTTPException(status_code=409, detail="The saved app details do not "
+                            "decrypt. Disconnect and connect again.")
+    state = secrets.token_urlsafe(32)
+    try:
+        await _save_state(state, current_entity.id, mode="reconnect")
+    except Exception:
+        logger.warning("Reddit Ads reconnect: could not store the OAuth state in Redis.")
+        raise HTTPException(status_code=503, detail="Could not start the reconnect; "
+                            "try again in a minute.")
+    await log_action(db, action="admin.ad_spend.reddit.reconnect_started",
+                     entity_id=current_entity.id, resource_type="ad_platform_connection",
+                     details={"platform": REDDIT})
+    await db.flush()
+    url = reddit.AUTHORIZE_URL + "?" + urlencode({
+        "client_id": client_id, "response_type": "code", "state": state,
+        "redirect_uri": settings.reddit_ads_redirect_uri, "duration": "permanent",
+        "scope": reddit.SCOPE,
+    })
+    return {"authorize_url": url, "expires_in": STATE_TTL_SECONDS}
 
 
 async def _lookup_account_name(conn: AdPlatformConnection, account_id: str) -> str:
