@@ -120,7 +120,7 @@ export default function RebrandLogin() {
           Sign in to <span className="gradient-text">AgentAvow</span>
         </h1>
         {reauth
-          ? <p className="mt-3 text-[14px] rounded-xl bg-warning/10 border border-warning/30 px-3.5 py-2.5" role="status">{reauthLine(reauthAs)}</p>
+          ? <p className="mt-3 text-[14px] rounded-xl bg-primary/10 border border-primary/30 px-3.5 py-2.5" role="status">{reauthLine(reauthAs)}</p>
           : <p className="mt-2 text-text-muted text-[14px]">To watch tools and get change alerts. Checking is always free and anonymous.</p>}
       </div>
 
