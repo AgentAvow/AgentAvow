@@ -98,12 +98,37 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     # docs give (helm.sh/docs/intro/install).
     ("cli.stripe.com", "/install.sh"),                    # Stripe CLI
     ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),  # Helm 3
+    # Round 6 (2026-12-11), top Do-not-connect packages: a vendor's own CLI installer
+    # on its own domain, each the exact URL the vendor's install docs give (owner's
+    # product call: Review, not Do not connect). All exact paths.
+    # posthog.com/docs/cli: `curl -fsSL https://posthog.com/install.sh | sh` (hog).
+    ("posthog.com", "/install.sh"),                       # PostHog hog CLI
+    # github.com/hostinger/api-cli README (links developers.hostinger.com).
+    ("github.com", "/hostinger/api-cli/releases/latest/download/install.sh"),  # Hostinger
+    # docs.claude-mem.ai/openclaw-integration. Lapse risk: cmem.ai is a single-project
+    # domain; if it lapses, whoever registers it serves this path. Re-check it, and
+    # omp.sh below, whenever this list is reviewed; drop the entry if it changes hands.
+    ("install.cmem.ai", "/openclaw.sh"),                  # claude-mem OpenClaw plugin
+    # docs.pi.dev/latest/quickstart (pi.dev redirects there).
+    ("pi.dev", "/install.sh"),                            # Pi coding agent
+    # github.com/can1357/oh-my-pi README; omp.sh is the repo's own site. Lapse risk:
+    # a single-project domain, like cmem.ai above.
+    ("omp.sh", "/install"),                               # oh-my-pi (omp)
+    # docs.sentry.io/ai/sentry-cli redirects (308) to cli.sentry.dev, which gives
+    # `curl https://cli.sentry.dev/install -fsS | bash`.
+    ("cli.sentry.dev", "/install"),                       # Sentry CLI (`sentry`)
 )
 
 # Entries matched as the whole path, not a prefix.
 _EXACT_PATHS = frozenset({
     ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),
     ("cli.stripe.com", "/install.sh"),
+    ("posthog.com", "/install.sh"),
+    ("github.com", "/hostinger/api-cli/releases/latest/download/install.sh"),
+    ("install.cmem.ai", "/openclaw.sh"),
+    ("pi.dev", "/install.sh"),
+    ("omp.sh", "/install"),
+    ("cli.sentry.dev", "/install"),
 })
 
 # The fetch in a match: curl / wget, or a PowerShell web request (the rule's PowerShell
