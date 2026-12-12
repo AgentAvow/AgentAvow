@@ -196,6 +196,27 @@ function googlePage(): Record<string, string> {
   return { page_location: pageLocation(), page_referrer: pageReferrer(), page_title: PAGE_TITLE }
 }
 
+/**
+ * Every Google call goes through here. Checked against gtag.js in Chrome (12-11): the page
+ * fields in a call's own params don't reach every hit. The config hit (en=gtag.config, sent
+ * to rmkt/collect, viewthroughconversion and ccm/collect) takes url/dl from location.href
+ * unless page_location is set globally, and every hit takes tiba (and the config hit's ccm
+ * dt) from document.title whatever page_title says. So the trimmed fields are set globally
+ * first, and document.title reads PAGE_TITLE while gtag handles the calls. gtag.js reads it
+ * synchronously (the script has loaded before any call, so each push is handled at once)
+ * and the real title is back in the same task, so the tab never shows the swap.
+ */
+function withGooglePage(send: () => void): void {
+  const title = document.title
+  try {
+    document.title = PAGE_TITLE
+    gtag('set', googlePage())
+    send()
+  } finally {
+    document.title = title
+  }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function gtag(..._args: unknown[]): void {
   // gtag.js reads Arguments objects, not arrays, so push `arguments` as Google's snippet does.
@@ -246,7 +267,7 @@ function redditPageVisit(): void {
 
 function googlePageVisit(): void {
   if (googleReady && onPublicPage()) {
-    gtag('event', 'page_view', { send_to: GOOGLE_ADS_ID, ...googlePage() })
+    withGooglePage(() => gtag('event', 'page_view', { send_to: GOOGLE_ADS_ID, ...googlePage() }))
   }
 }
 
@@ -273,12 +294,15 @@ function startGoogle(): void {
   addScript(`${GOOGLE_SRC}?id=${encodeURIComponent(GOOGLE_ADS_ID)}`, () => {
     googleReady = true
     if (!onPublicPage()) return
-    gtag('js', new Date())
-    // Page views are sent by hand, with the address trimmed (pageLocation).
-    gtag('config', GOOGLE_ADS_ID, {
-      send_page_view: false,
-      allow_enhanced_conversions: false,
-      ...googlePage(),
+    // Page views are sent by hand, with the address trimmed (pageLocation). The config call
+    // sends a hit of its own, so it too runs inside withGooglePage.
+    withGooglePage(() => {
+      gtag('js', new Date())
+      gtag('config', GOOGLE_ADS_ID, {
+        send_page_view: false,
+        allow_enhanced_conversions: false,
+        ...googlePage(),
+      })
     })
     googlePageVisit()
   })
@@ -320,11 +344,11 @@ export function trackAdConversion(action: AdAction): void {
       any = true
     }
     if (googleReady && GOOGLE_LABELS[action]) {
-      gtag('event', 'conversion', {
+      withGooglePage(() => gtag('event', 'conversion', {
         send_to: `${GOOGLE_ADS_ID}/${GOOGLE_LABELS[action]}`,
         transaction_id: id,
         ...googlePage(),
-      })
+      }))
       any = true
     }
     if (any) sent.add(action)
