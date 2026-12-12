@@ -40,7 +40,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCANNER_VERSION = "1.1.0"  # 1.1.0: skill-script highs (script_danger), 2026-12-11
+SCANNER_VERSION = "1.0.0"
 SCORING_RULES_VERSION = "scoring-v1"
 
 _SCANNER_DIR = Path(__file__).resolve().parent
