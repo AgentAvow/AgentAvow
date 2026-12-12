@@ -25,6 +25,19 @@ async def _enable_sso():
     settings.sso_enabled = original
 
 
+@pytest.fixture(autouse=True)
+def _encryption_key(monkeypatch):
+    """The OIDC client secret is stored encrypted; give the server a key."""
+    from cryptography.fernet import Fernet
+
+    from src import encryption
+
+    monkeypatch.setattr(settings, "webhook_encryption_key", Fernet.generate_key().decode())
+    monkeypatch.setattr(encryption, "_fernet", None)
+    yield
+    encryption._fernet = None  # do not leak the test key
+
+
 @pytest_asyncio.fixture
 async def client(db):
     async def override_get_db():

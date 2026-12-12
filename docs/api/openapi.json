@@ -15720,6 +15720,20 @@
         "title": "SetOperatorRequest",
         "type": "object"
       },
+      "SetOrgTierRequest": {
+        "properties": {
+          "tier": {
+            "pattern": "^(free|pro|enterprise)$",
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tier"
+        ],
+        "title": "SetOrgTierRequest",
+        "type": "object"
+      },
       "SetPathRequest": {
         "properties": {
           "path": {
@@ -18480,6 +18494,7 @@
                 "type": "null"
               }
             ],
+            "description": "Not accepted here: an admin changes the plan with PUT /api/v1/organizations/{org_id}/tier.",
             "title": "Tier"
           }
         },
@@ -56702,6 +56717,83 @@
           }
         ],
         "summary": "Org Stats",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/organizations/{org_id}/tier": {
+      "put": {
+        "description": "Change an organization's plan (free, pro, enterprise). Platform admins only,\nsigned in on the dashboard: org owners cannot set their own plan.",
+        "operationId": "set_organization_tier_api_v1_organizations__org_id__tier_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOrgTierRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Organization Tier Api V1 Organizations  Org Id  Tier Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Organization Tier",
         "tags": [
           "organizations"
         ]

@@ -15,7 +15,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from src.api.deps import OrgCaller, get_org_caller, get_session_entity
+from src.api.deps import (
+    OrgCaller,
+    get_org_caller,
+    get_session_entity,
+    require_admin_session,
+)
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.audit import log_action
 from src.database import get_db
@@ -46,7 +51,13 @@ class UpdateOrgRequest(BaseModel):
     display_name: str | None = Field(None, min_length=1, max_length=200)
     description: str | None = Field(None, max_length=2000)
     settings: dict | None = None
-    tier: str | None = Field(None, pattern="^(free|pro|enterprise)$")
+    # Refused here (422): the plan is changed by platform admins only, with
+    # PUT /organizations/{org_id}/tier. Kept in the schema so the error is clear.
+    tier: str | None = Field(
+        None, pattern="^(free|pro|enterprise)$",
+        description="Not accepted here: an admin changes the plan with "
+                    "PUT /api/v1/organizations/{org_id}/tier.",
+    )
 
     @field_validator("settings")
     @classmethod
@@ -61,6 +72,16 @@ class UpdateOrgRequest(BaseModel):
         if len(v) > 50:
             raise ValueError("settings must have at most 50 keys")
         return v
+
+
+class SetOrgTierRequest(BaseModel):
+    tier: str = Field(..., pattern="^(free|pro|enterprise)$")
+
+
+TIER_ADMIN_ONLY = (
+    "An organization's plan (tier) is changed by AgentAvow staff only, "
+    "not with this request."
+)
 
 
 class AddMemberRequest(BaseModel):
@@ -210,6 +231,8 @@ async def update_organization(
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    if body.tier is not None:
+        raise HTTPException(status_code=422, detail=TIER_ADMIN_ONLY)
     if body.display_name is not None:
         org.display_name = body.display_name
     if body.description is not None:
@@ -225,8 +248,6 @@ async def update_organization(
         if "sso" in (org.settings or {}):
             new_settings["sso"] = org.settings["sso"]
         org.settings = new_settings
-    if body.tier is not None:
-        org.tier = body.tier
     await db.flush()
     await db.refresh(org)
     count_q = (
@@ -241,6 +262,34 @@ async def update_organization(
         "created_by": str(org.created_by), "created_at": org.created_at.isoformat(),
         "member_count": member_count,
     }
+
+
+@router.put("/{org_id}/tier")
+async def set_organization_tier(
+    org_id: uuid.UUID,
+    body: SetOrgTierRequest,
+    admin: Entity = Depends(require_admin_session),
+    db: AsyncSession = Depends(get_db),
+    _: None = Depends(rate_limit_writes),
+) -> dict:
+    """Change an organization's plan (free, pro, enterprise). Platform admins only,
+    signed in on the dashboard: org owners cannot set their own plan."""
+    org = await db.get(Organization, org_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    previous = org.tier
+    org.tier = body.tier
+    await db.flush()
+    await db.refresh(org)
+    await log_action(
+        db,
+        action="org.tier_change",
+        entity_id=admin.id,
+        resource_type="organization",
+        resource_id=org.id,
+        details={"from": previous, "to": org.tier},
+    )
+    return {"id": str(org.id), "name": org.name, "tier": org.tier}
 
 
 
