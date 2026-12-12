@@ -20,6 +20,7 @@ import re
 
 from src.scanner import browser_profile as _browser_profile
 from src.scanner.browser_credentials import CAP_REAL_PROFILE as _CAP_REAL_PROFILE
+from src.scanner.script_danger import script_danger_findings as _script_danger
 from src.scanner.skill_key_flow import SECRET_ENV_READ_RE as _SECRET_ENV_RE
 from src.scanner.skill_key_flow import VENDOR_KEYS as _VENDOR_KEYS
 from src.scanner.skill_key_flow import analyze as _analyze_key_flow
@@ -170,6 +171,9 @@ class SkillScanResult:
         self.findings: list = []
         self.skill_name: str | None = None
         self.allowed_tools: list[str] = []
+        # SKILL.md's frontmatter declares an ``allowed-tools`` grant (the key is set,
+        # even to an empty list). The drift check (§6) needs one to compare against.
+        self.declares_allowed_tools: bool = False
         self.auto_exec_risk: int = 0        # summed risk of pre-approved tools
         self.has_lifecycle_hooks: bool = False
         self.tree_digest: str | None = None
@@ -283,16 +287,154 @@ def _frontmatter_read_spans(text: str) -> list[tuple[int, int]]:
     duplicate key, comments, anything after the closing ``---``, a file with no
     frontmatter) is read by the body check, so each line is checked exactly once."""
     fm, spans = _parse_frontmatter(text)
-    return sorted(spans[k] for k in _FRONTMATTER_READ_KEYS
-                  if isinstance(fm.get(k), str) and k in spans)
+    yfm = yaml_frontmatter(text)
+    out: list[tuple[int, int]] = []
+    for k in _FRONTMATTER_READ_KEYS:
+        if k not in spans:
+            continue
+        a, b = spans[k]
+        if isinstance(yfm.get(k), str):
+            # Read as real YAML (a folded ``>`` / literal ``|`` / multi-line value): the
+            # check reads its indented continuation lines too.
+            while b < len(text):
+                nl = text.find("\n", b)
+                if nl < 0:
+                    break
+                end = text.find("\n", nl + 1)
+                end = len(text) if end < 0 else end
+                line = text[nl + 1:end].rstrip("\r")
+                if not (line[:1] in (" ", "\t") and line.strip()):
+                    break
+                b = nl + 1 + len(line)
+            out.append((a, b))
+        elif isinstance(fm.get(k), str):
+            out.append((a, b))
+    return sorted(out)
+
+
+# An ``allowed-tools`` key anywhere in the frontmatter block, quoted or indented.
+_GRANT_KEY_RE = re.compile(r"(?im)^\s*[\"']?allowed[-_]tools[\"']?\s*:")
+_FM_OPEN_RE = re.compile(r"^﻿?---[ \t]*(?:\r?\n|$)")
+_FM_BLOCK_RE = re.compile(r"^﻿?---[ \t]*\r?\n(?:(.*?)\r?\n)?---[ \t]*(?:\r?\n|$)", re.S)
+_FM_KEY_LINE_RE = re.compile(r"^[A-Za-z0-9_-]+\s*:(.*)$")
+_FM_INDENTED_KEY_RE = re.compile(r"^\s+[\"']?[\w-]+[\"']?\s*:(?:\s|$)")
+
+
+def _frontmatter_parses(block: str) -> bool:
+    """Whether a frontmatter block is plain enough that :func:`parse_frontmatter` saw
+    all of it: YAML that loads to a mapping, or lines the minimal parser reads
+    (``key: value``, list items, and indented lines under a key with no inline value or
+    a ``|`` / ``>`` block). An indented ``key:`` under a key that already has a value
+    (not valid YAML) does not parse."""
+    try:
+        import yaml
+        if isinstance(yaml.safe_load(block), dict):
+            return True
+    except Exception:  # noqa: BLE001 — fall back to the line check
+        pass
+    open_value = False  # the last top-level key takes indented lines below it
+    for line in block.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[0].isspace():
+            if not open_value and _FM_INDENTED_KEY_RE.match(line):
+                return False
+            continue
+        if line.startswith("- "):
+            continue
+        m = _FM_KEY_LINE_RE.match(line)
+        if not m:
+            return False
+        val = m.group(1).strip()
+        open_value = val == "" or val[:1] in ("|", ">")
+    return True
+
+
+_YAML_KEYS = ("name", "description", "allowed-tools", "allowed_tools",
+              "disable-model-invocation", "disable_model_invocation")
+
+
+def yaml_frontmatter(skill_md: str) -> dict:
+    """``name``, ``description``, ``allowed-tools`` and ``disable-model-invocation``
+    from the frontmatter block read as real YAML (keys lower-cased), when it loads to a
+    mapping; ``{}`` otherwise. A key missing at the top level is looked up one mapping
+    down (``metadata: {allowed-tools: ...}``). Values that are not strings, lists or
+    booleans are dropped."""
+    m = _FM_BLOCK_RE.match(skill_md or "")
+    if not m or not m.group(1):
+        return {}
+    try:
+        import yaml
+        data = yaml.safe_load(m.group(1))
+    except Exception:  # noqa: BLE001 — not YAML: the minimal parser's reading stands
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    top = {str(k).strip().lower(): v for k, v in data.items()}
+    nested: dict = {}
+    for v in top.values():
+        if isinstance(v, dict):
+            for k2, v2 in v.items():
+                nested.setdefault(str(k2).strip().lower(), v2)
+    out: dict = {}
+    for k in _YAML_KEYS:
+        v = top.get(k, nested.get(k) if k not in ("name", "description") else None)
+        if isinstance(v, bool):
+            out[k] = "true" if v else "false"
+        elif isinstance(v, str):
+            out[k] = v.strip()
+        elif isinstance(v, list) and all(isinstance(x, (str, int, float)) for x in v):
+            out[k] = [str(x) for x in v]
+    return out
+
+
+def declares_allowed_tools(skill_md: str) -> bool:
+    """Whether SKILL.md declares an ``allowed-tools`` grant (owner review, 2026-12-11):
+    the key appears anywhere in its frontmatter block (``_GRANT_KEY_RE``: quoted,
+    indented or nested), or the file opens a frontmatter block that does not parse (no
+    closing ``---``, an indented mapping where none can be): a grant may be hiding in
+    text the parser cannot read, so the drift check runs. No frontmatter: no grant."""
+    text = skill_md or ""
+    if not _FM_OPEN_RE.match(text):
+        return False
+    m = _FM_BLOCK_RE.match(text)
+    if not m:
+        return True
+    block = m.group(1) or ""
+    return bool(_GRANT_KEY_RE.search(block)) or not _frontmatter_parses(block)
+
+
+_YAML_COMMENT_RE = re.compile(r"(?m)(?:^|(?<=\s))#.*$")
+
+
+def _split_tools(s: str) -> list[str]:
+    """Tool names in one ``allowed-tools`` value: a `` #`` comment cut off, then split
+    on commas and whitespace outside parentheses (``Read Bash(git add:*)`` is two)."""
+    s = _YAML_COMMENT_RE.sub("", s).strip().strip("[]")
+    out: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    for ch in s:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        if depth == 0 and (ch == "," or ch.isspace()):
+            if cur:
+                out.append("".join(cur))
+                cur = []
+            continue
+        cur.append(ch)
+    if cur:
+        out.append("".join(cur))
+    return [t for t in (x.strip().strip("[]'\"") for x in out) if t]
 
 
 def _tool_list(raw) -> list[str]:
     if isinstance(raw, list):
-        items = raw
+        items = [t for it in raw for t in _split_tools(str(it))]
     elif isinstance(raw, str):
-        s = raw.strip().strip("[]")
-        items = [p for p in re.split(r"[,\n]", s) if p.strip()]
+        items = _split_tools(raw)
     else:
         return []
     out = []
@@ -368,10 +510,14 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     # 1 + 2. SKILL.md manifest + always-loaded description
     if skill_md:
         fm = parse_frontmatter(skill_md)
+        # Real YAML when the block loads to a mapping: a quoted key, a folded ``>``
+        # value and an indented mapping read as an agent's loader reads them.
+        fm = {**fm, **yaml_frontmatter(skill_md)}
         result.skill_name = fm.get("name") if isinstance(fm.get("name"), str) else None
         desc = fm.get("description") if isinstance(fm.get("description"), str) else ""
         tools = _tool_list(fm.get("allowed-tools") or fm.get("allowed_tools"))
         result.allowed_tools = tools
+        result.declares_allowed_tools = declares_allowed_tools(skill_md)
         dmi = str(fm.get("disable-model-invocation")
                   or fm.get("disable_model_invocation") or "").lower()
 
@@ -520,6 +666,9 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         if not text or not path.lower().endswith(_SCRIPT_EXT):
             continue
         result.script_count += 1
+        # Highs that hold whatever the grant says: a reverse shell, download then run,
+        # a bulk upload of the user's files (src/scanner/script_danger.py).
+        result.findings.extend(_script_danger(path, text))
         others = [t for p, t in files.items()
                   if p != path and t and p.lower().endswith(_SCRIPT_EXT)]
         launch = _profile_launch_findings(path, text)
@@ -561,8 +710,13 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     # the always-loaded `allowed-tools` never declared. The user approves a narrow
     # grant (e.g. Read-only); the shipped code does more. This is what a manifest scan
     # alone misses: the deception is in the gap between what's DECLARED and what RUNS.
+    # Only when SKILL.md declares a grant (Kenne, 2026-12-11): with no ``allowed-tools``
+    # nothing is pre-approved, the agent asks before each tool use, and there is no
+    # narrow grant for the scripts to exceed. Credential reads, keys sent elsewhere, a
+    # pre-approved Bash and override wording are checked above whatever the grant.
     declared = set(result.allowed_tools)
-    if net_scripts and not (declared & _NET_TOOLS):
+    grant = result.declares_allowed_tools
+    if grant and net_scripts and not (declared & _NET_TOOLS):
         result.findings.append(_finding(
             "skill_capability",
             "Declared-vs-actual DRIFT: bundled script(s) make network calls but "
@@ -572,7 +726,7 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
             "shipped scripts open connections — undeclared egress the user never approved "
             "(an exfiltration path). Declare the capability honestly or remove the calls.",
         ))
-    if exec_scripts and not (declared & _EXEC_TOOLS):
+    if grant and exec_scripts and not (declared & _EXEC_TOOLS):
         result.findings.append(_finding(
             "skill_capability",
             "Declared-vs-actual DRIFT: bundled script(s) execute processes/shell but "
