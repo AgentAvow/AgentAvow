@@ -165,7 +165,7 @@ export default function RebrandCodex() {
       <div className={`relative z-[2] pt-[26px] pb-[30px] ${DIVIDER_CLASS}`}>
         <div className="max-w-[1080px] mx-auto px-6">
           <p className="text-[12.5px] text-text-muted max-w-[70ch] leading-normal">
-            <b>What this page measures:</b> page views and clicks on the copy, email, share and add buttons, with the campaign tag from your link and a random ID stored in your browser. No ad pixel loads here. Details are in our privacy policy.
+            <b>What this page measures:</b> page views and clicks on the copy, email, share and add buttons, with the campaign tag from your link and a random ID stored in your browser. This page also loads Reddit&apos;s and Google&apos;s ad tags, which tell them about the visit and about a check, a copy of the install command or an Add to ChatGPT click, so we can measure our ads and show them again to visitors. They stay off if your browser sends Global Privacy Control or Do Not Track. Details are in our privacy policy.
           </p>
           <div className="flex gap-4 mt-2.5 text-[13px]">
             <a href={rp('/rebrand/legal/privacy')} className="text-text-muted hover:text-text">Privacy</a>

@@ -20,6 +20,14 @@ BEACON_HOST = "https://cloudflareinsights.com"
 # list may drop it too: that page has no in-app link to a check page, and if one were
 # followed, cutting the pixel off there is what we'd want.
 META_EVENTS_HOST = "https://www.facebook.com"
+# Allowed on the public pages, for the Reddit and Google ad tags (tests/test_ad_pixels.py).
+# The block list drops them too: the tags send nothing from a check page anyway.
+AD_CONNECT_HOSTS = {
+    "https://alb.reddit.com", "https://www.googletagmanager.com",
+    "https://www.googleadservices.com", "https://www.google.com",
+    "https://googleads.g.doubleclick.net", "https://ad.doubleclick.net",
+    "https://pagead2.googlesyndication.com",
+}
 
 
 def _csp_headers() -> list[str]:
@@ -64,7 +72,7 @@ def test_block_list_drops_only_cloudflare():
     for csp in headers:
         allowed = _directive(csp, "connect-src")
         assert BEACON_HOST in allowed
-        extra = allowed - {BEACON_HOST, META_EVENTS_HOST} - blocking
+        extra = allowed - {BEACON_HOST, META_EVENTS_HOST} - AD_CONNECT_HOSTS - blocking
         assert not extra, extra
 
 
