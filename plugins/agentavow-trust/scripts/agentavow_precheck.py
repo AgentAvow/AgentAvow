@@ -96,7 +96,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.68"
+__version__ = "0.1.69"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -2000,12 +2000,30 @@ def _why(r: dict) -> str:
     return f" — {why}" if why else ""
 
 
+def _compact_count(n: int) -> str:
+    """609815 -> '609.8k', as the hosted connector writes counts."""
+    for div, suf in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "k")):
+        if n >= div:
+            return f"{n / div:.1f}".rstrip("0").rstrip(".") + suf
+    return str(n)
+
+
+def _adoption_count(a: dict) -> str:
+    """' (609.8k downloads/wk)' from an adoption record's real count, or ""."""
+    count, unit = a.get("count"), a.get("unit")
+    if (isinstance(count, int) and not isinstance(count, bool) and count > 0
+            and isinstance(unit, str) and _ADOPTION_UNIT.fullmatch(unit)):
+        return f" ({_compact_count(count)} {unit})"
+    return ""
+
+
 def adoption_text(r: object) -> str:
     """The adoption score beside the trust score (the two always travel together):
-    'adoption 59/100'; 'adoption: new' when AgentAvow has no established public data
-    yet; 'adoption n/a (hosted server)' for a remote MCP server, which has no downloads
-    or stars to count. "" when it is not known (AgentAvow did not answer, or a grade
-    cached before 0.1.66). Never an input to the answer."""
+    'adoption 44/100 (609.8k downloads/wk)' with the real count behind it when there is
+    one (since 0.1.69), 'adoption 59/100' without; 'adoption: new' only when AgentAvow
+    has no public count for it yet; 'adoption n/a (hosted server)' for a remote MCP
+    server, which has no downloads or stars to count. "" when it is not known (AgentAvow
+    did not answer, or a grade cached before 0.1.66). Never an input to the answer."""
     if not isinstance(r, dict):
         return ""
     a = r.get("adoption")
@@ -2014,7 +2032,7 @@ def adoption_text(r: object) -> str:
             return "adoption n/a (hosted server)"
         score = a.get("score")
         if isinstance(score, int) and not isinstance(score, bool) and 0 <= score <= 100:
-            return f"adoption {score}/100"
+            return f"adoption {score}/100{_adoption_count(a)}"
         return "adoption: new"
     if r.get("kind") == "mcp":
         return "adoption n/a (hosted server)"
@@ -2742,12 +2760,18 @@ ADOPTION_TIMEOUT = 3  # seconds; best-effort, never holds up a grade
 ADOPTION_MIN_LEFT = 4.0
 _ADOPTION_SURFACES = frozenset({"npm", "pypi", "crates", "docker", "huggingface"})
 _ADOPTION_OFF: list[bool] = []  # set once AgentAvow did not answer: not asked again this run
+# The headline unit as the API words it ("downloads/wk", "dependents", "stars (linked
+# repo)"); anything else is not shown.
+_ADOPTION_UNIT = re.compile(r"[a-z0-9][a-z0-9 /()-]{0,23}")
 
 
 def _adoption(target: dict) -> dict | None:
-    """{"score": 0-100 or None (no established public data)} for a package, from
+    """{"score": 0-100 or None, "count": n, "unit": "downloads/wk"} for a package, from
     AgentAvow's /adoption; None when unknown (another kind of target, no answer, or less
     than ADOPTION_MIN_LEFT seconds left of the caller's budget, :func:`_budget_ends`).
+    The score is kept when the API has a real count behind it (its ``headline``), even
+    on one axis (``insufficient_data``: a CLI with 600k downloads a week and no
+    dependents); it is None ("new") only with no count and no established score.
     Fails open: one timeout or error stops the asking for the rest of this run."""
     registry = target.get("registry")
     if _ADOPTION_OFF or registry not in _ADOPTION_SURFACES or not target.get("pkg"):
@@ -2766,11 +2790,18 @@ def _adoption(target: dict) -> dict | None:
         return None
     if not isinstance(data, dict):
         return None
+    out: dict = {}
+    head = data.get("headline")
+    if isinstance(head, dict):
+        count, unit = head.get("count"), head.get("unit")
+        if (isinstance(count, int) and not isinstance(count, bool) and count > 0
+                and isinstance(unit, str) and _ADOPTION_UNIT.fullmatch(unit)):
+            out = {"count": count, "unit": unit}
     score = data.get("adoption_score_100")
-    if (data.get("insufficient_data") or isinstance(score, bool)
+    if ((data.get("insufficient_data") and not out) or isinstance(score, bool)
             or not isinstance(score, (int, float)) or not 0 <= score <= 100):
         return {"score": None}
-    return {"score": int(round(score))}
+    return {"score": int(round(score)), **out}
 
 
 # ── the watch line ───────────────────────────────────────────────────────────
