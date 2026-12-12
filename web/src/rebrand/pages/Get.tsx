@@ -55,7 +55,7 @@ const GROUPS: { title: string; sub: string; items: Item[] }[] = [
       { name: 'Grok Build', tag: 'Checks by itself', text: "xAI's coding agent runs the Claude Code plugin as it is. It checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that's already connected.", snippet: GROK_PLUGIN_COMMANDS.join('\n'), actions: [{ kind: 'link', label: 'Details ↗', href: GROK_README }] },
       { name: 'Cursor', tag: 'Checks when you ask', text: 'One-click install of the connector. Also listed on cursor.directory.', actions: [{ kind: 'link', label: 'Add to Cursor ↗', href: cursorInstall(MCP) }] },
       { name: 'VS Code', tag: 'Checks when you ask', text: 'One-click install of the connector.', actions: [{ kind: 'vscode' }] },
-      { name: 'Gemini CLI', tag: 'Checks when you ask', text: <>Extension: {code('gemini extensions install https://github.com/AgentAvow/agentavow-gemini')}</>, actions: [{ kind: 'link', label: 'Open ↗', href: 'https://github.com/AgentAvow/agentavow-gemini' }] },
+      { name: 'Gemini CLI', tag: 'Checks by itself', text: "The extension checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that's already connected.", snippet: 'gemini extensions install https://github.com/AgentAvow/agentavow-gemini', actions: [{ kind: 'link', label: 'Details ↗', href: 'https://github.com/AgentAvow/agentavow-gemini' }] },
       { name: 'Any MCP client', text: code(MCP.url), actions: [{ kind: 'link', label: 'Setup →', href: '/rebrand/docs/mcp-connector' }] },
     ],
   },

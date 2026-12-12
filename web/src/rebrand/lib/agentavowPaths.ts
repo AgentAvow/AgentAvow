@@ -79,8 +79,8 @@ export const AGENTAVOW_PATHS: AgentAvowPath[] = [
     links: [{ label: 'Install in VS Code', href: vscodeInstall(AGENTAVOW_MCP), style: 'primary' }],
   },
   {
-    key: 'gemini', label: 'Gemini CLI', tag: 'Checks when you ask',
-    text: 'Install the extension.',
+    key: 'gemini', label: 'Gemini CLI', tag: 'Checks by itself',
+    text: "The extension checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that's already connected.",
     snippet: 'gemini extensions install https://github.com/AgentAvow/agentavow-gemini',
     links: [{ label: 'Open ↗', href: 'https://github.com/AgentAvow/agentavow-gemini' }],
   },
