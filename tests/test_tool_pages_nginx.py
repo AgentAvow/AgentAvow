@@ -87,6 +87,13 @@ def test_repo_check_location_keeps_its_security_headers() -> None:
     "facebookexternalhit/1.1",
     "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
     "curl/8.4.0",
+    # Search Console's URL Inspection / live test: no "bot" in it (12-11).
+    "Mozilla/5.0 (compatible; Google-InspectionTool/1.0;)",
+    "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 "
+    "(compatible; Google-InspectionTool/1.0;)",
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GoogleOther) "
+    "Chrome/131.0.0.0 Safari/537.36",
 ])
 def test_crawlers_and_unfurlers_count_as_non_browsers(ua: str) -> None:
     assert _docs_spa(ua) == "0"
