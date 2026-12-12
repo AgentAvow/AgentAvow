@@ -824,3 +824,130 @@ def test_private_subjects_never_reach_logs():
 
     assert subject_for_log("482 913 is your AgentAvow sign-in code", True) == "<private subject>"
     assert subject_for_log("AgentAvow monthly", False) == "AgentAvow monthly"
+
+
+# ── re-auth (Settings, Change email): never creates an account ───────────────
+
+
+@pytest.mark.asyncio
+async def test_reauth_link_for_an_address_with_no_account_creates_nothing(client, sent, db):
+    email = f"wrong-{uuid.uuid4().hex[:8]}@example.com"
+    # The same 202 as ever: the flag tells nobody whether an account exists.
+    await _ask(client, email, next="/settings", reauth=True)
+    subject, body = sent.await_args.args[1:3]
+    # It never offers to create an account.
+    assert re.fullmatch(r"\d{3} \d{3} is your AgentAvow sign-in code", subject)
+    assert "Create my account" not in body
+    r = await client.post(VERIFY, json={"token": _token_from(body)})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "That's not the account you were changing."
+    assert await db.scalar(select(Entity).where(Entity.email == email)) is None
+
+
+@pytest.mark.asyncio
+async def test_reauth_code_for_an_address_with_no_account_creates_nothing(client, sent, db):
+    email = f"wrong-{uuid.uuid4().hex[:8]}@example.com"
+    rid = (await _ask(client, email, reauth=True)).json()["request_id"]
+    code = _code_from(sent.await_args.args[2])
+    r = await client.post(CODE, json={"request_id": rid, "code": code})
+    assert r.status_code == 409
+    assert await db.scalar(select(Entity).where(Entity.email == email)) is None
+
+
+@pytest.mark.asyncio
+async def test_reauth_link_signs_in_to_the_existing_account(client, sent, db):
+    ent = await _person(db, f"me-{uuid.uuid4().hex[:8]}@example.com")
+    await _ask(client, ent.email, next="/settings", reauth=True)
+    r = await client.post(VERIFY, json={"token": _token_from(sent.await_args.args[2])})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["new_account"] is False and data["next"] == "/settings"
+    assert decode_token(data["access_token"])["sub"] == str(ent.id)
+
+
+@pytest.mark.asyncio
+async def test_without_reauth_a_new_address_still_creates_its_account(client, sent, db):
+    email = f"first-{uuid.uuid4().hex[:8]}@example.com"
+    await _ask(client, email, reauth=False)
+    r = await client.post(VERIFY, json={"token": _token_from(sent.await_args.args[2])})
+    assert r.status_code == 200 and r.json()["new_account"] is True
+    assert await db.scalar(select(Entity).where(Entity.email == email)) is not None
+
+
+def test_mask_shows_first_letter_and_domain_only():
+    from src.api.email_link_router import mask_email
+
+    # web/src/rebrand/lib/reauth.ts maskEmail masks the same way.
+    assert mask_email("kenne@agentgraph.co") == "k•••@agentgraph.co"
+
+
+PLAIN = "/api/v1/auth/email-link/plain"
+
+
+@pytest.mark.asyncio
+async def test_reauth_answer_and_mail_are_the_same_with_or_without_an_account(
+        client, sent, db):
+    """No enumeration through the flag: the 202 body has the same shape and message,
+    and one sign-in email goes out the same way, account or not."""
+    ent = await _person(db, f"has-{uuid.uuid4().hex[:8]}@example.com")
+    none = f"none-{uuid.uuid4().hex[:8]}@example.com"
+    answers, subjects = [], []
+    for addr in (ent.email, none):
+        r = await _ask(client, addr, reauth=True)
+        body = r.json()
+        answers.append((r.status_code, sorted(body), body["message"]))
+        assert sent.await_args.args[0] == addr
+        assert sent.await_args.kwargs.get("private") is True
+        subjects.append(re.sub(r"\d", "0", sent.await_args.args[1]))
+    assert answers[0] == answers[1]
+    assert subjects[0] == subjects[1] == "000 000 is your AgentAvow sign-in code"
+    assert sent.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_reauth_sends_nothing_to_accounts_that_cant_sign_in(client, sent, db):
+    gone = await _person(db, f"gone-{uuid.uuid4().hex[:8]}@example.com", active=False)
+    bot = await _person(db, f"bot-{uuid.uuid4().hex[:8]}@example.com",
+                        etype=EntityType.AGENT)
+    for addr in (gone.email, bot.email):
+        await _ask(client, addr, reauth=True)
+    sent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reauth_409_uses_the_link_and_code_up(client, sent, db):
+    """The 409 is final for that link: pressing again answers 400 (used), for the link
+    and for its code."""
+    email = f"wrong-{uuid.uuid4().hex[:8]}@example.com"
+    rid = (await _ask(client, email, reauth=True)).json()["request_id"]
+    body = sent.await_args.args[2]
+    tok, code = _token_from(body), _code_from(body)
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 409
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 400
+    assert (await client.post(CODE, json={"request_id": rid, "code": code})).status_code == 400
+    assert await db.scalar(select(Entity).where(Entity.email == email)) is None
+
+
+@pytest.mark.asyncio
+async def test_after_409_a_normal_link_can_be_sent_and_creates_the_account(
+        client, sent, db):
+    email = f"wrong-{uuid.uuid4().hex[:8]}@example.com"
+    await _ask(client, email, next="/settings", reauth=True)
+    tok = _token_from(sent.await_args.args[2])
+    assert (await client.post(VERIFY, json={"token": tok})).status_code == 409
+    r = await client.post(PLAIN, json={"token": tok})
+    assert r.status_code == 202 and set(r.json()) == {"message", "request_id"}
+    to, subject, body = sent.await_args.args[:3]
+    assert to == email and "create your AgentAvow account" in subject
+    r = await client.post(VERIFY, json={"token": _token_from(body)})
+    assert r.status_code == 200 and r.json()["new_account"] is True
+    assert r.json()["next"] == "/settings"
+
+
+@pytest.mark.asyncio
+async def test_plain_link_only_from_a_reauth_link(client, sent):
+    await _ask(client, f"plain-{uuid.uuid4().hex[:8]}@example.com")
+    tok = _token_from(sent.await_args.args[2])
+    assert (await client.post(PLAIN, json={"token": tok})).status_code == 400
+    assert (await client.post(PLAIN, json={"token": "garbage"})).status_code == 400
+    assert sent.await_count == 1
