@@ -61,19 +61,19 @@ export function WhereItWorks() {
         }>
           xAI's coding agent runs the same plugin: your servers at session start, and new servers and packages before they install.
         </Tile>
-        <Tile n={4} tag="Checks when you ask" title="Claude and ChatGPT" act={<AppsButtons />}>
+        <Tile n={4} tag="Checks by itself" title="Gemini CLI" act={
+          <a href="https://github.com/AgentAvow/agentavow-gemini" target="_blank" rel="noopener noreferrer" onClick={track('gemini')} className={BTN_SM_GHOST}>Open ↗</a>
+        }>
+          The extension checks your servers at session start, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that's already connected. Install: <code className="font-mono text-[12px] text-primary-light [overflow-wrap:anywhere]">gemini extensions install https://github.com/AgentAvow/agentavow-gemini</code>
+        </Tile>
+        <Tile n={5} tag="Checks when you ask" title="Claude and ChatGPT" act={<AppsButtons />}>
           Add AgentAvow and ask before you connect anything. Nothing runs by itself in chat.
         </Tile>
-        <Tile n={5} tag="Checks when you ask" title="Cursor and VS Code" act={<>
+        <Tile n={6} tag="Checks when you ask" title="Cursor and VS Code" act={<>
           <a href={cursorInstall({ name: 'agentavow', url: MCP_URL })} target="_blank" rel="noopener noreferrer" onClick={track('cursor')} className={BTN_SM_GHOST}>Add to Cursor ↗</a>
           <a href={vscodeInstall({ name: 'agentavow', url: MCP_URL })} onClick={track('vscode')} className={BTN_SM}>Install in VS Code</a>
         </>}>
           One-click install of the connector; your agent checks when you ask.
-        </Tile>
-        <Tile n={6} tag="Checks when you ask" title="Gemini CLI" act={
-          <a href="https://github.com/AgentAvow/agentavow-gemini" target="_blank" rel="noopener noreferrer" onClick={track('gemini')} className={BTN_SM_GHOST}>Open ↗</a>
-        }>
-          Install the extension: <code className="font-mono text-[12px] text-primary-light [overflow-wrap:anywhere]">gemini extensions install https://github.com/AgentAvow/agentavow-gemini</code>
         </Tile>
         <Tile n={7} tag="Checks in your pipeline" title="CI" act={
           <Link to={rp('/rebrand/get')} className={BTN_SM_GHOST}>Set up CI →</Link>
