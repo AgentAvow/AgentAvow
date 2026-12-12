@@ -19,7 +19,18 @@
 //     that allows these hosts) and the route showing now. Those are the prerendered public
 //     pages (prerender-entry.tsx). Admin, account, login, settings, check result pages and
 //     everything else never load them, and nothing is sent after in-app navigation away,
-//   - the visit didn't come from one of our non-public pages (referrerIsSafe).
+//   - the address holds no query string beyond campaign tags and ad click ids (queryIsSafe):
+//     the Reddit Pixel sends the page address with its query string, and a query can carry
+//     what someone typed (an MCP endpoint, which may hold a token),
+//   - the visit didn't come from one of our non-public pages, or from a public page with
+//     such a query (referrerIsSafe).
+//
+// Once the app shows a page that fails these checks, the tags stop for good on this page
+// load: rdt and gtag become no-ops and Google's own opt-out flag is set (stopAdPixels). The
+// nginx CSP only backstops direct loads; after in-app navigation this file is what protects.
+//
+// Google gets a trimmed address and referrer (no query string except its click ids) and a
+// fixed page title, so a result title like "Is X safe?" never goes out.
 //
 // Nothing is queued: the vendor calls start once the script has loaded, and every event is
 // sent at once from an allowed page, so a check that navigates to its result page can't
@@ -53,14 +64,37 @@ const REDDIT_SRC = 'https://www.redditstatic.com/ads/pixel.js'
 const GOOGLE_SRC = 'https://www.googletagmanager.com/gtag/js'
 const PIXEL_HOSTS = new Set(['agentavow.com'])
 
-/** The public marketing and tool pages: the same list as the prerendered pages
- * (prerender-entry.tsx PAGES; tests/test_ad_pixels.py keeps them equal). */
+/** The public marketing and tool pages: the prerendered pages (prerender-entry.tsx PAGES)
+ * minus /preflight and /browse, whose queries carry what someone typed (?target= an MCP
+ * endpoint, ?q= a search). tests/test_ad_pixels.py holds this list to exactly that. */
 export const AD_PIXEL_PATHS: ReadonlySet<string> = new Set([
   '/', '/faq', '/state-of-agent-security-2026', '/state-of-agent-security-q3-2026',
-  '/research', '/how-it-works', '/check', '/browse', '/index', '/for-developers',
-  '/certified', '/preflight', '/sandbox', '/claude-code', '/codex', '/chatgpt', '/get',
+  '/research', '/how-it-works', '/check', '/index', '/for-developers',
+  '/certified', '/sandbox', '/claude-code', '/codex', '/chatgpt', '/get',
   '/teams', '/mcp-server-security',
 ])
+
+/** The only query keys a page with the tags may have: campaign tags and ad click ids, plus
+ * /claude-code's ?lead= (which example leads, from an ad link), only with its two values. */
+const SAFE_QUERY_KEYS: ReadonlySet<string> = new Set(['gclid', 'gbraid', 'wbraid', 'rdt_cid', 'fbclid'])
+const LEAD_VALUES: ReadonlySet<string> = new Set(['safe', 'dnc'])
+
+/** True when every query key is a campaign tag or an ad click id. */
+export function queryIsSafe(search: string): boolean {
+  try {
+    for (const [key, value] of new URLSearchParams(search)) {
+      if (key.startsWith('utm_') || SAFE_QUERY_KEYS.has(key)) continue
+      if (key === 'lead' && LEAD_VALUES.has(value)) continue
+      return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The title Google gets: fixed, never the page's own. */
+const PAGE_TITLE = 'AgentAvow'
 
 type Rdt = ((...args: unknown[]) => void) & { sendEvent?: (...args: unknown[]) => void; callQueue: unknown[] }
 type AdWindow = Window & { rdt?: Rdt; dataLayer?: unknown[] }
@@ -71,6 +105,7 @@ function rdt(): Rdt | undefined {
 }
 
 let started = false
+let stopped = false
 let redditReady = false
 let googleReady = false
 const sent = new Set<AdAction>()
@@ -104,7 +139,8 @@ function referrerIsSafe(): boolean {
   try {
     if (!document.referrer) return true
     const ref = new URL(document.referrer)
-    return ref.origin !== window.location.origin || isAdPixelPath(ref.pathname)
+    if (ref.origin !== window.location.origin) return true
+    return isAdPixelPath(ref.pathname) && queryIsSafe(ref.search)
   } catch {
     return false
   }
@@ -116,12 +152,15 @@ export function adPixelsAllowed(pathname: string): boolean {
   if (!REDDIT_PIXEL_ID && !GOOGLE_ADS_ID) return false
   if (!PIXEL_HOSTS.has(window.location.hostname) || optedOut()) return false
   const doc = documentPath()
-  return doc !== null && isAdPixelPath(doc) && isAdPixelPath(pathname) && referrerIsSafe()
+  return doc !== null && isAdPixelPath(doc) && isAdPixelPath(pathname) &&
+    queryIsSafe(window.location.search) && referrerIsSafe()
 }
 
-/** Sending is allowed right now: tags started and the page showing is a public one. */
+/** Sending is allowed right now: tags started, not stopped, and the page showing is a
+ * public one with a safe query. */
 function onPublicPage(): boolean {
-  return started && isAdPixelPath(window.location.pathname)
+  return started && !stopped && isAdPixelPath(window.location.pathname) &&
+    queryIsSafe(window.location.search)
 }
 
 /** Google's ad click ids, which its attribution needs. */
@@ -141,13 +180,47 @@ function pageLocation(): string {
   return origin + pathname + (query ? `?${query}` : '')
 }
 
+/** The referrer Google gets: no query string or fragment. */
+function pageReferrer(): string {
+  try {
+    if (!document.referrer) return ''
+    const ref = new URL(document.referrer)
+    return ref.origin + ref.pathname
+  } catch {
+    return ''
+  }
+}
+
+/** The page fields every Google call carries, so gtag never reads them from the page. */
+function googlePage(): Record<string, string> {
+  return { page_location: pageLocation(), page_referrer: pageReferrer(), page_title: PAGE_TITLE }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function gtag(..._args: unknown[]): void {
   // gtag.js reads Arguments objects, not arrays, so push `arguments` as Google's snippet does.
   const w = window as AdWindow
+  if (stopped) return
   w.dataLayer = w.dataLayer || []
   // eslint-disable-next-line prefer-rest-params
   w.dataLayer.push(arguments)
+}
+
+/** For the rest of this page load: no more calls reach either vendor. */
+function stopAdPixels(): void {
+  if (stopped) return
+  stopped = true
+  try {
+    const w = window as unknown as AdWindow & Record<string, unknown>
+    const noop = function () { /* stopped */ }
+    const loaded = w.rdt
+    if (loaded) loaded.sendEvent = noop
+    w.rdt = Object.assign(noop, { sendEvent: noop, callQueue: [] }) as Rdt
+    if (GOOGLE_ADS_ID) w[`ga-disable-${GOOGLE_ADS_ID}`] = true
+    if (w.dataLayer) w.dataLayer.push = () => 0
+  } catch {
+    // Already as stopped as we can make it
+  }
 }
 
 function eventId(): string {
@@ -173,7 +246,7 @@ function redditPageVisit(): void {
 
 function googlePageVisit(): void {
   if (googleReady && onPublicPage()) {
-    gtag('event', 'page_view', { send_to: GOOGLE_ADS_ID, page_location: pageLocation() })
+    gtag('event', 'page_view', { send_to: GOOGLE_ADS_ID, ...googlePage() })
   }
 }
 
@@ -205,7 +278,7 @@ function startGoogle(): void {
     gtag('config', GOOGLE_ADS_ID, {
       send_page_view: false,
       allow_enhanced_conversions: false,
-      page_location: pageLocation(),
+      ...googlePage(),
     })
     googlePageVisit()
   })
@@ -215,12 +288,17 @@ function startGoogle(): void {
  * page and sends a page visit for each public page after that. */
 export function adPixelsOnRoute(pathname: string): void {
   try {
+    if (stopped) return
     if (!started) {
       if (!adPixelsAllowed(pathname)) return
       started = true
       if (REDDIT_PIXEL_ID) startReddit()
       if (GOOGLE_ADS_ID) startGoogle()
       return // the first page visit goes out when each script has loaded
+    }
+    if (!onPublicPage()) {
+      stopAdPixels()
+      return
     }
     redditPageVisit()
     googlePageVisit()
@@ -230,7 +308,7 @@ export function adPixelsOnRoute(pathname: string): void {
 }
 
 /** One of the three counted actions. Sent once per action per page load, only from a public
- * page, with no parameters beyond a random event id. */
+ * page, with no parameters beyond a random event id: never the check input or its answer. */
 export function trackAdConversion(action: AdAction): void {
   try {
     if (!onPublicPage() || sent.has(action)) return
@@ -245,7 +323,7 @@ export function trackAdConversion(action: AdAction): void {
       gtag('event', 'conversion', {
         send_to: `${GOOGLE_ADS_ID}/${GOOGLE_LABELS[action]}`,
         transaction_id: id,
-        page_location: pageLocation(),
+        ...googlePage(),
       })
       any = true
     }

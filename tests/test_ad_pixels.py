@@ -3,7 +3,9 @@
 The tags load from web/src/lib/adPixels.ts. Its IDs come from the build (VITE_*), so an unset
 ID loads nothing. nginx allows the ad hosts only in the CSP of the locations that serve the
 prerendered public pages (location / and /claude-code); app routes (@spa_route) and check
-pages keep them out, so even a bug that loaded a tag there would be refused by the browser.
+pages keep them out. That CSP only backstops a direct load of those pages: a page reached by
+in-app navigation keeps the CSP of the page it started on, so there the loader's own gates
+(public path, safe query, stop on leaving) are what protect, and the tests below pin them.
 """
 from __future__ import annotations
 
@@ -133,21 +135,29 @@ def _ad_paths() -> set[str]:
     return set(re.findall(r"'([^']+)'", m.group(1)))
 
 
-def test_ad_pages_are_the_prerendered_public_pages():
+# Prerendered, but their queries carry what someone typed (?target= an MCP endpoint that may
+# hold a token, ?q= a search), so the tags never load there.
+EXCLUDED_PUBLIC_PAGES = {"/preflight", "/browse"}
+
+
+def test_ad_pages_are_the_prerendered_public_pages_minus_typed_queries():
     m = re.search(r"const PAGES: Record<string, ReactNode> = \{([\s\S]*?)\n\}", PRERENDER_ENTRY)
     assert m
     prerendered = set(re.findall(r"^\s*'([^']+)':", m.group(1), re.M))
-    assert prerendered and _ad_paths() == prerendered
+    assert EXCLUDED_PUBLIC_PAGES <= prerendered
+    assert _ad_paths() == prerendered - EXCLUDED_PUBLIC_PAGES
 
 
 def test_excluded_routes_never_load_the_tags():
+    assert not EXCLUDED_PUBLIC_PAGES & _ad_paths()
     for path in _ad_paths():
         assert not re.match(r"^/(admin|account|login|register|settings|my-tools|notifications"
                             r"|claim|legal|docs)", path), path
         assert not path.startswith("/check/"), path
-    # Exact matches, never a prefix test.
+    # Exact path matches, never a prefix test (the one startsWith is the utm_ query keys).
     assert "AD_PIXEL_PATHS.has(pathname)" in LOADER
-    assert "startsWith" not in _code(LOADER)
+    assert _code(LOADER).count("startsWith") == 1
+    assert "key.startsWith('utm_')" in LOADER
 
 
 def test_nothing_loads_without_ids():
@@ -175,16 +185,52 @@ def test_gpc_dnt_production_and_host_gates():
     allowed = code[code.index("export function adPixelsAllowed"):]
     allowed = allowed[:allowed.index("\n}\n")]
     for gate in ("optedOut()", "isAdPixelPath(doc)", "isAdPixelPath(pathname)",
-                 "referrerIsSafe()", "PIXEL_HOSTS.has(window.location.hostname)"):
+                 "queryIsSafe(window.location.search)", "referrerIsSafe()",
+                 "PIXEL_HOSTS.has(window.location.hostname)"):
         assert gate in allowed, gate
     # The tags start only through that gate.
     start = code[code.index("export function adPixelsOnRoute"):]
     assert start.index("adPixelsAllowed(pathname)") < start.index("startReddit()")
 
 
+def test_query_allowlist():
+    code = _code(LOADER)
+    assert ("SAFE_QUERY_KEYS: ReadonlySet<string> = new Set(['gclid', 'gbraid', 'wbraid', "
+            "'rdt_cid', 'fbclid'])") in code
+    assert "LEAD_VALUES: ReadonlySet<string> = new Set(['safe', 'dnc'])" in code
+    body = code[code.index("export function queryIsSafe"):]
+    body = body[:body.index("\n}\n")]
+    assert "key.startsWith('utm_') || SAFE_QUERY_KEYS.has(key)" in body
+    assert "key === 'lead' && LEAD_VALUES.has(value)" in body
+    # Anything else (?q=, ?target=, ?endpoint=) fails, and so does a query that won't parse.
+    assert body.count("return false") == 2
+
+
+def test_referrer_from_our_own_site_must_pass_the_same_checks():
+    body = _code(LOADER)[_code(LOADER).index("function referrerIsSafe"):]
+    body = body[:body.index("\n}\n")]
+    assert "return isAdPixelPath(ref.pathname) && queryIsSafe(ref.search)" in body
+
+
+def test_leaving_public_pages_stops_the_tags_for_the_page_load():
+    code = _code(LOADER)
+    route = code[code.index("export function adPixelsOnRoute"):]
+    route = route[:route.index("\n}\n")]
+    assert route.index("if (stopped) return") < route.index("if (!started)")
+    assert "if (!onPublicPage()) {\n      stopAdPixels()" in route
+    stop = code[code.index("function stopAdPixels"):]
+    stop = stop[:stop.index("\n}\n")]
+    for step in ("stopped = true", "loaded.sendEvent = noop", "w.rdt = Object.assign(noop",
+                 "w[`ga-disable-${GOOGLE_ADS_ID}`] = true", "w.dataLayer.push = () => 0"):
+        assert step in stop, step
+    gtag = code[code.index("function gtag("):]
+    assert gtag.index("if (stopped) return") < gtag.index("w.dataLayer.push(arguments)")
+
+
 def test_events_only_from_a_public_page_and_never_queued():
     code = _code(LOADER)
-    assert "return started && isAdPixelPath(window.location.pathname)" in code
+    assert ("return started && !stopped && isAdPixelPath(window.location.pathname) &&\n"
+            "    queryIsSafe(window.location.search)") in code
     conv = code[code.index("export function trackAdConversion"):]
     assert conv.index("onPublicPage()") < conv.index("reddit('track'")
     assert "redditReady && reddit" in conv
@@ -206,10 +252,16 @@ def test_no_matching_data_is_ever_sent():
     assert "{ conversionId: id }" in code
 
 
-def test_google_never_gets_the_query_string():
+def test_google_gets_trimmed_address_referrer_and_a_fixed_title():
     code = _code(LOADER)
     assert "const CLICK_IDS = ['gclid', 'gbraid', 'wbraid'] as const" in code
-    assert code.count("page_location: pageLocation()") == 3
+    assert "const PAGE_TITLE = 'AgentAvow'" in code
+    assert ("return { page_location: pageLocation(), page_referrer: pageReferrer(), "
+            "page_title: PAGE_TITLE }") in code
+    assert "return ref.origin + ref.pathname" in code
+    # config, page_view and conversion all carry them.
+    assert code.count("...googlePage()") == 3
+    assert "document.title" not in code
 
 
 def test_reddit_script_is_the_pixel_file_only():
@@ -258,8 +310,9 @@ def test_privacy_policy_discloses_the_ad_tags():
     text = " ".join(b for _, b in _PRIVACY_CLAUSES)
     for phrase in ("Reddit Pixel", "Google Ads tag", "running a check",
                    "copying an install command", "clicking Add to ChatGPT",
-                   "never get your email address, your account",
-                   "what you type into a check or any check result",
+                   "Reddit receives the page address with its campaign tags and ad click ids",
+                   "Google receives it without the query string, except its own click ids",
+                   "your email address, your account, what you type into a check or the answer",
                    "check result pages", "no advanced matching or enhanced conversions",
                    "Global Privacy Control or Do Not Track", "neither tag is loaded",
                    "_rdt_uuid", "To opt out:"):
