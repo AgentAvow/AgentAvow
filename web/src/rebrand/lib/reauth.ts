@@ -53,23 +53,3 @@ export function reauthHint(): string {
 export function clearReauthHint(): void {
   try { sessionStorage.removeItem(KEY) } catch { /* nothing to clear */ }
 }
-
-/**
- * The new address asked for when the API wanted a fresh sign-in. Kept in this tab while
- * the person signs in again, so Settings sends the request itself on the way back
- * instead of dropping it (which looked like "nothing happened").
- */
-const PENDING = 'agentavow-email-change-retry'
-
-export function savePendingEmailChange(to: string): void {
-  try { sessionStorage.setItem(PENDING, to) } catch { /* storage off: they type it again */ }
-}
-
-/** The address waiting to be sent, read once (removed as it is read). */
-export function takePendingEmailChange(): string {
-  try {
-    const to = sessionStorage.getItem(PENDING) || ''
-    sessionStorage.removeItem(PENDING)
-    return to
-  } catch { return '' }
-}

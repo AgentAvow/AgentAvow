@@ -140,17 +140,21 @@ RETURN_TO = (WEB / "lib" / "returnTo.ts").read_text()
 def test_settings_sends_the_change_again_after_signing_in_again():
     change = SETTINGS[SETTINGS.index("function ChangeEmail"):SETTINGS.index("function SettingsBody")]
     go = change[change.index("const goSignIn"):]
-    assert "savePendingEmailChange(change.variables)" in go
+    assert "savePendingEmailChange(change.variables, masked)" in go
     resume = change[change.index("const resumed = useRef(false)"):change.index("const goSignIn")]
-    assert "takePendingEmailChange()" in resume and "change.mutate(to)" in resume
+    assert "takePendingEmailChange(maskEmail(current))" in resume and "change.mutate(to)" in resume
     # Once: read-and-remove, and a ref guard.
-    assert "sessionStorage.removeItem(PENDING)" in REAUTH
+    pending = (WEB / "lib" / "pendingEmailChange.ts").read_text()
+    assert "sessionStorage.removeItem(KEY)" in pending
     assert "if (resumed.current || !current) return" in resume
 
 
 def test_google_and_github_sign_in_come_back_to_where_they_started():
     for provider in ("github", "google"):
         assert f'href="/api/v1/auth/{provider}" onClick={{() => saveOAuthReturn(returnTo)}}' in LOGIN
-    assert "safeReturnTo(params.get('next')) ?? takeOAuthReturn()" in CALLBACK
+    # Always taken (even when the server sent `next`), so a stale one never lingers.
+    assert "const started = takeOAuthReturn()" in CALLBACK
+    assert "safeReturnTo(params.get('next')) ?? started" in CALLBACK
+    assert CALLBACK.index("takeOAuthReturn()") < CALLBACK.index("if (accessToken && refreshToken)")
     # Only a same-site path comes back out.
     assert "return safeReturnTo(raw)" in RETURN_TO

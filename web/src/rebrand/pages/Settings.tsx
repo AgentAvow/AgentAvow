@@ -8,7 +8,8 @@ import { useTheme } from '../../hooks/useTheme'
 import { loginHref } from '../lib/returnTo'
 import { pendingChange } from '../lib/emailChange'
 import { forgetEmail } from '../lib/rememberedEmail'
-import { maskEmail, reauthLine, reauthLoginHref, saveReauthHint, savePendingEmailChange, takePendingEmailChange } from '../lib/reauth'
+import { maskEmail, reauthLine, reauthLoginHref, saveReauthHint } from '../lib/reauth'
+import { savePendingEmailChange, takePendingEmailChange } from '../lib/pendingEmailChange'
 import { ConfirmAction, LoadError, SkeletonRows, btnGhostSm, btnSm, rowAct } from '../components/AccountBits'
 
 /**
@@ -120,11 +121,11 @@ function ChangeEmail({ current }: { current: string | null | undefined }) {
   useEffect(() => {
     if (resumed.current || !current) return
     resumed.current = true
-    const to = takePendingEmailChange()
+    const to = takePendingEmailChange(maskEmail(current))
     if (to) change.mutate(to)
   }, [current, change])
   const goSignIn = () => {
-    if (change.variables) savePendingEmailChange(change.variables)
+    if (change.variables && masked) savePendingEmailChange(change.variables, masked)
     saveReauthHint(masked)
     navigate(reauthLoginHref(rp('/rebrand/settings')))
   }
