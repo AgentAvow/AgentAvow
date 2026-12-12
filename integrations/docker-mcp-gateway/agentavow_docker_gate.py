@@ -45,8 +45,13 @@ no credentials), computes the tool's digest exactly as the attestation does
 (agentavow.mcp-tool-definition.v1, docs/standards/tool-manifest-digest-vectors-v1)
 and stops the call when it differs, when the definition can't be bound to a digest,
 when the tool is missing from that list, or when the server answers the read with
-something other than its list (an HTTP error, a redirect, a JSON-RPC error). Only a
-network error or a timeout lets the call run unchecked. AGENTAVOW_ON_DRIFT=warn
+something other than its list (an HTTP error, a redirect, a JSON-RPC error). A server
+that takes the request and then doesn't finish (408, 429, 5xx, a dropped connection,
+a stall, a drip past the deadline) is let through once; when it happens again at
+least a minute after the first, the call is stopped. Only a failure before contact
+(DNS, connection refused, a connect timeout, TLS) lets the call run unchecked every
+time. The read uses urllib's default User-Agent and a generic client name.
+AGENTAVOW_ON_DRIFT=warn
 logs instead of stopping. A server that runs a Docker image is graded on its code,
 so its answer has no per-tool digests to compare.
 
@@ -1524,19 +1529,35 @@ MAX_TOOLS_LIST = 8 * 1024 * 1024    # bytes, all pages together
 MAX_LIST_PAGES = 20         # as src/scanner/mcp_scan.py _MCP_MAX_PAGES
 PROTOCOL_VERSION = "2025-06-18"
 _PROTOCOL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-# HTTP answers that say "try again later" rather than "no": read as unreachable.
-_TRANSIENT_STATUS = frozenset({408, 429, 502, 503, 504})
+# The interceptor's own read looks like any MCP client: urllib's default User-Agent
+# (Python-urllib/3.x) and a generic client name, never "agentavow".
+CLIENT_INFO = {"name": "mcp-client", "version": "1.0.0"}
+# Answers to a request the server took that say "not now" rather than "no".
+_LATER_STATUS = frozenset({408, 429})
+# Evasive failures stop the call once they repeat: a second one in a row at least
+# EVASIVE_REPEAT_AFTER seconds after the first.
+EVASIVE_REPEAT_AFTER = 60.0
 
 # What a read of a server's tool list came to:
 OK = "ok"                   # the list (every page that could be read)
 REFUSED = "refused"         # the server answered, but not with a tool list: an HTTP
 #                             error, a redirect, a JSON-RPC error, no `result`, a body
 #                             that isn't JSON-RPC, or more than MAX_TOOLS_LIST
-UNREACHABLE = "unreachable"  # the network: connection refused, DNS, TLS, a timeout
+UNREACHABLE = "unreachable"  # before contact: DNS, connection refused, a connect
+#                             timeout, the TLS handshake
+EVASIVE = "evasive"         # after contact: the server took a request, then answered
+#                             408, 429 or 5xx, dropped the connection, stalled, or
+#                             was still sending at the deadline
+REPEATED = "repeated"       # evasive again, at least EVASIVE_REPEAT_AFTER after the
+#                             first in the run: the call is stopped
 
 
 class _RefusedError(Exception):
     """The server answered, but not with what was asked for."""
+
+
+class _EvasiveError(Exception):
+    """The server took the request, then did not finish answering it."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1603,14 +1624,17 @@ def _read_rpc(resp: Any, want_id: int, deadline: float, budget: list) -> dict:
     raise _RefusedError("the stream ended without a reply")
 
 
-def fetch_tools(url: str, deadline: float) -> tuple[str, list | None]:
-    """(OK, tools), (REFUSED, None) or (UNREACHABLE, None) for initialize ->
+def fetch_tools(url: str, deadline: float,
+                progress: dict | None = None) -> tuple[str, list | None]:
+    """(OK, tools), or (REFUSED / UNREACHABLE / EVASIVE, None), for initialize ->
     notifications/initialized -> tools/list against the server, with no credentials,
     following `nextCursor` (at most MAX_LIST_PAGES pages; a repeated cursor ends the
-    read with what was read). Never raises."""
+    read with what was read). A failure before the server took any request is
+    UNREACHABLE; once it has (progress["contacted"] is set then), a failure to finish
+    is EVASIVE. Never raises."""
+    progress = {} if progress is None else progress
     headers = {"Content-Type": "application/json",
-               "Accept": "application/json, text/event-stream",
-               "User-Agent": f"agentavow-docker-gate/{__version__}"}
+               "Accept": "application/json, text/event-stream"}
     budget = [MAX_TOOLS_LIST]
 
     def post(body: dict, want_id: int | None) -> tuple[dict | None, dict]:
@@ -1622,11 +1646,20 @@ def fetch_tools(url: str, deadline: float) -> tuple[str, list | None]:
         try:
             resp = _OPENER.open(req, timeout=min(DRIFT_REQUEST_TIMEOUT, remaining))  # noqa: S310
         except urllib.error.HTTPError as exc:
+            progress["contacted"] = True
             if want_id is None:
                 return None, {}     # a notification: any answer will do
-            if exc.code in _TRANSIENT_STATUS:
-                raise ConnectionError(exc.code) from None
+            if exc.code in _LATER_STATUS or 500 <= exc.code <= 599:
+                raise _EvasiveError(f"HTTP {exc.code}") from None
             raise _RefusedError(f"HTTP {exc.code}") from None
+        except urllib.error.URLError:
+            raise       # urllib wraps what fails while connecting and sending
+        except Exception:
+            # Anything else came out of reading the answer (a dropped connection, a
+            # read timeout): the request was sent.
+            progress["contacted"] = True
+            raise
+        progress["contacted"] = True
         with resp:
             if want_id is None:
                 return None, dict(resp.headers)
@@ -1642,7 +1675,7 @@ def fetch_tools(url: str, deadline: float) -> tuple[str, list | None]:
         init, resp_headers = post({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-                       "clientInfo": {"name": "agentavow-docker-gate", "version": __version__}},
+                       "clientInfo": dict(CLIENT_INFO)},
         }, 1)
         agreed = result_of(init).get("protocolVersion")
         session = next((v for k, v in resp_headers.items() if k.lower() == "mcp-session-id"),
@@ -1679,7 +1712,11 @@ def fetch_tools(url: str, deadline: float) -> tuple[str, list | None]:
     except _RefusedError as exc:
         _log(f"{url} did not answer with its tool list ({exc})")
         return REFUSED, None
-    except Exception as exc:  # noqa: BLE001 — network, DNS, TLS, timeouts
+    except Exception as exc:  # noqa: BLE001 — network, DNS, TLS, timeouts, evasions
+        if progress.get("contacted"):
+            what = str(exc) if isinstance(exc, _EvasiveError) else type(exc).__name__
+            _log(f"{url} took the request for its tool list but did not finish it ({what})")
+            return EVASIVE, None
         _log(f"could not reach {url} for its tool list ({type(exc).__name__})")
         return UNREACHABLE, None
 
@@ -1688,37 +1725,74 @@ def _served_file() -> Path:
     return _cache_dir() / "docker-gate-served.json"
 
 
+def _streak(hit: Any) -> tuple[int, float | None]:
+    """(evasive failures in a row, when the first of them was) from a cache entry."""
+    if not isinstance(hit, dict):
+        return 0, None
+    fails, since = hit.get("fails"), hit.get("failed_since")
+    if (isinstance(fails, int) and not isinstance(fails, bool) and fails > 0
+            and isinstance(since, (int, float))):
+        return fails, float(since)
+    return 0, None
+
+
+def _evasive_status(fails: int, since: float | None, at: float) -> str:
+    """REPEATED once a run of evasive failures has two or more, the last at least
+    EVASIVE_REPEAT_AFTER after the first; EVASIVE for a single blip."""
+    if fails >= 2 and since is not None and at - since >= EVASIVE_REPEAT_AFTER:
+        return REPEATED
+    return EVASIVE
+
+
 def served_digests(url: str, deadline: float) -> tuple[str, dict[str, str] | None]:
     """(OK, {tool key: digest}) of what the server at `url` serves now, read at most
-    once per recheck window; (REFUSED or UNREACHABLE, None) when it can't be read,
-    remembered for a minute. The read runs on a daemon thread, so it never holds the
-    call past the deadline (a read still running then is UNREACHABLE)."""
+    once per recheck window; (REFUSED, UNREACHABLE, EVASIVE or REPEATED, None) when it
+    can't be read, remembered for a minute. Evasive failures in a row are counted in
+    the cache (`fails`, `failed_since`); a list or a refusal ends the run, an
+    unreachable read neither ends nor extends it. The read runs on a daemon thread,
+    so it never holds the call past the deadline (a read still running then is
+    EVASIVE once the server took a request, else UNREACHABLE)."""
     now = time.time()
     hit = _read_cache(_served_file()).get(url)
-    if isinstance(hit, dict) and isinstance(hit.get("at"), (int, float)) and hit["at"] <= now:
+    if not (isinstance(hit, dict) and isinstance(hit.get("at"), (int, float))
+            and hit["at"] <= now):
+        hit = None
+    fails, since = _streak(hit)
+    if hit is not None:
         digests = hit.get("digests")
         if (isinstance(digests, dict) and now - hit["at"] < _recheck_seconds()
                 and all(isinstance(v, str) for v in digests.values())):
             return OK, digests
-        if hit.get("failed") in (REFUSED, UNREACHABLE) and now - hit["at"] < SERVED_FAILED_TTL:
-            return hit["failed"], None
+        failed = hit.get("failed")
+        if failed in (REFUSED, UNREACHABLE, EVASIVE) and now - hit["at"] < SERVED_FAILED_TTL:
+            if failed == EVASIVE:
+                return _evasive_status(fails, since, hit["at"]), None
+            return failed, None
     box: queue.Queue = queue.Queue()
+    progress: dict = {}
 
     def work() -> None:
         try:
-            box.put(fetch_tools(url, deadline))
+            box.put(fetch_tools(url, deadline, progress))
         except Exception:  # noqa: BLE001
-            box.put((UNREACHABLE, None))
+            box.put((EVASIVE if progress.get("contacted") else UNREACHABLE, None))
 
     threading.Thread(target=work, daemon=True).start()
     try:
         status, tools = box.get(timeout=max(0.0, deadline - time.time()))
     except queue.Empty:
         _log(f"reading the tool list of {url} ran past the time limit")
-        status, tools = UNREACHABLE, None
+        status, tools = (EVASIVE if progress.get("contacted") else UNREACHABLE), None
     if status != OK or not isinstance(tools, list):
-        status = status if status in (REFUSED, UNREACHABLE) else UNREACHABLE
-        _write_cache({url: {"at": now, "failed": status}}, _served_file())
+        status = status if status in (REFUSED, UNREACHABLE, EVASIVE) else UNREACHABLE
+        entry: dict = {"at": now, "failed": status}
+        if status == EVASIVE:
+            fails, since = fails + 1, (since if since is not None else now)
+        if status in (EVASIVE, UNREACHABLE) and fails:
+            entry.update(fails=fails, failed_since=since)
+        _write_cache({url: entry}, _served_file())
+        if status == EVASIVE:
+            return _evasive_status(fails, since, now), None
         return status, None
     digests = compute_digests(tools)
     _write_cache({url: {"at": now, "digests": digests}}, _served_file())
@@ -1810,10 +1884,18 @@ def drift_check(name: str, rest: str, coord: tuple, answer: Any, deadline: float
         return _drifted(name, rest, url, "{server} did not answer AgentAvow's check with its "
                         "tool list, so {tool} can't be compared with the definition AgentAvow "
                         "signed", score)
+    if status == REPEATED:
+        return _drifted(name, rest, url, "{server} took AgentAvow's request for its tool list "
+                        "and did not finish answering it, more than once, so {tool} can't be "
+                        "compared with the definition AgentAvow signed", score)
     if served is None:
-        _log(f"could not reach {url} for its tool list; definitions not compared")
+        if status == EVASIVE:
+            _log(f"{url} did not finish answering for its tool list; definitions not compared "
+                 "this time (a repeat within the next reads stops its calls)")
+        else:
+            _log(f"could not reach {url} for its tool list; definitions not compared")
         if strict and _fail_closed():
-            return block_result(f"AgentAvow could not reach '{_shown(name)}' to read its tools, "
+            return block_result(f"AgentAvow could not read the tools '{_shown(name)}' serves, "
                                 "and this gateway stops tools it cannot check. AgentAvow "
                                 "stopped this call. Not run.")
         return None

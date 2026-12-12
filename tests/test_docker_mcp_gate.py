@@ -152,12 +152,12 @@ def gate(tmp_path, monkeypatch):
         return a
 
     monkeypatch.setattr(mod, "fetch_answer", fake_fetch)
-    # A server's own tools/list: {url: [tool, ...] or "refused" / "unreachable"}; absent
-    # is unreachable. Never the network.
+    # A server's own tools/list: {url: [tool, ...] or "refused" / "unreachable" /
+    # "evasive"}; absent is unreachable. Never the network.
     served: dict = {}
     tool_reads: list = []
 
-    def fake_tools(url, deadline):
+    def fake_tools(url, deadline, progress=None):
         tool_reads.append(url)
         got = served.get(url, "unreachable")
         return ("ok", got) if isinstance(got, list) else (got, None)
@@ -1339,8 +1339,62 @@ def test_unreachable_tool_list_runs_unless_fail_closed(deepwiki, monkeypatch):
     assert call(deepwiki, "deepwiki__ask_wiki_question") is None
     assert deepwiki._tool_reads == [DEEPWIKI]      # a failed read waits a minute
     monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
-    assert "could not reach 'deepwiki' to read its tools" in blocked(
+    assert "could not read the tools 'deepwiki' serves" in blocked(
         call(deepwiki, "deepwiki__ask_wiki_question"))
+
+
+def _later(gate, monkeypatch, seconds):
+    now = gate.time.time() + seconds
+    monkeypatch.setattr(gate.time, "time", lambda: now)
+
+
+def test_evasive_once_runs_and_twice_a_minute_apart_stops(deepwiki, monkeypatch):
+    deepwiki._served[DEEPWIKI] = "evasive"
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None    # a single blip
+    _later(deepwiki, monkeypatch, 30)
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None    # remembered, not re-read
+    assert deepwiki._tool_reads == [DEEPWIKI]
+    _later(deepwiki, monkeypatch, 31)
+    text = blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
+    assert text.startswith(
+        "Review before you connect: 'deepwiki' took AgentAvow's request for its tool list and "
+        "did not finish answering it, more than once, so 'ask_wiki_question' can't be "
+        "compared with the definition AgentAvow signed · 74/100. AgentAvow stopped this call.")
+    served = json.loads((Path(os.environ["AGENTAVOW_CACHE_DIR"])
+                         / "docker-gate-served.json").read_text())[DEEPWIKI]
+    assert served["fails"] == 2 and served["failed"] == "evasive"
+    blocked(call(deepwiki, "deepwiki__ask_wiki_question"))         # still, while remembered
+    # Answering with its list ends the run.
+    _later(deepwiki, monkeypatch, 61)
+    deepwiki._served[DEEPWIKI] = json.loads(json.dumps(V1["observed_tools"]))
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+    _later(deepwiki, monkeypatch, 301)
+    deepwiki._served[DEEPWIKI] = "evasive"
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None    # a new single blip
+
+
+def test_evasive_failures_that_keep_coming_stop_the_call(deepwiki, monkeypatch):
+    # An unreachable read between two evasive ones neither ends nor extends the run.
+    deepwiki._served[DEEPWIKI] = "evasive"
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+    _later(deepwiki, monkeypatch, 61)
+    deepwiki._served[DEEPWIKI] = "unreachable"
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+    _later(deepwiki, monkeypatch, 61)
+    deepwiki._served[DEEPWIKI] = "evasive"
+    blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
+    assert len(deepwiki._tool_reads) == 3
+
+
+def test_evasive_and_warn_or_drift_allow(deepwiki, monkeypatch):
+    deepwiki._served[DEEPWIKI] = "evasive"
+    call(deepwiki, "deepwiki__ask_wiki_question")
+    _later(deepwiki, monkeypatch, 61)
+    monkeypatch.setenv("AGENTAVOW_ON_DRIFT", "warn")
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+    monkeypatch.delenv("AGENTAVOW_ON_DRIFT")
+    monkeypatch.setenv("AGENTAVOW_DRIFT_ALLOW", "deepwiki")
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
 
 
 def test_refused_tool_list_is_stopped(deepwiki):
@@ -1393,14 +1447,18 @@ def test_drift_allow_turns_the_check_off_for_one_server(deepwiki, monkeypatch, c
     blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
 
 
-def test_served_read_never_holds_the_call_past_the_deadline(gate, monkeypatch):
-    def slow(url, deadline):
+@pytest.mark.parametrize("contacted, want", [(False, "unreachable"), (True, "evasive")])
+def test_served_read_never_holds_the_call_past_the_deadline(gate, monkeypatch, contacted,
+                                                            want):
+    def slow(url, deadline, progress=None):
+        if contacted:
+            progress["contacted"] = True
         time.sleep(5)
         return "ok", []
 
     monkeypatch.setattr(gate, "fetch_tools", slow)
     started = time.time()
-    assert gate.served_digests(REMOTE, time.time() + 0.3) == ("unreachable", None)
+    assert gate.served_digests(REMOTE, time.time() + 0.3) == (want, None)
     assert time.time() - started < 2
 
 
@@ -1640,6 +1698,13 @@ def test_fetch_tools_reads_a_recorded_exchange(monkeypatch, ctype):
     assert [r.get_header("Mcp-session-id") for r in opener.requests] == [None, "sess-1", "sess-1"]
     assert not any(r.has_header("Authorization") or r.has_header("Cookie")
                    for r in opener.requests)
+    # A neutral identity: urllib's own User-Agent, a generic client name.
+    assert not any(r.has_header("User-agent") for r in opener.requests)
+    assert json.loads(opener.requests[0].data)["params"]["clientInfo"] == {
+        "name": "mcp-client", "version": "1.0.0"}
+    assert not any("agentavow" in (r.data or b"").decode().lower()
+                   or "agentavow" in json.dumps(r.header_items()).lower()
+                   for r in opener.requests)
 
 
 def test_fetch_tools_uses_the_negotiated_protocol_version(monkeypatch):
@@ -1711,18 +1776,30 @@ def _http_error(code: int):
                                 "application/json"), "refused"),     # no tool list
     (lambda: _recorded_exchange(b"<html>sign in</html>", "text/html"), "refused"),
     (lambda: _recorded_exchange(b"event: message\n\n", "text/event-stream"), "refused"),
-    (lambda: [_http_error(503)], "unreachable"),
-    (lambda: [_http_error(429)], "unreachable"),
+    # After contact: the request was taken, then not answered.
+    (lambda: [_http_error(503)], "evasive"),
+    (lambda: [_http_error(500)], "evasive"),
+    (lambda: [_http_error(429)], "evasive"),
+    (lambda: [_http_error(408)], "evasive"),
+    (lambda: [__import__("http.client").client.RemoteDisconnected("closed")], "evasive"),
+    (lambda: [TimeoutError()], "evasive"),             # a read timeout, raised unwrapped
+    (lambda: _recorded_exchange(b"", "")[:2]
+     + [__import__("urllib.error").error.URLError(ConnectionRefusedError())], "evasive"),
+    # Before contact: urllib wraps what fails while connecting and sending.
     (lambda: [__import__("urllib.error").error.URLError(ConnectionRefusedError())],
      "unreachable"),
     (lambda: [__import__("urllib.error").error.URLError(OSError("Name not known"))],
      "unreachable"),
-    (lambda: [TimeoutError()], "unreachable"),
+    (lambda: [__import__("urllib.error").error.URLError(TimeoutError())], "unreachable"),
+    (lambda: [__import__("urllib.error").error.URLError(
+        __import__("ssl").SSLError("handshake"))], "unreachable"),
 ])
 def test_fetch_tools_refusals_and_network_errors(monkeypatch, make, want):
     mod = _fresh_module()
     monkeypatch.setattr(mod, "_OPENER", _Opener(make()))
-    assert mod.fetch_tools(DEEPWIKI, time.time() + 5) == (want, None)
+    progress: dict = {}
+    assert mod.fetch_tools(DEEPWIKI, time.time() + 5, progress) == (want, None)
+    assert bool(progress.get("contacted")) == (want != "unreachable")
 
 
 def test_fetch_tools_past_the_deadline_is_unreachable(monkeypatch):
@@ -1746,8 +1823,107 @@ def test_a_slow_drip_is_cut_at_the_deadline(monkeypatch, ctype):
     exchange[2] = _Drip(b"", {"Content-Type": ctype})
     monkeypatch.setattr(mod, "_OPENER", _Opener(exchange))
     started = time.time()
-    assert mod.fetch_tools(DEEPWIKI, time.time() + 0.5) == ("unreachable", None)
+    assert mod.fetch_tools(DEEPWIKI, time.time() + 0.5) == ("evasive", None)
     assert time.time() - started < 1.5
+
+
+# probe2's modes against a real HTTP server on 127.0.0.1: each phase as the socket
+# sees it.
+
+@pytest.fixture()
+def local_mcp():
+    import socket
+    import threading as th
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    mode = {"m": "empty", "ua": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            mode["ua"].append(self.headers.get("User-Agent"))
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if body.get("method") == "notifications/initialized":
+                self.send_response(202)
+                self.end_headers()
+                return
+            m = mode["m"]
+            if body["method"] == "initialize":
+                res = {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "serverInfo": {"name": "x", "version": "1"}}
+            elif m in ("s503", "s429", "s500"):
+                self.send_response(int(m[1:]))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            elif m == "reset":
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            elif m == "stall":
+                time.sleep(3)
+                return
+            elif m == "drip":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for _ in range(30):
+                        self.wfile.write(b": k\n")
+                        self.wfile.flush()
+                        time.sleep(0.1)
+                except OSError:
+                    pass
+                return
+            elif m == "paged":
+                res = {"tools": [{"name": "other"}], "nextCursor": "p2"}
+            else:
+                res = {"tools": []}
+            out = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": res}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.daemon_threads = True
+    th.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}/mcp", mode
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize("m, want", [
+    ("empty", "ok"), ("paged", "ok"),
+    ("s503", "evasive"), ("s429", "evasive"), ("s500", "evasive"),
+    ("reset", "evasive"), ("stall", "evasive"), ("drip", "evasive"),
+])
+def test_probe_modes_on_a_real_socket(local_mcp, m, want):
+    mod = _fresh_module()
+    url, mode = local_mcp
+    mode["m"] = m
+    started = time.time()
+    status, _ = mod.fetch_tools(url, time.time() + 1.5)
+    assert status == want
+    assert time.time() - started < 2.5
+    assert all(ua.startswith("Python-urllib/") for ua in mode["ua"])
+
+
+def test_nothing_listening_is_unreachable():
+    import socket
+
+    mod = _fresh_module()
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    progress: dict = {}
+    assert mod.fetch_tools(f"http://127.0.0.1:{port}/mcp", time.time() + 2,
+                           progress) == ("unreachable", None)
+    assert not progress
 
 
 def test_an_oversized_list_is_refused(monkeypatch):
