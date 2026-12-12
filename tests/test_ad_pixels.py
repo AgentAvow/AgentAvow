@@ -261,6 +261,29 @@ def test_google_gets_trimmed_address_referrer_and_a_fixed_title():
     assert "return ref.origin + ref.pathname" in code
     # config, page_view and conversion all carry them.
     assert code.count("...googlePage()") == 3
+
+
+def test_every_google_call_sets_the_page_fields_globally_first():
+    """gtag's config hit takes url/dl from location.href unless page_location is set with
+    gtag('set') (checked against gtag.js in Chrome, 12-11). Each Google call runs inside
+    withGooglePage, which sets the trimmed fields globally first. Hits still read the public
+    page's own title (tiba), which the privacy policy discloses; the title is never swapped."""
+    code = _code(LOADER)
+    wrap = code[code.index("function withGooglePage("):]
+    wrap = wrap[:wrap.index("\n}\n")]
+    assert wrap.index("gtag('set', googlePage())") < wrap.index("send()")
+    # The only gtag calls outside the wrapper: js, config, page_view, conversion, all
+    # inside a withGooglePage callback, and config together with js in the first one.
+    start = code[code.index("function startGoogle("):code.index("export function adPixelsOnRoute")]
+    assert start.index("withGooglePage(() => {") < start.index("gtag('js', new Date())") \
+        < start.index("gtag('config', GOOGLE_ADS_ID")
+    assert "withGooglePage(() => gtag('event', 'page_view'" in code
+    assert "withGooglePage(() => gtag('event', 'conversion'" in code
+    sends = re.findall(r"gtag\('(js|config|event|set)'", code)
+    assert sorted(sends) == ["config", "event", "event", "js", "set"], sends
+    # No location rewriting: the address bar keeps the visitor's query string.
+    assert "history.replaceState" not in code and "history.pushState" not in code
+    # The page title is left alone.
     assert "document.title" not in code
 
 
@@ -312,6 +335,7 @@ def test_privacy_policy_discloses_the_ad_tags():
                    "copying an install command", "clicking Add to ChatGPT",
                    "Reddit receives the page address with its campaign tags and ad click ids",
                    "Google receives it without the query string, except its own click ids",
+                   "also receives the title of that public page",
                    "your email address, your account, what you type into a check or the answer",
                    "check result pages", "no advanced matching or enhanced conversions",
                    "Global Privacy Control or Do Not Track", "neither tag is loaded",
