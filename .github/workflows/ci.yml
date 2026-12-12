@@ -50,6 +50,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Some tests run the site's TypeScript with node type stripping (Node 22.6+),
+      # e.g. tests/test_pending_email_change.py; in CI they fail rather than skip.
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Install dependencies
         run: pip install -e ".[prod,dev]"
 
@@ -100,6 +107,13 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      # Some tests run the site's TypeScript with node type stripping (Node 22.6+),
+      # e.g. tests/test_pending_email_change.py; in CI they fail rather than skip.
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install dependencies
         run: pip install -e ".[prod,dev]"
