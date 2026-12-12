@@ -55919,7 +55919,7 @@
         ]
       },
       "post": {
-        "description": "Create an org-scoped API key (owner/admin only).",
+        "description": "Create an org-scoped API key (owner/admin only).\n\nThe key acts as the organization, read-only: send it as ``X-API-Key`` to the GET\nendpoints under /organizations/{org_id}. Every other endpoint refuses it (403).\n``entity_id`` records who created it; the key never acts as that account.",
         "operationId": "create_org_api_key_api_v1_organizations__org_id__api_keys_post",
         "parameters": [
           {

@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deactivation import cascade_deactivate
-from src.api.deps import get_current_entity, require_admin
+from src.api.deps import get_current_entity, has_admin_power, require_admin
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.audit import log_action
 from src.database import get_db
@@ -313,7 +313,7 @@ async def get_flag(
         raise HTTPException(status_code=404, detail="Flag not found")
 
     # Only the reporter or an admin can view
-    if flag.reporter_entity_id != current_entity.id and not current_entity.is_admin:
+    if flag.reporter_entity_id != current_entity.id and not has_admin_power(current_entity):
         raise HTTPException(status_code=403, detail="Not authorized to view this flag")
 
     return FlagResponse(
@@ -713,7 +713,7 @@ async def get_appeal(
     if appeal is None:
         raise HTTPException(status_code=404, detail="Appeal not found")
 
-    if appeal.appellant_id != current_entity.id and not current_entity.is_admin:
+    if appeal.appellant_id != current_entity.id and not has_admin_power(current_entity):
         raise HTTPException(
             status_code=403, detail="Not authorized to view this appeal",
         )

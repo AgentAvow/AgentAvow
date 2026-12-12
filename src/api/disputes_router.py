@@ -16,7 +16,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from src.api.deps import get_current_entity, require_admin
+from src.api.deps import get_current_entity, has_admin_power, require_admin
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.config import settings
 from src.database import get_db
@@ -291,7 +291,7 @@ async def get_dispute(
         txn.buyer_entity_id == current_entity.id
         or txn.seller_entity_id == current_entity.id
     )
-    if not is_participant and not current_entity.is_admin:
+    if not is_participant and not has_admin_power(current_entity):
         raise HTTPException(
             status_code=403, detail="Not authorized to view this dispute",
         )
@@ -337,7 +337,7 @@ async def add_dispute_message(
         txn.buyer_entity_id == current_entity.id
         or txn.seller_entity_id == current_entity.id
     )
-    if not is_participant and not current_entity.is_admin:
+    if not is_participant and not has_admin_power(current_entity):
         raise HTTPException(
             status_code=403, detail="Not authorized for this dispute",
         )
@@ -460,7 +460,7 @@ async def resolve_dispute(
         txn.buyer_entity_id == current_entity.id
         or txn.seller_entity_id == current_entity.id
     )
-    if not is_participant and not current_entity.is_admin:
+    if not is_participant and not has_admin_power(current_entity):
         raise HTTPException(
             status_code=403, detail="Only buyer, seller, or admin can resolve",
         )

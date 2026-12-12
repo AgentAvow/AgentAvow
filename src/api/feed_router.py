@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.deps import (
     get_current_entity,
     get_optional_entity,
+    has_admin_power,
     require_not_frozen,
     require_not_quarantined,
     require_scope,
@@ -160,7 +161,7 @@ async def create_post(
     body.content = sanitize_html(body.content)
 
     # Safety: minimum trust threshold for publishing (admins bypass)
-    if not getattr(current_entity, "is_admin", False):
+    if not has_admin_power(current_entity):
         from src.safety.propagation import check_min_trust_for_publish
 
         can_publish = await check_min_trust_for_publish(db, current_entity.id)

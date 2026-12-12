@@ -227,6 +227,17 @@ async def rotate_api_key(
 async def authenticate_by_api_key(
     db: AsyncSession, plaintext_key: str
 ) -> Entity | None:
+    """The entity an active key belongs to (the creator, for an org key). Rate-limit
+    tiering only: request auth goes through ``resolve_api_key`` in ``deps``, which also
+    sees whether the key is an org key."""
+    resolved = await resolve_api_key(db, plaintext_key)
+    return resolved[1] if resolved is not None else None
+
+
+async def resolve_api_key(
+    db: AsyncSession, plaintext_key: str
+) -> tuple[APIKey, Entity] | None:
+    """The active key row and the active entity it was issued to, or None."""
     key_hash = hash_api_key(plaintext_key)
     result = await db.execute(
         select(APIKey).where(
@@ -246,4 +257,4 @@ async def authenticate_by_api_key(
     from src.api.metrics_dashboard_router import bump_metric
 
     await bump_metric("api_call")
-    return entity
+    return api_key, entity
