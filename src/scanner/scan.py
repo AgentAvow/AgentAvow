@@ -6472,6 +6472,25 @@ def _scan_content(
     # Lines that run a PowerShell download saved on an earlier line: the pipe rule
     # applies there too (read joined to the assignment in the loop below).
     ps_joined = pipe_shell.stored_downloads(lines) if "$" in content else {}
+    # Fenced code blocks of a Markdown file are read as code by the pipe rule.
+    pipe_prose = Path(file_path).suffix.lower() in pipe_shell.PROSE_EXTS
+    pipe_fenced = pipe_shell.fenced_lines(lines) if pipe_prose else set()
+    # ...and lines that run a file a PowerShell request downloaded (`iwr X -OutFile f;
+    # Start-Process f`): an unchecked script is read as the pipe it amounts to, beside
+    # the line's own text; a program (.exe / .msi …), or a script checked by hash or
+    # signature first, is a finding of its own, graded the same in every file type.
+    dl_pipes, dl_programs = pipe_shell.download_runs(lines, pipe_prose, pipe_fenced,
+                                                     file_path)
+    for i, as_pipe in dl_pipes.items():
+        ps_joined[i] = f"{as_pipe}\n{ps_joined.get(i, lines[i])}"
+    for i, sev in dl_programs:
+        if _is_allowlisted(file_path, pipe_shell.DOWNLOADED_PROGRAM_RUN, allowlist):
+            continue
+        g_sev, _payload = _graded("defect", sev, False)
+        findings.append(Finding(
+            category="dynamic_remote_load", name=pipe_shell.DOWNLOADED_PROGRAM_RUN,
+            severity=g_sev, file_path=file_path, line_number=i + 1,
+            snippet=lines[i].strip()[:120], remediation=pipe_shell.WHY_PROGRAM_RUN))
     if ps_joined:
         pipe_rule = next(r for r in DYNAMIC_REMOTE_LOAD_PATTERNS
                          if r[0] == pipe_shell.PIPE_TO_SHELL)
@@ -7177,7 +7196,8 @@ def _scan_content(
                 # HTTPS installer is high; everything else keeps its critical.
                 pipe_class = None
                 if name == pipe_shell.PIPE_TO_SHELL:
-                    pipe_class = pipe_shell.classify_line(line, pattern, file_path)
+                    pipe_class = pipe_shell.classify_line(
+                        line, pattern, file_path, fenced=idx in pipe_fenced)
                     if pipe_class == pipe_shell.DROP:
                         continue
                     if (pipe_class == pipe_shell.NO_URL

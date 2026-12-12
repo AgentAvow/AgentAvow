@@ -14,7 +14,8 @@ says what it is:
   does a warning turned around: a negation before "avoid" ("can't avoid", "no need to
   avoid") or a later instruction to run in the same sentence ("…, then run it").
 * ``OFFICIAL``: exactly one HTTPS URL on :data:`VENDOR_INSTALLERS` (uv from astral.sh,
-  rustup, Docker, Claude Code …), no other argument, and no curl / wget flag that reads
+  rustup, Docker, Claude Code …) or the ``.ps1`` twin of a listed ``.sh`` installer
+  (:data:`_PS1_TWINS`), no other argument, and no curl / wget flag that reads
   a config, adds a URL or proxy, or writes a file. Reported **high** (Review). Never in
   an install-lifecycle file (package.json scripts, setup.py): those stay critical.
 * ``NO_URL``: the only argument is a URL whose host is literally elided
@@ -79,13 +80,11 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     ("aider.chat", "/install.sh"),                        # aider
     ("func-e.io", "/install.sh"),                         # func-e (Tetrate)
     # Round 3 (2026-11-10): the `hf` CLI installer, as huggingface.co/docs/
-    # huggingface_hub/installation gives it (hf.co redirects to huggingface.co).
+    # huggingface_hub/installation gives it (hf.co redirects to huggingface.co). Its
+    # PowerShell twin (`irm https://hf.co/cli/install.ps1 | iex`) is covered by
+    # :data:`_PS1_TWINS`.
     ("hf.co", "/cli/install.sh"),                         # Hugging Face hf CLI
     ("huggingface.co", "/cli/install.sh"),                # Hugging Face hf CLI
-    # The PowerShell twin of the same installer, at the same vendor path (the hf
-    # install docs give `irm https://hf.co/cli/install.ps1 | iex` for Windows).
-    ("hf.co", "/cli/install.ps1"),                        # Hugging Face hf CLI (Windows)
-    ("huggingface.co", "/cli/install.ps1"),               # Hugging Face hf CLI (Windows)
     # Round 4 (2026-11-13): agent CLIs that packages tell agents / containers to install.
     # cursor.com/install serves cursor-agent-installer.sh (Cursor CLI docs give
     # `curl https://cursor.com/install -fsS | bash`); .google is a registry only Google
@@ -119,17 +118,41 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     ("cli.sentry.dev", "/install"),                       # Sentry CLI (`sentry`)
 )
 
-# Entries matched as the whole path, not a prefix.
-_EXACT_PATHS = frozenset({
-    ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),
-    ("cli.stripe.com", "/install.sh"),
-    ("posthog.com", "/install.sh"),
-    ("github.com", "/hostinger/api-cli/releases/latest/download/install.sh"),
-    ("install.cmem.ai", "/openclaw.sh"),
-    ("pi.dev", "/install.sh"),
-    ("omp.sh", "/install"),
-    ("cli.sentry.dev", "/install"),
-})
+# Windows installers whose `.sh` sibling is not a `<name>.sh` file, listed by name:
+# Bun (bun.sh/docs/installation: `irm bun.sh/install.ps1 | iex`) and the Sentry CLI
+# (cli.sentry.dev, beside its `/install`: `irm https://cli.sentry.dev/install.ps1 | iex`).
+_EXTRA_INSTALLERS: tuple[tuple[str, str], ...] = (
+    ("bun.sh", "/install.ps1"),
+    ("cli.sentry.dev", "/install.ps1"),
+)
+
+# The Windows twin of a listed `.sh` installer: the same host and directory, `.ps1` for
+# `.sh`, listed ONLY where the vendor's own install docs give that PowerShell command
+# (`irm https://antigravity.google/cli/install.ps1 | iex` beside `curl -fsSL
+# https://antigravity.google/cli/install.sh | bash` in Gemini CLI's antigravity skill,
+# 2026-12-11). Never derived: an entry whose docs show no `.ps1`, and the single-project
+# lapse-risk domains (install.cmem.ai, omp.sh), get no twin. Each is checked with the
+# same rules as its `.sh` (:func:`_is_official`, :func:`_sole_fetch`).
+_PS1_TWINS: tuple[tuple[str, str], ...] = (
+    ("antigravity.google", "/cli/install.ps1"),   # Gemini CLI antigravity skill
+    ("hf.co", "/cli/install.ps1"),                 # huggingface_hub installation docs
+    ("huggingface.co", "/cli/install.ps1"),        # (hf.co redirects here)
+    ("claude.ai", "/install.ps1"),                 # Claude Code setup docs (Windows)
+    ("deno.land", "/install.ps1"),                 # Deno installation docs
+    ("get.pnpm.io", "/install.ps1"),               # pnpm installation docs
+    ("ollama.com", "/install.ps1"),                # Ollama Windows docs
+    ("aider.chat", "/install.ps1"),                # aider installation docs
+    ("raw.githubusercontent.com", "/leanprover/elan/master/elan-init.ps1"),  # elan README
+    ("elan.lean-lang.org", "/elan-init.ps1"),      # elan (current docs)
+    ("posthog.com", "/install.ps1"),               # PostHog hog CLI docs (Windows)
+    ("pi.dev", "/install.ps1"),                    # Pi coding agent quickstart (Windows)
+    ("cli.stripe.com", "/install.ps1"),            # Stripe CLI install docs (Windows)
+)
+_ALL_INSTALLERS: tuple[tuple[str, str], ...] = (
+    VENDOR_INSTALLERS + _EXTRA_INSTALLERS + _PS1_TWINS)
+# Entries matched as the whole path, not a prefix: every entry that names a file
+# (:func:`_is_official`); an entry ending in "/" is a folder.
+_EXACT_PATHS = frozenset(e for e in _ALL_INSTALLERS if not e[1].endswith("/"))
 
 # The fetch in a match: curl / wget, or a PowerShell web request (the rule's PowerShell
 # forms, see patterns.py). `DownloadString` is the WebClient method; its target is the
@@ -166,6 +189,7 @@ _JS_EXTS = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".ts
 # Prose only: in JSON (package.json scripts, MCP "command" / "args") and in scripts the
 # "negation" would sit inside the command string itself.
 _PROSE_EXTS = frozenset({".md", ".mdx", ".mdc", ".markdown", ".txt", ".rst"})
+PROSE_EXTS = _PROSE_EXTS
 # Install-lifecycle files: a pipe-to-shell there runs on install, never lowered.
 _INSTALL_HOOK_NAMES = frozenset({"package.json", "setup.py"})
 # A sentence break: . ! ? followed by whitespace, not part of an ellipsis.
@@ -363,9 +387,12 @@ def _is_official(url: str) -> bool:
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
+        port = parts.port
     except ValueError:
         return False
-    if parts.scheme.lower() != "https" or not host or _is_ip(host):
+    # No user info (`https://evil.io@host/…`) and no explicit port: the plain vendor URL.
+    if (parts.scheme.lower() != "https" or not host or _is_ip(host)
+            or "@" in parts.netloc or port is not None):
         return False
     path = (parts.path or "/").lower()
     # curl and wget resolve dot segments, and a server may decode %2e / %2f / %5c:
@@ -373,9 +400,177 @@ def _is_official(url: str) -> bool:
     if any(seg in (".", "..") for seg in path.split("/")) or re.search(
             r"%2e|%2f|%5c|\\", path):
         return False
-    return any(host == vhost and (path == prefix if (vhost, prefix) in _EXACT_PATHS
-                                  else path.startswith(prefix))
-               for vhost, prefix in VENDOR_INSTALLERS)
+    # An entry that ends in "/" is a folder the vendor owns (any path under it); any
+    # other entry names one file and matches only that path, so `/cli/install.ps1x/…`
+    # and `/install.sh-evil` are not the installer. (A query string is not part of the
+    # path: `cursor.com/install?win32=true` is the same file.)
+    return any(host == vhost and (path.startswith(prefix) if prefix.endswith("/")
+                                  else path == prefix)
+               for vhost, prefix in _ALL_INSTALLERS)
+
+
+# Text that changes what a fetched installer runs as: string concatenation or a
+# PowerShell string operator or method (`iex ((irm U) + …)`, `iex ((irm U) -replace
+# …)`). A variable passed as an argument to the installer (`bash -s "$VERSION"`, the
+# Claude Code docs' form) is an argument, not code, and stays allowed.
+_REWRITE_RE = re.compile(
+    r"\+|-[ci]?replace\b|-join\b|-split\b|\.(?:Replace|Insert|Remove|Substring|Trim\w*)\s*\(",
+    re.IGNORECASE)
+
+
+# Files whose `'` has no backslash escape (a shell or PowerShell single-quoted string).
+_NO_SQ_ESCAPE_EXTS = frozenset({".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd"})
+
+
+class _Lex:
+    """Quote and nesting state of a command line, read left to right: a `'` inside
+    "…" is literal and the reverse; a backslash escapes the next character outside
+    quotes and inside "…" (inside '…' only where the language allows it); `(`, `$(`,
+    `@(` and `{` nest. In prose, a `'` between two letters is an apostrophe."""
+
+    def __init__(self, sq_escape: bool, prose: bool) -> None:
+        self.quote: str | None = None
+        self.depth = 0
+        self.sq_escape = sq_escape
+        self.prose = prose
+
+    def step(self, s: str, i: int) -> int:
+        """Advance over the character at ``i``; returns the next index."""
+        c = s[i]
+        if c == "\\" and (self.quote != "'" or self.sq_escape):
+            return i + 2
+        if self.quote:
+            if c == self.quote:
+                self.quote = None
+            return i + 1
+        if c in "\"'":
+            if (c == "'" and self.prose and 0 < i < len(s) - 1
+                    and s[i - 1].isalpha() and s[i + 1].isalpha()):
+                return i + 1  # an apostrophe ("don't")
+            self.quote = c
+        elif c in "({":
+            self.depth += 1
+        elif c in ")}":
+            self.depth -= 1
+        return i + 1
+
+
+def _sep_at(s: str, i: int) -> bool:
+    """A command separator starts at ``i``: `;`, `&&`, `||`, a newline, or a lone `&`
+    that ends a command (bash's background `&`; not `>&`, `&1`, `&&`, `& (`)."""
+    c = s[i]
+    if c in ";\n" or s.startswith(("&&", "||"), i):
+        return True
+    if c == "&" and not s.startswith("&&", i) and (i == 0 or s[i - 1] not in "&>"):
+        nxt = s[i + 1:i + 2]
+        return nxt in ("", " ", "\t") and s[i + 1:].lstrip()[:1] not in ("(", "$", "[", "{",
+                                                                         "'", '"', ".")
+    return False
+
+
+def _code_span(line: str, start: int, end: int) -> tuple[int, int] | None:
+    """The inline code span (`…`) of a prose line that holds [start, end), as the
+    (open, close) backtick positions; None when the match is not inside one."""
+    if line.count("`", 0, start) % 2 == 0:
+        return None
+    close = line.find("`", end)
+    return (line.rfind("`", 0, start), close) if close >= 0 else None
+
+
+def _command_end(line: str, start: int, end: int, file_path: str,
+                 fenced: bool = False) -> int:
+    """Where the command holding the match at [start, end) ends, read with real quote
+    and nesting state (:class:`_Lex`): the first command separator at the match's own
+    level or outside it, after it (`;` inside `( … )` or `$( … ; … )` is not one), or
+    the quote that closes a string it sits in
+    (`powershell -c "irm U | iex"`). A backtick is not an end in code (a backticked
+    second fetch counts like `"$(curl …)"`). In prose outside a fenced block, an inline
+    code span holding the match bounds it, and so does the end of a sentence outside
+    every paren, quote and code span. When the quoting can't be read (a quote never
+    closes), the command runs to the end of the line."""
+    suffix = Path(file_path).suffix.lower()
+    prose = suffix in _PROSE_EXTS and not fenced
+    base, limit = 0, len(line)
+    if prose:
+        span = _code_span(line, start, end)
+        if span is not None:
+            base, limit = span[0] + 1, span[1]
+    lex = _Lex(sq_escape=suffix not in _NO_SQ_ESCAPE_EXTS, prose=prose)
+    i = base
+    while i < start:
+        i = lex.step(line, i)
+    if lex.quote:
+        # Inside a string: the command is the string's text, up to its closing quote
+        # (or the end of the line when it never closes).
+        q, j = lex.quote, i
+        while j < limit and lex.quote == q:
+            j = lex.step(line, j)
+        if lex.quote is None:
+            limit = j - 1
+        lex = _Lex(sq_escape=lex.sq_escape, prose=False)
+        prose = False
+    else:
+        lex.depth = 0
+    sentence_ok = prose and base == 0  # not inside a code span either
+    i = start
+    while i < limit:
+        # At the match's own level or outside a group it sits in: a group's close is
+        # not an end (`& ([scriptblock]::Create((irm U))) -Arg …` passes `-Arg …`).
+        if i >= end and lex.quote is None and lex.depth <= 0:
+            if _sep_at(line, i):
+                return i
+            if sentence_ok and _SENTENCE_END_RE.match(line, i):
+                return i
+        i = lex.step(line, i)
+    return limit
+
+
+# What may sit around the one fetch in a lowered PowerShell form: iex / its long name,
+# the WebClient and scriptblock wrappers, `.Content`, a shell host and its flags, and
+# punctuation. Anything else (`Get-Content \\host\…`, `[string]::Concat`, `Write-Host`,
+# `Resolve-DnsName …`) is an extra expression feeding iex.
+_PS_ALLOWED_WORD_RE = re.compile(
+    r"(?i)\biex\b|\binvoke-expression\b|\[scriptblock\]::create\b|\bnew-object\b"
+    r"|\b(?:system\.)?net\.webclient\b|\.\s*content\b|\.\s*downloadstring\b"
+    r"|\b(?:powershell|pwsh)(?:\.exe)?\b|(?<![\w-])-[a-z][\w-]*")
+_PS_FORM_RE = re.compile(r"(?i)\biex\b|\binvoke-expression\b|\[scriptblock\]::create")
+_UNC_RE = re.compile(r"\\\\[\w.-]+")
+
+
+def _sole_fetch(line: str, start: int, end: int, url: str, target: str,
+                file_path: str, fenced: bool = False) -> bool:
+    """From the match start to the end of its command, the official URL is the only URL
+    and its fetch the only fetch, and nothing concatenates, rewrites or adds to what
+    runs: a second fetch or URL anywhere in the command, `+` / `-replace` / a string
+    method, an extra expression handed to iex, or a host / UNC path among a shell
+    installer's arguments all keep the critical."""
+    region = line[start:_command_end(line, start, end, file_path, fenced)]
+    if _URL_RE.findall(region) != [url] or len(_TOOL_RE.findall(region)) != 1:
+        return False
+    tm = _TOOL_RE.search(region)
+    if tm is None:
+        return False
+    rest = region[:tm.start()] + " " + region[tm.end():].replace(target.strip(), " ", 1)
+    rest = rest.replace(url, " ")
+    if _REWRITE_RE.search(rest) or _UNC_RE.search(rest):
+        return False
+    if _PS_FORM_RE.search(rest):
+        # The expression (up to its last `)`) holds only iex and its wrappers; what
+        # follows it is the installer's arguments (`& ([scriptblock]::Create((irm
+        # U))) -Binary`, `…{flags}`), read like a shell installer's.
+        cut = rest.rfind(")") + 1
+        residue = _PS_ALLOWED_WORD_RE.sub(" ", rest[:cut])
+        if re.search(r"""[^\s()|$"'.&\\`]""", residue):
+            return False
+        return _plain_installer_args(rest[cut:])
+    # A shell installer: its arguments may be flags and words, never a host.
+    return _plain_installer_args(rest[rest.find("|") + 1:] if "|" in rest else rest)
+
+
+def _plain_installer_args(text: str) -> bool:
+    """Arguments handed to an installer name no host (`--mirror evil.io` does)."""
+    return not any(_HOSTISH_RE.fullmatch(t.strip("'\"`{}()"))
+                   for t in text.split())
 
 
 # Shell command separators. Only the command after the last one feeds the pipe.
@@ -576,8 +771,10 @@ def _no_url_target(line: str, target: str) -> bool:
             and not routes_elsewhere(line) and not line.rstrip().endswith("\\"))
 
 
-def classify_match(line: str, start: int, end: int, file_path: str) -> str:
-    """Classify one pipe-to-shell match: DROP, NO_URL, OFFICIAL, PINNED or CRITICAL."""
+def classify_match(line: str, start: int, end: int, file_path: str,
+                   fenced: bool = False) -> str:
+    """Classify one pipe-to-shell match: DROP, NO_URL, OFFICIAL, PINNED or CRITICAL.
+    ``fenced``: the line sits in a fenced code block of a prose file (read as code)."""
     start = _last_command_start(line, start, end)
     target = _target(line, start, end)
     matched = line[start:end]
@@ -603,6 +800,8 @@ def classify_match(line: str, start: int, end: int, file_path: str) -> str:
     if (has_var or len(urls) != 1 or name in _INSTALL_HOOK_NAMES
             or _BASE64_RE.search(line) or _INSECURE_FLAG_RE.search(target)
             or not _args_clean(target)):
+        return CRITICAL
+    if not _sole_fetch(line, start, end, urls[0], target, file_path, fenced):
         return CRITICAL
     if _is_official(urls[0]):
         return OFFICIAL
@@ -660,14 +859,350 @@ def why(cls: str | None) -> str:
     return {OFFICIAL: WHY_OFFICIAL, PINNED: WHY_PINNED, NO_URL: WHY_NO_URL}.get(cls or "", "")
 
 
-def classify_line(line: str, pattern: re.Pattern[str], file_path: str) -> str:
-    """The worst class over every pipe-to-shell match on ``line``."""
+def classify_line(line: str, pattern: re.Pattern[str], file_path: str,
+                  fenced: bool = False) -> str:
+    """The worst class over every pipe-to-shell match on ``line`` (``fenced``: the line
+    sits in a fenced code block of a prose file)."""
     worst = DROP
     for m in pattern.finditer(line):
-        cls = classify_match(line, m.start(), m.end(), file_path)
+        cls = classify_match(line, m.start(), m.end(), file_path, fenced)
         if _RANK[cls] > _RANK[worst]:
             worst = cls
     return worst
+
+
+_FENCE_RE = re.compile(r"^\s{0,3}(```+|~~~+)")
+
+
+def fenced_lines(lines: list[str]) -> set[int]:
+    """Indexes of the lines inside fenced code blocks (``` / ~~~) of a Markdown file,
+    fence lines excluded. An unclosed fence runs to the end of the file."""
+    out: set[int] = set()
+    fence: str | None = None
+    for idx, ln in enumerate(lines):
+        m = _FENCE_RE.match(ln)
+        if fence is None:
+            if m:
+                fence = m.group(1)[0] * 3
+            continue
+        if m and m.group(1).startswith(fence):
+            fence = None
+            continue
+        out.add(idx)
+    return out
+
+
+# ── PowerShell: download to a file, then run that file ───────────────────────────────
+# `iwr X -OutFile f.ps1; Start-Process f.ps1`, `(New-Object Net.WebClient).DownloadFile(X,
+# 'f.exe')` then `& .\f.exe`: the same remote code run as `irm X | iex`. Each such run
+# is read as that pipe (``iwr X | iex``, the download's own flags kept), so it is graded
+# by the same rule: a lone official HTTPS installer is high, anything else critical.
+_PS_DL_FILE_RE = re.compile(
+    r"(?i)\b(?P<tool>iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b(?P<a>[^;|\n]*?)"
+    r"\s-(?:OutFile|OutF\w*)\s*[:\s]\s*(?P<f>\"[^\"\n]+\"|'[^'\n]+'|[^\s;|]+)(?P<b>[^;|\n]*)")
+_PS_DL_WEBCLIENT_RE = re.compile(
+    r"(?i)\.\s*DownloadFile\s*\(\s*(?P<u>\"[^\"\n]*\"|'[^'\n]*'|[^,\n]+?)\s*,\s*"
+    r"(?P<f>\"[^\"\n]+\"|'[^'\n]+'|[^)\n]+?)\s*\)")
+_PS_RUNNER_RE = re.compile(
+    r"(?i)(?:\b(?:Start-Process|saps|start|Invoke-Item|ii|powershell|pwsh|cmd|msiexec"
+    r"|rundll32|cscript|wscript|mshta|Import-Module|ipmo)(?:\.exe)?\b|(?:^|[\s(;|])[&.]\s)")
+_RUN_WINDOW = 20  # lines after the download in which a run of the file counts
+
+
+def _file_key(token: str) -> str:
+    """The file name a path token names, lowercased (`"$env:TEMP\\i.ps1"` -> i.ps1)."""
+    t = token.strip().strip("'\"")
+    return re.split(r"[\\/]", t)[-1].lower()
+
+
+def _runs_file(stmt: str, key: str) -> bool:
+    """``stmt`` runs the downloaded file ``key``: names it as a path, and either starts
+    with it (`.\\f.ps1`) or runs it through a runner (Start-Process, `&`, `.`, …)."""
+    if not key or not re.search(r"(?i)(?:^|[\s'\"\\/(=])" + re.escape(key)
+                                + r"(?=$|[\s'\")])", stmt):
+        return False
+    if re.search(r"(?i)" + re.escape(key) + r"['\"]?\s*=(?!=)", stmt):
+        return False  # an assignment to it (`$archive = "x.zip"`), not a run
+    s = stmt.strip()
+    head = re.split(r"[\s(]", s, maxsplit=1)[0].strip("'\"")
+    return _file_key(head) == key or bool(_PS_RUNNER_RE.search(" " + s))
+
+
+# A downloaded SCRIPT runs as the pipe it amounts to; any other file (an .exe / .msi
+# installer, an extensionless binary) is a program run, a lower finding of its own
+# (:data:`DOWNLOADED_PROGRAM_RUN`), never the critical pipe-to-shell.
+_SCRIPT_EXTS = (".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".vbe", ".hta", ".js", ".jse",
+                ".wsf")
+_ARCHIVE_EXTS = (".zip", ".7z", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".zst")
+_DATA_EXTS = _ARCHIVE_EXTS + (
+    ".txt", ".json", ".xml", ".yml", ".yaml", ".csv", ".md", ".sha256", ".sha512", ".sig",
+    ".asc", ".pem", ".crt", ".cer", ".pdf", ".png", ".jpg", ".ico")
+# A data file's TEXT run as code: `iex (Get-Content f -Raw)`, `powershell -Command (gc f)`.
+_CONTENT_EXEC_RE = re.compile(
+    r"(?i)\biex\b|\bInvoke-Expression\b|\[scriptblock\]::Create|\s-(?:Command|c|"
+    r"EncodedCommand|ec)\b")
+_EXPAND_RE = re.compile(r"(?i)\bExpand-Archive\b|\btar\b|\b7z\b|\bunzip\b|ExtractToDirectory")
+_EXEC_TOKEN_RE = re.compile(
+    r"""(?i)[\w$:.\\/{}-]*\.(?:exe|msi|bat|cmd|ps1|psm1|vbs|vbe|hta|js|jse|wsf)\b""")
+DOWNLOADED_PROGRAM_RUN = "Downloaded file run (PowerShell)"
+WHY_PROGRAM_RUN = (
+    "Downloads a file and runs it. Pin a version and check the file's SHA-256 "
+    "(Get-FileHash) or signature (Get-AuthenticodeSignature) before running it.")
+# Software distribution hosts a downloaded installer program commonly comes from (HTTPS
+# only, the host itself or a subdomain): a program from one of these reads medium, from
+# any other host high. GitHub and its asset hosts are anyone's uploads, so they are
+# "any other host", except the release assets of the projects in _RELEASE_REPOS.
+_DIST_HOSTS = (
+    "python.org", "nodejs.org", "code.visualstudio.com", "update.code.visualstudio.com",
+    "win.rustup.rs", "static.rust-lang.org", "go.dev", "golang.org", "dl.google.com",
+    "download.microsoft.com", "aka.ms", "download.visualstudio.microsoft.com",
+    "awscli.amazonaws.com", "download.docker.com", "desktop.docker.com", "cmake.org",
+    "7-zip.org", "nsis.sourceforge.io",
+)
+# github.com/<owner>/<repo>/releases/download/… of well-known Windows tooling (checked
+# against each project's own install docs; seen in the catalog's Windows CI scripts).
+_RELEASE_REPOS = frozenset({
+    "git-for-windows/git", "coreybutler/nvm-windows", "powershell/powershell",
+    "ninja-build/ninja", "mozilla/sccache", "cli/cli", "git-lfs/git-lfs",
+    "kitware/cmake", "microsoft/terminal", "microsoft/winget-cli", "jqlang/jq",
+    "burntsushi/ripgrep", "llvm/llvm-project", "nodejs/node", "python/cpython",
+})
+_RELEASE_PATH_RE = re.compile(r"^/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/releases/download/")
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+
+
+def _known_dist_url(url: str | None) -> bool:
+    """``url`` is HTTPS on a listed distribution host, or a listed vendor installer."""
+    if not url:
+        return False
+    if _is_official(url):
+        return True
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme.lower() != "https" or "@" in parts.netloc or not host or _is_ip(host):
+        return False
+    if host == "github.com":
+        m = _RELEASE_PATH_RE.match(parts.path or "")
+        return bool(m) and f"{m.group(1)}/{m.group(2)}".lower() in _RELEASE_REPOS
+    return any(host == h or host.endswith("." + h) for h in _DIST_HOSTS)
+
+
+def _resolve_url(text: str, lines: list[str], idx: int) -> str | None:
+    """The URL a download names: literally, or through a `$var` an earlier line set to
+    a quoted URL (`$url = 'https://…'`)."""
+    m = _URL_RE.search(text)
+    if m:
+        return m.group(0)
+    v = re.search(r"\$(\w+)", text)
+    if not v:
+        return None
+    assign = re.compile(r"\$" + re.escape(v.group(1)) + r"\s*=\s*['\"]((?:https?)://[^'\"\s]+)['\"]",
+                        re.IGNORECASE)
+    for j in range(idx, max(-1, idx - _RUN_WINDOW), -1):
+        a = assign.search(lines[j])
+        if a:
+            return a.group(1)
+    return None
+
+
+_COMMENT_LINE_RE = re.compile(r"(?i)^\s*(?:#|<#|rem\b|::|//)")
+# What a hash is compared to: a 64 / 96 / 128-hex literal or a variable.
+_HASH_REF = r"""(?:['"][0-9a-f]{64}(?:[0-9a-f]{32}){0,2}['"]|\$[\w:.]+)"""
+_STOPS_RE = re.compile(r"(?i)\bthrow\b|\bexit\b")
+
+
+def _code_only(line: str) -> str:
+    """``line`` without a comment: "" for a comment line, else cut at ` #`."""
+    if _COMMENT_LINE_RE.match(line):
+        return ""
+    return re.split(r"\s#", line, maxsplit=1)[0]
+
+
+def _hash_checked(lines: list[str], key: str, first: int, last: int) -> bool:
+    """Between the download (line ``first``) and the run (line ``last``), the SAME file
+    is checked by code that stops the run when the check fails:
+
+    * its hash (``(Get-FileHash f).Hash``, or a variable assigned it) compared with
+      ``-ne`` (or ``-not (… -eq …)``) to a 64/96/128-hex literal or a variable, in an
+      ``if`` that throws or exits;
+    * its signature (``(Get-AuthenticodeSignature f).Status``, or a variable assigned
+      it) compared with ``-ne 'Valid'``, in an ``if`` that throws or exits.
+
+    Comments never count; neither does a bare Get-FileHash / Get-AuthenticodeSignature."""
+    k = re.escape(key)
+    hash_vars: list[str] = []
+    sig_vars: list[str] = []
+    end = min(last, len(lines) - 1)
+    for j in range(first, end + 1):
+        code = _code_only(lines[j])
+        if not code:
+            continue
+        m = re.search(r"(?i)\$(\w+)\s*=\s*\(?\s*Get-FileHash\b[^\n;()]*?" + k
+                      + r"[^\n;()]*\)?(\s*\.\s*Hash)?", code)
+        if m:
+            hash_vars.append(r"\$" + re.escape(m.group(1))
+                             + (r"" if m.group(2) else r"\s*\.\s*Hash"))
+        m = re.search(r"(?i)\$(\w+)\s*=\s*\(?\s*Get-AuthenticodeSignature\b[^\n;]*?" + k, code)
+        if m:
+            sig_vars.append(r"\$" + re.escape(m.group(1)))
+        if not re.search(r"(?i)\bif\s*\(", code):
+            continue
+        block = " ".join(_code_only(lines[i]) for i in range(j, min(end + 1, j + 4)))
+        if not _STOPS_RE.search(block):
+            continue
+        hexpr = "|".join([r"\(\s*Get-FileHash\b[^()]*?" + k + r"[^()]*\)\s*\.\s*Hash",
+                          *(v + r"\b" for v in hash_vars)])
+        sexpr = "|".join([r"\(\s*Get-AuthenticodeSignature\b[^()]*?" + k + r"[^()]*\)",
+                          *(v + r"\b" for v in sig_vars)])
+        neg = r"-[ci]?ne\b"
+        if re.search(rf"(?i)(?:{hexpr})\s*{neg}\s*{_HASH_REF}|{_HASH_REF}\s*{neg}\s*(?:{hexpr})",
+                     code) or re.search(
+                rf"(?i)-not\s*\(\s*(?:(?:{hexpr})\s*-[ci]?eq\s*{_HASH_REF}"
+                rf"|{_HASH_REF}\s*-[ci]?eq\s*(?:{hexpr}))\s*\)", code):
+            return True
+        if re.search(rf"(?i)(?:{sexpr})\s*\.\s*Status\s*{neg}\s*['\"]Valid['\"]", code):
+            return True
+    return False
+
+
+def _code_text(lines: list[str], idx: int, prose: bool, fenced: set[int]) -> str:
+    """What of line ``idx`` is code: the whole line, or in a prose file only a fenced
+    or indented code line, else its inline code spans (prose words are never
+    runners: "…before you start, then run it")."""
+    ln = lines[idx]
+    if not prose or idx in fenced or ln.startswith(("    ", "\t")):
+        return ln
+    # An inline span counts only as a command: a download, a runner, or a path to run
+    # (`.\x.ps1`). A bare file name ("right-click `install.bat`") is a mention.
+    return " ; ".join(
+        s for s in _INLINE_CODE_RE.findall(ln)
+        if _PS_DL_FILE_RE.search(s) or _PS_DL_WEBCLIENT_RE.search(s)
+        or _PS_RUNNER_RE.search(" " + s.strip())
+        or s.lstrip().startswith((".\\", "./", "& ")))
+
+
+def download_events(lines: list[str], prose: bool = False,
+                    fenced: set[int] | None = None) -> list[dict]:
+    """Each run of a file an earlier statement downloaded (same line or up to
+    ``_RUN_WINDOW`` lines before): ``{"run": line index, "script": bool, "as_pipe":
+    "<request and its flags> | iex", "url": the URL or None, "hashed": bool}``."""
+    if not any("outf" in ln.lower() or "downloadfile" in ln.lower() for ln in lines):
+        return []
+    fenced = fenced or set()
+    code = [_code_text(lines, i, prose, fenced) for i in range(len(lines))]
+    out: list[dict] = []
+    for idx, ln in enumerate(code):
+        dls: list[tuple[int, str, str, str]] = []  # (end, file key, as pipe, url text)
+        for m in _PS_DL_FILE_RE.finditer(ln):
+            dls.append((m.end(), _file_key(m.group("f")),
+                        f"{m.group('tool')}{m.group('a')}{m.group('b')} | iex",
+                        m.group("a") + m.group("b")))
+        for m in _PS_DL_WEBCLIENT_RE.finditer(ln):
+            u = m.group("u").strip()
+            dls.append((m.end(), _file_key(m.group("f")), f"iwr {u} | iex", u))
+        for pos, key, as_pipe, url_text in dls:
+            url = _resolve_url(url_text, lines, idx)
+            if key.endswith(_DATA_EXTS):
+                # Read or unpacked, not run, unless its text is run as code (a script),
+                # or it is an archive that is expanded and a program in it run.
+                ev = _data_file_run(code, idx, pos, key)
+                if ev is not None:
+                    run, script = ev
+                    out.append({"run": run, "script": script, "as_pipe": as_pipe,
+                                "url": url, "hashed": False})
+                continue
+            run = _find_run(code, idx, pos, lambda s, k=key: _runs_file(s, k))
+            if run is None:
+                continue
+            # A script saved under another name (`-OutFile x` of …/x.ps1) is a script.
+            url_path = (urlsplit(url).path.lower() if url else "")
+            script = key.endswith(_SCRIPT_EXTS) or url_path.endswith(_SCRIPT_EXTS)
+            out.append({"run": run, "script": script, "as_pipe": as_pipe, "url": url,
+                        "hashed": _hash_checked(lines, key, idx, run)})
+    return out
+
+
+def _find_run(code: list[str], idx: int, pos: int, runs) -> int | None:
+    """The first line (``idx`` after ``pos``, then up to ``_RUN_WINDOW`` more) holding a
+    statement ``runs`` accepts."""
+    if any(runs(s) for s in re.split(r";|&&|\|\|", code[idx][pos:])):
+        return idx
+    for j in range(idx + 1, min(len(code), idx + 1 + _RUN_WINDOW)):
+        if any(runs(s) for s in re.split(r";|&&|\|\|", code[j])):
+            return j
+    return None
+
+
+def _data_file_run(code: list[str], idx: int, pos: int, key: str) -> tuple[int, bool] | None:
+    """A downloaded data or archive file that still runs: its text handed to iex /
+    ``-Command`` (``(line, True)``: a script), or an archive that is expanded and a
+    program from it then run (``(line, False)``: a program run)."""
+    def content_exec(stmt: str) -> bool:
+        return (key in stmt.lower() and bool(_CONTENT_EXEC_RE.search(stmt))
+                and not re.search(r"(?i)" + re.escape(key) + r"['\"]?\s*=(?!=)", stmt))
+    run = _find_run(code, idx, pos, content_exec)
+    if run is not None:
+        return run, True
+    if not key.endswith(_ARCHIVE_EXTS):
+        return None
+    expanded = _find_run(code, idx, pos, lambda s: key in s.lower()
+                         and bool(_EXPAND_RE.search(s)))
+    if expanded is None:
+        return None
+
+    def runs_member(stmt: str) -> bool:
+        return any(_runs_file(stmt, _file_key(t)) for t in _EXEC_TOKEN_RE.findall(stmt))
+    after = code[expanded].lower().find(key)
+    run = _find_run(code, expanded, max(0, after), runs_member)
+    return (run, False) if run is not None else None
+
+
+_LOWER = {"critical": "high", "high": "medium", "medium": "low", "low": "low"}
+
+
+def download_runs(lines: list[str], prose: bool = False, fenced: set[int] | None = None,
+                  file_path: str = "") -> tuple[dict[int, str], list[tuple[int, str]]]:
+    """Downloaded-then-run files, split by how they are graded:
+
+    * ``{line index: text}``: an unchecked downloaded SCRIPT, read as the pipe it
+      amounts to (``iwr X | iex``), which the pipe-to-shell pattern matches and
+      :func:`classify_line` grades (a lone official HTTPS installer high, else critical).
+      In agent instructions (SKILL.md, CLAUDE.md, …) and install hooks every run is
+      read this way, a program too;
+    * ``[(line index, severity)]`` for :data:`DOWNLOADED_PROGRAM_RUN`: a program (any
+      other file) is medium from a listed distribution host / release repo / vendor,
+      high from any other; a checked program is lowered one step. A script whose hash
+      or signature is checked first is its pipe grade lowered one step, and never
+      below high unless it is a listed vendor installer."""
+    from src.scanner.package_context import is_agent_instruction_file
+    as_pipe_always = bool(file_path) and (
+        Path(file_path).name.lower() in _INSTALL_HOOK_NAMES
+        or is_agent_instruction_file(file_path))
+    pipes: dict[int, list[str]] = {}
+    others: dict[int, str] = {}
+    rank = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+    for ev in download_events(lines, prose, fenced):
+        if as_pipe_always or (ev["script"] and not ev["hashed"]):
+            pipes.setdefault(ev["run"], []).append(ev["as_pipe"])
+            continue
+        if ev["script"]:
+            official = _known_vendor_script(ev["url"])
+            sev = "medium" if official else "high"
+        else:
+            sev = "medium" if _known_dist_url(ev["url"]) else "high"
+            if ev["hashed"]:
+                sev = _LOWER[sev]
+        if rank[sev] > rank.get(others.get(ev["run"], ""), -1):
+            others[ev["run"]] = sev
+    return ({i: "\n".join(v) for i, v in pipes.items()}, sorted(others.items()))
+
+
+def _known_vendor_script(url: str | None) -> bool:
+    """A downloaded script's URL is a listed vendor installer (HTTPS)."""
+    return bool(url) and _is_official(url)
 
 
 # PowerShell: a download saved to a variable on one line and run on a later one
