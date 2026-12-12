@@ -21,8 +21,10 @@ export default function AuthCallback() {
     const accessToken = params.get('access_token')
     const refreshToken = params.get('refresh_token')
     // Where to land (a same-site path only), e.g. the watch list after a watch confirm.
-    // Google/GitHub sign-in: the page the sign-in started from (Login keeps it).
-    const next = safeReturnTo(params.get('next')) ?? takeOAuthReturn()
+    // Google/GitHub sign-in: the page the sign-in started from (Login keeps it). Always
+    // taken, so a stale one can't steer a later sign-in that had a `next` of its own.
+    const started = takeOAuthReturn()
+    const next = safeReturnTo(params.get('next')) ?? started
 
     // Immediately clear tokens from the URL to prevent leakage via
     // Referer headers or browser history.

@@ -25,8 +25,8 @@ export function sameAddress(a: string, b: string): boolean {
 /** The plain line shown before the trip to sign-in and on the sign-in page. */
 export function reauthLine(masked: string): string {
   return masked
-    ? `To change your email, sign in again as ${masked} to confirm it's you.`
-    : "To change your email, sign in again with your current address to confirm it's you."
+    ? `One more step: confirm it's you. Sign in with ${masked} and we'll send the change right after.`
+    : "One more step: confirm it's you. Sign in with your current address and we'll send the change right after."
 }
 
 export function notTheAccountLine(masked: string): string {
@@ -52,24 +52,4 @@ export function reauthHint(): string {
 
 export function clearReauthHint(): void {
   try { sessionStorage.removeItem(KEY) } catch { /* nothing to clear */ }
-}
-
-/**
- * The new address asked for when the API wanted a fresh sign-in. Kept in this tab while
- * the person signs in again, so Settings sends the request itself on the way back
- * instead of dropping it (which looked like "nothing happened").
- */
-const PENDING = 'agentavow-email-change-retry'
-
-export function savePendingEmailChange(to: string): void {
-  try { sessionStorage.setItem(PENDING, to) } catch { /* storage off: they type it again */ }
-}
-
-/** The address waiting to be sent, read once (removed as it is read). */
-export function takePendingEmailChange(): string {
-  try {
-    const to = sessionStorage.getItem(PENDING) || ''
-    sessionStorage.removeItem(PENDING)
-    return to
-  } catch { return '' }
 }
