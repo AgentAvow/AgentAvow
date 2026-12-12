@@ -6838,6 +6838,11 @@
               }
             ],
             "title": "Next"
+          },
+          "reauth": {
+            "default": false,
+            "title": "Reauth",
+            "type": "boolean"
           }
         },
         "required": [
@@ -15715,6 +15720,20 @@
         "title": "SetOperatorRequest",
         "type": "object"
       },
+      "SetOrgTierRequest": {
+        "properties": {
+          "tier": {
+            "pattern": "^(free|pro|enterprise)$",
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tier"
+        ],
+        "title": "SetOrgTierRequest",
+        "type": "object"
+      },
       "SetPathRequest": {
         "properties": {
           "path": {
@@ -18475,6 +18494,7 @@
                 "type": "null"
               }
             ],
+            "description": "Not accepted here: an admin changes the plan with PUT /api/v1/organizations/{org_id}/tier.",
             "title": "Tier"
           }
         },
@@ -39087,6 +39107,9 @@
           "403": {
             "description": "The account is deactivated"
           },
+          "409": {
+            "description": "A re-auth code for an address with no account (none is created)"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -39102,6 +39125,54 @@
           }
         },
         "summary": "Verify Email Code",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email-link/plain": {
+      "post": {
+        "description": "\"Send me a normal sign-in link instead\", on /login/link after a re-auth link\nanswered 409: emails a normal sign-in link (one that creates the account) to the\naddress the re-auth link was for. Takes that link's token, used or not, within its\nlifetime: only someone who opened the email can ask, and the new link goes to the\nsame address. The same limits as ``/email-link``.",
+        "operationId": "request_plain_link_api_v1_auth_email_link_plain_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailLinkVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailLinkSent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Not a re-auth link, damaged or expired"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many requests from this network"
+          }
+        },
+        "summary": "Request Plain Link",
         "tags": [
           "auth"
         ]
@@ -39182,6 +39253,9 @@
           },
           "403": {
             "description": "The account is deactivated"
+          },
+          "409": {
+            "description": "A re-auth link for an address with no account (none is created)"
           },
           "422": {
             "content": {
@@ -56643,6 +56717,83 @@
           }
         ],
         "summary": "Org Stats",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/organizations/{org_id}/tier": {
+      "put": {
+        "description": "Change an organization's plan (free, pro, enterprise). Platform admins only,\nsigned in on the dashboard: org owners cannot set their own plan.",
+        "operationId": "set_organization_tier_api_v1_organizations__org_id__tier_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOrgTierRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Organization Tier Api V1 Organizations  Org Id  Tier Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Organization Tier",
         "tags": [
           "organizations"
         ]

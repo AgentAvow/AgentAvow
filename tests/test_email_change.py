@@ -820,3 +820,95 @@ async def test_deleting_the_account_needs_a_recent_sign_in(client, sent, db):
     r = await client.post("/api/v1/account/delete", json={"confirm": True},
                           headers=_auth(e))
     assert r.status_code == 200, r.text
+
+
+# ── a full change for an admin made the old way, from a stale session ────────
+#
+# The owner's case (12-11): an older admin account (a password once, confirmed address)
+# whose session is hours old. The request answers 403 + X-Reauth-Required; the person
+# signs in again with an emailed link; the request is sent again and goes through; the
+# confirm link moves the account, which stays an admin.
+
+
+@pytest.mark.asyncio
+async def test_full_change_for_an_old_admin_account_after_signing_in_again(
+        client, sent, db):
+    from src.api.auth_service import hash_password
+
+    old, new = _addr("admin-old"), _addr("admin-new")
+    admin = await _person(db, old)
+    admin.is_admin = True
+    admin.password_hash = hash_password("an-old-password-123")
+    await db.flush()
+
+    # Its sessions are old: one from before auth_time existed, one an hour old. A
+    # refresh keeps the original sign-in time, so it doesn't help.
+    for ago in (None, 3600):
+        r = await client.post(ASK, json={"email": new}, headers=_auth(admin, signed_in_ago=ago))
+        assert r.status_code == 403 and r.headers["x-reauth-required"] == "true"
+    stale_refresh = create_refresh_token(admin.id, token_version=admin.token_version or 0,
+                                         auth_time=sign_in_now() - 3600)
+    refreshed = (await client.post(REFRESH, json={"refresh_token": stale_refresh})).json()
+    r = await client.post(ASK, json={"email": new},
+                          headers={"Authorization": f"Bearer {refreshed['access_token']}"})
+    assert r.status_code == 403
+    sent.assert_not_awaited()
+
+    # Sign in again with an emailed link (the re-auth kind the site asks for).
+    r = await client.post("/api/v1/auth/email-link",
+                          json={"email": old, "next": "/settings", "reauth": True})
+    assert r.status_code == 202
+    body = sent.await_args.args[2]
+    marker = "/login/link#token="
+    link = unquote(body[body.index(marker) + len(marker):body.index('"', body.index(marker))]
+                   .replace("&amp;", "&"))
+    signed = (await client.post("/api/v1/auth/email-link/verify", json={"token": link})).json()
+    assert signed["next"] == "/settings" and signed["new_account"] is False
+    fresh = {"Authorization": f"Bearer {signed['access_token']}"}
+
+    # The same request again now goes through, and the link goes to the new address.
+    r = await client.post(ASK, json={"email": new}, headers=fresh)
+    assert r.status_code == 202, r.text
+    to, subject, body = sent.await_args.args[:3]
+    assert to == new and subject == "Confirm your new AgentAvow email"
+
+    r = await client.post(CONFIRM, json={"token": _token_from(body)}, headers=fresh)
+    assert r.status_code == 200, r.text
+    assert r.json()["email"] == new
+    me = await client.get(ME, headers={"Authorization": f"Bearer {r.json()['access_token']}"})
+    assert me.status_code == 200 and me.json()["email"] == new
+    await db.refresh(admin)
+    assert admin.email == new and admin.is_admin is True and admin.email_verified is True
+    # No second account anywhere.
+    assert await db.scalar(select(Entity).where(Entity.email == old)) is None
+
+
+@pytest.mark.asyncio
+async def test_an_account_deleted_in_settings_no_longer_holds_its_address(client, sent, db):
+    """The empty account made at the new address, deleted from its own Settings: its
+    row stays (anonymized) but frees the address, so the change goes through."""
+    owner, new = await _person(db, _addr("owner")), _addr("freed")
+    empty = await _person(db, new)
+    r = await client.post("/api/v1/account/delete", json={"confirm": True},
+                          headers=_auth(empty))
+    assert r.status_code == 200, r.text
+    await db.refresh(empty)
+    assert empty.email is None
+    sent.reset_mock()
+    await _ask(client, owner, new.upper())
+    to, subject = sent.await_args.args[:2]
+    assert to == new and subject == "Confirm your new AgentAvow email"
+
+
+@pytest.mark.asyncio
+async def test_a_deactivated_account_still_holds_its_address(client, sent, db):
+    """Deactivating (by the person or an admin) keeps the address on the row, so a change
+    to it gets the 'already has an account' note and nothing changes. Only deleting the
+    account frees it."""
+    owner, new = await _person(db, _addr("owner")), _addr("held")
+    held = await _person(db, new)
+    held.is_active = False
+    await db.flush()
+    await _ask(client, owner, new)
+    to, subject = sent.await_args.args[:2]
+    assert to == new and subject == "Your AgentAvow email wasn't changed"

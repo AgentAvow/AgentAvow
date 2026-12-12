@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { rp } from '../basePath'
@@ -7,6 +7,9 @@ import { useAuth } from '../../hooks/useAuth'
 import { useTheme } from '../../hooks/useTheme'
 import { loginHref } from '../lib/returnTo'
 import { pendingChange } from '../lib/emailChange'
+import { forgetEmail } from '../lib/rememberedEmail'
+import { maskEmail, reauthLine, reauthLoginHref, saveReauthHint } from '../lib/reauth'
+import { savePendingEmailChange, takePendingEmailChange } from '../lib/pendingEmailChange'
 import { ConfirmAction, LoadError, SkeletonRows, btnGhostSm, btnSm, rowAct } from '../components/AccountBits'
 
 /**
@@ -98,17 +101,34 @@ function needsReauth(err: unknown): boolean {
 }
 
 /** Change the account's email: a link goes to the new address; nothing changes until it's clicked. */
-function ChangeEmail({ current }: { current: string | null | undefined }) {
+function ChangeEmail({ current, accountId }: { current: string | null | undefined; accountId: string }) {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [email, setEmail] = useState('')
   const [sentTo, setSentTo] = useState('')
   const [pending] = useState(pendingChange)
+  // The sign-in is too old: say which account to sign in as before leaving the page.
+  const [reauth, setReauth] = useState(false)
+  const masked = current ? maskEmail(current) : ''
   const change = useMutation({
     mutationFn: async (to: string) => (await api.post<{ message: string }>('/account/email-change', { email: to })).data,
     onSuccess: (_d, to) => { setSentTo(to); setEmail(''); setOpen(false) },
-    onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
+    onError: (err) => { if (needsReauth(err)) setReauth(true) },
   })
+  // Back from signing in again: send the change that was asked for, once. Without this
+  // the request was dropped and nothing happened, which read as being signed out.
+  const resumed = useRef(false)
+  useEffect(() => {
+    if (resumed.current || !accountId) return
+    resumed.current = true
+    const to = takePendingEmailChange(accountId)
+    if (to) change.mutate(to)
+  }, [accountId, change])
+  const goSignIn = () => {
+    if (change.variables && accountId) savePendingEmailChange(change.variables, accountId)
+    saveReauthHint(masked)
+    navigate(reauthLoginHref(rp('/rebrand/settings')))
+  }
   return (
     <div className="mt-3 pt-3 border-t border-border/60">
       {pending && (
@@ -118,7 +138,7 @@ function ChangeEmail({ current }: { current: string | null | undefined }) {
       )}
       <div className="flex items-center justify-between gap-3 flex-wrap text-[14px]">
         <span className="min-w-0">Email: <span className="text-text break-all">{current || 'none'}</span></span>
-        {!open && <button type="button" onClick={() => { setOpen(true); setSentTo(''); change.reset() }} className={btnGhostSm}>Change email</button>}
+        {!open && <button type="button" onClick={() => { setOpen(true); setSentTo(''); setReauth(false); change.reset() }} className={btnGhostSm}>Change email</button>}
       </div>
       {open && (
         <form onSubmit={(e) => { e.preventDefault(); const to = email.trim(); if (to) change.mutate(to) }} className="mt-2.5">
@@ -126,12 +146,18 @@ function ChangeEmail({ current }: { current: string | null | undefined }) {
           <div className="mt-2 flex gap-2 flex-wrap">
             <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="New email" aria-label="New email" autoComplete="email" className={`${inputCls} flex-[1_1_220px] w-auto`} />
             <button type="submit" disabled={change.isPending} className={btnSm}>{change.isPending ? 'Sending…' : 'Send link'}</button>
-            <button type="button" onClick={() => { setOpen(false); change.reset() }} className={btnGhostSm}>Cancel</button>
+            <button type="button" onClick={() => { setOpen(false); setReauth(false); change.reset() }} className={btnGhostSm}>Cancel</button>
           </div>
         </form>
       )}
+      {reauth && (
+        <div className="mt-2.5 rounded-xl bg-primary/10 border border-primary/30 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap" role="status">
+          <span className="text-[13px]">{reauthLine(masked)}</span>
+          <button type="button" onClick={goSignIn} className={btnSm}>Confirm it&apos;s me</button>
+        </div>
+      )}
       {sentTo && <p className="mt-2 text-[13px] text-success" role="status">Check {sentTo} for the link. Your email changes when you click it.</p>}
-      {change.isError && <div className="mt-2 text-[12.5px] text-danger" role="alert">{errText(change.error)}</div>}
+      {change.isError && !reauth && <div className="mt-2 text-[12.5px] text-danger" role="alert">{errText(change.error)}</div>}
     </div>
   )
 }
@@ -178,12 +204,12 @@ function SettingsBody() {
   })
   const deleteAccount = useMutation({
     mutationFn: () => api.post('/account/delete', { confirm: true }),
-    onSuccess: () => { logout(); navigate(rp('/rebrand')) },
+    onSuccess: () => { forgetEmail(); logout(); navigate(rp('/rebrand')) },
     onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
   })
   const deactivate = useMutation({
     mutationFn: () => api.post('/account/deactivate'),
-    onSuccess: () => { logout(); navigate(rp('/rebrand')) },
+    onSuccess: () => { forgetEmail(); logout(); navigate(rp('/rebrand')) },
     onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
   })
 
@@ -216,7 +242,7 @@ function SettingsBody() {
           There&apos;s no password. Sign in with an emailed link to <span className="text-text break-all">{user.email}</span>,
           or with GitHub or Google using that same address: every way in opens this one account.
         </p>
-        <ChangeEmail current={user.email} />
+        <ChangeEmail current={user.email} accountId={user.id} />
       </SetCard>
 
       <SetCard title="Appearance">
