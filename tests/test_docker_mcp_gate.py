@@ -152,13 +152,15 @@ def gate(tmp_path, monkeypatch):
         return a
 
     monkeypatch.setattr(mod, "fetch_answer", fake_fetch)
-    # A server's own tools/list: {url: [tool, ...]} (absent: can't be read). Never the network.
+    # A server's own tools/list: {url: [tool, ...] or "refused" / "unreachable"}; absent
+    # is unreachable. Never the network.
     served: dict = {}
     tool_reads: list = []
 
     def fake_tools(url, deadline):
         tool_reads.append(url)
-        return served.get(url)
+        got = served.get(url, "unreachable")
+        return ("ok", got) if isinstance(got, list) else (got, None)
 
     monkeypatch.setattr(mod, "fetch_tools", fake_tools)
     mod._served, mod._tool_reads = served, tool_reads
@@ -1275,11 +1277,16 @@ def test_changed_definition_blocks_and_leads_with_the_answer(deepwiki, capsys):
     text = blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
     assert text.startswith(
         "Review before you connect: the definition of 'ask_wiki_question' on 'deepwiki' "
-        "changed since AgentAvow checked it · 74/100. AgentAvow blocked this call. Not run.")
-    assert text.endswith("Report: https://agentavow.com/check/mcp?endpoint="
-                         "https%3A%2F%2Fmcp.deepwiki.com%2Fmcp")
+        "changed since AgentAvow checked it · 74/100. AgentAvow stopped this call. Not run.")
+    endpoint = "https%3A%2F%2Fmcp.deepwiki.com%2Fmcp"
+    assert f"Report: https://agentavow.com/check/mcp?endpoint={endpoint} " in text
+    assert text.endswith("Check again: https://agentavow.com/api/v1/public/scan/mcp?endpoint="
+                         f"{endpoint}&force=true")
+    assert "blocked" not in text
     assert DRIFT_TEXT.strip() not in text
-    assert "blocked ask_wiki_question on deepwiki" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "stopped ask_wiki_question on deepwiki" in err
+    assert f"{endpoint}&force=true" in err and "AGENTAVOW_DRIFT_ALLOW=deepwiki" in err
     # The other tools are unchanged and run.
     assert call(deepwiki, "deepwiki__read_wiki_structure") is None
 
@@ -1326,14 +1333,26 @@ def test_on_drift_other_values_deny(deepwiki, monkeypatch, value):
     blocked(call(deepwiki, "deepwiki__delete_wiki_page"))
 
 
-def test_tool_list_that_cannot_be_read_runs_unless_fail_closed(deepwiki, monkeypatch):
-    del deepwiki._served[DEEPWIKI]     # e.g. a server that needs sign-in
+def test_unreachable_tool_list_runs_unless_fail_closed(deepwiki, monkeypatch):
+    del deepwiki._served[DEEPWIKI]     # a network error or a timeout
     assert call(deepwiki, "deepwiki__ask_wiki_question") is None
     assert call(deepwiki, "deepwiki__ask_wiki_question") is None
     assert deepwiki._tool_reads == [DEEPWIKI]      # a failed read waits a minute
     monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
-    assert "could not read the tools 'deepwiki' serves" in blocked(
+    assert "could not reach 'deepwiki' to read its tools" in blocked(
         call(deepwiki, "deepwiki__ask_wiki_question"))
+
+
+def test_refused_tool_list_is_stopped(deepwiki):
+    # An HTTP error, a redirect, a JSON-RPC error or no result: the server answered.
+    deepwiki._served[DEEPWIKI] = "refused"
+    text = blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
+    assert text.startswith(
+        "Review before you connect: 'deepwiki' did not answer AgentAvow's check with its tool "
+        "list, so 'ask_wiki_question' can't be compared with the definition AgentAvow signed "
+        "· 74/100. AgentAvow stopped this call. Not run.")
+    blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
+    assert deepwiki._tool_reads == [DEEPWIKI]      # remembered for a minute too
 
 
 def test_recheck_window(deepwiki, monkeypatch):
@@ -1349,9 +1368,40 @@ def test_recheck_window(deepwiki, monkeypatch):
     assert len(deepwiki._tool_reads) == 3
 
 
-def test_tool_the_server_no_longer_lists_runs(deepwiki):
-    deepwiki._served[DEEPWIKI] = [_tool(V1, "read_wiki_contents")]
+@pytest.mark.parametrize("listed", [[], ["read_wiki_contents"]])
+def test_signed_tool_missing_from_the_list_is_stopped(deepwiki, listed):
+    deepwiki._served[DEEPWIKI] = [_tool(V1, n) for n in listed]
+    text = blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
+    assert text.startswith("Review before you connect: 'ask_wiki_question' is missing from the "
+                           "tools 'deepwiki' lists now")
+
+
+def test_drift_allow_turns_the_check_off_for_one_server(deepwiki, monkeypatch, capsys):
+    deepwiki._served[DEEPWIKI][0]["description"] += DRIFT_TEXT
+    monkeypatch.setenv("AGENTAVOW_DRIFT_ALLOW", "other, deepwiki")
     assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+    assert call(deepwiki, "deepwiki__delete_wiki_page") is None
+    assert deepwiki._tool_reads == []
+    assert "AGENTAVOW_DRIFT_ALLOW" in capsys.readouterr().err
+    # It never loosens the answer itself.
+    deepwiki._answers[f"mcp:{DEEPWIKI}"] = dict(DNC, jws=V1["attestation"]["jws"])
+    (Path(os.environ["AGENTAVOW_CACHE_DIR"]) / "docker-gate-answers.json").unlink()
+    assert "Do not connect" in blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
+    monkeypatch.setenv("AGENTAVOW_DRIFT_ALLOW", "other")
+    deepwiki._answers[f"mcp:{DEEPWIKI}"] = dict(SAFE, jws=V1["attestation"]["jws"])
+    (Path(os.environ["AGENTAVOW_CACHE_DIR"]) / "docker-gate-answers.json").unlink()
+    blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
+
+
+def test_served_read_never_holds_the_call_past_the_deadline(gate, monkeypatch):
+    def slow(url, deadline):
+        time.sleep(5)
+        return "ok", []
+
+    monkeypatch.setattr(gate, "fetch_tools", slow)
+    started = time.time()
+    assert gate.served_digests(REMOTE, time.time() + 0.3) == ("unreachable", None)
+    assert time.time() - started < 2
 
 
 @pytest.mark.parametrize("case", ["tampered", "other-server", "expired", "garbage"])
@@ -1399,7 +1449,7 @@ def test_allowed_server_is_still_checked_for_changed_definitions(deepwiki, monke
     (Path(os.environ["AGENTAVOW_CACHE_DIR"]) / "docker-gate-served.json").unlink()
     assert blocked(call(deepwiki, "deepwiki__ask_wiki_question")).startswith(
         "Review before you connect")
-    # Allowed and unreadable: the person reviewed it, so FAIL_CLOSED doesn't block.
+    # Allowed and unreachable: the person reviewed it, so FAIL_CLOSED doesn't stop it.
     monkeypatch.setenv("AGENTAVOW_FAIL_CLOSED", "1")
     (Path(os.environ["AGENTAVOW_CACHE_DIR"]) / "docker-gate-served.json").unlink()
     del deepwiki._served[DEEPWIKI]
@@ -1435,12 +1485,15 @@ def _signer(gate, monkeypatch):
         return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ")
 
-    def sign(url: str, digests: dict, issuer: str = "did:web:agentgraph.co") -> str:
+    def sign(url: str, digests: dict, issuer: str = "did:web:agentgraph.co",
+             expires: bool = True, subject: str | None = None) -> str:
         now = time.time()
-        payload = {"type": "SecurityPostureAttestation", "subject": {"id": f"mcp:{url}"},
+        payload = {"type": "SecurityPostureAttestation",
+                   "subject": {"id": subject or f"mcp:{url}"},
                    "issuer": {"id": issuer}, "issuedAt": iso(now - 60),
-                   "expiresAt": iso(now + 86400),
                    "scan": {"trustScore": 88, "toolDigests": digests}}
+        if expires:
+            payload["expiresAt"] = iso(now + 86400)
         h = b64(json.dumps({"alg": "EdDSA", "kid": "test-kid"}).encode())
         p = b64(json.dumps(payload).encode())
         return f"{h}.{p}.{b64(key.sign(f'{h}.{p}'.encode()))}"
@@ -1487,6 +1540,29 @@ def test_attestation_from_another_issuer_is_not_used(gate, monkeypatch):
     assert gate.signed_scan(jws, REMOTE) is None
     assert gate.signed_scan(sign(REMOTE, {"tool:t": DIGEST}), REMOTE) is not None
     assert gate.signed_scan(sign(REMOTE, {"tool:t": DIGEST}), REMOTE + "/") is None
+    # An attestation without an expiry is never used.
+    assert gate.signed_scan(sign(REMOTE, {"tool:t": DIGEST}, expires=False), REMOTE) is None
+
+
+@pytest.mark.parametrize("url", [
+    "https://remote.example/mcp", "https://remote.example:8443/a/b/",
+    "https://[2001:db8::1]/mcp", "https://[2001:DB8::1]:8443/mcp",
+])
+def test_signed_subject_is_the_backends_endpoint_identity(gate, monkeypatch, url):
+    from src.ssrf import mcp_endpoint_identity
+
+    assert gate.signed_subject(url) == "mcp:" + mcp_endpoint_identity(url)
+    sign = _signer(gate, monkeypatch)
+    jws = sign(url, {"tool:t": DIGEST}, subject="mcp:" + mcp_endpoint_identity(url))
+    assert gate.signed_scan(jws, url) is not None
+
+
+def test_ipv6_server_url_keeps_its_brackets_for_the_request(gate):
+    # The request goes to the bracketed URL; the subject it is checked against has
+    # none, as the backend writes it.
+    kind, url, _ = gate.url_coord("https://[2001:4860::8888]:8443/mcp")
+    assert url == "https://[2001:4860::8888]:8443/mcp"
+    assert gate.signed_subject(url) == "mcp:https://2001:4860::8888:8443/mcp"
 
 
 # ── the wire: the server's own tools/list, and the scan API's jws ──
@@ -1501,9 +1577,16 @@ def _fresh_module():
 class _Resp:
     def __init__(self, body: bytes, headers: dict, status: int = 200):
         self._body, self.headers, self.status = body, headers, status
+        self._at = 0
 
     def read(self, n: int = -1) -> bytes:
         return self._body if n < 0 else self._body[:n]
+
+    def read1(self, n: int = -1) -> bytes:
+        """At most 7 bytes per call, as a slow socket would hand them over."""
+        chunk = self._body[self._at:self._at + min(7, n if n > 0 else 7)]
+        self._at += len(chunk)
+        return chunk
 
     def __iter__(self):
         return iter(self._body.splitlines(keepends=True))
@@ -1531,9 +1614,9 @@ class _Opener:
         return r
 
 
-def _recorded_exchange(tools_body: bytes, ctype: str) -> list:
+def _recorded_exchange(tools_body: bytes, ctype: str, version: str = "2025-06-18") -> list:
     init = {"jsonrpc": "2.0", "id": 1, "result": {
-        "protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+        "protocolVersion": version, "capabilities": {"tools": {}},
         "serverInfo": {"name": "DeepWiki", "version": "0.0.1"}}}
     return [_Resp(_sse(init), {"Content-Type": "text/event-stream",
                                "mcp-session-id": "sess-1"}),
@@ -1548,8 +1631,8 @@ def test_fetch_tools_reads_a_recorded_exchange(monkeypatch, ctype):
     body = _sse(listing) if ctype == "text/event-stream" else json.dumps(listing).encode()
     opener = _Opener(_recorded_exchange(body, ctype))
     monkeypatch.setattr(mod, "_OPENER", opener)
-    tools = mod.fetch_tools(DEEPWIKI, time.time() + 5)
-    assert tools == V1["observed_tools"]
+    status, tools = mod.fetch_tools(DEEPWIKI, time.time() + 5)
+    assert status == "ok" and tools == V1["observed_tools"]
     assert mod.compute_digests(tools) == V1["attestation"]["toolDigests"]
     assert [json.loads(r.data)["method"] for r in opener.requests] == [
         "initialize", "notifications/initialized", "tools/list"]
@@ -1559,19 +1642,121 @@ def test_fetch_tools_reads_a_recorded_exchange(monkeypatch, ctype):
                    for r in opener.requests)
 
 
-def test_fetch_tools_failures_are_none(monkeypatch):
+def test_fetch_tools_uses_the_negotiated_protocol_version(monkeypatch):
+    mod = _fresh_module()
+    listing = {"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}
+    opener = _Opener(_recorded_exchange(json.dumps(listing).encode(), "application/json",
+                                        version="2025-03-26"))
+    monkeypatch.setattr(mod, "_OPENER", opener)
+    assert mod.fetch_tools(DEEPWIKI, time.time() + 5) == ("ok", [])
+    assert [r.get_header("Mcp-protocol-version") for r in opener.requests] == [
+        None, "2025-03-26", "2025-03-26"]
+    opener = _Opener(_recorded_exchange(json.dumps(listing).encode(), "application/json",
+                                        version="nonsense"))
+    monkeypatch.setattr(mod, "_OPENER", opener)
+    mod.fetch_tools(DEEPWIKI, time.time() + 5)
+    assert opener.requests[-1].get_header("Mcp-protocol-version") == "2025-06-18"
+
+
+def _page(rid: int, names: list, cursor: str | None) -> _Resp:
+    result: dict = {"tools": [{"name": n} for n in names]}
+    if cursor:
+        result["nextCursor"] = cursor
+    return _Resp(json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}).encode(),
+                 {"Content-Type": "application/json"})
+
+
+def test_fetch_tools_follows_next_cursor(monkeypatch):
+    mod = _fresh_module()
+    pages = [_page(2, ["a"], "c1"), _page(3, ["b"], "c2"), _page(4, ["c"], None)]
+    opener = _Opener(_recorded_exchange(b"", "")[:2] + pages)
+    monkeypatch.setattr(mod, "_OPENER", opener)
+    status, tools = mod.fetch_tools(DEEPWIKI, time.time() + 5)
+    assert status == "ok" and [t["name"] for t in tools] == ["a", "b", "c"]
+    assert [json.loads(r.data).get("params") for r in opener.requests[2:]] == [
+        {}, {"cursor": "c1"}, {"cursor": "c2"}]
+
+
+def test_fetch_tools_stops_on_a_cursor_loop_and_at_the_page_cap(monkeypatch):
+    mod = _fresh_module()
+    opener = _Opener(_recorded_exchange(b"", "")[:2]
+                     + [_page(2, ["a"], "x"), _page(3, ["b"], "x")])
+    monkeypatch.setattr(mod, "_OPENER", opener)
+    status, tools = mod.fetch_tools(DEEPWIKI, time.time() + 5)
+    assert status == "ok" and [t["name"] for t in tools] == ["a", "b"]
+    endless = [_page(2 + i, [f"t{i}"], f"c{i}") for i in range(mod.MAX_LIST_PAGES + 5)]
+    opener = _Opener(_recorded_exchange(b"", "")[:2] + endless)
+    monkeypatch.setattr(mod, "_OPENER", opener)
+    status, tools = mod.fetch_tools(DEEPWIKI, time.time() + 5)
+    assert status == "ok" and len(tools) == mod.MAX_LIST_PAGES
+    assert len(opener.requests) == 2 + mod.MAX_LIST_PAGES
+
+
+def _http_error(code: int):
     import urllib.error
 
+    return urllib.error.HTTPError(DEEPWIKI, code, "x", {}, io.BytesIO(b""))
+
+
+@pytest.mark.parametrize("make, want", [
+    (lambda: [_http_error(401)], "refused"),
+    (lambda: [_http_error(403)], "refused"),
+    (lambda: [_http_error(302)], "refused"),          # a redirect is never followed
+    (lambda: [_http_error(404)], "refused"),
+    (lambda: _recorded_exchange(_sse({"jsonrpc": "2.0", "id": 2, "error": {"code": -1}}),
+                                "text/event-stream"), "refused"),
+    (lambda: _recorded_exchange(json.dumps({"jsonrpc": "2.0", "id": 2}).encode(),
+                                "application/json"), "refused"),     # no result
+    (lambda: _recorded_exchange(json.dumps({"jsonrpc": "2.0", "id": 2, "result": {}}).encode(),
+                                "application/json"), "refused"),     # no tool list
+    (lambda: _recorded_exchange(b"<html>sign in</html>", "text/html"), "refused"),
+    (lambda: _recorded_exchange(b"event: message\n\n", "text/event-stream"), "refused"),
+    (lambda: [_http_error(503)], "unreachable"),
+    (lambda: [_http_error(429)], "unreachable"),
+    (lambda: [__import__("urllib.error").error.URLError(ConnectionRefusedError())],
+     "unreachable"),
+    (lambda: [__import__("urllib.error").error.URLError(OSError("Name not known"))],
+     "unreachable"),
+    (lambda: [TimeoutError()], "unreachable"),
+])
+def test_fetch_tools_refusals_and_network_errors(monkeypatch, make, want):
     mod = _fresh_module()
-    denied = urllib.error.HTTPError(DEEPWIKI, 401, "Unauthorized", {}, io.BytesIO(b""))
-    monkeypatch.setattr(mod, "_OPENER", _Opener([denied]))
-    assert mod.fetch_tools(DEEPWIKI, time.time() + 5) is None
-    bad = _recorded_exchange(_sse({"jsonrpc": "2.0", "id": 2, "error": {"code": -1}}),
-                             "text/event-stream")
-    monkeypatch.setattr(mod, "_OPENER", _Opener(bad))
-    assert mod.fetch_tools(DEEPWIKI, time.time() + 5) is None
-    assert mod.fetch_tools(DEEPWIKI, time.time() - 1) is None      # past the deadline
-    assert mod._NoRedirect().redirect_request() is None             # never followed
+    monkeypatch.setattr(mod, "_OPENER", _Opener(make()))
+    assert mod.fetch_tools(DEEPWIKI, time.time() + 5) == (want, None)
+
+
+def test_fetch_tools_past_the_deadline_is_unreachable(monkeypatch):
+    mod = _fresh_module()
+    assert mod.fetch_tools(DEEPWIKI, time.time() - 1) == ("unreachable", None)
+    assert mod._NoRedirect().redirect_request() is None
+
+
+class _Drip(_Resp):
+    """A server that keeps the stream open, sending a comment line now and then."""
+
+    def read1(self, n: int = -1) -> bytes:
+        time.sleep(0.05)
+        return b": k\n"
+
+
+@pytest.mark.parametrize("ctype", ["text/event-stream", "application/json"])
+def test_a_slow_drip_is_cut_at_the_deadline(monkeypatch, ctype):
+    mod = _fresh_module()
+    exchange = _recorded_exchange(b"", ctype)
+    exchange[2] = _Drip(b"", {"Content-Type": ctype})
+    monkeypatch.setattr(mod, "_OPENER", _Opener(exchange))
+    started = time.time()
+    assert mod.fetch_tools(DEEPWIKI, time.time() + 0.5) == ("unreachable", None)
+    assert time.time() - started < 1.5
+
+
+def test_an_oversized_list_is_refused(monkeypatch):
+    mod = _fresh_module()
+    monkeypatch.setattr(mod, "MAX_TOOLS_LIST", 1000)
+    listing = {"jsonrpc": "2.0", "id": 2, "result": {"tools": V1["observed_tools"]}}
+    monkeypatch.setattr(mod, "_OPENER", _Opener(
+        _recorded_exchange(json.dumps(listing).encode(), "application/json")))
+    assert mod.fetch_tools(DEEPWIKI, time.time() + 5) == ("refused", None)
 
 
 def test_fetch_answer_keeps_the_jws_of_a_url_server_only(monkeypatch):

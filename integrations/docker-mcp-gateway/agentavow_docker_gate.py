@@ -5,20 +5,20 @@ The Docker MCP Gateway (`docker mcp gateway run`) can run an interceptor before
 every `tools/call`. This script is one. The gateway hands it the tool-call request
 as JSON on stdin. The script ties the tool to the one server that exposes it, looks
 up that server's AgentAvow answer, and either lets the call through (prints nothing)
-or blocks it (prints an MCP tool result with `isError: true`, which the gateway
+or stops it (prints an MCP tool result with `isError: true`, which the gateway
 returns to the agent instead of running the tool).
 
     docker mcp feature enable tool-name-prefix
     docker mcp gateway run \\
       --interceptor 'before:exec:python3 /path/to/agentavow_docker_gate.py'
 
-Unknown means blocked. A call runs only when the script can tie the tool to exactly
+Unknown means stopped. A call runs only when the script can tie the tool to exactly
 one server it knows, and that server's answer allows it:
   • `tool-name-prefix` must be on, so tools are named `<prefix>__<tool>`;
   • the prefix must belong to exactly one known server, and the tool must be in that
     server's tool list when the catalog gives one;
   • the image or URL that server runs must be one AgentAvow can check.
-Anything else is blocked, with a message saying why.
+Anything else is stopped, with a message saying why.
 
 Known servers: the servers of the profile the gateway runs (~/.docker/mcp/
 mcp-toolkit.db, read-only; never the secrets column), plus every profile in a
@@ -29,7 +29,7 @@ catalog files in ~/.docker/mcp/catalogs instead, read strictly.
 
 The gateway's own tools that run or add servers past interceptors (`mcp-exec`,
 `code-mode` and `code-mode-*`, `mcp-add`, `mcp-remove`, `mcp-config-set`,
-`mcp-activate-profile`, `mcp-create-profile`, `mcp-registry-import`) are blocked.
+`mcp-activate-profile`, `mcp-create-profile`, `mcp-registry-import`) are stopped.
 `mcp-find` and `find-tools` only search, and run.
 
 When AgentAvow has no answer yet, or can't be reached, the call runs, unless
@@ -39,23 +39,28 @@ Changed tool definitions (the rug-pull check). An interceptor sees only `tools/c
 never the gateway's `tools/list`. For a remote (URL) server, AgentAvow's answer
 carries a signed attestation (Ed25519 JWS, verified offline against the key pinned
 below) with one digest per tool it saw (scan.toolDigests, `tool:<name>`). A call to
-a tool that isn't among them is blocked. Otherwise the script reads the server's own
-`tools/list` (initialize + tools/list, at most once per recheck window, no
-credentials), computes the tool's digest exactly as the attestation does
+a tool that isn't among them is stopped. Otherwise the script reads the server's own
+`tools/list` (initialize + tools/list, every page, at most once per recheck window,
+no credentials), computes the tool's digest exactly as the attestation does
 (agentavow.mcp-tool-definition.v1, docs/standards/tool-manifest-digest-vectors-v1)
-and blocks the call when it differs, or when the definition can't be bound to a
-digest at all. AGENTAVOW_ON_DRIFT=warn logs instead. A server that runs a Docker
-image is graded on its code, so its answer has no per-tool digests to compare.
+and stops the call when it differs, when the definition can't be bound to a digest,
+when the tool is missing from that list, or when the server answers the read with
+something other than its list (an HTTP error, a redirect, a JSON-RPC error). Only a
+network error or a timeout lets the call run unchecked. AGENTAVOW_ON_DRIFT=warn
+logs instead of stopping. A server that runs a Docker image is graded on its code,
+so its answer has no per-tool digests to compare.
 
 Settings (environment of the gateway process, all optional):
   AGENTAVOW_GATE=off                     turn the check off.
-  AGENTAVOW_FAIL_ON=review               also block "Review before you connect".
-  AGENTAVOW_DENY_BELOW=<0-100>           also block a score below this number.
+  AGENTAVOW_FAIL_ON=review               also stop "Review before you connect".
+  AGENTAVOW_DENY_BELOW=<0-100>           also stop a score below this number.
   AGENTAVOW_DOCKER_ALLOW=a,b             server names you have reviewed and allow
-                                         (a changed tool definition still blocks).
-  AGENTAVOW_FAIL_CLOSED=1                block when no answer can be had.
+                                         (a changed tool definition still stops).
+  AGENTAVOW_FAIL_CLOSED=1                stop when no answer can be had.
   AGENTAVOW_ON_DRIFT=warn                log a changed or unknown tool definition and
                                          let the call run (default: deny).
+  AGENTAVOW_DRIFT_ALLOW=a,b              server names whose tool definitions are not
+                                         compared.
   AGENTAVOW_DRIFT_RECHECK_SECONDS=<n>    how often a server's tools/list is read again
                                          (default 300, at most 3600).
   AGENTAVOW_DOCKER_PROFILE=<id>          the profile, when the gateway's command
@@ -89,6 +94,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -176,7 +182,7 @@ def _note_once_a_day(name: str, msg: str) -> None:
 
 
 class BlockedError(Exception):
-    """Something the check needs could not be known: the call is blocked."""
+    """Something the check needs could not be known: the call is stopped."""
 
 
 # ── JSON, read the way Go reads it ────────────────────────────────────────────
@@ -421,7 +427,7 @@ def gateway_context() -> dict[str, Any]:
 
 def prefix_feature_on() -> bool:
     """Whether `tool-name-prefix` is enabled in the Docker CLI config the gateway read.
-    The gateway read it once, when it started: a config changed since then blocks."""
+    The gateway read it once, when it started: a config changed since then stops calls."""
     path = _docker_cli_config_dir() / "config.json"
     started = _gateway_started()
     try:
@@ -1472,16 +1478,29 @@ def _signed_time(value: object) -> float | None:
         return None
 
 
+def signed_subject(url: str) -> str:
+    """The ``subject.id`` AgentAvow signs for the MCP server at `url`: ``mcp:`` and the
+    backend's endpoint identity (src/ssrf.py mcp_endpoint_identity: scheme, lowercased
+    host[:port] and path). Built the same way, so an IPv6 literal has no brackets in
+    the subject, exactly as the backend writes it."""
+    p = urllib.parse.urlsplit(url)
+    host = (p.hostname or "").lower()
+    if p.port:
+        host = f"{host}:{p.port}"
+    return "mcp:" + urllib.parse.urlunsplit((p.scheme.lower(), host, p.path or "", "", ""))
+
+
 def signed_scan(jws: object, url: str, now: float | None = None) -> dict | None:
     """The verified ``scan`` block of AgentAvow's attestation for the MCP server at
     `url`, or None: the signature must verify against a pinned key, the payload must be
-    a scan attestation whose ``subject.id`` is ``mcp:<url>`` and whose issuer (when
-    named) is AgentAvow, issued no later than now and not yet expired."""
+    a scan attestation whose ``subject.id`` is signed_subject(url) and whose issuer
+    (when named) is AgentAvow, issued no later than now, with an ``expiresAt`` that
+    hasn't passed."""
     payload = verify_jws(jws)
     if not isinstance(payload, dict) or payload.get("type") != _ATTESTATION_TYPE:
         return None
     subject, issuer = payload.get("subject"), payload.get("issuer")
-    if not isinstance(subject, dict) or subject.get("id") != f"mcp:{url}":
+    if not isinstance(subject, dict) or subject.get("id") != signed_subject(url):
         return None
     if isinstance(issuer, dict) and issuer.get("id") not in (None, "", ISSUER_DID):
         return None
@@ -1489,7 +1508,7 @@ def signed_scan(jws: object, url: str, now: float | None = None) -> dict | None:
     issued, expires = _signed_time(payload.get("issuedAt")), _signed_time(payload.get("expiresAt"))
     if issued is None or issued > now + _SIGNED_CLOCK_SKEW:
         return None
-    if expires is not None and expires < now:
+    if expires is None or expires < now:
         return None
     scan = payload.get("scan")
     return scan if isinstance(scan, dict) else None
@@ -1497,16 +1516,32 @@ def signed_scan(jws: object, url: str, now: float | None = None) -> dict | None:
 
 # ── what the server serves now: its own tools/list ─────────────────────────────
 
-DRIFT_BUDGET = 8.0          # seconds for one server's tools/list
+DRIFT_BUDGET = 8.0          # seconds for one server's tools/list, all pages
 DRIFT_REQUEST_TIMEOUT = 4.0
 DEFAULT_RECHECK = 300
 SERVED_FAILED_TTL = 60.0    # a failed read is tried again after a minute
-MAX_TOOLS_LIST = 8 * 1024 * 1024
+MAX_TOOLS_LIST = 8 * 1024 * 1024    # bytes, all pages together
+MAX_LIST_PAGES = 20         # as src/scanner/mcp_scan.py _MCP_MAX_PAGES
+PROTOCOL_VERSION = "2025-06-18"
+_PROTOCOL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# HTTP answers that say "try again later" rather than "no": read as unreachable.
+_TRANSIENT_STATUS = frozenset({408, 429, 502, 503, 504})
+
+# What a read of a server's tool list came to:
+OK = "ok"                   # the list (every page that could be read)
+REFUSED = "refused"         # the server answered, but not with a tool list: an HTTP
+#                             error, a redirect, a JSON-RPC error, no `result`, a body
+#                             that isn't JSON-RPC, or more than MAX_TOOLS_LIST
+UNREACHABLE = "unreachable"  # the network: connection refused, DNS, TLS, a timeout
+
+
+class _RefusedError(Exception):
+    """The server answered, but not with what was asked for."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # noqa: ARG002
-        return None     # a redirect is a failed read, never followed
+        return None     # never followed: urllib raises HTTPError with the 3xx status
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
@@ -1517,44 +1552,66 @@ def _recheck_seconds() -> float:
     return float(min(int(v), int(CACHE_TTL))) if v.isdigit() else float(DEFAULT_RECHECK)
 
 
-def _read_rpc(resp: Any, want_id: int) -> dict | None:
+def _chunks(resp: Any, deadline: float, budget: list):
+    """The response body in chunks of at most one socket read each, so the deadline
+    is checked between reads: a server that sends a byte at a time can't hold the
+    call past it. `budget` holds the bytes still allowed for the whole list."""
+    reader = getattr(resp, "read1", None) or resp.read
+    while True:
+        if time.time() >= deadline:
+            raise TimeoutError
+        chunk = reader(65536)
+        if not chunk:
+            return
+        budget[0] -= len(chunk)
+        if budget[0] < 0:
+            raise _RefusedError("tool list too large")
+        yield chunk
+
+
+def _read_rpc(resp: Any, want_id: int, deadline: float, budget: list) -> dict:
     """The JSON-RPC response to request `want_id`, from a JSON body or an SSE stream.
-    An SSE stream is left as soon as the reply arrives."""
+    An SSE stream is left as soon as the reply arrives. Raises _RefusedError when the
+    body holds no such response, TimeoutError past the deadline."""
     ctype = (resp.headers.get("Content-Type") or "").lower()
     if "text/event-stream" not in ctype:
+        raw = b"".join(_chunks(resp, deadline, budget))
         try:
-            doc = json.loads(resp.read(MAX_TOOLS_LIST).decode("utf-8", "replace"))
-        except Exception:  # noqa: BLE001
-            return None
-        return doc if isinstance(doc, dict) else None
-    read = 0
-    for raw in resp:
-        read += len(raw)
-        if read > MAX_TOOLS_LIST:
-            return None
-        line = raw.decode("utf-8", "replace").strip()
-        if not line.startswith("data:"):
-            continue
-        payload = line[5:].strip()
-        if not payload.startswith("{"):
-            continue
-        try:
-            doc = json.loads(payload)
-        except ValueError:
-            continue
-        if isinstance(doc, dict) and ("result" in doc or "error" in doc) and (
-                doc.get("id") in (want_id, None)):
-            return doc
-    return None
+            doc = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise _RefusedError("not JSON") from None
+        if not isinstance(doc, dict):
+            raise _RefusedError("not a JSON-RPC response")
+        return doc
+    pending = b""
+    for chunk in _chunks(resp, deadline, budget):
+        *lines, pending = (pending + chunk).split(b"\n")
+        for raw in lines:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload.startswith("{"):
+                continue
+            try:
+                doc = json.loads(payload)
+            except ValueError:
+                continue
+            if isinstance(doc, dict) and ("result" in doc or "error" in doc) and (
+                    doc.get("id") in (want_id, None)):
+                return doc
+    raise _RefusedError("the stream ended without a reply")
 
 
-def fetch_tools(url: str, deadline: float) -> list | None:
-    """initialize -> notifications/initialized -> tools/list against the server, with
-    no credentials. None on any failure (a server that needs sign-in fails here).
-    Never raises."""
+def fetch_tools(url: str, deadline: float) -> tuple[str, list | None]:
+    """(OK, tools), (REFUSED, None) or (UNREACHABLE, None) for initialize ->
+    notifications/initialized -> tools/list against the server, with no credentials,
+    following `nextCursor` (at most MAX_LIST_PAGES pages; a repeated cursor ends the
+    read with what was read). Never raises."""
     headers = {"Content-Type": "application/json",
                "Accept": "application/json, text/event-stream",
                "User-Agent": f"agentavow-docker-gate/{__version__}"}
+    budget = [MAX_TOOLS_LIST]
 
     def post(body: dict, want_id: int | None) -> tuple[dict | None, dict]:
         remaining = deadline - time.time()
@@ -1562,58 +1619,110 @@ def fetch_tools(url: str, deadline: float) -> list | None:
             raise TimeoutError
         req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers,
                                      method="POST")
-        with _OPENER.open(req, timeout=min(DRIFT_REQUEST_TIMEOUT, remaining)) as resp:  # noqa: S310
+        try:
+            resp = _OPENER.open(req, timeout=min(DRIFT_REQUEST_TIMEOUT, remaining))  # noqa: S310
+        except urllib.error.HTTPError as exc:
+            if want_id is None:
+                return None, {}     # a notification: any answer will do
+            if exc.code in _TRANSIENT_STATUS:
+                raise ConnectionError(exc.code) from None
+            raise _RefusedError(f"HTTP {exc.code}") from None
+        with resp:
             if want_id is None:
                 return None, dict(resp.headers)
-            return _read_rpc(resp, want_id), dict(resp.headers)
+            return _read_rpc(resp, want_id, deadline, budget), dict(resp.headers)
+
+    def result_of(doc: dict | None) -> dict:
+        result = doc.get("result") if isinstance(doc, dict) else None
+        if not isinstance(result, dict):
+            raise _RefusedError("no result")
+        return result
 
     try:
         init, resp_headers = post({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+            "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
                        "clientInfo": {"name": "agentavow-docker-gate", "version": __version__}},
         }, 1)
-        if init is None or "result" not in init:
-            return None
+        agreed = result_of(init).get("protocolVersion")
         session = next((v for k, v in resp_headers.items() if k.lower() == "mcp-session-id"),
                        None)
         if session:
             headers["Mcp-Session-Id"] = session
-        headers["MCP-Protocol-Version"] = "2025-06-18"
+        headers["MCP-Protocol-Version"] = (agreed if isinstance(agreed, str)
+                                           and _PROTOCOL_RE.match(agreed) else PROTOCOL_VERSION)
         try:
             post({"jsonrpc": "2.0", "method": "notifications/initialized"}, None)
         except Exception:  # noqa: BLE001
             pass    # a notification; some servers answer 202, some 4xx
-        listing, _ = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, 2)
-        tools = ((listing or {}).get("result") or {}).get("tools")
-        return tools if isinstance(tools, list) else None
-    except Exception:  # noqa: BLE001
-        return None
+        tools: list = []
+        cursor: str | None = None
+        seen: set = set()
+        for page in range(MAX_LIST_PAGES):
+            rid = 2 + page
+            listing, _ = post({"jsonrpc": "2.0", "id": rid, "method": "tools/list",
+                               "params": {"cursor": cursor} if cursor else {}}, rid)
+            result = result_of(listing)
+            if not isinstance(result.get("tools"), list):
+                raise _RefusedError("no tool list")
+            tools.extend(result["tools"])
+            nxt = result.get("nextCursor")
+            if not isinstance(nxt, str) or not nxt:
+                return OK, tools
+            if nxt in seen:
+                _log(f"{url} repeated a tools/list cursor; compared with the pages read")
+                return OK, tools
+            seen.add(nxt)
+            cursor = nxt
+        _log(f"{url} lists more than {MAX_LIST_PAGES} pages of tools; compared with those")
+        return OK, tools
+    except _RefusedError as exc:
+        _log(f"{url} did not answer with its tool list ({exc})")
+        return REFUSED, None
+    except Exception as exc:  # noqa: BLE001 — network, DNS, TLS, timeouts
+        _log(f"could not reach {url} for its tool list ({type(exc).__name__})")
+        return UNREACHABLE, None
 
 
 def _served_file() -> Path:
     return _cache_dir() / "docker-gate-served.json"
 
 
-def served_digests(url: str, deadline: float) -> dict[str, str] | None:
-    """{tool key: digest} of what the server at `url` serves now, read at most once
-    per recheck window (a failed read: once a minute). None when it can't be read."""
+def served_digests(url: str, deadline: float) -> tuple[str, dict[str, str] | None]:
+    """(OK, {tool key: digest}) of what the server at `url` serves now, read at most
+    once per recheck window; (REFUSED or UNREACHABLE, None) when it can't be read,
+    remembered for a minute. The read runs on a daemon thread, so it never holds the
+    call past the deadline (a read still running then is UNREACHABLE)."""
     now = time.time()
     hit = _read_cache(_served_file()).get(url)
     if isinstance(hit, dict) and isinstance(hit.get("at"), (int, float)) and hit["at"] <= now:
         digests = hit.get("digests")
         if (isinstance(digests, dict) and now - hit["at"] < _recheck_seconds()
                 and all(isinstance(v, str) for v in digests.values())):
-            return digests
-        if hit.get("failed") is True and now - hit["at"] < SERVED_FAILED_TTL:
-            return None
-    tools = fetch_tools(url, deadline)
-    if tools is None:
-        _write_cache({url: {"at": now, "failed": True}}, _served_file())
-        return None
+            return OK, digests
+        if hit.get("failed") in (REFUSED, UNREACHABLE) and now - hit["at"] < SERVED_FAILED_TTL:
+            return hit["failed"], None
+    box: queue.Queue = queue.Queue()
+
+    def work() -> None:
+        try:
+            box.put(fetch_tools(url, deadline))
+        except Exception:  # noqa: BLE001
+            box.put((UNREACHABLE, None))
+
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        status, tools = box.get(timeout=max(0.0, deadline - time.time()))
+    except queue.Empty:
+        _log(f"reading the tool list of {url} ran past the time limit")
+        status, tools = UNREACHABLE, None
+    if status != OK or not isinstance(tools, list):
+        status = status if status in (REFUSED, UNREACHABLE) else UNREACHABLE
+        _write_cache({url: {"at": now, "failed": status}}, _served_file())
+        return status, None
     digests = compute_digests(tools)
     _write_cache({url: {"at": now, "digests": digests}}, _served_file())
-    return digests
+    return OK, digests
 
 
 # ── the drift check ────────────────────────────────────────────────────────────
@@ -1624,29 +1733,45 @@ def _on_drift() -> str:
     return "warn" if v == "warn" else "deny"
 
 
+def _drift_allowed() -> set:
+    raw = os.environ.get("AGENTAVOW_DRIFT_ALLOW", "")
+    return {s.strip() for s in raw.split(",") if s.strip()}
+
+
+def rescan_url(url: str) -> str:
+    """The public scan API asked to check the server again now."""
+    return f"{API}/public/scan/mcp?endpoint={urllib.parse.quote(url, safe='')}&force=true"
+
+
 def _drifted(name: str, rest: str, url: str, what: str, score: str) -> str | None:
-    """The block for a tool whose definition is not the one AgentAvow signed, or None
-    under AGENTAVOW_ON_DRIFT=warn. The reason leads with the answer phrase."""
+    """The result that stops a tool whose definition is not the one AgentAvow signed,
+    or None under AGENTAVOW_ON_DRIFT=warn. The reason leads with the answer phrase."""
     tool, server = _shown(rest, "this tool"), _shown(name)
     why = what.format(tool=f"'{tool}'", server=f"'{server}'")
+    report, again = report_url("mcp", url), rescan_url(url)
     if _on_drift() == "warn":
-        _log(f"{PHRASES['review']}: {why}{score}. The call runs (AGENTAVOW_ON_DRIFT=warn).")
+        _log(f"{PHRASES['review']}: {why}{score}. The call runs (AGENTAVOW_ON_DRIFT=warn). "
+             f"Report: {report}")
         return None
-    _log(f"blocked {rest} on {name} ({url}): {why}. Review the report, then restart the "
-         "gateway once AgentAvow has checked the server again; AGENTAVOW_ON_DRIFT=warn "
-         "lets such calls run.")
+    _log(f"stopped {rest} on {name} ({url}): {PHRASES['review']}: {why}{score}. Review the "
+         f"report ({report}). To have AgentAvow check the server again: {again} . Calls run "
+         "again once its new answer signs these definitions (answers are cached for up to "
+         f"an hour). AGENTAVOW_DRIFT_ALLOW={name} turns this check off for this server; "
+         "AGENTAVOW_ON_DRIFT=warn only logs it, for every server.")
     return block_result(
-        f"{PHRASES['review']}: {why}{score}. AgentAvow blocked this call. Not run. The "
-        "person running this Docker MCP Gateway can review the report. "
-        f"Report: {report_url('mcp', url)}")
+        f"{PHRASES['review']}: {why}{score}. AgentAvow stopped this call. Not run. The "
+        "person running this Docker MCP Gateway can review the report and have AgentAvow "
+        f"check the server again. Report: {report} Check again: {again}")
 
 
 def drift_check(name: str, rest: str, coord: tuple, answer: Any, deadline: float,
                 strict: bool = True) -> str | None:
-    """A blocking result when the tool `rest` on a remote server is not the tool
-    AgentAvow signed: not among the signed tool digests, a definition that differs
-    from its signed digest, or one that can't be bound to a digest (fail closed). None
-    lets the call run. Only a URL server's answer carries per-tool digests."""
+    """A result that stops the call when the tool `rest` on a remote server is not
+    the tool AgentAvow signed: not among the signed tool digests, missing from the
+    tools the server lists now, a definition that differs from its signed digest or
+    can't be bound to one, or a server that answers the tool-list read with something
+    other than its list. None lets the call run. Only a URL server's answer carries
+    per-tool digests."""
     kind, url, _ = coord
     if kind != "mcp" or not isinstance(answer, dict):
         return None
@@ -1659,8 +1784,8 @@ def drift_check(name: str, rest: str, coord: tuple, answer: Any, deadline: float
         _log(f"AgentAvow's signed answer for {url} did not verify; definitions not compared")
         if strict and _fail_closed():
             return block_result(f"AgentAvow could not verify its signed answer for "
-                                f"'{_shown(name)}', and this gateway blocks tools it cannot "
-                                "check. Not run.")
+                                f"'{_shown(name)}', and this gateway stops tools it cannot "
+                                "check. AgentAvow stopped this call. Not run.")
         return None
     signed = scan.get("toolDigests")
     if not isinstance(signed, dict) or not signed:
@@ -1680,18 +1805,23 @@ def drift_check(name: str, rest: str, coord: tuple, answer: Any, deadline: float
     if not isinstance(expected, str) or expected == UNBOUND_DIGEST:
         return _drifted(name, rest, url, "the definition of {tool} on {server} can't be bound "
                         "to the signed digest, so a change to it would not show", score)
-    served = served_digests(url, deadline)
+    status, served = served_digests(url, deadline)
+    if status == REFUSED:
+        return _drifted(name, rest, url, "{server} did not answer AgentAvow's check with its "
+                        "tool list, so {tool} can't be compared with the definition AgentAvow "
+                        "signed", score)
     if served is None:
-        _log(f"could not read the tool list of {url} (it may need sign-in); definitions not "
-             "compared")
+        _log(f"could not reach {url} for its tool list; definitions not compared")
         if strict and _fail_closed():
-            return block_result(f"AgentAvow could not read the tools '{_shown(name)}' serves, "
-                                "and this gateway blocks tools it cannot check. Not run.")
+            return block_result(f"AgentAvow could not reach '{_shown(name)}' to read its tools, "
+                                "and this gateway stops tools it cannot check. AgentAvow "
+                                "stopped this call. Not run.")
         return None
     live = served.get(key)
     if live is None:
-        _log(f"{url} no longer lists {rest}; nothing to compare")
-        return None
+        return _drifted(name, rest, url, "{tool} is missing from the tools {server} lists now, "
+                        "so its definition can't be compared with the one AgentAvow signed",
+                        score)
     if live == UNBOUND_DIGEST:
         return _drifted(name, rest, url, "the definition of {tool} on {server} can't be bound "
                         "to the signed digest, so a change to it would not show", score)
@@ -1743,8 +1873,8 @@ def _shown(name: Any, fallback: str = "a server") -> str:
 
 
 def _blocked(why: str) -> str:
-    _log(f"blocked: {why}")
-    return block_result(f"AgentAvow blocked this call: {why}. Not run. The person running "
+    _log(f"stopped: {why}")
+    return block_result(f"AgentAvow stopped this call: {why}. Not run. The person running "
                         "this Docker MCP Gateway can see the reason in the gateway log.")
 
 
@@ -1760,7 +1890,7 @@ def check_server(tool: str, s: dict[str, Any], rest: str) -> str | None:
     if allowed:
         # The person reviewed this server's answer. A tool definition that changed
         # since AgentAvow signed it is new, so a URL server is still compared.
-        if not any(c[0] == "mcp" for c in coords):
+        if name in _drift_allowed() or not any(c[0] == "mcp" for c in coords):
             return None
         answers = answers_for(coords, time.time() + TOTAL_BUDGET)
         return check_definitions(name, rest, coords, answers, strict=False)
@@ -1771,24 +1901,30 @@ def check_server(tool: str, s: dict[str, Any], rest: str) -> str | None:
             kind, target, version = c
             phrase = PHRASES[a["decision"]]
             score = f" · {a['score']}/100" if a.get("score") is not None else ""
-            _log(f"blocked {tool} on {name} ({_key(*c)}): {phrase}. Reason: "
+            _log(f"stopped {tool} on {name} ({_key(*c)}): {phrase}. Reason: "
                  f"{a.get('reason', '')}. A server that is Do not connect still starts and its "
                  "tool descriptions still reach the agent: remove it from the profile. After "
                  f"reviewing the report, AGENTAVOW_DOCKER_ALLOW={name} allows it.")
             # Publisher-influenced text (the reason) stays out of the agent's view.
             return block_result(
-                f"AgentAvow blocked this call to '{_shown(name)}': {phrase}{score}. Not run. "
+                f"AgentAvow stopped this call to '{_shown(name)}': {phrase}{score}. Not run. "
                 "The person running this Docker MCP Gateway can review the report and allow "
                 f"this server. Report: {report_url(kind, target, version)}")
     if any(answers.get(c) is None for c in coords) and _fail_closed():
         return block_result(f"AgentAvow has no answer yet for '{_shown(name)}', and this "
-                            "gateway blocks tools it cannot check. Not run.")
+                            "gateway stops tools it cannot check. AgentAvow stopped this "
+                            "call. Not run.")
     return check_definitions(name, rest, coords, answers)
 
 
 def check_definitions(name: str, rest: str, coords: list, answers: dict,
                       strict: bool = True) -> str | None:
-    """The drift check for every URL the server runs (see drift_check)."""
+    """The drift check for every URL the server runs (see drift_check), unless the
+    person turned it off for this server (AGENTAVOW_DRIFT_ALLOW)."""
+    if name in _drift_allowed():
+        if any(c[0] == "mcp" for c in coords):
+            _log(f"'{name}' is in AGENTAVOW_DRIFT_ALLOW; its tool definitions are not compared")
+        return None
     deadline = time.time() + DRIFT_BUDGET
     for c in coords:
         out = drift_check(name, rest, c, answers.get(c), deadline, strict=strict)
@@ -1803,7 +1939,7 @@ def decide_tool(tool: str) -> str | None:
         if (os.environ.get("AGENTAVOW_DOCKER_GATEWAY_TOOLS") or "").strip().lower() == "allow":
             return None
         return block_result(
-            f"AgentAvow blocked the gateway tool '{_shown(tool.strip())}': it runs or adds "
+            f"AgentAvow stopped the gateway tool '{_shown(tool.strip())}': it runs or adds "
             "servers without the AgentAvow check. Call the server's own tool directly "
             "instead. Not run.")
     if t in SEARCH_GATEWAY_TOOLS:
@@ -1818,7 +1954,7 @@ def decide_tool(tool: str) -> str | None:
 
 
 def decide(request: Any) -> str | None:
-    """The JSON to print (a blocking tool result), or None to let the call run."""
+    """The JSON to print (a tool result that stops the call), or None to let it run."""
     if (os.environ.get("AGENTAVOW_GATE") or "").strip().lower() in ("off", "0", "false", "no"):
         return None
     params = fget(request, "params")
@@ -1847,8 +1983,8 @@ def main() -> int:
         _log(f"check skipped ({type(exc).__name__})")
         if _fail_closed():
             sys.stdout.write(block_result(
-                "AgentAvow could not check this call, and this gateway blocks tools it "
-                "cannot check. Not run."))
+                "AgentAvow could not check this call, and this gateway stops tools it "
+                "cannot check. AgentAvow stopped this call. Not run."))
             sys.stdout.flush()
     return 0
 
