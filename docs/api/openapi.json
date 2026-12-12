@@ -25061,7 +25061,7 @@
     },
     "/api/v1/admin/ad-spend/reddit/reconnect": {
       "post": {
-        "description": "Start \"Reconnect to allow edits\": a new Reddit consent with the saved app id\nand secret, asking for adsread and adsedit. The connection keeps syncing until the\nadmin selects Allow; then its token is replaced and its ad account kept.",
+        "description": "Start \"Reconnect to allow edits\": a new Reddit consent with the saved app id\nand secret, asking for adsread and adsedit. The connection keeps syncing until the\nadmin selects Allow; then its token is replaced and its ad account kept. Dashboard\nsign-in only (no API key).",
         "operationId": "reddit_reconnect_api_v1_admin_ad_spend_reddit_reconnect_post",
         "parameters": [
           {
@@ -31911,7 +31911,7 @@
     },
     "/api/v1/admin/reddit-ads/ad-groups/{ad_group_id}/daily-budget": {
       "post": {
-        "description": "Set one ad group's daily budget (campaigns without budget optimization).",
+        "description": "Set one ad group's daily budget (campaigns without budget optimization). The\ncampaign's ad groups together stay within the per-day maximum.",
         "operationId": "set_ad_group_daily_budget_api_v1_admin_reddit_ads_ad_groups__ad_group_id__daily_budget_post",
         "parameters": [
           {

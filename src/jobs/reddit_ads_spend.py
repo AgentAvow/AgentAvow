@@ -224,6 +224,27 @@ async def fetch_account_name(client: httpx.AsyncClient, token: str,
     return name.strip()[:200] if isinstance(name, str) else ""
 
 
+async def can_read_account(client: httpx.AsyncClient, token: str, account_id: str) -> bool:
+    """True only when GET /ad_accounts/{id} with ``token`` answers 200 for that same
+    account id. Fails closed: any error, other status or other id is False."""
+    if not token or not _ACCOUNT_ID_RE.match(account_id or ""):
+        return False
+    url = f"{API_BASE}/ad_accounts/{quote(account_id, safe='')}"
+    try:
+        resp = await client.get(checked_url(url), headers={
+            "Authorization": f"Bearer {token}", "User-Agent": USER_AGENT})
+        if resp.status_code != 200:
+            logger.info("Reddit Ads: reading the ad account answered HTTP %d.",
+                        resp.status_code)
+            return False
+        payload = resp.json()
+    except (httpx.HTTPError, RedditAdsError, ValueError) as exc:
+        logger.info("Reddit Ads: could not read the ad account (%s).", type(exc).__name__)
+        return False
+    data = payload.get("data") if isinstance(payload, dict) else None
+    return isinstance(data, dict) and str(data.get("id") or "") == account_id
+
+
 def normalize_scope(value: object) -> str:
     """Reddit's ``scope`` (space or comma separated) as a sorted, space separated set
     of the scope names, cut to 200 characters (the column's width)."""

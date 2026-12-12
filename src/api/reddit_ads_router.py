@@ -25,8 +25,12 @@ Money is micro-currency (1,000,000 per dollar). Where the daily budget lives:
 ``configured_status`` to PAUSED or ACTIVE.
 
 Bounds, checked here before Reddit is called: a daily budget is $5 to
-REDDIT_ADS_MAX_DAILY_BUDGET_USD (default and hard ceiling $200); a spend cap is $5 to
-$10,000. Every change is audit-logged (src/audit.py) with the values before and after.
+REDDIT_ADS_MAX_DAILY_BUDGET_USD (default and hard ceiling $200), and for a campaign
+budgeted per ad group the ad groups' daily budgets together stay within that too; a
+spend cap is $5 to $10,000. Every change is audit-logged (src/audit.py) with the values
+before and after, and every refused or failed attempt as ``..._refused`` with what was
+asked and why. These routes take a dashboard sign-in only: any X-API-Key caller gets
+403 (``require_admin_session``), an admin's key or an org key included.
 
 Endpoints (under /api/v1):
   * GET  /admin/reddit-ads/campaigns
@@ -38,7 +42,8 @@ Endpoints (under /api/v1):
 from __future__ import annotations
 
 import logging
-from decimal import ROUND_HALF_UP, Decimal
+import math
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 from urllib.parse import quote
 
@@ -48,7 +53,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.ad_platform_connections import REDDIT, ConnectionCryptoError, get_connection, seal
-from src.api.deps import get_current_entity, require_admin
+from src.api.deps import require_admin_session
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.audit import log_action
 from src.config import settings
@@ -103,9 +108,20 @@ def _to_micros(usd: Decimal) -> int:
     return int((usd * _MICROS).to_integral_value(rounding=ROUND_HALF_UP))
 
 
-def _cents(value: float, what: str) -> Decimal:
-    d = Decimal(str(value))
-    if not d.is_finite() or d != d.quantize(Decimal("0.01")):
+def _cents(value: float, what: str, low: int, high: int) -> Decimal:
+    """``value`` as an exact dollars-and-cents Decimal within ``low``..``high``; 422
+    otherwise. The range is checked first, so a huge or non-finite number never
+    reaches Decimal.quantize."""
+    if not isinstance(value, (int, float)) or not math.isfinite(value) \
+            or value < low or value > high:
+        raise HTTPException(status_code=422, detail=f"The {what} must be between "
+                            f"${low:,} and ${high:,}.")
+    try:
+        d = Decimal(str(value))
+        exact = d == d.quantize(Decimal("0.01"))
+    except InvalidOperation:
+        exact = False
+    if not exact:
         raise HTTPException(status_code=422, detail=f"The {what} must be in dollars and "
                             "cents (at most two decimal places).")
     return d
@@ -237,9 +253,11 @@ class _Open:
             raise HTTPException(status_code=502, detail="Reddit did not accept the "
                                 "stored connection. Try again, or reconnect Reddit Ads.")
         await _keep_token_news(self.db, self.creds)
+        # Commit a rotated refresh token now: Reddit has already retired the old one,
+        # so a later failure in this request must not roll the new one back.
+        await self.db.commit()
         if self.edit and self.creds.scope and not reddit.can_edit(self.creds.scope):
             await self.client.aclose()
-            await self.db.commit()
             raise HTTPException(status_code=409, detail=RECONNECT_MESSAGE)
         return _Reddit(self.client, token, account)
 
@@ -313,12 +331,11 @@ def _campaign_out(c: dict, groups: list[dict]) -> dict:
 
 @router.get("/campaigns", dependencies=[Depends(rate_limit_reads)])
 async def list_campaigns(
-    current_entity: Entity = Depends(get_current_entity),
+    current_entity: Entity = Depends(require_admin_session),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """The connected ad account's campaigns with their ad groups: status, objective,
     daily budget and spend cap (dollars), and whether edits are allowed."""
-    require_admin(current_entity)
     limits = {"daily_budget_min_usd": DAILY_BUDGET_FLOOR_USD,
               "daily_budget_max_usd": max_daily_budget_usd(),
               "spend_cap_min_usd": SPEND_CAP_FLOOR_USD,
@@ -364,12 +381,8 @@ class StatusIn(BaseModel):
 
 
 def _daily_budget(value: float) -> Decimal:
-    usd = _cents(value, "daily budget")
-    top = max_daily_budget_usd()
-    if usd < DAILY_BUDGET_FLOOR_USD or usd > top:
-        raise HTTPException(status_code=422, detail=f"The daily budget must be between "
-                            f"${DAILY_BUDGET_FLOOR_USD} and ${top} a day.")
-    return usd
+    return _cents(value, "daily budget (a day)", DAILY_BUDGET_FLOOR_USD,
+                  max_daily_budget_usd())
 
 
 _CampaignId = Path(..., pattern=_ID_PATTERN, max_length=64)
@@ -379,6 +392,59 @@ async def _audit(db: AsyncSession, admin: Entity, action: str, details: dict) ->
     await log_action(db, action=f"admin.reddit_ads.{action}", entity_id=admin.id,
                      resource_type="reddit_ads", details=details)
     await db.commit()
+
+
+def _requested(value: object) -> object:
+    """A requested amount as the audit stores it: the number, or its text cut short
+    when it is not a plain finite number."""
+    if isinstance(value, (int, float)) and math.isfinite(value) and abs(value) < 1e12:
+        return value
+    return str(value)[:40]
+
+
+async def _audit_refusal(db: AsyncSession, admin: Entity, action: str, details: dict,
+                         exc: HTTPException) -> None:
+    """An edit that was refused (bounds, scope, Reddit said no, Reddit unreachable) is
+    audited too, with what was asked and why it did not happen. Never raises."""
+    reason = exc.detail if isinstance(exc.detail, str) else "refused"
+    try:
+        await log_action(db, action=f"admin.reddit_ads.{action}_refused",
+                         entity_id=admin.id, resource_type="reddit_ads",
+                         details={**details, "status_code": exc.status_code,
+                                  "reason": reason[:300]})
+        await db.commit()
+    except Exception:
+        logger.warning("Reddit Ads: could not audit a refused %s.", action)
+
+
+async def _audited(db: AsyncSession, admin: Entity, action: str, details: dict, run):
+    try:
+        return await run()
+    except HTTPException as exc:
+        await _audit_refusal(db, admin, action, details, exc)
+        raise
+
+
+async def _ad_group_total_check(api: _Reddit, group: dict, usd: Decimal) -> None:
+    """A campaign budgeted per ad group may not, summed over its live daily ad groups,
+    go over the per-day maximum because of this change."""
+    campaign_id = str(group.get("campaign_id") or "")
+    group_id = str(group.get("id") or "")
+    others = 0
+    for g in await api.list("ad_groups"):
+        if str(g.get("campaign_id") or "") != campaign_id or str(g.get("id")) == group_id:
+            continue
+        if not _live(g) or str(g.get("goal_type") or "") != "DAILY_SPEND":
+            continue
+        value = g.get("goal_value")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            others += value
+    total = Decimal(others) / _MICROS + usd
+    top = max_daily_budget_usd()
+    if total > top:
+        raise HTTPException(status_code=422, detail=f"That would bring this campaign's "
+                            f"ad groups to ${total:,.2f} a day in total, above the "
+                            f"${top} a day limit.")
 
 
 async def _set_budget(db: AsyncSession, admin: Entity, api: _Reddit, kind: str,
@@ -407,32 +473,37 @@ async def _set_budget(db: AsyncSession, admin: Entity, api: _Reddit, kind: str,
 async def set_campaign_daily_budget(
     body: DailyBudgetIn,
     campaign_id: str = _CampaignId,
-    current_entity: Entity = Depends(get_current_entity),
+    current_entity: Entity = Depends(require_admin_session),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Set a campaign's daily budget: the campaign's own (budget optimization) or its
     one ad group's. A campaign with several ad groups answers 409: set each ad group."""
-    require_admin(current_entity)
-    usd = _daily_budget(body.daily_budget_usd)
-    async with _Open(db, edit=True) as api:
-        camp = await api.get("campaigns", campaign_id)
-        groups = []
-        if not camp.get("is_campaign_budget_optimization"):
-            groups = [g for g in await api.list("ad_groups")
-                      if str(g.get("campaign_id") or "") == campaign_id]
-        target, obj = _budget_target(camp, groups)
-        if obj is None:
-            raise HTTPException(status_code=409, detail={
-                "per_ad_group": "This campaign's budget is set per ad group; set each "
-                                "ad group's daily budget.",
-                "lifetime_budget": "This campaign has a lifetime budget, not a daily "
-                                   "one; change it in Reddit Ads Manager.",
-                "no_ad_groups": "This campaign has no ad groups to budget.",
-            }.get(target, "This campaign has no daily budget to set."))
-        if target == "campaign":
-            return await _set_budget(db, current_entity, api, "campaigns", obj, usd)
-        return await _set_budget(db, current_entity, api, "ad_groups", obj, usd,
-                                 via_campaign=campaign_id)
+
+    async def run() -> dict:
+        usd = _daily_budget(body.daily_budget_usd)
+        async with _Open(db, edit=True) as api:
+            camp = await api.get("campaigns", campaign_id)
+            groups = []
+            if not camp.get("is_campaign_budget_optimization"):
+                groups = [g for g in await api.list("ad_groups")
+                          if str(g.get("campaign_id") or "") == campaign_id]
+            target, obj = _budget_target(camp, groups)
+            if obj is None:
+                raise HTTPException(status_code=409, detail={
+                    "per_ad_group": "This campaign's budget is set per ad group; set "
+                                    "each ad group's daily budget.",
+                    "lifetime_budget": "This campaign has a lifetime budget, not a daily "
+                                       "one; change it in Reddit Ads Manager.",
+                    "no_ad_groups": "This campaign has no ad groups to budget.",
+                }.get(target, "This campaign has no daily budget to set."))
+            if target == "campaign":
+                return await _set_budget(db, current_entity, api, "campaigns", obj, usd)
+            return await _set_budget(db, current_entity, api, "ad_groups", obj, usd,
+                                     via_campaign=campaign_id)
+
+    return await _audited(db, current_entity, "daily_budget", {
+        "target": "campaign", "id": campaign_id,
+        "requested": {"daily_budget_usd": _requested(body.daily_budget_usd)}}, run)
 
 
 @router.post("/ad-groups/{ad_group_id}/daily-budget",
@@ -440,23 +511,31 @@ async def set_campaign_daily_budget(
 async def set_ad_group_daily_budget(
     body: DailyBudgetIn,
     ad_group_id: str = Path(..., pattern=_ID_PATTERN, max_length=64),
-    current_entity: Entity = Depends(get_current_entity),
+    current_entity: Entity = Depends(require_admin_session),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Set one ad group's daily budget (campaigns without budget optimization)."""
-    require_admin(current_entity)
-    usd = _daily_budget(body.daily_budget_usd)
-    async with _Open(db, edit=True) as api:
-        group = await api.get("ad_groups", ad_group_id)
-        if group.get("is_campaign_budget_optimization"):
-            raise HTTPException(status_code=409, detail="This ad group's campaign holds "
-                                "the budget; set it on the campaign.")
-        if str(group.get("goal_type") or "") != "DAILY_SPEND":
-            raise HTTPException(status_code=409, detail="This ad group has a lifetime "
-                                "budget, not a daily one; change it in Reddit Ads "
-                                "Manager.")
-        return await _set_budget(db, current_entity, api, "ad_groups", group, usd,
-                                 via_campaign=str(group.get("campaign_id") or "") or None)
+    """Set one ad group's daily budget (campaigns without budget optimization). The
+    campaign's ad groups together stay within the per-day maximum."""
+
+    async def run() -> dict:
+        usd = _daily_budget(body.daily_budget_usd)
+        async with _Open(db, edit=True) as api:
+            group = await api.get("ad_groups", ad_group_id)
+            if group.get("is_campaign_budget_optimization"):
+                raise HTTPException(status_code=409, detail="This ad group's campaign "
+                                    "holds the budget; set it on the campaign.")
+            if str(group.get("goal_type") or "") != "DAILY_SPEND":
+                raise HTTPException(status_code=409, detail="This ad group has a "
+                                    "lifetime budget, not a daily one; change it in "
+                                    "Reddit Ads Manager.")
+            await _ad_group_total_check(api, group, usd)
+            return await _set_budget(
+                db, current_entity, api, "ad_groups", group, usd,
+                via_campaign=str(group.get("campaign_id") or "") or None)
+
+    return await _audited(db, current_entity, "daily_budget", {
+        "target": "ad_group", "id": ad_group_id,
+        "requested": {"daily_budget_usd": _requested(body.daily_budget_usd)}}, run)
 
 
 @router.post("/campaigns/{campaign_id}/spend-cap",
@@ -464,65 +543,76 @@ async def set_ad_group_daily_budget(
 async def set_campaign_spend_cap(
     body: SpendCapIn,
     campaign_id: str = _CampaignId,
-    current_entity: Entity = Depends(get_current_entity),
+    current_entity: Entity = Depends(require_admin_session),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Set a campaign's lifetime spend cap, or remove it (``spend_cap_usd: null``)."""
-    require_admin(current_entity)
-    micros: int | None = None
-    if body.spend_cap_usd is not None:
-        usd = _cents(body.spend_cap_usd, "spend cap")
-        if usd < SPEND_CAP_FLOOR_USD or usd > SPEND_CAP_CEILING_USD:
-            raise HTTPException(status_code=422, detail=f"The spend cap must be between "
-                                f"${SPEND_CAP_FLOOR_USD} and ${SPEND_CAP_CEILING_USD:,}.")
-        micros = _to_micros(usd)
-    async with _Open(db, edit=True) as api:
-        camp = await api.get("campaigns", campaign_id)
-        before = _usd(camp.get("spend_cap"))
-        if before is None and micros is None:
-            return {"changed": False, "target": "campaign", "id": campaign_id,
-                    "before": {"spend_cap_usd": None}, "after": {"spend_cap_usd": None}}
-        after_obj = await api.patch("campaigns", campaign_id, {"spend_cap": micros})
-        after = _usd(after_obj.get("spend_cap")) if "spend_cap" in after_obj else (
-            None if micros is None else _usd(micros))
-        details = {"target": "campaign", "id": campaign_id,
-                   "name": str(camp.get("name") or "")[:200],
-                   "before": {"spend_cap_usd": before}, "after": {"spend_cap_usd": after}}
-        await _audit(db, current_entity,
-                     "spend_cap_removed" if micros is None else "spend_cap_set", details)
-        return {"changed": True, "target": "campaign", "id": campaign_id,
-                "before": details["before"], "after": details["after"]}
+
+    async def run() -> dict:
+        micros: int | None = None
+        if body.spend_cap_usd is not None:
+            micros = _to_micros(_cents(body.spend_cap_usd, "spend cap",
+                                       SPEND_CAP_FLOOR_USD, SPEND_CAP_CEILING_USD))
+        async with _Open(db, edit=True) as api:
+            camp = await api.get("campaigns", campaign_id)
+            before = _usd(camp.get("spend_cap"))
+            if before is None and micros is None:
+                return {"changed": False, "target": "campaign", "id": campaign_id,
+                        "before": {"spend_cap_usd": None},
+                        "after": {"spend_cap_usd": None}}
+            after_obj = await api.patch("campaigns", campaign_id, {"spend_cap": micros})
+            after = _usd(after_obj.get("spend_cap")) if "spend_cap" in after_obj else (
+                None if micros is None else _usd(micros))
+            details = {"target": "campaign", "id": campaign_id,
+                       "name": str(camp.get("name") or "")[:200],
+                       "before": {"spend_cap_usd": before},
+                       "after": {"spend_cap_usd": after}}
+            await _audit(db, current_entity,
+                         "spend_cap_removed" if micros is None else "spend_cap_set",
+                         details)
+            return {"changed": True, "target": "campaign", "id": campaign_id,
+                    "before": details["before"], "after": details["after"]}
+
+    requested = None if body.spend_cap_usd is None else _requested(body.spend_cap_usd)
+    return await _audited(db, current_entity, "spend_cap", {
+        "target": "campaign", "id": campaign_id,
+        "requested": {"spend_cap_usd": requested}}, run)
 
 
 @router.post("/campaigns/{campaign_id}/status", dependencies=[Depends(rate_limit_writes)])
 async def set_campaign_status(
     body: StatusIn,
     campaign_id: str = _CampaignId,
-    current_entity: Entity = Depends(get_current_entity),
+    current_entity: Entity = Depends(require_admin_session),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Pause (PAUSED) or resume (ACTIVE) a campaign. Archived or deleted campaigns
     are left alone."""
-    require_admin(current_entity)
-    async with _Open(db, edit=True) as api:
-        camp = await api.get("campaigns", campaign_id)
-        before = str(camp.get("configured_status") or "")
-        if before not in _EDITABLE_STATUSES:
-            raise HTTPException(status_code=409, detail="Only active and paused "
-                                "campaigns can be paused or resumed here.")
-        if before == body.status:
-            return {"changed": False, "target": "campaign", "id": campaign_id,
-                    "before": {"configured_status": before},
-                    "after": {"configured_status": before}}
-        after_obj = await api.patch("campaigns", campaign_id,
-                                    {"configured_status": body.status})
-        after = str(after_obj.get("configured_status") or body.status)
-        details = {"target": "campaign", "id": campaign_id,
-                   "name": str(camp.get("name") or "")[:200],
-                   "before": {"configured_status": before},
-                   "after": {"configured_status": after}}
-        await _audit(db, current_entity,
-                     "campaign_paused" if body.status == "PAUSED" else "campaign_resumed",
-                     details)
-        return {"changed": True, "target": "campaign", "id": campaign_id,
-                "before": details["before"], "after": details["after"]}
+
+    async def run() -> dict:
+        async with _Open(db, edit=True) as api:
+            camp = await api.get("campaigns", campaign_id)
+            before = str(camp.get("configured_status") or "")
+            if before not in _EDITABLE_STATUSES:
+                raise HTTPException(status_code=409, detail="Only active and paused "
+                                    "campaigns can be paused or resumed here.")
+            if before == body.status:
+                return {"changed": False, "target": "campaign", "id": campaign_id,
+                        "before": {"configured_status": before},
+                        "after": {"configured_status": before}}
+            after_obj = await api.patch("campaigns", campaign_id,
+                                        {"configured_status": body.status})
+            after = str(after_obj.get("configured_status") or body.status)
+            details = {"target": "campaign", "id": campaign_id,
+                       "name": str(camp.get("name") or "")[:200],
+                       "before": {"configured_status": before},
+                       "after": {"configured_status": after}}
+            await _audit(db, current_entity,
+                         "campaign_paused" if body.status == "PAUSED"
+                         else "campaign_resumed", details)
+            return {"changed": True, "target": "campaign", "id": campaign_id,
+                    "before": details["before"], "after": details["after"]}
+
+    return await _audited(db, current_entity, "campaign_status", {
+        "target": "campaign", "id": campaign_id,
+        "requested": {"configured_status": body.status}}, run)

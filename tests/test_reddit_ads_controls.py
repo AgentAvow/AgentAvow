@@ -72,6 +72,9 @@ AD_GROUPS = {
     "g_b": {"id": "g_b", "name": "b", "campaign_id": "c_many", "ad_account_id": ACCOUNT,
             "configured_status": "ACTIVE", "goal_type": "LIFETIME_SPEND",
             "goal_value": 300 * M, "is_campaign_budget_optimization": False},
+    "g_c": {"id": "g_c", "name": "c", "campaign_id": "c_many", "ad_account_id": ACCOUNT,
+            "configured_status": "ACTIVE", "goal_type": "DAILY_SPEND",
+            "goal_value": 150 * M, "is_campaign_budget_optimization": False},
 }
 
 
@@ -87,6 +90,13 @@ class FakeRedditAds:
         self.accounts = [{"id": ACCOUNT, "name": "Ads"}]
         self.patch_status = 200
         self.new_refresh: str | None = None
+        # Ad accounts GET /ad_accounts/{id} answers 200 for (the token can read them).
+        self.readable = {ACCOUNT}
+        self.account_read_raises = False
+        self.exchange_access: str | None = ACCESS
+        self.revoke_raises_for: set[str] = set()
+        # Shared with tests that spy on the session: "refresh", "patch", "commit".
+        self.events: list[str] = []
         self.calls: list[httpx.Request] = []
 
     def patches(self) -> list[tuple[str, dict]]:
@@ -100,9 +110,11 @@ class FakeRedditAds:
         if host == "www.reddit.com" and path == "/api/v1/access_token":
             form = {k: v[0] for k, v in parse_qs(req.content.decode()).items()}
             if form["grant_type"] == "authorization_code":
-                return httpx.Response(200, json={
-                    "access_token": ACCESS, "refresh_token": NEW_REFRESH,
-                    "scope": self.exchange_scope})
+                body = {"refresh_token": NEW_REFRESH, "scope": self.exchange_scope}
+                if self.exchange_access:
+                    body["access_token"] = self.exchange_access
+                return httpx.Response(200, json=body)
+            self.events.append("refresh")
             body: dict = {"access_token": ACCESS, "token_type": "bearer"}
             if self.refresh_scope is not None:
                 body["scope"] = self.refresh_scope
@@ -110,9 +122,19 @@ class FakeRedditAds:
                 body["refresh_token"] = self.new_refresh
             return httpx.Response(200, json=body)
         if host == "www.reddit.com" and path == "/api/v1/revoke_token":
+            token = parse_qs(req.content.decode())["token"][0]
+            if token in self.revoke_raises_for:
+                raise httpx.ConnectError("down", request=req)
             return httpx.Response(204)
         assert host == "ads-api.reddit.com"
         assert req.headers["Authorization"] == f"Bearer {ACCESS}"
+        if path.startswith("/api/v3/ad_accounts/") and path.count("/") == 4:
+            if self.account_read_raises:
+                raise httpx.ConnectError("down", request=req)
+            acct = path.rsplit("/", 1)[1]
+            if acct in self.readable:
+                return httpx.Response(200, json={"data": {"id": acct, "name": "Ads"}})
+            return httpx.Response(403, json={})
         if path == "/api/v3/me/businesses":
             return httpx.Response(200, json={"data": [{"id": "biz_1"}]})
         if path == "/api/v3/businesses/biz_1/ad_accounts":
@@ -133,6 +155,7 @@ class FakeRedditAds:
                 if req.method == "GET":
                     return httpx.Response(200, json={"data": obj})
                 if req.method == "PATCH":
+                    self.events.append("patch")
                     if self.patch_status != 200:
                         return httpx.Response(self.patch_status, json={
                             "error": "nope", "echo": ACCESS})
@@ -588,9 +611,22 @@ async def test_reconnect_adds_the_edit_scope(client, db, fake, caplog):
 
 
 @pytest.mark.asyncio
-async def test_reconnect_with_another_reddit_login_changes_nothing(client, db, fake):
+@pytest.mark.parametrize("failure", ["other_login", "read_raises", "no_access_token",
+                                     "empty_account_list"])
+async def test_reconnect_fails_closed(client, db, fake, failure):
+    """The new token must itself read the connected ad account. Another login, an
+    error, no access token or an empty account list: the NEW token is revoked, the old
+    one kept, and the admin sees other_account."""
     await _connect(db, scope=None)
-    fake.accounts = [{"id": "a2_unrelated", "name": "Someone else"}]
+    if failure == "other_login":
+        fake.readable = {"a2_unrelated"}
+    elif failure == "read_raises":
+        fake.account_read_raises = True
+    elif failure == "no_access_token":
+        fake.exchange_access = None
+    else:
+        fake.accounts = []
+        fake.readable = set()
     admin = await _person(db, admin=True)
     state, _ = await _reconnect_state(client, admin)
     r = await client.get("/api/v1/admin/ad-spend/reddit/callback",
@@ -599,6 +635,29 @@ async def test_reconnect_with_another_reddit_login_changes_nothing(client, db, f
     conn = await get_connection(db, REDDIT)
     from src.ad_platform_connections import unseal
     assert unseal(conn.refresh_token_enc) == REFRESH and conn.granted_scope is None
+    revoked = [parse_qs(c.content.decode())["token"][0] for c in fake.calls
+               if c.url.path == "/api/v1/revoke_token"]
+    assert revoked == [NEW_REFRESH]
+    [entry] = (await db.execute(select(AuditLog).where(
+        AuditLog.action == "admin.ad_spend.reddit.reconnect_refused"))).scalars().all()
+    assert entry.entity_id == admin.id
+
+
+@pytest.mark.asyncio
+async def test_reconnect_keeps_new_token_when_revoking_the_old_fails(client, db, fake):
+    """The new token is stored and committed before the old one is revoked; a failed
+    revoke of the old one changes nothing."""
+    await _connect(db, scope=None)
+    fake.revoke_raises_for = {REFRESH}
+    admin = await _person(db, admin=True)
+    state, _ = await _reconnect_state(client, admin)
+    r = await client.get("/api/v1/admin/ad-spend/reddit/callback",
+                         params={"state": state, "code": CODE})
+    assert r.headers["location"].endswith("reddit=reconnected")
+    conn = await get_connection(db, REDDIT)
+    from src.ad_platform_connections import unseal
+    assert unseal(conn.refresh_token_enc) == NEW_REFRESH
+    assert conn.granted_scope == "adsedit adsread"
 
 
 @pytest.mark.asyncio
@@ -618,3 +677,128 @@ async def test_reconnect_needs_a_live_connection(client, db, fake):
     admin = await _person(db, admin=True)
     r = await client.post("/api/v1/admin/ad-spend/reddit/reconnect", headers=_auth(admin))
     assert r.status_code == 409
+
+
+# --- dashboard sign-in only ---------------------------------------------------------
+
+
+async def _api_key(db, owner: Entity, *, org: bool = False) -> str:
+    from src.api.agent_service import generate_api_key, hash_api_key
+    from src.models import APIKey, Organization
+
+    org_id = None
+    if org:
+        o = Organization(id=uuid.uuid4(), name=f"org-{uuid.uuid4().hex[:6]}",
+                         display_name="Org", created_by=owner.id)
+        db.add(o)
+        await db.flush()
+        org_id = o.id
+    key = generate_api_key()
+    db.add(APIKey(id=uuid.uuid4(), entity_id=owner.id, key_hash=hash_api_key(key),
+                  label="org" if org else "default", is_active=True,
+                  organization_id=org_id))
+    await db.flush()
+    return key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("org", [False, True])
+async def test_admin_api_key_is_refused(client, db, fake, org):
+    """An admin's own API key, or an org key an admin created, gets 403 on every
+    Reddit money route, with or without a valid session alongside it."""
+    await _connect(db)
+    admin = await _person(db, admin=True)
+    key = await _api_key(db, admin, org=org)
+    routes = [("GET", f"{BASE}/campaigns", None),
+              ("POST", "/api/v1/admin/ad-spend/reddit/reconnect", None), *EDIT_ROUTES]
+    for method, path, body in routes:
+        r = await client.request(method, path, json=body, headers={"X-API-Key": key})
+        assert r.status_code == 403, (method, path, r.text)
+        r = await client.request(method, path, json=body,
+                                 headers={"X-API-Key": key, **_auth(admin)})
+        assert r.status_code == 403, (method, path)
+    assert fake.calls == []
+
+
+# --- tokens rotated mid-request -----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_rotated_token_is_committed_before_the_edit(client, db, fake, monkeypatch):
+    """Reddit rotates the refresh token, then the PATCH fails: the rotated token was
+    already committed (before the PATCH), so a rollback cannot drop it."""
+    await _connect(db)
+    fake.new_refresh = ROTATED
+    fake.patch_status = 500
+    real_commit = db.commit
+
+    async def spy_commit():
+        fake.events.append("commit")
+        await real_commit()
+
+    monkeypatch.setattr(db, "commit", spy_commit)
+    admin = await _person(db, admin=True)
+    r = await client.post(f"{BASE}/campaigns/c_cbo/status", headers=_auth(admin),
+                          json={"status": "PAUSED"})
+    assert r.status_code == 502
+    events = fake.events
+    assert events.index("refresh") < events.index("commit") < events.index("patch")
+    from src.ad_platform_connections import unseal
+    assert unseal((await get_connection(db, REDDIT)).refresh_token_enc) == ROTATED
+    [refused] = await _audits(db, "campaign_status_refused")
+    assert refused.details["status_code"] == 502
+    assert refused.details["requested"] == {"configured_status": "PAUSED"}
+
+
+# --- huge numbers, totals across ad groups, refused attempts ------------------------
+
+
+@pytest.mark.asyncio
+async def test_huge_numbers_answer_422(client, db, fake):
+    await _connect(db)
+    admin = await _person(db, admin=True)
+    for path, field in ((f"{BASE}/campaigns/c_cbo/daily-budget", "daily_budget_usd"),
+                        (f"{BASE}/ad-groups/g_a/daily-budget", "daily_budget_usd"),
+                        (f"{BASE}/campaigns/c_cbo/spend-cap", "spend_cap_usd")):
+        for big in (1e308, 1e30, 123456789012.345):
+            r = await client.post(path, headers=_auth(admin), json={field: big})
+            assert r.status_code == 422, (path, big, r.text)
+    assert fake.calls == []
+    refused = await _audits(db, "daily_budget_refused") + \
+        await _audits(db, "spend_cap_refused")
+    assert len(refused) == 9 and all(e.details["status_code"] == 422 for e in refused)
+
+
+@pytest.mark.asyncio
+async def test_ad_groups_together_stay_within_the_daily_max(client, db, fake):
+    """c_many budgets per ad group: g_c is $150/day (g_b is a lifetime budget and does
+    not count), so g_a may go to $50/day but not $50.01."""
+    await _connect(db)
+    admin = await _person(db, admin=True)
+    url = f"{BASE}/ad-groups/g_a/daily-budget"
+    r = await client.post(url, headers=_auth(admin), json={"daily_budget_usd": 50.01})
+    assert r.status_code == 422 and "$200.01" in r.json()["detail"]
+    assert fake.patches() == []
+    [refused] = await _audits(db, "daily_budget_refused")
+    assert refused.entity_id == admin.id
+    assert refused.details["id"] == "g_a"
+    assert refused.details["requested"] == {"daily_budget_usd": 50.01}
+    r = await client.post(url, headers=_auth(admin), json={"daily_budget_usd": 50})
+    assert r.status_code == 200, r.text
+    assert fake.patches() == [("/api/v3/ad_groups/g_a", {"data": {"goal_value": 50 * M}})]
+
+
+@pytest.mark.asyncio
+async def test_refused_edits_are_audited(client, db, fake):
+    await _connect(db, scope=None)
+    fake.refresh_scope = "adsread"
+    admin = await _person(db, admin=True)
+    r = await client.post(f"{BASE}/campaigns/c_cbo/spend-cap", headers=_auth(admin),
+                          json={"spend_cap_usd": 250})
+    assert r.status_code == 409
+    [entry] = await _audits(db, "spend_cap_refused")
+    assert entry.details["status_code"] == 409
+    assert entry.details["reason"].startswith("Reconnect to allow edits")
+    assert entry.details["requested"] == {"spend_cap_usd": 250}
+    for value in NEVER_SHOWN:
+        assert value not in json.dumps(entry.details)

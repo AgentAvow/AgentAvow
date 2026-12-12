@@ -180,6 +180,22 @@ def require_admin(entity: Entity) -> None:
         )
 
 
+async def require_admin_session(
+    x_api_key: str | None = Header(None),
+    current_entity: Entity = Depends(get_current_entity),
+) -> Entity:
+    """A full admin signed in on the dashboard (Bearer JWT). Refuses any X-API-Key
+    caller with 403, an admin's own key or an org key included: routes that spend
+    money or change what can spend it take a person's session only."""
+    if x_api_key is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="These controls need a dashboard sign-in, not an API key.",
+        )
+    require_admin(current_entity)
+    return current_entity
+
+
 def require_admin_or_viewer(entity: Entity) -> bool:
     """Allow a full admin or a read-only admin viewer; raise 403 for anyone else.
 
