@@ -5729,6 +5729,20 @@
         "title": "DIDStatusResponse",
         "type": "object"
       },
+      "DailyBudgetIn": {
+        "properties": {
+          "daily_budget_usd": {
+            "description": "US dollars per day, $5 to the server's maximum (at most $200).",
+            "title": "Daily Budget Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "daily_budget_usd"
+        ],
+        "title": "DailyBudgetIn",
+        "type": "object"
+      },
       "DailyConversion": {
         "properties": {
           "daily": {
@@ -15919,6 +15933,27 @@
         "title": "SourcePreviewResponse",
         "type": "object"
       },
+      "SpendCapIn": {
+        "properties": {
+          "spend_cap_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Lifetime spend cap in US dollars ($5 to $10,000), or null to remove it.",
+            "title": "Spend Cap Usd"
+          }
+        },
+        "required": [
+          "spend_cap_usd"
+        ],
+        "title": "SpendCapIn",
+        "type": "object"
+      },
       "SpendIn": {
         "properties": {
           "clicks": {
@@ -16049,6 +16084,23 @@
           "timestamp"
         ],
         "title": "StakeResponse",
+        "type": "object"
+      },
+      "StatusIn": {
+        "properties": {
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "PAUSED"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "StatusIn",
         "type": "object"
       },
       "StepStatus": {
@@ -25007,6 +25059,74 @@
         ]
       }
     },
+    "/api/v1/admin/ad-spend/reddit/reconnect": {
+      "post": {
+        "description": "Start \"Reconnect to allow edits\": a new Reddit consent with the saved app id\nand secret, asking for adsread and adsedit. The connection keeps syncing until the\nadmin selects Allow; then its token is replaced and its ad account kept.",
+        "operationId": "reddit_reconnect_api_v1_admin_ad_spend_reddit_reconnect_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Reddit Reconnect Api V1 Admin Ad Spend Reddit Reconnect Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reddit Reconnect",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/ad-spend/reddit/sync": {
       "post": {
         "description": "Run one Reddit spend sync now (the same job the scheduler runs every 6 hours).\nAnswers its counts, or the error it hit.",
@@ -31786,6 +31906,419 @@
         "summary": "Recruitment Stats",
         "tags": [
           "admin-recruitment"
+        ]
+      }
+    },
+    "/api/v1/admin/reddit-ads/ad-groups/{ad_group_id}/daily-budget": {
+      "post": {
+        "description": "Set one ad group's daily budget (campaigns without budget optimization).",
+        "operationId": "set_ad_group_daily_budget_api_v1_admin_reddit_ads_ad_groups__ad_group_id__daily_budget_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ad_group_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Ad Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DailyBudgetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Ad Group Daily Budget Api V1 Admin Reddit Ads Ad Groups  Ad Group Id  Daily Budget Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Ad Group Daily Budget",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/reddit-ads/campaigns": {
+      "get": {
+        "description": "The connected ad account's campaigns with their ad groups: status, objective,\ndaily budget and spend cap (dollars), and whether edits are allowed.",
+        "operationId": "list_campaigns_api_v1_admin_reddit_ads_campaigns_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Campaigns Api V1 Admin Reddit Ads Campaigns Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Campaigns",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/reddit-ads/campaigns/{campaign_id}/daily-budget": {
+      "post": {
+        "description": "Set a campaign's daily budget: the campaign's own (budget optimization) or its\none ad group's. A campaign with several ad groups answers 409: set each ad group.",
+        "operationId": "set_campaign_daily_budget_api_v1_admin_reddit_ads_campaigns__campaign_id__daily_budget_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DailyBudgetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Campaign Daily Budget Api V1 Admin Reddit Ads Campaigns  Campaign Id  Daily Budget Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Campaign Daily Budget",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/reddit-ads/campaigns/{campaign_id}/spend-cap": {
+      "post": {
+        "description": "Set a campaign's lifetime spend cap, or remove it (``spend_cap_usd: null``).",
+        "operationId": "set_campaign_spend_cap_api_v1_admin_reddit_ads_campaigns__campaign_id__spend_cap_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpendCapIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Campaign Spend Cap Api V1 Admin Reddit Ads Campaigns  Campaign Id  Spend Cap Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Campaign Spend Cap",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/reddit-ads/campaigns/{campaign_id}/status": {
+      "post": {
+        "description": "Pause (PAUSED) or resume (ACTIVE) a campaign. Archived or deleted campaigns\nare left alone.",
+        "operationId": "set_campaign_status_api_v1_admin_reddit_ads_campaigns__campaign_id__status_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "campaign_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Campaign Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatusIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Campaign Status Api V1 Admin Reddit Ads Campaigns  Campaign Id  Status Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Campaign Status",
+        "tags": [
+          "admin"
         ]
       }
     },

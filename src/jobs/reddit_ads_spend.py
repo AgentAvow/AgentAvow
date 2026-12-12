@@ -50,8 +50,14 @@ logger = logging.getLogger(__name__)
 TOKEN_URL = "https://www.reddit.com/api/v1/access_token"
 AUTHORIZE_URL = "https://www.reddit.com/api/v1/authorize"
 REVOKE_URL = "https://www.reddit.com/api/v1/revoke_token"
-# Read-only Ads API scope (reports, accounts, ads, campaigns).
-SCOPE = "adsread"
+# Ads API scopes (https://ads-api.reddit.com/api/v3/openapi.json, securitySchemes):
+# adsread reads reports, accounts, ads, campaigns and ad groups; adsedit is what
+# PATCH /campaigns/{id} and /ad_groups/{id} need (budget, spend cap, pause, resume).
+READ_SCOPE = "adsread"
+EDIT_SCOPE = "adsedit"
+# What the consent asks for. A connection made when this was "adsread" alone keeps
+# syncing; the dashboard asks the admin to reconnect before any edit.
+SCOPE = f"{READ_SCOPE} {EDIT_SCOPE}"
 # Every request this module makes goes to one of these hosts, over https.
 ALLOWED_HOSTS = frozenset({"www.reddit.com", "ads-api.reddit.com"})
 API_BASE = "https://ads-api.reddit.com/api/v3"
@@ -89,6 +95,8 @@ class Creds:
     # it up (``account_name`` holds what Reddit answered) and keeps it on the row.
     needs_name: bool = False
     account_name: str | None = None
+    # The scopes Reddit reported with the last token refresh, when it reported any.
+    scope: str | None = None
 
     def __repr__(self) -> str:  # never print a credential by accident
         return f"Creds(source={self.source!r}, account_id={self.account_id!r})"
@@ -214,6 +222,21 @@ async def fetch_account_name(client: httpx.AsyncClient, token: str,
     data = payload.get("data") if isinstance(payload, dict) else None
     name = data.get("name") if isinstance(data, dict) else None
     return name.strip()[:200] if isinstance(name, str) else ""
+
+
+def normalize_scope(value: object) -> str:
+    """Reddit's ``scope`` (space or comma separated) as a sorted, space separated set
+    of the scope names, cut to 200 characters (the column's width)."""
+    if not isinstance(value, str):
+        return ""
+    names = sorted({p for p in re.split(r"[\s,]+", value)
+                    if re.fullmatch(r"[a-z_]{1,40}", p)})
+    return " ".join(names)[:200]
+
+
+def can_edit(scope: str | None) -> bool:
+    """True when ``scope`` (as stored on the connection) includes adsedit."""
+    return EDIT_SCOPE in (scope or "").split()
 
 
 def valid_account_id(value: str) -> bool:
@@ -420,6 +443,9 @@ async def access_token(client: httpx.AsyncClient, creds: Creds | None = None) ->
     token = body.get("access_token") if isinstance(body, dict) else None
     if not isinstance(token, str) or not token:
         raise RedditAdsError("token refresh answered no access token")
+    granted = body.get("scope")
+    if isinstance(granted, str) and granted.strip():
+        creds.scope = normalize_scope(granted)
     new_refresh = body.get("refresh_token")
     if isinstance(new_refresh, str) and new_refresh and new_refresh != refresh:
         if key is None:
@@ -584,6 +610,8 @@ async def _record_on_connection(db, creds: Creds, now: datetime, *, error: str |
                            "stored; connect again if syncs start failing.")
     if creds.account_name and not (conn.account_name or "").strip():
         conn.account_name = creds.account_name
+    if creds.scope:
+        conn.granted_scope = creds.scope
     if error is None:
         conn.last_sync_at = now
         conn.last_error = None

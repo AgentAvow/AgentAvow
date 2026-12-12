@@ -1,7 +1,8 @@
 /** Connect Reddit Ads: the admin pastes the Reddit app's App ID and Secret, selects
  * Connect, and Allows on Reddit. Reddit sends the browser back to the server's callback
  * (/api/v1/admin/ad-spend/reddit/callback), which redirects here with
- * ?reddit=connected or ?reddit=error&reason=…. The server keeps the secret and tokens
+ * ?reddit=connected (or reconnected / read_only after "Reconnect to allow edits") or
+ * ?reddit=error&reason=…. The server keeps the secret and tokens
  * encrypted and never sends them back; this panel only ever sees status.
  * Full admins only (the server 403s everyone else). */
 import { useEffect, useRef, useState } from 'react'
@@ -9,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 
 import api from '../../lib/api'
+import RedditCampaignsPanel from './AdminRedditCampaigns'
 
 interface RedditStatus {
   status: 'not_connected' | 'pending' | 'choose_account' | 'connected'
@@ -21,6 +23,8 @@ interface RedditStatus {
   connected_at?: string | null
   last_sync_at?: string | null
   last_error?: string | null
+  can_edit?: boolean
+  edit_scope_missing?: boolean
 }
 interface SyncResult { status: string; rows: number | null; imported: number | null; error: string | null }
 
@@ -33,6 +37,12 @@ const REASONS: Record<string, string> = {
   token_exchange: 'Reddit refused the App ID / Secret or the code. Check the Secret and that the app’s Redirect URL matches exactly, then connect again.',
   no_refresh_token: 'Reddit sent no long-lived token. Connect again.',
   crypto: 'The server could not read the saved Secret. Disconnect and connect again.',
+  other_account: 'That Reddit login cannot see the connected ad account. Nothing changed; reconnect with the login that owns it.',
+}
+const OUTCOMES: Record<string, string> = {
+  connected: 'Reddit Ads is connected.',
+  reconnected: 'Reddit Ads is reconnected and can now edit campaigns.',
+  read_only: 'Reddit Ads is reconnected, but Reddit allowed reading only. Reconnect and allow editing.',
 }
 
 const utc = (iso?: string | null) => (iso ? `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC` : 'never')
@@ -50,9 +60,8 @@ export default function RedditConnectPanel({ onSynced }: { onSynced?: () => void
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(() => {
     const result = sp.get('reddit')
     if (!result) return null
-    return result === 'connected'
-      ? { ok: true, text: 'Reddit Ads is connected.' }
-      : { ok: false, text: REASONS[sp.get('reason') || ''] ?? 'Reddit Ads could not be connected. Try again.' }
+    if (result in OUTCOMES) return { ok: result !== 'read_only', text: OUTCOMES[result] }
+    return { ok: false, text: REASONS[sp.get('reason') || ''] ?? 'Reddit Ads could not be connected. Try again.' }
   })
   const [appId, setAppId] = useState('')
   const [secret, setSecret] = useState('')
@@ -86,6 +95,15 @@ export default function RedditConnectPanel({ onSynced }: { onSynced?: () => void
     },
     onError: (e) => setMsg(detailOf(e, 'could not start the connection')),
   })
+  const reconnect = useMutation<{ authorize_url: string }>({
+    mutationFn: async () => (await api.post('/admin/ad-spend/reddit/reconnect')).data,
+    onSuccess: (d) => {
+      const u = new URL(d.authorize_url)
+      if (u.protocol === 'https:' && u.hostname === 'www.reddit.com') window.location.assign(u.toString())
+      else setMsg('unexpected consent URL')
+    },
+    onError: (e) => setMsg(detailOf(e, 'could not start the reconnect')),
+  })
   const choose = useMutation({
     mutationFn: async () => (await api.post('/admin/ad-spend/reddit/account', { account_id: account.trim() })).data,
     onSuccess: () => { setMsg(null); refresh() },
@@ -118,12 +136,19 @@ export default function RedditConnectPanel({ onSynced }: { onSynced?: () => void
             {' · '}ad account <span className="font-mono">{s.account_name?.trim() ? `${s.account_name.trim()} (${s.account_id})` : (s.account_id || 'unknown')}</span>
           </p>
           <p className="text-text-muted">Last sync: {utc(s.last_sync_at)}{s.last_error && <span className="text-danger"> · last error: {s.last_error}</span>}</p>
+          {s.edit_scope_missing && (
+            <p className="text-text-muted">This connection reads spend only. To change budgets, spend caps or pause campaigns here, reconnect once and select Allow on Reddit.</p>
+          )}
           <div className="flex items-center gap-2 flex-wrap">
             <button className={btn} disabled={sync.isPending} onClick={() => { setMsg(null); sync.mutate() }}>{sync.isPending ? 'syncing…' : 'Sync now'}</button>
+            {s.edit_scope_missing && (
+              <button className={btn} disabled={reconnect.isPending} onClick={() => { setMsg(null); reconnect.mutate() }}>{reconnect.isPending ? 'opening Reddit…' : 'Reconnect to allow edits'}</button>
+            )}
             <button className="px-2.5 py-1 rounded-lg font-mono text-[12px] text-text-muted hover:text-danger disabled:opacity-50" disabled={disconnect.isPending}
               onClick={() => { if (window.confirm('Disconnect Reddit Ads? Spend already imported stays.')) disconnect.mutate() }}>Disconnect</button>
             {msg && <span className="text-text-muted">{msg}</span>}
           </div>
+          <RedditCampaignsPanel />
         </div>
       ) : s.status === 'choose_account' ? (
         <div className="space-y-2">

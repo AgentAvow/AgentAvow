@@ -243,7 +243,7 @@ async def test_connect_returns_consent_url_and_stores_only_ciphertext(client, db
                                                   "/api/v1/authorize")
     q = {k: v[0] for k, v in parse_qs(url.query).items()}
     assert q["client_id"] == APP_ID and q["response_type"] == "code"
-    assert q["duration"] == "permanent" and q["scope"] == "adsread"
+    assert q["duration"] == "permanent" and q["scope"] == "adsread adsedit"
     assert q["redirect_uri"] == \
         "https://agentavow.com/api/v1/admin/ad-spend/reddit/callback"
     assert len(q["state"]) >= 40
