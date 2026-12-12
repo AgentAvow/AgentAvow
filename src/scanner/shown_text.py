@@ -1003,6 +1003,15 @@ _SUBST_RUN_RE = re.compile(
 # In a Makefile `$(X)` is a make variable; the shell's substitution is `$$(`.
 _SUBST_RUN_MAKE_RE = re.compile(
     _SUBST_RUN_SRC.replace("{bare}", _BARE_CMD).replace("{subst}", r"\$\$\("))
+# In Markdown prose (outside a fenced block) a backtick opens a code span: a table
+# cell `` | `./scripts/develop.sh` | `` or a line that starts with `` `make build` `` is
+# not a backtick substitution run as a command (coder's AGENTS.md, 2026-12-11). A
+# backtick after eval / source / sh, and every `$(` / `<(`, still counts.
+_SUBST_RUN_PROSE_RE = re.compile(
+    _SUBST_RUN_SRC.replace("{bare}", "").replace("{subst}", r"\$\(")
+    + r"|(?:^\s*|[;&|{]\s*|\b(?:then|do|else|if|while|until)\s+|!\s*)"
+    r"(?:\\?[\"'])?(?:\$\(|<\()")
+_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 # In program source a `$(` / backtick at the start of a statement is code (jQuery, a
 # template literal), not a shell command word.
 _SUBST_RUN_CODE_RE = re.compile(
@@ -1042,8 +1051,14 @@ def program_output_run(texts: dict[str, str]) -> tuple[str, int] | None:
         subst_re = _SUBST_RUN_CODE_RE if Path(low).suffix in _CODE_LANG_SUFFIXES \
             else _SUBST_RUN_MAKE_RE if name in ("makefile", "gnumakefile") \
             or name.endswith(".mk") else _SUBST_RUN_RE
+        markdown = low.endswith((".md", ".markdown", ".mdx"))
+        fenced = False
         for i, line in enumerate(text.split("\n")):
             s = line.lstrip()
+            if markdown and _FENCE_RE.match(line):
+                fenced = not fenced
+                continue
+            line_subst_re = _SUBST_RUN_PROSE_RE if markdown and not fenced else subst_re
             if (s.startswith("#") and not s.startswith("#!")) or (
                     s.startswith("//") and not s.startswith("//go:generate")):
                 continue
@@ -1051,7 +1066,7 @@ def program_output_run(texts: dict[str, str]) -> tuple[str, int] | None:
                 stage = _SINGLE_PIPE_RE.split(_SEGMENT_SEP_RE.split(line[:m.start()])[-1])[-1]
                 if stage.strip(" \t\"'`(") and not _REMOTE_STAGE_RE.search(stage):
                     return fp, i + 1
-            for m in subst_re.finditer(line):
+            for m in line_subst_re.finditer(line):
                 rest = line[m.end():]
                 if m.group(0).endswith("`"):
                     inner = rest.split("`", 1)[0]

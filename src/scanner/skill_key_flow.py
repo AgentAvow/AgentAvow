@@ -483,7 +483,20 @@ def host_is_own_vendor(host: str, env_name: str) -> bool:
                 return True
         elif len(tok) >= 4 and tok == label:
             return True
-    return False
+    return _short_own_name(env_name, label)
+
+
+def _short_own_name(env_name: str, label: str) -> bool:
+    """A 3-character vendor name (YIR_API_KEY -> yir.ai, 2026-12-11). Stricter than
+    the 4+ rule: the key's FIRST word is the whole registrable label, every other word
+    is generic (``API``, ``KEY``, ``TOKEN`` …), and the name says nothing else
+    (``_key_class`` "specific": no known vendor, no infrastructure or money word)."""
+    words = [w for w in env_name.lower().split("_") if w]
+    if len(words) < 2 or len(words[0]) != 3 or not words[0].isalnum():
+        return False
+    if words[0] != label or not all(w in _GENERIC_TOKENS for w in words[1:]):
+        return False
+    return _key_class(env_name) == "specific"
 
 
 _KNOWN_API_DOMAINS = frozenset(

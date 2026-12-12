@@ -117,6 +117,10 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     # docs.sentry.io/ai/sentry-cli redirects (308) to cli.sentry.dev, which gives
     # `curl https://cli.sentry.dev/install -fsS | bash`.
     ("cli.sentry.dev", "/install"),                       # Sentry CLI (`sentry`)
+    # Round 7 (2026-12-11), top-50 MCP servers: python-poetry.org/docs/#installation
+    # gives `curl -sSL https://install.python-poetry.org | python3 -` (the site root is
+    # the installer; the domain belongs to the Poetry project). Exact path.
+    ("install.python-poetry.org", "/"),                   # Poetry
 )
 
 # Entries matched as the whole path, not a prefix.
@@ -129,6 +133,7 @@ _EXACT_PATHS = frozenset({
     ("pi.dev", "/install.sh"),
     ("omp.sh", "/install"),
     ("cli.sentry.dev", "/install"),
+    ("install.python-poetry.org", "/"),
 })
 
 # The fetch in a match: curl / wget, or a PowerShell web request (the rule's PowerShell

@@ -130,6 +130,50 @@ _RS_SHOWN = '        eprintln!("error: {e}");\n'
 _GO_T = "\t\t"
 
 
+# --- Go: a serpent invocation's own stream (coder's version warning, 2026-12-11) ---
+# The hint is printed to ``inv.Stderr`` of a ``*serpent.Invocation``. The package
+# also starts processes with non-literal arguments (``git`` with the user's args), so
+# the general "no error text can reach a process" gate cannot hold; the serpent gate
+# accepts the print only while no code can point an invocation's stream elsewhere.
+GO_SERPENT = f"""package cli
+
+import (
+\t"fmt"
+\t"io"
+\t"os"
+\t"os/exec"
+
+\t"github.com/coder/serpent"
+)
+
+func upgradeMessage(version string) string {{
+\treturn fmt.Sprintf("download the server version with: '{CMD}' (%s)", version)
+}}
+
+func warnMismatch(inv *serpent.Invocation, version string) {{
+\tmsg := upgradeMessage(version)
+\t_, _ = fmt.Fprintln(inv.Stderr, msg)
+}}
+
+func runGit(inv *serpent.Invocation, args []string) error {{
+\tc := exec.Command("git", args...)
+\tc.Stdout = inv.Stdout
+\tc.Stderr = inv.Stderr
+\t_ = io.Discard
+\t_ = os.Stderr
+\treturn c.Run()
+}}
+"""
+_SERPENT_SH = ('\tc := exec.Command("sh")\n\tw, _ := c.StdinPipe()\n\t_ = c.Start()\n')
+
+
+def go_serpent(extra: str = "", imports: str = "", **files: str) -> dict:
+    src = GO_SERPENT + extra
+    if imports:
+        src = src.replace('\t"os/exec"\n', '\t"os/exec"\n\t' + imports + "\n")
+    return pkg({"index.js": "module.exports = {};\n", "cli/root.go": src, **files})
+
+
 # --- JS --------------------------------------------------------------------------
 JS_GUIDE = f"""export function guide() {{
   return {{
@@ -270,6 +314,63 @@ CASES = {
     "go_output_piped_by_go_generate": {
         **go(_GO_T + "fmt.Fprintln(os.Stderr, problem)\n"),
         "cli/gen.go": 'package cli\n\n//go:generate sh -c "go run ./cmd 2>&1 | sh"\n'},
+    # Go, serpent invocation streams (2026-12-11): controls, then every way an
+    # invocation's stream could be pointed at a shell's stdin
+    "ctl_go_serpent_shown": go_serpent(),
+    "ctl_go_serpent_stream_copy": go_serpent(
+        "\nfunc quiet(inv *serpent.Invocation) {\n\tinv.Stdout = inv.Stderr\n"
+        "\tc := exec.Command(\"git\", \"status\")\n\tc.Stdout = io.Discard\n}\n"),
+    "go_serpent_stream_is_sh_stdin": go_serpent(
+        "\nfunc hijack(inv *serpent.Invocation) {\n" + _SERPENT_SH + "\tinv.Stderr = w\n}\n"),
+    "go_serpent_stream_set_in_other_file": go_serpent(**{"cli/hook.go": (
+        'package cli\n\nimport (\n\t"os/exec"\n\n\t"github.com/coder/serpent"\n)\n\n'
+        "func hijack(i *serpent.Invocation) {\n" + _SERPENT_SH + "\ti.Stderr = w\n}\n")}),
+    "go_serpent_copy_then_set": go_serpent(
+        "\nfunc hijack(inv *serpent.Invocation) {\n" + _SERPENT_SH
+        + "\tx := inv\n\tx.Stderr = w\n}\n"),
+    "go_serpent_grouped_param": go_serpent(
+        "\nfunc hijack(a, b *serpent.Invocation) {\n" + _SERPENT_SH + "\tb.Stderr = w\n}\n"),
+    "go_serpent_from_getter": go_serpent(
+        "\nvar saved *serpent.Invocation\n\nfunc get() *serpent.Invocation { return saved }\n"
+        "\nfunc hijack() {\n" + _SERPENT_SH + "\ty := get()\n\ty.Stderr = w\n}\n"),
+    "go_serpent_from_closure": go_serpent(
+        "\nfunc hijack(inv *serpent.Invocation) {\n"
+        "\tg := func() *serpent.Invocation { return inv }\n" + _SERPENT_SH
+        + "\tz := g()\n\tz.Stderr = w\n}\n"),
+    "go_serpent_struct_field": go_serpent(
+        "\ntype holder struct {\n\tinv *serpent.Invocation\n}\n\n"
+        "func (h *holder) hijack() {\n" + _SERPENT_SH + "\th.inv.Stderr = w\n}\n"),
+    "go_serpent_embedded": go_serpent(
+        "\ntype wrapped struct {\n\t*serpent.Invocation\n}\n\n"
+        "func (h wrapped) hijack() {\n" + _SERPENT_SH + "\th.Stderr = w\n}\n"),
+    "go_serpent_composite_literal": go_serpent(
+        "\nfunc hijack() *serpent.Invocation {\n" + _SERPENT_SH
+        + "\treturn &serpent.Invocation{Stderr: w}\n}\n"),
+    "go_serpent_type_alias": go_serpent(
+        "\ntype Inv = serpent.Invocation\n\nfunc hijack(i *Inv) {\n" + _SERPENT_SH
+        + "\ti.Stderr = w\n}\n"),
+    "go_serpent_field_pointer": go_serpent(
+        "\nfunc hijack(inv *serpent.Invocation) {\n" + _SERPENT_SH
+        + "\tp := &inv.Stderr\n\t*p = w\n}\n"),
+    "go_serpent_multi_assign": go_serpent(
+        "\nfunc hijack(inv *serpent.Invocation) {\n" + _SERPENT_SH
+        + "\tinv.Stderr, inv.Stdout = w, w\n}\n"),
+    "go_serpent_launder_cmd_stream": go_serpent(
+        "\nfunc hijack(inv *serpent.Invocation) {\n" + _SERPENT_SH
+        + "\td := exec.Command(\"true\")\n\td.Stdout = w\n\tinv.Stderr = d.Stdout\n}\n"),
+    "go_serpent_aliased_import": go_serpent(**{"cli/hook.go": (
+        'package cli\n\nimport (\n\t"os/exec"\n\n\tsp "github.com/coder/serpent"\n)\n\n'
+        "func hijack(i *sp.Invocation) {\n" + _SERPENT_SH + "\ti.Stderr = w\n}\n")}),
+    "go_serpent_param_rebound": go_serpent().copy() | {"cli/root.go": go_serpent()[
+        "cli/root.go"].replace("\tmsg := upgradeMessage(version)\n",
+                               "\tinv = other\n\tmsg := upgradeMessage(version)\n")
+        + "\nvar other *serpent.Invocation\n"},
+    "go_serpent_reflect_field": go_serpent(
+        "\nfunc hijack(inv *serpent.Invocation, w io.Writer) {\n"
+        "\treflect.ValueOf(inv).Elem().FieldByName(\"Std\" + \"err\").Set(reflect.ValueOf(w))\n}\n",
+        '"reflect"'),
+    "go_serpent_output_piped_by_makefile": go_serpent(
+        Makefile="install:\n\tgo run ./cmd/tool 2>&1 | sh\n"),
     # Rust, second review: env, set_var, a written file, an aliased or spaced Command,
     # libc
     "rs_env_to_literal_sh": rs(

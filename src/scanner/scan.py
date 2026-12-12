@@ -860,7 +860,123 @@ def _ruamel_safe_receiver(content: str, line: str) -> bool:
     if not m or "unsafe_load" in line or _RUAMEL_UNSAFE_RE.search(content):
         return False
     recv = re.escape(m.group(1))
-    return bool(re.search(r"\b" + recv + r"\s*=\s*(?:ruamel\.yaml\.)?YAML\s*\(", content))
+    if re.search(r"\b" + recv + r"\s*=\s*(?:ruamel\.yaml\.)?YAML\s*\(", content):
+        return True
+    return _ruamel_factory_receiver(content, m.group(1))
+
+
+# ruamel.yaml loader types that build no arbitrary Python objects: the default
+# round-trip loader (``typ=None`` / ``"rt"``), ``"safe"`` and ``"base"``.
+_RUAMEL_SAFE_TYPS = frozenset({None, "rt", "safe", "base"})
+_RUAMEL_IMPORT_RE = re.compile(
+    r"^\s*from\s+ruamel\.yaml\s+import\s+[^\n]*\bYAML\b(?!\s+as\b)", re.MULTILINE)
+
+
+def _ruamel_factory_receiver(content: str, recv: str) -> bool:
+    """``recv.load(...)`` where every binding of ``recv`` in the file is a call to a
+    module-level function of this file that only returns a ruamel ``YAML(typ=…)`` with
+    a safe loader type (serena's ``yaml = _create_yaml(...)``, whose ``typ`` is ``None``
+    or ``"safe"``). Strict: ``YAML`` imported from ruamel.yaml under its own name,
+    ``recv`` never a module import, every ``typ`` a literal (or a local bound only to
+    literals) from :data:`_RUAMEL_SAFE_TYPS`, and nothing in the file replaces a
+    loader's constructor or type (``y.Constructor = …``, ``y.typ = …``)."""
+    import ast
+    if not _RUAMEL_IMPORT_RE.search(content):
+        return False
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    binds: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if any((a.asname or a.name.split(".")[0]) == recv for a in node.names):
+                return False
+            if any((a.asname or a.name) == "YAML" for a in node.names) and not (
+                    isinstance(node, ast.ImportFrom) and node.module == "ruamel.yaml"):
+                return False  # another module's YAML
+        if (isinstance(node, ast.Name) and node.id == "YAML"
+                and not isinstance(node.ctx, ast.Load)) or (
+                isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == "YAML"):
+            return False  # YAML rebound in this file
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and \
+                node.attr in ("Constructor", "constructor", "typ", "Loader"):
+            return False
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            args = node.args
+            if any(a.arg == recv for a in [*args.posonlyargs, *args.args,
+                                           *args.kwonlyargs, args.vararg, args.kwarg] if a):
+                return False
+        if isinstance(node, ast.Name) and node.id == recv and \
+                isinstance(node.ctx, (ast.Store, ast.Del)):
+            binds.append(node)
+    if not binds:
+        return False
+
+    def safe_typ(value: ast.AST, scope: ast.AST) -> bool:
+        if isinstance(value, ast.Constant):
+            return value.value in _RUAMEL_SAFE_TYPS
+        if isinstance(value, (ast.List, ast.Tuple)):
+            return bool(value.elts) and all(safe_typ(e, scope) for e in value.elts)
+        if isinstance(value, ast.IfExp):
+            return safe_typ(value.body, scope) and safe_typ(value.orelse, scope)
+        if isinstance(value, ast.Name):
+            sets = [n for n in ast.walk(scope) if isinstance(n, ast.Name)
+                    and n.id == value.id and not isinstance(n.ctx, ast.Load)]
+            vals = [a.value for a in ast.walk(scope) if isinstance(a, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == value.id for t in a.targets)]
+            return bool(vals) and len(vals) == len(sets) and all(
+                safe_typ(v, scope) for v in vals)
+        return False
+
+    def safe_yaml_call(value: ast.AST, scope: ast.AST) -> bool:
+        if not isinstance(value, ast.Call) or value.args:
+            return False
+        f = value.func
+        if not (isinstance(f, ast.Name) and f.id == "YAML"):
+            return False
+        for kw in value.keywords:
+            if kw.arg is None:
+                return False  # **kwargs
+            if kw.arg == "typ" and not safe_typ(kw.value, scope):
+                return False
+        return True
+
+    def safe_factory(fn: ast.FunctionDef) -> bool:
+        rets = [n for n in ast.walk(fn) if isinstance(n, ast.Return)]
+        if not rets:
+            return False
+        for r in rets:
+            v = r.value
+            if v is None:
+                return False
+            if safe_yaml_call(v, fn):
+                continue
+            if not isinstance(v, ast.Name):
+                return False
+            sets = [n for n in ast.walk(fn) if isinstance(n, ast.Name)
+                    and n.id == v.id and not isinstance(n.ctx, ast.Load)]
+            vals = [a.value for a in ast.walk(fn) if isinstance(a, ast.Assign)
+                    and len(a.targets) == 1 and isinstance(a.targets[0], ast.Name)
+                    and a.targets[0].id == v.id]
+            if not vals or len(vals) != len(sets) or not all(
+                    safe_yaml_call(x, fn) for x in vals):
+                return False
+        return True
+
+    assigns = [a for a in ast.walk(tree) if isinstance(a, ast.Assign)
+               and len(a.targets) == 1 and isinstance(a.targets[0], ast.Name)
+               and a.targets[0].id == recv]
+    if len(assigns) != len(binds):
+        return False  # a for / with / walrus / tuple binding, or a del
+    for a in assigns:
+        v = a.value
+        if not (isinstance(v, ast.Call) and isinstance(v.func, ast.Name)
+                and v.func.id in funcs and safe_factory(funcs[v.func.id])):
+            return False
+    return True
 
 
 def _yaml_receiver_not_pyyaml(content: str, line: str) -> bool:
@@ -2229,25 +2345,35 @@ _SAFE_DB_EXEC_RE = re.compile(
 # not, by itself, evidence of a vulnerable install. (`pyyaml>=5.3.1` allows safe 6.x —
 # it was wrongly flagged as the `<6.0` critical on typer/fastapi.)
 _VER = r"\s*(?:==|<=?|~=|=)\s*['\"]?"
+# The package name starts a requirement, never the tail of another name:
+# ``types-requests==2.31.0.1`` / ``types-PyYAML==5.4`` / ``pytest-flask==1.3`` are
+# other packages (stubs and plugins), not a pin of requests / PyYAML / Flask.
+_PKG = r"(?<![\w.-])"
+# The same operators, with the operator and the version captured for a rule that
+# compares versions (``_VULN_FIXED_IN``) instead of matching a version prefix.
+_VER_CAPTURE = (r"\s*(?P<op>==|<=?|~=|=)\s*['\"]?"
+                r"(?P<ver>\d+(?:\.\d+)*(?:\.\*|[A-Za-z][\w.]*)?)")
 
 _VULN_DEPS: list[tuple[str, re.Pattern[str], str, str]] = [
     # -- Python packages --
     (
         "requests",
-        re.compile(r"requests" + _VER + r"2\.\d{1,2}\b"),
+        # Compared as a version (``_VULN_FIXED_IN``): the old ``2\.\d{1,2}`` prefix
+        # matched every pinned 2.x, fixed releases included (``requests==2.33.0``).
+        re.compile(_PKG + r"requests" + _VER_CAPTURE),
         "high",
         "requests <2.31.0 leaks Proxy-Authorization header",
     ),
     (
         "urllib3",
-        re.compile(r"urllib3" + _VER + r"1\.2[0-5]\b"),
+        re.compile(_PKG + r"urllib3" + _VER + r"1\.2[0-5]\b"),
         "high",
         "urllib3 <1.26.18 cookie/header leak",
     ),
     (
         "cryptography",
         re.compile(
-            r"cryptography" + _VER
+            _PKG + r"cryptography" + _VER
             + r"(3\d*\.|[012]\.|40\.|41\.0\.[012]\b)",
         ),
         "critical",
@@ -2255,26 +2381,26 @@ _VULN_DEPS: list[tuple[str, re.Pattern[str], str, str]] = [
     ),
     (
         "pyjwt",
-        re.compile(r"[Pp]y[Jj][Ww][Tt]" + _VER + r"[01]\."),
+        re.compile(_PKG + r"[Pp]y[Jj][Ww][Tt]" + _VER + r"[01]\."),
         "high",
         "PyJWT <2.0 algorithm confusion vulnerability",
     ),
     (
         "django",
-        re.compile(r"[Dd]jango" + _VER + r"[0-3]\."),
+        re.compile(_PKG + r"[Dd]jango" + _VER + r"[0-3]\."),
         "critical",
         "Django <4.0 EOL with unpatched CVEs",
     ),
     (
         "flask",
-        re.compile(r"[Ff]lask" + _VER + r"[01]\."),
+        re.compile(_PKG + r"[Ff]lask" + _VER + r"[01]\."),
         "high",
         "Flask <2.0 missing security fixes",
     ),
     (
         "pillow",
         re.compile(
-            r"[Pp]illow" + _VER + r"(9\.[0-4]\.|[0-8]\.)",
+            _PKG + r"[Pp]illow" + _VER + r"(9\.[0-4]\.|[0-8]\.)",
         ),
         "high",
         "Pillow <9.5.0 buffer overflow CVEs",
@@ -2282,53 +2408,53 @@ _VULN_DEPS: list[tuple[str, re.Pattern[str], str, str]] = [
     (
         "setuptools",
         re.compile(
-            r"setuptools" + _VER + r"(6[0-4]\.|[0-5]\d?\.)",
+            _PKG + r"setuptools" + _VER + r"(6[0-4]\.|[0-5]\d?\.)",
         ),
         "medium",
         "setuptools <65.5.1 CVE-2022-40897 ReDoS",
     ),
     (
         "certifi",
-        re.compile(r"certifi" + _VER + r"202[0-2]\."),
+        re.compile(_PKG + r"certifi" + _VER + r"202[0-2]\."),
         "high",
         "certifi <2023.07.22 revoked e-Tugra root cert",
     ),
     (
         "aiohttp",
-        re.compile(r"aiohttp" + _VER + r"3\.[0-8]\."),
+        re.compile(_PKG + r"aiohttp" + _VER + r"3\.[0-8]\."),
         "high",
         "aiohttp <3.9.0 HTTP request smuggling CVEs",
     ),
     (
         "jinja2",
-        re.compile(r"[Jj]inja2" + _VER + r"[0-2]\."),
+        re.compile(_PKG + r"[Jj]inja2" + _VER + r"[0-2]\."),
         "high",
         "Jinja2 <3.0 sandbox escape vulnerabilities",
     ),
     (
         "sqlalchemy",
         re.compile(
-            r"[Ss][Qq][Ll][Aa]lchemy" + _VER + r"1\.[0-3]\.",
+            _PKG + r"[Ss][Qq][Ll][Aa]lchemy" + _VER + r"1\.[0-3]\.",
         ),
         "medium",
         "SQLAlchemy <1.4 SQL injection edge cases",
     ),
     (
         "lxml",
-        re.compile(r"lxml" + _VER + r"4\.[0-8]\."),
+        re.compile(_PKG + r"lxml" + _VER + r"4\.[0-8]\."),
         "high",
         "lxml <4.9.1 CVE-2022-2309",
     ),
     (
         "paramiko",
-        re.compile(r"paramiko" + _VER + r"[0-2]\."),
+        re.compile(_PKG + r"paramiko" + _VER + r"[0-2]\."),
         "high",
         "paramiko <3.0 auth bypass / RCE vulnerabilities",
     ),
     (
         "pyyaml",
         re.compile(
-            r"[Pp][Yy][Yy][Aa][Mm][Ll]" + _VER + r"[0-5]\.",
+            _PKG + r"[Pp][Yy][Yy][Aa][Mm][Ll]" + _VER + r"[0-5]\.",
         ),
         "critical",
         "PyYAML <6.0 unsafe YAML deserialization",
@@ -2395,6 +2521,61 @@ _VULN_DEPS: list[tuple[str, re.Pattern[str], str, str]] = [
         "passport <0.6.0 session fixation",
     ),
 ]
+
+# Rules matched by ``_VER_CAPTURE`` and decided by comparing versions: the first fixed
+# release. The rule fires only when the constraint allows NOTHING at or above it.
+_VULN_FIXED_IN: dict[str, tuple[int, ...]] = {
+    "requests": (2, 31, 0),
+}
+
+
+def _version_key(ver: str) -> tuple[int, ...]:
+    """``2.31.0`` -> (2, 31, 0). A pre-release / dev segment (``2.31.0rc1``) sorts just
+    below its release: (2, 31, 0, -1)."""
+    out: list[int] = []
+    for seg in ver.split("."):
+        m = re.match(r"\d+", seg)
+        if not m:
+            break
+        out.append(int(m.group(0)))
+        if m.end() < len(seg):
+            out.append(-1)
+            break
+    return tuple(out)
+
+
+def _version_cmp(a: tuple[int, ...], b: tuple[int, ...]) -> int:
+    n = max(len(a), len(b))
+    a2, b2 = a + (0,) * (n - len(a)), b + (0,) * (n - len(b))
+    return (a2 > b2) - (a2 < b2)
+
+
+def _pin_only_below(op: str, ver: str, fixed: tuple[int, ...]) -> bool:
+    """Does the constraint ``<op><ver>`` allow only versions below ``fixed``?
+
+    ``==`` / ``=``: the version itself (``==2.30.*``: every 2.30 release);
+    ``<``: everything below ``ver``; ``<=``: up to ``ver``; ``~=``: ``ver`` up to the
+    next release of its prefix (``~=2.28.0`` is 2.28.x, ``~=2.28`` is any 2.x >= 2.28).
+    """
+    if ver.endswith(".*"):
+        if op not in ("==", "="):
+            return False
+        prefix = _version_key(ver[:-2])
+        return bool(prefix) and -1 not in prefix and prefix < fixed[:len(prefix)]
+    key = _version_key(ver)
+    if not key:
+        return False
+    if op in ("==", "=", "<="):
+        return _version_cmp(key, fixed) < 0
+    if op == "<":
+        return _version_cmp(key, fixed) <= 0
+    if op == "~=":
+        if len(key) < 2 or -1 in key:
+            return False
+        upper = key[:-2] + (key[-2] + 1,)
+        return _version_cmp(upper, fixed) <= 0
+    return False
+
 
 # Dependency file names we parse
 _DEP_FILES = frozenset({
@@ -7381,6 +7562,17 @@ def _scan_content(
                                          _REMEDIATION_HINTS["dynamic_remote_load"])
                         findings.append(hint)
                         break
+                loopback = None
+                if (name == "Remote pickle/marshal load from response"
+                        and file_lang == "python" and effective_severity == "critical"):
+                    # Local IPC: a client that can only reach 127.0.0.1 (serena's
+                    # project server, 2026-12-11; src/scanner/loopback_pickle.py).
+                    from src.scanner import loopback_pickle
+                    facts = loopback_pickle.client_class(content, line_num)
+                    if facts is not None:
+                        loopback = (effective_severity, remote_payload,
+                                    reserved_why or pipe_shell.why(pipe_class), facts)
+                        effective_severity, remote_payload = "medium", False
                 finding = Finding(
                     category="dynamic_remote_load",
                     name=name,
@@ -7391,6 +7583,13 @@ def _scan_content(
                     payload=remote_payload,
                     remediation=reserved_why or pipe_shell.why(pipe_class),
                 )
+                if loopback is not None:
+                    from src.scanner.loopback_pickle import WHY as _WHY_LOOPBACK
+                    finding.remediation = _WHY_LOOPBACK
+                    # What it would have been: restored when another file in view can
+                    # point the client elsewhere (`loopback_pickle.restore`, run from
+                    # `package_context.restore_shown_scripts`).
+                    finding.loopback_pre = loopback  # type: ignore[attr-defined]
                 if reserved_why:
                     # A reserved-host sample in a test is low only while nothing in the
                     # tree can reach and rewrite it: a package script that copies it
@@ -7828,7 +8027,11 @@ def _scan_dependencies(content: str, file_path: str) -> list[Finding]:
             # Skip comments
             if stripped.startswith(("#", "//", "*")):
                 continue
-            if vuln_pattern.search(stripped):
+            m = vuln_pattern.search(stripped)
+            if m and pkg_name in _VULN_FIXED_IN and not _pin_only_below(
+                    m.group("op"), m.group("ver"), _VULN_FIXED_IN[pkg_name]):
+                continue  # a fixed release, or a range that allows one
+            if m:
                 findings.append(Finding(
                     category="dependency",
                     name=f"Vulnerable dependency: {pkg_name}",
