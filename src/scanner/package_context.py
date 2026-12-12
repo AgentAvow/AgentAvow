@@ -771,11 +771,15 @@ def restore_shown_scripts(findings: list, texts: dict[str, str]) -> list:
     file in view runs that field (``scan.restore_rule_examples``), and a trivial key
     lowered per file is restored when another file uses it live
     (``scan.restore_trivial_keys``). Mutates and returns ``findings``."""
+    from src.scanner.loopback_pickle import restore as restore_loopback_pickle
     from src.scanner.scan import restore_rule_examples, restore_trivial_keys
     from src.scanner.shown_text import HTML_EXTS, WHY_SHOWN, script_output_run
-    # Three independent cross-file restores: each touches only its own lowered findings.
+    # Independent cross-file restores: each touches only its own lowered findings.
     restore_trivial_keys(findings, texts)
     restore_rule_examples(findings, texts)
+    restore_loopback_pickle(findings, texts)
+    from src.scanner.scan import restore_ruamel_factory
+    restore_ruamel_factory(findings, texts)
     memo: dict[str, bool] = {}
     for f in findings:
         pre = getattr(f, "shown_pre", None)

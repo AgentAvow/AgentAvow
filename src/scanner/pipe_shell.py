@@ -116,6 +116,10 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     # docs.sentry.io/ai/sentry-cli redirects (308) to cli.sentry.dev, which gives
     # `curl https://cli.sentry.dev/install -fsS | bash`.
     ("cli.sentry.dev", "/install"),                       # Sentry CLI (`sentry`)
+    # Round 7 (2026-12-11), top-50 MCP servers: python-poetry.org/docs/#installation
+    # gives `curl -sSL https://install.python-poetry.org | python3 -` (the site root is
+    # the installer; the domain belongs to the Poetry project). Exact path.
+    ("install.python-poetry.org", "/"),                   # Poetry
 )
 
 # Windows installers whose `.sh` sibling is not a `<name>.sh` file, listed by name:
@@ -151,8 +155,11 @@ _PS1_TWINS: tuple[tuple[str, str], ...] = (
 _ALL_INSTALLERS: tuple[tuple[str, str], ...] = (
     VENDOR_INSTALLERS + _EXTRA_INSTALLERS + _PS1_TWINS)
 # Entries matched as the whole path, not a prefix: every entry that names a file
-# (:func:`_is_official`); an entry ending in "/" is a folder.
-_EXACT_PATHS = frozenset(e for e in _ALL_INSTALLERS if not e[1].endswith("/"))
+# (:func:`_is_official`); an entry ending in "/" is a folder, except Poetry's, whose
+# installer IS the site root (nothing below it counts).
+_EXACT_PATHS = frozenset(
+    {e for e in _ALL_INSTALLERS if not e[1].endswith("/")}
+    | {("install.python-poetry.org", "/")})
 
 # The fetch in a match: curl / wget, or a PowerShell web request (the rule's PowerShell
 # forms, see patterns.py). `DownloadString` is the WebClient method; its target is the
@@ -405,6 +412,7 @@ def _is_official(url: str) -> bool:
     # and `/install.sh-evil` are not the installer. (A query string is not part of the
     # path: `cursor.com/install?win32=true` is the same file.)
     return any(host == vhost and (path.startswith(prefix) if prefix.endswith("/")
+                                  and (vhost, prefix) not in _EXACT_PATHS
                                   else path == prefix)
                for vhost, prefix in _ALL_INSTALLERS)
 
@@ -771,6 +779,14 @@ def _no_url_target(line: str, target: str) -> bool:
             and not routes_elsewhere(line) and not line.rstrip().endswith("\\"))
 
 
+# In the shell / interpreter stage of an official installer: a VAR=value word, or an
+# argument carrying a URL, a path, a host:port, a user@host, a shell expansion or a
+# redirection.
+_STAGE_UNSAFE_RE = re.compile(r"""(?:^|\s)[A-Za-z_]\w*=|[/:@$\\<>]""")
+# Harmless redirections taken out first: `2>/dev/null`, `>/dev/null`, `2>&1`.
+_STAGE_REDIRECT_OK_RE = re.compile(r"""(?:^|(?<=\s))\d?>\s*(?:/dev/null|&\d)(?=\s|$)""")
+
+
 def classify_match(line: str, start: int, end: int, file_path: str,
                    fenced: bool = False) -> str:
     """Classify one pipe-to-shell match: DROP, NO_URL, OFFICIAL, PINNED or CRITICAL.
@@ -804,6 +820,21 @@ def classify_match(line: str, start: int, end: int, file_path: str,
     if not _sole_fetch(line, start, end, urls[0], target, file_path, fenced):
         return CRITICAL
     if _is_official(urls[0]):
+        # The installer must run as published: no environment assignment before the
+        # shell / interpreter, and no argument that names a URL, path or host
+        # (`| python3 - --git https://…`, `| POETRY_HOME=/x python3 -`).
+        # (Only a piped form: `iex (iwr …)` has no stage after the URL.)
+        if pipe > matched.find(urls[0]) >= 0:
+            tail = re.split(r"[;|\n)`]|&(?!\d)", line[end:], maxsplit=1)[0]
+            if Path(file_path).suffix.lower() in _PROSE_EXTS and not fenced:
+                # prose: the command ends with its sentence ("… | bash. Docs: https://…")
+                tail = re.split(r"[.!?](?:\s|$)", tail, maxsplit=1)[0]
+            stage = _STAGE_REDIRECT_OK_RE.sub(" ", matched[pipe + 1:] + tail)
+            # a plain variable as an argument (`bash -s "$VERSION"`) is the script's own
+            # setting; a command substitution is not
+            stage = re.sub(r"""(?<![\w$])["']?\$(?:\{\w+\}|\w+)["']?(?![\w(])""", " ", stage)
+            if _STAGE_UNSAFE_RE.search(stage):
+                return CRITICAL
         return OFFICIAL
     if _PINNED_RAW_RE.match(urls[0]):
         return PINNED

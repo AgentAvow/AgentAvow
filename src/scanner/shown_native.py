@@ -389,6 +389,290 @@ def _err_to_exec(text: str, rust: bool) -> bool:
 
 
 # ---------------------------------------------------------------------------------
+# serpent invocation streams (coder/serpent, 2026-12-11)
+# ---------------------------------------------------------------------------------
+# A serpent command prints through ``inv.Stdout`` / ``inv.Stderr``: writer fields of
+# ``*serpent.Invocation`` that the program's entry point sets to the process's own
+# streams (``cmd.Invoke().WithOS()``). Such a print counts as shown when no Go code in
+# view can point an invocation's stream at anything else (a pipe into a child, a
+# buffer that is later run, a file).
+
+_SERPENT_IMPORT_RE = re.compile(r'(?m)^\s*(?:import\s+)?"github\.com/coder/serpent"\s*$')
+_SERPENT_ALIAS_RE = re.compile(
+    r'(?m)^\s*(?:import\s+)?(?!import\b)(?:[A-Za-z_]\w*|\.)\s+"github\.com/coder/serpent"')
+# Code that could hold an invocation where the write rule below cannot see it: a type
+# alias / defined type, a struct field or embedding, a composite literal, a pointer to
+# a stream field, unsafe pointers, reflection over fields. Matched on ``_flat`` text,
+# where tokens are separated by spaces.
+_SERPENT_HIDE_RE = re.compile(
+    r"\btype[ \t]+\w+[ \t]*(?:\[[^\]\n]*\][ \t]*)?=?[ \t]*[\[\]*\w. \t]{0,60}?"
+    r"serpent\.Invocation\b"
+    r"|(?m:^[ \t]*(?:\w+[ \t]+)?[\[\]* \t]{0,20}serpent\.Invocation[ \t]*$)"
+    r"|(?:[=(,:{&\]]|\breturn)[ \t]*(?:\*[ \t]*)?serpent\.Invocation[ \t]*\{"
+    r"|(?<!&)&(?!&)[ \t]*[\w.\[\]() \t]{0,80}?\.Std(?:err|out)\b"
+    r"|\bunsafe\.Pointer\b"
+    r"|\.(?:FieldByName|FieldByIndex|FieldByNameFunc)[ \t]*\(")
+# `recv.Stdout = rhs` / `recv.Stderr = rhs` (strings blanked).
+_STREAM_WRITE_RE = re.compile(
+    r"(?<![\w.\])])(?P<recv>[\w.\[\]()]+?)\.Std(?:err|out)[ \t]*=(?!=)[ \t]*"
+    r"(?P<rhs>[^\n;]*)")
+# A stream field inside a multi-name assignment: `a, inv.Stderr = x, w`.
+_STREAM_MULTI_RE = re.compile(
+    r"^[ \t]*(?:[\w.\[\]]+[ \t]*,[ \t]*)+[\w.\[\]]*\.Std(?:err|out)[ \t]*"
+    r"(?:,[ \t]*[\w.\[\]]+[ \t]*)*=(?!=)"
+    r"|^[ \t]*[\w.\[\]]*\.Std(?:err|out)[ \t]*(?:,[ \t]*[\w.\[\]]+[ \t]*)+=(?!=)",
+    re.MULTILINE)
+_STD_RHS_RE = re.compile(r"(?:os\.Std(?:err|out)|io\.Discard|ioutil\.Discard)\s*$")
+# An initializer that may yield an invocation (or that the check cannot read).
+_INV_INIT_RE = re.compile(
+    r"Invocation|\.Invoke\s*\(|\.With\w*\s*\(|\bunsafe\b|\brange\b|\.\(|<-")
+# Initializers that are never an invocation: a new process (*exec.Cmd).
+_NOT_INV_INIT_RE = re.compile(r"exec\.Command(?:Context)?\s*\(")
+# Another package imported under the name ``exec`` (then ``exec.Command`` is not
+# os/exec's).
+_EXEC_ALIAS_RE = re.compile(r'(?m)^\s*(?:import\s+)?exec\s+"(?!os/exec")')
+
+
+def _lhs_name(t: _Toks, x: int) -> bool:
+    """Token ``x`` is a name being assigned: ``x =``, ``x :=``, ``x, y :=``."""
+    j = x + 1
+    while t.is_p(j, ",") and t.is_id(j + 1):
+        j += 2
+    return t.is_p(j, "=", ":=")
+
+
+def _decl_types(flat: str, name: str) -> list[str]:
+    """Types ``name`` is declared with in ``flat``: parameters, ``var name T``."""
+    n = re.escape(name)
+    return [m.group(1) for m in re.finditer(
+        r"(?:[(,]|\bvar)\s*" + n + r"\s+((?:[\[\]*]\s*)*[^\s,)=;{\[\]*]+)", flat)]
+
+
+def _serpent_names(flat: str) -> set[str]:
+    """Names this file declares as a ``*serpent.Invocation`` (parameter or var)."""
+    out = {m.group(1) for m in re.finditer(
+        r"(?:[(,]|\bvar)\s*([A-Za-z_]\w*)\s+\*?\s*serpent\.Invocation\b", flat)}
+    # grouped parameters: `a, inv *serpent.Invocation`
+    for m in re.finditer(r"[(,]\s*([\w\s,]{1,200}?)\s+\*?\s*serpent\.Invocation\b", flat):
+        # only the names that share this type: the trailing run of bare names
+        # (`a, b T, c, inv *serpent.Invocation` -> c, inv)
+        parts = [x.strip() for x in m.group(1).split(",")]
+        group: list[str] = []
+        for x in reversed(parts):
+            if not re.fullmatch(r"[A-Za-z_]\w*", x):
+                break
+            group.append(x)
+        out.update(group)
+    return out
+
+
+def _may_be_invocation(flat: str, recv: str, inv_names: set[str],
+                       inv_funcs: set[str]) -> bool:
+    """Could ``recv`` (the receiver of a stream write in ``flat``) be an invocation?
+    Yes unless it is a plain name every declaration of which in this file gives it a
+    type or an initializer that is not one."""
+    if not re.fullmatch(r"[A-Za-z_]\w*", recv):
+        return True
+    if recv in inv_names:
+        return True
+    n = re.escape(recv)
+    types = _decl_types(flat, recv)
+    if re.search(r"[(,]\s*" + n + r"\s*,[^)\n]*\bserpent\.Invocation\b", flat):
+        return True  # grouped with an invocation parameter
+    inits = [m.group(1) for m in re.finditer(
+        r"(?<![\w.])" + n + r"\s*(?:,\s*\w+\s*)*:?=(?!=)\s*([^\n;]*)", flat)]
+    inits += [m.group(1) for m in re.finditer(
+        r",\s*" + n + r"\s*(?:,\s*\w+\s*)*:?=(?!=)\s*([^\n;]*)", flat)]
+    if not types and not inits:
+        return True  # declared elsewhere: unknown
+    for ty in types:
+        if "serpent" in ty or "Invocation" in ty:
+            return True
+    for init in inits:
+        init = init.strip()
+        if _NOT_INV_INIT_RE.match(init):
+            continue
+        if not init or _INV_INIT_RE.search(init) or re.fullmatch(r"[\w.\[\]&*\s]+", init):
+            return True  # an invocation, a copy of another value, or unreadable
+        if any(re.search(r"(?<![\w.])" + re.escape(v) + r"\b(?!\.)", init)
+               for v in inv_names):
+            return True  # an invocation handed to a call that may return it
+        if any(re.search(r"\b" + re.escape(f) + r"\s*\(", init) for f in inv_funcs):
+            return True  # a function that returns one
+    return False
+
+
+_GO_IMPORT_RE = re.compile(r'(?m)^\s*(?:import\s+)?(?:([A-Za-z_]\w*|\.)\s+)?"([^"\s]+)"\s*$')
+
+
+def _go_imports(text: str) -> dict[str, str]:
+    """Package names a Go file can call -> import path (an alias, or the names the
+    package is likely declared as: its last element, without a ``vN`` major suffix,
+    a ``go-`` / ``-go`` affix or hyphens)."""
+    out: dict[str, str] = {}
+    for m in _GO_IMPORT_RE.finditer(text):
+        alias, path = m.group(1), m.group(2)
+        if alias == "import":
+            alias = None
+        if alias and alias not in ("_", "."):
+            out[alias] = path
+            continue
+        parts = path.split("/")
+        last = parts[-1]
+        if re.fullmatch(r"v\d+", last) and len(parts) > 1:
+            last = parts[-2]
+        bare = re.sub(r"^go-|-go$", "", last)
+        for name in {last, bare, last.replace("-", ""), bare.replace("-", ""),
+                     last.split(".")[0]}:
+            if name:
+                out[name] = path
+    return out
+
+
+def _module_prefixes(texts: list[str], paths: list[str]) -> set[str]:
+    """This repository's Go module paths, inferred from an import whose tail is a
+    directory of a Go file in view (``…/coder/v2/coderd`` + ``coderd/x.go``)."""
+    # A prefix counts only when imports of two or more different directories in view
+    # agree on it (one dir named like an outside package's tail, `ssh`, is not enough).
+    seen: dict[str, set[str]] = {}
+    dirs = {str(Path(p).parent) for p in paths if p.endswith(".go")} - {"."}
+    for text in texts:
+        for _a, path in _GO_IMPORT_RE.findall(text):
+            if "." not in path.split("/")[0]:
+                continue
+            for d in dirs:
+                if path.endswith("/" + d):
+                    seen.setdefault(path[:-len(d) - 1], set()).add(d)
+    return {p for p, ds in seen.items() if len(ds) >= 2}
+
+
+def _inv_to_external(text: str, flat: str, inv_names: set[str],
+                     own_prefixes: set[str]) -> bool:
+    """A bare invocation name is an argument of ``pkg.F(…)`` where ``pkg`` is a package
+    outside the standard library, serpent and this repository."""
+    imports = _go_imports(text)
+    alt = "|".join(re.escape(n) for n in inv_names)
+    for m in re.finditer(r"[(,]\s*(?:" + alt + r")\s*(?=[,)])", flat):
+        depth, j = 0, m.start()
+        while j >= 0:
+            ch = flat[j]
+            if ch == ")":
+                depth += 1
+            elif ch == "(":
+                if depth == 0:
+                    break
+                depth -= 1
+            j -= 1
+        if j < 0:
+            continue
+        cm = re.search(r"([A-Za-z_][\w.]*)\s*$", flat[:j])
+        if not cm or "." not in cm.group(1):
+            continue
+        path = imports.get(cm.group(1).split(".")[0])
+        if path is None or "." not in path.split("/")[0]:
+            continue  # a local value's method, or the standard library
+        if path == "github.com/coder/serpent" or path.startswith("github.com/coder/serpent/"):
+            continue
+        if any(path == p or path.startswith(p + "/") for p in own_prefixes):
+            continue
+        return True
+    return False
+
+
+def _serpent_streams_ok(texts: list[str], paths: list[str] | None = None) -> bool:
+    """No Go code in ``texts`` (tests excluded by the caller) can point a serpent
+    invocation's ``Stdout`` / ``Stderr`` at anything but a standard stream (``os``
+    streams, ``io.Discard``, or another invocation's stream). Conservative: an
+    aliased serpent import, an invocation held where writes to it are not visible
+    (:data:`_SERPENT_HIDE_RE`), or a stream write to a receiver that may be an
+    invocation with any other value fails it."""
+    flats: list[str] = []
+    for text in texts:
+        if _SERPENT_ALIAS_RE.search(text) or _EXEC_ALIAS_RE.search(text):
+            return False
+        flat = _flat(text, False)
+        if flat is None:
+            return False
+        flats.append(flat)
+    inv_funcs: set[str] = set()
+    for flat in flats:
+        for m in re.finditer(r"\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(([^{]*)\{", flat):
+            if "serpent" in m.group(2) or "Invocation" in m.group(2):
+                inv_funcs.add(m.group(1))
+        # closures: `get := func(…) *serpent.Invocation {`
+        for m in re.finditer(r"([A-Za-z_]\w*)\s*:?=\s*func\s*\(([^{]*)\{", flat):
+            if "Invocation" in m.group(2):
+                inv_funcs.add(m.group(1))
+    own_prefixes = _module_prefixes(texts, paths or [])
+    for text, flat in zip(texts, flats, strict=True):
+        if _SERPENT_HIDE_RE.search(flat) or _STREAM_MULTI_RE.search(flat) \
+                or _struct_holds_invocation(flat):
+            return False
+        inv_names = _serpent_names(flat)
+        # `*inv = *other`: the whole invocation, streams included, replaced.
+        # Only a pointer declared with a type (a parameter or var) of another type is
+        # left out: `opts *serpent.OptionSet`, `tgt **clistat.Statter`.
+        # A local built from a composite literal or new(T) of another type is too:
+        # `decoded := &codersdk.ChatModelCallConfig{}`.
+        for m in re.finditer(r"(?m)^[ \t]*\*[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)", flat):
+            name = m.group(1)
+            if name in inv_names:
+                return False
+            types = _decl_types(flat, name)
+            inits = [i.group(1).strip() for i in re.finditer(
+                r"(?<![\w.*])(?<!\*\s)" + re.escape(name)
+                + r"\s*(?:,\s*\w+\s*)*:?=(?!=)\s*([^\n;]*)",
+                flat)]
+            literal = bool(inits) and all(
+                re.match(r"(?:&\s*)?[\w.]+\s*\{|new\s*\(\s*[\w.]+\s*\)", i)
+                and "Invocation" not in i for i in inits)
+            if any("Invocation" in ty for ty in types) or not (
+                    (types and not inits) or (literal and not types)):
+                return False
+        # An invocation handed to a package outside the repository (not the standard
+        # library, not serpent): code not in view that may set its streams.
+        if inv_names and _inv_to_external(text, flat, inv_names, own_prefixes):
+            return False
+        for m in _STREAM_WRITE_RE.finditer(flat):
+            rhs = m.group("rhs").strip()
+            if _STD_RHS_RE.fullmatch(rhs):
+                continue
+            src = re.fullmatch(r"([A-Za-z_]\w*)\.Std(?:err|out)", rhs)
+            if src and src.group(1) in inv_names and not _may_have_other_decl(
+                    flat, src.group(1)):
+                continue  # another invocation's stream
+            if _may_be_invocation(flat, m.group("recv"), inv_names, inv_funcs):
+                return False
+    return True
+
+
+def _struct_holds_invocation(flat: str) -> bool:
+    """A struct type with an invocation field or embedding (a function-typed field
+    that only takes one as a parameter does not count)."""
+    for m in re.finditer(r"\bstruct\s*\{", flat):
+        depth, j = 1, m.end()
+        while j < len(flat) and depth:
+            depth += {"{": 1, "}": -1}.get(flat[j], 0)
+            j += 1
+        body = flat[m.end():j - 1]
+        prev = None
+        while prev != body:
+            prev, body = body, re.sub(r"\([^()]*\)", "", body)
+        if "Invocation" in body:
+            return True
+    return False
+
+
+def _may_have_other_decl(flat: str, name: str) -> bool:
+    """``name`` is bound in ``flat`` other than as a ``*serpent.Invocation``."""
+    n = re.escape(name)
+    if any("serpent.Invocation" not in ty for ty in _decl_types(flat, name)):
+        return True
+    return bool(re.search(r"(?<![\w.])" + n + r"\s*(?:,\s*\w+\s*)*:?=(?!=)", flat)
+                or re.search(r",\s*" + n + r"\s*(?:,\s*\w+\s*)*:?=(?!=)", flat))
+
+
+# ---------------------------------------------------------------------------------
 # The walk
 # ---------------------------------------------------------------------------------
 
@@ -402,6 +686,7 @@ class _Flow:
         self.followed: set[tuple] = set()
         self._err_ok: bool | None = None
         self._out_ok: bool | None = None
+        self._serpent_ok: bool | None = None
 
     def toks(self, path: str) -> _Toks:
         t = self._toks.get(path)
@@ -478,6 +763,78 @@ class _Flow:
                for text in self._code()):
             raise _UnclassifiedError("log output sent somewhere other than a standard stream")
         self.require_output_shown()
+
+    def serpent_stream(self, path: str, t: _Toks, o: int, first: str) -> bool:
+        """``fmt.Fprint*(inv.Stderr, …)`` where ``inv`` is a parameter typed
+        ``*serpent.Invocation`` (github.com/coder/serpent, imported under its own name)
+        of an enclosing function that never rebinds it, and no Go code in view can
+        point an invocation's stream anywhere but a standard stream
+        (:func:`_serpent_streams_ok`). coder prints its version-mismatch install hint
+        this way."""
+        if self.rust:
+            return False
+        m = re.fullmatch(r"([A-Za-z_]\w*)\.Std(?:err|out)", first)
+        if not m or not _SERPENT_IMPORT_RE.search(self.files.get(path) or ""):
+            return False
+        if not self.param_is_invocation(t, o, m.group(1)):
+            return False
+        if self._serpent_ok is None:
+            self._serpent_ok = _serpent_streams_ok(self._code(), list(self.files))
+        return self._serpent_ok
+
+    def param_is_invocation(self, t: _Toks, k: int, name: str) -> bool:
+        """The innermost enclosing Go function that binds ``name`` declares it as a
+        ``name *serpent.Invocation`` parameter, and its body never rebinds it or takes
+        its address."""
+        j = k
+        for _ in range(64):
+            o = self.enclosing_open(t, j)
+            if o == -1:
+                return False
+            j = o
+            if not t.is_p(o, "{"):
+                continue
+            q = o - 1
+            while q >= 0 and q > o - 80 and not t.is_p(q, ";", "{", "}"):
+                if t.is_p(q, ")", "]"):
+                    q = t.match.get(q, q)
+                if t.is_id(q, "func"):
+                    break
+                q -= 1
+            if not t.is_id(q, "func"):
+                continue  # a block, not a function body
+            params = self._params(t, q)
+            if params is None:
+                return False
+            a, b = params
+            declared = [x for x in range(a + 1, b) if t.is_id(x, name)
+                        and not t.is_p(x - 1, ".")]
+            body_binds = any(
+                t.is_id(x, name) and not t.is_p(x - 1, ".") and (
+                    _lhs_name(t, x) or t.is_id(x - 1, "var") or t.is_p(x - 1, "&"))
+                for x in range(o + 1, t.match[o]))
+            if body_binds:
+                return False
+            if not declared:
+                continue  # bound further out (a closure's captured parameter)
+            x = declared[0]
+            return (len(declared) == 1 and t.is_p(x - 1, "(", ",")
+                    and t.is_p(x + 1, "*") and t.is_id(x + 2, "serpent")
+                    and t.is_p(x + 3, ".") and t.is_id(x + 4, "Invocation")
+                    and t.is_p(x + 5, ",", ")"))
+        return False
+
+    def _params(self, t: _Toks, f: int) -> tuple[int, int] | None:
+        """(`(`, `)`) of the parameter list of the function whose ``func`` is at ``f``:
+        ``func name(…)``, ``func (r R) name(…)``, ``func(…)``."""
+        if t.is_id(f + 1) and t.is_p(f + 2, "("):
+            return f + 2, t.match[f + 2]
+        if t.is_p(f + 1, "("):
+            c = t.match[f + 1]
+            if t.is_id(c + 1) and t.is_p(c + 2, "("):
+                return c + 2, t.match[c + 2]  # a method: skip the receiver
+            return f + 1, c
+        return None
 
     def func_bounds(self, t: _Toks, k: int) -> tuple[int, int, str | None]:
         """(body `{`, body `}`, function name) of the function holding token ``k``."""
@@ -591,7 +948,13 @@ class _Flow:
                 if not re.fullmatch(r"os\.Std(?:err|out)", first):
                     # A writer field (`inv.Stderr`, `cmd.ErrOrStderr()`) can hold any
                     # writer, a child's stdin or a file included.
-                    self.require_errors_shown()
+                    try:
+                        self.require_errors_shown()
+                    except _UnclassifiedError:
+                        # A serpent invocation's own stream, which no code in view
+                        # points anywhere but a standard stream (2026-12-11).
+                        if not self.serpent_stream(path, t, o, first):
+                            raise
                 self.require_output_shown()
                 return None
             raise _UnclassifiedError(f"Fprint to {first or 'an unknown writer'}")

@@ -415,6 +415,8 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         #   WebClient variable's download (`iex $w.DownloadString(…)`).
         re.compile(
             r"""(?:curl|wget)\s+[^\n|]*(?:\|\s*tee\b[^\n|]*)*\|\s*"""
+            # VAR=value words before the command (`| POETRY_HOME=/x python3 -`)
+            r"""(?:[A-Za-z_]\w*=[^\s|;&]*\s+)*"""
             # launch wrappers, each with its flags (and one flag value that is not a
             # number or an assignment), numbers and VAR=value words
             r"""(?:(?:[\w.-]*/)*(?:sudo|doas|env|busybox|toybox|nice|nohup|ionice|stdbuf"""
@@ -426,7 +428,9 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
             r"""|sudo(?=[^\n|;&]*\s(?:-[A-Za-z]*[is][A-Za-z]*|--login|--shell)\b)"""
             r"""(?:\s+(?:-[A-Za-z]*[ugCDhpRT]\s+[^\s|;&-]\S*|-\S+))*"""
             r"""(?=\s*(?:$|[\n;&|)`'"\\]))|(?:python[23]?(?:\.\d+)?|node|perl)(?:\s+-[uBIsSOq]+)*"""
-            r"""(?:\s+-)?(?=\s*(?:$|[\n;&|)`'"\\]))"""
+            # `-` reads the script from stdin; arguments after it go to the script
+            # (`| python3 - --version 1.8.3`)
+            r"""(?:\s+-(?:\s+[^\s;&|)`'"\\]+)*)?(?=\s*(?:$|[\n;&|)`'"\\]))"""
             r"""|xargs(?:\s+-[IEdLnPs]\s*\S+|\s+-\S+)*\s+(?:[\w.-]*/)*(?:(?:ba|z|da|k)?sh|fish)"""
             r"""(?:\s+-[A-Za-bd-z]+)*\s+-[A-Za-z]*c\b)"""
             r"""|(?:(?:\bsource|(?<![\w.])\.)\s+(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0)"""
