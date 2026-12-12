@@ -4713,6 +4713,29 @@ def _py_bound_names(tree: ast.AST) -> set[str]:
     return out
 
 
+def _py_node_binds(node: ast.AST) -> set[str]:
+    """The names ``node`` ITSELF binds (not its children): the per-node part of
+    :func:`_py_bound_names`, so a caller can skip one known binding and still see
+    every other one."""
+    if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+        return {node.id}
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {node.name}
+    if isinstance(node, ast.alias):
+        return {node.asname or node.name.split(".")[0]}
+    if isinstance(node, ast.arg):
+        return {node.arg}
+    if isinstance(node, ast.ExceptHandler) and node.name:
+        return {node.name}
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return set(node.names)
+    if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+        return {node.name}
+    if isinstance(node, ast.MatchMapping) and node.rest:
+        return {node.rest}
+    return set()
+
+
 def _py_name_indirection(tree: ast.AST) -> bool:
     """True when the module can reach a name without writing it: ``vars()`` /
     ``globals()`` / ``locals()`` / ``setattr``, a ``__dict__`` or ``sys.modules`` read, or
@@ -4926,7 +4949,12 @@ def _builtin_lookup_known_keys(lines: list[str], idx: int) -> str | None:
             assigns = [n for n in tree.body if isinstance(n, ast.Assign)
                        and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
                        and n.targets[0].id == const]
-            if len(binds) != 1 or len(assigns) != 1:
+            if len(binds) != 1 or len(assigns) != 1 or binds[0] is not assigns[0].targets[0]:
+                return None
+            # No other binding form anywhere in the module, nested defs and classes
+            # included: a `match` capture or star, an import alias, `except … as`, a
+            # def / class / argument of that name, or a `global` / `nonlocal` of it.
+            if any(n is not binds[0] and const in _py_node_binds(n) for n in ast.walk(tree)):
                 return None
             # The comprehension is the constant's only read, apart from membership tests
             # (hcl2's `if func.id not in _SAFE_CALLABLE_NAMES`): no alias, no call.

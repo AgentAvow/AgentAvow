@@ -455,6 +455,16 @@ def test_av_shape_twins_stay_critical(code):
     _HCL2 + "_alias = _SAFE_CALLABLE_NAMES\n",
     # frozenset rebound
     "frozenset = set\n" + _HCL2,
+    # the constant rebound by another binding form before the comprehension
+    _HCL2.replace("_SAFE_BUILTINS = {", 'match ["eval", "exec"]:\n    case _SAFE_CALLABLE_NAMES:\n'
+                  "        pass\n\n_SAFE_BUILTINS = {"),
+    _HCL2.replace("_SAFE_BUILTINS = {", 'match ["eval"]:\n    case [*_SAFE_CALLABLE_NAMES]:\n'
+                  "        pass\n\n_SAFE_BUILTINS = {"),
+    _HCL2.replace("_SAFE_BUILTINS = {",
+                  "from .names import _SAFE_CALLABLE_NAMES\n\n_SAFE_BUILTINS = {"),
+    _HCL2.replace("_SAFE_BUILTINS = {", "try:\n    pass\nexcept Exception as _SAFE_CALLABLE_NAMES:\n"
+                  "    pass\n\n_SAFE_BUILTINS = {"),
+    _HCL2 + "def _g():\n    global _SAFE_CALLABLE_NAMES\n",
 ])
 def test_hcl2_shape_twins_stay_critical(code):
     assert _crit(code, "hcl2/query/safe_eval.py", OBF) == ["critical"], code
