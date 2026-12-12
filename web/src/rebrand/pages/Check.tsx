@@ -939,18 +939,21 @@ const BITS = [
 ]
 
 /** Where a tool page lives and what it is called, for its head tags before the answer is
- * on screen. */
-type PageSeo = { name: string; path: string }
+ * on screen. `path` is the canonical (never a `?version=` pin). `pinned` marks a page
+ * pinned to one package version, which the server page always serves noindex (its
+ * canonical is the unversioned page, whose answer may differ). */
+type PageSeo = { name: string; path: string; pinned?: boolean }
 
 /** Head tags for a tool page with no answer on screen yet: the scan is loading, still
  * running, or the fetch failed without the API saying "no answer for this" (a network
- * error, or a rendering crawler whose /api fetch robots.txt blocks). NEVER noindex: the
- * same URL has a server-rendered answer for crawlers (src/api/tool_pages_router.py), and
- * a crawler that snapshots this state would apply the noindex to that page. The title is
- * the server page's own title for a tool with no answer yet ("Is X safe?"), never the
- * home title. */
-function PendingSeo({ name, path }: PageSeo) {
-  return <SEOHead title={`Is ${name} safe?`} description={`Is ${name} safe to connect? AgentAvow's answer: Safe to connect, Review before you connect, or Do not connect, with a signed trust score and an adoption score.`} path={path} />
+ * error, or a rendering crawler whose /api fetch robots.txt blocks). Never noindex for
+ * the loading state itself: the same URL has a server-rendered answer for crawlers
+ * (src/api/tool_pages_router.py), and a crawler that snapshots this state would apply
+ * the noindex to that page. The one noindex is a version-pinned package page, matching
+ * the server. The title is the server page's own title for a tool with no answer yet
+ * ("Is X safe?"), never the home title. */
+function PendingSeo({ name, path, pinned = false }: PageSeo) {
+  return <SEOHead title={`Is ${name} safe?`} description={`Is ${name} safe to connect? AgentAvow's answer: Safe to connect, Review before you connect, or Do not connect, with a signed trust score and an adoption score.`} path={path} noindex={pinned} />
 }
 
 /** Fun scanning loader — a barcode reader sweeping up & down over binary rain. `seo` is
@@ -2419,14 +2422,16 @@ function PackageResult({ surface, name, version }: { surface: string; name: stri
   const driftPath = `/public/drift/pkg/${surface}/${encPath(name)}`
   useResultView(!!scan)
   const versionQs = version ? `?version=${encodeURIComponent(version)}` : ''
-  const pkgSeo = { name: `${name} (${surface})`, path: `/check/pkg/${surface}/${name}${versionQs}` }
+  // Unversioned canonical, encoded like every other package link; a pinned version is
+  // noindex, as the server page for it is.
+  const pkgSeo = { name: `${name} (${surface})`, path: `/check/pkg/${surface}/${encPath(name)}`, pinned: !!version }
   if (isLoading) return <ScanningLoader owner={surface} repo={name} seo={pkgSeo} />
   if (isError && error instanceof ScanStillCheckingError) return <StillChecking what={`${surface}:${name}`} seo={pkgSeo} />
   if (isError || !scan) {
     return (
       <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
         {isDefinitiveMiss(error)
-          ? <SEOHead title={`Couldn't scan ${surface}:${name}`} description={`AgentAvow has no answer for ${surface}:${name} yet.`} path={`/check/pkg/${surface}/${encPath(name)}`} noindex />
+          ? <SEOHead title={`Couldn't scan ${surface}:${name}`} description={`AgentAvow has no answer for ${surface}:${name} yet.`} path={pkgSeo.path} noindex />
           : <PendingSeo {...pkgSeo} />}
         <h1 className="text-2xl font-extrabold tracking-tight">Couldn&apos;t scan {surface}:{name}</h1>
         <p className="mt-3 text-text-muted text-[14px]">We couldn&apos;t fetch that from the {surface} registry — check the name{surface === 'npm' ? ' (scoped packages look like @scope/name)' : ''}{version ? ` and the version (${version})` : ''} and try again.</p>

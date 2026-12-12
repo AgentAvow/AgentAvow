@@ -8,7 +8,9 @@ robots.txt blocks lands in the "Couldn't scan" state, which did too.
 
 Rules pinned here (static checks on the web source, like tests/test_tool_pages_web.py):
 
-* The loader and "Still checking" render the tool page's own head tags, no noindex.
+* The loader and "Still checking" render the tool page's own head tags, no noindex
+  (except a ?version= package pin, noindex on the server page too), with the
+  unversioned, encoded canonical.
 * Every loader on a tool route says which page it loads; only the wallet lookup (a
   redirect, never an answer of its own) keeps noindex.
 * A "couldn't check" state on a tool route (repo, package, skill, MCP) is noindex only
@@ -31,10 +33,39 @@ def _function(name: str) -> str:
     return m.group(0)
 
 
-def test_pending_head_tags_are_never_noindex() -> None:
+def test_pending_head_tags_are_noindex_only_for_a_pinned_version() -> None:
     body = _function("PendingSeo")
-    assert "<SEOHead" in body
-    assert "noindex" not in body
+    assert "pinned = false" in body
+    heads = re.findall(r"<SEOHead[^\n]*/>", body)
+    assert len(heads) == 1
+    # The only noindex is the pin (default false): loading itself never adds one.
+    assert re.findall(r"noindex[^ /]*", heads[0]) == ["noindex={pinned}"]
+
+
+def _pkg_seo() -> str:
+    m = re.search(r"const pkgSeo = (\{[^\n]*\})\n", CHECK)
+    assert m
+    return m.group(1)
+
+
+def test_package_pending_canonical_is_unversioned_and_encoded() -> None:
+    seo = _pkg_seo()
+    assert "path: `/check/pkg/${surface}/${encPath(name)}`" in seo
+    assert "versionQs" not in seo and "version=" not in seo
+
+
+def test_package_pinned_version_is_noindex_while_loading() -> None:
+    # Matches the server page: a ?version= page is always noindex.
+    assert "pinned: !!version" in _pkg_seo()
+    for tag in ("<ScanningLoader owner={surface} repo={name} seo={pkgSeo} />",
+                "<StillChecking what={`${surface}:${name}`} seo={pkgSeo} />",
+                "<PendingSeo {...pkgSeo} />"):
+        assert tag in CHECK, tag
+
+
+def test_package_couldnt_scan_uses_the_same_canonical() -> None:
+    assert re.search(r"<SEOHead title=\{`Couldn't scan \$\{surface\}:\$\{name\}`\}[^\n]*"
+                     r"path=\{pkgSeo\.path\} noindex />", CHECK)
 
 
 def test_still_checking_is_not_noindex() -> None:
@@ -74,7 +105,7 @@ def _noindex_heads(prefix: str) -> list[int]:
 def test_couldnt_check_on_a_tool_route_is_noindex_only_on_a_definitive_miss() -> None:
     lines = CHECK.splitlines()
     guarded = 0
-    for prefix in ("path={repoSeo.path}", "/check/pkg/${surface}", "path={skillSeo.path}",
+    for prefix in ("path={repoSeo.path}", "path={pkgSeo.path}", "path={skillSeo.path}",
                    "/check/mcp?endpoint="):
         hits = _noindex_heads(prefix)
         assert hits, prefix
