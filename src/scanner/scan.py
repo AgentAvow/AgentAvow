@@ -2714,16 +2714,29 @@ def _looks_padded(head: str, file_path: str) -> bool:
     return False
 
 
+_TRIPLE_OPENER_RE = re.compile(r"""^([rRbBuU]{0,2})('''|\"\"\")""")
+
+
 def oversized_tail(text: str, file_path: str) -> str:
     """The tail window of an oversized file whose WHOLE text is in hand (a package
-    scan). For Python, the window starts on a line the full file's tokenizer puts
-    outside any multi-line string: a window cut inside a docstring reads the closing
-    quotes as opening ones, so the docstring's text became code and its doctest
-    output became findings (huggingface_hub's 728 KB hf_api.py: `webhook.site` in
-    `list_webhooks` examples read as 4 critical exfil URLs, 2026-12-11). A window
-    already at a top-level line, or a file that does not tokenize, is unchanged.
-    The result is passed as ``tail`` to :func:`_scan_oversized_text`, which drops
-    its first (partial) line: an aligned window is returned behind a newline."""
+    scan). A Python window cut inside a multi-line string reads the closing quotes as
+    opening ones, so the string's text becomes code and the code after it becomes
+    prose (huggingface_hub's 728 KB hf_api.py: `webhook.site` in `list_webhooks`
+    doctest output read as 4 critical exfil URLs, 2026-12-11). The full file's
+    tokenizer finds the string that straddles the window's first line, and:
+
+    * when that string opens at most ``_OVERSIZED_WINDOW`` bytes before the window,
+      the window starts on the line where it opens, so the string is read exactly as
+      a full scan reads it (the window only grows: no new gap);
+    * when it opens further back and is a real docstring (the first statement of a
+      module, class or function body), the window is unchanged and the docstring's
+      opening quotes are put back in front of it, which again reads its text as a
+      full scan would;
+    * anything else (any other string, an f-string, a file that does not tokenize or
+      parse) keeps the plain window.
+
+    The result is passed as ``tail`` to :func:`_scan_oversized_text`, which drops its
+    first (partial) line: an aligned window is returned behind a newline."""
     import io
     import tokenize
 
@@ -2738,6 +2751,7 @@ def oversized_tail(text: str, file_path: str) -> str:
     fstring_rows: list[int] = []
     fs_start = getattr(tokenize, "FSTRING_START", None)
     fs_end = getattr(tokenize, "FSTRING_END", None)
+    straddle: tuple[int, int, str] | None = None  # (open row, close row, token text)
     try:
         for tok in tokenize.generate_tokens(io.StringIO(text).readline):
             srow, erow = tok.start[0], tok.end[0]
@@ -2749,20 +2763,41 @@ def oversized_tail(text: str, file_path: str) -> str:
             if fs_end is not None and tok.type == fs_end and fstring_rows:
                 opened = fstring_rows.pop()
                 if not fstring_rows and opened < row <= erow:
-                    row = erow + 1
+                    straddle = (opened, erow, "")
+                    break
                 continue
             if tok.type == tokenize.STRING and srow < row <= erow:
-                row = erow + 1
+                straddle = (srow, erow, tok.string)
+                break
     except (tokenize.TokenError, SyntaxError, IndentationError, ValueError):
         return plain
+    if straddle is None:
+        return plain
+    srow, erow, tok_text = straddle
     off = 0
-    for _ in range(row - 1):
+    for _ in range(srow - 1):
         off = text.find("\n", off) + 1
         if off <= 0:
             return plain
-    if off == first:
+    if start - off <= _OVERSIZED_WINDOW:
+        return "\n" + text[off:]
+    om = _TRIPLE_OPENER_RE.match(tok_text)
+    if not om:
         return plain
-    return "\n" + text[off:]
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return plain
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                                 ast.AsyncFunctionDef)) or not node.body:
+            continue
+        d = node.body[0]
+        if (isinstance(d, ast.Expr) and isinstance(d.value, ast.Constant)
+                and isinstance(d.value.value, str) and d.lineno == srow
+                and d.end_lineno == erow):
+            return "\n" + om.group(0) + "\n" + text[first:]
+    return plain
 
 
 def _scan_oversized_text(
@@ -4243,23 +4278,70 @@ _ONE_TOKEN_ELEM_RE = re.compile(
     r"""^\s*(['"])(?:[^\s'"\\]|\\u[0-9A-Fa-f]{4})+\1\s*,?\s*$""")
 
 
+# esbuild's CommonJS runtime helper, exactly as it emits it (three lines).
+_ESBUILD_CJS_DEF_RE = (
+    re.compile(r"^var (?P<n>__commonJS\d*) = \(cb, mod\) => function __require\d*\(\) \{$"),
+    re.compile(r"^\s*return mod \|\| \(0, cb\[__getOwnPropNames\d*\(cb\)\[0\]\]\)"
+               r"\(\(mod = \{ exports: \{\} \}\)\.exports, mod\), mod\.exports;$"),
+    re.compile(r"^\};$"),
+)
+# The `psl` package's one read of its bundled rules (node_modules/psl/index.js),
+# line by line: every rule is mapped to a record used only for suffix matching.
+_PSL_MAP_BLOCK_RE = (
+    re.compile(r"^\s*internals\.rules = (?P<n>[A-Za-z_$][\w$]*)\(\)\.map\(function\(rule\) \{$"),
+    re.compile(r"^\s*return \{$"),
+    re.compile(r"^\s*rule,$"),
+    re.compile(r"""^\s*suffix: rule\.replace\(/\^\(\\\*\\\.\|\\!\)/, ""\),$"""),
+    re.compile(r"^\s*punySuffix: -1,$"),
+    re.compile(r"""^\s*wildcard: rule\.charAt\(0\) === "\*",$"""),
+    re.compile(r"""^\s*exception: rule\.charAt\(0\) === "!"$"""),
+    re.compile(r"^\s*\};$"),
+    re.compile(r"^\s*\}\);$"),
+)
+
+
+def _psl_runtime_blanked(lines: list[str], names: set[str], helper: str) -> list[str] | None:
+    """A copy of ``lines`` with two exact, known-inert code shapes blanked, or None when
+    either is missing: esbuild's ``__commonJS`` runtime helper named ``helper`` (so the
+    wrapper call around the rules module is not "a call into the package's own code")
+    and psl's ``internals.rules = <name>().map(function(rule) {…})`` block reading the
+    holder ``names`` (exactly once). Every other line stays for :func:`_data_holder_safe`."""
+    out = list(lines)
+    defs = [i for i, ln in enumerate(lines)
+            if (dm := _ESBUILD_CJS_DEF_RE[0].match(ln)) and dm.group("n") == helper]
+    if len(defs) != 1 or defs[0] + 2 >= len(lines) or not all(
+            rx.match(lines[defs[0] + k]) for k, rx in enumerate(_ESBUILD_CJS_DEF_RE)):
+        return None
+    for k in range(3):
+        out[defs[0] + k] = ""
+    maps = [i for i, ln in enumerate(lines)
+            if (mm := _PSL_MAP_BLOCK_RE[0].match(ln)) and mm.group("n") in names]
+    if len(maps) != 1 or maps[0] + len(_PSL_MAP_BLOCK_RE) > len(lines) or not all(
+            rx.match(lines[maps[0] + k]) for k, rx in enumerate(_PSL_MAP_BLOCK_RE)):
+        return None
+    for k in range(len(_PSL_MAP_BLOCK_RE)):
+        out[maps[0] + k] = ""
+    return out
+
+
 def _psl_tunnel_root_entry(lines: list[str], idx: int, pattern: re.Pattern[str]) -> bool:
     """Line ``idx`` is a tunnel service's bare ROOT (`"ngrok.io",`, no subdomain) as one
-    element of a bundled Public Suffix List (the run checks of
-    :func:`_bundled_domain_list_entry`). The root names no tunnel: even code that
-    dials every entry, or reads this file's text, reaches the vendor's own site, never
-    a collector. So neither the holder check (the bundled `psl` package maps its rules
-    through its own `require_rules().map(function(rule) {…})`, @mastra/core 1.89,
-    2026-12-11) nor the tree's text-read restore applies. A subdomain element
-    (`"ab12.ngrok.io"`) or a collector (`webhook.site`) is not a root."""
+    element of the `psl` package's rules bundled by esbuild (@mastra/core 1.89's
+    test-utils/llm-mock.js, 2026-12-11): the run checks of
+    :func:`_bundled_domain_list_entry`, a CommonJS data module, and the full holder
+    check (:func:`_data_holder_safe`) with exactly two code shapes set aside, esbuild's
+    own ``__commonJS`` helper and psl's ``require_rules().map(function(rule) {…})``
+    record mapping (:func:`_psl_runtime_blanked`). Any other read of the list keeps
+    the critical. Not marked for the tree's text-read restore: the element is a bare
+    root that names no tunnel."""
     line = lines[idx]
     if not _TUNNEL_HOST_RE.match(line.strip().rstrip(",").strip().strip("'\"")):
         return False
-    return _bundled_domain_list_entry(lines, idx, pattern, structure_only=True)
+    return _bundled_domain_list_entry(lines, idx, pattern, psl_runtime=True)
 
 
 def _bundled_domain_list_entry(lines: list[str], idx: int, pattern: re.Pattern[str],
-                               *, structure_only: bool = False) -> bool:
+                               *, psl_runtime: bool = False) -> bool:
     """Line ``idx`` is one bare tunnel-host element (`"ngrok.io",`) of an array literal
     holding at least :data:`_DOMAIN_LIST_MIN_ELEMS` bare-host elements in an unbroken
     run that carries real Public Suffix List markers (:func:`_psl_markers`): the PSL
@@ -4295,8 +4377,6 @@ def _bundled_domain_list_entry(lines: list[str], idx: int, pattern: re.Pattern[s
     # code on either line (`]; return PSL;`, `], Q = PSL;`) would be read by no check.
     if not (_CLEAN_LIST_OPEN_RE.match(lines[a - 1]) and _CLEAN_CLOSE_RE.match(lines[b + 1])):
         return False
-    if structure_only:
-        return True  # :func:`_psl_tunnel_root_entry`
     # The list's holder: `const L = [` / `rules: [`, or for a CommonJS data module
     # (`module.exports = [`) the bundler's wrapper (`var require_rules = __commonJS(`)
     # on the line right above, closed right below.
@@ -4310,6 +4390,15 @@ def _bundled_domain_list_entry(lines: list[str], idx: int, pattern: re.Pattern[s
             names = set(_HOLDER_DECL_RE.findall(lines[j])) - _JS_NOT_A_NAME
             span_lo = j
             wrapped = bool(names)
+    if psl_runtime:
+        # :func:`_psl_tunnel_root_entry`: a CommonJS data module only.
+        hm = re.search(r"=\s*(__commonJS\d*)\(", lines[span_lo]) if wrapped else None
+        if not hm:
+            return False
+        blanked = _psl_runtime_blanked(lines, names, hm.group(1))
+        if blanked is None:
+            return False
+        lines = blanked
     return _data_holder_safe(lines, idx, names, (span_lo, b + 1), start=a - 1, wrapped=wrapped)
 
 
@@ -4415,11 +4504,45 @@ def _py_local_fetch_only(line: str, file_lang: str | None) -> bool:
             and not _PY_FETCH_SECRET_RE.search(line))
 
 
-# A top-level (column 0) declaration of the file's own `fetch`.
-_JS_FETCH_DECL_RE = re.compile(r"^(?:export\s+)?(?:async\s+)?function\s*\*?\s*fetch\s*\(")
-# `fetch` as a name: not a member (`x.fetch`), not part of a longer name.
-_JS_FETCH_NAME_RE = re.compile(r"(?<![\w$.])fetch(?![\w$])")
-_JS_LOCAL_FETCH_BODY_MAX = 60  # lines
+# `fetch(` on the matched line, and the same call with a plain tag-name literal first.
+_JS_FETCH_CALL_RE = re.compile(r"(?<![\w$.])fetch\s*\(")
+_JS_FETCH_TAG_CALL_RE = re.compile(r"""(?<![\w$.])fetch\s*\(\s*(['"])[\w:-]+\1\s*[,)]""")
+# Names that reach a global, a module or code: none may appear in the helper's body.
+_JS_FETCH_BODY_BANNED = frozenset({
+    "globalThis", "window", "global", "self", "Reflect", "require", "import", "eval",
+    "Function", "XMLHttpRequest", "WebSocket", "EventSource", "Proxy", "fetch",
+    "process", "navigator", "constructor", "Worker", "importScripts"})
+
+
+def _js_toks_closed(text: str):
+    """``printed_hint._Toks`` for ``text`` when it tokenizes cleanly, or when the only
+    fault is brackets / template substitutions left open at the end (the head window of
+    an oversized file: linkedom's 692 KB worker.js). The closers are appended and the
+    whole text must then tokenize cleanly; anything else (an unterminated string,
+    comment or template, a stray closer) is None."""
+    from src.scanner.printed_hint import _Toks
+    t = _Toks(text)
+    if t.clean:
+        return t
+    stack: list[str] = []
+    for typ, v in zip(t.typ, t.val):
+        if typ == "punct" and v in ("(", "[", "{"):
+            stack.append(v)
+        elif typ == "punct" and v in (")", "]", "}"):
+            if not stack or stack[-1] != {")": "(", "]": "[", "}": "{"}[v]:
+                return None
+            stack.pop()
+        elif typ == "tpl_head":
+            stack.append("T")
+        elif typ == "tpl_tail":
+            if not stack or stack[-1] != "T":
+                return None
+            stack.pop()
+    if not stack:
+        return None
+    closers = "".join({"(": ")", "[": "]", "{": "}", "T": "}`"}[x] for x in reversed(stack))
+    t2 = _Toks(text + "\n" + closers)
+    return t2 if t2.clean else None
 
 
 def _js_local_fetch_call(content: str, line: str, m: re.Match[str],
@@ -4432,44 +4555,76 @@ def _js_local_fetch_call(content: str, line: str, m: re.Match[str],
     stays:
 
     * JS / TS, and the matched call is a bare ``fetch(`` (not ``axios.get`` …);
-    * the line carries no URL (``://``) and no member ``fetch`` (``globalThis.fetch``);
-    * the file declares exactly one ``function fetch(`` at column 0 (module scope, so it
-      shadows the global everywhere in the file), and every other mention of the name
-      ``fetch`` is a call ``fetch(``: no import, assignment, parameter, destructuring
-      or object key can rebind it anywhere;
-    * that function's body (up to its closing ``}`` at column 0, at most
-      :data:`_JS_LOCAL_FETCH_BODY_MAX` lines) has no network / exec sink."""
+    * the line carries no URL (``://``) and no member ``fetch``, and EVERY ``fetch(``
+      on it takes a plain tag-name string literal first (``"summary"``, ``"dc:date"``:
+      ``^[\\w:-]+$``), which no network fetch is handed;
+    * the file tokenizes cleanly (``printed_hint._Toks``: strings, templates, regexes
+      and comments are tokens, so none of them can open or close a block), and declares
+      exactly one ``function fetch(`` at bracket depth 0 (module scope: not inside an
+      IIFE, a block or a class), and every other mention of the name ``fetch`` is a
+      call ``fetch(``: no import, assignment, parameter, destructuring or key;
+    * that function's body (its matched ``{ … }``) has no network / exec sink and
+      names no global, module loader or code constructor
+      (:data:`_JS_FETCH_BODY_BANNED`), so it cannot reach the global ``fetch``."""
     if file_lang not in ("javascript", "typescript"):
         return False
     if not re.search(r"(?<![\w$.])fetch\s*\($", m.group(0)):
         return False
     if "://" in line or re.search(r"[\w$\])]\s*\??\.\s*fetch\b", line):
         return False
-    lines = content.split("\n")
-    decls = [i for i, ln in enumerate(lines) if _JS_FETCH_DECL_RE.match(ln)]
-    if len(decls) != 1:
+    calls = len(_JS_FETCH_CALL_RE.findall(line))
+    if not calls or len(_JS_FETCH_TAG_CALL_RE.findall(line)) != calls:
         return False
-    d = decls[0]
-    for i, ln in enumerate(lines):
-        for fm in _JS_FETCH_NAME_RE.finditer(ln):
-            if i == d and fm.start() == ln.index("fetch"):
-                continue
-            if not re.match(r"\s*\(", ln[fm.end():]):
-                return False
-    body: list[str] = []
-    for k in range(d, min(len(lines), d + _JS_LOCAL_FETCH_BODY_MAX)):
-        ln = lines[k] if k != d else lines[k][lines[k].index("(", lines[k].index("fetch")):]
-        body.append(ln)
-        if k != d and re.match(r"\}", lines[k]):
-            break
-        if k == d and lines[k].rstrip().endswith("}") and lines[k].count("{") == 1:
-            break
-    else:
+    t = _js_toks_closed(content)
+    if t is None:
         return False
-    for ln in body:
-        if _NET_SINK_CALL_RE.search(ln) or _OTHER_SINK_RE.search(ln):
+    # Bracket depth before each token.
+    depth = [0] * len(t)
+    d = 0
+    for k in range(len(t)):
+        depth[k] = d
+        typ, v = t.typ[k], t.val[k]
+        if (typ == "punct" and v in ("(", "[", "{")) or typ == "tpl_head":
+            d += 1
+        elif (typ == "punct" and v in (")", "]", "}")) or typ == "tpl_tail":
+            d -= 1
+    # Nothing in the file reaches the global fetch some other way: no `x.fetch`, no
+    # "fetch" string (a computed key), no computed member of `globalThis` / `window`
+    # (`self` and `global` are common parameter names: linkedom's `self[END]`).
+    for g in ("globalThis", "window"):
+        if any(t.is_p(k + 1, "[", "?.") for k in t.by_val.get(g, [])):
             return False
-    return True
+    if any(t.typ[k] in ("str", "tpl") and content[t.st[k] + 1:t.en[k] - 1] == "fetch"
+           for k in range(len(t))):
+        return False
+    decl = None
+    for k in t.by_val.get("fetch", []):
+        if t.is_p(k - 1, ".", "?."):
+            return False  # `x.fetch`: a fetch the file reaches through an object
+        prev = k - 1
+        if t.is_p(prev, "*"):
+            prev -= 1
+        if t.is_id(prev, "function"):
+            if decl is not None or depth[k] != 0 or not t.is_p(k + 1, "("):
+                return False
+            decl = k
+            continue
+        if not t.is_p(k + 1, "("):
+            return False
+    if decl is None:
+        return False
+    close_params = t.match.get(decl + 1)
+    if close_params is None or not t.is_p(close_params + 1, "{"):
+        return False
+    open_body = close_params + 1
+    close_body = t.match.get(open_body)
+    if close_body is None:
+        return False
+    if any(t.typ[k] == "id" and t.val[k] in _JS_FETCH_BODY_BANNED
+           for k in range(decl + 1, close_body)):
+        return False
+    body = content[t.st[decl + 1]:t.en[close_body]]
+    return not (_NET_SINK_CALL_RE.search(body) or _OTHER_SINK_RE.search(body))
 
 
 # `base = getattr(__builtins__, 'ConnectionError', OSError)`: a builtin EXCEPTION CLASS
@@ -4695,19 +4850,23 @@ def _builtin_lookup_known_keys(lines: list[str], idx: int) -> str | None:
     The key is a Name whose values are known:
 
     * a parameter of a private module-level function (``_extend_builtin(name, codes)``
-      in PyAV's av/error.py, 2026-12-11) that the file only ever calls, each call
-      passing a string literal for it; or
-    * the target of a comprehension over a module-level constant bound once to a
-      literal set / tuple of strings (python-hcl2's ``for name in
-      _SAFE_CALLABLE_NAMES``).
+      in PyAV's av/error.py, 2026-12-11) that the file only ever calls, from
+      module-level statements, each call passing a string literal for it, and that
+      the function never rebinds in any form (``_py_bound_names``: a ``match``
+      capture, ``except … as`` …); or
+    * the target of the ONLY generator of a comprehension over a module-level
+      ``frozenset(...)`` / tuple literal of strings bound once, read nowhere else but
+      in membership tests (python-hcl2's ``for name in _SAFE_CALLABLE_NAMES``).
 
     Every value must be a real builtin exception class or in
     :data:`_PURE_LOOKUP_BUILTINS`; a default must be ``None`` or a real builtin
     exception class. As in :func:`_builtin_class_lookup`, the file must not rebind
-    ``__builtins__``, ``getattr`` or another exec / lookup builtin, has no star import,
-    and reaches no name indirectly, except PyAV's ``globals()[name] = cls`` keyed by the
-    same parameter (so it only ever binds the literal exception names). Other mentions
-    of ``__builtins__`` are only ``__builtins__[key]`` and
+    ``__builtins__``, ``getattr``, ``frozenset`` or another exec / lookup builtin, has
+    no star import, and reaches no name indirectly, except two STORE shapes of PyAV's:
+    ``globals()[name] = cls`` keyed by the same parameter inside the function, and,
+    after the last call, ``globals()[…] = value`` with a harmless literal key or a
+    value only ever bound to a 3-argument ``type(…)``. Other mentions of
+    ``__builtins__`` are only ``__builtins__[key]`` and
     ``isinstance(__builtins__, dict)``."""
     if "getattr" not in lines[idx] or "__builtins__" not in lines[idx]:
         return None
@@ -4747,6 +4906,9 @@ def _builtin_lookup_known_keys(lines: list[str], idx: int) -> str | None:
                     if isinstance(g.target, ast.Name) and g.target.id == key]
             if not gens:
                 continue
+            # One generator only: a second `for key in …` would rebind the key.
+            if len(node.generators) != 1:
+                return None
             g = gens[0]
             if g.ifs and any(not isinstance(c, ast.Compare) for c in g.ifs):
                 return None
@@ -4761,11 +4923,28 @@ def _builtin_lookup_known_keys(lines: list[str], idx: int) -> str | None:
                        and n.targets[0].id == const]
             if len(binds) != 1 or len(assigns) != 1:
                 return None
-            # No `_NAMES.add(...)`: every read of the constant is the bare name.
-            if any(isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
-                   and n.value.id == const for n in ast.walk(tree)):
+            # The comprehension is the constant's only read, apart from membership tests
+            # (hcl2's `if func.id not in _SAFE_CALLABLE_NAMES`): no alias, no call.
+            reads = [n for n in ast.walk(tree)
+                     if isinstance(n, ast.Name) and n.id == const
+                     and isinstance(n.ctx, ast.Load)]
+            for r in reads:
+                if r is g.iter:
+                    continue
+                pc = parent.get(id(r))
+                if not (isinstance(pc, ast.Compare) and len(pc.ops) == 1
+                        and isinstance(pc.ops[0], (ast.In, ast.NotIn))
+                        and pc.comparators[0] is r):
+                    return None
+            if sum(r is g.iter for r in reads) != 1:
                 return None
-            values = _str_consts(assigns[0].value)
+            # Immutable only: `frozenset(...)` or a tuple literal.
+            cv = assigns[0].value
+            if not (isinstance(cv, ast.Tuple) or (
+                    isinstance(cv, ast.Call) and isinstance(cv.func, ast.Name)
+                    and cv.func.id == "frozenset")):
+                return None
+            values = _str_consts(cv)
             break
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
                              ast.ClassDef)):
@@ -4781,9 +4960,9 @@ def _builtin_lookup_known_keys(lines: list[str], idx: int) -> str | None:
         if key not in params or not func.name.startswith("_"):
             return None
         pos = params.index(key)
-        # The parameter is never rebound inside the function.
-        if any(isinstance(n, ast.Name) and n.id == key and not isinstance(n.ctx, ast.Load)
-               for n in ast.walk(func)):
+        # The parameter is never rebound inside the function, in any binding form
+        # (assignment, `except … as`, a `match` capture, a nested def or argument …).
+        if any(key in _py_bound_names(st) for st in func.body):
             return None
         values = set()
         for n in ast.walk(tree):
@@ -4810,7 +4989,7 @@ def _builtin_lookup_known_keys(lines: list[str], idx: int) -> str | None:
         return None
     # Nothing rebinds what the lookup relies on.
     bound = _py_bound_names(tree)
-    if bound & ({"__builtins__", "*"} | _LOOKUP_SHADOW_NAMES):
+    if bound & ({"__builtins__", "*", "frozenset"} | _LOOKUP_SHADOW_NAMES):
         return None
     if len(call.args) == 3 and isinstance(call.args[2], ast.Name) \
             and call.args[2].id in bound:
@@ -4825,10 +5004,14 @@ def _builtin_lookup_known_keys(lines: list[str], idx: int) -> str | None:
                     and not n.value.keywords and isinstance(n.value.func, ast.Name)
                     and n.value.func.id == "globals"):
                 allowed.add(id(n.value.func))
-        # A module-level statement that runs only after the last call to the function
-        # (PyAV registers more classes with `globals()[name] = cls` further down) cannot
-        # change what any lookup returned, as long as it is not inside a def / class /
-        # lambda that something might call earlier.
+        # After the last call to the function, PyAV registers more classes in its module
+        # namespace (`globals()["ArgumentError"] = ArgumentError`, and in a loop
+        # `globals()[name] = cls` with `cls = type(name, bases, {…})`). Allowed there,
+        # at module level (not inside a def / class / lambda something might call
+        # earlier), and only as that STORE: `globals()[…] = value` with a string-literal
+        # key that names nothing the lookup relies on, or a value that is only ever bound
+        # to a 3-argument `type(…)` call (a class). A read through `globals()` (calling
+        # the function by a computed name) is never allowed.
         stmt_of = {}
         for i, st in enumerate(tree.body):
             for n in ast.walk(st):
@@ -4837,10 +5020,73 @@ def _builtin_lookup_known_keys(lines: list[str], idx: int) -> str | None:
                       if isinstance(n, ast.Name) and n.id == func.name
                       and isinstance(parent.get(id(n)), ast.Call)]
         last_call = max(call_stmts, default=len(tree.body))
+        relied = (_LOOKUP_SHADOW_NAMES | _NAME_INDIRECTION_CALLS
+                  | {"__builtins__", func.name, key, "frozenset"}
+                  | ({call.args[2].id} if len(call.args) == 3
+                     and isinstance(call.args[2], ast.Name) else set()))
+
+        def module_scope(x: ast.AST) -> bool:
+            q = parent.get(id(x))
+            while q is not None:
+                if isinstance(q, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                                  ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp,
+                                  ast.GeneratorExp)):
+                    return False
+                q = parent.get(id(q))
+            return True
+
+        def class_only(name: str) -> bool:
+            """Every module-scope binding of ``name`` is `name = type(a, b, {…})` (and no
+            `global name` lets a function bind it)."""
+            if name in relied or any(
+                    isinstance(x, (ast.Global, ast.Nonlocal)) and name in x.names
+                    for x in ast.walk(tree)):
+                return False
+            # Any module-scope binding that is not a plain Name store (an import, a
+            # `match` capture, `except … as`, a def / class) keeps the critical.
+            for x in ast.walk(tree):
+                if not module_scope(x):
+                    continue
+                if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    if x.name == name:
+                        return False
+                elif isinstance(x, (ast.excepthandler, ast.pattern, ast.alias)):
+                    if name in _py_bound_names(x):
+                        return False
+            stores = [x for x in ast.walk(tree) if isinstance(x, ast.Name)
+                      and x.id == name and not isinstance(x.ctx, ast.Load)
+                      and module_scope(x)]
+            if not stores:
+                return False
+            for x in stores:
+                asg = parent.get(id(x))
+                if not (isinstance(asg, ast.Assign) and asg.targets == [x]
+                        and isinstance(asg.value, ast.Call)
+                        and isinstance(asg.value.func, ast.Name)
+                        and asg.value.func.id == "type" and len(asg.value.args) == 3
+                        and not asg.value.keywords
+                        and isinstance(asg.value.args[2], ast.Dict)):
+                    return False
+            return True
+
         for n in ast.walk(tree):
-            if not (isinstance(n, ast.Name) and n.id in _NAME_INDIRECTION_CALLS):
+            if not (isinstance(n, ast.Name) and n.id == "globals"):
                 continue
             if stmt_of.get(id(n), -1) <= last_call:
+                continue
+            gcall = parent.get(id(n))
+            sub = parent.get(id(gcall))
+            asg = parent.get(id(sub))
+            if not (isinstance(gcall, ast.Call) and gcall.func is n and not gcall.args
+                    and not gcall.keywords and isinstance(sub, ast.Subscript)
+                    and sub.value is gcall and isinstance(sub.ctx, ast.Store)
+                    and isinstance(asg, ast.Assign) and asg.targets == [sub]):
+                continue
+            sl = sub.slice
+            ok = ((isinstance(sl, ast.Constant) and isinstance(sl.value, str)
+                   and sl.value not in relied)
+                  or (isinstance(asg.value, ast.Name) and class_only(asg.value.id)))
+            if not ok:
                 continue
             p = parent.get(id(n))
             while p is not None and not isinstance(

@@ -105,11 +105,14 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     ("posthog.com", "/install.sh"),                       # PostHog hog CLI
     # github.com/hostinger/api-cli README (links developers.hostinger.com).
     ("github.com", "/hostinger/api-cli/releases/latest/download/install.sh"),  # Hostinger
-    # docs.claude-mem.ai/openclaw-integration.
+    # docs.claude-mem.ai/openclaw-integration. Lapse risk: cmem.ai is a single-project
+    # domain; if it lapses, whoever registers it serves this path. Re-check it, and
+    # omp.sh below, whenever this list is reviewed; drop the entry if it changes hands.
     ("install.cmem.ai", "/openclaw.sh"),                  # claude-mem OpenClaw plugin
     # docs.pi.dev/latest/quickstart (pi.dev redirects there).
     ("pi.dev", "/install.sh"),                            # Pi coding agent
-    # github.com/can1357/oh-my-pi README; omp.sh is the repo's own site.
+    # github.com/can1357/oh-my-pi README; omp.sh is the repo's own site. Lapse risk:
+    # a single-project domain, like cmem.ai above.
     ("omp.sh", "/install"),                               # oh-my-pi (omp)
     # docs.sentry.io/ai/sentry-cli redirects (308) to cli.sentry.dev, which gives
     # `curl https://cli.sentry.dev/install -fsS | bash`.
