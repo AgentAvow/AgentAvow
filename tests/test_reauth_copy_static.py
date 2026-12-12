@@ -14,7 +14,11 @@ REAUTH = (WEB / "lib" / "reauth.ts").read_text()
 
 
 def test_copy_is_plain_and_names_the_masked_account():
-    assert "To change your email, sign in again as ${masked} to confirm it's you." in REAUTH
+    assert ("One more step: confirm it's you. Sign in with ${masked} and we'll send the "
+            "change right after." in REAUTH)
+    # Not worded as a failure: no "sign in again", and the button says what it does.
+    assert "sign in again" not in REAUTH.lower()
+    assert "Confirm it&apos;s me</button>" in SETTINGS and ">Sign in again<" not in SETTINGS
     assert "That's not the account you were changing. Sign in as ${masked}." in REAUTH
 
 
@@ -140,13 +144,14 @@ RETURN_TO = (WEB / "lib" / "returnTo.ts").read_text()
 def test_settings_sends_the_change_again_after_signing_in_again():
     change = SETTINGS[SETTINGS.index("function ChangeEmail"):SETTINGS.index("function SettingsBody")]
     go = change[change.index("const goSignIn"):]
-    assert "savePendingEmailChange(change.variables, masked)" in go
+    assert "savePendingEmailChange(change.variables, accountId)" in go
     resume = change[change.index("const resumed = useRef(false)"):change.index("const goSignIn")]
-    assert "takePendingEmailChange(maskEmail(current))" in resume and "change.mutate(to)" in resume
+    assert "takePendingEmailChange(accountId)" in resume
+    assert "<ChangeEmail current={user.email} accountId={user.id} />" in SETTINGS and "change.mutate(to)" in resume
     # Once: read-and-remove, and a ref guard.
     pending = (WEB / "lib" / "pendingEmailChange.ts").read_text()
     assert "sessionStorage.removeItem(KEY)" in pending
-    assert "if (resumed.current || !current) return" in resume
+    assert "if (resumed.current || !accountId) return" in resume
 
 
 def test_google_and_github_sign_in_come_back_to_where_they_started():

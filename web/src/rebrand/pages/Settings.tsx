@@ -101,7 +101,7 @@ function needsReauth(err: unknown): boolean {
 }
 
 /** Change the account's email: a link goes to the new address; nothing changes until it's clicked. */
-function ChangeEmail({ current }: { current: string | null | undefined }) {
+function ChangeEmail({ current, accountId }: { current: string | null | undefined; accountId: string }) {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [email, setEmail] = useState('')
@@ -119,13 +119,13 @@ function ChangeEmail({ current }: { current: string | null | undefined }) {
   // the request was dropped and nothing happened, which read as being signed out.
   const resumed = useRef(false)
   useEffect(() => {
-    if (resumed.current || !current) return
+    if (resumed.current || !accountId) return
     resumed.current = true
-    const to = takePendingEmailChange(maskEmail(current))
+    const to = takePendingEmailChange(accountId)
     if (to) change.mutate(to)
-  }, [current, change])
+  }, [accountId, change])
   const goSignIn = () => {
-    if (change.variables && masked) savePendingEmailChange(change.variables, masked)
+    if (change.variables && accountId) savePendingEmailChange(change.variables, accountId)
     saveReauthHint(masked)
     navigate(reauthLoginHref(rp('/rebrand/settings')))
   }
@@ -151,9 +151,9 @@ function ChangeEmail({ current }: { current: string | null | undefined }) {
         </form>
       )}
       {reauth && (
-        <div className="mt-2.5 rounded-xl bg-warning/10 border border-warning/30 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap" role="status">
+        <div className="mt-2.5 rounded-xl bg-primary/10 border border-primary/30 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap" role="status">
           <span className="text-[13px]">{reauthLine(masked)}</span>
-          <button type="button" onClick={goSignIn} className={btnSm}>Sign in again</button>
+          <button type="button" onClick={goSignIn} className={btnSm}>Confirm it&apos;s me</button>
         </div>
       )}
       {sentTo && <p className="mt-2 text-[13px] text-success" role="status">Check {sentTo} for the link. Your email changes when you click it.</p>}
@@ -242,7 +242,7 @@ function SettingsBody() {
           There&apos;s no password. Sign in with an emailed link to <span className="text-text break-all">{user.email}</span>,
           or with GitHub or Google using that same address: every way in opens this one account.
         </p>
-        <ChangeEmail current={user.email} />
+        <ChangeEmail current={user.email} accountId={user.id} />
       </SetCard>
 
       <SetCard title="Appearance">

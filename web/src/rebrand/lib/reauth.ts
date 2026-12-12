@@ -25,8 +25,8 @@ export function sameAddress(a: string, b: string): boolean {
 /** The plain line shown before the trip to sign-in and on the sign-in page. */
 export function reauthLine(masked: string): string {
   return masked
-    ? `To change your email, sign in again as ${masked} to confirm it's you.`
-    : "To change your email, sign in again with your current address to confirm it's you."
+    ? `One more step: confirm it's you. Sign in with ${masked} and we'll send the change right after.`
+    : "One more step: confirm it's you. Sign in with your current address and we'll send the change right after."
 }
 
 export function notTheAccountLine(masked: string): string {
