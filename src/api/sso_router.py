@@ -128,6 +128,43 @@ def redact_sso_config(sso_config: dict | None) -> dict:
     return safe
 
 
+def _seal_client_secret(plaintext: str) -> str:
+    """Fernet ciphertext (``enc:...``) for an OIDC client secret, as the ad-platform
+    connections store theirs. 503 when the server has no encryption key: the secret
+    is never stored in plaintext."""
+    from src.ad_platform_connections import ConnectionCryptoError, seal
+
+    try:
+        return seal(plaintext)
+    except ConnectionCryptoError:
+        raise HTTPException(
+            status_code=503,
+            detail="The server has no encryption key (WEBHOOK_ENCRYPTION_KEY), "
+                   "so it will not store the client secret.",
+        )
+
+
+def _login_sso_config(sso_config: dict) -> dict:
+    """A copy of the SSO config for the login flow, with the client secret decrypted.
+
+    Only the login code path calls this. A secret stored before encryption (no
+    ``enc:`` prefix) is read as it is; the next PUT of the config encrypts it."""
+    from src.ad_platform_connections import ConnectionCryptoError, unseal
+
+    config = dict(sso_config)
+    stored = config.get("client_secret")
+    if isinstance(stored, str) and stored.startswith("enc:"):
+        try:
+            config["client_secret"] = unseal(stored)
+        except ConnectionCryptoError:
+            logger.error("SSO client secret does not decrypt with the current key")
+            raise HTTPException(
+                status_code=503,
+                detail="SSO for this organization cannot be used right now.",
+            )
+    return config
+
+
 def _require_sso_enabled() -> None:
     """Guard: reject all SSO requests when the feature is disabled."""
     if not settings.sso_enabled:
@@ -257,7 +294,7 @@ async def oidc_callback(
     if sso_config.get("provider") != "oidc" or not sso_config.get("enabled", False):
         raise HTTPException(status_code=400, detail="OIDC SSO not configured for this organization")
 
-    userinfo = _oidc_handler.exchange_code(code, sso_config)
+    userinfo = _oidc_handler.exchange_code(code, _login_sso_config(sso_config))
     if userinfo is None:
         raise HTTPException(status_code=401, detail="Invalid OIDC authorization code")
 
@@ -328,7 +365,8 @@ async def set_sso_config(
         if body.client_id:
             sso_data["client_id"] = body.client_id
         if body.client_secret:
-            sso_data["client_secret"] = body.client_secret
+            # Encrypted at rest; only the login flow decrypts it (_login_sso_config).
+            sso_data["client_secret"] = _seal_client_secret(body.client_secret)
 
     org_settings = dict(org.settings or {})
     org_settings["sso"] = sso_data
