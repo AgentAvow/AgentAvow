@@ -10383,6 +10383,7 @@ async def scan_skill(owner: str, repo: str, skill: str | None = None) -> ScanRes
     from src.scanner.skill_collection import (
         build_collection_result,
         grade_skills,
+        is_skill_md,
         real_skill_mds,
         resolve_skill_md,
     )
@@ -10405,7 +10406,7 @@ async def scan_skill(owner: str, repo: str, skill: str | None = None) -> ScanRes
                      # blobs included); unknown (None) on a partial tree.
                      "runnable_files": None if trunc else _runnable_tree_files(
                          list(tree) + list(tree_meta.get("oversized") or []))}
-        skill_mds = [p for p in blobs if p.lower().endswith("skill.md")]
+        skill_mds = [p for p in blobs if is_skill_md(p)]
         if not skill_mds:
             result.error = "No SKILL.md found — this repo isn't a recognizable Agent Skill."
             return result
@@ -10469,6 +10470,40 @@ def skill_member(p: str, skill_md_path: str, skill_dir: str) -> bool:
             or _skill_extensionless(base))
 
 
+_SKILL_NAMED_DOC_MAX = 10
+
+
+def script_named_doc_files(blobs: list[str], skill_md_path: str,
+                           texts: dict[str, str]) -> list[str]:
+    """README / LICENSE-type files with no extension (``_SKILL_DOC_NAMES``) in the
+    skill's folder that a bundled script names by path or file name (``bash LICENSE``,
+    ``exec(open('VERSION').read())``). Such a file is not a member by name, but a
+    script that runs or reads it makes it part of the skill (review, 2026-12-11).
+    ``texts``: the skill files read so far. At most ``_SKILL_NAMED_DOC_MAX``."""
+    folder = skill_md_path.rsplit("/", 1)[0] if "/" in skill_md_path else ""
+    scripts = [t for p, t in texts.items() if t and (
+        p.lower().endswith(_SKILL_SCRIPT_EXT)
+        or _skill_extensionless(p.rsplit("/", 1)[-1].lower()))]
+    if not scripts:
+        return []
+    blob = "\n".join(scripts)
+    out: list[str] = []
+    for p in blobs:
+        if folder and not p.startswith(folder + "/"):
+            continue
+        base = p.rsplit("/", 1)[-1]
+        if "." in base or base.lower() not in _SKILL_DOC_NAMES:
+            continue
+        rel = p[len(folder) + 1:] if folder else p
+        names = {rel, base}
+        if any(re.search(r"(?<![\w.-])(?:\./)?" + re.escape(n) + r"(?![\w.-])", blob)
+               for n in names):
+            out.append(p)
+            if len(out) >= _SKILL_NAMED_DOC_MAX:
+                break
+    return out
+
+
 # The signed read rule a repo holding one Agent Skill adds to ``coverage.selection``.
 REPO_SKILL_SELECTION_RULE = (
     f"one Agent Skill: SKILL.md, the files it links and the markdown, scripts, hook "
@@ -10494,9 +10529,10 @@ def repo_single_skill_md(tree_items: list, excl: set[str]) -> str | None:
     within the read cap that the repo's own scan config (``excl``, lower case) does not
     exclude. None otherwise (no SKILL.md, a collection, a symlink, too large,
     excluded)."""
+    from src.scanner.skill_collection import is_skill_md
+
     items = [it for it in tree_items or [] if isinstance(it, dict) and it.get("path")]
-    mds = list(dict.fromkeys(str(it["path"]) for it in items
-                             if str(it["path"]).lower().endswith("skill.md")))
+    mds = list(dict.fromkeys(str(it["path"]) for it in items if is_skill_md(it["path"])))
     if len(mds) != 1:
         return None
     md = mds[0]
@@ -10597,6 +10633,15 @@ async def _grade_skill_at(
         files: dict[str, str] = {skill_md_path: skill_md_text}
         failed: list[str] = []
         for p in ordered:
+            txt = await _fetch_file_content(owner, repo, p, token, ref)
+            if txt is not None:
+                files[p] = txt
+            else:
+                failed.append(p)
+        # A README / LICENSE-type file a bundled script names is read with the skill.
+        for p in script_named_doc_files(blobs, skill_md_path, files):
+            if p in files:
+                continue
             txt = await _fetch_file_content(owner, repo, p, token, ref)
             if txt is not None:
                 files[p] = txt
@@ -10925,7 +10970,7 @@ def repo_skill_layout(
     An empty ``.gitkeep`` holds nothing to read and is not counted.
 
     Pure; ``verdict.single_skill_repo_read_in_full`` reads the result."""
-    from src.scanner.skill_collection import skill_dir
+    from src.scanner.skill_collection import is_skill_md, skill_dir
 
     items = [it for it in tree_items or [] if isinstance(it, dict) and it.get("path")]
     paths = list(dict.fromkeys(str(it["path"]) for it in items))
@@ -10933,7 +10978,7 @@ def repo_skill_layout(
     empty = {str(it["path"]) for it in items
              if it.get("size") == 0 and modes[str(it["path"])] == "100644"
              and str(it["path"]).lower().rsplit("/", 1)[-1] == ".gitkeep"}
-    mds = [p for p in paths if p.lower().endswith("skill.md")]
+    mds = [p for p in paths if is_skill_md(p)]
     if not mds:
         return None
     out: dict = {"skill_mds": len(mds)}
@@ -11395,7 +11440,13 @@ async def scan_repo(
                            and _modes.get(p) != "120000"
                            and (p in _linked or not _skill_repo_housekeeping(
                                p, _folder, _modes.get(p, "")))]
-                _refs = [p for p in _refs if p in _wanted]
+                # A linked symlink is not followed, so what the agent is told to read
+                # there is unread (counted below).
+                _sym_refs = {p for p in _refs if _modes.get(p) == "120000"
+                             and not _owner_excluded(p, _excl)}
+                _refs = [p for p in _refs if p in _wanted or p in _sym_refs]
+            else:
+                _sym_refs = set()
             _todo = [p for p in _wanted[:_SKILL_MAX_FILES]
                      if p not in repo_texts and p not in _selected]
 
@@ -11420,6 +11471,22 @@ async def scan_repo(
                 result.files_scanned += 1
                 if not _counted_past_cap(gaps, path, tree, _excl, _selected):
                     result.total_scannable_files += 1
+            # A README / LICENSE-type file the skill's scripts name (``bash LICENSE``):
+            # read and graded with the skill, as on the skill: route.
+            _named = [p for p in script_named_doc_files(
+                _tree_paths, _md, {p: repo_texts[p] for p in _wanted[:_SKILL_MAX_FILES]
+                                   if p in repo_texts})
+                      if not _owner_excluded(p, _excl) and _modes.get(p) != "120000"]
+            _named_todo = [p for p in _named if p not in repo_texts]
+            for path, text in await asyncio.gather(*(_fetch_extra(p) for p in _named_todo)):
+                if text is None:
+                    gaps["fetch_failed"] = int(gaps.get("fetch_failed") or 0) + 1
+                    continue
+                repo_texts[path] = text
+                repo_text_hashes[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                result.files_scanned += 1
+                if not _counted_past_cap(gaps, path, tree, _excl, _selected):
+                    result.total_scannable_files += 1
             _past = _wanted[_SKILL_MAX_FILES:]
             if _thin_skill:
                 if _past:
@@ -11430,11 +11497,12 @@ async def scan_repo(
                 _n_refs = sum(1 for p in _refs if p in _unread or p in _past)
             else:
                 # A linked file that neither pass read is what the agent is told to read.
-                _n_refs = sum(1 for p in _refs if p not in repo_texts)
+                _n_refs = sum(1 for p in _refs if p in _sym_refs or p not in repo_texts)
             if _n_refs:
                 gaps["skill_refs_unread"] = int(gaps.get("skill_refs_unread") or 0) + _n_refs
             _files = {_md: repo_texts[_md], **{p: repo_texts[p] for p in
-                                               _wanted[:_SKILL_MAX_FILES] if p in repo_texts}}
+                                               _wanted[:_SKILL_MAX_FILES] + _named
+                                               if p in repo_texts}}
             try:
                 # Compiled programs are graded below over the whole tree.
                 _skill = analyze_skill(_files, skill_md_path=_md, check_native=False)
