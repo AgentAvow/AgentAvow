@@ -780,6 +780,8 @@ def restore_shown_scripts(findings: list, texts: dict[str, str]) -> list:
     restore_loopback_pickle(findings, texts)
     from src.scanner.scan import restore_ruamel_factory
     restore_ruamel_factory(findings, texts)
+    from src.scanner.scan import restore_vendor_key_sends
+    restore_vendor_key_sends(findings, texts)
     memo: dict[str, bool] = {}
     for f in findings:
         pre = getattr(f, "shown_pre", None)

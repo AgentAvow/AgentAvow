@@ -885,6 +885,42 @@ def _ruamel_factory_line(content: str, line: str) -> bool:
     return _ruamel_factory_receiver(content, m.group(1))
 
 
+def restore_vendor_key_sends(findings: list, texts: dict[str, str]) -> list:
+    """A .env key send excused as its vendor's own authentication
+    (``vendor_restore``: the disclosure, or the high of the 3-character form) becomes
+    the critical credential-file send again when any file in view sets a ``*_proxy``
+    environment variable (the request may go through someone else's proxy), or
+    another Python file writes one of the module-level URL constants the host rested
+    on (``mod.API_BASE = …``, ``setattr(mod, "API_BASE", …)``). Mutates and returns
+    ``findings``."""
+    marked = [f for f in findings if getattr(f, "vendor_restore", None) is not None]
+    if not marked:
+        return findings
+    from src.scanner.loopback_pickle import _sets_proxy
+    proxy = any(t and _sets_proxy(p, t) for p, t in texts.items())
+    for f in marked:
+        consts, _stem, payload = f.vendor_restore
+        bad = proxy
+        own = getattr(f, "file_path", "") or ""
+        for p, t in texts.items():
+            if bad:
+                break
+            if not t or p == own or not p.lower().endswith((".py", ".pyi")):
+                continue
+            for n in consts:
+                ne = re.escape(n)
+                if re.search(r"\.\s*" + ne + r"\s*=(?!=)", t) or (
+                        re.search(r"""['"]""" + ne + r"""['"]""", t)
+                        and re.search(r"\bsetattr\s*\(|__dict__|\bvars\s*\(", t)):
+                    bad = True
+                    break
+        if bad:
+            f.name, f.severity, f.kind, f.capability = (
+                _CREDENTIAL_EXFIL_NAME, "critical", "defect", "")
+            f.payload, f.remediation = payload, ""
+    return findings
+
+
 def restore_ruamel_factory(findings: list, texts: dict[str, str]) -> list:
     """Give a ruamel factory load (``ruamel_pre``) its grade back when any Python file
     in view registers or swaps a ruamel constructor (``RoundTripConstructor.
@@ -8809,8 +8845,9 @@ def _credential_exfil_findings(
     out = []
     relaxed: list = []
     vendor_uses: list = []
+    url_consts: set = set()
     hits = credential_exfil_hits(content, file_lang, lf=lf, relaxed=relaxed,
-                                 vendor_uses=vendor_uses)
+                                 vendor_uses=vendor_uses, url_consts=url_consts)
     for line_no, kind, names in relaxed:
         # Clean only because the key went bare into a library signing call: low
         # until the tree pass checks that no other file of the package defines or
@@ -8822,6 +8859,7 @@ def _credential_exfil_findings(
             payload=payload)
         npm_scripts.mark_signing(f_low, "critical", set(names))
         out.append(f_low)
+    n_before = len(out)
     for line_no, vendor, _short in [u for u in vendor_uses if u[2]]:
         # Excused only by the 3-character own-name form (YIR_API_KEY -> yir.ai): a
         # .env key sent to a host named like the key. Review, never lower.
@@ -8845,6 +8883,13 @@ def _credential_exfil_findings(
                 f"to {vendor}'s API to authenticate. Expected for a {vendor} integration; "
                 "make sure you're happy to share that key."),
             kind="capability", capability="secret:vendor_api_key"))
+    # Each key send excused as its vendor's own authentication holds only while no
+    # file in view routes requests through a proxy or rewrites a URL constant it rests
+    # on (`restore_vendor_key_sends`).
+    for f in out[n_before:]:
+        if f.name == _CREDENTIAL_EXFIL_NAME or f.capability == "secret:vendor_api_key":
+            f.vendor_restore = (  # type: ignore[attr-defined]
+                frozenset(url_consts), Path(file_path).stem, payload)
     for line_no, kind in hits:
         what = _CREDENTIAL_KIND_LABELS.get(kind, "a credential file")
         out.append(Finding(
