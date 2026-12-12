@@ -6,6 +6,8 @@ import { trackEvent } from '../../lib/analytics'
 import api from '../../lib/api'
 import SEOHead from '../../components/SEOHead'
 import { safeReturnTo } from '../lib/returnTo'
+import { rememberEmail } from '../lib/rememberedEmail'
+import { clearReauthHint, notTheAccountLine, reauthHint } from '../lib/reauth'
 
 /**
  * Where an emailed sign-in link lands (/login/link#token=…; the fragment never reaches
@@ -37,6 +39,10 @@ export default function RebrandLoginLink() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(token ? '' : 'This link is incomplete.')
   const [maskedEmail, setMaskedEmail] = useState('')
+  // A re-auth link for an address with no account (409): offer a normal link instead.
+  const [notTheAccount, setNotTheAccount] = useState(false)
+  const [plainSent, setPlainSent] = useState(false)
+  const [plainBusy, setPlainBusy] = useState(false)
 
   useEffect(() => {
     if (!token) return
@@ -52,15 +58,34 @@ export default function RebrandLoginLink() {
     setError('')
     try {
       const { data } = await api.post('/auth/email-link/verify', { token })
-      await loginWithToken(data.access_token, data.refresh_token)
+      const me = await loginWithToken(data.access_token, data.refresh_token)
+      rememberEmail(me?.email)
+      clearReauthHint()
       trackEvent(data.new_account ? 'register_complete' : 'email_link_signin', '/rebrand/login/link')
       navigate(safeReturnTo(data.next) ?? rp('/rebrand/tools'), { replace: true })
     } catch (err: unknown) {
       const status = (err as { response?: { status?: number } })?.response?.status
+      setNotTheAccount(status === 409)
       setError(status === 403
         ? 'This account is turned off. Contact us if you think that is a mistake.'
-        : 'This link has expired or was already used.')
+        : status === 409
+          // A re-auth link for an address with no account: none was created.
+          ? notTheAccountLine(reauthHint())
+          : 'This link has expired or was already used.')
       setBusy(false)
+    }
+  }
+
+  const sendPlainLink = async () => {
+    setPlainBusy(true)
+    try {
+      await api.post('/auth/email-link/plain', { token })
+      setPlainSent(true)
+    } catch {
+      setError('This link has expired. Ask for a new one.')
+      setNotTheAccount(false)
+    } finally {
+      setPlainBusy(false)
     }
   }
 
@@ -74,6 +99,11 @@ export default function RebrandLoginLink() {
         {error ? (
           <>
             <p className="text-[14px] text-danger" role="alert">{error}</p>
+            {notTheAccount && (plainSent
+              ? <p className="text-[14px] text-text-muted" role="status">Check {maskedEmail || 'your email'} for a normal sign-in link. It creates a new account for that address.</p>
+              : <button type="button" onClick={sendPlainLink} disabled={plainBusy} className="text-primary-light hover:text-primary text-[14px] font-semibold disabled:opacity-60">
+                  {plainBusy ? 'Sending…' : 'Send me a normal sign-in link instead'}
+                </button>)}
             <Link to={rp('/rebrand/login')} className="text-primary-light hover:text-primary text-[14px] font-semibold">
               Send a new link
             </Link>

@@ -27,3 +27,25 @@ export function loginHref(returnTo?: string): string {
 export function here(loc: { pathname: string; search: string; hash: string }): string {
   return loc.pathname + loc.search + loc.hash
 }
+
+/**
+ * Google and GitHub sign-in leave the site and come back on /auth/callback with no
+ * return path. The sign-in page keeps the returnTo in this tab before it sends the
+ * person there; the callback takes it (once) when the server gave no `next`.
+ */
+const OAUTH_RETURN = 'agentavow-oauth-return'
+
+export function saveOAuthReturn(returnTo: string | null): void {
+  try {
+    if (returnTo) sessionStorage.setItem(OAUTH_RETURN, returnTo)
+    else sessionStorage.removeItem(OAUTH_RETURN)
+  } catch { /* storage off: they land on the home page */ }
+}
+
+export function takeOAuthReturn(): string | null {
+  try {
+    const raw = sessionStorage.getItem(OAUTH_RETURN)
+    sessionStorage.removeItem(OAUTH_RETURN)
+    return safeReturnTo(raw)
+  } catch { return null }
+}
