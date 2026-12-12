@@ -528,7 +528,10 @@ async def get_mcp_registry_signals(owner: str, repo: str) -> dict | None:
 # ---------------------------------------------------------------------------
 
 async def fetch_npm_downloads(package: str) -> dict | None:
-    """npm downloads/range (last-year daily series). None on failure."""
+    """npm downloads/range (last-year daily series). None on failure, and for an empty
+    name (the bare endpoint answers the whole registry's downloads)."""
+    if not (package or "").strip():
+        return None
     try:
         import httpx
 

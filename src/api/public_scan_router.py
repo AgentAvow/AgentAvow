@@ -4830,6 +4830,12 @@ async def _surface_adoption_axes(surface: str, owner: str, repo: str):
     axes: list = []
     headline: dict | None = None
 
+    # No package name, nothing to count: an empty name reaches the registry's
+    # whole-registry endpoint (npm's downloads/range/last-year/ is every package on
+    # npm, 340 billion downloads a week), never one package's numbers.
+    if s in ("npm", "pypi", "crates", "docker", "huggingface") and not (repo or "").strip():
+        return axes, headline
+
     if s in ("npm", "pypi"):
         pkg = repo.strip()
         dl = await (fetch_npm_downloads(pkg) if s == "npm" else fetch_pypi_downloads(pkg))

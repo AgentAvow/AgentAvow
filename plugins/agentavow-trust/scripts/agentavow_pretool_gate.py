@@ -135,7 +135,7 @@ import time
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.68"
+__version__ = "0.1.69"
 
 CACHE = pathlib.Path.home() / ".cache" / "agentavow" / "scanned.json"
 META_KEY = "_agentavow"  # cache entry holding hook state; never a server name
@@ -1578,10 +1578,29 @@ def _deny_reason(name: str, tool: str, record: dict, extra: str = "",
             allow_message(name, record))
 
 
+_ADOPTION_UNIT = re.compile(r"[a-z0-9][a-z0-9 /()-]{0,23}")
+
+
+def _adoption_count(a: dict) -> str:
+    """' (609.8k downloads/wk)' from an adoption record's real count, or "" (as
+    agentavow_precheck._adoption_count words it)."""
+    count, unit = a.get("count"), a.get("unit")
+    if not (isinstance(count, int) and not isinstance(count, bool) and count > 0
+            and isinstance(unit, str) and _ADOPTION_UNIT.fullmatch(unit)):
+        return ""
+    short = str(count)
+    for div, suf in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "k")):
+        if count >= div:
+            short = f"{count / div:.1f}".rstrip("0").rstrip(".") + suf
+            break
+    return f" ({short} {unit})"
+
+
 def adoption_text(record: object) -> str:
     """The adoption score beside the trust score, worded as the pre-check words it
-    (agentavow_precheck.adoption_text): 'adoption 59/100', 'adoption: new', 'adoption
-    n/a (hosted server)', or "" when not known. Display only, never a decision input."""
+    (agentavow_precheck.adoption_text): 'adoption 44/100 (609.8k downloads/wk)',
+    'adoption 59/100', 'adoption: new', 'adoption n/a (hosted server)', or "" when not
+    known. Display only, never a decision input."""
     if not isinstance(record, dict):
         return ""
     a = record.get("adoption")
@@ -1590,7 +1609,7 @@ def adoption_text(record: object) -> str:
             return "adoption n/a (hosted server)"
         score = a.get("score")
         if isinstance(score, int) and not isinstance(score, bool) and 0 <= score <= 100:
-            return f"adoption {score}/100"
+            return f"adoption {score}/100{_adoption_count(a)}"
         return "adoption: new"
     if record.get("kind") == "mcp":
         return "adoption n/a (hosted server)"
