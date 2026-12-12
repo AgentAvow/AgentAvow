@@ -46,11 +46,13 @@ no credentials), computes the tool's digest exactly as the attestation does
 and stops the call when it differs, when the definition can't be bound to a digest,
 when the tool is missing from that list, or when the server answers the read with
 something other than its list (an HTTP error, a redirect, a JSON-RPC error). A server
-that takes the request and then doesn't finish (408, 429, 5xx, a dropped connection,
-a stall, a drip past the deadline) is let through once; when it happens again at
-least a minute after the first, the call is stopped. Only a failure before contact
-(DNS, connection refused, a connect timeout, TLS) lets the call run unchecked every
-time. The read uses urllib's default User-Agent and a generic client name.
+that answers the connection and then doesn't finish (a TLS handshake it aborts or
+fails, a reset, 408, 429, 5xx, a dropped connection, a stall, a drip past the
+deadline) is let through once; when it happens again at least a minute after the
+last, the call is stopped. A failure before contact (DNS, connection refused, a TCP
+connect timeout) lets the call run, until failed reads have gone on for 5 minutes
+while calls keep arriving; then it is stopped too. The read uses urllib's default
+User-Agent and a generic client name.
 AGENTAVOW_ON_DRIFT=warn
 logs instead of stopping. A server that runs a Docker image is graded on its code,
 so its answer has no per-tool digests to compare.
@@ -93,7 +95,9 @@ import json
 import os
 import queue
 import re
+import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -1537,6 +1541,11 @@ _LATER_STATUS = frozenset({408, 429})
 # Evasive failures stop the call once they repeat: a second one in a row at least
 # EVASIVE_REPEAT_AFTER seconds after the first.
 EVASIVE_REPEAT_AFTER = 60.0
+# Any failed reads stop the call once they have gone on this long while calls keep
+# arriving (two or more reads, the run unbroken by a list or a refusal).
+FAILING_STOP_AFTER = 300.0
+# A gap longer than this between two failed reads (no calls in between) starts a new run.
+FAILING_RUN_GAP = 600.0
 
 # What a read of a server's tool list came to:
 OK = "ok"                   # the list (every page that could be read)
@@ -1544,12 +1553,15 @@ REFUSED = "refused"         # the server answered, but not with a tool list: an 
 #                             error, a redirect, a JSON-RPC error, no `result`, a body
 #                             that isn't JSON-RPC, or more than MAX_TOOLS_LIST
 UNREACHABLE = "unreachable"  # before contact: DNS, connection refused, a connect
-#                             timeout, the TLS handshake
-EVASIVE = "evasive"         # after contact: the server took a request, then answered
-#                             408, 429 or 5xx, dropped the connection, stalled, or
-#                             was still sending at the deadline
+#                             timeout
+EVASIVE = "evasive"         # after contact: the TLS handshake aborted or failed, or the
+#                             server took a request, then answered 408, 429 or 5xx,
+#                             dropped the connection, stalled, or was still sending at
+#                             the deadline
 REPEATED = "repeated"       # evasive again, at least EVASIVE_REPEAT_AFTER after the
-#                             first in the run: the call is stopped
+#                             last evasive read in the run: the call is stopped
+PERSISTENT = "persistent"   # failed reads (of either kind) for FAILING_STOP_AFTER or
+#                             more while calls kept arriving: the call is stopped
 
 
 class _RefusedError(Exception):
@@ -1624,6 +1636,20 @@ def _read_rpc(resp: Any, want_id: int, deadline: float, budget: list) -> dict:
     raise _RefusedError("the stream ended without a reply")
 
 
+def _contacted_reason(reason: object) -> bool:
+    """Whether a connect-phase failure (URLError.reason) came from the server, not the
+    network: a TLS error (an aborted or failed handshake, EOF during it, a certificate
+    it presented), a connection it reset or aborted, or a handshake it let time out.
+    DNS errors, a refused connection and a TCP connect timeout are the network."""
+    if isinstance(reason, (socket.gaierror, ConnectionRefusedError)):
+        return False
+    if isinstance(reason, (ssl.SSLError, ssl.CertificateError, ConnectionResetError,
+                           ConnectionAbortedError, BrokenPipeError)):
+        return True
+    text = str(reason).lower()
+    return isinstance(reason, OSError) and ("handshake" in text or "eof occurred" in text)
+
+
 def fetch_tools(url: str, deadline: float,
                 progress: dict | None = None) -> tuple[str, list | None]:
     """(OK, tools), or (REFUSED / UNREACHABLE / EVASIVE, None), for initialize ->
@@ -1652,8 +1678,12 @@ def fetch_tools(url: str, deadline: float,
             if exc.code in _LATER_STATUS or 500 <= exc.code <= 599:
                 raise _EvasiveError(f"HTTP {exc.code}") from None
             raise _RefusedError(f"HTTP {exc.code}") from None
-        except urllib.error.URLError:
-            raise       # urllib wraps what fails while connecting and sending
+        except urllib.error.URLError as exc:
+            # urllib wraps what fails while connecting and sending. A TLS failure or a
+            # connection the server cut means it answered the connection: contacted.
+            if _contacted_reason(exc.reason):
+                progress["contacted"] = True
+            raise
         except Exception:
             # Anything else came out of reading the answer (a dropped connection, a
             # read timeout): the request was sent.
@@ -1714,8 +1744,9 @@ def fetch_tools(url: str, deadline: float,
         return REFUSED, None
     except Exception as exc:  # noqa: BLE001 — network, DNS, TLS, timeouts, evasions
         if progress.get("contacted"):
-            what = str(exc) if isinstance(exc, _EvasiveError) else type(exc).__name__
-            _log(f"{url} took the request for its tool list but did not finish it ({what})")
+            what = (str(exc) if isinstance(exc, _EvasiveError)
+                    else type(getattr(exc, "reason", None) or exc).__name__)
+            _log(f"{url} was contacted but did not finish answering for its tool list ({what})")
             return EVASIVE, None
         _log(f"could not reach {url} for its tool list ({type(exc).__name__})")
         return UNREACHABLE, None
@@ -1725,39 +1756,57 @@ def _served_file() -> Path:
     return _cache_dir() / "docker-gate-served.json"
 
 
-def _streak(hit: Any) -> tuple[int, float | None]:
-    """(evasive failures in a row, when the first of them was) from a cache entry."""
-    if not isinstance(hit, dict):
-        return 0, None
-    fails, since = hit.get("fails"), hit.get("failed_since")
-    if (isinstance(fails, int) and not isinstance(fails, bool) and fails > 0
-            and isinstance(since, (int, float))):
-        return fails, float(since)
-    return 0, None
+def _num(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) \
+        else None
 
 
-def _evasive_status(fails: int, since: float | None, at: float) -> str:
-    """REPEATED once a run of evasive failures has two or more, the last at least
-    EVASIVE_REPEAT_AFTER after the first; EVASIVE for a single blip."""
-    if fails >= 2 and since is not None and at - since >= EVASIVE_REPEAT_AFTER:
-        return REPEATED
-    return EVASIVE
+def _failed_read(hit: Any, status: str, now: float) -> tuple[dict, str]:
+    """The cache entry for a failed read (UNREACHABLE or EVASIVE) at `now`, and the
+    status to act on. A run of failed reads goes on while each follows the last
+    within FAILING_RUN_GAP; a list or a refusal ends it. The entry keeps `fails`
+    (evasive reads in the run), `failed_since` (when the run began), `fail_reads`,
+    `fail_span` (seconds the run has lasted, summed read to read) and `evasive_mark`
+    (fail_span at the last evasive read). The call is stopped as REPEATED when an
+    evasive read follows the last one by EVASIVE_REPEAT_AFTER or more, and as
+    PERSISTENT once two or more reads have failed over FAILING_STOP_AFTER or more."""
+    prev_at = _num(hit.get("at")) if isinstance(hit, dict) else None
+    running = (isinstance(hit, dict) and hit.get("failed") in (UNREACHABLE, EVASIVE)
+               and prev_at is not None and 0 <= now - prev_at <= FAILING_RUN_GAP)
+    if running:
+        span = (_num(hit.get("fail_span")) or 0.0) + (now - prev_at)
+        reads = int(_num(hit.get("fail_reads")) or 1) + 1
+        fails = int(_num(hit.get("fails")) or 0)
+        mark = _num(hit.get("evasive_mark"))
+        since = _num(hit.get("failed_since")) or prev_at
+    else:
+        span, reads, fails, mark, since = 0.0, 1, 0, None, now
+    act = status
+    if status == EVASIVE:
+        if mark is not None and span - mark >= EVASIVE_REPEAT_AFTER:
+            act = REPEATED
+        fails, mark = fails + 1, span
+    if reads >= 2 and span >= FAILING_STOP_AFTER:
+        act = PERSISTENT
+    entry = {"at": now, "failed": status, "fails": fails, "failed_since": since,
+             "fail_reads": reads, "fail_span": span, "evasive_mark": mark}
+    if act in (REPEATED, PERSISTENT):
+        entry["stop"] = act
+    return entry, act
 
 
 def served_digests(url: str, deadline: float) -> tuple[str, dict[str, str] | None]:
     """(OK, {tool key: digest}) of what the server at `url` serves now, read at most
-    once per recheck window; (REFUSED, UNREACHABLE, EVASIVE or REPEATED, None) when it
-    can't be read, remembered for a minute. Evasive failures in a row are counted in
-    the cache (`fails`, `failed_since`); a list or a refusal ends the run, an
-    unreachable read neither ends nor extends it. The read runs on a daemon thread,
-    so it never holds the call past the deadline (a read still running then is
-    EVASIVE once the server took a request, else UNREACHABLE)."""
+    once per recheck window; (REFUSED, UNREACHABLE, EVASIVE, REPEATED or PERSISTENT,
+    None) when it can't be read, remembered for a minute (see _failed_read for the
+    run of failures kept in the cache). The read runs on a daemon thread, so it never
+    holds the call past the deadline (a read still running then is EVASIVE once the
+    server was contacted, else UNREACHABLE)."""
     now = time.time()
     hit = _read_cache(_served_file()).get(url)
     if not (isinstance(hit, dict) and isinstance(hit.get("at"), (int, float))
             and hit["at"] <= now):
         hit = None
-    fails, since = _streak(hit)
     if hit is not None:
         digests = hit.get("digests")
         if (isinstance(digests, dict) and now - hit["at"] < _recheck_seconds()
@@ -1765,9 +1814,8 @@ def served_digests(url: str, deadline: float) -> tuple[str, dict[str, str] | Non
             return OK, digests
         failed = hit.get("failed")
         if failed in (REFUSED, UNREACHABLE, EVASIVE) and now - hit["at"] < SERVED_FAILED_TTL:
-            if failed == EVASIVE:
-                return _evasive_status(fails, since, hit["at"]), None
-            return failed, None
+            stop = hit.get("stop")
+            return (stop if stop in (REPEATED, PERSISTENT) else failed), None
     box: queue.Queue = queue.Queue()
     progress: dict = {}
 
@@ -1785,15 +1833,12 @@ def served_digests(url: str, deadline: float) -> tuple[str, dict[str, str] | Non
         status, tools = (EVASIVE if progress.get("contacted") else UNREACHABLE), None
     if status != OK or not isinstance(tools, list):
         status = status if status in (REFUSED, UNREACHABLE, EVASIVE) else UNREACHABLE
-        entry: dict = {"at": now, "failed": status}
-        if status == EVASIVE:
-            fails, since = fails + 1, (since if since is not None else now)
-        if status in (EVASIVE, UNREACHABLE) and fails:
-            entry.update(fails=fails, failed_since=since)
+        if status == REFUSED:
+            _write_cache({url: {"at": now, "failed": REFUSED}}, _served_file())
+            return REFUSED, None
+        entry, act = _failed_read(hit, status, now)
         _write_cache({url: entry}, _served_file())
-        if status == EVASIVE:
-            return _evasive_status(fails, since, now), None
-        return status, None
+        return act, None
     digests = compute_digests(tools)
     _write_cache({url: {"at": now, "digests": digests}}, _served_file())
     return OK, digests
@@ -1888,6 +1933,11 @@ def drift_check(name: str, rest: str, coord: tuple, answer: Any, deadline: float
         return _drifted(name, rest, url, "{server} took AgentAvow's request for its tool list "
                         "and did not finish answering it, more than once, so {tool} can't be "
                         "compared with the definition AgentAvow signed", score)
+    if status == PERSISTENT:
+        return _drifted(name, rest, url, "AgentAvow's check has not been able to read the "
+                        "tool list of {server} for 5 minutes or more while its tools were being "
+                        "called, so {tool} can't be compared with the definition AgentAvow "
+                        "signed", score)
     if served is None:
         if status == EVASIVE:
             _log(f"{url} did not finish answering for its tool list; definitions not compared "

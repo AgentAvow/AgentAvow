@@ -1386,6 +1386,35 @@ def test_evasive_failures_that_keep_coming_stop_the_call(deepwiki, monkeypatch):
     assert len(deepwiki._tool_reads) == 3
 
 
+def test_unreachable_for_five_minutes_while_calls_arrive_stops(deepwiki, monkeypatch):
+    deepwiki._served[DEEPWIKI] = "unreachable"
+    for _ in range(5):              # reads at 0, 61, 122, 183, 244 s: still runs
+        assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+        _later(deepwiki, monkeypatch, 61)
+    text = blocked(call(deepwiki, "deepwiki__ask_wiki_question"))     # 305 s
+    assert text.startswith(
+        "Review before you connect: AgentAvow's check has not been able to read the tool list "
+        "of 'deepwiki' for 5 minutes or more while its tools were being called, so "
+        "'ask_wiki_question' can't be compared with the definition AgentAvow signed")
+    blocked(call(deepwiki, "deepwiki__ask_wiki_question"))           # while remembered
+    assert len(deepwiki._tool_reads) == 6
+    # Reachable again: the run ends.
+    _later(deepwiki, monkeypatch, 61)
+    deepwiki._served[DEEPWIKI] = json.loads(json.dumps(V1["observed_tools"]))
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+
+
+def test_unreachable_runs_restart_when_calls_stop_coming(deepwiki, monkeypatch):
+    deepwiki._served[DEEPWIKI] = "unreachable"
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+    _later(deepwiki, monkeypatch, 299)
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None    # 299 s: not yet
+    _later(deepwiki, monkeypatch, 601)                              # no calls for 10 min
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None    # a new run
+    _later(deepwiki, monkeypatch, 61)
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+
+
 def test_evasive_and_warn_or_drift_allow(deepwiki, monkeypatch):
     deepwiki._served[DEEPWIKI] = "evasive"
     call(deepwiki, "deepwiki__ask_wiki_question")
@@ -1790,9 +1819,19 @@ def _http_error(code: int):
      "unreachable"),
     (lambda: [__import__("urllib.error").error.URLError(OSError("Name not known"))],
      "unreachable"),
-    (lambda: [__import__("urllib.error").error.URLError(TimeoutError())], "unreachable"),
+    (lambda: [__import__("urllib.error").error.URLError(TimeoutError("timed out"))],
+     "unreachable"),                                    # a TCP connect timeout
     (lambda: [__import__("urllib.error").error.URLError(
-        __import__("ssl").SSLError("handshake"))], "unreachable"),
+        __import__("socket").gaierror(8, "nodename nor servname provided"))], "unreachable"),
+    # The connect phase, but the server answered the connection: TLS failures and cuts.
+    (lambda: [__import__("urllib.error").error.URLError(
+        __import__("ssl").SSLError("handshake"))], "evasive"),
+    (lambda: [__import__("urllib.error").error.URLError(
+        __import__("ssl").SSLEOFError(8, "EOF occurred in violation of protocol"))], "evasive"),
+    (lambda: [__import__("urllib.error").error.URLError(ConnectionResetError())], "evasive"),
+    (lambda: [__import__("urllib.error").error.URLError(ConnectionAbortedError())], "evasive"),
+    (lambda: [__import__("urllib.error").error.URLError(
+        TimeoutError("_ssl.c:983: The handshake operation timed out"))], "evasive"),
 ])
 def test_fetch_tools_refusals_and_network_errors(monkeypatch, make, want):
     mod = _fresh_module()
@@ -1924,6 +1963,46 @@ def test_nothing_listening_is_unreachable():
     assert mod.fetch_tools(f"http://127.0.0.1:{port}/mcp", time.time() + 2,
                            progress) == ("unreachable", None)
     assert not progress
+
+
+@pytest.mark.parametrize("abort", ["close", "garbage"])
+def test_a_server_that_aborts_the_tls_handshake_is_evasive(gate, monkeypatch, abort):
+    """tls.py: the server reads the ClientHello and drops the connection (or answers
+    with bytes that aren't TLS), as one that fingerprints the client would."""
+    import socket
+    import threading as th
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            try:
+                conn.recv(10)
+                if abort == "garbage":
+                    conn.sendall(b"HTTP/1.1 400 nope\r\n\r\n")
+            finally:
+                conn.close()
+
+    th.Thread(target=serve, daemon=True).start()
+    url = f"https://127.0.0.1:{listener.getsockname()[1]}/mcp"
+    try:
+        mod = _fresh_module()
+        progress: dict = {}
+        assert mod.fetch_tools(url, time.time() + 4, progress) == ("evasive", None)
+        assert progress.get("contacted") is True
+        # Through the cache: once runs, again a minute later stops.
+        monkeypatch.setattr(gate, "fetch_tools", mod.fetch_tools)
+        assert gate.served_digests(url, time.time() + 4) == ("evasive", None)
+        _later(gate, monkeypatch, 61)
+        assert gate.served_digests(url, time.time() + 4) == ("repeated", None)
+    finally:
+        listener.close()
 
 
 def test_an_oversized_list_is_refused(monkeypatch):
