@@ -581,6 +581,14 @@ def _no_url_target(line: str, target: str) -> bool:
             and not routes_elsewhere(line) and not line.rstrip().endswith("\\"))
 
 
+# In the shell / interpreter stage of an official installer: a VAR=value word, or an
+# argument carrying a URL, a path, a host:port, a user@host, a shell expansion or a
+# redirection.
+_STAGE_UNSAFE_RE = re.compile(r"""(?:^|\s)[A-Za-z_]\w*=|[/:@$\\<>]""")
+# Harmless redirections taken out first: `2>/dev/null`, `>/dev/null`, `2>&1`.
+_STAGE_REDIRECT_OK_RE = re.compile(r"""(?:^|(?<=\s))\d?>\s*(?:/dev/null|&\d)(?=\s|$)""")
+
+
 def classify_match(line: str, start: int, end: int, file_path: str) -> str:
     """Classify one pipe-to-shell match: DROP, NO_URL, OFFICIAL, PINNED or CRITICAL."""
     start = _last_command_start(line, start, end)
@@ -610,6 +618,14 @@ def classify_match(line: str, start: int, end: int, file_path: str) -> str:
             or not _args_clean(target)):
         return CRITICAL
     if _is_official(urls[0]):
+        # The installer must run as published: no environment assignment before the
+        # shell / interpreter, and no argument that names a URL, path or host
+        # (`| python3 - --git https://…`, `| POETRY_HOME=/x python3 -`).
+        stage = matched[pipe + 1:] + re.split(r"[;|\n)`]|&(?!\d)", line[end:],
+                                              maxsplit=1)[0]
+        stage = _STAGE_REDIRECT_OK_RE.sub(" ", stage)
+        if _STAGE_UNSAFE_RE.search(stage):
+            return CRITICAL
         return OFFICIAL
     if _PINNED_RAW_RE.match(urls[0]):
         return PINNED

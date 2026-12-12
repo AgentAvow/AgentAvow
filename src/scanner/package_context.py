@@ -778,6 +778,8 @@ def restore_shown_scripts(findings: list, texts: dict[str, str]) -> list:
     restore_trivial_keys(findings, texts)
     restore_rule_examples(findings, texts)
     restore_loopback_pickle(findings, texts)
+    from src.scanner.scan import restore_ruamel_factory
+    restore_ruamel_factory(findings, texts)
     memo: dict[str, bool] = {}
     for f in findings:
         pre = getattr(f, "shown_pre", None)

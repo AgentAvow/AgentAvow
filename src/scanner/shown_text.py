@@ -1003,15 +1003,60 @@ _SUBST_RUN_RE = re.compile(
 # In a Makefile `$(X)` is a make variable; the shell's substitution is `$$(`.
 _SUBST_RUN_MAKE_RE = re.compile(
     _SUBST_RUN_SRC.replace("{bare}", _BARE_CMD).replace("{subst}", r"\$\$\("))
-# In Markdown prose (outside a fenced block) a backtick opens a code span: a table
-# cell `` | `./scripts/develop.sh` | `` or a line that starts with `` `make build` `` is
-# not a backtick substitution run as a command (coder's AGENTS.md, 2026-12-11). A
-# backtick after eval / source / sh, and every `$(` / `<(`, still counts.
-_SUBST_RUN_PROSE_RE = re.compile(
-    _SUBST_RUN_SRC.replace("{bare}", "").replace("{subst}", r"\$\(")
-    + r"|(?:^\s*|[;&|{]\s*|\b(?:then|do|else|if|while|until)\s+|!\s*)"
-    r"(?:\\?[\"'])?(?:\$\(|<\()")
-_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+# In Markdown prose a backtick opens a code span: a line that starts with
+# `` `make build` `` or a table cell `` | `./scripts/develop.sh` | `` is not a backtick
+# substitution run as a command (coder's AGENTS.md, 2026-12-11). Only those two shapes
+# are dropped, and only in prose: a backtick after `;`, `&&`, `&`, a pipe outside a
+# table row, eval / source / sh, every `$(` / `<(`, and any line in a code block
+# (a CommonMark fence, a 4-space indented line, a `<pre>` block) still count.
+_MD_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_MD_PRE_OPEN_RE = re.compile(r"<pre\b", re.IGNORECASE)
+_MD_PRE_CLOSE_RE = re.compile(r"</pre\s*>", re.IGNORECASE)
+
+
+def _md_code_lines(lines: list[str]) -> set[int]:
+    """Indexes of Markdown lines that are code: inside a fenced block (closed only by
+    the same character, at least as long, CommonMark), indented 4+ spaces or a tab,
+    or inside ``<pre>…</pre>``. Fence lines count as code too."""
+    code: set[int] = set()
+    fence: tuple[str, int] | None = None
+    pre = False
+    for i, line in enumerate(lines):
+        if fence is not None:
+            code.add(i)
+            ch, n = fence
+            m = re.match(r"^ {0,3}(" + re.escape(ch) + r"{" + str(n) + r",})\s*$", line)
+            if m:
+                fence = None
+            continue
+        m = _MD_FENCE_OPEN_RE.match(line)
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = (m.group(1)[0], len(m.group(1)))
+            code.add(i)
+            continue
+        if pre:
+            code.add(i)
+            pre = not _MD_PRE_CLOSE_RE.search(line)
+            continue
+        mo = _MD_PRE_OPEN_RE.search(line)
+        if mo:
+            code.add(i)
+            pre = not _MD_PRE_CLOSE_RE.search(line, mo.end())
+            continue
+        if line.startswith(("    ", "\t")) and line.strip():
+            code.add(i)
+    return code
+
+
+def _md_span_not_command(line: str, m: re.Match) -> bool:
+    """A backtick match in Markdown prose that opens a code span: at the start of the
+    line, or right after a cell bar of a table row (a line that starts with ``|``)."""
+    if not m.group(0).endswith("`"):
+        return False
+    head = m.group(0)[:-1].strip()
+    if head == "" and not line[:m.start()].strip():
+        return True
+    return head == "|" and line.lstrip().startswith("|")
 # In program source a `$(` / backtick at the start of a statement is code (jQuery, a
 # template literal), not a shell command word.
 _SUBST_RUN_CODE_RE = re.compile(
@@ -1051,14 +1096,12 @@ def program_output_run(texts: dict[str, str]) -> tuple[str, int] | None:
         subst_re = _SUBST_RUN_CODE_RE if Path(low).suffix in _CODE_LANG_SUFFIXES \
             else _SUBST_RUN_MAKE_RE if name in ("makefile", "gnumakefile") \
             or name.endswith(".mk") else _SUBST_RUN_RE
+        all_lines = text.split("\n")
         markdown = low.endswith((".md", ".markdown", ".mdx"))
-        fenced = False
-        for i, line in enumerate(text.split("\n")):
+        md_code = _md_code_lines(all_lines) if markdown else set()
+        for i, line in enumerate(all_lines):
             s = line.lstrip()
-            if markdown and _FENCE_RE.match(line):
-                fenced = not fenced
-                continue
-            line_subst_re = _SUBST_RUN_PROSE_RE if markdown and not fenced else subst_re
+            md_prose = markdown and i not in md_code
             if (s.startswith("#") and not s.startswith("#!")) or (
                     s.startswith("//") and not s.startswith("//go:generate")):
                 continue
@@ -1066,7 +1109,9 @@ def program_output_run(texts: dict[str, str]) -> tuple[str, int] | None:
                 stage = _SINGLE_PIPE_RE.split(_SEGMENT_SEP_RE.split(line[:m.start()])[-1])[-1]
                 if stage.strip(" \t\"'`(") and not _REMOTE_STAGE_RE.search(stage):
                     return fp, i + 1
-            for m in line_subst_re.finditer(line):
+            for m in subst_re.finditer(line):
+                if md_prose and _md_span_not_command(line, m):
+                    continue  # a Markdown code span, not a substitution
                 rest = line[m.end():]
                 if m.group(0).endswith("`"):
                     inner = rest.split("`", 1)[0]

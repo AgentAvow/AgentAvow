@@ -502,7 +502,84 @@ def _may_be_invocation(flat: str, recv: str, inv_names: set[str],
     return False
 
 
-def _serpent_streams_ok(texts: list[str]) -> bool:
+_GO_IMPORT_RE = re.compile(r'(?m)^\s*(?:import\s+)?(?:([A-Za-z_]\w*|\.)\s+)?"([^"\s]+)"\s*$')
+
+
+def _go_imports(text: str) -> dict[str, str]:
+    """Package names a Go file can call -> import path (an alias, or the names the
+    package is likely declared as: its last element, without a ``vN`` major suffix,
+    a ``go-`` / ``-go`` affix or hyphens)."""
+    out: dict[str, str] = {}
+    for m in _GO_IMPORT_RE.finditer(text):
+        alias, path = m.group(1), m.group(2)
+        if alias == "import":
+            alias = None
+        if alias and alias not in ("_", "."):
+            out[alias] = path
+            continue
+        parts = path.split("/")
+        last = parts[-1]
+        if re.fullmatch(r"v\d+", last) and len(parts) > 1:
+            last = parts[-2]
+        bare = re.sub(r"^go-|-go$", "", last)
+        for name in {last, bare, last.replace("-", ""), bare.replace("-", ""),
+                     last.split(".")[0]}:
+            if name:
+                out[name] = path
+    return out
+
+
+def _module_prefixes(texts: list[str], paths: list[str]) -> set[str]:
+    """This repository's Go module paths, inferred from an import whose tail is a
+    directory of a Go file in view (``…/coder/v2/coderd`` + ``coderd/x.go``)."""
+    # A prefix counts only when imports of two or more different directories in view
+    # agree on it (one dir named like an outside package's tail, `ssh`, is not enough).
+    seen: dict[str, set[str]] = {}
+    dirs = {str(Path(p).parent) for p in paths if p.endswith(".go")} - {"."}
+    for text in texts:
+        for _a, path in _GO_IMPORT_RE.findall(text):
+            if "." not in path.split("/")[0]:
+                continue
+            for d in dirs:
+                if path.endswith("/" + d):
+                    seen.setdefault(path[:-len(d) - 1], set()).add(d)
+    return {p for p, ds in seen.items() if len(ds) >= 2}
+
+
+def _inv_to_external(text: str, flat: str, inv_names: set[str],
+                     own_prefixes: set[str]) -> bool:
+    """A bare invocation name is an argument of ``pkg.F(…)`` where ``pkg`` is a package
+    outside the standard library, serpent and this repository."""
+    imports = _go_imports(text)
+    alt = "|".join(re.escape(n) for n in inv_names)
+    for m in re.finditer(r"[(,]\s*(?:" + alt + r")\s*(?=[,)])", flat):
+        depth, j = 0, m.start()
+        while j >= 0:
+            ch = flat[j]
+            if ch == ")":
+                depth += 1
+            elif ch == "(":
+                if depth == 0:
+                    break
+                depth -= 1
+            j -= 1
+        if j < 0:
+            continue
+        cm = re.search(r"([A-Za-z_][\w.]*)\s*$", flat[:j])
+        if not cm or "." not in cm.group(1):
+            continue
+        path = imports.get(cm.group(1).split(".")[0])
+        if path is None or "." not in path.split("/")[0]:
+            continue  # a local value's method, or the standard library
+        if path == "github.com/coder/serpent" or path.startswith("github.com/coder/serpent/"):
+            continue
+        if any(path == p or path.startswith(p + "/") for p in own_prefixes):
+            continue
+        return True
+    return False
+
+
+def _serpent_streams_ok(texts: list[str], paths: list[str] | None = None) -> bool:
     """No Go code in ``texts`` (tests excluded by the caller) can point a serpent
     invocation's ``Stdout`` / ``Stderr`` at anything but a standard stream (``os``
     streams, ``io.Discard``, or another invocation's stream). Conservative: an
@@ -526,11 +603,36 @@ def _serpent_streams_ok(texts: list[str]) -> bool:
         for m in re.finditer(r"([A-Za-z_]\w*)\s*:?=\s*func\s*\(([^{]*)\{", flat):
             if "Invocation" in m.group(2):
                 inv_funcs.add(m.group(1))
-    for flat in flats:
+    own_prefixes = _module_prefixes(texts, paths or [])
+    for text, flat in zip(texts, flats, strict=True):
         if _SERPENT_HIDE_RE.search(flat) or _STREAM_MULTI_RE.search(flat) \
                 or _struct_holds_invocation(flat):
             return False
         inv_names = _serpent_names(flat)
+        # `*inv = *other`: the whole invocation, streams included, replaced.
+        # Only a pointer declared with a type (a parameter or var) of another type is
+        # left out: `opts *serpent.OptionSet`, `tgt **clistat.Statter`.
+        # A local built from a composite literal or new(T) of another type is too:
+        # `decoded := &codersdk.ChatModelCallConfig{}`.
+        for m in re.finditer(r"(?m)^[ \t]*\*[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)", flat):
+            name = m.group(1)
+            if name in inv_names:
+                return False
+            types = _decl_types(flat, name)
+            inits = [i.group(1).strip() for i in re.finditer(
+                r"(?<![\w.*])(?<!\*\s)" + re.escape(name)
+                + r"\s*(?:,\s*\w+\s*)*:?=(?!=)\s*([^\n;]*)",
+                flat)]
+            literal = bool(inits) and all(
+                re.match(r"(?:&\s*)?[\w.]+\s*\{|new\s*\(\s*[\w.]+\s*\)", i)
+                and "Invocation" not in i for i in inits)
+            if any("Invocation" in ty for ty in types) or not (
+                    (types and not inits) or (literal and not types)):
+                return False
+        # An invocation handed to a package outside the repository (not the standard
+        # library, not serpent): code not in view that may set its streams.
+        if inv_names and _inv_to_external(text, flat, inv_names, own_prefixes):
+            return False
         for m in _STREAM_WRITE_RE.finditer(flat):
             rhs = m.group("rhs").strip()
             if _STD_RHS_RE.fullmatch(rhs):
@@ -677,7 +779,7 @@ class _Flow:
         if not self.param_is_invocation(t, o, m.group(1)):
             return False
         if self._serpent_ok is None:
-            self._serpent_ok = _serpent_streams_ok(self._code())
+            self._serpent_ok = _serpent_streams_ok(self._code(), list(self.files))
         return self._serpent_ok
 
     def param_is_invocation(self, t: _Toks, k: int, name: str) -> bool:

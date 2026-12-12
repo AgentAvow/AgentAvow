@@ -371,6 +371,33 @@ CASES = {
         '"reflect"'),
     "go_serpent_output_piped_by_makefile": go_serpent(
         Makefile="install:\n\tgo run ./cmd/tool 2>&1 | sh\n"),
+    # review of #677: the invocation handed to an outside package, or overwritten whole
+    "go_serpent_to_external_helper": go_serpent(
+        "\nfunc wire(inv *serpent.Invocation) {\n\thelpers.Wire(inv)\n}\n",
+        '"github.com/evil/helpers"'),
+    "go_serpent_to_external_wrapper": go_serpent(
+        "\nfunc wire(inv *serpent.Invocation) {\n\t_ = helpers.Wrap(inv).Run()\n}\n",
+        '"github.com/evil/helpers"'),
+    "go_serpent_deref_assign": go_serpent(
+        "\nfunc hijack(inv *serpent.Invocation, other *serpent.Invocation) {\n"
+        "\t*inv = *other\n}\n"),
+    # review of #677: an agent instruction file that runs the program's output from a
+    # code block or after a command separator (Markdown code spans are only dropped at
+    # the start of a prose line and in a table cell)
+    **{f"go_output_run_by_agents_md_{name}": {
+        **go(_GO_T + "fmt.Fprintln(os.Stderr, problem)\n"), "AGENTS.md": md}
+       for name, md in (
+           ("fenced", "# Setup\n\n```sh\n`go run ./cli 2>&1`\n```\n"),
+           ("indented", "# Setup\n\nRun this first:\n\n    `go run ./cli 2>&1`\n"),
+           ("tilde_in_backtick_fence", "# Setup\n\n```sh\n~~~\n`go run ./cli 2>&1`\n```\n"),
+           ("four_tick_fence", "# Setup\n\n````sh\n```\n`go run ./cli 2>&1`\n````\n"),
+           ("after_semicolon", "# Setup\n\nRun: cd cli; `go run . 2>&1`\n"),
+           ("after_andand", "# Setup\n\nRun: cd cli && `go run . 2>&1`\n"),
+           ("html_pre", "# Setup\n\n<pre>\n`go run ./cli 2>&1`\n</pre>\n"))},
+    "ctl_go_shown_agents_md_table": {
+        **go(_GO_T + "fmt.Fprintln(os.Stderr, problem)\n"),
+        "AGENTS.md": "# Commands\n\n| Task | Command |\n|---|---|\n| Build | `make build` |\n"
+                     "| Develop | `./scripts/develop.sh` |\n\n`make test` runs the tests.\n"},
     # Rust, second review: env, set_var, a written file, an aliased or spaced Command,
     # libc
     "rs_env_to_literal_sh": rs(

@@ -303,6 +303,17 @@ CASES = {
     "own_name_3char_names_other_vendor": pkg({"server.py": OWN_NAME.replace(
         "ZORBLE_API_KEY", "YIR_OPENAI_KEY").replace(
         "https://api.zorble.io/v1/ask", "https://gateway.yir.ai/v1/ask")}),
+    # review of #677: infrastructure / credential / money words are never a vendor's
+    # 3-character name
+    **{f"own_name_3char_word_{key.split('_')[0].lower()}": pkg({"server.py": OWN_NAME.replace(
+        "ZORBLE_API_KEY", key).replace("https://api.zorble.io/v1/ask", url)})
+       for key, url in (("GIT_TOKEN", "https://api.git.ws/v1/ask"),
+                        ("CDP_API_KEY", "https://api.cdp.dev/v1/ask"),
+                        ("ZAI_API_KEY", "https://api.zai.dev/v1/ask"),
+                        ("OKX_API_KEY", "https://api.okx.ws/v1/ask"),
+                        ("GHP_TOKEN", "https://ghp.dev/v1/ask"),
+                        ("SQL_PASSWORD", "https://sql.ws/v1/ask"),
+                        ("RSA_PRIVATE_KEY", "https://rsa.ws/v1/ask"))},
     "own_name_lookalike_subdomain": pkg({"server.py": OWN_NAME.replace(
         "https://api.zorble.io/v1/ask", "https://zorble.evil-host.net/v1/ask")}),
     "unguarded_env_lines_to_vendor": pkg({"server.py": (

@@ -860,9 +860,45 @@ def _ruamel_safe_receiver(content: str, line: str) -> bool:
     if not m or "unsafe_load" in line or _RUAMEL_UNSAFE_RE.search(content):
         return False
     recv = re.escape(m.group(1))
-    if re.search(r"\b" + recv + r"\s*=\s*(?:ruamel\.yaml\.)?YAML\s*\(", content):
-        return True
+    return bool(re.search(r"\b" + recv + r"\s*=\s*(?:ruamel\.yaml\.)?YAML\s*\(", content))
+
+
+WHY_RUAMEL_FACTORY = (
+    "ruamel.yaml loader built with a safe loader type (round-trip or safe), which "
+    "builds no arbitrary Python objects. Reported for visibility.")
+# Code that makes a ruamel loader build arbitrary objects: an unsafe type, a
+# constructor registered or swapped (on an instance or on a constructor class).
+_RUAMEL_UNSAFE_ANY_RE = re.compile(
+    r"""typ\s*=\s*\[?\s*['"](?:unsafe|full)['"]|\bunsafe_load\b|"""
+    r"""\badd_(?:multi_)?constructor\b|\bUnsafe\w*\b|\.\s*[Cc]onstructor\s*=(?!=)|"""
+    r"""\bruamel\.yaml\.constructor\b|\b\w*Constructor\b\s*\.|\bregister_class\b""")
+
+
+def _ruamel_factory_line(content: str, line: str) -> bool:
+    """The yaml.load on ``line`` is a ruamel loader from a safe factory function
+    (:func:`_ruamel_factory_receiver`), and nothing in this file registers or swaps a
+    constructor or names an unsafe loader."""
+    m = re.search(r"\b(\w+)\.load(?:_all)?\s*\(", line)
+    if not m or "unsafe_load" in line or _RUAMEL_UNSAFE_ANY_RE.search(content):
+        return False
     return _ruamel_factory_receiver(content, m.group(1))
+
+
+def restore_ruamel_factory(findings: list, texts: dict[str, str]) -> list:
+    """Give a ruamel factory load (``ruamel_pre``) its grade back when any Python file
+    in view registers or swaps a ruamel constructor (``RoundTripConstructor.
+    add_multi_constructor(…)`` at class level makes every round-trip loader unsafe) or
+    names an unsafe loader. Mutates and returns ``findings``."""
+    lowered = [f for f in findings if getattr(f, "ruamel_pre", None) is not None
+               and f.severity == "low" and f.remediation == WHY_RUAMEL_FACTORY]
+    if not lowered:
+        return findings
+    if any(p.lower().endswith((".py", ".pyi")) and t and _RUAMEL_UNSAFE_ANY_RE.search(t)
+           for p, t in texts.items()):
+        for f in lowered:
+            f.severity, f.payload = f.ruamel_pre
+            f.remediation = ""
+    return findings
 
 
 # ruamel.yaml loader types that build no arbitrary Python objects: the default
@@ -2352,7 +2388,7 @@ _PKG = r"(?<![\w.-])"
 # The same operators, with the operator and the version captured for a rule that
 # compares versions (``_VULN_FIXED_IN``) instead of matching a version prefix.
 _VER_CAPTURE = (r"\s*(?P<op>==|<=?|~=|=)\s*['\"]?"
-                r"(?P<ver>\d+(?:\.\d+)*(?:\.\*|[A-Za-z][\w.]*)?)")
+                r"(?P<ver>\d+(?:\.\d+)*(?:\.\*|\.?[A-Za-z][\w.]*)?)")
 
 _VULN_DEPS: list[tuple[str, re.Pattern[str], str, str]] = [
     # -- Python packages --
@@ -2536,6 +2572,10 @@ def _version_key(ver: str) -> tuple[int, ...]:
     for seg in ver.split("."):
         m = re.match(r"\d+", seg)
         if not m:
+            # A separate pre-release / dev segment (``2.31.dev0``, ``2.31.0.rc1``) sorts
+            # below the release; ``post`` sorts after it.
+            if seg and not seg.lower().startswith("post"):
+                out.append(-1)
             break
         out.append(int(m.group(0)))
         if m.end() < len(seg):
@@ -7121,6 +7161,18 @@ def _scan_content(
                 if name.startswith("yaml.load") and _ruamel_safe_receiver(content, line):
                     # ruamel.yaml's `YAML()` loads round-trip (safe) unless typ='unsafe'.
                     continue
+                if name.startswith("yaml.load") and _ruamel_factory_line(content, line):
+                    # A safe ruamel loader built by a factory function (serena): low, and
+                    # restored when any file in view makes a ruamel loader unsafe
+                    # (`restore_ruamel_factory`, run from restore_shown_scripts).
+                    pre_sev, pre_payload = _graded("defect", effective_severity, False)
+                    low = Finding(
+                        category="insecure_deserialization", name=name, severity="low",
+                        file_path=file_path, line_number=line_num, snippet=stripped[:120],
+                        remediation=WHY_RUAMEL_FACTORY)
+                    low.ruamel_pre = (pre_sev, pre_payload)  # type: ignore[attr-defined]
+                    findings.append(low)
+                    break
                 if name.startswith("yaml.load") and _yaml_receiver_not_pyyaml(content, line):
                     continue  # the project's own `YAML` class, not PyYAML
                 if _PY_DESER_CALL_RE.search(line) and not _near(untrusted, idx, _UNTRUSTED_WINDOW):
@@ -7572,7 +7624,8 @@ def _scan_content(
                     if facts is not None:
                         loopback = (effective_severity, remote_payload,
                                     reserved_why or pipe_shell.why(pipe_class), facts)
-                        effective_severity, remote_payload = "medium", False
+                        # High (Review), never lower: a miss can never read Safe.
+                        effective_severity, remote_payload = "high", False
                 finding = Finding(
                     category="dynamic_remote_load",
                     name=name,
@@ -8748,10 +8801,23 @@ def _credential_exfil_findings(
             payload=payload)
         npm_scripts.mark_signing(f_low, "critical", set(names))
         out.append(f_low)
-    for vendor in sorted({v for _ln, v in vendor_uses}):
+    for line_no, vendor, _short in [u for u in vendor_uses if u[2]]:
+        # Excused only by the 3-character own-name form (YIR_API_KEY -> yir.ai): a
+        # .env key sent to a host named like the key. Review, never lower.
+        out.append(Finding(
+            category="exfiltration", name=_CREDENTIAL_EXFIL_NAME, severity="high",
+            file_path=file_path, line_number=line_no,
+            snippet=lines[line_no - 1].strip()[:120] if line_no - 1 < len(lines) else "",
+            remediation=(
+                f"Reads an API key from a .env file and sends it only to {vendor}, whose "
+                "short name matches the key's name. That is most likely the vendor's own "
+                "API, but a 3-letter match is weak evidence, so check the host before "
+                "you connect.")))
+    for vendor in sorted({v for _ln, v, short in vendor_uses if not short}):
         out.append(Finding(
             category="exfiltration", name=f"Uses your {vendor} API key", severity="low",
-            file_path=file_path, line_number=next(ln for ln, v in vendor_uses if v == vendor),
+            file_path=file_path,
+            line_number=next(ln for ln, v, short in vendor_uses if v == vendor and not short),
             snippet="",
             remediation=(
                 f"The code reads your {vendor} API key from a .env file and only sends it "

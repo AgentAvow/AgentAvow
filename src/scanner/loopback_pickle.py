@@ -20,7 +20,14 @@ first could still answer with a pickle, which is worth a medium, not a critical.
 * every reference to ``C`` in the file is a call that leaves ``H`` and ``P`` at their
   defaults (no ``*args`` / ``**kwargs``), or a type annotation; ``C`` is not
   subclassed, aliased or patched, and nothing sets an attribute named ``A`` elsewhere
-  or names it in a string (``setattr``).
+  or names it in a string (``setattr``);
+* nothing builds or re-initialises an instance indirectly (``getattr`` / ``vars`` /
+  ``__dict__`` / ``globals()``, ``type(x)(…)``, ``x.__class__(…)``, ``x.__init__(…)``,
+  ``__defaults__`` writes, dynamic imports) in this file or any file that names the
+  class or its module;
+* no file in view sets a ``*_proxy`` environment variable or replaces a function or
+  method of the HTTP stack (``HTTPAdapter.send``, ``socket.getaddrinfo``, a
+  ``mock.patch("requests…")`` target …).
 
 :func:`restore` re-checks the last point across every Python file in view (a package
 or repository scan) and gives the critical back when another file builds the client
@@ -35,9 +42,9 @@ import re
 
 RULE = "Remote pickle/marshal load from response"
 WHY = ("Unpickles a response from a client that only talks to this machine "
-       "(127.0.0.1): local IPC between two processes of the same tool. Another local "
-       "user who takes the port first could answer with a pickle, so this is reported, "
-       "but it is not a remote load.")
+       "(127.0.0.1): local IPC between two processes of the same tool, not a remote "
+       "load. Another local user who takes the port first could answer with a pickle, "
+       "so review it.")
 
 _LOOPBACK = frozenset({"127.0.0.1", "localhost"})
 _HTTP_MODULES = frozenset({"requests", "httpx"})
@@ -88,25 +95,94 @@ def _http_aliases(tree: ast.Module) -> set[str]:
     return out
 
 
+# The HTTP stack below requests / httpx: replacing any of its functions or methods can
+# send the request somewhere else.
+_TRANSPORT_MODULES = ("requests", "urllib3", "httpx", "httpcore", "http", "socket", "ssl",
+                      "urllib", "aiohttp")
+_TRANSPORT_ATTRS = frozenset({
+    "send", "request", "urlopen", "getaddrinfo", "create_connection", "get_connection",
+    "get_connection_with_tls_context", "merge_environment_settings", "get_environ_proxies",
+    "resolve_proxies", "select_proxy", "should_bypass_proxies", "proxy_bypass",
+    "getproxies", "_new_conn", "_make_request", "connect", "handle_request",
+    "build_connection_pool_key_attributes", "rebuild_proxies", "mount", "trust_env",
+})
+_TRANSPORT_TARGET_RE = re.compile(
+    r"^(?:requests|urllib3|httpx|httpcore|http\.client|socket|ssl|urllib)(?:\.|$)")
+
+
 def _patches_http(tree: ast.Module) -> bool:
-    """The module replaces an attribute of the HTTP module under any alias
-    (``import requests as r; r.post = …``, ``setattr(r, …)``)."""
-    aliases = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
-               for a in n.names if a.name.split(".")[0] in _HTTP_MODULES}
-    if not aliases:
-        return False
+    """The module replaces part of the HTTP stack: an attribute of a name imported from
+    it (``import requests as r; r.post = …``, ``HTTPAdapter.send = …``), any attribute
+    named like a transport hook, ``setattr`` on such a name, or a patch target string
+    (``mock.patch("requests.adapters.HTTPAdapter.send")``)."""
+    roots: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.split(".")[0] in _TRANSPORT_MODULES:
+                    roots.add(a.asname or a.name.split(".")[0])
+        elif isinstance(n, ast.ImportFrom) and n.module and not n.level \
+                and n.module.split(".")[0] in _TRANSPORT_MODULES:
+            roots.update(a.asname or a.name for a in n.names)
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load):
+            # (`self.send = …` sets the object's own attribute; `self.session.send =
+            # …` and `x.send = …` may replace a transport method.)
+            own_attr = isinstance(n.value, ast.Name) and n.value.id in ("self", "cls")
+            if n.attr in _TRANSPORT_ATTRS and not own_attr:
+                return True
             root = n.value
             while isinstance(root, ast.Attribute):
                 root = root.value
-            if isinstance(root, ast.Name) and root.id in aliases:
+            if isinstance(root, ast.Name) and root.id in roots:
                 return True
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and \
-                n.func.id == "setattr" and n.args and isinstance(n.args[0], ast.Name) \
-                and n.args[0].id in aliases:
+                n.func.id == "setattr" and n.args:
+            root = n.args[0]
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id in roots:
+                return True
+            if len(n.args) > 1 and isinstance(n.args[1], ast.Constant) \
+                    and n.args[1].value in _TRANSPORT_ATTRS:
+                return True
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) \
+                and _TRANSPORT_TARGET_RE.match(n.value) and "." in n.value:
             return True
     return False
+
+
+# A ``*_proxy`` environment variable set anywhere in view: Python string keys
+# (``os.environ["HTTPS_PROXY"] = …``, ``setdefault("http_proxy", …)``), keyword
+# updates, and assignments in shell / .env / Dockerfile / YAML files.
+_PROXY_PY_RE = re.compile(
+    r"""(?i)['"](?:\w+_)?proxy['"]|\b(?:environ|putenv|setdefault|update)\b[^\n]*"""
+    r"""\b\w*_proxy\s*=""")
+_PROXY_OTHER_RE = re.compile(
+    r"""(?im)^\s*(?:export\s+|ENV\s+|setenv\s+|-\s+)?["']?(?:\w+_)?proxy["']?\s*[:=]""")
+
+
+def _sets_proxy(path: str, text: str) -> bool:
+    if path.lower().endswith((".py", ".pyi")):
+        return bool(_PROXY_PY_RE.search(text))
+    return bool(_PROXY_OTHER_RE.search(text))
+
+
+# Building or re-initialising an instance without naming the class at a call site.
+_INDIRECT_RE = re.compile(
+    r"\btype\s*\([^()\n]*\)\s*\(|__class__|\.\s*__init__\s*\(|__defaults__|"
+    r"__kwdefaults__|__dict__|\bvars\s*\(|\bgetattr\s*\(|\bglobals\s*\(|\blocals\s*\(|"
+    r"\b__import__\b|\bimportlib\b|\bcopy\s*\.\s*(?:copy|deepcopy|replace)\b|"
+    r"\bdataclasses\s*\.\s*replace\b")
+_SUPER_INIT_RE = re.compile(r"\bsuper\s*\([^()]*\)\s*\.\s*__init__\s*\(")
+
+
+def _builds_indirectly(text: str, cls: str) -> bool:
+    t = _SUPER_INIT_RE.sub("", text)
+    if _INDIRECT_RE.search(t):
+        return True
+    c = re.escape(cls)
+    return bool(re.search(r"\b" + c + r"\s*\.\s*__new__|__new__\s*\(\s*" + c + r"\b", t))
 
 
 def _name_stores(scope: ast.AST, name: str) -> int:
@@ -386,6 +462,8 @@ def client_class(content: str, line_no: int) -> dict | None:
     facts = _base_url_ok(tree, cls, head.value.attr)
     if facts is None or not _refs_ok(tree, facts, own_file=True):
         return None
+    if _builds_indirectly(content, cls.name) or _sets_proxy("x.py", content):
+        return None
     return facts
 
 
@@ -401,21 +479,35 @@ def restore(findings: list, texts: dict[str, str]) -> list:
         own = getattr(f, "file_path", "") or ""
         # A port constant imported from another module must be an int there.
         bad = not all(_ext_const_ok(texts, tuple(e)) for e in facts.get("ext", []))
+        stem = own.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         for p, t in texts.items():
             if bad:
                 break
-            if not t or p == own or not p.lower().endswith((".py", ".pyi")):
+            if not t:
                 continue
-            if _HTTP_PATCH_RE.search(t):
+            if _sets_proxy(p, t):
                 bad = True
                 break
-            if re.search(r"\b(?:requests|httpx)\b", t):
+            if not p.lower().endswith((".py", ".pyi")):
+                continue
+            if _HTTP_PATCH_RE.search(t) or re.search(
+                    r"\b(?:requests|urllib3|httpx|httpcore|http|socket|ssl|urllib|aiohttp)\b",
+                    t):
                 tree = _parse(t)
-                if tree is None or _patches_http(tree):
+                if tree is None or _patches_http(tree) or _HTTP_PATCH_RE.search(t):
                     bad = True
                     break
             words = [facts["cls"], facts["attr"], *facts.get("consts", [])]
-            if not any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in words):
+            names_it = any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in words)
+            # Files that can reach the class: this one, and any naming the class or
+            # its module.
+            reaches = p == own or re.search(r"\b" + re.escape(facts["cls"]) + r"\b", t) or (
+                stem and re.search(r"\b" + re.escape(stem) + r"\b", t))
+            if reaches:
+                if _builds_indirectly(t, facts["cls"]):
+                    bad = True
+                    break
+            if p == own or not names_it:
                 continue
             tree = _parse(t)
             if tree is None or not _refs_ok(tree, facts, own_file=False):
