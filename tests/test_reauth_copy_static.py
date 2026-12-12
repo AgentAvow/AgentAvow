@@ -129,3 +129,28 @@ def test_remembered_address_survives_sign_out_and_can_be_forgotten():
 def test_409_page_offers_a_normal_link():
     assert "Send me a normal sign-in link instead" in LINK
     assert "api.post('/auth/email-link/plain', { token })" in LINK
+
+
+# ---- 12-11: the change was dropped after signing in again ----
+
+CALLBACK = (ROOT / "web" / "src" / "pages" / "AuthCallback.tsx").read_text()
+RETURN_TO = (WEB / "lib" / "returnTo.ts").read_text()
+
+
+def test_settings_sends_the_change_again_after_signing_in_again():
+    change = SETTINGS[SETTINGS.index("function ChangeEmail"):SETTINGS.index("function SettingsBody")]
+    go = change[change.index("const goSignIn"):]
+    assert "savePendingEmailChange(change.variables)" in go
+    resume = change[change.index("const resumed = useRef(false)"):change.index("const goSignIn")]
+    assert "takePendingEmailChange()" in resume and "change.mutate(to)" in resume
+    # Once: read-and-remove, and a ref guard.
+    assert "sessionStorage.removeItem(PENDING)" in REAUTH
+    assert "if (resumed.current || !current) return" in resume
+
+
+def test_google_and_github_sign_in_come_back_to_where_they_started():
+    for provider in ("github", "google"):
+        assert f'href="/api/v1/auth/{provider}" onClick={{() => saveOAuthReturn(returnTo)}}' in LOGIN
+    assert "safeReturnTo(params.get('next')) ?? takeOAuthReturn()" in CALLBACK
+    # Only a same-site path comes back out.
+    assert "return safeReturnTo(raw)" in RETURN_TO

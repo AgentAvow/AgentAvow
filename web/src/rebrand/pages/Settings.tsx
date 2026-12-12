@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { rp } from '../basePath'
@@ -8,7 +8,7 @@ import { useTheme } from '../../hooks/useTheme'
 import { loginHref } from '../lib/returnTo'
 import { pendingChange } from '../lib/emailChange'
 import { forgetEmail } from '../lib/rememberedEmail'
-import { maskEmail, reauthLine, reauthLoginHref, saveReauthHint } from '../lib/reauth'
+import { maskEmail, reauthLine, reauthLoginHref, saveReauthHint, savePendingEmailChange, takePendingEmailChange } from '../lib/reauth'
 import { ConfirmAction, LoadError, SkeletonRows, btnGhostSm, btnSm, rowAct } from '../components/AccountBits'
 
 /**
@@ -114,7 +114,17 @@ function ChangeEmail({ current }: { current: string | null | undefined }) {
     onSuccess: (_d, to) => { setSentTo(to); setEmail(''); setOpen(false) },
     onError: (err) => { if (needsReauth(err)) setReauth(true) },
   })
+  // Back from signing in again: send the change that was asked for, once. Without this
+  // the request was dropped and nothing happened, which read as being signed out.
+  const resumed = useRef(false)
+  useEffect(() => {
+    if (resumed.current || !current) return
+    resumed.current = true
+    const to = takePendingEmailChange()
+    if (to) change.mutate(to)
+  }, [current, change])
   const goSignIn = () => {
+    if (change.variables) savePendingEmailChange(change.variables)
     saveReauthHint(masked)
     navigate(reauthLoginHref(rp('/rebrand/settings')))
   }

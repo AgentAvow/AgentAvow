@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
-import { safeReturnTo } from '../rebrand/lib/returnTo'
+import { safeReturnTo, takeOAuthReturn } from '../rebrand/lib/returnTo'
 
 /** The tokens arrive in the URL fragment (never sent to a server); older links used the
  * query string. Read once, at first render. */
@@ -21,7 +21,8 @@ export default function AuthCallback() {
     const accessToken = params.get('access_token')
     const refreshToken = params.get('refresh_token')
     // Where to land (a same-site path only), e.g. the watch list after a watch confirm.
-    const next = safeReturnTo(params.get('next'))
+    // Google/GitHub sign-in: the page the sign-in started from (Login keeps it).
+    const next = safeReturnTo(params.get('next')) ?? takeOAuthReturn()
 
     // Immediately clear tokens from the URL to prevent leakage via
     // Referer headers or browser history.
