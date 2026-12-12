@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentavow-trust"
-version = "0.6.8"
+version = "0.7.0"
 description = "Is this MCP server, package, repo or agent skill safe to connect? MCP server that answers Safe to connect, Review before you connect or Do not connect, with a signed 0-100 trust score and an adoption score."
 keywords = ["mcp", "mcp-server", "mcp-security", "security-scanner", "agent-skills", "prompt-injection", "supply-chain-security", "claude", "codex", "chatgpt"]
 readme = "README.md"

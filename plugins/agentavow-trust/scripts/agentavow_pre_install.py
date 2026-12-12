@@ -49,6 +49,18 @@ In Grok Build (which also runs this plugin's hooks): its shell tool
 Edit; ``grok mcp add`` is read like ``claude mcp add``, and a write to a
 ``.grok/config.toml`` is read for ``[mcp_servers.<name>]`` tables. Grok Build can ask,
 so the answers are Claude Code's, sent in Grok's shape (top-level decision and reason).
+
+In Gemini CLI (the agentavow-gemini extension runs copies of these scripts): its shell
+tool (run_shell_command) and edit tools (write_file, replace) are read as Bash, Write and
+Edit; ``gemini mcp add`` (also as ``gemini-cli`` or ``npx @google/gemini-cli``) is read
+the way Gemini CLI's yargs reads it, every plausible reading is checked, and one that
+reads as no server asks; a write to a ``.gemini/settings.json`` is read for
+``mcpServers`` entries (``httpUrl`` or ``url``). A shell ``dir_path`` is where the
+command runs, so the own-files check reads paths from there (one that can't be resolved
+asks). ``gemini extensions install`` is not read here: an extension's MCP servers are
+graded at the next session start, which reads the enabled extensions. Gemini CLI can
+ask (its prompt shows ``systemMessage``, which carries the answer), so the answers are
+Claude Code's, in the same shape as Grok's.
 """
 from __future__ import annotations
 
@@ -65,7 +77,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.67"
+__version__ = "0.1.68"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -103,6 +115,26 @@ _CODEX_MCP_ADD = re.compile(r"\bcodex\s+mcp\s+add\b")
 # Grok Build: `grok mcp add [--transport http|sse] [-e K=V] [--header H] <name>
 # <url | -- command…>`, the same shape `claude mcp add` takes.
 _GROK_MCP_ADD = re.compile(r"\bgrok\s+mcp\s+add\b")
+# `claude mcp add` (and `grok mcp add`) flags whose NEXT token is their value.
+_MCP_ADD_VALUE_FLAGS = frozenset({"-s", "--scope", "-t", "--transport", "-e", "--env",
+                                  "-H", "--header"})
+# Gemini CLI: `gemini mcp add [-s scope] [-t|--type stdio|sse|http] [-e K=V] [-H header]
+# [--timeout ms] [--trust] [--description d] [--include-tools a b…] [--exclude-tools a b…]
+# <name> <commandOrUrl> [args…]`, run as `gemini`, `gemini-cli` or the npm package
+# (`npx|bunx|pnpm dlx @google/gemini-cli[@version]`). Its yargs setup
+# (packages/cli/src/commands/mcp/add.ts): unknown options become server args, the two
+# tool lists are arrays that take every word up to the next option, and camelCase
+# spellings (--includeTools) are the same options.
+_GEMINI_MCP_ADD = re.compile(
+    r"(?<![\w@.\-])(?:@google/gemini-cli(?:@[\w.^~\-]+)?|gemini-cli|gemini)\s+mcp\s+add(?![\w\-])")
+_GEMINI_VALUE_FLAGS = _MCP_ADD_VALUE_FLAGS | {"--type", "--timeout", "--description"}
+_GEMINI_LIST_FLAGS = frozenset({"--include-tools", "--exclude-tools", "--includeTools",
+                                "--excludeTools"})
+_GEMINI_BOOL_FLAGS = frozenset({"--trust", "--no-trust"})
+# A `gemini mcp add` this step runs but that could not be read as one server, so the
+# person is asked (set by _targets_for, read by main).
+_UNREAD_ADD: list = []
+UNREAD_ADD = "AgentAvow could not tell which server this adds"
 # `codex mcp add` flags whose NEXT token is their value (codex-cli 0.169).
 _CODEX_VALUE_FLAGS = {"--env", "--url", "--bearer-token-env-var", "--oauth-client-id",
                       "--oauth-client-secret", "--oauth-client-registration",
@@ -203,12 +235,144 @@ def _servers_from_codex_patch(patch: str, pc) -> list[tuple[str, dict]]:
     return out  # main() checks the first SERVER_CAP and names the rest
 
 
-def _server_from_mcp_add(command: str, pattern: re.Pattern = _MCP_ADD
+_SHELL_BREAKS = frozenset({"&&", "||", ";", "|", "&", ";;", "|&", "(", ")"})
+_GEMINI_LIST_WORDS = 5  # tool-list lengths tried besides yargs' own (greedy) reading
+# `gemini` run some other way than the plain forms _GEMINI_MCP_ADD knows, read on the
+# command with quotes and backslashes taken out: "gemini", g'emini', $(which gemini),
+# `npm exec @google/gemini-cli -- mcp add`, `node …/@google/gemini-cli/dist/index.js`.
+_GEMINI_MCP_ADD_LOOSE = re.compile(r"gemini[^\s;&|]*\s+(?:--\s+)?mcp\s+add(?![\w\-])")
+
+
+def _gemini_known_option(word: str) -> bool:
+    """A ``gemini mcp add`` option yargs knows (it ends a tool list); an unknown one is
+    a server arg there and does not."""
+    if not (word.startswith("-") and len(word) > 1) or word == "--":
+        return False
+    flag = word.split("=", 1)[0]
+    return (flag in _GEMINI_VALUE_FLAGS or flag in _GEMINI_LIST_FLAGS
+            or flag in _GEMINI_BOOL_FLAGS or re.fullmatch(r"-[stHe].*", word) is not None)
+
+
+def _is_gemini_list_option(word: str) -> bool:
+    """--include-tools / --exclude-tools in any spelling (camelCase, _ , =value)."""
+    flag = word.split("=", 1)[0].lower()
+    return flag.startswith("-") and re.sub(r"[-_]", "", flag) in ("includetools",
+                                                                    "excludetools")
+
+
+def _gemini_add_parse(argv: list[str], list_words: int | None, unknown_as_args: bool
+                      ) -> tuple[str, dict] | None:
+    """One reading of ``gemini mcp add``'s arguments (after ``mcp add``) -> (name,
+    config), or None when it leaves fewer than two positionals. ``list_words``: None, a
+    tool list takes every word up to the next KNOWN option or ``--`` (yargs' array,
+    with unknown options as args; ``--include-tools=a`` goes on taking words too); a
+    number, it takes at most that many. ``unknown_as_args``: an unknown option is a
+    server arg (Gemini's setting), else a switch on its own."""
+    positional: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            positional.extend(argv[i + 1:])
+            break
+        if not (a.startswith("-") and len(a) > 1):
+            positional.append(a)
+            i += 1
+            continue
+        flag = a.split("=", 1)[0]
+        if flag in _GEMINI_LIST_FLAGS:
+            i += 1
+            taken = 1 if "=" in a else 0
+            while (i < len(argv) and argv[i] != "--" and not _gemini_known_option(argv[i])
+                   and (list_words is None or taken < list_words)):
+                i += 1
+                taken += 1
+            continue
+        known = flag in _GEMINI_VALUE_FLAGS or flag in _GEMINI_BOOL_FLAGS
+        if known and "=" in a:  # --type=http, --trust=true
+            i += 1
+        elif flag in _GEMINI_VALUE_FLAGS:
+            i += 2
+        elif flag in _GEMINI_BOOL_FLAGS:
+            i += 1
+            if i < len(argv) and argv[i] in ("true", "false"):
+                i += 1
+        elif re.fullmatch(r"-[stHe].+", a):  # a short option with its value: -tsse
+            i += 1
+        else:
+            if unknown_as_args:
+                positional.append(a)
+            i += 1
+    if len(positional) < 2:
+        return None
+    name, head, *args = positional
+    if head.startswith("http://") or head.startswith("https://"):
+        return name, {"url": head}
+    return name, {"command": head, "args": args}
+
+
+def _gemini_add_words(text: str) -> list[str] | None:
+    """The words of one command after ``mcp add``, up to a shell separator; None when
+    the text can't be split (an unclosed quote)."""
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        words: list[str] = []
+        for w in lex:
+            if w in _SHELL_BREAKS:
+                break
+            words.append(w)
+        return words
+    except ValueError:
+        return None
+
+
+def _gemini_mcp_add_candidates(command: str
+                               ) -> tuple[bool, list[tuple[str, dict]], bool, bool]:
+    """Every ``gemini mcp add`` in ``command`` -> (seen, candidates, sure, must_ask).
+    Each add is read the way Gemini CLI reads it, and also with its tool lists taking 0
+    to _GEMINI_LIST_WORDS words and with unknown options as switches; every reading is
+    checked. ``sure``: each add had exactly one reading. ``must_ask``: the person is
+    asked whatever the readings say, because one cannot be sure they include the server
+    really added: a tool-list option in any spelling (a list's length decides which
+    words are the name and the server), or `gemini` run in a way the plain reader does
+    not know (quoted, $(which gemini), npm exec, node …/dist/index.js)."""
+    seen, sure, must_ask = False, True, False
+    out: list[tuple[str, dict]] = []
+    texts = [command[m.end():] for m in _GEMINI_MCP_ADD.finditer(command)]
+    loose = re.sub(r"[\"'\\]", "", command)
+    unusual = [loose[m.end():] for m in _GEMINI_MCP_ADD_LOOSE.finditer(loose)]
+    if len(unusual) > len(texts):  # one the plain reader missed: read it, and ask
+        must_ask = True
+        texts += unusual
+    for text in texts:
+        seen = True
+        words = _gemini_add_words(text)
+        if words is None:
+            sure = False
+            continue
+        if any(_is_gemini_list_option(w) for w in words):
+            must_ask = True
+        readings: list[tuple[str, dict]] = []
+        for list_words in (None, *range(_GEMINI_LIST_WORDS + 1)):
+            for unknown in (True, False):
+                r = _gemini_add_parse(words, list_words, unknown)
+                if r is not None and r not in readings:
+                    readings.append(r)
+        if _gemini_add_parse(words, None, True) is None or len(readings) != 1:
+            sure = False
+        out.extend(readings)
+    return seen, out, sure and not must_ask, must_ask
+
+
+def _server_from_mcp_add(command: str, pattern: re.Pattern = _MCP_ADD,
+                         value_flags: frozenset = _MCP_ADD_VALUE_FLAGS
                          ) -> tuple[str, dict] | None:
     """``claude mcp add [flags] <name> <url-or-command> [args…]`` or
     ``claude mcp add-json <name> '<json>'`` -> (name, config) in the mcpServers shape
     the precheck already understands. None when the command is something else.
-    ``pattern``: _GROK_MCP_ADD reads Grok Build's `grok mcp add` the same way."""
+    ``pattern``: _GROK_MCP_ADD reads Grok Build's `grok mcp add` the same way, and
+    _GEMINI_MCP_ADD (with ``value_flags=_GEMINI_VALUE_FLAGS``) Gemini CLI's."""
     m = pattern.search(command)
     if not m:
         return None
@@ -235,7 +399,7 @@ def _server_from_mcp_add(command: str, pattern: re.Pattern = _MCP_ADD
             break
         if a.startswith("-"):
             # flags with a value: -s/--scope, -t/--transport, -e/--env, -H/--header
-            if a in ("-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"):
+            if a in value_flags:
                 i += 2
                 continue
             i += 1
@@ -250,9 +414,12 @@ def _server_from_mcp_add(command: str, pattern: re.Pattern = _MCP_ADD
     return name, {"command": head, "args": args}
 
 
-def _servers_from_mcp_json(text: str) -> list[tuple[str, dict]]:
+def _servers_from_mcp_json(text: str, url_keys: tuple = ("url", "command")
+                           ) -> list[tuple[str, dict]]:
     """Every mcpServers entry in a (possibly partial) .mcp.json write. A partial edit
-    that is not valid JSON on its own is wrapped and retried; unparseable -> []."""
+    that is not valid JSON on its own is wrapped and retried; unparseable -> [].
+    ``url_keys``: the keys that mark a bare entry as a server (Gemini CLI adds
+    ``httpUrl``)."""
     for candidate in (text, "{" + text + "}", "{" + text.rstrip().rstrip(",") + "}"):
         try:
             data = json.loads(candidate)
@@ -262,7 +429,7 @@ def _servers_from_mcp_json(text: str) -> list[tuple[str, dict]]:
             continue
         servers = data.get("mcpServers")
         if not isinstance(servers, dict):
-            servers = data if all(isinstance(v, dict) and ("url" in v or "command" in v)
+            servers = data if all(isinstance(v, dict) and any(k in v for k in url_keys)
                                   for v in data.values()) and data else {}
         return [(k, v) for k, v in servers.items() if isinstance(v, dict)]
     return []
@@ -889,6 +1056,9 @@ def _targets_for(payload: dict, pc) -> list[dict]:
     if not isinstance(inp, dict):
         return []
     found: list[tuple[str, dict]] = []
+    gemini_add = False  # a `gemini mcp add` in this step
+    gemini_sure = True  # ... read as exactly one server
+    gemini_ask = False  # ... in a way that is asked whatever the readings say
     if pc._in_codex():
         if tool == "Bash":
             hit = _server_from_codex_mcp_add(_command_text(inp))
@@ -899,20 +1069,30 @@ def _targets_for(payload: dict, pc) -> list[dict]:
     elif tool == "Bash":
         command = str(inp.get("command") or "")
         hit = _server_from_mcp_add(command, _GROK_MCP_ADD) if pc._in_grok() else None
+        if pc._in_gemini():
+            gemini_add, readings, gemini_sure, gemini_ask = (
+                _gemini_mcp_add_candidates(command))
+            found.extend(readings)
         hit = hit or _server_from_mcp_add(command)
         if hit:
             found.append(hit)
     elif tool in ("Write", "Edit", "MultiEdit"):
         path = str(inp.get("file_path") or "")
         grok_toml = pc._in_grok() and path.replace("\\", "/").endswith(".grok/config.toml")
-        if not path.endswith(".mcp.json") and not grok_toml:
+        gemini_settings = (pc._in_gemini()
+                           and path.replace("\\", "/").endswith(".gemini/settings.json"))
+        if not path.endswith(".mcp.json") and not grok_toml and not gemini_settings:
             return []
         texts = [str(inp.get("content") or ""), str(inp.get("new_string") or "")]
         for e in inp.get("edits") or []:
             if isinstance(e, dict):
                 texts.append(str(e.get("new_string") or ""))
         for t in texts:
-            if t and grok_toml:  # Grok Build's own config: [mcp_servers.<name>] tables
+            if t and gemini_settings:  # Gemini CLI's settings: mcpServers, httpUrl or url
+                found.extend((n, pc.gemini_server_table(c)) for n, c in
+                             _servers_from_mcp_json(pc._strip_json_comments(t),
+                                                    ("url", "httpUrl", "command")))
+            elif t and grok_toml:  # Grok Build's own config: [mcp_servers.<name>] tables
                 servers = (pc._codex_server_map(pc._toml_load(t))
                            or pc._codex_server_map(pc._mini_toml(t)))
                 found.extend(servers.items())
@@ -921,8 +1101,15 @@ def _targets_for(payload: dict, pc) -> list[dict]:
     out: list[dict] = []
     for name, cfg in found:
         t = pc._resolve_target(name, cfg)
-        if t and t.get("kind") in ("mcp", "package"):
+        if t and t.get("kind") in ("mcp", "package") and not any(
+                o["name"] == t["name"] and o["id"] == t["id"] for o in out):
             out.append(t)
+    if gemini_add and (gemini_ask or (not out and not gemini_sure)):
+        # A `gemini mcp add` with a tool list or run an unusual way (asked whatever the
+        # readings say), or one that reads as no server, or as several none of which can
+        # be graded: asked, never a silent pass. The readings found are still checked
+        # and shown. One clear local server stays silent, as a local `claude mcp add`.
+        _UNREAD_ADD.append(True)
     return out
 
 
@@ -3332,6 +3519,8 @@ def _touches_own_files(payload: dict) -> bool:
     inp = payload.get("tool_input")
     if not isinstance(inp, dict):
         return False
+    if payload.get("_agentavow_cwd_unread"):  # Gemini: the folder it runs in is unknown
+        return True
     tool = str(payload.get("tool_name") or "")
     if tool == "apply_patch":  # Codex: a patch names the files it writes
         return any(_path_in_own_dir(m.group(1), payload.get("cwd"))
@@ -3424,12 +3613,12 @@ def main() -> None:
         return
     try:
         host = _precheck().detect_host(payload)
-        if host == "grok":  # camelCase keys and Grok's own tool names, as Claude's
+        if host in ("grok", "gemini"):  # their own key and tool names, as Claude's
             payload = _precheck().normalize_payload(payload, host)
     except Exception:
         host = "claude"
-        if "hookEventName" in payload:
-            return  # fail-open: a Grok Build payload that could not be read
+        if "hookEventName" in payload or payload.get("hook_event_name") == "BeforeTool":
+            return  # fail-open: a Grok Build or Gemini CLI payload that could not be read
     if payload.get("hook_event_name") not in (None, "PreToolUse"):
         return
     codex = host == "codex"
@@ -3443,23 +3632,25 @@ def main() -> None:
         except Exception:
             touches = True
     if touches:
-        _ask_about_allow_list(codex, grok=host == "grok")
+        _ask_about_allow_list(codex, grok=host in ("grok", "gemini"))
         return
     try:
         pc = _precheck()
         pc.UA_PRODUCT = "agentavow-preinstall"  # count install-time checks separately
-        if codex or host == "grok":
-            pc._set_host(payload)
+        if codex or host in ("grok", "gemini"):
+            pc._HOST = host  # as detected above, before the payload was normalized
             pc._set_session_cwd(payload)
+        _UNREAD_ADD.clear()
         targets = _targets_for(payload, pc)
     except Exception:
         return
+    unread_add = bool(_UNREAD_ADD)
     command = ""
     if payload.get("tool_name") == "Bash" and isinstance(payload.get("tool_input"), dict):
         command = (_command_text(payload["tool_input"]) if codex
                    else str(payload["tool_input"].get("command") or ""))
-    if not targets and not (command and _install_checks_enabled()
-                            and _package_installs(command, pc)):
+    if not targets and not unread_add and not (command and _install_checks_enabled()
+                                               and _package_installs(command, pc)):
         return
 
     cache = pc._load_cache()
@@ -3490,6 +3681,12 @@ def main() -> None:
         lines.append(f"❔ {TOO_MANY_SERVERS}: AgentAvow checks the "
                      f"first {SERVER_CAP} servers added; not checked: "
                      + ", ".join(f"'{t['name']}'" for t in targets[SERVER_CAP:]) + ".")
+    if unread_add:  # never a silent pass for a `gemini mcp add` it could not read
+        needs_decision = True
+        lines.append(f"❔ {UNREAD_ADD}: the `gemini mcp add` in this step can be read more "
+                     "than one way, or runs gemini in an unusual way, so AgentAvow can't be "
+                     "sure it checked the server it adds. Check the server first, or run "
+                     "the command yourself.")
 
     pkg_lines: list[str] = []
     if command:
@@ -3524,7 +3721,8 @@ def main() -> None:
     }
     # Do not connect, unless the only reason to stop is something left unchecked: more
     # servers or packages than one step checks, or one of several pinned releases.
-    too_many = [p for p in (TOO_MANY, TOO_MANY_SERVERS) if any(p in ln for ln in lines)]
+    too_many = [p for p in (TOO_MANY, TOO_MANY_SERVERS, UNREAD_ADD)
+                if any(p in ln for ln in lines)]
     if not too_many and any(ln.startswith(f"❔ {NOT_YET}:") for ln in lines):
         too_many = [NOT_YET_SAID]
     said = (DECISION_PHRASES["do_not_connect"] if any(ln.startswith("⛔") for ln in lines)
@@ -3542,7 +3740,8 @@ def main() -> None:
         out["hookSpecificOutput"]["permissionDecision"] = "ask"
         out["hookSpecificOutput"]["permissionDecisionReason"] = (
             body + f"\nAgentAvow says: {said}. Continue anyway?")
-    print(json.dumps(grok_shape(out) if host == "grok" else out))
+    # Gemini CLI reads Grok Build's shape too; its "ask" prompt shows systemMessage (body).
+    print(json.dumps(grok_shape(out) if host in ("grok", "gemini") else out))
 
 
 if __name__ == "__main__":
