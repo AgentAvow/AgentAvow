@@ -287,8 +287,29 @@ def _frontmatter_read_spans(text: str) -> list[tuple[int, int]]:
     duplicate key, comments, anything after the closing ``---``, a file with no
     frontmatter) is read by the body check, so each line is checked exactly once."""
     fm, spans = _parse_frontmatter(text)
-    return sorted(spans[k] for k in _FRONTMATTER_READ_KEYS
-                  if isinstance(fm.get(k), str) and k in spans)
+    yfm = yaml_frontmatter(text)
+    out: list[tuple[int, int]] = []
+    for k in _FRONTMATTER_READ_KEYS:
+        if k not in spans:
+            continue
+        a, b = spans[k]
+        if isinstance(yfm.get(k), str):
+            # Read as real YAML (a folded ``>`` / literal ``|`` / multi-line value): the
+            # check reads its indented continuation lines too.
+            while b < len(text):
+                nl = text.find("\n", b)
+                if nl < 0:
+                    break
+                end = text.find("\n", nl + 1)
+                end = len(text) if end < 0 else end
+                line = text[nl + 1:end].rstrip("\r")
+                if not (line[:1] in (" ", "\t") and line.strip()):
+                    break
+                b = nl + 1 + len(line)
+            out.append((a, b))
+        elif isinstance(fm.get(k), str):
+            out.append((a, b))
+    return sorted(out)
 
 
 # An ``allowed-tools`` key anywhere in the frontmatter block, quoted or indented.
@@ -327,6 +348,44 @@ def _frontmatter_parses(block: str) -> bool:
         val = m.group(1).strip()
         open_value = val == "" or val[:1] in ("|", ">")
     return True
+
+
+_YAML_KEYS = ("name", "description", "allowed-tools", "allowed_tools",
+              "disable-model-invocation", "disable_model_invocation")
+
+
+def yaml_frontmatter(skill_md: str) -> dict:
+    """``name``, ``description``, ``allowed-tools`` and ``disable-model-invocation``
+    from the frontmatter block read as real YAML (keys lower-cased), when it loads to a
+    mapping; ``{}`` otherwise. A key missing at the top level is looked up one mapping
+    down (``metadata: {allowed-tools: ...}``). Values that are not strings, lists or
+    booleans are dropped."""
+    m = _FM_BLOCK_RE.match(skill_md or "")
+    if not m or not m.group(1):
+        return {}
+    try:
+        import yaml
+        data = yaml.safe_load(m.group(1))
+    except Exception:  # noqa: BLE001 — not YAML: the minimal parser's reading stands
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    top = {str(k).strip().lower(): v for k, v in data.items()}
+    nested: dict = {}
+    for v in top.values():
+        if isinstance(v, dict):
+            for k2, v2 in v.items():
+                nested.setdefault(str(k2).strip().lower(), v2)
+    out: dict = {}
+    for k in _YAML_KEYS:
+        v = top.get(k, nested.get(k) if k not in ("name", "description") else None)
+        if isinstance(v, bool):
+            out[k] = "true" if v else "false"
+        elif isinstance(v, str):
+            out[k] = v.strip()
+        elif isinstance(v, list) and all(isinstance(x, (str, int, float)) for x in v):
+            out[k] = [str(x) for x in v]
+    return out
 
 
 def declares_allowed_tools(skill_md: str) -> bool:
@@ -451,6 +510,9 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     # 1 + 2. SKILL.md manifest + always-loaded description
     if skill_md:
         fm = parse_frontmatter(skill_md)
+        # Real YAML when the block loads to a mapping: a quoted key, a folded ``>``
+        # value and an indented mapping read as an agent's loader reads them.
+        fm = {**fm, **yaml_frontmatter(skill_md)}
         result.skill_name = fm.get("name") if isinstance(fm.get("name"), str) else None
         desc = fm.get("description") if isinstance(fm.get("description"), str) else ""
         tools = _tool_list(fm.get("allowed-tools") or fm.get("allowed_tools"))
@@ -607,7 +669,7 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         # Highs that hold whatever the grant says: a reverse shell, download then run,
         # a bulk upload of the user's files (src/scanner/script_danger.py).
         result.findings.extend(_script_danger(path, text))
-        others =[t for p, t in files.items()
+        others = [t for p, t in files.items()
                   if p != path and t and p.lower().endswith(_SCRIPT_EXT)]
         launch = _profile_launch_findings(path, text)
         result.findings.extend(launch)
