@@ -122,16 +122,24 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
 # Listed by name now that an entry that names a file matches only that file.
 _EXTRA_INSTALLERS: tuple[tuple[str, str], ...] = (("bun.sh", "/install.ps1"),)
 
-# The Windows twin of each `.sh` installer: the same host, the same directory, `.ps1`
-# for `.sh` (`irm https://antigravity.google/cli/install.ps1 | iex` beside `curl -fsSL
-# https://antigravity.google/cli/install.sh | bash`, Gemini CLI's antigravity skill,
-# 2026-12-11; hf, Deno, Claude Code, pnpm, Ollama and aider publish theirs the same
-# way). The sibling sits where the `.sh` entry already trusts the owner, so it widens
-# nothing past that file, and it is checked with the same rules (:func:`_is_official`,
-# :func:`_sole_fetch`).
-_PS1_TWINS: tuple[tuple[str, str], ...] = tuple(
-    (host, prefix[:-3] + ".ps1") for host, prefix in VENDOR_INSTALLERS
-    if prefix.endswith(".sh"))
+# The Windows twin of a listed `.sh` installer: the same host and directory, `.ps1` for
+# `.sh`, listed ONLY where the vendor's own install docs give that PowerShell command
+# (`irm https://antigravity.google/cli/install.ps1 | iex` beside `curl -fsSL
+# https://antigravity.google/cli/install.sh | bash` in Gemini CLI's antigravity skill,
+# 2026-12-11). Never derived: an entry whose docs show no `.ps1`, and the single-project
+# lapse-risk domains (install.cmem.ai, omp.sh), get no twin. Each is checked with the
+# same rules as its `.sh` (:func:`_is_official`, :func:`_sole_fetch`).
+_PS1_TWINS: tuple[tuple[str, str], ...] = (
+    ("antigravity.google", "/cli/install.ps1"),   # Gemini CLI antigravity skill
+    ("hf.co", "/cli/install.ps1"),                 # huggingface_hub installation docs
+    ("huggingface.co", "/cli/install.ps1"),        # (hf.co redirects here)
+    ("claude.ai", "/install.ps1"),                 # Claude Code setup docs (Windows)
+    ("deno.land", "/install.ps1"),                 # Deno installation docs
+    ("get.pnpm.io", "/install.ps1"),               # pnpm installation docs
+    ("ollama.com", "/install.ps1"),                # Ollama Windows docs
+    ("aider.chat", "/install.ps1"),                # aider installation docs
+    ("raw.githubusercontent.com", "/leanprover/elan/master/elan-init.ps1"),  # elan README
+)
 _ALL_INSTALLERS: tuple[tuple[str, str], ...] = (
     VENDOR_INSTALLERS + _EXTRA_INSTALLERS + _PS1_TWINS)
 # Entries matched as the whole path, not a prefix: every entry that names a file

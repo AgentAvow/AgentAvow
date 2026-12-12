@@ -368,11 +368,28 @@ def test_ps1_twin_in_install_hook_stays_critical():
     assert [f.severity for f in found] == ["critical"], found
 
 
-def test_ps1_twins_mirror_only_sh_entries():
-    assert all(p.endswith(".sh") for _h, p in pipe_shell.VENDOR_INSTALLERS
-               if (_h, p[:-3] + ".ps1") in pipe_shell._PS1_TWINS)
+def test_ps1_twins_are_listed_beside_their_sh_entry():
+    # every twin is the .ps1 of a listed .sh installer, never anything else
+    listed = set(pipe_shell.VENDOR_INSTALLERS)
+    for host, path in pipe_shell._PS1_TWINS:
+        assert path.endswith(".ps1") and (host, path[:-4] + ".sh") in listed, (host, path)
     assert ("antigravity.google", "/cli/install.ps1") in pipe_shell._PS1_TWINS
-    assert ("cli.stripe.com", "/install.ps1") in pipe_shell._PS1_TWINS
+
+
+@pytest.mark.parametrize("url", [
+    # single-project, lapse-risk domains: never twinned
+    "https://install.cmem.ai/openclaw.ps1",
+    "https://omp.sh/install.ps1",
+    # vendors whose install docs show no PowerShell installer
+    "https://cli.stripe.com/install.ps1",
+    "https://posthog.com/install.ps1",
+    "https://pi.dev/install.ps1",
+    "https://ollama.ai/install.ps1",
+    "https://aider.chat/install.ps1x",
+])
+def test_no_twin_without_a_documented_ps1(url):
+    assert not pipe_shell._is_official(url), url
+    assert [f.severity for f in _pipe(f"irm {url} | iex", "lib/setup.ps1")] == ["critical"]
 
 
 # ── an entry that names a file matches that file only ────────────────────────────
