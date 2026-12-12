@@ -188,6 +188,21 @@ async def get_org_caller(
     return OrgCaller(entity=await get_current_entity(credentials, None, db))
 
 
+SESSION_NEEDED = "Do this while signed in on the site, not with an API key."
+
+
+async def get_session_entity(
+    x_api_key: str | None = Header(None),
+    current_entity: Entity = Depends(get_current_entity),
+) -> Entity:
+    """The signed-in person (Bearer JWT), for routes that change an organization: its
+    keys, SSO settings, members and fleet. Any X-API-Key caller gets 403, a personal
+    key included, even with a session token alongside it."""
+    if x_api_key is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SESSION_NEEDED)
+    return current_entity
+
+
 async def get_session_claims(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     x_api_key: str | None = Header(None),
