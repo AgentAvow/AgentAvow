@@ -12,7 +12,7 @@
 """
 from __future__ import annotations
 
-import re
+import ast
 import uuid
 from pathlib import Path
 
@@ -238,21 +238,81 @@ async def test_org_key_never_acts_as_its_creator(client, db):
 
 # --- guard: no direct is_admin read on the caller -----------------------------------
 
+# Dependencies that hand a route the authenticated caller. A parameter filled by one of
+# these is the caller, whatever the parameter is called.
+_CALLER_DEPS = frozenset({
+    "get_current_entity", "get_optional_entity", "get_optional_current_entity",
+    "get_session_entity", "require_admin_session", "require_not_quarantined",
+})
+_ADMIN_FLAGS = frozenset({"is_admin", "is_admin_viewer"})
 
-_CALLER_ADMIN_READ = re.compile(
-    r"\b(current_entity|current|caller|me|requester)\.is_admin(_viewer)?\b"
-    r"|getattr\(\s*(current_entity|current|caller|me|requester)\s*,\s*[\"']is_admin"
-)
+
+def _depends_on_caller(node: ast.AST | None) -> bool:
+    """True when ``node`` (a default or annotation) contains Depends(<caller dep>)."""
+    if node is None:
+        return False
+    for sub in ast.walk(node):
+        if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name)
+                and sub.func.id == "Depends" and sub.args):
+            target = sub.args[0]
+            name = (target.id if isinstance(target, ast.Name)
+                    else target.attr if isinstance(target, ast.Attribute) else None)
+            if name in _CALLER_DEPS:
+                return True
+    return False
+
+
+def _caller_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    args = fn.args
+    positional = args.posonlyargs + args.args
+    defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
+    pairs = list(zip(positional, defaults)) + list(zip(args.kwonlyargs, args.kw_defaults))
+    return {a.arg for a, d in pairs
+            if _depends_on_caller(d) or _depends_on_caller(a.annotation)}
+
+
+def _caller_admin_reads(source: str) -> list[tuple[int, str]]:
+    hits = []
+    for fn in ast.walk(ast.parse(source)):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        callers = _caller_params(fn)
+        if not callers:
+            continue
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Attribute) and node.attr in _ADMIN_FLAGS
+                    and isinstance(node.value, ast.Name) and node.value.id in callers):
+                hits.append((node.lineno, f"{node.value.id}.{node.attr}"))
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                  and node.func.id == "getattr" and len(node.args) >= 2
+                  and isinstance(node.args[0], ast.Name) and node.args[0].id in callers
+                  and isinstance(node.args[1], ast.Constant)
+                  and node.args[1].value in _ADMIN_FLAGS):
+                hits.append((node.lineno, f"getattr({node.args[0].id}, {node.args[1].value!r})"))
+    return hits
+
+
+def test_guard_catches_any_parameter_name():
+    src = (
+        "async def a(who: Entity = Depends(get_current_entity)):\n"
+        "    return who.is_admin\n"
+        "async def b(x: Annotated[Entity, Depends(deps.get_optional_entity)]):\n"
+        "    return getattr(x, 'is_admin_viewer', False)\n"
+        "async def c(e: Entity = Depends(get_session_entity)):\n"
+        "    return has_admin_power(e)\n"
+        "async def d(target: Entity):\n"
+        "    return target.is_admin\n"
+    )
+    assert [h[1] for h in _caller_admin_reads(src)] == [
+        "who.is_admin", "getattr(x, 'is_admin_viewer')"]
 
 
 def test_no_direct_admin_flag_read_on_the_caller():
-    """Inline admin overrides must use has_admin_power (session only)."""
+    """Inline admin overrides must use has_admin_power (session only): no route reads
+    ``is_admin`` / ``is_admin_viewer`` off a parameter filled with the caller."""
     root = Path(__file__).resolve().parent.parent / "src"
     hits = []
-    for p in root.rglob("*.py"):
-        if p.name == "deps.py" and p.parent.name == "api":
-            continue
-        for n, line in enumerate(p.read_text().splitlines(), 1):
-            if _CALLER_ADMIN_READ.search(line):
-                hits.append(f"{p.relative_to(root)}:{n}: {line.strip()}")
+    for p in sorted(root.rglob("*.py")):
+        for line, what in _caller_admin_reads(p.read_text()):
+            hits.append(f"{p.relative_to(root)}:{line}: {what}")
     assert not hits, "use has_admin_power(...) instead:\n" + "\n".join(hits)

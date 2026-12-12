@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.deps import get_current_entity
+from src.api.deps import get_session_entity
 from src.api.rate_limit import rate_limit_auth, rate_limit_reads, rate_limit_writes
 from src.config import settings
 from src.database import get_db
@@ -113,6 +113,19 @@ def _get_sso_config(org: Organization) -> dict:
     """Extract SSO config from organization settings."""
     org_settings = org.settings or {}
     return org_settings.get("sso", {})
+
+
+# Write-only SSO fields: stored for the login flow, never sent back in a response.
+SSO_SECRET_FIELDS = ("client_secret", "idp_certificate")
+
+
+def redact_sso_config(sso_config: dict | None) -> dict:
+    """A copy of an SSO config safe to return: write-only fields become ``***``."""
+    safe = dict(sso_config) if isinstance(sso_config, dict) else {}
+    for field in SSO_SECRET_FIELDS:
+        if field in safe:
+            safe[field] = "***"
+    return safe
 
 
 def _require_sso_enabled() -> None:
@@ -272,7 +285,7 @@ async def oidc_callback(
 @router.get("/config/{org_id}")
 async def get_sso_config(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ) -> dict:
@@ -280,21 +293,14 @@ async def get_sso_config(
     _require_sso_enabled()
     org = await _get_org_or_404(db, org_id)
     await _check_org_admin(db, org_id, entity.id)
-    sso_config = _get_sso_config(org)
-    # Redact sensitive fields
-    safe_config = dict(sso_config)
-    if "client_secret" in safe_config:
-        safe_config["client_secret"] = "***"
-    if "idp_certificate" in safe_config:
-        safe_config["idp_certificate"] = "***"
-    return {"org_id": str(org_id), "sso": safe_config}
+    return {"org_id": str(org_id), "sso": redact_sso_config(_get_sso_config(org))}
 
 
 @router.put("/config/{org_id}")
 async def set_sso_config(
     org_id: uuid.UUID,
     body: SSOConfigUpdate,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ) -> dict:
@@ -330,4 +336,4 @@ async def set_sso_config(
     await db.flush()
     await db.refresh(org)
 
-    return {"org_id": str(org_id), "sso": sso_data}
+    return {"org_id": str(org_id), "sso": redact_sso_config(sso_data)}
