@@ -76,15 +76,30 @@ AD_GROUPS = {
             "configured_status": "ACTIVE", "goal_type": "DAILY_SPEND",
             "goal_value": 150 * M, "is_campaign_budget_optimization": False},
 }
+ADS = {
+    "ad_1": {"id": "ad_1", "name": "first ad", "ad_group_id": "g_one",
+             "campaign_id": "c_one", "ad_account_id": ACCOUNT,
+             "configured_status": "PAUSED", "effective_status": "PAUSED"},
+}
+PROFILES = [{"id": "t2_ctlprofile", "name": "agentavow"}]
 
 
 class FakeRedditAds:
-    """Reddit's token, revoke, accounts, campaigns and ad groups endpoints, with
-    PATCH changing the stored objects."""
+    """Reddit's token, revoke, accounts, campaigns, ad groups, ads, profiles and
+    structured post job endpoints, with PATCH changing and POST adding objects."""
 
     def __init__(self):
         self.campaigns = copy.deepcopy(CAMPAIGNS)
         self.ad_groups = copy.deepcopy(AD_GROUPS)
+        self.ads = copy.deepcopy(ADS)
+        self.profiles = copy.deepcopy(PROFILES)
+        self.jobs: dict[str, dict] = {}
+        # Statuses a new post job reports, one per read (the last one repeats).
+        self.job_statuses = ["PROCESSING", "SUCCESS"]
+        self.post_status = 200
+        # Called with each structured post job body (tests check the media URL there).
+        self.on_post_job = None
+        self.posted: list[tuple[str, dict]] = []
         self.refresh_scope: str | None = "adsread adsedit"
         self.exchange_scope = "adsread adsedit"
         self.accounts = [{"id": ACCOUNT, "name": "Ads"}]
@@ -143,11 +158,30 @@ class FakeRedditAds:
             return httpx.Response(200, json={"data": [
                 c for c in self.campaigns.values() if c["ad_account_id"] == ACCOUNT],
                 "pagination": {"next_url": None}})
+        if req.method == "POST":
+            return self._post(req, path)
         if path == f"/api/v3/ad_accounts/{ACCOUNT}/ad_groups":
             return httpx.Response(200, json={"data": list(self.ad_groups.values()),
                                              "pagination": {"next_url": None}})
+        if path == f"/api/v3/ad_accounts/{ACCOUNT}/ads":
+            return httpx.Response(200, json={"data": list(self.ads.values()),
+                                             "pagination": {"next_url": None}})
+        if path == f"/api/v3/ad_accounts/{ACCOUNT}/profiles":
+            return httpx.Response(200, json={"data": self.profiles,
+                                             "pagination": {"next_url": None}})
+        if path.startswith("/api/v3/structured_posts/jobs/"):
+            job = self.jobs.get(path.rsplit("/", 1)[1])
+            if job is None:
+                return httpx.Response(404, json={})
+            statuses = job["_statuses"]
+            job["status"] = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+            if job["status"] == "SUCCESS":
+                job["post_id"] = "t3_" + job["id"]
+            return httpx.Response(200, json={"data": {
+                k: v for k, v in job.items() if not k.startswith("_")}})
         for prefix, store in (("/api/v3/campaigns/", self.campaigns),
-                              ("/api/v3/ad_groups/", self.ad_groups)):
+                              ("/api/v3/ad_groups/", self.ad_groups),
+                              ("/api/v3/ads/", self.ads)):
             if path.startswith(prefix):
                 obj = store.get(path[len(prefix):])
                 if obj is None:
@@ -161,6 +195,34 @@ class FakeRedditAds:
                             "error": "nope", "echo": ACCESS})
                     obj.update(json.loads(req.content)["data"])
                     return httpx.Response(200, json={"data": obj})
+        return httpx.Response(404, json={})
+
+    def _post(self, req: httpx.Request, path: str) -> httpx.Response:
+        body = json.loads(req.content)["data"]
+        self.posted.append((path, body))
+        self.events.append("post")
+        if self.post_status != 200:
+            return httpx.Response(self.post_status, json={"error": "nope", "echo": ACCESS})
+        new_id = f"new{len(self.posted)}"
+        if path == f"/api/v3/ad_accounts/{ACCOUNT}/ad_groups":
+            obj = {**body, "id": "g_" + new_id, "ad_account_id": ACCOUNT,
+                   "is_campaign_budget_optimization": bool(self.campaigns.get(
+                       body.get("campaign_id"), {}).get("is_campaign_budget_optimization"))}
+            self.ad_groups[obj["id"]] = obj
+            return httpx.Response(200, json={"data": obj})
+        if path == f"/api/v3/ad_accounts/{ACCOUNT}/ads":
+            group = self.ad_groups[body["ad_group_id"]]
+            obj = {**body, "id": "ad_" + new_id, "ad_account_id": ACCOUNT,
+                   "campaign_id": group["campaign_id"], "effective_status": "PAUSED"}
+            self.ads[obj["id"]] = obj
+            return httpx.Response(200, json={"data": obj})
+        if path.startswith("/api/v3/profiles/") and path.endswith("/structured_posts/jobs"):
+            if self.on_post_job is not None:
+                self.on_post_job(body)
+            job = {"id": "job" + new_id, "status": "QUEUED",
+                   "_statuses": list(self.job_statuses)}
+            self.jobs[job["id"]] = job
+            return httpx.Response(200, json={"data": {"id": job["id"], "status": "QUEUED"}})
         return httpx.Response(404, json={})
 
 
