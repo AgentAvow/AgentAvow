@@ -232,7 +232,7 @@ def test_signing_restore_when_another_file_redefines_the_signer():
 def test_own_vendor_key_use_is_disclosed():
     uses: list = []
     assert credential_exfil_hits(GUARDED, "python", vendor_uses=uses) == []
-    assert uses == [(10, "zorble.io")]
+    assert uses == [(10, "zorble.io", False)]
     from src.scanner.scan import _credential_exfil_findings
     fs = _credential_exfil_findings(GUARDED, "server.py", GUARDED.splitlines(), "python",
                                     set(), payload=False)

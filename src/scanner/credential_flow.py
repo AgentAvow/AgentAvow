@@ -857,7 +857,7 @@ class _Analyzer:
         self.sign_ctx = _SignCtx(src, python)
         self.allow_sign_args = True
         # Own-vendor key uses excused (``_excused``): (offset, vendor) for disclosure.
-        self.vendor_uses: list[tuple[int, str]] = []
+        self.vendor_uses: list[tuple[int, str, bool]] = []
 
     # -- per-statement facts ------------------------------------------------
     def _source_kind_in(self, text: str, scope: tuple[int, ...]) -> str | None:
@@ -1231,10 +1231,14 @@ class _Analyzer:
             ok = bool(keys) and all(
                 any(host_is_own_vendor(h, k) for k in keys) for h in hosts)
             if ok and pos is not None:
-                # Disclosed, not silent: the caller adds a capability note.
+                # Disclosed, not silent: the caller adds a capability note. A match
+                # that rests only on the 3-character own-name form is reported high
+                # (Review) instead (``short``), never lower.
                 k = next(k for k in keys if any(host_is_own_vendor(h, k) for h in hosts))
                 vendor = VENDOR_KEYS[k][0] if k in VENDOR_KEYS else registrable_domain(hosts[0])
-                self.vendor_uses.append((pos, vendor))
+                short = not all(any(host_is_own_vendor(h, k2, allow_short=False)
+                                    for k2 in keys) for h in hosts)
+                self.vendor_uses.append((pos, vendor, short))
             return ok
         return auth_only
 
@@ -1323,8 +1327,9 @@ def credential_exfil_hits(content: str, lang: str | None, *, lf=None,
     library class / method names that excuse relied on). The caller reports those low
     and the tree pass restores them when another file of the package defines or
     reassigns one of ``names``. ``vendor_uses`` (optional out-list) receives ``(line,
-    vendor)`` for each extracted .env key excused as its own vendor's authentication,
-    for a disclosure note."""
+    vendor, short)`` for each extracted .env key excused as its own vendor's
+    authentication, for a disclosure note; ``short`` when only the 3-character
+    own-name form matched (the caller reports that high)."""
     if lang not in ("python", "javascript", "typescript"):
         return []
     python = lang == "python"
@@ -1362,11 +1367,11 @@ def credential_exfil_hits(content: str, lang: str | None, *, lf=None,
     an, out = first
     if vendor_uses is not None:
         seen_v: set[int] = set()
-        for pos, vendor in an.vendor_uses:
+        for pos, vendor, short in an.vendor_uses:
             line = content.count("\n", 0, pos) + 1
             if line not in seen_v:
                 seen_v.add(line)
-                vendor_uses.append((line, vendor))
+                vendor_uses.append((line, vendor, short))
     if relaxed is not None and an.sign_ctx.relied:
         strict = analyze(False)
         have = {ln for ln, _k in out}
