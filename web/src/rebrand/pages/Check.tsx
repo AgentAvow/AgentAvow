@@ -28,6 +28,7 @@ import { Reveal, RevealStagger, CountUp } from '../components/motion'
 import { useRotatingPlaceholder } from '../lib/hooks'
 import { summarize } from '../lib/summarize'
 import { oneTimeScanFor } from '../lib/oneTimeScan'
+import { isDefinitiveMiss } from '../lib/noAnswerSeo'
 import { here, loginHref } from '../lib/returnTo'
 import { EmailWatch } from '../components/EmailWatch'
 import { CapabilitiesPanel, AdvisoriesPanel, McpToolList, PackageFacts, VerifyPanel, McpWhatItCanDo, McpNotes, hasToolList, packageBadgeUrl } from '../components/ScanEvidence'
@@ -937,10 +938,30 @@ const BITS = [
   { c: '1', l: '24%', d: 2.7 }, { c: '0', l: '48%', d: 1.65 }, { c: '1', l: '72%', d: 2.25 },
 ]
 
-/** Fun scanning loader — a barcode reader sweeping up & down over binary rain. */
-function ScanningLoader({ owner, repo }: { owner: string; repo: string }) {
-  const reduce = useReducedMotion()
+/** Where a tool page lives and what it is called, for its head tags before the answer is
+ * on screen. `path` is the canonical (never a `?version=` pin). `pinned` marks a page
+ * pinned to one package version, which the server page always serves noindex (its
+ * canonical is the unversioned page, whose answer may differ). */
+type PageSeo = { name: string; path: string; pinned?: boolean }
+
+/** Head tags for a tool page with no answer on screen yet: the scan is loading, still
+ * running, or the fetch failed without the API saying "no answer for this" (a network
+ * error, or a rendering crawler whose /api fetch robots.txt blocks). Never noindex for
+ * the loading state itself: the same URL has a server-rendered answer for crawlers
+ * (src/api/tool_pages_router.py), and a crawler that snapshots this state would apply
+ * the noindex to that page. The one noindex is a version-pinned package page, matching
+ * the server. The title is the server page's own title for a tool with no answer yet
+ * ("Is X safe?"), never the home title. */
+function PendingSeo({ name, path, pinned = false }: PageSeo) {
+  return <SEOHead title={`Is ${name} safe?`} description={`Is ${name} safe to connect? AgentAvow's answer: Safe to connect, Review before you connect, or Do not connect, with a signed trust score and an adoption score.`} path={path} noindex={pinned} />
+}
+
+/** Fun scanning loader — a barcode reader sweeping up & down over binary rain. `seo` is
+ * the tool page it loads; null only for a page that is never an answer of its own (a
+ * wallet lookup that redirects to its repo), which stays noindex. */
+function ScanningLoader({ owner, repo, seo }: { owner: string; repo: string; seo: PageSeo | null }) {
   const { pathname } = useLocation()
+  const reduce = useReducedMotion()
   const phases = [
     'Cloning the repository…',
     'Sweeping for exposed secrets & API keys…',
@@ -958,8 +979,11 @@ function ScanningLoader({ owner, repo }: { owner: string; repo: string }) {
   }, [reduce, phases.length])
   return (
     <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
-      {/* A crawler that stops here must not index the loader under the home title. */}
-      <SEOHead title={`Checking ${owner}/${repo}`} description={`AgentAvow is checking ${owner}/${repo}.`} path={pathname} noindex />
+      {/* A crawler that snapshots the loader sees the tool page's own title, not the home
+          title, and no noindex (Search Console flagged a sitemap tool page, 12-11). */}
+      {seo
+        ? <PendingSeo {...seo} />
+        : <SEOHead title={`Checking ${owner}/${repo}`} description={`AgentAvow is checking ${owner}/${repo}.`} path={pathname} noindex />}
       {/* scan window — borderless, blends into the background */}
       <div className="relative w-[220px] h-[132px] mx-auto overflow-hidden">
         {/* floating binary rain */}
@@ -1629,7 +1653,7 @@ function Erc8004Result({ chain, agentId }: { chain: string; agentId: string }) {
   const chainLabel = ERC8004_CHAINS[chain] || chain
   const path = `/check/erc8004/${chain}/${agentId}`
   if (!ERC8004_CHAINS[chain]) return <Erc8004CouldntCheck chain={chain} agentId={agentId} detail="Supported chains: ethereum, base, bnb." />
-  if (isLoading) return <ScanningLoader owner={`ERC-8004 agent on ${chainLabel}`} repo={`#${agentId}`} />
+  if (isLoading) return <ScanningLoader owner={`ERC-8004 agent on ${chainLabel}`} repo={`#${agentId}`} seo={{ name: `ERC-8004 agent #${agentId}`, path }} />
   if (isError || !data) return <Erc8004CouldntCheck chain={chain} agentId={agentId} detail={errorDetail(error)} />
   const a = data.agent
   const h = data.headline
@@ -1769,7 +1793,7 @@ function WalletResult({ addr }: { addr: string }) {
   useEffect(() => {
     if (data?.repo) navigate(rp(`/rebrand/check/${data.repo}`), { replace: true })
   }, [data, navigate])
-  if (isLoading || data?.repo) return <ScanningLoader owner="wallet" repo={addr} />
+  if (isLoading || data?.repo) return <ScanningLoader owner="wallet" repo={addr} seo={null} />
   const why = isError ? 'We couldn\u2019t look that address up right now. Try again shortly.'
     : !data?.found ? 'No agent on AgentAvow is bound to this address yet.'
     : 'An agent is bound to this address, but it has no linked GitHub repo to check yet.'
@@ -1845,14 +1869,17 @@ function SkillResult({ owner, repo, skill }: { owner: string; repo: string; skil
   const adoptionData = useSurfaceAdoption('openclaw', owner, repo, !!scan)
   const driftPath = `/public/drift/pkg/skill/${owner}/${repo}${skill ? `/${encPath(skill)}` : ''}`
   useResultView(!!scan)
-  if (isLoading) return <ScanningLoader owner="skill" repo={`${owner}/${repo}${skill ? `/${skill}` : ''}`} />
-  if (isError && error instanceof ScanStillCheckingError) return <StillChecking what={`${owner}/${repo}${skill ? `/${skill}` : ''}`} />
+  const skillSeo = { name: `the ${skill ? `${skill.split('/').pop()} skill (${owner}/${repo})` : `${owner}/${repo} skill`}`, path: `/check/skill/${owner}/${repo}${skill ? `/${skill}` : ''}` }
+  if (isLoading) return <ScanningLoader owner="skill" repo={`${owner}/${repo}${skill ? `/${skill}` : ''}`} seo={skillSeo} />
+  if (isError && error instanceof ScanStillCheckingError) return <StillChecking what={`${owner}/${repo}${skill ? `/${skill}` : ''}`} seo={skillSeo} />
   if (isError || !scan) {
     // A deleted or private repo is not "missing a SKILL.md": say it is unavailable.
     const gone = /repository not found|unreadable/i.test(errorDetail(error))
     return (
       <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
-        <SEOHead title={gone ? 'Repository unavailable' : 'Not a recognizable Agent Skill'} description={`AgentAvow has no answer for ${owner}/${repo}.`} path={`/check/skill/${owner}/${repo}${skill ? `/${skill}` : ''}`} noindex />
+        {isDefinitiveMiss(error)
+          ? <SEOHead title={gone ? 'Repository unavailable' : 'Not a recognizable Agent Skill'} description={`AgentAvow has no answer for ${owner}/${repo}.`} path={skillSeo.path} noindex />
+          : <PendingSeo {...skillSeo} />}
         <h1 className="text-2xl font-extrabold tracking-tight">{gone ? 'Repository unavailable' : 'Not a recognizable Agent Skill'}</h1>
         {gone ? (
           <p className="mt-3 text-text-muted text-[14px]">GitHub has no readable repository at <span className="font-mono">{owner}/{repo}</span>. It may have been deleted, renamed or made private, so there is nothing to check.</p>
@@ -2039,7 +2066,7 @@ function errorDetail(err: unknown): string {
 /** The couldn't-check state for a live MCP server we could not read (a sign-in wall, no
  * handshake). There is no signed result, so there is no answer or score to show: the
  * page says what we couldn't read and what to check instead. */
-function McpCouldntCheck({ endpoint, detail }: { endpoint: string; detail: string }) {
+function McpCouldntCheck({ endpoint, detail, definitive }: { endpoint: string; detail: string; definitive: boolean }) {
   const signIn = /sign-in|oauth|401|403|credential/i.test(detail)
   const host = mcpHostLabel(endpoint)
   const rows = [
@@ -2051,7 +2078,11 @@ function McpCouldntCheck({ endpoint, detail }: { endpoint: string; detail: strin
   ]
   return (
     <div className="max-w-[860px] mx-auto px-6 py-14" data-result-kind="mcp" data-state="couldnt-check">
-      <SEOHead title={`Is ${host} safe to connect? We couldn't check it`} description={`AgentAvow couldn't read the tools served at ${host}.`} path={`/check/mcp?endpoint=${encodeURIComponent(endpoint)}`} noindex />
+      {/* noindex only when the API said it couldn't read the server; a failed fetch
+          (network, or robots.txt blocking /api for a rendering crawler) is no answer. */}
+      {definitive
+        ? <SEOHead title={`Is ${host} safe to connect? We couldn't check it`} description={`AgentAvow couldn't read the tools served at ${host}.`} path={`/check/mcp?endpoint=${encodeURIComponent(endpoint)}`} noindex />
+        : <PendingSeo name={host} path={`/check/mcp?endpoint=${encodeURIComponent(endpoint)}`} />}
       <ResultTitle eyebrow={['MCP server', host, signIn ? 'sign-in required' : 'not reachable']} checked="just now" name={host} />
       <Reveal>
         <div className="mt-6 glass rounded-2xl border border-warning/40 px-6 py-6" data-testid="answer-card">
@@ -2091,9 +2122,10 @@ function McpResult({ endpoint }: { endpoint: string }) {
   const adoptionData = useSurfaceAdoption('mcp', 'mcp', endpoint, !!scan)
   const driftPath = `/public/drift/mcp?endpoint=${encodeURIComponent(endpoint)}`
   useResultView(!!scan)
-  if (isLoading) return <ScanningLoader owner="MCP server" repo={endpoint} />
-  if (isError && error instanceof ScanStillCheckingError) return <StillChecking what={mcpHostLabel(endpoint)} />
-  if (isError || !scan) return <McpCouldntCheck endpoint={endpoint} detail={errorDetail(error)} />
+  const mcpSeo = { name: mcpHostLabel(endpoint), path: `/check/mcp?endpoint=${encodeURIComponent(endpoint)}` }
+  if (isLoading) return <ScanningLoader owner="MCP server" repo={endpoint} seo={mcpSeo} />
+  if (isError && error instanceof ScanStillCheckingError) return <StillChecking what={mcpHostLabel(endpoint)} seo={mcpSeo} />
+  if (isError || !scan) return <McpCouldntCheck endpoint={endpoint} detail={errorDetail(error)} definitive={isDefinitiveMiss(error)} />
   const t = getTrustTier(scan.trust_score)
   const f = scan.findings
   const verdict = scanVerdict(scan)
@@ -2247,7 +2279,7 @@ function A2aResult({ card }: { card: string }) {
   })
   const recheck = useRecheck(key, () => fetchA2aScan(card, true))
   useResultView(!!scan)
-  if (isLoading) return <ScanningLoader owner="A2A agent" repo={card} />
+  if (isLoading) return <ScanningLoader owner="A2A agent" repo={card} seo={{ name: mcpHostLabel(card), path: `/check/a2a?card=${encodeURIComponent(card)}` }} />
   if (isError || !scan) return <A2aCouldntCheck card={card} detail={errorDetail(error)} />
   const t = getTrustTier(scan.trust_score)
   const sd = ((scan as { surface_detail?: A2aSurface }).surface_detail || {}) as A2aSurface
@@ -2363,11 +2395,10 @@ function VersionPicker({ scanned, pinned }: { scanned?: string | null; pinned?: 
 
 /** A first scan still running after the page's polling window: honest wording, not an
  * error (the scan keeps going server-side and the next load gets the cached answer). */
-function StillChecking({ what }: { what: string }) {
-  const { pathname } = useLocation()
+function StillChecking({ what, seo }: { what: string; seo: PageSeo }) {
   return (
     <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
-      <SEOHead title={`Still checking ${what}`} description={`AgentAvow is still checking ${what}.`} path={pathname} noindex />
+      <PendingSeo {...seo} />
       <h1 className="text-2xl font-extrabold tracking-tight">Still checking {what}</h1>
       <p className="mt-3 text-text-muted text-[14px]">This is the first check and it&apos;s taking a while. It keeps running on our side: reload this page in a minute for the answer.</p>
       <Link to={rp('/rebrand/check')} className="mt-6 inline-block text-primary-light hover:text-primary font-semibold">← Scan something else</Link>
@@ -2391,12 +2422,17 @@ function PackageResult({ surface, name, version }: { surface: string; name: stri
   const driftPath = `/public/drift/pkg/${surface}/${encPath(name)}`
   useResultView(!!scan)
   const versionQs = version ? `?version=${encodeURIComponent(version)}` : ''
-  if (isLoading) return <ScanningLoader owner={surface} repo={name} />
-  if (isError && error instanceof ScanStillCheckingError) return <StillChecking what={`${surface}:${name}`} />
+  // Unversioned canonical, encoded like every other package link; a pinned version is
+  // noindex, as the server page for it is.
+  const pkgSeo = { name: `${name} (${surface})`, path: `/check/pkg/${surface}/${encPath(name)}`, pinned: !!version }
+  if (isLoading) return <ScanningLoader owner={surface} repo={name} seo={pkgSeo} />
+  if (isError && error instanceof ScanStillCheckingError) return <StillChecking what={`${surface}:${name}`} seo={pkgSeo} />
   if (isError || !scan) {
     return (
       <div className="max-w-[560px] mx-auto px-6 py-24 text-center">
-        <SEOHead title={`Couldn't scan ${surface}:${name}`} description={`AgentAvow has no answer for ${surface}:${name} yet.`} path={`/check/pkg/${surface}/${encPath(name)}`} noindex />
+        {isDefinitiveMiss(error)
+          ? <SEOHead title={`Couldn't scan ${surface}:${name}`} description={`AgentAvow has no answer for ${surface}:${name} yet.`} path={pkgSeo.path} noindex />
+          : <PendingSeo {...pkgSeo} />}
         <h1 className="text-2xl font-extrabold tracking-tight">Couldn&apos;t scan {surface}:{name}</h1>
         <p className="mt-3 text-text-muted text-[14px]">We couldn&apos;t fetch that from the {surface} registry — check the name{surface === 'npm' ? ' (scoped packages look like @scope/name)' : ''}{version ? ` and the version (${version})` : ''} and try again.</p>
         <Link to={rp('/rebrand/check')} className="mt-6 inline-block text-primary-light hover:text-primary font-semibold">← Scan something else</Link>
@@ -2656,17 +2692,22 @@ function Result({ owner, repo, privateResult }: {
   // Private results are not reported.
   useResultView(!!scan && !isPrivate)
 
-  if (!oneTimePrivate && isLoading) return <>{pendingLine}<ScanningLoader owner={owner} repo={repo} /></>
+  const repoSeo = { name: `${owner}/${repo}`, path: `/check/${owner}/${repo}` }
+  if (!oneTimePrivate && isLoading) return <>{pendingLine}<ScanningLoader owner={owner} repo={repo} seo={repoSeo} /></>
   // Public scan came back empty — we may still be checking the owner's private report.
-  if (publicMissing && !!user && prLoading) return <ScanningLoader owner={owner} repo={repo} />
+  if (publicMissing && !!user && prLoading) return <ScanningLoader owner={owner} repo={repo} seo={repoSeo} />
 
-  if (!scan && fetchError instanceof ScanStillCheckingError) return <>{pendingLine}<StillChecking what={`${owner}/${repo}`} /></>
+  if (!scan && fetchError instanceof ScanStillCheckingError) return <>{pendingLine}<StillChecking what={`${owner}/${repo}`} seo={repoSeo} /></>
   if (!scan) {
     return (
       <>{pendingLine}
       <div className="max-w-[620px] mx-auto px-6 py-24 text-center">
-        {/* Failed or blocked fetch: never index this under the home title (SEO audit 12-04). */}
-        <SEOHead title={`Couldn't scan ${owner}/${repo}`} description={`AgentAvow has no answer for ${owner}/${repo} yet.`} path={`/check/${owner}/${repo}`} noindex />
+        {/* noindex only when the API answered "no answer for this repo" (SEO audit 12-04).
+            A failed or robots-blocked fetch keeps the tool page's own title and no
+            noindex: crawlers get this URL's answer server-rendered (Search Console, 12-11). */}
+        {isDefinitiveMiss(fetchError)
+          ? <SEOHead title={`Couldn't scan ${owner}/${repo}`} description={`AgentAvow has no answer for ${owner}/${repo} yet.`} path={repoSeo.path} noindex />
+          : <PendingSeo {...repoSeo} />}
         <div className="glass rounded-2xl p-8">
           <h2 className="text-xl font-semibold">Couldn't scan {owner}/{repo}</h2>
           <p className="mt-2 text-text-muted text-[14px]">The scanner didn't return a result. <strong className="text-text">If this is a private repo</strong>, its report isn't public — re-scan it privately with a read-only token to see it. Otherwise the scan service may be busy; try again in a moment.</p>
