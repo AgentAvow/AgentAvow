@@ -21,7 +21,7 @@ router = APIRouter(prefix="/legal", tags=["legal"])
 
 _PRIVACY_CLAUSES: list[tuple[str, str]] = [
     ('1. Overview',
-     'Effective December 10, 2026. AgentAvow checks whether a software tool is '
+     'Effective December 11, 2026. AgentAvow checks whether a software tool is '
      'safe for an AI agent to connect to: a GitHub repository, a published '
      'package, a live MCP server, an agent skill, or an A2A agent card. This policy explains what we receive when '
      'you use agentavow.com, our public API, or our connector for AI '
@@ -210,20 +210,46 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      'content blocker; or turn off activity from ad partners in your Meta <a '
      'href="https://www.facebook.com/adpreferences/">ad preferences</a>. '
      'Clearing your cookies for agentavow.com removes '
-     '<code>_fbp</code>.</li><li><strong>Error reports</strong> are sent to our '
+     '<code>_fbp</code>.</li><li><strong>Reddit and Google ad tags, on public pages:</strong> our '
+     'public pages (such as the home page, /check before a result, '
+     '/claude-code, /codex, /chatgpt, the FAQ and the research pages) load '
+     'the Reddit Pixel (from Reddit, Inc.) and the Google Ads tag (from '
+     'Google), so we can measure our ads on Reddit and Google and show our '
+     'ads again to people who visited. They record the public pages you visit '
+     'and three actions: running a check, copying an install command and '
+     'clicking Add to ChatGPT. With them, Reddit and Google receive the page '
+     'address, the page you came from, your IP address and browser details, '
+     'and their own cookies, and they may set cookies on agentavow.com (such '
+     'as <code>_rdt_uuid</code> and <code>_gcl_au</code>). They never get '
+     'your email address, your account, what you type into a check or any '
+     "check result: they don't run on check result pages or on the sign-in, "
+     'account, settings or admin pages, we send them no contact details (no '
+     'advanced matching or enhanced conversions), and we send them nothing '
+     'from our servers. Reddit and Google use this data under their own '
+     'privacy policies (<a '
+     'href="https://www.reddit.com/policies/privacy-policy">Reddit</a>, <a '
+     'href="https://policies.google.com/privacy">Google</a>). <strong>To opt '
+     'out:</strong> turn on Global Privacy Control or Do Not Track in your '
+     'browser and neither tag is loaded; or block redditstatic.com and '
+     'googletagmanager.com; or change your ad settings at Reddit and '
+     'Google.</li>'
+     '<li><strong>Error reports</strong> are sent to our '
      'error-tracking provider (Sentry) to fix bugs.</li></ul>'),
     ('6. How we use data',
      'To run the checks and features you request, send the alerts you subscribe '
      'to, secure the service against abuse, and understand aggregate usage, '
      'including which pages and campaigns bring people to the site. We do not '
      'sell personal data or use it to train AI models. We do not use it for '
-     'advertising, except that the Meta Pixel on /claude-code (section 5) tells '
-     'Meta about visits to that page so we can measure our ads.'),
+     'advertising, except that the Meta Pixel on /claude-code and the Reddit and '
+     'Google ad tags on our public pages (section 5) tell those companies about '
+     'visits and the actions listed there, so we can measure our ads and show them '
+     'again to visitors.'),
     ('7. Sharing',
      'We share data only with service providers that run parts of the service '
      'for us (Amazon Web Services for hosting, Resend for email '
      'delivery, Sentry for error tracking, Cloudflare for website analytics, '
-     'Meta Platforms for measuring our ads on /claude-code only (section 5), '
+     'Meta Platforms for measuring our ads on /claude-code only, Reddit and Google '
+     'for measuring our ads on our public pages (section 5), '
      'and Google or GitHub only if you choose to sign in with them), and when the law requires '
      "it. When we check a tool, we contact that tool's public source (GitHub, a "
      'package registry, or the MCP server you named).'),

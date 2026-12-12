@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AtmosphericBackground } from '../components/AtmosphericBackground'
 import { useAuth } from '../hooks/useAuth'
 import api from '../lib/api'
+import { adPixelsOnRoute } from '../lib/adPixels'
 import { currentPath, trackEvent, trackLandingView } from '../lib/analytics'
 import { BellRow, type Notif } from './components/NotificationBits'
 import { RELEVANT_KIND_PARAM } from './lib/notifKinds'
@@ -367,6 +368,8 @@ export default function RebrandLayout() {
   useEffect(() => {
     trackLandingView()
     trackEvent('guest_page_view', currentPath())
+    // Reddit and Google ad tags: public pages only, never under GPC or DNT (lib/adPixels.ts).
+    adPixelsOnRoute(pathname)
   }, [pathname])
 
   // Rebrand-only favicon swap — restored on unmount so the live site (which shares

@@ -1,3 +1,4 @@
+import { trackAdConversion } from './adPixels'
 import api from './api'
 
 const SESSION_KEY = 'ag_session_id'
@@ -156,6 +157,7 @@ export function trackLandingView(): void {
  * `placement` tags a check box that isn't the page's only one (the /claude-code hero). */
 export function trackCheckSubmit(placement?: CtaPlacement): void {
   trackEvent('check_submit', currentPath(), undefined, placement ? { placement } : undefined)
+  trackAdConversion('check_run')
 }
 
 /** A check result is on screen. Sends no verdict or score. */
@@ -172,6 +174,9 @@ export type CtaPlacement = 'answer_offer' | 'next_steps' | 'claude_code_hero' | 
 
 export function trackCta(destination: CtaDestination, placement?: CtaPlacement): void {
   trackEvent('cta_click', currentPath(), destination, placement ? { placement } : undefined)
+  // The same two actions count as ad conversions (lib/adPixels.ts; public pages only).
+  if (destination === 'copy_plugin_cmd') trackAdConversion('install_copy')
+  else if (destination === 'add_chatgpt') trackAdConversion('add_chatgpt')
 }
 
 export function trackBadgeCopied(format: BadgeFormat): void {
