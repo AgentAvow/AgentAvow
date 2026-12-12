@@ -249,7 +249,7 @@ _VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
 # holds it equal to .claude-plugin/marketplace.json: bump it with the plugin. The answer
 # reaches people only once the backend is deployed, which follows the merge that
 # releases the plugin, so it never names a version the marketplace does not have yet.
-PLUGIN_LATEST_VERSION = "0.1.66"
+PLUGIN_LATEST_VERSION = "0.1.68"
 
 
 def latest_plugin_version() -> str:

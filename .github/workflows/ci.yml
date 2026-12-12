@@ -228,6 +228,41 @@ jobs:
           PYTHON: python
         run: npm ci --omit=optional && npm test
 
+  mcp-server-package:
+    name: Stdio MCP server package (sdk/mcp-server, MIT)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The package says >=3.9, but ubuntu-latest has no 3.9 build any more.
+        python-version: ["3.10", "3.12"]
+    defaults:
+      run:
+        working-directory: sdk/mcp-server
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the package (no server code)
+        run: pip install -e ".[dev]" build
+
+      - name: Tests (mock HTTP, no network)
+        run: pytest -q -p no:cacheprovider tests
+
+      - name: Build the wheel and check it runs
+        run: |
+          python -m build
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          "$RUNNER_TEMP/wheel-venv/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+            | "$RUNNER_TEMP/wheel-venv/bin/agentavow-trust" | grep -q '"scan_mcp_server"'
+
   python-gates:
     name: Python gates package (sdk/python-gates, MIT)
     runs-on: ubuntu-latest
