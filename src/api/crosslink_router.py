@@ -15,7 +15,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.deps import get_current_entity, require_not_frozen, require_not_quarantined
+from src.api.deps import (
+    get_current_entity,
+    has_admin_power,
+    require_not_frozen,
+    require_not_quarantined,
+)
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.audit import log_action
 from src.database import get_db
@@ -355,7 +360,7 @@ async def delete_crosslink(
         )
 
     # Authorization: creator or admin only
-    if link.created_by != current_entity.id and not current_entity.is_admin:
+    if link.created_by != current_entity.id and not has_admin_power(current_entity):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the creator or an admin can delete this cross-link",

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.agent_service import register_agent_direct
 from src.api.bot_templates import BOT_TEMPLATES, TEMPLATES_BY_KEY
-from src.api.deps import get_current_entity, get_optional_entity
+from src.api.deps import get_current_entity, get_optional_entity, has_admin_power
 from src.api.rate_limit import rate_limit_auth, rate_limit_reads, rate_limit_writes
 from src.api.schemas import AgentResponse
 from src.content_filter import check_content, sanitize_html, sanitize_text
@@ -1434,7 +1434,7 @@ async def trigger_security_scan(
     # Only operator or admin can trigger re-scan
     is_operator = agent.operator_id is not None and agent.operator_id == current_entity.id
     is_own = agent.id == current_entity.id
-    is_admin = current_entity.is_admin
+    is_admin = has_admin_power(current_entity)
     if not (is_operator or is_own or is_admin):
         raise HTTPException(403, "Only the bot's operator or an admin can trigger a re-scan")
 

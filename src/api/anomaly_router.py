@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.deps import get_current_entity, require_admin
+from src.api.deps import get_current_entity, has_admin_power, require_admin
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.database import get_db
 from src.models import AnomalyAlert, Entity
@@ -79,7 +79,7 @@ async def list_anomalies(
     """
     query = select(AnomalyAlert)
 
-    if not current_entity.is_admin:
+    if not has_admin_power(current_entity):
         query = query.where(AnomalyAlert.entity_id == current_entity.id)
 
     query = (
@@ -109,7 +109,7 @@ async def get_entity_anomalies(
 
     Admin users can view any entity. Regular users can only view their own.
     """
-    if not current_entity.is_admin and current_entity.id != entity_id:
+    if not has_admin_power(current_entity) and current_entity.id != entity_id:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Verify entity exists

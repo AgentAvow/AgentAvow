@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from src.api.deps import get_current_entity
+from src.api.deps import OrgCaller, get_current_entity, get_org_caller
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.audit import log_action
 from src.database import get_db
@@ -95,6 +95,19 @@ async def _check_org_role(
     return membership
 
 
+async def _check_org_read(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    caller: OrgCaller,
+    required_roles: list[OrgRole] | None = None,
+) -> None:
+    """A read endpoint's access check. The org's own API key may read (get_org_caller
+    already matched it to ``org_id``); a person needs membership with the role."""
+    if caller.is_org_key:
+        return
+    await _check_org_role(db, org_id, caller.entity.id, required_roles)
+
+
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
 
 
@@ -150,7 +163,7 @@ async def create_organization(
 @router.get("/{org_id}")
 async def get_organization(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ) -> dict:
@@ -304,7 +317,7 @@ async def remove_member(
 @router.get("/{org_id}/members")
 async def list_members(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
     limit: int = Query(50, ge=1, le=200),
@@ -314,7 +327,7 @@ async def list_members(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id)
+    await _check_org_read(db, org_id, caller)
     base = (
         select(OrganizationMembership, Entity)
         .join(Entity, OrganizationMembership.entity_id == Entity.id)
@@ -346,7 +359,7 @@ async def list_members(
 @router.get("/{org_id}/fleet")
 async def fleet_dashboard(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ) -> dict:
@@ -354,7 +367,7 @@ async def fleet_dashboard(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id)
+    await _check_org_read(db, org_id, caller)
     from src.enterprise.fleet import get_fleet_dashboard
     return await get_fleet_dashboard(db, org_id)
 
@@ -387,7 +400,7 @@ async def fleet_bulk_action(
 @router.get("/{org_id}/compliance")
 async def compliance_report(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ) -> dict:
@@ -395,7 +408,7 @@ async def compliance_report(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    await _check_org_read(db, org_id, caller, [OrgRole.OWNER, OrgRole.ADMIN])
     from src.enterprise.compliance import generate_compliance_report
     return await generate_compliance_report(db, org_id)
 
@@ -404,7 +417,7 @@ async def compliance_report(
 @router.get("/{org_id}/stats")
 async def org_stats(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ) -> dict:
@@ -412,7 +425,7 @@ async def org_stats(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id)
+    await _check_org_read(db, org_id, caller)
     # Single subquery for member IDs — reused in all aggregations
     member_sub = (
         select(OrganizationMembership.entity_id)
@@ -458,7 +471,7 @@ async def export_org_audit_logs(
     format: str = Query("json", pattern="^(json|csv)$"),
     days: int = Query(30, ge=1, le=365),
     action_filter: str | None = Query(None),
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ):
@@ -466,7 +479,7 @@ async def export_org_audit_logs(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    await _check_org_read(db, org_id, caller, [OrgRole.OWNER, OrgRole.ADMIN])
 
     from src.enterprise.audit_export import export_audit_logs as do_export
 
@@ -486,7 +499,7 @@ async def export_org_audit_logs(
 async def get_usage(
     org_id: uuid.UUID,
     days: int = Query(30, ge=1, le=365),
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ):
@@ -494,7 +507,7 @@ async def get_usage(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    await _check_org_read(db, org_id, caller, [OrgRole.OWNER, OrgRole.ADMIN])
 
     from src.enterprise.usage_metering import get_usage_stats
 
@@ -517,7 +530,12 @@ async def create_org_api_key(
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ):
-    """Create an org-scoped API key (owner/admin only)."""
+    """Create an org-scoped API key (owner/admin only).
+
+    The key acts as the organization, read-only: send it as ``X-API-Key`` to the GET
+    endpoints under /organizations/{org_id}. Every other endpoint refuses it (403).
+    ``entity_id`` records who created it; the key never acts as that account.
+    """
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
