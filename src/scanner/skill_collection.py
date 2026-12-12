@@ -29,6 +29,13 @@ _SKELETON = re.compile(r"(?:^|/)(template|example|sample|demo|starter|_?tests?)s
 _SKILL_ARG = re.compile(r"^[\w.\-/]+$")
 
 
+def is_skill_md(path: str) -> bool:
+    """A file named ``SKILL.md`` (any case), the only name that makes a folder a skill.
+    ``writing-a-skill.md`` is a document, so a repo holding it and one SKILL.md is one
+    skill, not a collection (review, 2026-12-11; the repo and skill: routes agree)."""
+    return str(path).rsplit("/", 1)[-1].lower() == "skill.md"
+
+
 def skill_dir(skill_md_path: str) -> str:
     """The directory a SKILL.md lives in (``""`` for a root SKILL.md)."""
     return skill_md_path.rsplit("/", 1)[0] if "/" in skill_md_path else ""

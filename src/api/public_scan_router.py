@@ -4830,6 +4830,19 @@ async def _surface_adoption_axes(surface: str, owner: str, repo: str):
     axes: list = []
     headline: dict | None = None
 
+    # No valid package name, nothing to count: an empty or path-shaped name (".", "/",
+    # "?", "a/..") reaches the registry's bare endpoint (npm's downloads/range/last-year/
+    # is every package on npm, 340 billion downloads a week), never one package's.
+    if s in ("npm", "pypi", "crates", "docker", "huggingface"):
+        from src.scanner.adoption_sources import valid_package_name
+        name = (repo or "").strip()
+        if s == "huggingface" and "/" not in name:
+            name = f"{owner.strip()}/{name}"
+        elif s == "docker" and "/" not in name:
+            name = f"library/{name}"
+        if not valid_package_name(s, name):
+            return axes, headline
+
     if s in ("npm", "pypi"):
         pkg = repo.strip()
         dl = await (fetch_npm_downloads(pkg) if s == "npm" else fetch_pypi_downloads(pkg))
