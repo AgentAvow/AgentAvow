@@ -1,17 +1,16 @@
 """The email change kept across a re-auth (web/src/rebrand/lib/pendingEmailChange.ts):
 sent again on the way back only for the account that asked (its id), and only within 15
-minutes. Runs the TypeScript itself (node type stripping, Node 22.6+). Locally it
-skips without such a node; in CI (CI=true, set by GitHub Actions) it fails instead,
-so it can't quietly stop running. File-only: run with --noconftest."""
+minutes. Runs the TypeScript itself (node type stripping, Node 22.6+; skips locally
+without it, fails in CI: tests/_node_ts.py). File-only: run with --noconftest."""
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests._node_ts import lacks_type_stripping, no_node, require_node
 
 ROOT = Path(__file__).resolve().parent.parent
 TS = ROOT / "web" / "src" / "rebrand" / "lib" / "pendingEmailChange.ts"
@@ -20,16 +19,8 @@ NOW = 1_800_000_000_000
 AS = "6f1c2d3e-0000-4000-8000-000000000001"
 
 
-def _no_node(why: str) -> None:
-    """Skip locally; fail in CI, where ci.yml sets up Node 22 for this."""
-    if os.environ.get("CI", "").lower() == "true":
-        pytest.fail(f"{why}: CI must run this test (ci.yml sets up Node 22)")
-    pytest.skip(why)
-
-
 def _run(cases: list) -> list:
-    if shutil.which("node") is None:
-        _no_node("node not installed")
+    require_node()
     script = (
         "const m = await import(process.argv[1]);"
         "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{"
@@ -41,9 +32,8 @@ def _run(cases: list) -> list:
         ["node", "--no-warnings", "--experimental-strip-types", "--input-type=module",
          "-e", script, str(TS)],
         input=json.dumps(cases), capture_output=True, text=True, timeout=60)
-    if proc.returncode != 0 and ("strip-types" in proc.stderr
-                                 or "Unknown file extension" in proc.stderr):
-        _no_node("node lacks type stripping")
+    if proc.returncode != 0 and lacks_type_stripping(proc.stderr):
+        no_node("node lacks type stripping")
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
 
@@ -105,7 +95,7 @@ def test_no_node_fails_in_ci_and_skips_locally(monkeypatch):
 
     monkeypatch.setenv("CI", "true")
     with pytest.raises(Failed):
-        _no_node("x")
+        no_node("x")
     monkeypatch.delenv("CI")
     with pytest.raises(Skipped):
-        _no_node("x")
+        no_node("x")
