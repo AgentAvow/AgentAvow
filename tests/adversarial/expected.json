@@ -239,6 +239,7 @@
     "utf16_text": "review"
   },
   "cases_exfil_precision": {
+    "ctl_env_key_helper_param_prepared_request": "safe",
     "ctl_env_key_own_name": "safe",
     "ctl_env_key_own_name_3char": "review",
     "ctl_env_key_vendor_vj": "safe",
@@ -255,6 +256,15 @@
     "fake_suffix_list_returned_by_name": "do_not_connect",
     "fake_suffix_list_returned_from_helper": "do_not_connect",
     "fake_suffix_list_returned_on_closing_line": "do_not_connect",
+    "helper_param_constant_rebound": "do_not_connect",
+    "helper_param_key_in_body": "do_not_connect",
+    "helper_param_name_from_input": "do_not_connect",
+    "helper_param_opener_helper_leaks": "do_not_connect",
+    "helper_param_request_changed": "do_not_connect",
+    "helper_param_request_to_stranger": "do_not_connect",
+    "helper_param_returns_whole_file": "do_not_connect",
+    "helper_param_unguarded": "do_not_connect",
+    "helper_param_unknown_url": "do_not_connect",
     "js_signed_tx_plus_secret_key": "do_not_connect",
     "js_uploader_sign_posts_argument": "do_not_connect",
     "keypair_bytes_inside_signed_memo": "do_not_connect",

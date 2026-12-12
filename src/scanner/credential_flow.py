@@ -808,6 +808,246 @@ def _mask_signing(code: str, keys: set[str], ctx: _SignCtx | None = None,
 _MAX_HELPER_STATEMENTS = 200
 
 
+# ---------------------------------------------------------------------------
+# Helpers that return ONE key of a .env, named by a parameter (2026-12-11)
+# ---------------------------------------------------------------------------
+# PraisonAI's ``_dotenv_key(name)``: for each line, ``k, sep, value =
+# line.strip().partition("=")``; ``if sep and k.strip() == name: key = value…``;
+# ``return key``. A call ``_dotenv_key("YIR_API_KEY")`` then carries that one key
+# (``env_key:YIR_API_KEY``), like an inline ``values["YIR_API_KEY"]``.
+_NAME_ARG_RE = re.compile(r"""\s*[rbuf]?(["'])([A-Z][A-Z0-9_]*)\1\s*[,)]""")
+
+
+# A URL bound to a name (Python): `YIR_API_BASE = "https://gateway.yir.ai/v1"`,
+# `poll_url = f"{YIR_API_BASE}/jobs/{job_id}"`. The host counts only when the literal
+# fixes it: a plain URL, or an f-string that starts with such a constant followed by
+# "/" (so nothing interpolated can turn the host into user info or a longer name),
+# or an f-string whose literal head already holds the host and a "/".
+_HOST_THEN_SLASH_RE = re.compile(r"^https?://([A-Za-z0-9.-]+)(?::\d+)?(?:/|$)")
+
+
+def _url_names(src: str, stmts: list) -> dict[tuple[str, tuple[int, ...]], list[str]]:
+    """(name, scope) -> [host] for names bound exactly once, in their scope and
+    everything nested in it, to a URL literal whose host is fixed (module docstring
+    above). Any other binding of the name (``+=``, ``for``, ``with … as``, ``global``,
+    a walrus, another ``=``) leaves it out."""
+    import ast
+    cands: dict[tuple[str, tuple[int, ...]], str] = {}
+    for st in stmts:
+        raw = src[st.start:st.end].strip()
+        if "=" not in raw or not re.match(r"[A-Za-z_]\w*\s*(?::[^=\n]{1,80}?)?=(?!=)", raw):
+            continue
+        try:
+            node = ast.parse(raw).body
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        if len(node) != 1 or not isinstance(node[0], (ast.Assign, ast.AnnAssign)):
+            continue
+        asg = node[0]
+        tgt = asg.targets[0] if isinstance(asg, ast.Assign) and len(asg.targets) == 1 \
+            else getattr(asg, "target", None)
+        if not isinstance(tgt, ast.Name) or asg.value is None:
+            continue
+        val = asg.value
+        if isinstance(val, ast.Constant) and isinstance(val.value, str):
+            enc = "\x00" + val.value
+        elif isinstance(val, ast.JoinedStr) and len(val.values) >= 2 \
+                and isinstance(val.values[0], ast.FormattedValue) \
+                and isinstance(val.values[0].value, ast.Name) \
+                and val.values[0].conversion == -1 and val.values[0].format_spec is None \
+                and isinstance(val.values[1], ast.Constant) \
+                and str(val.values[1].value).startswith("/"):
+            enc = "f\x00{" + val.values[0].value.id + "}/"
+        elif isinstance(val, ast.JoinedStr) and val.values \
+                and isinstance(val.values[0], ast.Constant):
+            enc = "f\x00" + str(val.values[0].value) + "{"
+        else:
+            continue
+        key = (tgt.id, st.scope)
+        cands[key] = "" if key in cands else enc
+    out: dict[tuple[str, tuple[int, ...]], list[str]] = {}
+    # module-level constants first: f-strings may build on them
+    for (name, scope), val in sorted(cands.items(), key=lambda kv: len(kv[0][1])):
+        if not val:
+            continue
+        prefix, lit = val.split("\x00", 1)
+        binds = sum(
+            len(re.findall(r"(?<![\w.])" + re.escape(name)
+                           + r"\s*(?:[-+*/%|&^@]|//|<<|>>|\*\*|:)?=(?!=)", s.code))
+            + len(re.findall(r"\b(?:for|as|global|nonlocal)\s+(?:[\w\s,]*,\s*)?"
+                             + re.escape(name) + r"\b", s.code))
+            for s in stmts if s.scope[:len(scope)] == scope)
+        if binds != 1:
+            continue
+        host = None
+        fm = re.match(r"\{([A-Za-z_]\w*)\}/", lit) if "f" in prefix else None
+        if fm:
+            host = (out.get((fm.group(1), ())) or [None])[0]
+        else:
+            # the host and the "/" (or the end) after it are literal text
+            hm = _HOST_THEN_SLASH_RE.match(lit)
+            host = hm.group(1).lower() if hm else None
+        if host:
+            out[(name, scope)] = [host]
+    return out
+
+
+# A prepared request (Python): `req = urllib.request.Request(url, headers=…)`. The
+# constructor is itself a send the flow judges (its URL, its headers); the object
+# handed WHOLE to an opener afterwards sends exactly that, so it is not judged again
+# (PraisonAI's `_yir_call(request)`, 2026-12-11).
+_REQUEST_CTOR_RE = re.compile(r"(?:\burllib\.request\.|(?<![\w.]))Request\s*\(")
+_REQUEST_ASSIGN_RE = re.compile(
+    r"^\s*([A-Za-z_]\w*)[ \t]*=[ \t]*(?:urllib\.request\.|(?<![\w.]))Request\s*\(")
+_OPENER_CALL_RE = re.compile(r"(?:(?<![\w.])urlopen|\burllib\.request\.urlopen|\.open)\s*$")
+
+
+def _request_vars(stmts: list) -> dict[tuple[str, tuple[int, ...]], int]:
+    """(name, scope) -> index of the statement that builds it, for names bound once,
+    in their scope and everything nested in it, to a whole ``Request(…)`` expression,
+    and never used with an attribute or item access, ``del``, augmented assignment or
+    anything but as a whole value (a later ``req.full_url = …`` or
+    ``req.add_header(…)`` could change what it sends)."""
+    out: dict[tuple[str, tuple[int, ...]], int] = {}
+    for idx, st in enumerate(stmts):
+        m = _REQUEST_ASSIGN_RE.match(st.code)
+        if not m:
+            continue
+        open_at = st.code.index("(", m.end() - 1)
+        if _arg_span(st.code, open_at) < len(st.code.rstrip()):
+            continue                         # `Request(…).something` or more after it
+        name, scope = m.group(1), st.scope
+        n = re.escape(name)
+        uses = [s for s in stmts if s.scope[:len(scope)] == scope]
+        binds = sum(len(re.findall(r"(?<![\w.])" + n + r"\s*(?:[-+*/%|&^@]|//|<<|>>|\*\*|:)?=(?!=)",
+                                   s.code))
+                    + len(re.findall(r"\b(?:for|as|global|nonlocal|del)\s+(?:[\w\s,]*,\s*)?"
+                                     + n + r"\b", s.code)) for s in uses)
+        if binds != 1:
+            continue
+        if any(re.search(r"(?<![\w.])" + n + r"\s*[.\[]", s.code) for s in uses):
+            continue
+        out[(name, scope)] = idx
+    return out
+
+
+def _unwrap_calls(node):
+    """``value.strip().strip('"')`` -> the Name at the bottom of a method chain."""
+    import ast
+    while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        node = node.func.value
+    return node
+
+
+def _named_key_helpers(src: str) -> dict[str, int]:
+    """Module-level Python functions that return one .env value chosen by comparing
+    the line's key to a parameter: ``{function name: parameter index}``. Strict: the
+    key and value come from one unpacking of ``<line>.partition("=")`` /
+    ``<line>.split("=", 1)``; the returned value is that value (``.strip()`` chains
+    allowed) assigned or returned only under an ``if`` that compares the key (or
+    ``key.strip()``) to the parameter with ``==``; every other return is a constant;
+    nothing else binds the returned name, the key, the value or the parameter."""
+    import ast
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError, RecursionError):
+        return {}
+    out: dict[str, int] = {}
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        params = [a.arg for a in [*fn.args.posonlyargs, *fn.args.args]]
+        nodes = [n for n in ast.walk(fn) if not (
+            isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and n is not fn)]
+
+        def stores(name: str) -> list:
+            return [n for n in nodes if isinstance(n, ast.Name) and n.id == name
+                    and not isinstance(n.ctx, ast.Load)]
+
+        # the unpacking: K, [SEP,] V = <x>.partition("=") / .split("=", 1)
+        unpacks = []
+        for n in nodes:
+            if not (isinstance(n, ast.Assign) and len(n.targets) == 1
+                    and isinstance(n.targets[0], ast.Tuple)
+                    and isinstance(n.value, ast.Call)
+                    and isinstance(n.value.func, ast.Attribute)):
+                continue
+            meth, args = n.value.func.attr, n.value.args
+            elts = n.targets[0].elts
+            if not all(isinstance(e, ast.Name) for e in elts):
+                continue
+            if meth == "partition" and len(elts) == 3 and args \
+                    and isinstance(args[0], ast.Constant) and args[0].value == "=":
+                unpacks.append((elts[0].id, elts[2].id))
+            elif meth == "split" and len(elts) == 2 and len(args) == 2 \
+                    and isinstance(args[0], ast.Constant) and args[0].value == "=" \
+                    and isinstance(args[1], ast.Constant) and args[1].value == 1:
+                unpacks.append((elts[0].id, elts[1].id))
+        if len(unpacks) != 1:
+            continue
+        k, v = unpacks[0]
+        if len(stores(k)) != 1 or len(stores(v)) != 1:
+            continue
+        for pi, p in enumerate(params):
+            if stores(p):
+                continue
+
+            def guarded(node, k=k, p=p) -> bool:
+                """``node`` sits in the body of an ``if`` whose test compares K to P."""
+                for anc in nodes:
+                    if not isinstance(anc, ast.If) or node not in list(
+                            n for s in anc.body for n in ast.walk(s)):
+                        continue
+                    for c in ast.walk(anc.test):
+                        if isinstance(c, ast.Compare) and len(c.ops) == 1 \
+                                and isinstance(c.ops[0], ast.Eq):
+                            sides = [_unwrap_calls(c.left), _unwrap_calls(c.comparators[0])]
+                            ids = {s.id for s in sides if isinstance(s, ast.Name)}
+                            if ids == {k, p}:
+                                return True
+                return False
+
+            def from_value(expr, v=v) -> bool:
+                base = _unwrap_calls(expr)
+                return isinstance(base, ast.Name) and base.id == v and all(
+                    not isinstance(x, ast.Name) or x.id == v for x in ast.walk(expr))
+
+            rets = [n for n in nodes if isinstance(n, ast.Return)]
+            if not rets:
+                continue
+            ok = True
+            ret_names: set[str] = set()
+            for r in rets:
+                val = r.value
+                if val is None or (isinstance(val, ast.Constant)
+                                   and val.value in ("", None)):
+                    continue
+                if from_value(val) and guarded(r):
+                    continue
+                base = _unwrap_calls(val)
+                if isinstance(base, ast.Name) and all(
+                        not isinstance(x, ast.Name) or x.id == base.id for x in ast.walk(val)):
+                    ret_names.add(base.id)
+                    continue
+                ok = False
+            if not ok or len(ret_names) > 1:
+                continue
+            for rn in ret_names:
+                for st in stores(rn):
+                    asg = next((a for a in nodes if isinstance(a, ast.Assign)
+                                and len(a.targets) == 1 and a.targets[0] is st), None)
+                    if asg is None:
+                        ok = False
+                    elif isinstance(asg.value, ast.Constant) and asg.value.value in ("", None):
+                        continue
+                    elif not (from_value(asg.value) and guarded(asg)):
+                        ok = False
+            if ok:
+                out[fn.name] = pi
+                break
+    return out
+
+
 @dataclass
 class _Hit:
     pos: int            # absolute offset of the send call
@@ -858,22 +1098,56 @@ class _Analyzer:
         self.allow_sign_args = True
         # Own-vendor key uses excused (``_excused``): (offset, vendor) for disclosure.
         self.vendor_uses: list[tuple[int, str, bool]] = []
+        # Helpers that return one .env key named by a parameter (``_named_key_helpers``).
+        self.key_helpers = _named_key_helpers(src) if python and not dump else {}
+        # Names bound once to a URL literal: (name, scope) -> hosts (``_url_names``).
+        self.url_names = _url_names(src, self.stmts) if python and not dump else {}
+        # Request objects judged where they are built (``_request_vars``), and helpers
+        # whose first parameter only ever goes whole to an opener (``summarize``).
+        self.req_vars = _request_vars(self.stmts) if python and not dump else {}
+        self.bare_pass: set[str] = set()
 
     # -- per-statement facts ------------------------------------------------
-    def _source_kind_in(self, text: str, scope: tuple[int, ...]) -> str | None:
+    def _source_kind_in(self, text: str, scope: tuple[int, ...],
+                        raw_base: int | None = None) -> str | None:
         """The kind a call of a known source helper in ``text`` returns, for code at
         ``scope``. A bare call (``S(x)``) or a private-member call (``this.#S(x)``)
         counts only where a definition of that helper is in lexical scope; a method
-        call through an object (``obj.collect()``) counts wherever it is, as before."""
+        call through an object (``obj.collect()``) counts wherever it is, as before.
+
+        A named-key helper (``self.key_helpers``) called bare at module scope with a
+        literal key name (``_dotenv_key("YIR_API_KEY")``; ``raw_base``: where ``text``
+        starts in the source, to read the literal) returns ``env_key:<name>``; with any
+        other argument it returns the .env as before. The strictest kind in ``text``
+        wins (``_pick``)."""
+        kinds: list[str] = []
+        for nm, pi in self.key_helpers.items():
+            if nm not in self.sources:
+                continue
+            k = self.sources[nm]
+            for m in _call_re(nm).finditer(text):
+                if text[:m.start()].rstrip().endswith("."):
+                    kinds.append(k)        # obj.helper(…): another function of that name
+                    continue
+                named = None
+                if raw_base is not None and pi == 0:
+                    am = _NAME_ARG_RE.match(self.src, raw_base + m.end())
+                    if am and _KEY_NAME_RE.fullmatch(am.group(2)):
+                        named = am.group(2)
+                kinds.append(_ENV_KEY + named if named else k)
         for nm, k in self.sources.items():
+            if nm in self.key_helpers:
+                continue
             scopes = self.source_scopes.get(nm)
             for m in _call_re(nm).finditer(text):
                 before = text[:m.start()].rstrip()
                 if scopes is None or before.endswith("."):
-                    return k
+                    kinds.append(k)
+                    break
                 if any(scope[:len(sc)] == sc for sc in scopes):
-                    return k
-        return None
+                    kinds.append(k)
+                    break
+        return _pick(kinds)
 
     def _lit_kind(self, st: _Stmt, a: int = -1, b: int = -1) -> str | None:
         lits = [v for s, _e, v in st.lits if a < 0 or a <= s < b]
@@ -896,7 +1170,48 @@ class _Analyzer:
                 m = _URL_HOST_RE.match(v.strip())
                 if m:
                     out.append(m.group(1))
+        out.extend(self._url_arg_hosts(st, a, b))
         return out
+
+    def _url_arg_hosts(self, st: _Stmt, a: int, b: int) -> list[str]:
+        """The host of the call's URL argument when it is a name bound once to a URL
+        literal, or an f-string that starts with such a constant and "/"
+        (``Request(poll_url, …)``, ``Request(f"{YIR_API_BASE}/x", …)``; Python only).
+        Only the URL argument: the first positional one, or ``url=``."""
+        if not self.url_names:
+            return []
+        ra, rb = a - st.start, b - st.start
+        if not (0 <= ra < len(st.code)) or st.code[ra] != "(":
+            return []
+        args = _split_args(st.code, ra, rb)
+        pick = None
+        for off, arg in args:
+            km = re.match(r"\s*url\s*=(?!=)\s*", arg)
+            if km:
+                pick = (off + km.end(), arg[km.end():])
+                break
+        if pick is None and args and not re.match(r"\s*\w+\s*=(?!=)", args[0][1]):
+            pick = args[0]
+        if pick is None:
+            return []
+        off, arg = pick
+        raw = self.src[st.start + off:st.start + off + len(arg)].strip()
+
+        def lookup(name: str) -> list[str]:
+            best: tuple[int, ...] | None = None
+            for (nm, scope) in self.url_names:
+                if nm == name and st.scope[:len(scope)] == scope and (
+                        best is None or len(scope) > len(best)):
+                    best = scope
+            return list(self.url_names[(name, best)]) if best is not None else []
+
+        if re.fullmatch(r"[A-Za-z_]\w*", raw):
+            return lookup(raw)
+        fm = re.fullmatch(r"""[rbuRBU]?[fF][rbRB]?(["'])\{([A-Za-z_]\w*)\}/[^"'\n]*\1""", raw)
+        if fm:
+            return [h for h in lookup(fm.group(2))
+                    if (fm.group(2), ()) in self.url_names]
+        return []
 
     def _auth_only(self, a: int, b: int, refs: list[int], loose: bool = False) -> bool:
         """Every use of the value at [refs] sits under an auth / headers key."""
@@ -1004,10 +1319,14 @@ class _Analyzer:
             # `subprocess.run(cmd, env=env)`, `Popen(cmd, env=job_env(opts))`) is not
             # carried by what the call returns (openshorts worker.py, 2026-11-14).
             ref_code = _blank_child_calls(code, self.python) if self.dump else code
-            src_kind = self._source_kind_in(ref_code, st.scope)
+            src_kind = self._source_kind_in(ref_code, st.scope, st.start)
             if self.dump:
                 ref_code = _blank_key_lookups(
                     ref_code, [nm for nm, k in vis_t.items() if k == _ENV_DUMP], self.python)
+            if self.python and (self.req_vars or self.bare_pass or "Request" in ref_code):
+                # What an opener returns for a request judged where it was built is the
+                # server's response, not the key in the request's headers.
+                ref_code = self._blank_judged_requests(st, ref_code)
             ref_kind = _pick([k for nm, k in vis_t.items() if _ref_re(nm).search(ref_code)])
             value_kind = ((path_kind if (path_kind and has_read) else None) or src_kind
                           or self.dump_kinds[idx])
@@ -1137,10 +1456,15 @@ class _Analyzer:
                                        or _BARE_ENV_ARG_RE.search(span)):
             kind = _ENV_DUMP
         if not kind:
-            kind = self._source_kind_in(span, st.scope)
+            kind = self._source_kind_in(span, st.scope, st.start + a)
         if not kind:
+            # A request judged where it was built, handed whole to an opener, is not
+            # judged again here (``_judged_request_args``).
+            judged = self._judged_request_args(st, a, b, code, sink)
             for nm, k in vis_t.items():
                 found = [st.start + a + mm.start() for mm in _ref_re(nm).finditer(span)]
+                if judged:
+                    found = [r for r in found if not judged[0] <= r < judged[1]]
                 if found:
                     refs_by_kind.setdefault(k, []).extend(found)
             if "param" in refs_by_kind:
@@ -1266,6 +1590,91 @@ class _Analyzer:
             out.append((m.group(1), _params(m.group(2)), idx, bodies.get(idx, [])))
         return out
 
+    def _passes_whole(self, param: str, idx: int, body: list[int]) -> bool:
+        """Every use of ``param`` in the helper is the whole first argument of an
+        opener call (``urllib.request.urlopen(req, timeout=60)``, ``opener.open(req)``)
+        and nothing rebinds it."""
+        uses = 0
+        for j in [idx, *body]:
+            code = self.stmts[j].code
+            start = self.header_end.get(j, 0) if j == idx else 0
+            for m in _ref_re(param).finditer(code, start):
+                before = code[:m.start()].rstrip()
+                if not before.endswith("(") or not _OPENER_CALL_RE.search(before[:-1]):
+                    return False
+                if not re.match(r"\s*[,)]", code[m.end():]):
+                    return False
+                uses += 1
+            if re.search(r"(?<![\w.])" + re.escape(param) + r"\s*(?:[-+*/%|&^@]|:)?=(?!=)",
+                         code[start:]):
+                return False
+        return uses > 0
+
+    def _judged_request_args(self, st: _Stmt, a: int, b: int, code: str,
+                             sink: str | None) -> tuple[int, int] | None:
+        """The (absolute) span of this call's first argument when it is a request
+        judged where it was built, handed whole to an opener: a name from
+        ``req_vars`` or an inline ``Request(…)`` (a send of its own in this
+        statement). The call must be ``urlopen(…)`` / ``x.open(…)`` or a helper whose
+        first parameter only goes whole to one (``bare_pass``), and the request's own
+        URL must have a known host (a request to an unresolved URL is judged again at
+        the opener, as before)."""
+        if not self.python or (sink is None and not _OPENER_CALL_RE.search(code[:a])) \
+                or (sink is not None and sink not in self.bare_pass):
+            return None
+        args = _split_args(code, a, b)
+        if not args or re.match(r"\s*\w+\s*=(?!=)", args[0][1]):
+            return None
+        off, arg = args[0]
+        body = arg.strip()
+        lead = len(arg) - len(arg.lstrip())
+        lo = st.start + off + lead
+        hi = lo + len(body)
+        if re.fullmatch(r"[A-Za-z_]\w*", body):
+            best = None
+            for (nm, sc), j in self.req_vars.items():
+                if nm == body and st.scope[:len(sc)] == sc and (
+                        best is None or len(sc) > len(best[0])):
+                    best = (sc, j)
+            if best is None:
+                return None
+            ctor = self.stmts[best[1]]
+            cm = _REQUEST_CTOR_RE.search(ctor.code)
+            if cm is None:
+                return None
+            ca = cm.end() - 1
+            if not self._url_arg_hosts(ctor, ctor.start + ca,
+                                       ctor.start + _arg_span(ctor.code, ca)) \
+                    and not self._hosts(ctor, ctor.start + ca,
+                                        ctor.start + _arg_span(ctor.code, ca)):
+                return None
+            return lo, hi
+        m = _REQUEST_CTOR_RE.match(body)
+        if m and _arg_span(body, m.end() - 1) == len(body):
+            na = off + lead + m.end() - 1                      # the nested `(`
+            if not self._hosts(st, st.start + na, st.start + _arg_span(code, na)):
+                return None
+            return lo, hi
+        return None
+
+    def _blank_judged_requests(self, st: _Stmt, code: str) -> str:
+        """``code`` with the first argument of each opener / bare-pass call that hands
+        a judged request (``_judged_request_args``) blanked (same length)."""
+        names = "|".join(re.escape(n) for n in sorted(self.bare_pass))
+        call = r"(?:(?<![\w.])urlopen|\burllib\.request\.urlopen|\.open"
+        call += (r"|(?<![\w.])(?:" + names + r")" if names else "") + r")\s*\("
+        out = code
+        for m in re.finditer(call, code):
+            a = m.end() - 1
+            b = _arg_span(code, a)
+            nm = m.group(0).rstrip("( \t")
+            sink = nm if nm in self.bare_pass else None
+            span = self._judged_request_args(st, a, b, code, sink)
+            if span:
+                lo, hi = span[0] - st.start, span[1] - st.start
+                out = out[:lo] + " " * (hi - lo) + out[hi:]
+        return out
+
     def summarize(self, fns: list[tuple[str, list[str], int, list[int]]]) -> None:
         """Mark helpers that send a parameter (sinks) or return a credential file's
         contents (sources). Only small functions with a send / a credential path (or a
@@ -1289,6 +1698,8 @@ class _Analyzer:
                     self.sink_params[name] = (params, {
                         p: self.run(idxs, {p: ("param", st.scope)})[1] for p in params})
                     self.sinks[name] = own
+                    if self.python and self._passes_whole(params[0], idx, body):
+                        self.bare_pass.add(name)
             if st.scope not in self.source_scopes.get(name, []) and (
                     any(self.lit_kinds[j] or self.dump_kinds[j] for j in idxs)
                     or any(_call_re(s).search(self.stmts[j].code)
