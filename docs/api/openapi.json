@@ -32260,7 +32260,7 @@
     },
     "/api/v1/admin/reddit-ads/ads/{ad_id}/launch": {
       "post": {
-        "description": "Set a paused ad ACTIVE, and its ad group too when that is paused. A paused\ncampaign stays paused (Resume it on the campaign); the answer says so.",
+        "description": "Set a paused ad ACTIVE, and its ad group too when that is paused. Only ads this\ndashboard created (an ``ad_created`` audit entry) and only paused ones. A paused\nad group is switched on only when its daily budget is within the limits. A paused\ncampaign stays paused (Resume it on the campaign); the answer says so.",
         "operationId": "launch_ad_api_v1_admin_reddit_ads_ads__ad_id__launch_post",
         "parameters": [
           {
@@ -32663,7 +32663,7 @@
     },
     "/api/v1/admin/reddit-ads/images": {
       "post": {
-        "description": "Hold an ad image (the raw PNG or JPEG bytes as the body, at most 3 MB) for 30\nminutes, for one New ad. Read in pieces and refused past the limit; kept in Redis\nonly, never written to disk.",
+        "description": "Hold an ad image (the raw PNG or JPEG bytes as the body, at most 3 MB) for 30\nminutes, for one New ad. Read in pieces and refused past the limit, then\nre-encoded without metadata; kept in Redis only, never written to disk. A refused\nupload is audited (type and size, never the bytes).",
         "operationId": "upload_image_api_v1_admin_reddit_ads_images_post",
         "parameters": [
           {

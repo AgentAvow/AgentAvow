@@ -14,6 +14,7 @@ interface Ad {
   name: string
   configured_status: string | null
   effective_status: string | null
+  created_here?: boolean
   can_launch: boolean
 }
 interface AdGroup {

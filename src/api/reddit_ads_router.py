@@ -51,6 +51,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.ad_platform_connections import REDDIT, ConnectionCryptoError, get_connection, seal
@@ -60,7 +61,7 @@ from src.audit import log_action
 from src.config import settings
 from src.database import get_db
 from src.jobs import reddit_ads_spend as reddit
-from src.models import Entity
+from src.models import AuditLog, Entity
 
 logger = logging.getLogger(__name__)
 
@@ -297,15 +298,29 @@ def _live(obj: dict) -> bool:
     return str(obj.get("configured_status") or "").upper() not in ("ARCHIVED", "DELETED")
 
 
-def _ad_out(a: dict) -> dict:
+AD_CREATED_ACTION = "admin.reddit_ads.ad_created"
+
+
+async def dashboard_ad_ids(db: AsyncSession) -> set[str]:
+    """Ids of the ads this dashboard created (their ``ad_created`` audit entries): the
+    only ads Launch may switch on."""
+    rows = await db.execute(select(AuditLog.details["id"].astext).where(
+        AuditLog.action == AD_CREATED_ACTION))
+    return {str(r) for r in rows.scalars().all() if r}
+
+
+def _ad_out(a: dict, launchable: set[str] | None = None) -> dict:
     status = str(a.get("configured_status") or "")
-    return {"id": str(a.get("id") or ""), "name": str(a.get("name") or "")[:200],
+    ad_id = str(a.get("id") or "")
+    return {"id": ad_id, "name": str(a.get("name") or "")[:200],
             "configured_status": a.get("configured_status"),
             "effective_status": a.get("effective_status"),
-            "can_launch": status == "PAUSED"}
+            "created_here": ad_id in (launchable or set()),
+            "can_launch": status == "PAUSED" and ad_id in (launchable or set())}
 
 
-def _group_out(g: dict, ads: list[dict] | None = None) -> dict:
+def _group_out(g: dict, ads: list[dict] | None = None,
+               launchable: set[str] | None = None) -> dict:
     daily = str(g.get("goal_type") or "") == "DAILY_SPEND"
     return {
         "id": str(g.get("id") or ""), "name": str(g.get("name") or "")[:200],
@@ -316,7 +331,7 @@ def _group_out(g: dict, ads: list[dict] | None = None) -> dict:
         "budget_editable": daily and not g.get("is_campaign_budget_optimization"),
         "is_campaign_budget_optimization": bool(g.get("is_campaign_budget_optimization")),
         "type": g.get("type") or "MANUAL",
-        "ads": [_ad_out(a) for a in (ads or []) if _live(a)],
+        "ads": [_ad_out(a, launchable) for a in (ads or []) if _live(a)],
     }
 
 
@@ -338,7 +353,8 @@ def _budget_target(c: dict, groups: list[dict]) -> tuple[str, dict | None]:
 
 
 def _campaign_out(c: dict, groups: list[dict],
-                  ads_by_group: dict[str, list[dict]] | None = None) -> dict:
+                  ads_by_group: dict[str, list[dict]] | None = None,
+                  launchable: set[str] | None = None) -> dict:
     target, obj = _budget_target(c, groups)
     status = str(c.get("configured_status") or "")
     return {
@@ -353,8 +369,8 @@ def _campaign_out(c: dict, groups: list[dict],
         "daily_budget_usd": _usd(obj.get("goal_value")) if obj is not None else None,
         "spend_cap_usd": _usd(c.get("spend_cap")),
         "can_pause": status == "ACTIVE", "can_resume": status == "PAUSED",
-        "ad_groups": [_group_out(g, (ads_by_group or {}).get(str(g.get("id") or "")))
-                      for g in groups],
+        "ad_groups": [_group_out(g, (ads_by_group or {}).get(str(g.get("id") or "")),
+                                 launchable) for g in groups],
     }
 
 
@@ -388,7 +404,9 @@ async def list_campaigns(
     editable = from_dashboard and conn is not None and reddit.can_edit(conn.granted_scope)
     reason = None if editable else (RECONNECT_MESSAGE if from_dashboard
                                     else DASHBOARD_ONLY_MESSAGE)
-    out = [_campaign_out(c, by_campaign.get(str(c.get("id") or ""), []), ads_by_group)
+    launchable = await dashboard_ad_ids(db)
+    out = [_campaign_out(c, by_campaign.get(str(c.get("id") or ""), []), ads_by_group,
+                         launchable)
            for c in campaigns if _live(c)]
     out.sort(key=lambda c: (c["configured_status"] != "ACTIVE", c["name"].lower()))
     await db.commit()
@@ -463,16 +481,21 @@ async def _ad_group_total_check(api: _Reddit, group: dict, usd: Decimal) -> None
     go over the per-day maximum because of this change."""
     campaign_id = str(group.get("campaign_id") or "")
     group_id = str(group.get("id") or "")
-    others = 0
+    others = Decimal(0)
     for g in await api.list("ad_groups"):
         if str(g.get("campaign_id") or "") != campaign_id or str(g.get("id")) == group_id:
             continue
         if not _live(g) or str(g.get("goal_type") or "") != "DAILY_SPEND":
             continue
-        value = g.get("goal_value")
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            others += value
-    total = Decimal(others) / _MICROS + usd
+        # Reddit may send micros as an integer or a string; one it can't read stops
+        # the change rather than being counted as zero.
+        try:
+            others += reddit.micros_to_usd(g.get("goal_value"))
+        except ValueError:
+            raise HTTPException(status_code=409, detail="Reddit answered an unreadable "
+                                "daily budget for another ad group in this campaign; "
+                                "check it in Reddit Ads Manager.")
+    total = others + usd
     top = max_daily_budget_usd()
     if total > top:
         raise HTTPException(status_code=422, detail=f"That would bring this campaign's "

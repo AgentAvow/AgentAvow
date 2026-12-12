@@ -4,7 +4,7 @@
  * size and dimensions, the headline, the CTA list and the destination allowlist),
  * holds the Reddit token, and audit-logs every create and launch. In-page confirms
  * only. Full admins only. */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import api from '../../lib/api'
@@ -175,12 +175,17 @@ export default function NewAdForm({ campaigns }: { campaigns: NewAdCampaign[] })
   const [profileId, setProfileId] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
   const [created, setCreated] = useState<Created | null>(null)
+  // The upload for the current file (re-sent only when the file changes), and one
+  // Idempotency-Key per submission: a retry of the same form replays the first answer
+  // instead of creating a second ad.
+  const [uploaded, setUploaded] = useState<Uploaded | null>(null)
+  const submission = useRef<{ sig: string; key: string } | null>(null)
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview) }, [preview])
 
   const o = opts.data
   const pickFile = async (f: File | null) => {
-    setFile(null); setFileError(null)
+    setFile(null); setFileError(null); setUploaded(null)
     setPreview(null)
     if (!f || !o) return
     if (f.type !== 'image/png' && f.type !== 'image/jpeg') { setFileError('PNG or JPEG only'); return }
@@ -200,21 +205,34 @@ export default function NewAdForm({ campaigns }: { campaigns: NewAdCampaign[] })
 
   const create = useMutation<Created>({
     mutationFn: async () => {
-      const up: Uploaded = (await api.post('/admin/reddit-ads/images', file, { headers: { 'Content-Type': file!.type } })).data
-      return (await api.post('/admin/reddit-ads/ads', {
+      let up = uploaded
+      if (!up) {
+        up = (await api.post('/admin/reddit-ads/images', file, { headers: { 'Content-Type': file!.type } })).data as Uploaded
+        setUploaded(up)
+      }
+      const body = {
         ad_group_id: groupId, image_id: up.image_id, headline: headline.trim(), call_to_action: cta,
         destination_url: url, profile_id: needProfile ? profileId : null,
-      }, { headers: once(), timeout: 75_000 })).data
+      }
+      const sig = JSON.stringify(body)
+      if (submission.current?.sig !== sig) submission.current = { sig, key: crypto.randomUUID() }
+      // Above the server's 100 s cap, so the server's answer (or its 504) arrives first.
+      return (await api.post('/admin/reddit-ads/ads', body,
+        { headers: { 'Idempotency-Key': submission.current.key }, timeout: 115_000 })).data
     },
-    onSuccess: (d) => { setCreated(d); setMsg(null); qc.invalidateQueries({ queryKey: CAMPAIGNS_KEY }) },
-    onError: (e) => setMsg(detailOf(e, 'could not create the ad')),
+    onSuccess: (d) => { setCreated(d); setMsg(null); submission.current = null; qc.invalidateQueries({ queryKey: CAMPAIGNS_KEY }) },
+    onError: (e) => {
+      // The held image expired (30 minutes): upload it again on the next try.
+      if ((e as { response?: { status?: number } })?.response?.status === 404) setUploaded(null)
+      setMsg(detailOf(e, 'could not create the ad'))
+    },
   })
 
   if (!open) return <button className={`${btn} mt-2`} onClick={() => setOpen(true)}>New ad</button>
   if (opts.isLoading) return <p className="text-text-muted mt-2">Loading…</p>
   if (opts.isError || !o) return <p className="text-danger mt-2">{detailOf(opts.error, 'Could not load the New ad options.')}</p>
 
-  const reset = () => { setCreated(null); setFile(null); setPreview(null); setHeadline(''); setMsg(null) }
+  const reset = () => { setCreated(null); setFile(null); setUploaded(null); setPreview(null); setHeadline(''); setMsg(null); submission.current = null }
   const host = (() => { try { return new URL(url).host } catch { return o.destination_host } })()
 
   return (
@@ -282,7 +300,7 @@ export default function NewAdForm({ campaigns }: { campaigns: NewAdCampaign[] })
           )}
           <div className="flex items-center gap-2 flex-wrap">
             <button className={btn} disabled={!ready || create.isPending} onClick={() => create.mutate()}>
-              {create.isPending ? 'creating… (Reddit makes the post, up to 30 s)' : 'Create (paused)'}
+              {create.isPending ? 'creating… (Reddit makes the post; this can take a minute)' : 'Create (paused)'}
             </button>
           </div>
           {msg && <p className="text-text-muted">{msg}</p>}

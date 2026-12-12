@@ -16,12 +16,19 @@ the file while making the post) and has no byte-upload endpoint. So an uploaded 
 is held in Redis (memory, never on this server's disk) for at most IMAGE_TTL_SECONDS,
 and it is reachable from outside only while Reddit fetches it: create mints a one-off
 unguessable URL (/api/v1/reddit-ad-media/{token}, MEDIA_TTL_SECONDS) and deletes it as
-soon as the post job ends; the image itself is deleted once the ad exists.
+soon as the post job ends; the image itself is deleted once the ad exists. The
+upload is re-encoded with Pillow before it is kept (PNG without metadata, JPEG at
+quality 92 with only the ICC profile), and those bytes are what Reddit gets and what
+the audit's sha256 names.
 
 What may be advertised is fixed here: the destination is https://agentavow.com with a
 plain path and only utm_* and ``lead=safe|dnc`` query keys. Images are PNG or JPEG,
 1200x628 or 1080x1080, at most 3 MB; headlines 1 to 300 characters; the call to action
-one of Reddit's list. Everything is created PAUSED; "Launch" is a separate call.
+one of Reddit's list. Everything is created PAUSED; "Launch" is a separate call, only
+for ads this dashboard created (an ``ad_created`` audit entry) that are paused, and
+it switches on a paused ad group only when that group's daily budget, and its
+campaign's ad groups together, are within the per-day maximum. Create is capped at
+CREATE_DEADLINE_SECONDS (nginx gives the route 120s).
 
 Endpoints (under /api/v1):
   * GET  /admin/reddit-ads/new-ad                       limits, CTAs, post profiles
@@ -45,7 +52,7 @@ from decimal import Decimal
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -78,9 +85,12 @@ CALLS_TO_ACTION = (
 AD_HOST = "agentavow.com"
 LEAD_VALUES = ("safe", "dnc")
 URL_MAX = 500
-# How long create waits for Reddit's post job (tests set the interval to 0).
+# How long create waits for Reddit's post job (tests set the interval to 0), and the
+# cap on the whole create call: below nginx's 120s for this route, so a slow Reddit
+# answers 504 from here, never a cut connection.
 POLL_INTERVAL_SECONDS = 2.0
 POLL_TRIES = 15
+CREATE_DEADLINE_SECONDS = 100.0
 
 _IMAGE_KEY = "ag:reddit_ads:image:"
 _MEDIA_KEY = "ag:reddit_ads:media:"
@@ -119,10 +129,14 @@ def validate_destination_url(value: str) -> str:
         raise bad(f"must be 1 to {URL_MAX} characters")
     if _CONTROL_RE.search(value) or any(c in value for c in " \\%"):
         raise bad("has characters that are not allowed")
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+        netloc_ok = parts.netloc == AD_HOST and parts.port is None
+    except ValueError:  # e.g. an unbalanced "[" or a bad port
+        raise bad("could not be read")
     if parts.scheme != "https":
         raise bad("must use https")
-    if parts.netloc != AD_HOST:  # no userinfo, no port, no other host
+    if not netloc_ok:  # no userinfo, no port, no other host
         raise bad(f"must be on {AD_HOST}")
     if parts.fragment or value.endswith("#"):
         raise bad("may not have a fragment")
@@ -175,9 +189,12 @@ def validate_cta(value: str) -> str:
     return value
 
 
-def inspect_image(data: bytes, content_type: str) -> dict:
-    """Type, dimensions and hash of an uploaded image; 413/415/422 when it is not a
-    PNG or JPEG of an allowed size."""
+def inspect_image(data: bytes, content_type: str) -> tuple[dict, bytes]:
+    """Check an uploaded image and re-encode it: the metadata and the bytes that are
+    kept, sent to Reddit and hashed. PNG is written fresh with no metadata chunks;
+    JPEG at quality 92 keeping only the ICC colour profile (EXIF, GPS, comments and
+    anything appended after the image are dropped). 413/415/422 when it is not a PNG
+    or JPEG of an allowed size, or can't be read."""
     if len(data) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="The image is over 3 MB.")
     if not data:
@@ -187,20 +204,45 @@ def inspect_image(data: bytes, content_type: str) -> dict:
         raise HTTPException(status_code=415, detail="Upload a PNG or JPEG image.")
     if not data.startswith(_MAGIC[fmt]):
         raise HTTPException(status_code=422, detail=f"The file is not a {fmt} image.")
+    unreadable = HTTPException(status_code=422, detail="The image could not be read.")
     try:
-        with Image.open(io.BytesIO(data)) as img:
-            found, size = img.format, img.size
-            img.verify()
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError,
-            Image.DecompressionBombError):
-        raise HTTPException(status_code=422, detail="The image could not be read.")
+        with Image.open(io.BytesIO(data)) as probe:
+            found, size = probe.format, probe.size
+            probe.verify()
+    except Exception:  # Pillow raises many types on hostile input
+        raise unreadable
     if found != fmt:
         raise HTTPException(status_code=422, detail=f"The file is not a {fmt} image.")
     if size not in IMAGE_SIZES:
         raise HTTPException(status_code=422, detail=f"The image is {size[0]}x{size[1]}; "
                             "it must be 1200x628 or 1080x1080.")
-    return {"content_type": content_type, "width": size[0], "height": size[1],
-            "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    try:
+        with Image.open(io.BytesIO(data)) as img:  # verify() leaves it unusable
+            img.load()
+            out = io.BytesIO()
+            # A copy with an emptied info dict: Pillow writes some info entries
+            # (comments, text) back out on save unless they are gone.
+            if fmt == "PNG":
+                keep = img.copy() if img.mode in ("RGB", "RGBA", "L", "LA", "P") \
+                    else img.convert("RGBA")
+                transparency = img.info.get("transparency")
+                keep.info = {}
+                extra = {} if transparency is None else {"transparency": transparency}
+                keep.save(out, format="PNG", optimize=True, **extra)
+            else:
+                icc = img.info.get("icc_profile")
+                rgb = img.copy() if img.mode in ("RGB", "L") else img.convert("RGB")
+                rgb.info = {}
+                extra = {"icc_profile": icc} if icc else {}
+                rgb.save(out, format="JPEG", quality=92, **extra)
+        clean = out.getvalue()
+    except Exception:
+        raise unreadable
+    if len(clean) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="The image is over 3 MB once "
+                            "re-encoded; export it smaller.")
+    return ({"content_type": content_type, "width": size[0], "height": size[1],
+             "bytes": len(clean), "sha256": hashlib.sha256(clean).hexdigest()}, clean)
 
 
 def _media_url(token: str) -> str:
@@ -258,30 +300,43 @@ async def new_ad_options(
 async def upload_image(
     request: Request,
     current_entity: Entity = Depends(require_admin_session),
+    db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Hold an ad image (the raw PNG or JPEG bytes as the body, at most 3 MB) for 30
-    minutes, for one New ad. Read in pieces and refused past the limit; kept in Redis
-    only, never written to disk."""
+    minutes, for one New ad. Read in pieces and refused past the limit, then
+    re-encoded without metadata; kept in Redis only, never written to disk. A refused
+    upload is audited (type and size, never the bytes)."""
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
-    if content_type not in IMAGE_TYPES:
-        raise HTTPException(status_code=415, detail="Upload a PNG or JPEG image.")
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
-        raise HTTPException(status_code=413, detail="The image is over 3 MB.")
-    buf = bytearray()
-    async for chunk in request.stream():
-        buf.extend(chunk)
-        if len(buf) > MAX_IMAGE_BYTES:
+    received = {"n": 0}
+
+    async def run() -> dict:
+        if content_type not in IMAGE_TYPES:
+            raise HTTPException(status_code=415, detail="Upload a PNG or JPEG image.")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
+            received["n"] = int(declared)
             raise HTTPException(status_code=413, detail="The image is over 3 MB.")
-    data = bytes(buf)
-    meta = inspect_image(data, content_type)
-    image_id = secrets.token_urlsafe(24)
-    await redis_client.get_redis().set(
-        _IMAGE_KEY + image_id,
-        json.dumps({"admin": str(current_entity.id), "meta": meta,
-                    "data": base64.b64encode(data).decode()}),
-        ex=IMAGE_TTL_SECONDS)
-    return {"image_id": image_id, "expires_in_seconds": IMAGE_TTL_SECONDS, **meta}
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf.extend(chunk)
+            received["n"] = len(buf)
+            if len(buf) > MAX_IMAGE_BYTES:
+                raise HTTPException(status_code=413, detail="The image is over 3 MB.")
+        meta, data = inspect_image(bytes(buf), content_type)
+        image_id = secrets.token_urlsafe(24)
+        await redis_client.get_redis().set(
+            _IMAGE_KEY + image_id,
+            json.dumps({"admin": str(current_entity.id), "meta": meta,
+                        "data": base64.b64encode(data).decode()}),
+            ex=IMAGE_TTL_SECONDS)
+        return {"image_id": image_id, "expires_in_seconds": IMAGE_TTL_SECONDS, **meta}
+
+    try:
+        return await run()
+    except HTTPException as exc:
+        await base._audit_refusal(db, current_entity, "image_upload", {
+            "content_type": content_type[:60], "bytes_received": received["n"]}, exc)
+        raise
 
 
 @media_router.get("/reddit-ad-media/{token}", dependencies=[Depends(rate_limit_reads)],
@@ -302,6 +357,7 @@ async def reddit_ad_media(token: str = Path(..., pattern=_TOKEN_PATTERN)) -> Res
     return Response(content=base64.b64decode(held["data"]),
                     media_type=held["meta"]["content_type"],
                     headers={"Cache-Control": "no-store",
+                             "Content-Security-Policy": "default-src 'none'; sandbox",
                              "X-Content-Type-Options": "nosniff",
                              "Content-Disposition": "inline"})
 
@@ -488,6 +544,15 @@ async def create_ad(
                  "name": None if body.name is None else str(body.name)[:200]}
 
     async def run() -> dict:
+        try:
+            async with asyncio.timeout(CREATE_DEADLINE_SECONDS):
+                return await work()
+        except TimeoutError:
+            raise HTTPException(status_code=504, detail="Reddit took too long. Check "
+                                "Reddit Ads Manager before trying again; the image is "
+                                "kept for 30 minutes.")
+
+    async def work() -> dict:
         headline = validate_headline(body.headline)
         cta = validate_cta(body.call_to_action)
         url = validate_destination_url(body.destination_url)
@@ -530,49 +595,92 @@ async def create_ad(
 # --- launch --------------------------------------------------------------------------
 
 
+async def _check_group_budget(api: base._Reddit, group: dict) -> None:
+    """Before a paused ad group is switched on: its daily budget (or, budget-optimized,
+    its campaign's) is within the per-day maximum, and the campaign's ad groups
+    together stay within it with this one counted. Anything that can't be checked
+    (a lifetime budget, an unreadable value) refuses."""
+    top = base.max_daily_budget_usd()
+    cannot = HTTPException(status_code=409, detail="This ad group's daily budget can't "
+                           "be checked here (a lifetime or unreadable budget); launch it "
+                           "in Reddit Ads Manager.")
+    if group.get("is_campaign_budget_optimization"):
+        campaign_id = str(group.get("campaign_id") or "")
+        if not base.reddit.valid_account_id(campaign_id):
+            raise cannot
+        camp = await api.get("campaigns", campaign_id)
+        if str(camp.get("goal_type") or "") != "DAILY_SPEND" \
+                or camp.get("goal_value") is None:
+            raise cannot
+        try:
+            usd = base.reddit.micros_to_usd(camp.get("goal_value"))
+        except ValueError:
+            raise cannot
+        if usd > top:
+            raise HTTPException(status_code=409, detail=f"The campaign's daily budget "
+                                f"(${usd:,.2f}) is above the ${top} a day limit.")
+        return
+    if str(group.get("goal_type") or "") != "DAILY_SPEND" or group.get("goal_value") is None:
+        raise cannot
+    try:
+        usd = base.reddit.micros_to_usd(group.get("goal_value"))
+    except ValueError:
+        raise cannot
+    if usd > top:
+        raise HTTPException(status_code=409, detail=f"This ad group's daily budget "
+                            f"(${usd:,.2f}) is above the ${top} a day limit.")
+    await base._ad_group_total_check(api, group, usd)
+
+
 @router.post("/ads/{ad_id}/launch", dependencies=[Depends(rate_limit_writes)])
 async def launch_ad(
     ad_id: str = _id_param(),
     current_entity: Entity = Depends(require_admin_session),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Set a paused ad ACTIVE, and its ad group too when that is paused. A paused
+    """Set a paused ad ACTIVE, and its ad group too when that is paused. Only ads this
+    dashboard created (an ``ad_created`` audit entry) and only paused ones. A paused
+    ad group is switched on only when its daily budget is within the limits. A paused
     campaign stays paused (Resume it on the campaign); the answer says so."""
 
     async def run() -> dict:
+        if ad_id not in await base.dashboard_ad_ids(db):
+            raise HTTPException(status_code=409, detail="Only ads created on this "
+                                "dashboard can be launched here.")
         async with base._Open(db, edit=True) as api:
             ad = await api.get("ads", ad_id)
             before = str(ad.get("configured_status") or "")
-            if before not in base._EDITABLE_STATUSES:
+            if before == "ACTIVE":
+                raise HTTPException(status_code=409, detail="This ad is already live.")
+            if before != "PAUSED":
                 raise HTTPException(status_code=409, detail="Only a paused ad can be "
                                     "launched.")
             group_id = str(ad.get("ad_group_id") or "")
-            group = await api.get("ad_groups", group_id) if base.reddit.valid_account_id(
-                group_id) else {}
-            changed = before != "ACTIVE"
-            if changed:
-                await api.patch("ads", ad_id, {"configured_status": "ACTIVE"})
-            group_activated = False
-            if str(group.get("configured_status") or "") == "PAUSED":
+            if not base.reddit.valid_account_id(group_id):
+                raise HTTPException(status_code=502, detail="Reddit answered an unusable "
+                                    "id.")
+            group = await api.get("ad_groups", group_id)
+            group_paused = str(group.get("configured_status") or "") == "PAUSED"
+            if group_paused:
+                await _check_group_budget(api, group)
+            await api.patch("ads", ad_id, {"configured_status": "ACTIVE"})
+            if group_paused:
                 await api.patch("ad_groups", group_id, {"configured_status": "ACTIVE"})
-                group_activated = True
             campaign_id = str(ad.get("campaign_id") or group.get("campaign_id") or "")
             campaign_status = None
             if base.reddit.valid_account_id(campaign_id):
                 campaign_status = (await api.get("campaigns", campaign_id)).get(
                     "configured_status")
-            if not changed and not group_activated:
-                return {"changed": False, "id": ad_id, "configured_status": "ACTIVE",
-                        "ad_group_activated": False, "campaign_status": campaign_status}
             details = {"id": ad_id, "name": str(ad.get("name") or "")[:200],
                        "ad_group_id": group_id, "campaign_id": campaign_id,
                        "before": {"configured_status": before},
                        "after": {"configured_status": "ACTIVE"},
-                       "ad_group_activated": group_activated,
+                       "ad_group_activated": group_paused,
+                       "ad_group_daily_budget_usd": base._usd(group.get("goal_value")),
                        "campaign_status": campaign_status}
             await base._audit(db, current_entity, "ad_launched", details)
             return {"changed": True, "id": ad_id, "configured_status": "ACTIVE",
-                    "ad_group_activated": group_activated,
+                    "ad_group_activated": group_paused,
                     "campaign_status": campaign_status}
 
     return await base._audited(db, current_entity, "ad_launch", {"id": ad_id}, run)

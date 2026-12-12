@@ -6,9 +6,11 @@ tests/test_reddit_ads_controls.py (an httpx.MockTransport); no network."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import logging
+import re
 
 import pytest
 from fastapi import HTTPException
@@ -16,6 +18,7 @@ from PIL import Image
 from sqlalchemy import select
 
 import src.api.reddit_ads_create_router as create_mod
+import src.redis_client
 from src.config import settings
 from src.models import AuditLog
 from tests import test_reddit_ads_controls as controls
@@ -35,6 +38,9 @@ from tests.test_reddit_ads_controls import (
 # The controls module's fixtures: the fake Reddit Ads API and the app client.
 fake = controls.fake
 client = controls.client
+# The real security Redis (db 15 in tests), for the Idempotency-Key test; the controls
+# fixture swaps in a fake that lacks what the middleware needs.
+_REAL_SECURITY_REDIS = src.redis_client.get_security_redis
 
 GOOD_URL = "https://agentavow.com/check?utm_source=reddit&utm_campaign=r1&lead=safe"
 
@@ -49,13 +55,18 @@ def _image(fmt: str = "PNG", size: tuple[int, int] = (1200, 628)) -> bytes:
 def redis(fake, monkeypatch):
     """One Redis for the whole test (the controls fixture hands out a new one per
     call), so a held image survives between requests."""
-    import src.redis_client
-
     shared = FakeRedis()
     monkeypatch.setattr(src.redis_client, "get_redis", lambda: shared)
     monkeypatch.setattr(settings, "base_url", "https://agentavow.com")
     monkeypatch.setattr(create_mod, "POLL_INTERVAL_SECONDS", 0)
     return shared
+
+
+async def _created_here(db, admin, ad_id: str) -> None:
+    """An ``ad_created`` audit entry, as the dashboard writes when it creates an ad."""
+    db.add(AuditLog(entity_id=admin.id, action="admin.reddit_ads.ad_created",
+                    resource_type="reddit_ads", details={"id": ad_id}))
+    await db.flush()
 
 
 async def _upload(client, who, data: bytes, ctype: str = "image/png"):
@@ -117,10 +128,12 @@ def test_destination_url_refused(url):
 
 
 def test_image_checks():
-    meta = create_mod.inspect_image(_image(), "image/png")
+    meta, clean = create_mod.inspect_image(_image(), "image/png")
     assert (meta["width"], meta["height"]) == (1200, 628)
     assert len(meta["sha256"]) == 64 and "data" not in meta
-    assert create_mod.inspect_image(_image("JPEG", (1080, 1080)), "image/jpeg")["width"] \
+    assert meta["sha256"] == hashlib.sha256(clean).hexdigest()
+    assert meta["bytes"] == len(clean)
+    assert create_mod.inspect_image(_image("JPEG", (1080, 1080)), "image/jpeg")[0]["width"] \
         == 1080
     for data, ctype, code in (
         (_image(size=(1000, 1000)), "image/png", 422),       # wrong dimensions
@@ -187,10 +200,12 @@ async def test_upload_holds_the_image_briefly(client, db, fake, redis):
     r = await _upload(client, admin, data)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["width"] == 1200 and body["height"] == 628 and body["bytes"] == len(data)
+    assert body["width"] == 1200 and body["height"] == 628
     assert body["expires_in_seconds"] == 30 * 60
     held = json.loads(redis.data[create_mod._IMAGE_KEY + body["image_id"]])
-    assert base64.b64decode(held["data"]) == data
+    kept = base64.b64decode(held["data"])
+    # The re-encoded bytes are what is kept and hashed.
+    assert hashlib.sha256(kept).hexdigest() == body["sha256"] and body["bytes"] == len(kept)
     # Not reachable from outside without a media token.
     r = await client.get(f"/api/v1/reddit-ad-media/{body['image_id']}")
     assert r.status_code == 404
@@ -328,7 +343,7 @@ async def test_create_ad_is_paused_and_audited_with_a_hash(client, db, fake, red
     assert r.status_code == 404
     [entry] = await _audits(db, "ad_created")
     d = entry.details
-    assert d["image"]["sha256"] == up["sha256"] and d["image"]["bytes"] == len(data)
+    assert d["image"]["sha256"] == up["sha256"] and d["image"]["bytes"] == up["bytes"]
     assert d["destination_url"] == "https://agentavow.com/check?lead=dnc"
     assert d["configured_status"] == "PAUSED" and d["headline"]
     dumped = json.dumps(d)
@@ -345,9 +360,13 @@ async def test_media_route_serves_only_during_the_fetch(client, db, fake, redis)
     token = "t" * 43
     redis.data[create_mod._MEDIA_KEY + token] = up["image_id"]
     r = await client.get(f"/api/v1/reddit-ad-media/{token}")
-    assert r.status_code == 200 and r.content == data
+    held = json.loads(redis.data[create_mod._IMAGE_KEY + up["image_id"]])
+    assert r.status_code == 200 and r.content == base64.b64decode(held["data"])
+    assert hashlib.sha256(r.content).hexdigest() == up["sha256"]
     assert r.headers["content-type"] == "image/png"
     assert r.headers["cache-control"] == "no-store"
+    assert r.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert r.headers["x-content-type-options"] == "nosniff"
     del redis.data[create_mod._MEDIA_KEY + token]
     assert (await client.get(f"/api/v1/reddit-ad-media/{token}")).status_code == 404
     assert (await client.get("/api/v1/reddit-ad-media/short")).status_code == 422
@@ -414,6 +433,7 @@ async def test_launch_sets_ad_and_paused_group_active(client, db, fake, redis):
     await _connect(db)
     fake.ad_groups["g_one"]["configured_status"] = "PAUSED"
     admin = await _person(db, admin=True)
+    await _created_here(db, admin, "ad_1")
     r = await client.post(f"{BASE}/ads/ad_1/launch", headers=_auth(admin))
     assert r.status_code == 200, r.text
     out = r.json()
@@ -425,9 +445,12 @@ async def test_launch_sets_ad_and_paused_group_active(client, db, fake, redis):
     [entry] = await _audits(db, "ad_launched")
     assert entry.details["before"] == {"configured_status": "PAUSED"}
     assert entry.details["ad_group_activated"] is True
-    # Launching again changes nothing.
+    assert entry.details["ad_group_daily_budget_usd"] == 10.0
+    # An ad that is already live is refused.
+    fake.calls.clear()
     r = await client.post(f"{BASE}/ads/ad_1/launch", headers=_auth(admin))
-    assert r.json()["changed"] is False
+    assert r.status_code == 409 and "already live" in r.json()["detail"]
+    assert fake.patches() == []
 
 
 @pytest.mark.asyncio
@@ -438,6 +461,8 @@ async def test_launch_refusals(client, db, fake, redis):
     fake.ads["ad_x"] = {"id": "ad_x", "ad_account_id": "a2_someoneelse",
                         "configured_status": "PAUSED"}
     admin = await _person(db, admin=True)
+    for ad_id in ("ad_old", "ad_x", "nope"):
+        await _created_here(db, admin, ad_id)
     assert (await client.post(f"{BASE}/ads/ad_old/launch",
                               headers=_auth(admin))).status_code == 409
     assert (await client.post(f"{BASE}/ads/ad_x/launch",
@@ -453,6 +478,7 @@ async def test_read_only_connection_cannot_create(client, db, fake, redis):
     await _connect(db, scope=None)
     fake.refresh_scope = "adsread"
     admin = await _person(db, admin=True)
+    await _created_here(db, admin, "ad_1")
     image_id = (await _upload(client, admin, _image())).json()["image_id"]
     for method, path, body in _routes(image_id)[1:]:
         r = await client.request(method, path, json=body, headers=_auth(admin))
@@ -475,7 +501,12 @@ async def test_options_and_listing_show_ads(client, db, fake, redis):
     one = next(c for c in listed["campaigns"] if c["id"] == "c_one")
     assert one["ad_groups"][0]["ads"] == [{
         "id": "ad_1", "name": "first ad", "configured_status": "PAUSED",
-        "effective_status": "PAUSED", "can_launch": True}]
+        "effective_status": "PAUSED", "created_here": False, "can_launch": False}]
+    # Only ads this dashboard created can be launched from it.
+    await _created_here(db, admin, "ad_1")
+    listed = (await client.get(f"{BASE}/campaigns", headers=_auth(admin))).json()
+    one = next(c for c in listed["campaigns"] if c["id"] == "c_one")
+    assert one["ad_groups"][0]["ads"][0]["can_launch"] is True
 
 
 @pytest.mark.asyncio
@@ -501,3 +532,248 @@ async def test_no_token_in_any_answer_or_log(client, db, fake, redis, caplog):
         for t in texts:
             assert value not in t
         assert value not in caplog.text
+
+
+# --- security review follow-ups -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_launch_only_for_ads_created_here(client, db, fake, redis):
+    await _connect(db)
+    admin = await _person(db, admin=True)
+    r = await client.post(f"{BASE}/ads/ad_1/launch", headers=_auth(admin))
+    assert r.status_code == 409 and "created on this dashboard" in r.json()["detail"]
+    assert fake.calls == [] and fake.patches() == []
+    assert len(await _audits(db, "ad_launch_refused")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group_change", [
+    {"goal_value": 250 * M},                                   # over the $200 max
+    {"goal_type": "LIFETIME_SPEND"},                           # can't be checked
+    {"goal_value": "not-a-number"},                            # unreadable
+    {"goal_value": None},                                      # missing
+])
+async def test_launch_refuses_a_paused_group_it_cannot_clear(client, db, fake, redis,
+                                                             group_change):
+    await _connect(db)
+    fake.ad_groups["g_one"].update(configured_status="PAUSED", **group_change)
+    admin = await _person(db, admin=True)
+    await _created_here(db, admin, "ad_1")
+    r = await client.post(f"{BASE}/ads/ad_1/launch", headers=_auth(admin))
+    assert r.status_code == 409, r.text
+    assert fake.patches() == []
+    assert fake.ads["ad_1"]["configured_status"] == "PAUSED"
+
+
+@pytest.mark.asyncio
+async def test_launch_counts_the_campaigns_other_ad_groups(client, db, fake, redis):
+    """g_a ($15) is paused; with g_c ($150, sent as a string) and a third $40 group
+    the campaign would run $205 a day: refused. At $35 it is $200: allowed."""
+    await _connect(db)
+    fake.ad_groups["g_a"]["configured_status"] = "PAUSED"
+    fake.ad_groups["g_c"]["goal_value"] = str(150 * M)
+    fake.ad_groups["g_d"] = {"id": "g_d", "campaign_id": "c_many",
+                             "ad_account_id": ACCOUNT, "configured_status": "ACTIVE",
+                             "goal_type": "DAILY_SPEND", "goal_value": 40 * M}
+    fake.ads["ad_2"] = {"id": "ad_2", "name": "two", "ad_group_id": "g_a",
+                        "campaign_id": "c_many", "ad_account_id": ACCOUNT,
+                        "configured_status": "PAUSED"}
+    admin = await _person(db, admin=True)
+    await _created_here(db, admin, "ad_2")
+    r = await client.post(f"{BASE}/ads/ad_2/launch", headers=_auth(admin))
+    assert r.status_code == 422 and "$205.00" in r.json()["detail"]
+    assert fake.patches() == []
+    fake.ad_groups["g_d"]["goal_value"] = 35 * M
+    r = await client.post(f"{BASE}/ads/ad_2/launch", headers=_auth(admin))
+    assert r.status_code == 200, r.text
+    assert fake.ad_groups["g_a"]["configured_status"] == "ACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_launch_in_a_budget_optimized_campaign_checks_the_campaign(client, db,
+                                                                         fake, redis):
+    await _connect(db)
+    fake.ad_groups["g_cbo"] = {"id": "g_cbo", "campaign_id": "c_cbo",
+                               "ad_account_id": ACCOUNT, "configured_status": "PAUSED",
+                               "goal_type": "DAILY_SPEND", "goal_value": None,
+                               "is_campaign_budget_optimization": True}
+    fake.ads["ad_3"] = {"id": "ad_3", "name": "three", "ad_group_id": "g_cbo",
+                        "campaign_id": "c_cbo", "ad_account_id": ACCOUNT,
+                        "configured_status": "PAUSED"}
+    fake.campaigns["c_cbo"]["goal_value"] = 300 * M
+    admin = await _person(db, admin=True)
+    await _created_here(db, admin, "ad_3")
+    r = await client.post(f"{BASE}/ads/ad_3/launch", headers=_auth(admin))
+    assert r.status_code == 409 and "$300.00" in r.json()["detail"]
+    fake.campaigns["c_cbo"]["goal_value"] = 20 * M
+    r = await client.post(f"{BASE}/ads/ad_3/launch", headers=_auth(admin))
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.asyncio
+async def test_budget_total_reads_string_micros(client, db, fake, redis):
+    """Reddit sends goal_value as a string: it still counts toward the daily max
+    (#674 follow-up), for budget edits and duplicates alike."""
+    await _connect(db)
+    fake.ad_groups["g_c"]["goal_value"] = str(150 * M)
+    admin = await _person(db, admin=True)
+    r = await client.post(f"{BASE}/ad-groups/g_a/daily-budget", headers=_auth(admin),
+                          json={"daily_budget_usd": 51})
+    assert r.status_code == 422 and "$201.00" in r.json()["detail"]
+    r = await client.post(f"{BASE}/ad-groups/g_a/duplicate", headers=_auth(admin),
+                          json={"name": "copy", "daily_budget_usd": 40})
+    assert r.status_code == 422
+    fake.ad_groups["g_c"]["goal_value"] = "garbage"
+    r = await client.post(f"{BASE}/ad-groups/g_a/daily-budget", headers=_auth(admin),
+                          json={"daily_budget_usd": 10})
+    assert r.status_code == 409 and fake.patches() == []
+
+
+def _jpeg_with_metadata() -> bytes:
+    img = Image.new("RGB", (1200, 628), (200, 10, 10))
+    exif = Image.Exif()
+    exif[0x010F] = "SecretCamera"   # Make
+    exif[0x8825] = {2: (1.0, 2.0, 3.0)}  # GPS info
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif.tobytes(), icc_profile=b"ICCPROFILE" * 10,
+             comment=b"hidden comment")
+    return buf.getvalue() + b"TRAILING-PAYLOAD"
+
+
+def _png_with_text() -> bytes:
+    from PIL import PngImagePlugin
+
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Comment", "hidden text chunk")
+    buf = io.BytesIO()
+    Image.new("RGBA", (1080, 1080), (0, 0, 0, 0)).save(buf, format="PNG", pnginfo=info)
+    return buf.getvalue()
+
+
+def test_images_are_reencoded_without_metadata():
+    meta, clean = create_mod.inspect_image(_jpeg_with_metadata(), "image/jpeg")
+    for marker in (b"SecretCamera", b"hidden comment", b"TRAILING-PAYLOAD", b"Exif"):
+        assert marker not in clean
+    with Image.open(io.BytesIO(clean)) as img:
+        assert img.format == "JPEG" and img.size == (1200, 628)
+        assert img.info.get("icc_profile") == b"ICCPROFILE" * 10  # only ICC is kept
+        assert not img.getexif()
+    assert meta["sha256"] == hashlib.sha256(clean).hexdigest()
+    meta, clean = create_mod.inspect_image(_png_with_text(), "image/png")
+    assert b"hidden text chunk" not in clean and b"tEXt" not in clean
+    with Image.open(io.BytesIO(clean)) as img:
+        assert img.format == "PNG" and img.size == (1080, 1080)
+
+
+@pytest.mark.asyncio
+async def test_upload_serves_reencoded_bytes(client, db, fake, redis):
+    admin = await _person(db, admin=True)
+    up = (await _upload(client, admin, _jpeg_with_metadata(), "image/jpeg")).json()
+    held = json.loads(redis.data[create_mod._IMAGE_KEY + up["image_id"]])
+    kept = base64.b64decode(held["data"])
+    assert b"SecretCamera" not in kept and b"TRAILING-PAYLOAD" not in kept
+    token = "m" * 43
+    redis.data[create_mod._MEDIA_KEY + token] = up["image_id"]
+    r = await client.get(f"/api/v1/reddit-ad-media/{token}")
+    assert r.content == kept and hashlib.sha256(r.content).hexdigest() == up["sha256"]
+
+
+@pytest.mark.asyncio
+async def test_hostile_images_answer_422_and_are_audited(client, db, fake, redis,
+                                                         monkeypatch):
+    admin = await _person(db, admin=True)
+    good = _image()
+    truncated = good[:60]  # a PNG header and IHDR, then nothing
+    r = await _upload(client, admin, truncated)
+    assert r.status_code == 422, r.text
+
+    def boom(*_a, **_k):
+        raise RuntimeError("pillow internals")
+
+    monkeypatch.setattr(create_mod.Image, "open", boom)
+    r = await _upload(client, admin, good)
+    assert r.status_code == 422, r.text
+    r = await _upload(client, admin, good, "text/plain")
+    assert r.status_code == 415
+    refused = await _audits(db, "image_upload_refused")
+    assert len(refused) == 3
+    assert {e.details["status_code"] for e in refused} == {422, 415}
+    assert all("data" not in e.details for e in refused)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["https://[agentavow.com/", "https://agentavow.com:99999/",
+                                 "https://agentavow.com:abc/"])
+async def test_unparseable_urls_answer_422_and_are_audited(client, db, fake, redis, url):
+    with pytest.raises(HTTPException) as exc:
+        create_mod.validate_destination_url(url)
+    assert exc.value.status_code == 422
+    await _connect(db)
+    admin = await _person(db, admin=True)
+    image_id = (await _upload(client, admin, _image())).json()["image_id"]
+    r = await client.post(f"{BASE}/ads", headers=_auth(admin),
+                          json=_ad_body(image_id, destination_url=url))
+    assert r.status_code == 422, r.text
+    [entry] = await _audits(db, "ad_create_refused")
+    assert entry.details["destination_url"] == url
+
+
+@pytest.mark.asyncio
+async def test_create_is_capped_below_the_proxy_timeout(client, db, fake, redis,
+                                                       monkeypatch):
+    assert create_mod.CREATE_DEADLINE_SECONDS < 120  # nginx's proxy_read_timeout
+    await _connect(db)
+    monkeypatch.setattr(create_mod, "CREATE_DEADLINE_SECONDS", 0.2)
+    monkeypatch.setattr(create_mod, "POLL_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(create_mod, "POLL_TRIES", 1000)
+    fake.job_statuses = ["PROCESSING"]
+    admin = await _person(db, admin=True)
+    image_id = (await _upload(client, admin, _image())).json()["image_id"]
+    r = await client.post(f"{BASE}/ads", headers=_auth(admin), json=_ad_body(image_id))
+    assert r.status_code == 504, r.text
+    assert set(fake.ads) == {"ad_1"}
+    assert create_mod._IMAGE_KEY + image_id in redis.data  # kept for a retry
+    assert not any(k.startswith(create_mod._MEDIA_KEY) for k in redis.data)
+    [entry] = await _audits(db, "ad_create_refused")
+    assert entry.details["status_code"] == 504
+
+
+@pytest.mark.asyncio
+async def test_retry_with_the_same_key_creates_one_ad(client, db, fake, redis,
+                                                     monkeypatch):
+    monkeypatch.setattr(src.redis_client, "get_security_redis", _REAL_SECURITY_REDIS)
+    await _connect(db)
+    admin = await _person(db, admin=True)
+    image_id = (await _upload(client, admin, _image())).json()["image_id"]
+    headers = {**_auth(admin), "Idempotency-Key": f"newad-{image_id}"}
+    first = await client.post(f"{BASE}/ads", headers=headers, json=_ad_body(image_id))
+    assert first.status_code == 200, first.text
+    second = await client.post(f"{BASE}/ads", headers=headers, json=_ad_body(image_id))
+    assert second.status_code == 200 and second.json() == first.json()
+    assert second.headers.get("idempotent-replayed") == "true"
+    assert len([p for p, _ in fake.posted if p.endswith("/ads")]) == 1
+    assert len(await _audits(db, "ad_created")) == 1
+
+
+def test_nginx_gives_the_upload_and_create_routes_room():
+    from pathlib import Path
+
+    conf = (Path(__file__).resolve().parents[1] / "nginx/nginx.conf").read_text()
+    for route, body_size, timeout in (("/api/v1/admin/reddit-ads/images", "4m", "60s"),
+                                      ("/api/v1/admin/reddit-ads/ads", None, "120s")):
+        blocks = re.findall(r"location = " + re.escape(route) + r" \{(.*?)\n        \}",
+                            conf, re.S)
+        assert len(blocks) == 2, route  # the agentgraph.co and agentavow.com servers
+        for block in blocks:
+            assert "limit_req zone=api burst=50 nodelay;" in block
+            assert "proxy_pass $backend;" in block
+            assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in block
+            assert "proxy_set_header X-Request-ID $request_id;" in block
+            assert f"proxy_read_timeout {timeout};" in block
+            if body_size:
+                assert f"client_max_body_size {body_size};" in block
+            else:
+                assert "client_max_body_size" not in block
+    # The create cap stays below this route's proxy timeout.
+    assert create_mod.CREATE_DEADLINE_SECONDS < 120
