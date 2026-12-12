@@ -99,28 +99,22 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),  # Helm 3
 )
 
-# Entries matched as the whole path, not a prefix.
-_EXACT_PATHS = frozenset({
-    ("raw.githubusercontent.com", "/helm/helm/main/scripts/get-helm-3"),
-    ("cli.stripe.com", "/install.sh"),
-})
+# Bun's Windows installer (bun.sh/docs/installation: `irm bun.sh/install.ps1 | iex`).
+# Listed by name now that an entry that names a file matches only that file.
+_EXTRA_INSTALLERS: tuple[tuple[str, str], ...] = (("bun.sh", "/install.ps1"),)
 
 # The Windows twin of each `.sh` installer: the same host, the same directory, `.ps1`
 # for `.sh` (`irm https://antigravity.google/cli/install.ps1 | iex` beside `curl -fsSL
 # https://antigravity.google/cli/install.sh | bash`, Gemini CLI's antigravity skill,
 # 2026-12-11; hf, Deno, Claude Code, pnpm, Ollama and aider publish theirs the same
 # way). The sibling sits where the `.sh` entry already trusts the owner, so it widens
-# nothing past that path, and it is checked with the same rules: HTTPS, the listed
-# host, no dot segments, an exact entry stays exact. The PowerShell forms themselves
-# (`irm|iex`, `iwr|iex`, `Invoke-RestMethod … | Invoke-Expression`, `iex (irm …)`,
-# `iex ((New-Object Net.WebClient).DownloadString(…))`) already share the target and
-# argument checks with curl / wget (``_TOOL_RE``, ``_target``, ``_args_clean``).
+# nothing past that file, and it is checked with the same rules (:func:`_is_official`,
+# :func:`_sole_fetch`).
 _PS1_TWINS: tuple[tuple[str, str], ...] = tuple(
     (host, prefix[:-3] + ".ps1") for host, prefix in VENDOR_INSTALLERS
     if prefix.endswith(".sh"))
-_EXACT_PATHS = _EXACT_PATHS | frozenset(
-    (host, prefix[:-3] + ".ps1") for host, prefix in _EXACT_PATHS if prefix.endswith(".sh"))
-_ALL_INSTALLERS: tuple[tuple[str, str], ...] = VENDOR_INSTALLERS + _PS1_TWINS
+_ALL_INSTALLERS: tuple[tuple[str, str], ...] = (
+    VENDOR_INSTALLERS + _EXTRA_INSTALLERS + _PS1_TWINS)
 
 # The fetch in a match: curl / wget, or a PowerShell web request (the rule's PowerShell
 # forms, see patterns.py). `DownloadString` is the WebClient method; its target is the
@@ -354,9 +348,12 @@ def _is_official(url: str) -> bool:
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
+        port = parts.port
     except ValueError:
         return False
-    if parts.scheme.lower() != "https" or not host or _is_ip(host):
+    # No user info (`https://evil.io@host/…`) and no explicit port: the plain vendor URL.
+    if (parts.scheme.lower() != "https" or not host or _is_ip(host)
+            or "@" in parts.netloc or port is not None):
         return False
     path = (parts.path or "/").lower()
     # curl and wget resolve dot segments, and a server may decode %2e / %2f / %5c:
@@ -364,9 +361,58 @@ def _is_official(url: str) -> bool:
     if any(seg in (".", "..") for seg in path.split("/")) or re.search(
             r"%2e|%2f|%5c|\\", path):
         return False
-    return any(host == vhost and (path == prefix if (vhost, prefix) in _EXACT_PATHS
-                                  else path.startswith(prefix))
+    # An entry that ends in "/" is a folder the vendor owns (any path under it); any
+    # other entry names one file and matches only that path, so `/cli/install.ps1x/…`
+    # and `/install.sh-evil` are not the installer. (A query string is not part of the
+    # path: `cursor.com/install?win32=true` is the same file.)
+    return any(host == vhost and (path.startswith(prefix) if prefix.endswith("/")
+                                  else path == prefix)
                for vhost, prefix in _ALL_INSTALLERS)
+
+
+# Text that changes what a fetched installer runs as: string concatenation or a
+# PowerShell string operator or method (`iex ((irm U) + …)`, `iex ((irm U) -replace
+# …)`). A variable passed as an argument to the installer (`bash -s "$VERSION"`, the
+# Claude Code docs' form) is an argument, not code, and stays allowed.
+_REWRITE_RE = re.compile(
+    r"\+|-[ci]?replace\b|-join\b|-split\b|\.(?:Replace|Insert|Remove|Substring|Trim\w*)\s*\(",
+    re.IGNORECASE)
+
+
+def _command_end(line: str, start: int, end: int, file_path: str) -> int:
+    """Where the command holding the match at [start, end) ends: the next command
+    separator or backtick; the quote that closes a string the match sits in
+    (`powershell -c "irm U | iex"`); in prose, the end of the sentence."""
+    stops = [len(line)]
+    m = _CMD_SEP_RE.search(line, end)
+    if m:
+        stops.append(m.start())
+    tick = line.find("`", end)
+    if tick >= 0:
+        stops.append(tick)
+    head = line[:start]
+    for q in ('"', "'"):
+        if (head.count(q) - head.count("\\" + q)) % 2:
+            close = line.find(q, end)
+            if close >= 0:
+                stops.append(close)
+    if Path(file_path).suffix.lower() in _PROSE_EXTS:
+        s = _SENTENCE_END_RE.search(line, end)
+        if s:
+            stops.append(s.start())
+    return min(stops)
+
+
+def _sole_fetch(line: str, start: int, end: int, url: str, file_path: str) -> bool:
+    """From the match start to the end of its command, the official URL is the only URL
+    and its fetch the only fetch, and nothing concatenates, rewrites or adds to what
+    runs: `irm U | iex (irm X)`, `iex ((irm U) + (irm X))`, `iex ((irm U) + 'cmd')`,
+    `& ([scriptblock]::Create((irm U))) -Mirror https://x`, `curl U | bash -s https://x`
+    all stay critical."""
+    region = line[start:_command_end(line, start, end, file_path)]
+    if _URL_RE.findall(region) != [url] or len(_TOOL_RE.findall(region)) != 1:
+        return False
+    return not _REWRITE_RE.search(region.replace(url, " "))
 
 
 # Shell command separators. Only the command after the last one feeds the pipe.
@@ -594,6 +640,8 @@ def classify_match(line: str, start: int, end: int, file_path: str) -> str:
     if (has_var or len(urls) != 1 or name in _INSTALL_HOOK_NAMES
             or _BASE64_RE.search(line) or _INSECURE_FLAG_RE.search(target)
             or not _args_clean(target)):
+        return CRITICAL
+    if not _sole_fetch(line, start, end, urls[0], file_path):
         return CRITICAL
     if _is_official(urls[0]):
         return OFFICIAL
