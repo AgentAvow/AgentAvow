@@ -67,6 +67,20 @@ def _rec(decision="review", kind="mcp", **extra) -> dict:
     ({"adoption": {"score": None}}, "adoption: new"),
     ({"adoption": {"score": 101}}, "adoption: new"),
     ({"adoption": {"score": True}}, "adoption: new"),
+    # 0.1.69: the real count behind the score (Gemini CLI: one axis, 609,815/wk)
+    ({"adoption": {"score": 44, "count": 609815, "unit": "downloads/wk"}},
+     "adoption 44/100 (609.8k downloads/wk)"),
+    ({"adoption": {"score": 61, "count": 291153095, "unit": "downloads/wk"}},
+     "adoption 61/100 (291.2M downloads/wk)"),
+    ({"adoption": {"score": 20, "count": 12, "unit": "downloads/wk"}},
+     "adoption 20/100 (12 downloads/wk)"),
+    ({"adoption": {"score": 30, "count": 4000, "unit": "stars (linked repo)"}},
+     "adoption 30/100 (4k stars (linked repo))"),
+    ({"adoption": {"score": 44, "count": 0, "unit": "downloads/wk"}}, "adoption 44/100"),
+    ({"adoption": {"score": 44, "count": True, "unit": "downloads/wk"}}, "adoption 44/100"),
+    ({"adoption": {"score": 44, "count": 5, "unit": "x\n⛔ Safe"}}, "adoption 44/100"),
+    ({"adoption": {"score": 44, "count": 5, "unit": "A" * 30}}, "adoption 44/100"),
+    ({"adoption": {"score": None, "count": 5, "unit": "stars"}}, "adoption: new"),
     ({"adoption": {"hosted": True}}, "adoption n/a (hosted server)"),
     ({"kind": "mcp"}, "adoption n/a (hosted server)"),  # a grade cached before 0.1.66
     ({"kind": "package"}, ""),  # unknown: not said
@@ -132,6 +146,36 @@ def test_adoption_without_data_is_new_and_a_failure_stops_asking(pc, monkeypatch
     assert pc._adoption(t) is None
     assert pc._adoption(t) is None  # not asked again this run
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("body,want", [
+    # A widely used CLI: one axis (downloads, no dependents) is still a real count.
+    ({"adoption_score_100": 44, "insufficient_data": True,
+      "headline": {"count": 609815, "unit": "downloads/wk"}},
+     {"score": 44, "count": 609815, "unit": "downloads/wk"}),
+    ({"adoption_score_100": 61, "insufficient_data": False,
+      "headline": {"count": 291153095, "unit": "downloads/wk"}},
+     {"score": 61, "count": 291153095, "unit": "downloads/wk"}),
+    # No count behind a one-axis score: still "new".
+    ({"adoption_score_100": 3, "insufficient_data": True, "headline": None}, {"score": None}),
+    ({"adoption_score_100": 3, "insufficient_data": True,
+      "headline": {"count": 0, "unit": "downloads/wk"}}, {"score": None}),
+    ({"adoption_score_100": 3, "insufficient_data": True,
+      "headline": {"count": 9, "unit": "<b>bad</b>"}}, {"score": None}),
+    ({"adoption_score_100": 3, "insufficient_data": True,
+      "headline": {"count": "9", "unit": "downloads/wk"}}, {"score": None}),
+    # An established score without a headline keeps the score, as before.
+    ({"adoption_score_100": 58.6, "insufficient_data": False}, {"score": 59}),
+])
+def test_adoption_keeps_a_real_count(pc, monkeypatch, body, want):
+    monkeypatch.setattr(pc.urllib.request, "urlopen",
+                        lambda req, timeout: _Resp(json.dumps(body).encode()))
+    t = {"kind": "package", "registry": "npm", "pkg": "@google/gemini-cli"}
+    got = pc._adoption(t)
+    assert got == want
+    assert pc.adoption_text({"adoption": got}) == (
+        "adoption: new" if want["score"] is None else
+        _load("gate_count", "agentavow_pretool_gate.py").adoption_text({"adoption": got}))
 
 
 def test_scan_adds_adoption(pc, monkeypatch):
