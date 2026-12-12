@@ -39,9 +39,34 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
+
+# What a package name may look like on each registry, checked before it goes into a
+# registry URL path. An empty or path-shaped name (".", "/", "?", "a/..") reaches the
+# registry's bare endpoint, which for npm answers the WHOLE registry's downloads.
+# npm: the registry's own name rule, case-insensitive for legacy mixed-case names
+# (JSONStream); PyPI: PEP 508; crates.io: its name rule; Docker Hub: [namespace/]name;
+# Hugging Face: org/model.
+_PACKAGE_NAME_RES = {
+    "npm": re.compile(r"(@[a-z0-9\-~][a-z0-9\-._~]*/)?[a-z0-9\-~][a-z0-9\-._~]*",
+                      re.IGNORECASE),
+    "pypi": re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"),
+    "crates": re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"),
+    "docker": re.compile(r"(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)?[a-z0-9]+(?:[._-][a-z0-9]+)*"),
+    "huggingface": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*"),
+}
+
+
+def valid_package_name(registry: str, name: str | None) -> bool:
+    """``name`` is a well-formed package name for ``registry`` (and safe to put in that
+    registry's URL path). Unknown registries are never valid."""
+    rx = _PACKAGE_NAME_RES.get(registry)
+    if rx is None or not isinstance(name, str) or len(name) > 214:
+        return False
+    return bool(rx.fullmatch(name)) and ".." not in name
 
 _UNIQ_TTL = 60 * 60 * 24 * 90       # 90d unique-checker window
 _BADGE_REF_TTL = 60 * 60 * 24 * 32  # 32d so a 30d union always has coverage
@@ -528,7 +553,11 @@ async def get_mcp_registry_signals(owner: str, repo: str) -> dict | None:
 # ---------------------------------------------------------------------------
 
 async def fetch_npm_downloads(package: str) -> dict | None:
-    """npm downloads/range (last-year daily series). None on failure."""
+    """npm downloads/range (last-year daily series). None on failure, and for a name
+    that is not an npm package name (``valid_package_name``: an empty or path-shaped
+    name reaches the bare endpoint, which answers the whole registry's downloads)."""
+    if not valid_package_name("npm", package):
+        return None
     try:
         import httpx
 
@@ -554,6 +583,8 @@ async def fetch_npm_downloads(package: str) -> dict | None:
 
 async def fetch_pypi_downloads(package: str) -> dict | None:
     """pypistats overall (mirror-EXCLUDED — mirrors massively overcount CI)."""
+    if not valid_package_name("pypi", package):
+        return None
     try:
         import httpx
 
@@ -582,6 +613,8 @@ async def fetch_pypi_downloads(package: str) -> dict | None:
 async def fetch_docker_pulls(repo: str) -> dict | None:
     """Docker Hub image adoption — total ``pull_count`` + ``star_count`` (no auth).
     ``repo`` is ``namespace/name`` (official = ``library/name``). Fail-open → None."""
+    if not valid_package_name("docker", repo):
+        return None
     try:
         import httpx
 
@@ -607,6 +640,8 @@ async def fetch_docker_pulls(repo: str) -> dict | None:
 async def fetch_crates_stats(name: str) -> dict | None:
     """crates.io adoption — total + recent (90d) downloads (no auth). Fail-open → None.
     crates.io's crawl policy asks for a descriptive User-Agent with contact info."""
+    if not valid_package_name("crates", name):
+        return None
     try:
         import httpx
 
@@ -631,6 +666,8 @@ async def fetch_crates_stats(name: str) -> dict | None:
 async def fetch_hf_stats(model_id: str) -> dict | None:
     """Hugging Face model adoption — monthly ``downloads`` + ``likes`` (no auth).
     ``model_id`` is ``org/model``. Fail-open → None."""
+    if not valid_package_name("huggingface", model_id):
+        return None
     try:
         import httpx
 
@@ -760,6 +797,9 @@ async def fetch_ecosystems_dependents(
     ``ecosystem`` is the ecosyste.ms registry host key (e.g. ``npmjs.org``,
     ``pypi.org``, ``crates.io``).
     """
+    reg = {"npmjs.org": "npm", "pypi.org": "pypi", "crates.io": "crates"}.get(ecosystem)
+    if reg is None or not valid_package_name(reg, package):
+        return None
     try:
         import httpx
 
