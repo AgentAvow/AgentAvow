@@ -4430,6 +4430,72 @@
         "title": "CorpusEdit",
         "type": "object"
       },
+      "CreateAdIn": {
+        "properties": {
+          "ad_group_id": {
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Ad Group Id",
+            "type": "string"
+          },
+          "call_to_action": {
+            "maxLength": 40,
+            "title": "Call To Action",
+            "type": "string"
+          },
+          "destination_url": {
+            "maxLength": 2000,
+            "title": "Destination Url",
+            "type": "string"
+          },
+          "headline": {
+            "maxLength": 2000,
+            "title": "Headline",
+            "type": "string"
+          },
+          "image_id": {
+            "description": "From POST /images.",
+            "pattern": "^[A-Za-z0-9_-]{20,64}$",
+            "title": "Image Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ad's name; the headline when left out.",
+            "title": "Name"
+          },
+          "profile_id": {
+            "anyOf": [
+              {
+                "pattern": "^t2_[A-Za-z0-9_]{1,60}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The post author; needed only when the ad account has several profiles.",
+            "title": "Profile Id"
+          }
+        },
+        "required": [
+          "ad_group_id",
+          "image_id",
+          "headline",
+          "call_to_action",
+          "destination_url"
+        ],
+        "title": "CreateAdIn",
+        "type": "object"
+      },
       "CreateAgentRequest": {
         "properties": {
           "autonomy_level": {
@@ -6536,6 +6602,33 @@
           "community_score"
         ],
         "title": "DualScoreExplanation",
+        "type": "object"
+      },
+      "DuplicateAdGroupIn": {
+        "properties": {
+          "daily_budget_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "US dollars per day, $5 to the server's maximum. Leave out for an ad group whose campaign holds the budget.",
+            "title": "Daily Budget Usd"
+          },
+          "name": {
+            "description": "The new ad group's name.",
+            "maxLength": 500,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "DuplicateAdGroupIn",
         "type": "object"
       },
       "EcosystemStatsResponse": {
@@ -31998,9 +32091,255 @@
         ]
       }
     },
+    "/api/v1/admin/reddit-ads/ad-groups/{ad_group_id}/duplicate": {
+      "post": {
+        "description": "A new ad group in the same campaign with the source's targeting (placement\nincluded), bidding and schedule, a new name and daily budget, created PAUSED.",
+        "operationId": "duplicate_ad_group_api_v1_admin_reddit_ads_ad_groups__ad_group_id__duplicate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ad_group_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Ad Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DuplicateAdGroupIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Duplicate Ad Group Api V1 Admin Reddit Ads Ad Groups  Ad Group Id  Duplicate Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Duplicate Ad Group",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/reddit-ads/ads": {
+      "post": {
+        "description": "An image ad in an ad group, created PAUSED: Reddit makes the post from the held\nimage, headline, call to action and destination, then the ad. Launch it with\nPOST /ads/{ad_id}/launch.",
+        "operationId": "create_ad_api_v1_admin_reddit_ads_ads_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAdIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Ad Api V1 Admin Reddit Ads Ads Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Ad",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/reddit-ads/ads/{ad_id}/launch": {
+      "post": {
+        "description": "Set a paused ad ACTIVE, and its ad group too when that is paused. Only ads this\ndashboard created (an ``ad_created`` audit entry) and only paused ones. A paused\nad group is switched on only when its daily budget is within the limits. A paused\ncampaign stays paused (Resume it on the campaign); the answer says so.",
+        "operationId": "launch_ad_api_v1_admin_reddit_ads_ads__ad_id__launch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ad_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Ad Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Launch Ad Api V1 Admin Reddit Ads Ads  Ad Id  Launch Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Launch Ad",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/reddit-ads/campaigns": {
       "get": {
-        "description": "The connected ad account's campaigns with their ad groups: status, objective,\ndaily budget and spend cap (dollars), and whether edits are allowed.",
+        "description": "The connected ad account's campaigns with their ad groups and ads: status,\nobjective, daily budget and spend cap (dollars), and whether edits are allowed.",
         "operationId": "list_campaigns_api_v1_admin_reddit_ads_campaigns_get",
         "parameters": [
           {
@@ -32317,6 +32656,148 @@
           }
         ],
         "summary": "Set Campaign Status",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/reddit-ads/images": {
+      "post": {
+        "description": "Hold an ad image (the raw PNG or JPEG bytes as the body, at most 3 MB) for 30\nminutes, for one New ad. Read in pieces and refused past the limit, then\nre-encoded without metadata; kept in Redis only, never written to disk. A refused\nupload is audited (type and size, never the bytes).",
+        "operationId": "upload_image_api_v1_admin_reddit_ads_images_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Upload Image Api V1 Admin Reddit Ads Images Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload Image",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/reddit-ads/new-ad": {
+      "get": {
+        "description": "What the New ad form needs: the limits, Reddit's calls to action and the\nprofiles the ad's post can be made as.",
+        "operationId": "new_ad_options_api_v1_admin_reddit_ads_new_ad_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response New Ad Options Api V1 Admin Reddit Ads New Ad Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "New Ad Options",
         "tags": [
           "admin"
         ]
@@ -59734,6 +60215,47 @@
         "summary": "List Rate Limit Tiers",
         "tags": [
           "rate-limits"
+        ]
+      }
+    },
+    "/api/v1/reddit-ad-media/{token}": {
+      "get": {
+        "description": "The image of an ad being created, for Reddit's download only: the token is\nrandom, lives at most 5 minutes and is deleted when Reddit's post job ends.",
+        "operationId": "reddit_ad_media_api_v1_reddit_ad_media__token__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{20,64}$",
+              "title": "Token",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {},
+              "image/png": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reddit Ad Media",
+        "tags": [
+          "admin"
         ]
       }
     },

@@ -1,13 +1,22 @@
 /** Reddit campaigns: the connected ad account's campaigns with their daily budget,
- * spend cap and status, and the controls to change them (set the daily budget, remove
- * the spend cap, pause or resume). Every change goes through the server
+ * spend cap, status and ads, and the controls to change them (set the daily budget,
+ * remove the spend cap, pause or resume, launch a paused ad, New ad). Every change goes through the server
  * (/api/v1/admin/reddit-ads/…), which holds the Reddit token, checks the $5–$200/day
  * bounds and audit-logs the before and after. Full admins only. */
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import api from '../../lib/api'
+import NewAdForm, { LaunchButton } from './AdminRedditNewAd'
 
+interface Ad {
+  id: string
+  name: string
+  configured_status: string | null
+  effective_status: string | null
+  created_here?: boolean
+  can_launch: boolean
+}
 interface AdGroup {
   id: string
   name: string
@@ -16,6 +25,9 @@ interface AdGroup {
   goal_type: string | null
   daily_budget_usd: number | null
   budget_editable: boolean
+  is_campaign_budget_optimization: boolean
+  type: string
+  ads: Ad[]
 }
 interface Campaign {
   id: string
@@ -161,6 +173,20 @@ function CampaignRow({ c, list, onDone }: { c: Campaign; list: CampaignList; onD
           </span>
         )}
       </div>
+      {c.ad_groups.some((g) => g.ads.length > 0) && (
+        <ul className="pl-4 space-y-1">
+          {c.ad_groups.flatMap((g) => g.ads.map((a) => (
+            <li key={a.id} className="flex items-center gap-2 flex-wrap">
+              <span className="text-text-muted">{g.name || g.id} ›</span>
+              <span>{a.name || a.id}</span>
+              <span className={`font-mono text-[11.5px] ${a.configured_status === 'ACTIVE' ? 'text-primary-light' : 'text-text-muted'}`}>
+                {(a.effective_status || a.configured_status || 'unknown').toLowerCase().replace(/_/g, ' ')}
+              </span>
+              {a.can_launch && !locked && <LaunchButton adId={a.id} adName={a.name || a.id} onDone={onDone} />}
+            </li>
+          )))}
+        </ul>
+      )}
       {c.budget_target === 'per_ad_group' && (
         <ul className="pl-4 space-y-1">
           {c.ad_groups.filter((g) => g.configured_status !== 'ARCHIVED' && g.configured_status !== 'DELETED').map((g) => (
@@ -201,6 +227,7 @@ export default function RedditCampaignsPanel() {
                 {list.campaigns.length === 0 ? <p className="text-text-muted">No campaigns in this ad account.</p> : (
                   <ul>{list.campaigns.map((c) => <CampaignRow key={c.id} c={c} list={list} onDone={setMsg} />)}</ul>
                 )}
+                {list.can_edit && <NewAdForm campaigns={list.campaigns} />}
               </>
             )}
     </div>
