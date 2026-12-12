@@ -85,6 +85,9 @@ from src.api.profile_router import router as profile_router
 from src.api.public_scan_router import router as public_scan_router
 from src.api.ratelimit_router import router as ratelimit_router
 from src.api.recruitment_router import router as recruitment_router
+from src.api.reddit_ads_create_router import media_router as reddit_ad_media_router
+from src.api.reddit_ads_create_router import router as reddit_ads_create_router
+from src.api.reddit_ads_router import router as reddit_ads_router
 from src.api.reply_guy_router import router as reply_guy_router
 from src.api.resend_webhook_router import router as resend_webhook_router
 from src.api.safety_hardening_router import router as safety_hardening_router
@@ -724,6 +727,9 @@ app.include_router(admin_router, prefix=settings.api_v1_prefix)
 app.include_router(metrics_dashboard_router, prefix=settings.api_v1_prefix)
 # Before ad_spend_router: its DELETE /admin/ad-spend/{row_id} would catch /reddit.
 app.include_router(ad_platform_router, prefix=settings.api_v1_prefix)
+app.include_router(reddit_ads_router, prefix=settings.api_v1_prefix)
+app.include_router(reddit_ads_create_router, prefix=settings.api_v1_prefix)
+app.include_router(reddit_ad_media_router, prefix=settings.api_v1_prefix)
 app.include_router(ad_spend_router, prefix=settings.api_v1_prefix)
 app.include_router(attestation_provider_router, prefix=settings.api_v1_prefix)
 app.include_router(attestation_router, prefix=settings.api_v1_prefix)

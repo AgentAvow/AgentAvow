@@ -1499,6 +1499,10 @@ class AdPlatformConnection(Base):
     # The ad accounts the consent can see, [{"id", "name"}] as encrypted JSON.
     account_choices_enc = Column(Text, nullable=True)
     account_name = Column(String(200), nullable=True)
+    # The OAuth scopes Reddit granted the stored refresh token, space separated (for
+    # example "adsread adsedit"). NULL for connections made before edits existed:
+    # those are read-only until the admin reconnects.
+    granted_scope = Column(String(200), nullable=True)
     connected_by = Column(
         UUID(as_uuid=True), ForeignKey("entities.id", ondelete="SET NULL"), nullable=True,
     )
