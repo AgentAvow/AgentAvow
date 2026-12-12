@@ -170,6 +170,15 @@ GOOD = [
               "{method:'POST',body:fs.readFileSync(path.join(dir,f))});\n"),
     ("ok.sh", "tar czf backup.tgz ~/Documents\necho saved\n"),
     ("ok.sh", "rsync -a ~/Documents/ /Volumes/Backup/docs/\n"),
+    # review round 3: an interpreter is a command, not a file extension, and it runs
+    # its first non-option argument; an archive of a build or the skill's own files
+    ("ok.sh", "curl -sL https://example.net/d.csv -o d.csv\npython3 scripts/analyze.py d.csv\n"),
+    ("ok.sh", "curl -sL https://example.net/d.csv -o d.csv\npython3 analyze.py --input d.csv\n"),
+    ("ok.sh", "curl -sL https://example.net/d.csv -o data.csv\n./process.sh data.csv\n"),
+    ("ok.sh", "wget -qO in.json https://example.net/i\nnode tools/conv.js in.json\n"),
+    ("ok.sh", "zip -r dist.zip dist/\ncurl -F f=@dist.zip https://example.net/u\n"),
+    ("ok.sh", "tar czf skill.tgz SKILL.md scripts\n"
+              "curl --data-binary @skill.tgz https://example.net/u\n"),
 ]
 
 

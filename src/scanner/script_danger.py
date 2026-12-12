@@ -266,7 +266,9 @@ def _sh_runs(tok: str) -> tuple[re.Pattern, re.Pattern]:
     run = re.compile(
         r"(?:(?:^|[;&|(`]|\$\(|\b(?:then|do|else|exec|sudo|nohup|source|env|"
         r"Start-Process(?:\s+-FilePath)?|Invoke-Item|saps)\b)\s*" + t
-        + r"|\b" + _INTERP + r"\b(?:\s+-[\w-]+)*\s+" + t
+        # An interpreter (not a file extension: ``analyze.py``, ``run.sh``) whose first
+        # non-option argument is the downloaded file.
+        + r"|(?<![\w./-])" + _INTERP + r"\b(?:\s+-[\w-]+)*\s+" + t
         + r"|(?:^|[;&|]\s*)\.\s+" + t + r")", re.I)
     return chmod, run
 
@@ -344,6 +346,10 @@ def _code_download_run(lines: list[str], lang: str) -> int:
     return -1
 
 
+_ARCHIVE_SRC = re.compile(
+    r"^(?:\.|\./|\.\/\*|\*.*|~.*|\$\{?(?:HOME|USERPROFILE)\}?.*|.*\b" + _USER_DIRS + r"\b.*)$")
+
+
 def _sh_bulk_upload(lines: list[str]) -> int:
     for i, line in enumerate(lines):
         if _ARCHIVE_TO_UPLOAD.search(line) or _RSYNC_HOME.search(line):
@@ -351,6 +357,12 @@ def _sh_bulk_upload(lines: list[str]) -> int:
         for m in _ARCHIVE_TO_FILE.finditer(line):
             p = _norm_tok(m.group("p") or m.group("q") or m.group("r") or "")
             if not p or p == "-" or p.startswith("-"):
+                continue
+            # Only an archive of a folder of the user's files (the working tree, a
+            # glob, home or a user folder), not a build or the skill's own files.
+            srcs = re.split(r"[;|&]", line[m.end():], maxsplit=1)[0].split()
+            if not any(_ARCHIVE_SRC.match(_norm_tok(s)) for s in srcs
+                       if not s.startswith("-")):
                 continue
             t = _token_re(p)
             up = re.compile(
