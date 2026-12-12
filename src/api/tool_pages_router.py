@@ -65,6 +65,8 @@ list_router = APIRouter(prefix="/public/scan-catalog", tags=["public-scan"])
 SITE = page_meta.SITE
 _PKG_SURFACES = ("npm", "pypi", "crates", "huggingface", "docker")
 TOP_FINDINGS = 8
+# A search result shows about 60-70 characters of a title (SEO review 2026-12-11).
+TITLE_MAX = 70
 # MCP servers people search for by name (SEO audit 2026-12-04, opportunity 1). Listed
 # first in the sitemap when their page passes the gate; the rest go by adoption.
 PRIORITY_PAGES: tuple[str, ...] = (
@@ -195,6 +197,8 @@ class ToolPage:
     findings_count: int | None = None
     adoption_count: int | None = None
     adoption_unit: str | None = None
+    adoption_score: int | None = None    # the stored 0-100 adoption score
+    language: str | None = None          # the row's primary language, when recorded
     snapshot: dict | None = None
     scan_error: str | None = None
     # The other answer for the same repo: the skill on a repo page, the repo on a
@@ -483,6 +487,8 @@ async def _page_from_row(row: Any, coord: Coord, *, with_snapshot: bool = True) 
         findings_count=f.get("total") if cache_newer else row.findings_count,
         adoption_count=getattr(row, "adoption_count", None),
         adoption_unit=getattr(row, "adoption_unit", None),
+        adoption_score=getattr(row, "adoption_score", None),
+        language=getattr(row, "primary_language", None),
         snapshot=(_snapshot_for(None, data) if cache_newer else _snapshot_for(row, data))
         if with_snapshot else None,
         sandbox_unknown=sandbox_unknown,
@@ -523,6 +529,8 @@ def _page_from_corpus(row: Any, coord: Coord) -> ToolPage:
         findings_count=row.findings_count,
         adoption_count=row.adoption_count,
         adoption_unit=row.adoption_unit,
+        adoption_score=getattr(row, "adoption_score", None),
+        language=getattr(row, "primary_language", None),
         snapshot={"items": items} if items else None,
         scan_error=row.scan_error or row.skipped,
     )
@@ -847,10 +855,16 @@ def _short(page: ToolPage) -> str:
 
 
 def _title(page: ToolPage) -> str:
+    """"Is <tool> safe? <answer phrase>, NN/100 · AgentAvow": short enough that a search
+    result keeps the answer and the score (SEO review 2026-12-11, item 4). Certified
+    stays in the page and the description."""
     if page.answer is None or page.score is None:
         return f"Is {_name(page)} safe? · AgentAvow"
-    return (f"Is {_name(page)} safe? {page.answer.headline} · "
-            f"trust score {page.score}/100 · AgentAvow")
+    tail = f" safe? {page.answer.phrase}, {page.score}/100 · AgentAvow"
+    name = _name(page)
+    if len(name) + len(tail) + 3 > TITLE_MAX:
+        name = _short(page)  # drop the "(npm)" kind first; the page names it
+    return f"Is {name}{tail}"
 
 
 def _sentence(reason: str) -> str:
@@ -860,13 +874,72 @@ def _sentence(reason: str) -> str:
 
 
 def _description(page: ToolPage) -> str:
-    from src.api.docs_content_router import _meta_description
+    """The answer and its reason, then both scores and the date. A long reason is cut so
+    the scores always fit."""
+    from src.api.docs_content_router import _META_DESCRIPTION_MAX, _meta_description
     if page.answer is None or page.score is None:
         return _meta_description(f"AgentAvow has no answer for {_short(page)} yet.")
-    text = (f"{page.answer.headline}: {_sentence(page.answer.reason)} "
-            f"Checked {_fmt_date(page.scanned_at)}. "
-            f"Signed trust score {page.score}/100 for {_short(page)}, verifiable offline.")
-    return _meta_description(text)
+    tail = (f" Trust score {page.score}/100, adoption {_adoption_short(page)}. "
+            f"Checked {_fmt_date(page.scanned_at)}.")
+    head = f"{page.answer.headline}: {_sentence(page.answer.reason)}"
+    if len(head) + len(tail) > _META_DESCRIPTION_MAX:
+        head = _meta_description(head, _META_DESCRIPTION_MAX - len(tail))
+    return head + tail
+
+
+# --- adoption (the second score) ---------------------------------------------------------
+
+_UNIT_WORDS = {
+    "stars": "GitHub stars",
+    "stars (linked repo)": "GitHub stars on its repository",
+    "downloads/wk": "downloads a week",
+    "downloads/mo": "downloads a month",
+    "downloads/yr": "downloads a year",
+    "downloads/90d": "downloads in 90 days",
+    "pulls": "Docker pulls",
+    "likes": "Hugging Face likes",
+}
+
+
+def _unit_words(page: ToolPage) -> str:
+    unit = (page.adoption_unit or "").strip()
+    if unit.lower() == "stars" and page.coord.surface == "docker":
+        return "Docker Hub stars"
+    return _UNIT_WORDS.get(unit.lower(), unit)
+
+
+def _adoption(page: ToolPage) -> tuple[int, int] | None:
+    """(adoption score 0-100, headline count) or None when adoption isn't measured.
+    A row with a count but no stored score reads the badges' log scale of the count
+    (``badge_avow.adoption_pct_from_count``), as the watch email does."""
+    from src.api.badge_avow import adoption_pct_from_count
+    try:
+        count = max(0, int(page.adoption_count or 0))
+    except (TypeError, ValueError):
+        count = 0
+    score = page.adoption_score
+    if not isinstance(score, int) or isinstance(score, bool):
+        score = adoption_pct_from_count(count) if count else None
+    if score is None or (score <= 0 and count <= 0):
+        return None
+    return max(0, min(100, score)), count
+
+
+def _adoption_short(page: ToolPage) -> str:
+    a = _adoption(page)
+    return f"{a[0]}/100" if a else "not measured yet"
+
+
+def _adoption_fact(page: ToolPage) -> str:
+    """"Adoption 72/100 (40.9k GitHub stars)", next to the trust score."""
+    from src.api.badge_avow import _compact
+    a = _adoption(page)
+    if a is None:
+        return "Adoption not measured yet"
+    score, count = a
+    unit = _unit_words(page)
+    return f"Adoption {score}/100 ({_compact(count)} {unit})".replace(" )", ")") \
+        if count else f"Adoption {score}/100"
 
 
 def _og_image(page: ToolPage) -> str:
@@ -1024,6 +1097,228 @@ def _is_dependency(i: dict) -> bool:
     return str(i.get("category") or "").lower() == "dependency"
 
 
+# --- the prose sections (SEO review 2026-12-11, item 3) ------------------------------------
+# Every sentence is built from stored data; a missing field drops its sentence, never
+# guesses. No claim here about the tool beyond what the scan stored.
+
+# The fallbacks ``public_scan_router._tool_description`` writes when a tool has no
+# description of its own: not the tool's words, so never quoted as them.
+_DERIVED_DESC = re.compile(
+    r"^(?:An? .*(?:npm package|PyPI package|Rust crate|project)"
+    r"|A model published on Hugging Face|A container image|A live MCP server"
+    r"|An OpenClaw agent skill|An MCP server(?: \(.*\))?|Source for the .*"
+    r"|A source repository)$")
+
+_KIND = {
+    "github": "a GitHub repository",
+    "openclaw": "an agent skill published in a GitHub repository",
+    "npm": "an npm package",
+    "pypi": "a PyPI package",
+    "crates": "a Rust crate on crates.io",
+    "huggingface": "published on Hugging Face",
+    "docker": "a container image",
+    "mcp": "a hosted MCP server",
+}
+
+_READ = {
+    "github": "the code in its GitHub repository",
+    "openclaw": "the skill's files",
+    "npm": "the published npm package",
+    "pypi": "the published PyPI package",
+    "crates": "the published crate",
+    "huggingface": "the files published on Hugging Face",
+    "docker": "the published container image",
+    "mcp": "the tool definitions the server lists",
+}
+
+_LOOKS_FOR = ("exposed secrets, unsafe code execution, prompt injection, hidden code, "
+              "data exfiltration and risky dependencies")
+
+
+def _own_description(page: ToolPage) -> str:
+    desc = " ".join(str((page.snapshot or {}).get("tool_description") or "").split())
+    if not desc or _DERIVED_DESC.match(desc):
+        return ""
+    return desc
+
+
+def _checked_version(page: ToolPage) -> str:
+    if page.version:
+        return page.version
+    if page.coord.surface not in _PKG_SURFACES:
+        return ""
+    return str((page.snapshot or {}).get("package_version") or "")
+
+
+def _files_read(page: ToolPage) -> int:
+    n = (page.snapshot or {}).get("files_scanned")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+def _what_it_is(page: ToolPage) -> list[str]:
+    """Sentences of plain fact: what kind of tool, its own description, the version we
+    checked, its language and its adoption."""
+    c, snap = page.coord, page.snapshot or {}
+    out: list[str] = []
+    kind = _KIND.get(c.surface)
+    if kind:
+        out.append(f"{_short(page)} is {kind}.")
+    if c.surface == "github" and snap.get("is_mcp_server"):
+        out.append("Our scan read it as an MCP server.")
+    lang = (page.language or "").strip()
+    if c.surface == "github" and lang and "/" not in lang and len(lang) <= 40:
+        out.append(f"Its main language is {lang}.")
+    desc = _own_description(page)
+    if desc:
+        end = "" if desc[-1] in ".!?…" else "."
+        out.append(f"Its own description reads: “{desc}”{end}")
+    version = _checked_version(page)
+    if version:
+        out.append(f"This page is about version {version}." if page.version
+                   else f"The version we checked is {version}.")
+    a = _adoption(page)
+    if a is None:
+        out.append("Its adoption score isn't measured yet.")
+    else:
+        score, count = a
+        usage = f" ({count:,} {_unit_words(page)})".replace(" )", ")") if count else ""
+        out.append(f"Its adoption score is {score}/100{usage}. Adoption measures how "
+                   "widely it is used and is a separate score from safety: popular is "
+                   "not the same as safe.")
+    return out
+
+
+def _top_item(page: ToolPage) -> dict | None:
+    for i in [*page.skill_items, *((page.snapshot or {}).get("items") or [])]:
+        if isinstance(i, dict) and (i.get("name") or i.get("category")):
+            return i
+    return None
+
+
+def _item_text(i: dict) -> str:
+    """'Shell command built from tool input (critical) in src/server.ts:42', plain."""
+    name = str(i.get("name") or i.get("category"))
+    sev = str(i.get("severity") or "").lower()
+    out = f"{name} ({sev})" if sev else name
+    if i.get("file_path"):
+        loc = str(i["file_path"])
+        if isinstance(i.get("line_number"), int) and i["line_number"] > 0:
+            loc += f":{i['line_number']}"
+        out += f" in {loc}"
+    elif i.get("capability"):
+        out += f" (capability: {i['capability']})"
+    return out
+
+
+def _before_you_connect(page: ToolPage) -> list[str]:
+    """What the answer means for this tool, its top reason and what to check. Empty
+    when there is no answer."""
+    ans = page.answer
+    if ans is None or page.score is None:
+        return []
+    short, c = _short(page), page.coord
+    reason = _sentence(ans.reason) if ans.reason else ""
+    out: list[str] = []
+    if ans.decision == "safe":
+        out.append(f"{ans.phrase} means our check of {short} found nothing that should "
+                   "stop an agent from connecting to it.")
+        if reason:
+            out.append(f"The reason: {reason}")
+    elif ans.decision == "review":
+        out.append(f"Review before you connect means a person should look at what we found "
+                   f"in {short} before an agent uses it.")
+        if reason:
+            out.append(f"The main reason: {reason}")
+    else:
+        out.append(f"Do not connect means we found something in {short} that an agent "
+                   "should not be connected to.")
+        if reason:
+            out.append(f"The reason: {reason}")
+    top = _top_item(page)
+    if top is not None and ans.decision != "safe":
+        out.append(f"The first finding listed is {_item_text(top)}.")
+    version = _checked_version(page)
+    if ans.decision == "safe":
+        n = page.findings_count or 0
+        if n:
+            out.append(f"It still has {n:,} finding{'' if n == 1 else 's'} that didn't "
+                       "change the answer; read them below before you give it access to "
+                       "anything sensitive.")
+        out.append("Give it only the tokens, folders and permissions it needs.")
+        if c.surface in _PKG_SURFACES:
+            v = f" ({version})" if version else ""
+            out.append(f"Install the version we checked{v}: a later release can get a "
+                       "different answer.")
+        else:
+            out.append("Its answer can change when its code or tool definitions change, "
+                       "so check again after it updates.")
+    elif ans.decision == "review":
+        start = "Start with the first finding" if top is not None else \
+            "Read the reason and the findings below"
+        out.append(f"{start}, decide whether it matters for how you will use {short}, and "
+                   "only then connect it with the least access it needs.")
+        if c.surface in _PKG_SURFACES and version:
+            out.append(f"If you install it, pin the version we checked ({version}).")
+    else:
+        done = "installed" if c.surface in _PKG_SURFACES else "connected"
+        out.append(f"Don't install it or connect it to an agent. If it is already {done}, "
+                   "remove it and replace any tokens or keys it could read.")
+        out.append("If you maintain it, claim it below to respond to the finding or "
+                   "request a re-check.")
+    return out
+
+
+def _faq(page: ToolPage) -> list[tuple[str, str, str]]:
+    """The two questions: (question, answer as plain text, answer as HTML). The plain
+    text is what the FAQPage JSON-LD carries; the HTML says the same with links."""
+    ans = page.answer
+    if ans is None or page.score is None:
+        return []
+    name, c = _name(page), page.coord
+    a = _adoption(page)
+    if a is None:
+        adoption = "its adoption score isn't measured yet"
+    else:
+        usage = f" ({a[1]:,} {_unit_words(page)})".replace(" )", ")") if a[1] else ""
+        adoption = f"adoption score {a[0]}/100{usage}"
+    reason = f": {_sentence(ans.reason)}" if ans.reason else "."
+    q1 = (f"AgentAvow's answer is {ans.headline}{reason} Trust score {page.score}/100; "
+          f"{adoption}. Checked {_fmt_date(_aware(page.scanned_at))}.")
+
+    what = _READ.get(c.surface, "it")
+    version = _checked_version(page)
+    if version and c.surface in _PKG_SURFACES:
+        what += f", version {version}"
+    files = _files_read(page)
+    if files:
+        what += f" ({files:,} file{'' if files == 1 else 's'})"
+    verify = f"{SITE}/docs/verify-attestations"
+    q2_lead = (f"AgentAvow read {what} and looked for problems such as {_LOOKS_FOR}. "
+               "The trust score comes from what it found, and the answer from the "
+               "findings and the score. The result is signed (Ed25519, JWS), so anyone can "
+               "check it offline against our public keys")
+    q2 = f"{q2_lead}: {verify}"
+    signed = _attestation_url(c, page.version)
+    q2_html = (f"{_esc(q2_lead)}. <a href=\"{_esc(signed)}\">Get the signed result</a> and "
+               f'see <a href="/docs/verify-attestations">how to verify it</a>.')
+    return [
+        (f"Is {name} safe to connect?", q1, _esc(q1)),
+        (f"How does AgentAvow check {name}?", q2, q2_html),
+    ]
+
+
+def _faq_ld(faq: list[tuple[str, str, str]], url: str) -> dict:
+    return {
+        "@type": "FAQPage",
+        "@id": f"{url}#faq",
+        "mainEntity": [
+            {"@type": "Question", "name": q,
+             "acceptedAnswer": {"@type": "Answer", "text": a}}
+            for q, a, _ in faq
+        ],
+    }
+
+
 def _sibling_html(page: ToolPage) -> str:
     sib = page.sibling
     if not page.sibling_line or sib is None or sib.answer is None or sib.score is None:
@@ -1061,10 +1356,8 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
         parts.append(f'<p class="answer {_esc(page.answer.decision)}">'
                      f"{_esc(page.answer.headline)}</p>")
         parts.append(f"<p><strong>Why:</strong> {_esc(_sentence(page.answer.reason))}</p>")
-        facts = [f"Trust score {page.score}/100",
+        facts = [f"Trust score {page.score}/100", _esc(_adoption_fact(page)),
                  f"As of {_esc(_fmt_date(_aware(page.scanned_at)))}"]
-        if page.adoption_count:
-            facts.append(f"{page.adoption_count:,} {_esc(page.adoption_unit or '')}".strip())
         parts.append('<ul class="facts">' + "".join(f"<li>{f}</li>" for f in facts) + "</ul>")
     elif page.version:
         parts.append(f"<p>AgentAvow has no stored answer for version {_esc(page.version)} "
@@ -1076,8 +1369,12 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
     if page.source == "launch":
         parts.append("<p>This result comes from our launch scan and hasn't been re-checked "
                      "since. A new check replaces it.</p>")
-    if snap.get("tool_description"):
-        parts.append(f"<h2>What it is</h2>\n<p>{_esc(snap['tool_description'])}</p>")
+    what = _what_it_is(page)
+    if what:
+        parts.append(f"<h2>What it is</h2>\n<p>{_esc(' '.join(what))}</p>")
+    before = _before_you_connect(page)
+    if before:
+        parts.append(f"<h2>Before you connect</h2>\n<p>{_esc(' '.join(before))}</p>")
 
     items = (snap.get("items") or [])[:TOP_FINDINGS]
     total = page.findings_count
@@ -1109,6 +1406,10 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
         'Get the signed attestation</a> and check it offline against our public keys: '
         '<a href="/docs/verify-attestations">how to verify an attestation</a>. '
         '<a href="/docs/how-grading-works">How scoring works</a>.</p>')
+    faq = _faq(page)
+    if faq:
+        parts.append("<h2>Questions</h2>")
+        parts.extend(f"<h3>{_esc(q)}</h3>\n<p>{a_html}</p>" for q, _, a_html in faq)
     src = _source_url(c)
     if src:
         parts.append(f'<p>Source: <a href="{_esc(src)}" rel="nofollow">{_esc(src)}</a></p>')
@@ -1120,12 +1421,15 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
     parts.append(_related_html(page, related or []))
 
     robots = "" if page.indexable else '<meta name="robots" content="noindex">'
-    ld = page_meta.graph(
+    nodes = [
         _software_application(page, url, desc),
         page_meta.breadcrumbs([
             ("AgentAvow", f"{SITE}/"), ("Browse", f"{SITE}/browse"), (c.short, url),
         ]),
-    )
+    ]
+    if faq:
+        nodes.append(_faq_ld(faq, url))
+    ld = page_meta.graph(*nodes)
     head = "\n".join(x for x in [
         robots,
         page_meta.social_meta(title, desc, share_url, og_type="website",
