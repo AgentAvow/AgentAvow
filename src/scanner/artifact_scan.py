@@ -1049,6 +1049,7 @@ def scan_artifact_files(
         _scan_content,
         _scan_dependencies,
         _scan_oversized_text,
+        oversized_tail,
     )
     from src.scanner.tool_descriptions import is_shipped_markdown, markdown_unicode_hits
 
@@ -1195,7 +1196,7 @@ def scan_artifact_files(
         ):
             if oversized:
                 f = _scan_oversized_text(
-                    af.text[:_OVERSIZED_WINDOW], af.text[-_OVERSIZED_WINDOW:], path,
+                    af.text[:_OVERSIZED_WINDOW], oversized_tail(af.text, path), path,
                     len(af.text.encode("utf-8", errors="replace")), allowlist,
                     payloads_full_severity=True,
                     payload_only=payload_only and path not in not_tests)
