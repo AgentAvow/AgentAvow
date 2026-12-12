@@ -122,7 +122,7 @@ async def test_safe_repo_page_is_indexable_with_title_answer_date_and_attestatio
     r = await client.get("/api/v1/toolpages/repo/acme/tool")
     assert r.status_code == 200
     t = r.text
-    assert "<title>Is acme/tool safe? Safe to connect · trust score 92/100 · AgentAvow</title>" in t
+    assert "<title>Is acme/tool safe? Safe to connect, 92/100 · AgentAvow</title>" in t
     assert "<h1>Is acme/tool safe?</h1>" in t
     assert "no blocking findings" in t
     assert "As of November 20, 2026" in t
@@ -155,7 +155,7 @@ async def test_do_not_connect_page_shows_located_findings_and_recheck_link(clien
     r = await client.get("/api/v1/toolpages/repo/acme/tool")
     assert r.status_code == 200
     t = r.text
-    assert "Is acme/tool safe? Do not connect · trust score 20/100" in t
+    assert "Is acme/tool safe? Do not connect, 20/100" in t
     assert "<code>src/server.ts:42</code>" in t
     assert "As of November 20, 2026" in t
     assert "Request a re-check" in t
@@ -229,7 +229,7 @@ async def test_repo_page_leads_and_links_its_skill_answer(client, db):
                     reason="a skill runs a downloaded script", findings=1, critical=1,
                     snapshot=_snapshot([{**CRIT, "file_path": "SKILL.md", "line_number": 3}])))
     repo = await client.get("/api/v1/toolpages/repo/acme/tool")
-    assert "Safe to connect · trust score 92/100" in repo.text
+    assert "Safe to connect, 92/100" in repo.text
     # Not a graded multi-skill collection (no cached collection result): no pair line,
     # the same rule the React pages and Browse use (PR #560).
     assert "Its skill" not in repo.text
@@ -265,7 +265,7 @@ async def test_collection_with_a_worse_skill_leads_the_repo_page(client, db, mon
     await _add(db, _row(snapshot=_snapshot()), _row("openclaw", score=10,
                                                     decision="do_not_connect"))
     repo = await client.get("/api/v1/toolpages/repo/acme/tool")
-    assert "Do not connect · trust score 10/100" in repo.text
+    assert "Do not connect, 10/100" in repo.text
     assert "its skill bad: " in repo.text
     assert "The repository itself: Safe to connect · trust score 92/100" in repo.text
     assert '<a href="/check/skill/acme/tool">See its skills</a>' in repo.text
@@ -280,7 +280,7 @@ async def test_collection_no_worse_than_the_repo_keeps_the_repo_lead(client, db,
     _collection(monkeypatch, 88, [])  # a Safe collection: a tie keeps the repo
     await _add(db, _row(snapshot=_snapshot()))
     repo = await client.get("/api/v1/toolpages/repo/acme/tool")
-    assert "Safe to connect · trust score 92/100" in repo.text
+    assert "Safe to connect, 92/100" in repo.text
     assert ('Its skill: <a href="/check/skill/acme/tool">Safe to connect · '
             "trust score 88/100</a>") in repo.text
 
@@ -328,7 +328,7 @@ async def test_stored_answer_is_used_and_missing_one_is_decided_like_browse(clie
     t = (await client.get("/api/v1/toolpages/repo/a/b")).text
     d = decide({"trust_score": 40, "findings": {"critical": 1, "high": 0}})
     from src.trust_tiers import verdict_phrase
-    assert f"Is a/b safe? {verdict_phrase(d.decision)} · trust score 40/100" in t
+    assert f"Is a/b safe? {verdict_phrase(d.decision)}, 40/100" in t
 
 
 @pytest.mark.asyncio
@@ -581,7 +581,7 @@ async def test_scanned_tool_with_no_row_is_shown_from_cache_with_noindex(client,
     r = await client.get("/api/v1/toolpages/skill/live/skill")
     assert r.status_code == 200
     assert "no-stored-row" in r.headers["x-tool-page-gate"]
-    assert "trust score 88/100" in r.text
+    assert "Trust score 88/100" in r.text
     assert (await client.get("/api/v1/toolpages/skill/none/here")).status_code == 404
 
 
@@ -655,7 +655,7 @@ async def test_newer_cached_scan_supplies_findings_counts_and_date_too(client, d
     await _add(db, _row(owner="mix", repo="tool", score=20, decision="do_not_connect",
                         reason="r", findings=3, critical=1, snapshot=_snapshot([CRIT])))
     t = (await client.get("/api/v1/toolpages/repo/mix/tool")).text
-    assert "trust score 95/100" in t
+    assert "Trust score 95/100" in t
     assert "As of November 21, 2026" in t and "November 20" not in t
     assert "src/server.ts" not in t and "No findings in what we read." in t
     assert "1 critical" not in t
@@ -829,3 +829,154 @@ def test_reason_sentence_never_doubles_up_on_a_cut_off_reason():
     assert tp._sentence("one finding.") == "one finding."
     assert tp._sentence("network calls but al…") == "network calls but al…"
 
+
+
+# ── fuller pages: both scores, what it is, before you connect, FAQ (SEO review 12-11) ──
+
+def _page(decision="safe", *, surface="github", owner="acme", repo="tool", score=87,
+          reason="no critical or high findings in code it ships", certified=False,
+          findings=0, snapshot=None, adoption=None, unit=None, adoption_score=None,
+          language=None) -> tp.ToolPage:
+    p = tp.ToolPage(coord=tp.Coord(surface, owner, repo), source="live", score=score,
+                    answer=tp.Answer(decision, reason, True, certified), scanned_at=RECENT,
+                    critical=0, high=0, findings_count=findings, adoption_count=adoption,
+                    adoption_unit=unit, adoption_score=adoption_score, language=language,
+                    snapshot=snapshot if snapshot is not None else _snapshot())
+    p.gate_failures = tp.gate(p)
+    return p
+
+
+def _text(html_text: str) -> str:
+    body = html_text[html_text.index("<main"):html_text.index("</main>")]
+    return re.sub(r"\s+", " ", __import__("html").unescape(re.sub(r"<[^>]+>", " ", body)))
+
+
+@pytest.mark.asyncio
+async def test_adoption_score_is_labelled_next_to_the_trust_score(client, db):
+    row = _row(snapshot=_snapshot(), adoption=40881)
+    row.adoption_score = 72
+    await _add(db, row)
+    t = (await client.get("/api/v1/toolpages/repo/acme/tool")).text
+    assert "<li>Trust score 92/100</li><li>Adoption 72/100 (40.9k GitHub stars)</li>" in t
+    assert "40,881 stars" not in t
+    desc = re.search(r'name="description" content="([^"]*)"', t).group(1)
+    assert "Trust score 92/100, adoption 72/100." in desc
+
+
+def test_adoption_falls_back_to_the_badge_scale_and_says_when_unmeasured():
+    from src.api.badge_avow import adoption_pct_from_count
+    p = _page(surface="npm", owner="npm", repo="pkg", adoption=1_792_293,
+              unit="downloads/wk")
+    pct = adoption_pct_from_count(1_792_293)
+    assert tp._adoption_fact(p) == f"Adoption {pct}/100 (1.8M downloads a week)"
+    none = _page()
+    assert tp._adoption_fact(none) == "Adoption not measured yet"
+    t = _text(tp.render_page(none))
+    assert "Adoption not measured yet" in t and "isn't measured yet" in t
+    docker = _page(surface="docker", owner="docker", repo="library/nginx", adoption=50,
+                   unit="stars", adoption_score=20)
+    assert tp._adoption_fact(docker) == "Adoption 20/100 (50 Docker Hub stars)"
+
+
+def test_title_is_short_with_the_phrase_and_score_and_no_certified():
+    p = _page(certified=True)
+    assert tp._title(p) == "Is acme/tool safe? Safe to connect, 87/100 · AgentAvow"
+    assert "Certified" in tp._description(p)
+    real = _page(owner="microsoft", repo="playwright-mcp")
+    assert len(tp._title(real)) <= tp.TITLE_MAX
+    # A long package name drops the "(npm)" kind before anything else.
+    pkg = _page("review", surface="npm", owner="npm", repo="@upstash/context7-mcp", score=68)
+    assert tp._title(pkg) == ("Is @upstash/context7-mcp safe? Review before you connect, "
+                              "68/100 · AgentAvow")
+    short_pkg = _page(surface="npm", owner="npm", repo="zod")
+    assert tp._title(short_pkg).startswith("Is zod (npm) safe? Safe to connect, 87/100")
+
+
+def test_description_keeps_both_scores_when_the_reason_is_long():
+    p = _page("review", reason="x " * 200)
+    d = tp._description(p)
+    assert len(d) <= 155
+    assert d.endswith("Trust score 87/100, adoption not measured yet. "
+                      "Checked November 20, 2026.")
+
+
+def test_what_it_is_quotes_only_the_tools_own_description():
+    own = _page(language="TypeScript",
+                snapshot=_snapshot(desc="Browser automation for agents."))
+    t = _text(tp.render_page(own))
+    assert "acme/tool is a GitHub repository. Our scan read it as an MCP server." in t
+    assert "Its main language is TypeScript." in t
+    assert "Its own description reads: “Browser automation for agents.”" in t
+    derived = _page(surface="pypi", owner="pypi", repo="pkg",
+                    snapshot={**_snapshot(desc="A Python PyPI package"),
+                              "package_version": "1.2.3"})
+    t = _text(tp.render_page(derived))
+    assert "description reads" not in t
+    assert "pkg is a PyPI package." in t and "The version we checked is 1.2.3." in t
+
+
+@pytest.mark.parametrize("decision,opening", [
+    ("safe", "Safe to connect means our check of acme/tool found nothing"),
+    ("review", "Review before you connect means a person should look at what we found"),
+    ("do_not_connect", "Do not connect means we found something in acme/tool"),
+])
+def test_before_you_connect_says_what_the_answer_means(decision, opening):
+    p = _page(decision, reason="a critical finding in code the tool ships", findings=1,
+              snapshot=_snapshot([CRIT]))
+    t = _text(tp.render_page(p))
+    assert "Before you connect" in t and opening in t
+    assert "a critical finding in code the tool ships." in t
+    if decision != "safe":
+        assert ("The first finding listed is Shell command built from tool input "
+                "(critical) in src/server.ts:42.") in t
+    if decision == "do_not_connect":
+        assert "Don't install it or connect it to an agent." in t
+
+
+def test_faq_block_and_faqpage_json_ld_match():
+    p = _page("review", reason="2 high findings in code it ships", adoption=40881,
+              unit="stars", adoption_score=72, findings=2, snapshot=_snapshot([CRIT]))
+    h = tp.render_page(p)
+    t = _text(h)
+    q1 = ("AgentAvow's answer is Review before you connect: 2 high findings in code it "
+          "ships. Trust score 87/100; adoption score 72/100 (40,881 GitHub stars). "
+          "Checked November 20, 2026.")
+    assert "Is acme/tool safe to connect?" in t and q1 in t
+    assert "AgentAvow read the code in its GitHub repository (120 files)" in t
+    assert 'href="/api/v1/public/scan/acme/tool/verdict.json"' in h
+    ld = _ld(h)
+    faq = next(n for n in ld["@graph"] if n["@type"] == "FAQPage")
+    qs = faq["mainEntity"]
+    assert [q["name"] for q in qs] == ["Is acme/tool safe to connect?",
+                                       "How does AgentAvow check acme/tool?"]
+    assert qs[0]["acceptedAnswer"]["text"] == q1
+    assert qs[1]["acceptedAnswer"]["text"].endswith(
+        "https://agentavow.com/docs/verify-attestations")
+    types = {n["@type"] for n in ld["@graph"]}
+    assert not types & {"Review", "Rating", "AggregateRating"}
+    assert "aggregateRating" not in json.dumps(ld) and "reviewRating" not in json.dumps(ld)
+
+
+def test_no_answer_page_makes_no_claims():
+    p = tp.ToolPage(coord=tp.Coord("github", "acme", "tool"), source="cache", score=None,
+                    answer=None, scanned_at=None, snapshot=None)
+    p.gate_failures = tp.gate(p)
+    h = tp.render_page(p)
+    assert "Before you connect" not in h and "FAQPage" not in h and "Questions" not in h
+
+
+@pytest.mark.parametrize("decision", ["safe", "review", "do_not_connect"])
+@pytest.mark.parametrize("surface,owner,repo", [
+    ("github", "acme", "tool"), ("npm", "npm", "pkg"), ("openclaw", "acme", "skill"),
+    ("mcp", "mcp", "https://mcp.example.com/sse"), ("docker", "docker", "library/x"),
+])
+def test_added_copy_keeps_house_wording(decision, surface, owner, repo):
+    h = tp.render_page(_page(decision, surface=surface, owner=owner, repo=repo,
+                             certified=decision == "safe", findings=1,
+                             snapshot=_snapshot([CRIT])))
+    low = _text(h).lower()
+    for banned in ("letter grade", "reputation", " blocks", "grade "):
+        assert banned not in low, banned
+    assert "trust score" in low and "adoption" in low
+    # Certified only as the mark beside the answer.
+    assert low.count("certified") == (low.count("· certified"))
