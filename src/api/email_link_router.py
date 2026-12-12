@@ -24,7 +24,9 @@
   email). Such a link never creates an account: used for an address with none, it
   answers 409 ("That's not the account you were changing."), so signing in with the
   wrong address can't leave a second, empty account behind. The 202 is the same either
-  way, so the flag tells nobody whether an account exists.
+  way, so the flag tells nobody whether an account exists. The 409 uses the link up;
+  ``POST /api/v1/auth/email-link/plain`` {token} then emails a normal sign-in link to
+  the same address ("Send me a normal sign-in link instead").
 
 Links and codes work once, for ``sign_in_link_ttl_minutes``, and only for signing in. Sending is
 limited per client IP (429) and per address (a keyed hash of it, never the address):
@@ -224,7 +226,17 @@ async def request_email_link(
     sent = EmailLinkSent(message=SENT_MESSAGE, request_id=request_id)
     await _limit(f"sign_in_link:ip:h:{ip}", settings.sign_in_link_per_ip_per_hour, HOUR)
     await _limit(f"sign_in_link:ip:d:{ip}", settings.sign_in_link_per_ip_per_day, DAY)
-    email = str(body.email).strip().lower()
+    await _queue_link(db, background, ip, request_id, str(body.email), body.next,
+                      reauth=body.reauth)
+    return sent
+
+
+async def _queue_link(db: AsyncSession, background: BackgroundTasks, ip: str,
+                      request_id: str, email: str, next_path: str | None, *,
+                      reauth: bool) -> None:
+    """Queue one sign-in email after the answer, within the per-address limits.
+    Sends nothing, silently, past a limit or for an account that can't sign in here."""
+    email = email.strip().lower()
     addr = address_key(email)
     net = address_key(network_of(ip))
     allowed = (
@@ -236,7 +248,7 @@ async def request_email_link(
                                  settings.sign_in_link_per_address_per_day_all, DAY)
     )
     if not allowed:
-        return sent
+        return
 
     entity = await get_entity_by_email(db, email)
     # Nothing is proven yet, so nothing changes here: an account whose timed suspension
@@ -245,20 +257,45 @@ async def request_email_link(
     if entity is not None and (entity.type != EntityType.HUMAN or (
             not entity.is_active and not suspension_over(entity))):
         # Can't sign in here: send nothing, answer the same.
-        return sent
+        return
 
-    token = make_link_token(PURPOSE_SIGN_IN, email, body.next,
-                            extra={"reauth": 1} if body.reauth else None)
+    token = make_link_token(PURPOSE_SIGN_IN, email, next_path,
+                            extra={"reauth": 1} if reauth else None)
     code = new_code()
     # A re-auth link never creates an account, so it never says it will.
     subject, html = render_sign_in_email(sign_in_url(token),
-                                         new_account=entity is None and not body.reauth,
+                                         new_account=entity is None and not reauth,
                                          code=code)
     background.add_task(_send_link, email, subject, html, (request_id, code, token))
     if entity is not None:
         await log_action(db, action="auth.email_link.sent", entity_id=entity.id,
                          ip_address=ip)
-    return sent
+
+
+@router.post("/email-link/plain", response_model=EmailLinkSent,
+             status_code=status.HTTP_202_ACCEPTED,
+             responses={400: {"description": "Not a re-auth link, damaged or expired"},
+                        429: {"description": "Too many requests from this network"}})
+async def request_plain_link(
+    body: EmailLinkVerifyRequest, request: Request, background: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+) -> EmailLinkSent:
+    """"Send me a normal sign-in link instead", on /login/link after a re-auth link
+    answered 409: emails a normal sign-in link (one that creates the account) to the
+    address the re-auth link was for. Takes that link's token, used or not, within its
+    lifetime: only someone who opened the email can ask, and the new link goes to the
+    same address. The same limits as ``/email-link``."""
+    _enabled()
+    ip = _get_client_ip(request)
+    await _limit(f"sign_in_link:ip:h:{ip}", settings.sign_in_link_per_ip_per_hour, HOUR)
+    await _limit(f"sign_in_link:ip:d:{ip}", settings.sign_in_link_per_ip_per_day, DAY)
+    data = read_link_token(PURPOSE_SIGN_IN, body.token, _ttl_seconds())
+    if data is None or not (data.get("extra") or {}).get("reauth"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=BAD_LINK)
+    request_id = new_request_id()
+    await _queue_link(db, background, ip, request_id, data["email"], data.get("next"),
+                      reauth=False)
+    return EmailLinkSent(message=SENT_MESSAGE, request_id=request_id)
 
 
 def mask_email(email: str) -> str:
@@ -333,9 +370,15 @@ async def verify_email_code(
 async def _sign_in(db: AsyncSession, data: dict, ip: str, *, bad: str,
                    action: str) -> EmailLinkSignInResponse:
     """Sign in to the account for a proven address (a used link or code). A re-auth
-    link (``reauth``) signs in only to an account that exists: it never creates one."""
+    link (``reauth``) signs in only to an account that exists: it never creates one.
+
+    The 409 for a re-auth link with no account comes after the link (and its code) was
+    used up, as any other outcome does: pressing the button again answers 400. From
+    there, ``/email-link/plain`` sends a normal link to the same address."""
     if (data.get("extra") or {}).get("reauth") and await get_entity_by_email(
             db, data["email"]) is None:
+        # Keep the link used up (the error would otherwise roll the mark back).
+        await db.commit()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_THE_ACCOUNT)
     try:
         entity, created = await account_for_proven_email(

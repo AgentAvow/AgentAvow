@@ -1,8 +1,10 @@
 /**
- * The last address used to sign in with an emailed link on this device, so the sign-in
- * page can offer "Continue as k•••@example.com". Kept in localStorage only after a
- * successful sign-in, shown masked, never sent anywhere except as the address of the
- * next sign-in link the person asks for. Removed when the account is deleted.
+ * The last address signed in with on this device, so the sign-in page can offer
+ * "Continue as k•••@example.com". Written to localStorage only after a successful
+ * sign-in (link or code) or email change, shown masked, never sent anywhere except as
+ * the address of a sign-in link the person asks for. It stays across sign-out on
+ * purpose; "Forget this address" on the sign-in page removes it, and so do deactivating
+ * and deleting the account.
  */
 const KEY = 'agentavow-last-sign-in-email'
 

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import api from '../lib/api'
 import type { Entity } from '../types'
 
@@ -19,6 +19,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Entity | null>(null)
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('token'))
   const [isLoading, setIsLoading] = useState(true)
+  // True while loginWithToken loads the profile itself: the token effect skips its own
+  // fetch then, so the two can't race (a late failure clearing a fresh session).
+  const signingIn = useRef(false)
 
   const fetchMe = useCallback(async () => {
     try {
@@ -35,6 +38,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
+    if (signingIn.current) return
     if (token) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- session bootstrap: fetchMe syncs user/loading state from the API whenever the token changes
       fetchMe()
@@ -55,6 +59,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('refreshToken', refreshToken)
     // Loading until the profile is in: the caller navigates right after this, and an
     // account page that sees "not loading, no user" sends the person back to sign-in.
+    signingIn.current = true
     setIsLoading(true)
     setToken(accessToken)
     try {
@@ -62,11 +67,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers: { Authorization: `Bearer ${accessToken}` },
       })
       setUser(me)
-      setIsLoading(false)
       return me
     } catch {
-      // fetchMe (the token effect) settles the state.
+      // The new session doesn't work: signed out, as fetchMe does.
+      localStorage.removeItem('token')
+      localStorage.removeItem('refreshToken')
+      setToken(null)
+      setUser(null)
       return null
+    } finally {
+      signingIn.current = false
+      setIsLoading(false)
     }
   }, [])
 

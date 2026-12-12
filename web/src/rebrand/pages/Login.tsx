@@ -5,7 +5,7 @@ import { useAuth } from '../../hooks/useAuth'
 import { trackEvent } from '../../lib/analytics'
 import SEOHead from '../../components/SEOHead'
 import { safeReturnTo } from '../lib/returnTo'
-import { rememberEmail, rememberedEmail } from '../lib/rememberedEmail'
+import { forgetEmail, rememberEmail, rememberedEmail } from '../lib/rememberedEmail'
 import { clearReauthHint, maskEmail, notTheAccountLine, reauthHint, reauthLine, sameAddress } from '../lib/reauth'
 import api from '../../lib/api'
 
@@ -30,7 +30,7 @@ export default function RebrandLogin() {
   const [typedEmail, setLinkEmail] = useState<string | null>(null)
   const linkEmail = typedEmail ?? reauthEmail
   // The address last signed in with on this device: offered as "Continue as k•••@…".
-  const [remembered] = useState(rememberedEmail)
+  const [remembered, setRemembered] = useState(rememberedEmail)
   const [useOther, setUseOther] = useState(false)
   const offerRemembered = !reauth && !!remembered && !useOther
   const [linkSentTo, setLinkSentTo] = useState('')
@@ -196,7 +196,11 @@ export default function RebrandLogin() {
             {linkBusy ? 'Sending…' : `Continue as ${maskEmail(remembered)}`}
           </button>
           {linkError && <div className="text-[13px] text-danger">{linkError}</div>}
-          <button type="button" onClick={() => { setUseOther(true); setLinkError('') }} className="text-[13.5px] text-primary-light hover:text-primary">Use another email</button>
+          <p className="text-[13.5px] text-center">
+            <button type="button" onClick={() => { setUseOther(true); setLinkError('') }} className="text-primary-light hover:text-primary">Use another email</button>
+            {' · '}
+            <button type="button" onClick={() => { forgetEmail(); setRemembered(''); setLinkError('') }} className="text-text-muted hover:text-text">Forget this address</button>
+          </p>
         </div>
       ) : (
         <form onSubmit={sendLink} className="glass rounded-2xl p-7 flex flex-col gap-4">

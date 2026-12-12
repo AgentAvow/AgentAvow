@@ -6,6 +6,7 @@ import { useAuth } from '../../hooks/useAuth'
 import api from '../../lib/api'
 import SEOHead from '../../components/SEOHead'
 import { loginHref } from '../lib/returnTo'
+import { rememberEmail } from '../lib/rememberedEmail'
 import { clearPendingChange, dropFragment, fragmentToken, pendingChange, savePendingChange } from '../lib/emailChange'
 
 /**
@@ -66,7 +67,10 @@ export function EmailChangePage({ mode }: { mode: Mode }) {
       const path = mode === 'confirm' ? '/account/email-change/confirm' : '/account/email-change/undo'
       const { data } = await api.post(path, { token })
       clearPendingChange()
-      await loginWithToken(data.access_token, data.refresh_token)
+      const me = await loginWithToken(data.access_token, data.refresh_token)
+      // The account's address now (new after confirm, old again after undo): a
+      // remembered old address would offer a sign-in that makes a second account.
+      rememberEmail(me?.email)
       qc.invalidateQueries()
       navigate(rp('/rebrand/settings'), { replace: true })
     } catch (err: unknown) {

@@ -39115,6 +39115,54 @@
         ]
       }
     },
+    "/api/v1/auth/email-link/plain": {
+      "post": {
+        "description": "\"Send me a normal sign-in link instead\", on /login/link after a re-auth link\nanswered 409: emails a normal sign-in link (one that creates the account) to the\naddress the re-auth link was for. Takes that link's token, used or not, within its\nlifetime: only someone who opened the email can ask, and the new link goes to the\nsame address. The same limits as ``/email-link``.",
+        "operationId": "request_plain_link_api_v1_auth_email_link_plain_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailLinkVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailLinkSent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Not a re-auth link, damaged or expired"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many requests from this network"
+          }
+        },
+        "summary": "Request Plain Link",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/email-link/preview": {
       "post": {
         "description": "Which address a sign-in link is for (masked), shown on /login/link before the\nbutton so nobody is signed in to an account that isn't theirs without noticing.\nDoesn't use the link up.",

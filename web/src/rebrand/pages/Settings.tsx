@@ -198,7 +198,7 @@ function SettingsBody() {
   })
   const deactivate = useMutation({
     mutationFn: () => api.post('/account/deactivate'),
-    onSuccess: () => { logout(); navigate(rp('/rebrand')) },
+    onSuccess: () => { forgetEmail(); logout(); navigate(rp('/rebrand')) },
     onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
   })
 

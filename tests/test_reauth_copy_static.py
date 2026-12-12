@@ -95,3 +95,37 @@ def test_deleting_the_account_forgets_the_address():
     delete = SETTINGS[SETTINGS.index("const deleteAccount = useMutation"):]
     delete = delete[:delete.index("onError")]
     assert "forgetEmail()" in delete
+
+
+CONFIRM = (WEB / "pages" / "EmailChangeConfirm.tsx").read_text()
+
+
+def test_an_email_change_remembers_the_new_address():
+    submit = CONFIRM[CONFIRM.index("const submit = async"):CONFIRM.index("const title =")]
+    # Both confirm and undo go through here; the address after the change wins.
+    assert "const me = await loginWithToken(" in submit
+    assert submit.index("loginWithToken(") < submit.index("rememberEmail(me?.email)")
+
+
+def test_a_failed_sign_in_still_ends_loading_and_the_effect_waits():
+    fn = AUTH[AUTH.index("const loginWithToken = useCallback"):AUTH.index("const register = ")]
+    assert "finally {" in fn
+    fin = fn[fn.index("finally {"):]
+    assert "signingIn.current = false" in fin and "setIsLoading(false)" in fin
+    assert fn.index("signingIn.current = true") < fn.index("setToken(accessToken)")
+    effect = AUTH[AUTH.index("useEffect(() => {"):AUTH.index("const login = ")]
+    assert "if (signingIn.current) return" in effect
+
+
+def test_remembered_address_survives_sign_out_and_can_be_forgotten():
+    # Sign-out leaves it; deactivate and delete clear it; the sign-in page can forget it.
+    assert "forgetEmail" not in AUTH
+    deactivate = SETTINGS[SETTINGS.index("const deactivate = useMutation"):]
+    assert "forgetEmail()" in deactivate[:deactivate.index("onError")]
+    assert "Forget this address" in LOGIN and "forgetEmail(); setRemembered('')" in LOGIN
+    assert "It stays across sign-out on" in REMEMBER
+
+
+def test_409_page_offers_a_normal_link():
+    assert "Send me a normal sign-in link instead" in LINK
+    assert "api.post('/auth/email-link/plain', { token })" in LINK
