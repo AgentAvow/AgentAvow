@@ -5850,7 +5850,8 @@ def _scan_content(
     # Start-Process f`): an unchecked script is read as the pipe it amounts to, beside
     # the line's own text; a program (.exe / .msi …), or a script checked by hash or
     # signature first, is a finding of its own, graded the same in every file type.
-    dl_pipes, dl_programs = pipe_shell.download_runs(lines, pipe_prose, pipe_fenced)
+    dl_pipes, dl_programs = pipe_shell.download_runs(lines, pipe_prose, pipe_fenced,
+                                                     file_path)
     for i, as_pipe in dl_pipes.items():
         ps_joined[i] = f"{as_pipe}\n{ps_joined.get(i, lines[i])}"
     for i, sev in dl_programs:

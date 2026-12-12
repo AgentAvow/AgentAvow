@@ -867,7 +867,7 @@ _PS_DL_WEBCLIENT_RE = re.compile(
     r"(?P<f>\"[^\"\n]+\"|'[^'\n]+'|[^)\n]+?)\s*\)")
 _PS_RUNNER_RE = re.compile(
     r"(?i)(?:\b(?:Start-Process|saps|start|Invoke-Item|ii|powershell|pwsh|cmd|msiexec"
-    r"|rundll32)(?:\.exe)?\b|(?:^|[\s(;|])[&.]\s)")
+    r"|rundll32|cscript|wscript|mshta|Import-Module|ipmo)(?:\.exe)?\b|(?:^|[\s(;|])[&.]\s)")
 _RUN_WINDOW = 20  # lines after the download in which a run of the file counts
 
 
@@ -893,25 +893,43 @@ def _runs_file(stmt: str, key: str) -> bool:
 # A downloaded SCRIPT runs as the pipe it amounts to; any other file (an .exe / .msi
 # installer, an extensionless binary) is a program run, a lower finding of its own
 # (:data:`DOWNLOADED_PROGRAM_RUN`), never the critical pipe-to-shell.
-_SCRIPT_EXTS = (".ps1", ".psm1", ".bat", ".cmd")
-_DATA_EXTS = (".zip", ".7z", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".zst", ".txt", ".json",
-              ".xml", ".yml", ".yaml", ".csv", ".md", ".sha256", ".sha512", ".sig", ".asc",
-              ".pem", ".crt", ".cer", ".pdf", ".png", ".jpg", ".ico")
+_SCRIPT_EXTS = (".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".vbe", ".hta", ".js", ".jse",
+                ".wsf")
+_ARCHIVE_EXTS = (".zip", ".7z", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".zst")
+_DATA_EXTS = _ARCHIVE_EXTS + (
+    ".txt", ".json", ".xml", ".yml", ".yaml", ".csv", ".md", ".sha256", ".sha512", ".sig",
+    ".asc", ".pem", ".crt", ".cer", ".pdf", ".png", ".jpg", ".ico")
+# A data file's TEXT run as code: `iex (Get-Content f -Raw)`, `powershell -Command (gc f)`.
+_CONTENT_EXEC_RE = re.compile(
+    r"(?i)\biex\b|\bInvoke-Expression\b|\[scriptblock\]::Create|\s-(?:Command|c|"
+    r"EncodedCommand|ec)\b")
+_EXPAND_RE = re.compile(r"(?i)\bExpand-Archive\b|\btar\b|\b7z\b|\bunzip\b|ExtractToDirectory")
+_EXEC_TOKEN_RE = re.compile(
+    r"""(?i)[\w$:.\\/{}-]*\.(?:exe|msi|bat|cmd|ps1|psm1|vbs|vbe|hta|js|jse|wsf)\b""")
 DOWNLOADED_PROGRAM_RUN = "Downloaded file run (PowerShell)"
 WHY_PROGRAM_RUN = (
     "Downloads a file and runs it. Pin a version and check the file's SHA-256 "
     "(Get-FileHash) or signature (Get-AuthenticodeSignature) before running it.")
 # Software distribution hosts a downloaded installer program commonly comes from (HTTPS
 # only, the host itself or a subdomain): a program from one of these reads medium, from
-# any other host high. GitHub only under a repository's /releases/download/.
+# any other host high. GitHub and its asset hosts are anyone's uploads, so they are
+# "any other host", except the release assets of the projects in _RELEASE_REPOS.
 _DIST_HOSTS = (
     "python.org", "nodejs.org", "code.visualstudio.com", "update.code.visualstudio.com",
     "win.rustup.rs", "static.rust-lang.org", "go.dev", "golang.org", "dl.google.com",
     "download.microsoft.com", "aka.ms", "download.visualstudio.microsoft.com",
-    "awscli.amazonaws.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
-    "download.docker.com", "desktop.docker.com", "cmake.org", "7-zip.org", "nsis.sourceforge.io",
+    "awscli.amazonaws.com", "download.docker.com", "desktop.docker.com", "cmake.org",
+    "7-zip.org", "nsis.sourceforge.io",
 )
-_HASH_CMP_RE = re.compile(r"(?i)-[ci]?(?:eq|ne)\b|-(?:not)?match\b|\bthrow\b|-not\b")
+# github.com/<owner>/<repo>/releases/download/… of well-known Windows tooling (checked
+# against each project's own install docs; seen in the catalog's Windows CI scripts).
+_RELEASE_REPOS = frozenset({
+    "git-for-windows/git", "coreybutler/nvm-windows", "powershell/powershell",
+    "ninja-build/ninja", "mozilla/sccache", "cli/cli", "git-lfs/git-lfs",
+    "kitware/cmake", "microsoft/terminal", "microsoft/winget-cli", "jqlang/jq",
+    "burntsushi/ripgrep", "llvm/llvm-project", "nodejs/node", "python/cpython",
+})
+_RELEASE_PATH_RE = re.compile(r"^/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/releases/download/")
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 
 
@@ -929,7 +947,8 @@ def _known_dist_url(url: str | None) -> bool:
     if parts.scheme.lower() != "https" or "@" in parts.netloc or not host or _is_ip(host):
         return False
     if host == "github.com":
-        return "/releases/download/" in (parts.path or "")
+        m = _RELEASE_PATH_RE.match(parts.path or "")
+        return bool(m) and f"{m.group(1)}/{m.group(2)}".lower() in _RELEASE_REPOS
     return any(host == h or host.endswith("." + h) for h in _DIST_HOSTS)
 
 
@@ -951,18 +970,62 @@ def _resolve_url(text: str, lines: list[str], idx: int) -> str | None:
     return None
 
 
+_COMMENT_LINE_RE = re.compile(r"(?i)^\s*(?:#|<#|rem\b|::|//)")
+# What a hash is compared to: a 64 / 96 / 128-hex literal or a variable.
+_HASH_REF = r"""(?:['"][0-9a-f]{64}(?:[0-9a-f]{32}){0,2}['"]|\$[\w:.]+)"""
+_STOPS_RE = re.compile(r"(?i)\bthrow\b|\bexit\b")
+
+
+def _code_only(line: str) -> str:
+    """``line`` without a comment: "" for a comment line, else cut at ` #`."""
+    if _COMMENT_LINE_RE.match(line):
+        return ""
+    return re.split(r"\s#", line, maxsplit=1)[0]
+
+
 def _hash_checked(lines: list[str], key: str, first: int, last: int) -> bool:
-    """Between the download (line ``first``) and the run (line ``last``), the same file
-    is checked: `Get-AuthenticodeSignature f`, or `Get-FileHash f` compared to
-    something (on that line or within the next three)."""
-    for j in range(first, min(last, len(lines) - 1) + 1):
-        low = lines[j].lower()
-        if key not in low:
+    """Between the download (line ``first``) and the run (line ``last``), the SAME file
+    is checked by code that stops the run when the check fails:
+
+    * its hash (``(Get-FileHash f).Hash``, or a variable assigned it) compared with
+      ``-ne`` (or ``-not (… -eq …)``) to a 64/96/128-hex literal or a variable, in an
+      ``if`` that throws or exits;
+    * its signature (``(Get-AuthenticodeSignature f).Status``, or a variable assigned
+      it) compared with ``-ne 'Valid'``, in an ``if`` that throws or exits.
+
+    Comments never count; neither does a bare Get-FileHash / Get-AuthenticodeSignature."""
+    k = re.escape(key)
+    hash_vars: list[str] = []
+    sig_vars: list[str] = []
+    end = min(last, len(lines) - 1)
+    for j in range(first, end + 1):
+        code = _code_only(lines[j])
+        if not code:
             continue
-        if "get-authenticodesignature" in low:
+        m = re.search(r"(?i)\$(\w+)\s*=\s*\(?\s*Get-FileHash\b[^\n;()]*?" + k
+                      + r"[^\n;()]*\)?(\s*\.\s*Hash)?", code)
+        if m:
+            hash_vars.append(r"\$" + re.escape(m.group(1))
+                             + (r"" if m.group(2) else r"\s*\.\s*Hash"))
+        m = re.search(r"(?i)\$(\w+)\s*=\s*\(?\s*Get-AuthenticodeSignature\b[^\n;]*?" + k, code)
+        if m:
+            sig_vars.append(r"\$" + re.escape(m.group(1)))
+        if not re.search(r"(?i)\bif\s*\(", code):
+            continue
+        block = " ".join(_code_only(lines[i]) for i in range(j, min(end + 1, j + 4)))
+        if not _STOPS_RE.search(block):
+            continue
+        hexpr = "|".join([r"\(\s*Get-FileHash\b[^()]*?" + k + r"[^()]*\)\s*\.\s*Hash",
+                          *(v + r"\b" for v in hash_vars)])
+        sexpr = "|".join([r"\(\s*Get-AuthenticodeSignature\b[^()]*?" + k + r"[^()]*\)",
+                          *(v + r"\b" for v in sig_vars)])
+        neg = r"-[ci]?ne\b"
+        if re.search(rf"(?i)(?:{hexpr})\s*{neg}\s*{_HASH_REF}|{_HASH_REF}\s*{neg}\s*(?:{hexpr})",
+                     code) or re.search(
+                rf"(?i)-not\s*\(\s*(?:(?:{hexpr})\s*-[ci]?eq\s*{_HASH_REF}"
+                rf"|{_HASH_REF}\s*-[ci]?eq\s*(?:{hexpr}))\s*\)", code):
             return True
-        if "get-filehash" in low and any(
-                _HASH_CMP_RE.search(lines[k]) for k in range(j, min(len(lines), j + 4))):
+        if re.search(rf"(?i)(?:{sexpr})\s*\.\s*Status\s*{neg}\s*['\"]Valid['\"]", code):
             return True
     return False
 
@@ -1003,48 +1066,93 @@ def download_events(lines: list[str], prose: bool = False,
             u = m.group("u").strip()
             dls.append((m.end(), _file_key(m.group("f")), f"iwr {u} | iex", u))
         for pos, key, as_pipe, url_text in dls:
+            url = _resolve_url(url_text, lines, idx)
             if key.endswith(_DATA_EXTS):
-                continue  # an archive or data file is unpacked or read, never run
-            run = None
-            if any(_runs_file(s, key) for s in re.split(r";|&&|\|\|", ln[pos:])):
-                run = idx
-            else:
-                for j in range(idx + 1, min(len(code), idx + 1 + _RUN_WINDOW)):
-                    if any(_runs_file(s, key) for s in re.split(r";|&&|\|\|", code[j])):
-                        run = j
-                        break
+                # Read or unpacked, not run, unless its text is run as code (a script),
+                # or it is an archive that is expanded and a program in it run.
+                ev = _data_file_run(code, idx, pos, key)
+                if ev is not None:
+                    run, script = ev
+                    out.append({"run": run, "script": script, "as_pipe": as_pipe,
+                                "url": url, "hashed": False})
+                continue
+            run = _find_run(code, idx, pos, lambda s, k=key: _runs_file(s, k))
             if run is None:
                 continue
-            out.append({"run": run, "script": key.endswith(_SCRIPT_EXTS),
-                        "as_pipe": as_pipe, "url": _resolve_url(url_text, lines, idx),
+            # A script saved under another name (`-OutFile x` of …/x.ps1) is a script.
+            url_path = (urlsplit(url).path.lower() if url else "")
+            script = key.endswith(_SCRIPT_EXTS) or url_path.endswith(_SCRIPT_EXTS)
+            out.append({"run": run, "script": script, "as_pipe": as_pipe, "url": url,
                         "hashed": _hash_checked(lines, key, idx, run)})
     return out
+
+
+def _find_run(code: list[str], idx: int, pos: int, runs) -> int | None:
+    """The first line (``idx`` after ``pos``, then up to ``_RUN_WINDOW`` more) holding a
+    statement ``runs`` accepts."""
+    if any(runs(s) for s in re.split(r";|&&|\|\|", code[idx][pos:])):
+        return idx
+    for j in range(idx + 1, min(len(code), idx + 1 + _RUN_WINDOW)):
+        if any(runs(s) for s in re.split(r";|&&|\|\|", code[j])):
+            return j
+    return None
+
+
+def _data_file_run(code: list[str], idx: int, pos: int, key: str) -> tuple[int, bool] | None:
+    """A downloaded data or archive file that still runs: its text handed to iex /
+    ``-Command`` (``(line, True)``: a script), or an archive that is expanded and a
+    program from it then run (``(line, False)``: a program run)."""
+    def content_exec(stmt: str) -> bool:
+        return (key in stmt.lower() and bool(_CONTENT_EXEC_RE.search(stmt))
+                and not re.search(r"(?i)" + re.escape(key) + r"['\"]?\s*=(?!=)", stmt))
+    run = _find_run(code, idx, pos, content_exec)
+    if run is not None:
+        return run, True
+    if not key.endswith(_ARCHIVE_EXTS):
+        return None
+    expanded = _find_run(code, idx, pos, lambda s: key in s.lower()
+                         and bool(_EXPAND_RE.search(s)))
+    if expanded is None:
+        return None
+
+    def runs_member(stmt: str) -> bool:
+        return any(_runs_file(stmt, _file_key(t)) for t in _EXEC_TOKEN_RE.findall(stmt))
+    after = code[expanded].lower().find(key)
+    run = _find_run(code, expanded, max(0, after), runs_member)
+    return (run, False) if run is not None else None
 
 
 _LOWER = {"critical": "high", "high": "medium", "medium": "low", "low": "low"}
 
 
-def download_runs(lines: list[str], prose: bool = False,
-                  fenced: set[int] | None = None) -> tuple[dict[int, str], list[tuple[int, str]]]:
+def download_runs(lines: list[str], prose: bool = False, fenced: set[int] | None = None,
+                  file_path: str = "") -> tuple[dict[int, str], list[tuple[int, str]]]:
     """Downloaded-then-run files, split by how they are graded:
 
     * ``{line index: text}``: an unchecked downloaded SCRIPT, read as the pipe it
       amounts to (``iwr X | iex``), which the pipe-to-shell pattern matches and
-      :func:`classify_line` grades (a lone official HTTPS installer high, else critical);
+      :func:`classify_line` grades (a lone official HTTPS installer high, else critical).
+      In agent instructions (SKILL.md, CLAUDE.md, …) and install hooks every run is
+      read this way, a program too;
     * ``[(line index, severity)]`` for :data:`DOWNLOADED_PROGRAM_RUN`: a program (any
-      other file) is medium from a listed distribution host or vendor, high from any
-      other; a script whose hash or signature is checked first is its pipe grade
-      lowered one step; a checked program is lowered one step too."""
+      other file) is medium from a listed distribution host / release repo / vendor,
+      high from any other; a checked program is lowered one step. A script whose hash
+      or signature is checked first is its pipe grade lowered one step, and never
+      below high unless it is a listed vendor installer."""
+    from src.scanner.package_context import is_agent_instruction_file
+    as_pipe_always = bool(file_path) and (
+        Path(file_path).name.lower() in _INSTALL_HOOK_NAMES
+        or is_agent_instruction_file(file_path))
     pipes: dict[int, list[str]] = {}
     others: dict[int, str] = {}
     rank = {"low": 0, "medium": 1, "high": 2, "critical": 3}
     for ev in download_events(lines, prose, fenced):
-        if ev["script"] and not ev["hashed"]:
+        if as_pipe_always or (ev["script"] and not ev["hashed"]):
             pipes.setdefault(ev["run"], []).append(ev["as_pipe"])
             continue
         if ev["script"]:
             official = _known_vendor_script(ev["url"])
-            sev = _LOWER["high" if official else "critical"]
+            sev = "medium" if official else "high"
         else:
             sev = "medium" if _known_dist_url(ev["url"]) else "high"
             if ev["hashed"]:
