@@ -870,7 +870,8 @@ WHY_RUAMEL_FACTORY = (
 # constructor registered or swapped (on an instance or on a constructor class).
 _RUAMEL_UNSAFE_ANY_RE = re.compile(
     r"""typ\s*=\s*\[?\s*['"](?:unsafe|full)['"]|\bunsafe_load\b|"""
-    r"""\badd_(?:multi_)?constructor\b|\bUnsafe\w*\b|\.\s*[Cc]onstructor\s*=(?!=)|"""
+    r"""\badd_(?:multi_)?constructor\b|\bUnsafe\w*(?:Constructor|Loader)\b|"""
+    r"""\.\s*[Cc]onstructor\s*=(?!=)|"""
     r"""\bruamel\.yaml\.constructor\b|\b\w*Constructor\b\s*\.|\bregister_class\b""")
 
 

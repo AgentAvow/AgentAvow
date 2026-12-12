@@ -224,6 +224,7 @@ class _Low:
 
 @pytest.mark.parametrize("other,restored", [
     ("import os\n", False),
+    ("log.error(f'Unsafe archive member {name}')\n", False),
     ("from ruamel.yaml.constructor import RoundTripConstructor, UnsafeConstructor\n"
      "RoundTripConstructor.add_multi_constructor('t', UnsafeConstructor.construct_x)\n", True),
     ("from ruamel.yaml import YAML\ny = YAML(typ='unsafe')\n", True),
