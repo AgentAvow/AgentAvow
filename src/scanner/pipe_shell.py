@@ -883,37 +883,180 @@ def _runs_file(stmt: str, key: str) -> bool:
     if not key or not re.search(r"(?i)(?:^|[\s'\"\\/(=])" + re.escape(key)
                                 + r"(?=$|[\s'\")])", stmt):
         return False
+    if re.search(r"(?i)" + re.escape(key) + r"['\"]?\s*=(?!=)", stmt):
+        return False  # an assignment to it (`$archive = "x.zip"`), not a run
     s = stmt.strip()
     head = re.split(r"[\s(]", s, maxsplit=1)[0].strip("'\"")
     return _file_key(head) == key or bool(_PS_RUNNER_RE.search(" " + s))
 
 
-def download_runs(lines: list[str]) -> dict[int, str]:
-    """``{line index: text}`` for each line that runs a file an earlier statement
-    downloaded (same line or up to ``_RUN_WINDOW`` lines before): the download read as
-    the pipe it amounts to (``<request and its flags> | iex``), which the pipe-to-shell
-    pattern matches and :func:`classify_line` grades."""
+# A downloaded SCRIPT runs as the pipe it amounts to; any other file (an .exe / .msi
+# installer, an extensionless binary) is a program run, a lower finding of its own
+# (:data:`DOWNLOADED_PROGRAM_RUN`), never the critical pipe-to-shell.
+_SCRIPT_EXTS = (".ps1", ".psm1", ".bat", ".cmd")
+_DATA_EXTS = (".zip", ".7z", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".zst", ".txt", ".json",
+              ".xml", ".yml", ".yaml", ".csv", ".md", ".sha256", ".sha512", ".sig", ".asc",
+              ".pem", ".crt", ".cer", ".pdf", ".png", ".jpg", ".ico")
+DOWNLOADED_PROGRAM_RUN = "Downloaded file run (PowerShell)"
+WHY_PROGRAM_RUN = (
+    "Downloads a file and runs it. Pin a version and check the file's SHA-256 "
+    "(Get-FileHash) or signature (Get-AuthenticodeSignature) before running it.")
+# Software distribution hosts a downloaded installer program commonly comes from (HTTPS
+# only, the host itself or a subdomain): a program from one of these reads medium, from
+# any other host high. GitHub only under a repository's /releases/download/.
+_DIST_HOSTS = (
+    "python.org", "nodejs.org", "code.visualstudio.com", "update.code.visualstudio.com",
+    "win.rustup.rs", "static.rust-lang.org", "go.dev", "golang.org", "dl.google.com",
+    "download.microsoft.com", "aka.ms", "download.visualstudio.microsoft.com",
+    "awscli.amazonaws.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+    "download.docker.com", "desktop.docker.com", "cmake.org", "7-zip.org", "nsis.sourceforge.io",
+)
+_HASH_CMP_RE = re.compile(r"(?i)-[ci]?(?:eq|ne)\b|-(?:not)?match\b|\bthrow\b|-not\b")
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+
+
+def _known_dist_url(url: str | None) -> bool:
+    """``url`` is HTTPS on a listed distribution host, or a listed vendor installer."""
+    if not url:
+        return False
+    if _is_official(url):
+        return True
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme.lower() != "https" or "@" in parts.netloc or not host or _is_ip(host):
+        return False
+    if host == "github.com":
+        return "/releases/download/" in (parts.path or "")
+    return any(host == h or host.endswith("." + h) for h in _DIST_HOSTS)
+
+
+def _resolve_url(text: str, lines: list[str], idx: int) -> str | None:
+    """The URL a download names: literally, or through a `$var` an earlier line set to
+    a quoted URL (`$url = 'https://…'`)."""
+    m = _URL_RE.search(text)
+    if m:
+        return m.group(0)
+    v = re.search(r"\$(\w+)", text)
+    if not v:
+        return None
+    assign = re.compile(r"\$" + re.escape(v.group(1)) + r"\s*=\s*['\"]((?:https?)://[^'\"\s]+)['\"]",
+                        re.IGNORECASE)
+    for j in range(idx, max(-1, idx - _RUN_WINDOW), -1):
+        a = assign.search(lines[j])
+        if a:
+            return a.group(1)
+    return None
+
+
+def _hash_checked(lines: list[str], key: str, first: int, last: int) -> bool:
+    """Between the download (line ``first``) and the run (line ``last``), the same file
+    is checked: `Get-AuthenticodeSignature f`, or `Get-FileHash f` compared to
+    something (on that line or within the next three)."""
+    for j in range(first, min(last, len(lines) - 1) + 1):
+        low = lines[j].lower()
+        if key not in low:
+            continue
+        if "get-authenticodesignature" in low:
+            return True
+        if "get-filehash" in low and any(
+                _HASH_CMP_RE.search(lines[k]) for k in range(j, min(len(lines), j + 4))):
+            return True
+    return False
+
+
+def _code_text(lines: list[str], idx: int, prose: bool, fenced: set[int]) -> str:
+    """What of line ``idx`` is code: the whole line, or in a prose file only a fenced
+    or indented code line, else its inline code spans (prose words are never
+    runners: "…before you start, then run it")."""
+    ln = lines[idx]
+    if not prose or idx in fenced or ln.startswith(("    ", "\t")):
+        return ln
+    # An inline span counts only as a command: a download, a runner, or a path to run
+    # (`.\x.ps1`). A bare file name ("right-click `install.bat`") is a mention.
+    return " ; ".join(
+        s for s in _INLINE_CODE_RE.findall(ln)
+        if _PS_DL_FILE_RE.search(s) or _PS_DL_WEBCLIENT_RE.search(s)
+        or _PS_RUNNER_RE.search(" " + s.strip())
+        or s.lstrip().startswith((".\\", "./", "& ")))
+
+
+def download_events(lines: list[str], prose: bool = False,
+                    fenced: set[int] | None = None) -> list[dict]:
+    """Each run of a file an earlier statement downloaded (same line or up to
+    ``_RUN_WINDOW`` lines before): ``{"run": line index, "script": bool, "as_pipe":
+    "<request and its flags> | iex", "url": the URL or None, "hashed": bool}``."""
     if not any("outf" in ln.lower() or "downloadfile" in ln.lower() for ln in lines):
-        return {}
-    out: dict[int, list[str]] = {}
-    for idx, ln in enumerate(lines):
-        dls: list[tuple[int, str, str]] = []  # (end of the download, file key, as pipe)
+        return []
+    fenced = fenced or set()
+    code = [_code_text(lines, i, prose, fenced) for i in range(len(lines))]
+    out: list[dict] = []
+    for idx, ln in enumerate(code):
+        dls: list[tuple[int, str, str, str]] = []  # (end, file key, as pipe, url text)
         for m in _PS_DL_FILE_RE.finditer(ln):
             dls.append((m.end(), _file_key(m.group("f")),
-                        f"{m.group('tool')}{m.group('a')}{m.group('b')} | iex"))
+                        f"{m.group('tool')}{m.group('a')}{m.group('b')} | iex",
+                        m.group("a") + m.group("b")))
         for m in _PS_DL_WEBCLIENT_RE.finditer(ln):
-            dls.append((m.end(), _file_key(m.group("f")),
-                        f"iwr {m.group('u').strip()} | iex"))
-        for pos, key, as_pipe in dls:
-            rest_here = ln[pos:]
-            if any(_runs_file(s, key) for s in re.split(r";|&&|\|\|", rest_here)):
-                out.setdefault(idx, []).append(as_pipe)
+            u = m.group("u").strip()
+            dls.append((m.end(), _file_key(m.group("f")), f"iwr {u} | iex", u))
+        for pos, key, as_pipe, url_text in dls:
+            if key.endswith(_DATA_EXTS):
+                continue  # an archive or data file is unpacked or read, never run
+            run = None
+            if any(_runs_file(s, key) for s in re.split(r";|&&|\|\|", ln[pos:])):
+                run = idx
+            else:
+                for j in range(idx + 1, min(len(code), idx + 1 + _RUN_WINDOW)):
+                    if any(_runs_file(s, key) for s in re.split(r";|&&|\|\|", code[j])):
+                        run = j
+                        break
+            if run is None:
                 continue
-            for j in range(idx + 1, min(len(lines), idx + 1 + _RUN_WINDOW)):
-                if any(_runs_file(s, key) for s in re.split(r";|&&|\|\|", lines[j])):
-                    out.setdefault(j, []).append(as_pipe)
-                    break
-    return {i: "\n".join(v) for i, v in out.items()}
+            out.append({"run": run, "script": key.endswith(_SCRIPT_EXTS),
+                        "as_pipe": as_pipe, "url": _resolve_url(url_text, lines, idx),
+                        "hashed": _hash_checked(lines, key, idx, run)})
+    return out
+
+
+_LOWER = {"critical": "high", "high": "medium", "medium": "low", "low": "low"}
+
+
+def download_runs(lines: list[str], prose: bool = False,
+                  fenced: set[int] | None = None) -> tuple[dict[int, str], list[tuple[int, str]]]:
+    """Downloaded-then-run files, split by how they are graded:
+
+    * ``{line index: text}``: an unchecked downloaded SCRIPT, read as the pipe it
+      amounts to (``iwr X | iex``), which the pipe-to-shell pattern matches and
+      :func:`classify_line` grades (a lone official HTTPS installer high, else critical);
+    * ``[(line index, severity)]`` for :data:`DOWNLOADED_PROGRAM_RUN`: a program (any
+      other file) is medium from a listed distribution host or vendor, high from any
+      other; a script whose hash or signature is checked first is its pipe grade
+      lowered one step; a checked program is lowered one step too."""
+    pipes: dict[int, list[str]] = {}
+    others: dict[int, str] = {}
+    rank = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+    for ev in download_events(lines, prose, fenced):
+        if ev["script"] and not ev["hashed"]:
+            pipes.setdefault(ev["run"], []).append(ev["as_pipe"])
+            continue
+        if ev["script"]:
+            official = _known_vendor_script(ev["url"])
+            sev = _LOWER["high" if official else "critical"]
+        else:
+            sev = "medium" if _known_dist_url(ev["url"]) else "high"
+            if ev["hashed"]:
+                sev = _LOWER[sev]
+        if rank[sev] > rank.get(others.get(ev["run"], ""), -1):
+            others[ev["run"]] = sev
+    return ({i: "\n".join(v) for i, v in pipes.items()}, sorted(others.items()))
+
+
+def _known_vendor_script(url: str | None) -> bool:
+    """A downloaded script's URL is a listed vendor installer (HTTPS)."""
+    return bool(url) and _is_official(url)
 
 
 # PowerShell: a download saved to a variable on one line and run on a later one
