@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 
 SCANNER_VERSION = "1.0.0"
-SCORING_RULES_VERSION = "scoring-v1"
+SCORING_RULES_VERSION = "scoring-v2"
 
 _SCANNER_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SCANNER_DIR.parent.parent
