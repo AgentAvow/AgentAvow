@@ -29,8 +29,9 @@
 // load: rdt and gtag become no-ops and Google's own opt-out flag is set (stopAdPixels). The
 // nginx CSP only backstops direct loads; after in-app navigation this file is what protects.
 //
-// Google gets a trimmed address and referrer (no query string except its click ids) and a
-// fixed page title, so a result title like "Is X safe?" never goes out.
+// Google gets a trimmed address and referrer (no query string except its click ids). It also
+// reads the public page's own title (tiba), whatever page_title says; a result title like
+// "Is X safe?" never goes out because the tags never run on result pages.
 //
 // Nothing is queued: the vendor calls start once the script has loaded, and every event is
 // sent at once from an allowed page, so a check that navigates to its result page can't
@@ -200,21 +201,14 @@ function googlePage(): Record<string, string> {
  * Every Google call goes through here. Checked against gtag.js in Chrome (12-11): the page
  * fields in a call's own params don't reach every hit. The config hit (en=gtag.config, sent
  * to rmkt/collect, viewthroughconversion and ccm/collect) takes url/dl from location.href
- * unless page_location is set globally, and every hit takes tiba (and the config hit's ccm
- * dt) from document.title whatever page_title says. So the trimmed fields are set globally
- * first, and document.title reads PAGE_TITLE while gtag handles the calls. gtag.js reads it
- * synchronously (the script has loaded before any call, so each push is handled at once)
- * and the real title is back in the same task, so the tab never shows the swap.
+ * unless page_location is set globally, so the trimmed fields are set globally first.
+ * Hits still take tiba (and the config hit's ccm dt) from document.title whatever
+ * page_title says. That is the public page's own fixed title (the tags never run on a
+ * check result page), and the privacy policy says Google receives it.
  */
 function withGooglePage(send: () => void): void {
-  const title = document.title
-  try {
-    document.title = PAGE_TITLE
-    gtag('set', googlePage())
-    send()
-  } finally {
-    document.title = title
-  }
+  gtag('set', googlePage())
+  send()
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
