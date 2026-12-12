@@ -687,11 +687,17 @@ MANIFEST_EXEC_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
 # `< ${D}/udp/HOST/PORT`) is the same socket with the `/dev` prefix hidden in a variable
 # (#424); a variable path whose segment only starts with tcp/udp (`$OUT/tcp-report.txt`)
 # or that has no host/port after it is an ordinary file.
+# A network socket path: ``/dev/tcp/`` / ``/dev/udp/``, or a redirect (``>``, ``<``,
+# ``>&``, ``<>``) to a variable followed by ``/tcp/`` or ``/udp/``, a host and a port (the
+# ``/dev`` prefix held in a variable, #424). Shared with the skill-script reverse-shell
+# check (``script_danger``). Compile with ``re.IGNORECASE``.
+DEV_SOCKET_PATH_PATTERN = (
+    r"""/dev/(?:tcp|udp)/|"""
+    r"""[<>]&?\|?\s*["']?\$\{?\w+\}?/(?:tcp|udp)/[^\s/"']+/\w""")
 INSTALL_SCRIPT_DANGER_RE = re.compile(
     r"""(?:curl|wget)\b|\|\s*(?:ba)?sh\b|\bnode\s+(?:-e|--eval|-p|--print|-pe|-ep)\b|"""
     r"""\bpython3?\s+-c\b|base64\s+(?:-d|--decode|-D)\b|\beval\b|"""
-    r"""https?://|\bchmod\s+\+x\b|/dev/(?:tcp|udp)/|"""
-    r"""[<>]\|?\s*["']?\$\{?\w+\}?/(?:tcp|udp)/[^\s/"']+/\w|"""
+    r"""https?://|\bchmod\s+\+x\b|""" + DEV_SOCKET_PATH_PATTERN + "|"
     r"""\b(?:nc|ncat|socat|telnet)\b|"""
     r"""(?:~|\$\{?(?:HOME|USERPROFILE)\}?|/root|/home/[^/\s]+|/Users/[^/\s]+)/"""
     r"""\.(?:ssh|aws|npmrc)\b|"""
