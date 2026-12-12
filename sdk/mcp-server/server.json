@@ -8,12 +8,12 @@
     "url": "https://github.com/AgentAvow/agentavow-trust-mcp",
     "source": "github"
   },
-  "version": "0.6.8",
+  "version": "0.7.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "agentavow-trust",
-      "version": "0.6.8",
+      "version": "0.7.0",
       "transport": {
         "type": "stdio"
       }

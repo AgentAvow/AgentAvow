@@ -23,7 +23,7 @@ import os
 import re
 import time
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 import jsonschema
@@ -347,6 +347,34 @@ def _norm_name(s: str) -> str:
 
 
 _NAME_LOOKUP_TIMEOUT_S = 15.0
+_HOST_PREFIXES = ("mcp.", "www.", "api.")
+
+
+def _host_label(endpoint_url: object) -> str:
+    """The registrable label of an https endpoint's host ('https://mcp.deepwiki.com/mcp'
+    → 'deepwiki'), compared to a normalized name as is. One leading mcp./www./api. is
+    dropped; then the host must be exactly '<label>.<tld>' with a plain ASCII [a-z0-9]+
+    label. '' for anything else: not https, no host, an IP address, a free subdomain
+    (x.vercel.app, x.github.io), a multi-part suffix (x.co.uk), a hyphen or punycode
+    (deep-wiki.com, xn--…), or a non-ASCII (IDN) label, so none of those can be steered
+    to match a name."""
+    try:
+        parts = urlsplit(str(endpoint_url or "").strip())
+        host = (parts.hostname or "").lower().rstrip(".")
+        scheme = parts.scheme.lower()
+    except ValueError:
+        return ""
+    if scheme != "https" or not host or ":" in host or host.replace(".", "").isdigit():
+        return ""
+    for prefix in _HOST_PREFIXES:
+        if host.startswith(prefix):
+            host = host[len(prefix):]
+            break
+    labels = host.split(".")
+    if len(labels) != 2:
+        return ""
+    label = labels[0]
+    return label if re.fullmatch(r"[a-z0-9]+", label) else ""
 
 
 def _entity_uuid(value: object) -> str | None:
@@ -362,9 +390,11 @@ def _entity_uuid(value: object) -> str | None:
 
 async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
     """A connector/server NAME (not a URL) → its endpoint URL from the AgentAvow catalog
-    of scanned MCP servers. Returns (url, candidates): url when there is one clear
-    match (exact normalized name, or a single hit); otherwise None and up to five
-    candidates so the person can pick."""
+    of scanned MCP servers. Returns (url, candidates): url only when exactly one row
+    matches exactly (normalized name, the part of full_name after its last '/', or the
+    registrable label of its https endpoint host, for rows named by their URL);
+    otherwise None and up to five candidates so the person can pick. A single search
+    hit that only contains the name is a candidate, never a match."""
     try:
         # Bounded: the scan that follows has its own budget, and the whole call must stay
         # under nginx's 120 s /mcp read timeout.
@@ -377,12 +407,12 @@ async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
     if not rows:
         return None, []
     want = _norm_name(name)
-    exact = [r for r in rows if _norm_name(str(r.get("name") or "")) == want
-             or _norm_name(str(r.get("full_name") or "")).endswith(want)]
+    exact = [r for r in rows if want and (
+        _norm_name(str(r.get("name") or "")) == want
+        or _norm_name(str(r.get("full_name") or "").rsplit("/", 1)[-1]) == want
+        or _host_label(r.get("endpoint_url")) == want)]
     if len(exact) == 1:
         return str(exact[0]["endpoint_url"]), []
-    if len(rows) == 1:
-        return str(rows[0]["endpoint_url"]), []
     return None, (exact or rows)[:5]
 
 
