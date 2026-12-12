@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # functions in src/scanner/scan.py, src/trust_tiers.py). Bump SCORING_RULES_VERSION in
 # src/scanner/version.py (scoring-v1 -> scoring-v2) and paste the new fingerprint here,
 # both in the same pull request. Comment and docstring edits never trip it.
-PINNED = ("scoring-v1", "9414971a42a17945ca572bcc199197ab860e078be4c28d12cf7249c9e62ccf0a")
+PINNED = ("scoring-v2", "f0f904c77d09de2d220bce451aadf8cb1532a11c9d26ee25acae3b98fc4e6ec5")
 
 
 def test_scoring_rules_change_needs_a_version_bump():
@@ -127,7 +127,7 @@ def test_a_fresh_scan_is_stamped_and_signs_both_versions(_key):
     assert data["scoring_rules_version"] == v.SCORING_RULES_VERSION
     scan = _verify(_sign(data), _key)["scan"]
     assert scan["scannerVersion"] == v.scanner_version()
-    assert scan["scoringRulesVersion"] == "scoring-v1"
+    assert scan["scoringRulesVersion"] == "scoring-v2"
 
 
 def test_a_cached_result_keeps_the_scanner_that_read_it(_key):

@@ -178,6 +178,10 @@ CASES = [
     ("thin_github_skill_second_skill_md_read_is_review",
      _skill_repo(82, 2, digests={"SKILL.md": "a", "x/SKILL.md": "b"}),
      "review", True, "too little code to check: 2 files read"),
+    # Only a file NAMED SKILL.md is a second skill (review, 2026-12-11).
+    ("thin_github_skill_md_named_document_is_not_a_second_skill",
+     _skill_repo(82, 2, digests={"SKILL.md": "a", "docs/writing-a-skill.md": "b"}),
+     "safe", True, "nothing found in 2 files"),
     ("thin_github_skill_sampled_is_review", _skill_repo(82, 2, meta={"sampled": True}),
      "review", True, "too little code to check: 2 files read"),
     ("thin_github_skill_selected_not_read_is_review",
