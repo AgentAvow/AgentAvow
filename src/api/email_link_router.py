@@ -20,6 +20,11 @@
   answer as verify. The code works only with its request id, dies after
   ``sign_in_code_max_attempts`` wrong tries, and using it uses up the link (and the
   other way round). See src/sign_in_codes.py.
+* ``reauth: true`` marks a sign-in again to confirm a sensitive change (Settings, Change
+  email). Such a link never creates an account: used for an address with none, it
+  answers 409 ("That's not the account you were changing."), so signing in with the
+  wrong address can't leave a second, empty account behind. The 202 is the same either
+  way, so the flag tells nobody whether an account exists.
 
 Links and codes work once, for ``sign_in_link_ttl_minutes``, and only for signing in. Sending is
 limited per client IP (429) and per address (a keyed hash of it, never the address):
@@ -76,12 +81,15 @@ DAY = 86400
 SENT_MESSAGE = "Check your email for a sign-in link and a 6-digit code."
 BAD_LINK = "This link has expired or was already used. Ask for a new one."
 BAD_CODE = "That code is wrong, expired or already used. Check it, or ask for a new email."
+NOT_THE_ACCOUNT = "That's not the account you were changing."
 
 
 class EmailLinkRequest(BaseModel):
     email: EmailStr = Field(..., max_length=254)
     # Where to land after signing in: a same-site path, else ignored.
     next: str | None = Field(None, max_length=MAX_NEXT_LENGTH)
+    # Signing in again to confirm a sensitive change: the link never creates an account.
+    reauth: bool = False
 
 
 class EmailLinkSent(BaseModel):
@@ -239,9 +247,12 @@ async def request_email_link(
         # Can't sign in here: send nothing, answer the same.
         return sent
 
-    token = make_link_token(PURPOSE_SIGN_IN, email, body.next)
+    token = make_link_token(PURPOSE_SIGN_IN, email, body.next,
+                            extra={"reauth": 1} if body.reauth else None)
     code = new_code()
-    subject, html = render_sign_in_email(sign_in_url(token), new_account=entity is None,
+    # A re-auth link never creates an account, so it never says it will.
+    subject, html = render_sign_in_email(sign_in_url(token),
+                                         new_account=entity is None and not body.reauth,
                                          code=code)
     background.add_task(_send_link, email, subject, html, (request_id, code, token))
     if entity is not None:
@@ -273,7 +284,9 @@ async def preview_email_link(body: EmailLinkVerifyRequest, request: Request) -> 
 
 @router.post("/email-link/verify", response_model=EmailLinkSignInResponse,
              responses={400: {"description": "The link is damaged, expired or used"},
-                        403: {"description": "The account is deactivated"}})
+                        403: {"description": "The account is deactivated"},
+                        409: {"description": "A re-auth link for an address with no "
+                                             "account (none is created)"}})
 async def verify_email_link(
     body: EmailLinkVerifyRequest, request: Request, db: AsyncSession = Depends(get_db),
 ) -> EmailLinkSignInResponse:
@@ -293,6 +306,8 @@ async def verify_email_link(
 @router.post("/email-link/code", response_model=EmailLinkSignInResponse,
              responses={400: {"description": "The code is wrong, expired, used or dead"},
                         403: {"description": "The account is deactivated"},
+                        409: {"description": "A re-auth code for an address with no "
+                                             "account (none is created)"},
                         429: {"description": "Too many tries from this network"}})
 async def verify_email_code(
     body: EmailCodeRequest, request: Request, db: AsyncSession = Depends(get_db),
@@ -317,7 +332,11 @@ async def verify_email_code(
 
 async def _sign_in(db: AsyncSession, data: dict, ip: str, *, bad: str,
                    action: str) -> EmailLinkSignInResponse:
-    """Sign in to the account for a proven address (a used link or code)."""
+    """Sign in to the account for a proven address (a used link or code). A re-auth
+    link (``reauth``) signs in only to an account that exists: it never creates one."""
+    if (data.get("extra") or {}).get("reauth") and await get_entity_by_email(
+            db, data["email"]) is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_THE_ACCOUNT)
     try:
         entity, created = await account_for_proven_email(
             db, data["email"], method="email_link", ip=ip)

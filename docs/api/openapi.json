@@ -6745,6 +6745,11 @@
               }
             ],
             "title": "Next"
+          },
+          "reauth": {
+            "default": false,
+            "title": "Reauth",
+            "type": "boolean"
           }
         },
         "required": [
@@ -38606,6 +38611,9 @@
           "403": {
             "description": "The account is deactivated"
           },
+          "409": {
+            "description": "A re-auth code for an address with no account (none is created)"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -38701,6 +38709,9 @@
           },
           "403": {
             "description": "The account is deactivated"
+          },
+          "409": {
+            "description": "A re-auth link for an address with no account (none is created)"
           },
           "422": {
             "content": {

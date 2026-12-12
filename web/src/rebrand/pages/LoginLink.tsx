@@ -6,6 +6,7 @@ import { trackEvent } from '../../lib/analytics'
 import api from '../../lib/api'
 import SEOHead from '../../components/SEOHead'
 import { safeReturnTo } from '../lib/returnTo'
+import { clearReauthHint, notTheAccountLine, reauthHint } from '../lib/reauth'
 
 /**
  * Where an emailed sign-in link lands (/login/link#token=…; the fragment never reaches
@@ -53,13 +54,17 @@ export default function RebrandLoginLink() {
     try {
       const { data } = await api.post('/auth/email-link/verify', { token })
       await loginWithToken(data.access_token, data.refresh_token)
+      clearReauthHint()
       trackEvent(data.new_account ? 'register_complete' : 'email_link_signin', '/rebrand/login/link')
       navigate(safeReturnTo(data.next) ?? rp('/rebrand/tools'), { replace: true })
     } catch (err: unknown) {
       const status = (err as { response?: { status?: number } })?.response?.status
       setError(status === 403
         ? 'This account is turned off. Contact us if you think that is a mistake.'
-        : 'This link has expired or was already used.')
+        : status === 409
+          // A re-auth link for an address with no account: none was created.
+          ? notTheAccountLine(reauthHint())
+          : 'This link has expired or was already used.')
       setBusy(false)
     }
   }

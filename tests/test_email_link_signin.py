@@ -824,3 +824,58 @@ def test_private_subjects_never_reach_logs():
 
     assert subject_for_log("482 913 is your AgentAvow sign-in code", True) == "<private subject>"
     assert subject_for_log("AgentAvow monthly", False) == "AgentAvow monthly"
+
+
+# ── re-auth (Settings, Change email): never creates an account ───────────────
+
+
+@pytest.mark.asyncio
+async def test_reauth_link_for_an_address_with_no_account_creates_nothing(client, sent, db):
+    email = f"wrong-{uuid.uuid4().hex[:8]}@example.com"
+    # The same 202 as ever: the flag tells nobody whether an account exists.
+    await _ask(client, email, next="/settings", reauth=True)
+    subject, body = sent.await_args.args[1:3]
+    # It never offers to create an account.
+    assert re.fullmatch(r"\d{3} \d{3} is your AgentAvow sign-in code", subject)
+    assert "Create my account" not in body
+    r = await client.post(VERIFY, json={"token": _token_from(body)})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "That's not the account you were changing."
+    assert await db.scalar(select(Entity).where(Entity.email == email)) is None
+
+
+@pytest.mark.asyncio
+async def test_reauth_code_for_an_address_with_no_account_creates_nothing(client, sent, db):
+    email = f"wrong-{uuid.uuid4().hex[:8]}@example.com"
+    rid = (await _ask(client, email, reauth=True)).json()["request_id"]
+    code = _code_from(sent.await_args.args[2])
+    r = await client.post(CODE, json={"request_id": rid, "code": code})
+    assert r.status_code == 409
+    assert await db.scalar(select(Entity).where(Entity.email == email)) is None
+
+
+@pytest.mark.asyncio
+async def test_reauth_link_signs_in_to_the_existing_account(client, sent, db):
+    ent = await _person(db, f"me-{uuid.uuid4().hex[:8]}@example.com")
+    await _ask(client, ent.email, next="/settings", reauth=True)
+    r = await client.post(VERIFY, json={"token": _token_from(sent.await_args.args[2])})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["new_account"] is False and data["next"] == "/settings"
+    assert decode_token(data["access_token"])["sub"] == str(ent.id)
+
+
+@pytest.mark.asyncio
+async def test_without_reauth_a_new_address_still_creates_its_account(client, sent, db):
+    email = f"first-{uuid.uuid4().hex[:8]}@example.com"
+    await _ask(client, email, reauth=False)
+    r = await client.post(VERIFY, json={"token": _token_from(sent.await_args.args[2])})
+    assert r.status_code == 200 and r.json()["new_account"] is True
+    assert await db.scalar(select(Entity).where(Entity.email == email)) is not None
+
+
+def test_mask_shows_first_letter_and_domain_only():
+    from src.api.email_link_router import mask_email
+
+    # web/src/rebrand/lib/reauth.ts maskEmail masks the same way.
+    assert mask_email("kenne@agentgraph.co") == "k•••@agentgraph.co"

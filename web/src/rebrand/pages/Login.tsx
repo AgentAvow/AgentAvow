@@ -5,6 +5,7 @@ import { useAuth } from '../../hooks/useAuth'
 import { trackEvent } from '../../lib/analytics'
 import SEOHead from '../../components/SEOHead'
 import { safeReturnTo } from '../lib/returnTo'
+import { clearReauthHint, maskEmail, notTheAccountLine, reauthHint, reauthLine, sameAddress } from '../lib/reauth'
 import api from '../../lib/api'
 
 /**
@@ -18,8 +19,15 @@ export default function RebrandLogin() {
   // Pages that need an account send ?returnTo=<where you were>; go back there after sign-in.
   const [params] = useSearchParams()
   const returnTo = safeReturnTo(params.get('returnTo'))
-  // "Email me a link"
-  const [linkEmail, setLinkEmail] = useState('')
+  const { user, loginWithToken } = useAuth()
+  // Signing in again to confirm a change (?reauth=1, from Settings): say which account,
+  // prefill it while the session still knows it, and refuse another address.
+  const reauth = params.get('reauth') === '1'
+  const reauthEmail = reauth ? user?.email ?? '' : ''
+  const reauthAs = reauth ? (reauthEmail ? maskEmail(reauthEmail) : reauthHint()) : ''
+  // "Email me a link" (null until typed in: a re-auth shows the current address)
+  const [typedEmail, setLinkEmail] = useState<string | null>(null)
+  const linkEmail = typedEmail ?? reauthEmail
   const [linkSentTo, setLinkSentTo] = useState('')
   const [linkError, setLinkError] = useState('')
   const [linkBusy, setLinkBusy] = useState(false)
@@ -30,7 +38,6 @@ export default function RebrandLogin() {
   const [code, setCode] = useState('')
   const [codeError, setCodeError] = useState('')
   const [codeBusy, setCodeBusy] = useState(false)
-  const { loginWithToken } = useAuth()
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -43,10 +50,14 @@ export default function RebrandLogin() {
     e?.preventDefault()
     const addr = linkEmail.trim()
     if (!addr) return
+    if (reauthEmail && !sameAddress(addr, reauthEmail)) {
+      setLinkError(notTheAccountLine(reauthAs))
+      return
+    }
     setLinkError('')
     setLinkBusy(true)
     try {
-      const { data } = await api.post('/auth/email-link', { email: addr, next: returnTo ?? undefined })
+      const { data } = await api.post('/auth/email-link', { email: addr, next: returnTo ?? undefined, reauth: reauth || undefined })
       trackEvent('email_link_sent', '/rebrand/login')
       setLinkSentTo(addr)
       setRequestId(data?.request_id ?? '')
@@ -74,6 +85,7 @@ export default function RebrandLogin() {
     try {
       const { data } = await api.post('/auth/email-link/code', { request_id: requestId, code })
       await loginWithToken(data.access_token, data.refresh_token)
+      clearReauthHint()
       trackEvent(data.new_account ? 'register_complete' : 'email_code_signin', '/rebrand/login')
       navigate(safeReturnTo(data.next) ?? rp('/rebrand/tools'), { replace: true })
     } catch (err: unknown) {
@@ -82,7 +94,9 @@ export default function RebrandLogin() {
         ? 'Too many tries. Try again later.'
         : status === 403
           ? 'This account is turned off. Contact us if you think that is a mistake.'
-          : 'That code is wrong, expired or already used. Check it, or send a new email.')
+          : status === 409
+            ? notTheAccountLine(reauthAs)
+            : 'That code is wrong, expired or already used. Check it, or send a new email.')
       setCodeBusy(false)
     }
   }
@@ -99,7 +113,9 @@ export default function RebrandLogin() {
         <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">
           Sign in to <span className="gradient-text">AgentAvow</span>
         </h1>
-        <p className="mt-2 text-text-muted text-[14px]">To watch tools and get change alerts. Checking is always free and anonymous.</p>
+        {reauth
+          ? <p className="mt-3 text-[14px] rounded-xl bg-warning/10 border border-warning/30 px-3.5 py-2.5" role="status">{reauthLine(reauthAs)}</p>
+          : <p className="mt-2 text-text-muted text-[14px]">To watch tools and get change alerts. Checking is always free and anonymous.</p>}
       </div>
 
       <div className="flex flex-col gap-2.5 mt-7">
@@ -181,7 +197,7 @@ export default function RebrandLogin() {
           >
             {linkBusy ? 'Sending…' : 'Email me a link'}
           </button>
-          <p className="text-[12.5px] text-text-muted text-center">No password. New here? The link creates your free account.</p>
+          {!reauth && <p className="text-[12.5px] text-text-muted text-center">No password. New here? The link creates your free account.</p>}
         </form>
       )}
 
