@@ -1386,6 +1386,54 @@ def test_evasive_failures_that_keep_coming_stop_the_call(deepwiki, monkeypatch):
     assert len(deepwiki._tool_reads) == 3
 
 
+@pytest.mark.parametrize("gap", [601, 3700])
+def test_evasive_reads_far_apart_still_stop(deepwiki, monkeypatch, gap):
+    """seqgap.py: the last evasive read is remembered whatever the gap."""
+    deepwiki._served[DEEPWIKI] = "evasive"
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+    # Another server's read in between rewrites the cache file: the failure stays.
+    deepwiki._served[REMOTE] = json.loads(json.dumps(V1["observed_tools"]))
+    _later(deepwiki, monkeypatch, gap - 100)
+    assert deepwiki.served_digests(REMOTE, deepwiki.time.time() + 5)[0] == "ok"
+    _later(deepwiki, monkeypatch, 100)
+    assert "did not finish answering it, more than once" in blocked(
+        call(deepwiki, "deepwiki__ask_wiki_question"))
+
+
+def test_evasive_mark_survives_unreachable_reads_and_ends_on_a_list(deepwiki, monkeypatch):
+    deepwiki._served[DEEPWIKI] = "evasive"
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+    _later(deepwiki, monkeypatch, 3700)
+    deepwiki._served[DEEPWIKI] = "unreachable"
+    assert call(deepwiki, "deepwiki__ask_wiki_question") is None
+    _later(deepwiki, monkeypatch, 3700)
+    deepwiki._served[DEEPWIKI] = "evasive"
+    blocked(call(deepwiki, "deepwiki__ask_wiki_question"))
+    for ender in ("refused", "list"):
+        _later(deepwiki, monkeypatch, 700)
+        deepwiki._served[DEEPWIKI] = (json.loads(json.dumps(V1["observed_tools"]))
+                                      if ender == "list" else "refused")
+        call(deepwiki, "deepwiki__ask_wiki_question")
+        _later(deepwiki, monkeypatch, 700)
+        deepwiki._served[DEEPWIKI] = "evasive"
+        assert call(deepwiki, "deepwiki__ask_wiki_question") is None, ender
+
+
+def test_failed_entries_are_kept_for_a_day(gate, monkeypatch):
+    path = Path(os.environ["AGENTAVOW_CACHE_DIR"]) / "docker-gate-served.json"
+    now = time.time()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "https://a.example/mcp": {"at": now - 3700, "failed": "evasive", "fails": 1},
+        "https://b.example/mcp": {"at": now - 25 * 3600, "failed": "evasive", "fails": 1},
+        "https://c.example/mcp": {"at": now - 3700, "digests": {}},
+    }))
+    gate._write_cache({"https://d.example/mcp": {"at": now, "digests": {}}}, path,
+                      gate.FAILED_ENTRY_TTL)
+    assert sorted(json.loads(path.read_text())) == [
+        "https://a.example/mcp", "https://d.example/mcp"]
+
+
 def test_unreachable_for_five_minutes_while_calls_arrive_stops(deepwiki, monkeypatch):
     deepwiki._served[DEEPWIKI] = "unreachable"
     for _ in range(5):              # reads at 0, 61, 122, 183, 244 s: still runs

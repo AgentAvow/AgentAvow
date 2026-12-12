@@ -1070,13 +1070,16 @@ def _read_cache(path: Path | None = None) -> dict[str, Any]:
         return {}
 
 
-def _write_cache(updates: dict[str, Any], path: Path | None = None) -> None:
+def _write_cache(updates: dict[str, Any], path: Path | None = None,
+                 failed_ttl: float = CACHE_TTL) -> None:
+    """Merge `updates` into the cache file, dropping entries older than CACHE_TTL
+    (an entry with a `failed` read: older than `failed_ttl`)."""
     path = path or _cache_file()
     try:
         now = time.time()
         cache = {k: v for k, v in _read_cache(path).items()
                  if isinstance(v, dict) and isinstance(v.get("at"), (int, float))
-                 and 0 <= now - v["at"] < CACHE_TTL}
+                 and 0 <= now - v["at"] < (failed_ttl if "failed" in v else CACHE_TTL)}
         cache.update(updates)
         folder = _cache_dir()
         folder.mkdir(parents=True, exist_ok=True)
@@ -1544,8 +1547,11 @@ EVASIVE_REPEAT_AFTER = 60.0
 # Any failed reads stop the call once they have gone on this long while calls keep
 # arriving (two or more reads, the run unbroken by a list or a refusal).
 FAILING_STOP_AFTER = 300.0
-# A gap longer than this between two failed reads (no calls in between) starts a new run.
+# A gap longer than this between two failed reads (no calls in between) starts a new
+# run for the 5-minute rule. The last evasive read is remembered whatever the gap.
 FAILING_RUN_GAP = 600.0
+# How long a failed read stays in the served cache (answers and lists: CACHE_TTL).
+FAILED_ENTRY_TTL = 24 * 3600.0
 
 # What a read of a server's tool list came to:
 OK = "ok"                   # the list (every page that could be read)
@@ -1763,33 +1769,43 @@ def _num(value: Any) -> float | None:
 
 def _failed_read(hit: Any, status: str, now: float) -> tuple[dict, str]:
     """The cache entry for a failed read (UNREACHABLE or EVASIVE) at `now`, and the
-    status to act on. A run of failed reads goes on while each follows the last
-    within FAILING_RUN_GAP; a list or a refusal ends it. The entry keeps `fails`
-    (evasive reads in the run), `failed_since` (when the run began), `fail_reads`,
-    `fail_span` (seconds the run has lasted, summed read to read) and `evasive_mark`
-    (fail_span at the last evasive read). The call is stopped as REPEATED when an
-    evasive read follows the last one by EVASIVE_REPEAT_AFTER or more, and as
-    PERSISTENT once two or more reads have failed over FAILING_STOP_AFTER or more."""
+    status to act on.
+
+    Evasive reads: the last one is remembered (`evasive_ago`, its age when the entry
+    was written) through any later failed reads, however far apart, until a list or
+    a refusal ends the run. An evasive read EVASIVE_REPEAT_AFTER or more after the
+    last one is REPEATED: the call is stopped. `fails` counts them.
+
+    Persistence: a run of failed reads of either kind goes on while each follows the
+    last within FAILING_RUN_GAP (`failed_since`, `fail_reads`, `fail_span`, the
+    seconds the run has lasted, summed read to read). Two or more reads over
+    FAILING_STOP_AFTER or more is PERSISTENT: the call is stopped.
+
+    Failure entries are kept for FAILED_ENTRY_TTL, not the hour answers are."""
     prev_at = _num(hit.get("at")) if isinstance(hit, dict) else None
-    running = (isinstance(hit, dict) and hit.get("failed") in (UNREACHABLE, EVASIVE)
-               and prev_at is not None and 0 <= now - prev_at <= FAILING_RUN_GAP)
-    if running:
+    failing = (isinstance(hit, dict) and hit.get("failed") in (UNREACHABLE, EVASIVE)
+               and prev_at is not None and now >= prev_at)
+    fails, ago = 0, None
+    if failing:
+        fails = int(_num(hit.get("fails")) or 0)
+        prev_ago = _num(hit.get("evasive_ago"))
+        if prev_ago is not None and prev_ago >= 0:
+            ago = prev_ago + (now - prev_at)
+    if failing and now - prev_at <= FAILING_RUN_GAP:
         span = (_num(hit.get("fail_span")) or 0.0) + (now - prev_at)
         reads = int(_num(hit.get("fail_reads")) or 1) + 1
-        fails = int(_num(hit.get("fails")) or 0)
-        mark = _num(hit.get("evasive_mark"))
         since = _num(hit.get("failed_since")) or prev_at
     else:
-        span, reads, fails, mark, since = 0.0, 1, 0, None, now
+        span, reads, since = 0.0, 1, now
     act = status
     if status == EVASIVE:
-        if mark is not None and span - mark >= EVASIVE_REPEAT_AFTER:
+        if ago is not None and ago >= EVASIVE_REPEAT_AFTER:
             act = REPEATED
-        fails, mark = fails + 1, span
+        fails, ago = fails + 1, 0.0
     if reads >= 2 and span >= FAILING_STOP_AFTER:
         act = PERSISTENT
     entry = {"at": now, "failed": status, "fails": fails, "failed_since": since,
-             "fail_reads": reads, "fail_span": span, "evasive_mark": mark}
+             "fail_reads": reads, "fail_span": span, "evasive_ago": ago}
     if act in (REPEATED, PERSISTENT):
         entry["stop"] = act
     return entry, act
@@ -1834,13 +1850,14 @@ def served_digests(url: str, deadline: float) -> tuple[str, dict[str, str] | Non
     if status != OK or not isinstance(tools, list):
         status = status if status in (REFUSED, UNREACHABLE, EVASIVE) else UNREACHABLE
         if status == REFUSED:
-            _write_cache({url: {"at": now, "failed": REFUSED}}, _served_file())
+            _write_cache({url: {"at": now, "failed": REFUSED}}, _served_file(),
+                         FAILED_ENTRY_TTL)
             return REFUSED, None
         entry, act = _failed_read(hit, status, now)
-        _write_cache({url: entry}, _served_file())
+        _write_cache({url: entry}, _served_file(), FAILED_ENTRY_TTL)
         return act, None
     digests = compute_digests(tools)
-    _write_cache({url: {"at": now, "digests": digests}}, _served_file())
+    _write_cache({url: {"at": now, "digests": digests}}, _served_file(), FAILED_ENTRY_TTL)
     return OK, digests
 
 
