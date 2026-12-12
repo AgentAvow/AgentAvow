@@ -380,16 +380,37 @@ def test_ps1_twins_are_listed_beside_their_sh_entry():
     # single-project, lapse-risk domains: never twinned
     "https://install.cmem.ai/openclaw.ps1",
     "https://omp.sh/install.ps1",
-    # vendors whose install docs show no PowerShell installer
-    "https://cli.stripe.com/install.ps1",
-    "https://posthog.com/install.ps1",
-    "https://pi.dev/install.ps1",
+    # no documented PowerShell installer at that URL
     "https://ollama.ai/install.ps1",
+    "https://cli.sentry.dev/install.ps1x",
+    "https://posthog.com/install.ps1/x",
     "https://aider.chat/install.ps1x",
 ])
 def test_no_twin_without_a_documented_ps1(url):
     assert not pipe_shell._is_official(url), url
     assert [f.severity for f in _pipe(f"irm {url} | iex", "lib/setup.ps1")] == ["critical"]
+
+
+@pytest.mark.parametrize("sh,ps1", [
+    # each vendor documents both; the .ps1 reads like its .sh (high)
+    ("https://posthog.com/install.sh", "https://posthog.com/install.ps1"),
+    ("https://pi.dev/install.sh", "https://pi.dev/install.ps1"),
+    ("https://cli.stripe.com/install.sh", "https://cli.stripe.com/install.ps1"),
+    ("https://cli.sentry.dev/install", "https://cli.sentry.dev/install.ps1"),
+    ("https://elan.lean-lang.org/elan-init.sh", "https://elan.lean-lang.org/elan-init.ps1"),
+])
+def test_documented_ps1_twin_reads_like_its_sh(sh, ps1):
+    assert [f.severity for f in _pipe(f"curl -fsSL {sh} | sh", "lib/setup.sh")] == ["high"]
+    assert [f.severity for f in _pipe(f"irm {ps1} | iex", "lib/setup.ps1")] == ["high"], ps1
+
+
+def test_posthog_style_skill_lines_read_high():
+    # skills/posthog-js/SKILL.md (posthog-js 1.458.9), both installers in agent text
+    body = ("- Explain what fetching involves. If `hog` isn't installed, you'll install it "
+            "with `curl -fsSL https://posthog.com/install.sh | sh` (macOS / Linux) or "
+            "`irm https://posthog.com/install.ps1 | iex` (Windows).")
+    found = _pipe(body, "skills/posthog-js/SKILL.md")
+    assert [f.severity for f in found] == ["high"], found
 
 
 # ── an entry that names a file matches that file only ────────────────────────────

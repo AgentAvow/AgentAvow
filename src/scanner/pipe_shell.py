@@ -118,9 +118,13 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     ("cli.sentry.dev", "/install"),                       # Sentry CLI (`sentry`)
 )
 
-# Bun's Windows installer (bun.sh/docs/installation: `irm bun.sh/install.ps1 | iex`).
-# Listed by name now that an entry that names a file matches only that file.
-_EXTRA_INSTALLERS: tuple[tuple[str, str], ...] = (("bun.sh", "/install.ps1"),)
+# Windows installers whose `.sh` sibling is not a `<name>.sh` file, listed by name:
+# Bun (bun.sh/docs/installation: `irm bun.sh/install.ps1 | iex`) and the Sentry CLI
+# (cli.sentry.dev, beside its `/install`: `irm https://cli.sentry.dev/install.ps1 | iex`).
+_EXTRA_INSTALLERS: tuple[tuple[str, str], ...] = (
+    ("bun.sh", "/install.ps1"),
+    ("cli.sentry.dev", "/install.ps1"),
+)
 
 # The Windows twin of a listed `.sh` installer: the same host and directory, `.ps1` for
 # `.sh`, listed ONLY where the vendor's own install docs give that PowerShell command
@@ -139,6 +143,10 @@ _PS1_TWINS: tuple[tuple[str, str], ...] = (
     ("ollama.com", "/install.ps1"),                # Ollama Windows docs
     ("aider.chat", "/install.ps1"),                # aider installation docs
     ("raw.githubusercontent.com", "/leanprover/elan/master/elan-init.ps1"),  # elan README
+    ("elan.lean-lang.org", "/elan-init.ps1"),      # elan (current docs)
+    ("posthog.com", "/install.ps1"),               # PostHog hog CLI docs (Windows)
+    ("pi.dev", "/install.ps1"),                    # Pi coding agent quickstart (Windows)
+    ("cli.stripe.com", "/install.ps1"),            # Stripe CLI install docs (Windows)
 )
 _ALL_INSTALLERS: tuple[tuple[str, str], ...] = (
     VENDOR_INSTALLERS + _EXTRA_INSTALLERS + _PS1_TWINS)
