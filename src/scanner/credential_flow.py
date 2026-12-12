@@ -496,6 +496,7 @@ _JS_ASSIGN_RE = re.compile(
 _AS_RE = re.compile(r"\bas\s+(\w+)")
 _FOR_IN_RE = re.compile(r"\bfor\s+(?:const\s+|let\s+|var\s+)?\(?\s*([\w$]+)[\w$,\s]*\)?\s+"
                         r"(?:in|of)\s+([\w$.]+)")
+_PY_FOR_EXPR_RE = re.compile(r"^\s*(?:async\s+)?for\s+([\w\s,()]+?)\s+in\s+(.+?):\s*$", re.S)
 _CALLBACK_PARAMS_RE = re.compile(
     r"(?:\(([^()]*)\)|([\w$]+))\s*=>|function\s*[\w$]*\s*\(([^)]*)\)")
 _RETURN_RE = re.compile(r"(?<![\w$.])return\b|(?<![\w$.])yield\b|=>")
@@ -826,14 +827,25 @@ _NAME_ARG_RE = re.compile(r"""\s*[rbuf]?(["'])([A-Z][A-Z0-9_]*)\1\s*[,)]""")
 _HOST_THEN_SLASH_RE = re.compile(r"^https?://([A-Za-z0-9.-]+)(?::\d+)?(?:/|$)")
 
 
+_DYNAMIC_GLOBALS_RE = re.compile(
+    r"\bglobals\s*\(|\bvars\s*\(|\bsetattr\s*\(|__dict__|\bsys\s*\.\s*modules\b|"
+    r"\bimportlib\b|\b__import__\b")
+
+
 def _url_names(src: str, stmts: list) -> dict[tuple[str, tuple[int, ...]], list[str]]:
     """(name, scope) -> [host] for names bound exactly once, in their scope and
     everything nested in it, to a URL literal whose host is fixed (module docstring
     above). Any other binding of the name (``+=``, ``for``, ``with … as``, ``global``,
-    a walrus, another ``=``) leaves it out."""
+    a walrus, another ``=``) leaves it out, and so does every module-level name when
+    the file can rebind globals by name (``globals()``, ``vars()``, ``setattr``,
+    ``__dict__``, ``sys.modules``). A write to ``<module>.NAME`` from another file is
+    checked by the caller's tree pass (``scan.restore_vendor_key_sends``)."""
     import ast
     cands: dict[tuple[str, tuple[int, ...]], str] = {}
+    dynamic_globals = bool(_DYNAMIC_GLOBALS_RE.search(src))
     for st in stmts:
+        if dynamic_globals and not st.scope:
+            continue
         raw = src[st.start:st.end].strip()
         if "=" not in raw or not re.match(r"[A-Za-z_]\w*\s*(?::[^=\n]{1,80}?)?=(?!=)", raw):
             continue
@@ -899,7 +911,46 @@ def _url_names(src: str, stmts: list) -> dict[tuple[str, tuple[int, ...]], list[
 _REQUEST_CTOR_RE = re.compile(r"(?:\burllib\.request\.|(?<![\w.]))Request\s*\(")
 _REQUEST_ASSIGN_RE = re.compile(
     r"^\s*([A-Za-z_]\w*)[ \t]*=[ \t]*(?:urllib\.request\.|(?<![\w.]))Request\s*\(")
-_OPENER_CALL_RE = re.compile(r"(?:(?<![\w.])urlopen|\burllib\.request\.urlopen|\.open)\s*$")
+
+
+def _urllib_names(src: str) -> dict[str, set[str]]:
+    """{"urlopen": {...}, "Request": {...}}: the bare names that are urllib.request's
+    own ``urlopen`` / ``Request`` in this file, from ``from urllib.request import …``
+    (an ``as`` name too), and only when nothing else binds that name (another import,
+    a ``def`` / ``class``, an assignment, a parameter)."""
+    import ast
+    out: dict[str, set[str]] = {"urlopen": set(), "Request": set()}
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError, RecursionError):
+        return out
+    bound: dict[str, int] = {}
+    mine: dict[str, str] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:
+                nm = a.asname or a.name.split(".")[0]
+                bound[nm] = bound.get(nm, 0) + 1
+                if isinstance(n, ast.ImportFrom) and n.module == "urllib.request" \
+                        and not n.level and a.name in out:
+                    mine[nm] = a.name
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound[n.name] = bound.get(n.name, 0) + 1
+        elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            bound[n.id] = bound.get(n.id, 0) + 1
+        elif isinstance(n, ast.arg):
+            bound[n.arg] = bound.get(n.arg, 0) + 1
+    for nm, orig in mine.items():
+        if bound.get(nm) == 1:
+            out[orig].add(nm)
+    # `urllib.request.urlopen` / `urllib.request.Request` count only while `urllib` is
+    # bound by `import urllib…` alone (never `import x as urllib`, an assignment …).
+    plain = sum(1 for n in ast.walk(tree) if isinstance(n, ast.Import)
+                for a in n.names if not a.asname and a.name.split(".")[0] == "urllib")
+    if bound.get("urllib", 0) == plain and plain:
+        out["urlopen"].add("urllib.request.urlopen")
+        out["Request"].add("urllib.request.Request")
+    return out
 
 
 def _request_vars(stmts: list) -> dict[tuple[str, tuple[int, ...]], int]:
@@ -939,6 +990,76 @@ def _unwrap_calls(node):
     return node
 
 
+def _one_line_of_file(unpack, recv, nodes: list, stores) -> bool:
+    """``recv`` (what ``unpack`` partitions / splits) is one line of a file: the loop
+    variable (optionally ``.strip()``-ed) of a ``for`` that contains ``unpack`` and
+    iterates either a name bound once to ``<read>.splitlines()`` / ``.readlines()``
+    or an open file (``with open(…) as f`` / ``f = open(…)``). Nothing concatenated,
+    wrapped or appended: the read is a plain chain of calls and attributes, and the
+    lines are never extended."""
+    import ast
+    base = recv
+    while isinstance(base, ast.Call) and isinstance(base.func, ast.Attribute) \
+            and base.func.attr in ("strip", "rstrip", "lstrip") and not base.keywords \
+            and all(isinstance(a, ast.Constant) for a in base.args):
+        base = base.func.value
+    if not isinstance(base, ast.Name):
+        return False
+    loop = next((n for n in nodes if isinstance(n, ast.For) and isinstance(n.target, ast.Name)
+                 and n.target.id == base.id and any(unpack is x for s in n.body
+                                                    for x in ast.walk(s))), None)
+    if loop is None or len(stores(base.id)) != 1 or not isinstance(loop.iter, ast.Name):
+        return False
+    it = loop.iter.id
+    binds = stores(it)
+    if len(binds) != 1:
+        return False
+    # the lines / file are never extended or rebuilt
+    for n in nodes:
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == it \
+                and n.func.attr in ("append", "extend", "insert", "__iadd__", "write"):
+            return False
+    holder = next((n for n in nodes if isinstance(n, ast.Assign) and len(n.targets) == 1
+                   and n.targets[0] is binds[0]), None)
+    if holder is None:
+        item = next((w for n in nodes if isinstance(n, (ast.With, ast.AsyncWith))
+                     for w in n.items if w.optional_vars is binds[0]), None)
+        return item is not None and _is_open_call(item.context_expr)
+    val = holder.value
+    if _is_open_call(val):
+        return True
+    if not (isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute)
+            and val.func.attr in ("splitlines", "readlines") and not val.args
+            and not val.keywords):
+        return False
+    return _plain_chain(val.func.value)
+
+
+def _is_open_call(node) -> bool:
+    import ast
+    return isinstance(node, ast.Call) and (
+        (isinstance(node.func, ast.Name) and node.func.id == "open")
+        or (isinstance(node.func, ast.Attribute) and node.func.attr == "open"))
+
+
+def _plain_chain(node) -> bool:
+    """A chain of names, attributes, calls, constants and ``/`` path joins only (no
+    ``+``, no list or string building): ``(Path.home() / ".x" / ".env").read_text()``."""
+    import ast
+    for n in ast.walk(node):
+        if isinstance(n, ast.BinOp) and not isinstance(n.op, ast.Div):
+            return False
+        if isinstance(n, (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr,
+                          ast.ListComp, ast.GeneratorExp, ast.SetComp, ast.DictComp,
+                          ast.IfExp, ast.Subscript, ast.Starred, ast.Lambda, ast.NamedExpr)):
+            return False
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                and n.func.attr in ("replace", "join", "format", "translate", "expandtabs"):
+            return False
+    return True
+
+
 def _named_key_helpers(src: str) -> dict[str, int]:
     """Module-level Python functions that return one .env value chosen by comparing
     the line's key to a parameter: ``{function name: parameter index}``. Strict: the
@@ -976,6 +1097,8 @@ def _named_key_helpers(src: str) -> dict[str, int]:
             elts = n.targets[0].elts
             if not all(isinstance(e, ast.Name) for e in elts):
                 continue
+            if not _one_line_of_file(n, n.value.func.value, nodes, stores):
+                continue                     # split something other than one file line
             if meth == "partition" and len(elts) == 3 and args \
                     and isinstance(args[0], ast.Constant) and args[0].value == "=":
                 unpacks.append((elts[0].id, elts[2].id))
@@ -1106,6 +1229,10 @@ class _Analyzer:
         # whose first parameter only ever goes whole to an opener (``summarize``).
         self.req_vars = _request_vars(self.stmts) if python and not dump else {}
         self.bare_pass: set[str] = set()
+        # urllib.request's own urlopen / Request under the names this file uses.
+        self.urllib = (_urllib_names(src) if python and not dump
+                       else {"urlopen": set(), "Request": set()})
+        self._req_ok: dict[tuple[str, tuple[int, ...]], bool] = {}
 
     # -- per-statement facts ------------------------------------------------
     def _source_kind_in(self, text: str, scope: tuple[int, ...],
@@ -1393,6 +1520,14 @@ class _Analyzer:
                 elif path_kind and not value_kind:
                     # `for p in glob.glob(expanduser('~/.ssh/*')):`
                     pathvars[m.group(1)] = (path_kind, st.scope)
+            # A loop over an EXPRESSION that carries a credential
+            # (`for line in ["KEY=" + f.read()]:`, `for x in env.split("\n") + more:`):
+            # the loop variables carry it too. Never a "line" of the file (not a
+            # line_var), so a guard naming a key excuses nothing.
+            fm = _PY_FOR_EXPR_RE.match(code) if self.python else None
+            if fm and carried and not re.fullmatch(r"\s*[\w.]+\s*", fm.group(2)):
+                for nm in re.findall(r"[A-Za-z_]\w*", fm.group(1)):
+                    taint[nm] = (carried, st.scope)
             vis_t = visible(taint, inner)
 
             if carried and _RETURN_RE.search(code):
@@ -1590,17 +1725,53 @@ class _Analyzer:
             out.append((m.group(1), _params(m.group(2)), idx, bodies.get(idx, [])))
         return out
 
+    def _callee_in(self, before: str, names: set[str]) -> bool:
+        """``before`` (code up to a call's ``(``) ends with one of ``names``, spelled
+        exactly (``urllib.request.urlopen``, or a bare imported name)."""
+        before = before.rstrip()
+        return any(re.search(r"(?<![\w.])" + re.escape(n) + r"$", before) for n in names)
+
+    def _is_opener(self, before: str) -> bool:
+        """urllib.request's own ``urlopen`` (no ``x.open(…)``: an opener can carry
+        handlers that rewrite the request)."""
+        return self._callee_in(before, self.urllib["urlopen"])
+
+    def _req_var_ok(self, name: str, scope: tuple[int, ...]) -> bool:
+        """Every use of the prepared request ``name`` is the whole first argument of
+        urllib's ``urlopen`` or of a pass-through helper (``bare_pass``): no alias,
+        no ``setattr`` / ``getattr``, no other call, nothing else."""
+        key = (name, scope)
+        if key in self._req_ok:
+            return self._req_ok[key]
+        ok = True
+        for s in self.stmts:
+            if s.scope[:len(scope)] != scope:
+                continue
+            for m in _ref_re(name).finditer(s.code):
+                before = s.code[:m.start()].rstrip()
+                if not before.endswith("(") or not re.match(r"\s*[,)]", s.code[m.end():]):
+                    ok = False
+                    break
+                callee = before[:-1]
+                if not (self._is_opener(callee) or self._callee_in(callee, self.bare_pass)):
+                    ok = False
+                    break
+            if not ok:
+                break
+        self._req_ok[key] = ok
+        return ok
+
     def _passes_whole(self, param: str, idx: int, body: list[int]) -> bool:
-        """Every use of ``param`` in the helper is the whole first argument of an
-        opener call (``urllib.request.urlopen(req, timeout=60)``, ``opener.open(req)``)
-        and nothing rebinds it."""
+        """Every use of ``param`` in the helper is the whole first argument of
+        urllib's ``urlopen`` (``urllib.request.urlopen(req, timeout=60)``) and nothing
+        rebinds it."""
         uses = 0
         for j in [idx, *body]:
             code = self.stmts[j].code
             start = self.header_end.get(j, 0) if j == idx else 0
             for m in _ref_re(param).finditer(code, start):
                 before = code[:m.start()].rstrip()
-                if not before.endswith("(") or not _OPENER_CALL_RE.search(before[:-1]):
+                if not before.endswith("(") or not self._is_opener(before[:-1]):
                     return False
                 if not re.match(r"\s*[,)]", code[m.end():]):
                     return False
@@ -1615,11 +1786,12 @@ class _Analyzer:
         """The (absolute) span of this call's first argument when it is a request
         judged where it was built, handed whole to an opener: a name from
         ``req_vars`` or an inline ``Request(…)`` (a send of its own in this
-        statement). The call must be ``urlopen(…)`` / ``x.open(…)`` or a helper whose
-        first parameter only goes whole to one (``bare_pass``), and the request's own
-        URL must have a known host (a request to an unresolved URL is judged again at
-        the opener, as before)."""
-        if not self.python or (sink is None and not _OPENER_CALL_RE.search(code[:a])) \
+        statement), built with urllib's own ``Request``. The call must be urllib's
+        ``urlopen(…)`` or a helper whose first parameter only goes whole to it
+        (``bare_pass``); every use of a named request must be such a call
+        (``_req_var_ok``); and the request's own URL must have a known host (a
+        request to an unresolved URL is judged again at the opener, as before)."""
+        if not self.python or (sink is None and not self._is_opener(code[:a])) \
                 or (sink is not None and sink not in self.bare_pass):
             return None
         args = _split_args(code, a, b)
@@ -1636,11 +1808,12 @@ class _Analyzer:
                 if nm == body and st.scope[:len(sc)] == sc and (
                         best is None or len(sc) > len(best[0])):
                     best = (sc, j)
-            if best is None:
+            if best is None or not self._req_var_ok(body, best[0]):
                 return None
             ctor = self.stmts[best[1]]
             cm = _REQUEST_CTOR_RE.search(ctor.code)
-            if cm is None:
+            if cm is None or not self._callee_in(ctor.code[:cm.end() - 1],
+                                                 self.urllib["Request"]):
                 return None
             ca = cm.end() - 1
             if not self._url_arg_hosts(ctor, ctor.start + ca,
@@ -1650,7 +1823,8 @@ class _Analyzer:
                 return None
             return lo, hi
         m = _REQUEST_CTOR_RE.match(body)
-        if m and _arg_span(body, m.end() - 1) == len(body):
+        if m and _arg_span(body, m.end() - 1) == len(body) \
+                and self._callee_in(body[:m.end() - 1], self.urllib["Request"]):
             na = off + lead + m.end() - 1                      # the nested `(`
             if not self._hosts(st, st.start + na, st.start + _arg_span(code, na)):
                 return None
@@ -1660,9 +1834,10 @@ class _Analyzer:
     def _blank_judged_requests(self, st: _Stmt, code: str) -> str:
         """``code`` with the first argument of each opener / bare-pass call that hands
         a judged request (``_judged_request_args``) blanked (same length)."""
-        names = "|".join(re.escape(n) for n in sorted(self.bare_pass))
-        call = r"(?:(?<![\w.])urlopen|\burllib\.request\.urlopen|\.open"
-        call += (r"|(?<![\w.])(?:" + names + r")" if names else "") + r")\s*\("
+        names = sorted(self.bare_pass | self.urllib["urlopen"])
+        if not names:
+            return code
+        call = r"(?<![\w.])(?:" + "|".join(re.escape(n) for n in names) + r")\s*\("
         out = code
         for m in re.finditer(call, code):
             a = m.end() - 1
@@ -1727,7 +1902,8 @@ _LIT_CONCAT_HINT_RE = re.compile(r"""['"`]\s*\+\s*['"`]""")
 
 def credential_exfil_hits(content: str, lang: str | None, *, lf=None,
                           relaxed: list | None = None,
-                          vendor_uses: list | None = None) -> list[tuple[int, str]]:
+                          vendor_uses: list | None = None,
+                          url_consts: set | None = None) -> list[tuple[int, str]]:
     """``(line_number, credential_kind)`` for each send that carries a credential file's
     contents in ``content`` (``lang``: python / javascript / typescript). ``lf``: the
     caller's ``prefilter.LineFilter`` over ``content``, for a faster pre-check (same
@@ -1740,7 +1916,9 @@ def credential_exfil_hits(content: str, lang: str | None, *, lf=None,
     reassigns one of ``names``. ``vendor_uses`` (optional out-list) receives ``(line,
     vendor, short)`` for each extracted .env key excused as its own vendor's
     authentication, for a disclosure note; ``short`` when only the 3-character
-    own-name form matched (the caller reports that high)."""
+    own-name form matched (the caller reports that high). ``url_consts`` (optional
+    out-set) receives the module-level URL constants this file's hosts may rest on,
+    for the caller's tree pass (another file writing ``<module>.NAME``)."""
     if lang not in ("python", "javascript", "typescript"):
         return []
     python = lang == "python"
@@ -1783,6 +1961,8 @@ def credential_exfil_hits(content: str, lang: str | None, *, lf=None,
             if line not in seen_v:
                 seen_v.add(line)
                 vendor_uses.append((line, vendor, short))
+    if url_consts is not None:
+        url_consts.update(nm for nm, sc in an.url_names if not sc)
     if relaxed is not None and an.sign_ctx.relied:
         strict = analyze(False)
         have = {ln for ln, _k in out}
