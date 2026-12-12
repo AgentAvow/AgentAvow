@@ -407,8 +407,9 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         #   /dev/fd/0 or /proc/self/fd/0;
         # * PowerShell: a web request (iwr / irm / Invoke-WebRequest /
         #   Invoke-RestMethod / curl / wget aliases) piped to iex / Invoke-Expression,
-        #   iex or `[scriptblock]::Create` wrapping one (`iex (iwr …)`,
-        #   `iex (New-Object Net.WebClient).DownloadString(…)`), or one saved to a
+        #   iex or `[scriptblock]::Create` wrapping one (`iex (iwr …)`, `iex $(irm …)`,
+        #   `iex "$(irm …)"`, `iex (New-Object Net.WebClient).DownloadString(…)`), or
+        #   one downloaded to a file and then run (pipe_shell.download_runs), or one saved to a
         #   variable that iex or `[scriptblock]::Create` runs later on the line (`$c =
         #   …DownloadString(…); iex $c`), or iex / `[scriptblock]::Create` of a
         #   WebClient variable's download (`iex $w.DownloadString(…)`).
@@ -439,8 +440,10 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
             r"""|\beval\s+(?:\\?["'])?\s*(?:\$\(|`)\s*(?:curl|wget)\b[^)`\n]*[)`]"""
             r"""|(?i:\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|curl|wget)\b"""
             r"""[^\n|]*\|\s*(?:iex|Invoke-Expression)\b"""
-            r"""|(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(+\s*"""
-            r"""(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod"""
+            # `iex (irm …)`, and a subexpression, bare or in a string: `iex $(irm …)`,
+            # `iex "$(irm …)"`, `Invoke-Expression $((irm …))`
+            r"""|(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*(?:\\?["'])?\s*"""
+            r"""\$?\(+\s*(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod"""
             r"""|New-Object\s+(?:System\.)?Net\.WebClient\s*\)\s*\.\s*DownloadString)\b[^)\n]*\)"""
             r"""|(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(*\s*\$\w+\s*\.\s*"""
             r"""DownloadString\s*\([^)\n]*\)"""

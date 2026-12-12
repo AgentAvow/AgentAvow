@@ -5838,6 +5838,13 @@ def _scan_content(
     # Lines that run a PowerShell download saved on an earlier line: the pipe rule
     # applies there too (read joined to the assignment in the loop below).
     ps_joined = pipe_shell.stored_downloads(lines) if "$" in content else {}
+    # ...and lines that run a file a PowerShell request downloaded (`iwr X -OutFile f;
+    # Start-Process f`): read as the pipe they amount to, beside the line's own text.
+    for i, as_pipe in pipe_shell.download_runs(lines).items():
+        ps_joined[i] = f"{as_pipe}\n{ps_joined.get(i, lines[i])}"
+    # Fenced code blocks of a Markdown file are read as code by the pipe rule.
+    pipe_fenced = (pipe_shell.fenced_lines(lines)
+                   if Path(file_path).suffix.lower() in pipe_shell.PROSE_EXTS else set())
     if ps_joined:
         pipe_rule = next(r for r in DYNAMIC_REMOTE_LOAD_PATTERNS
                          if r[0] == pipe_shell.PIPE_TO_SHELL)
@@ -6527,7 +6534,8 @@ def _scan_content(
                 # HTTPS installer is high; everything else keeps its critical.
                 pipe_class = None
                 if name == pipe_shell.PIPE_TO_SHELL:
-                    pipe_class = pipe_shell.classify_line(line, pattern, file_path)
+                    pipe_class = pipe_shell.classify_line(
+                        line, pattern, file_path, fenced=idx in pipe_fenced)
                     if pipe_class == pipe_shell.DROP:
                         continue
                     if (pipe_class == pipe_shell.NO_URL

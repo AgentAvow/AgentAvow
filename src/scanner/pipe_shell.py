@@ -151,6 +151,7 @@ _JS_EXTS = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".ts
 # Prose only: in JSON (package.json scripts, MCP "command" / "args") and in scripts the
 # "negation" would sit inside the command string itself.
 _PROSE_EXTS = frozenset({".md", ".mdx", ".mdc", ".markdown", ".txt", ".rst"})
+PROSE_EXTS = _PROSE_EXTS
 # Install-lifecycle files: a pipe-to-shell there runs on install, never lowered.
 _INSTALL_HOOK_NAMES = frozenset({"package.json", "setup.py"})
 # A sentence break: . ! ? followed by whitespace, not part of an ellipsis.
@@ -379,40 +380,159 @@ _REWRITE_RE = re.compile(
     re.IGNORECASE)
 
 
-def _command_end(line: str, start: int, end: int, file_path: str) -> int:
-    """Where the command holding the match at [start, end) ends: the next command
-    separator or backtick; the quote that closes a string the match sits in
-    (`powershell -c "irm U | iex"`); in prose, the end of the sentence."""
-    stops = [len(line)]
-    m = _CMD_SEP_RE.search(line, end)
-    if m:
-        stops.append(m.start())
-    tick = line.find("`", end)
-    if tick >= 0:
-        stops.append(tick)
-    head = line[:start]
-    for q in ('"', "'"):
-        if (head.count(q) - head.count("\\" + q)) % 2:
-            close = line.find(q, end)
-            if close >= 0:
-                stops.append(close)
-    if Path(file_path).suffix.lower() in _PROSE_EXTS:
-        s = _SENTENCE_END_RE.search(line, end)
-        if s:
-            stops.append(s.start())
-    return min(stops)
+# Files whose `'` has no backslash escape (a shell or PowerShell single-quoted string).
+_NO_SQ_ESCAPE_EXTS = frozenset({".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd"})
 
 
-def _sole_fetch(line: str, start: int, end: int, url: str, file_path: str) -> bool:
+class _Lex:
+    """Quote and nesting state of a command line, read left to right: a `'` inside
+    "…" is literal and the reverse; a backslash escapes the next character outside
+    quotes and inside "…" (inside '…' only where the language allows it); `(`, `$(`,
+    `@(` and `{` nest. In prose, a `'` between two letters is an apostrophe."""
+
+    def __init__(self, sq_escape: bool, prose: bool) -> None:
+        self.quote: str | None = None
+        self.depth = 0
+        self.sq_escape = sq_escape
+        self.prose = prose
+
+    def step(self, s: str, i: int) -> int:
+        """Advance over the character at ``i``; returns the next index."""
+        c = s[i]
+        if c == "\\" and (self.quote != "'" or self.sq_escape):
+            return i + 2
+        if self.quote:
+            if c == self.quote:
+                self.quote = None
+            return i + 1
+        if c in "\"'":
+            if (c == "'" and self.prose and 0 < i < len(s) - 1
+                    and s[i - 1].isalpha() and s[i + 1].isalpha()):
+                return i + 1  # an apostrophe ("don't")
+            self.quote = c
+        elif c in "({":
+            self.depth += 1
+        elif c in ")}":
+            self.depth -= 1
+        return i + 1
+
+
+def _sep_at(s: str, i: int) -> bool:
+    """A command separator starts at ``i``: `;`, `&&`, `||`, a newline, or a lone `&`
+    that ends a command (bash's background `&`; not `>&`, `&1`, `&&`, `& (`)."""
+    c = s[i]
+    if c in ";\n" or s.startswith(("&&", "||"), i):
+        return True
+    if c == "&" and not s.startswith("&&", i) and (i == 0 or s[i - 1] not in "&>"):
+        nxt = s[i + 1:i + 2]
+        return nxt in ("", " ", "\t") and s[i + 1:].lstrip()[:1] not in ("(", "$", "[", "{",
+                                                                         "'", '"', ".")
+    return False
+
+
+def _code_span(line: str, start: int, end: int) -> tuple[int, int] | None:
+    """The inline code span (`…`) of a prose line that holds [start, end), as the
+    (open, close) backtick positions; None when the match is not inside one."""
+    if line.count("`", 0, start) % 2 == 0:
+        return None
+    close = line.find("`", end)
+    return (line.rfind("`", 0, start), close) if close >= 0 else None
+
+
+def _command_end(line: str, start: int, end: int, file_path: str,
+                 fenced: bool = False) -> int:
+    """Where the command holding the match at [start, end) ends, read with real quote
+    and nesting state (:class:`_Lex`): the first command separator at the match's own
+    level or outside it, after it (`;` inside `( … )` or `$( … ; … )` is not one), or
+    the quote that closes a string it sits in
+    (`powershell -c "irm U | iex"`). A backtick is not an end in code (a backticked
+    second fetch counts like `"$(curl …)"`). In prose outside a fenced block, an inline
+    code span holding the match bounds it, and so does the end of a sentence outside
+    every paren, quote and code span. When the quoting can't be read (a quote never
+    closes), the command runs to the end of the line."""
+    suffix = Path(file_path).suffix.lower()
+    prose = suffix in _PROSE_EXTS and not fenced
+    base, limit = 0, len(line)
+    if prose:
+        span = _code_span(line, start, end)
+        if span is not None:
+            base, limit = span[0] + 1, span[1]
+    lex = _Lex(sq_escape=suffix not in _NO_SQ_ESCAPE_EXTS, prose=prose)
+    i = base
+    while i < start:
+        i = lex.step(line, i)
+    if lex.quote:
+        # Inside a string: the command is the string's text, up to its closing quote
+        # (or the end of the line when it never closes).
+        q, j = lex.quote, i
+        while j < limit and lex.quote == q:
+            j = lex.step(line, j)
+        if lex.quote is None:
+            limit = j - 1
+        lex = _Lex(sq_escape=lex.sq_escape, prose=False)
+        prose = False
+    else:
+        lex.depth = 0
+    sentence_ok = prose and base == 0  # not inside a code span either
+    i = start
+    while i < limit:
+        # At the match's own level or outside a group it sits in: a group's close is
+        # not an end (`& ([scriptblock]::Create((irm U))) -Arg …` passes `-Arg …`).
+        if i >= end and lex.quote is None and lex.depth <= 0:
+            if _sep_at(line, i):
+                return i
+            if sentence_ok and _SENTENCE_END_RE.match(line, i):
+                return i
+        i = lex.step(line, i)
+    return limit
+
+
+# What may sit around the one fetch in a lowered PowerShell form: iex / its long name,
+# the WebClient and scriptblock wrappers, `.Content`, a shell host and its flags, and
+# punctuation. Anything else (`Get-Content \\host\…`, `[string]::Concat`, `Write-Host`,
+# `Resolve-DnsName …`) is an extra expression feeding iex.
+_PS_ALLOWED_WORD_RE = re.compile(
+    r"(?i)\biex\b|\binvoke-expression\b|\[scriptblock\]::create\b|\bnew-object\b"
+    r"|\b(?:system\.)?net\.webclient\b|\.\s*content\b|\.\s*downloadstring\b"
+    r"|\b(?:powershell|pwsh)(?:\.exe)?\b|(?<![\w-])-[a-z][\w-]*")
+_PS_FORM_RE = re.compile(r"(?i)\biex\b|\binvoke-expression\b|\[scriptblock\]::create")
+_UNC_RE = re.compile(r"\\\\[\w.-]+")
+
+
+def _sole_fetch(line: str, start: int, end: int, url: str, target: str,
+                file_path: str, fenced: bool = False) -> bool:
     """From the match start to the end of its command, the official URL is the only URL
     and its fetch the only fetch, and nothing concatenates, rewrites or adds to what
-    runs: `irm U | iex (irm X)`, `iex ((irm U) + (irm X))`, `iex ((irm U) + 'cmd')`,
-    `& ([scriptblock]::Create((irm U))) -Mirror https://x`, `curl U | bash -s https://x`
-    all stay critical."""
-    region = line[start:_command_end(line, start, end, file_path)]
+    runs: a second fetch or URL anywhere in the command, `+` / `-replace` / a string
+    method, an extra expression handed to iex, or a host / UNC path among a shell
+    installer's arguments all keep the critical."""
+    region = line[start:_command_end(line, start, end, file_path, fenced)]
     if _URL_RE.findall(region) != [url] or len(_TOOL_RE.findall(region)) != 1:
         return False
-    return not _REWRITE_RE.search(region.replace(url, " "))
+    tm = _TOOL_RE.search(region)
+    if tm is None:
+        return False
+    rest = region[:tm.start()] + " " + region[tm.end():].replace(target.strip(), " ", 1)
+    rest = rest.replace(url, " ")
+    if _REWRITE_RE.search(rest) or _UNC_RE.search(rest):
+        return False
+    if _PS_FORM_RE.search(rest):
+        # The expression (up to its last `)`) holds only iex and its wrappers; what
+        # follows it is the installer's arguments (`& ([scriptblock]::Create((irm
+        # U))) -Binary`, `…{flags}`), read like a shell installer's.
+        cut = rest.rfind(")") + 1
+        residue = _PS_ALLOWED_WORD_RE.sub(" ", rest[:cut])
+        if re.search(r"""[^\s()|$"'.&\\`]""", residue):
+            return False
+        return _plain_installer_args(rest[cut:])
+    # A shell installer: its arguments may be flags and words, never a host.
+    return _plain_installer_args(rest[rest.find("|") + 1:] if "|" in rest else rest)
+
+
+def _plain_installer_args(text: str) -> bool:
+    """Arguments handed to an installer name no host (`--mirror evil.io` does)."""
+    return not any(_HOSTISH_RE.fullmatch(t.strip("'\"`{}()"))
+                   for t in text.split())
 
 
 # Shell command separators. Only the command after the last one feeds the pipe.
@@ -613,8 +733,10 @@ def _no_url_target(line: str, target: str) -> bool:
             and not routes_elsewhere(line) and not line.rstrip().endswith("\\"))
 
 
-def classify_match(line: str, start: int, end: int, file_path: str) -> str:
-    """Classify one pipe-to-shell match: DROP, NO_URL, OFFICIAL, PINNED or CRITICAL."""
+def classify_match(line: str, start: int, end: int, file_path: str,
+                   fenced: bool = False) -> str:
+    """Classify one pipe-to-shell match: DROP, NO_URL, OFFICIAL, PINNED or CRITICAL.
+    ``fenced``: the line sits in a fenced code block of a prose file (read as code)."""
     start = _last_command_start(line, start, end)
     target = _target(line, start, end)
     matched = line[start:end]
@@ -641,7 +763,7 @@ def classify_match(line: str, start: int, end: int, file_path: str) -> str:
             or _BASE64_RE.search(line) or _INSECURE_FLAG_RE.search(target)
             or not _args_clean(target)):
         return CRITICAL
-    if not _sole_fetch(line, start, end, urls[0], file_path):
+    if not _sole_fetch(line, start, end, urls[0], target, file_path, fenced):
         return CRITICAL
     if _is_official(urls[0]):
         return OFFICIAL
@@ -699,14 +821,99 @@ def why(cls: str | None) -> str:
     return {OFFICIAL: WHY_OFFICIAL, PINNED: WHY_PINNED, NO_URL: WHY_NO_URL}.get(cls or "", "")
 
 
-def classify_line(line: str, pattern: re.Pattern[str], file_path: str) -> str:
-    """The worst class over every pipe-to-shell match on ``line``."""
+def classify_line(line: str, pattern: re.Pattern[str], file_path: str,
+                  fenced: bool = False) -> str:
+    """The worst class over every pipe-to-shell match on ``line`` (``fenced``: the line
+    sits in a fenced code block of a prose file)."""
     worst = DROP
     for m in pattern.finditer(line):
-        cls = classify_match(line, m.start(), m.end(), file_path)
+        cls = classify_match(line, m.start(), m.end(), file_path, fenced)
         if _RANK[cls] > _RANK[worst]:
             worst = cls
     return worst
+
+
+_FENCE_RE = re.compile(r"^\s{0,3}(```+|~~~+)")
+
+
+def fenced_lines(lines: list[str]) -> set[int]:
+    """Indexes of the lines inside fenced code blocks (``` / ~~~) of a Markdown file,
+    fence lines excluded. An unclosed fence runs to the end of the file."""
+    out: set[int] = set()
+    fence: str | None = None
+    for idx, ln in enumerate(lines):
+        m = _FENCE_RE.match(ln)
+        if fence is None:
+            if m:
+                fence = m.group(1)[0] * 3
+            continue
+        if m and m.group(1).startswith(fence):
+            fence = None
+            continue
+        out.add(idx)
+    return out
+
+
+# ── PowerShell: download to a file, then run that file ───────────────────────────────
+# `iwr X -OutFile f.ps1; Start-Process f.ps1`, `(New-Object Net.WebClient).DownloadFile(X,
+# 'f.exe')` then `& .\f.exe`: the same remote code run as `irm X | iex`. Each such run
+# is read as that pipe (``iwr X | iex``, the download's own flags kept), so it is graded
+# by the same rule: a lone official HTTPS installer is high, anything else critical.
+_PS_DL_FILE_RE = re.compile(
+    r"(?i)\b(?P<tool>iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b(?P<a>[^;|\n]*?)"
+    r"\s-(?:OutFile|OutF\w*)\s*[:\s]\s*(?P<f>\"[^\"\n]+\"|'[^'\n]+'|[^\s;|]+)(?P<b>[^;|\n]*)")
+_PS_DL_WEBCLIENT_RE = re.compile(
+    r"(?i)\.\s*DownloadFile\s*\(\s*(?P<u>\"[^\"\n]*\"|'[^'\n]*'|[^,\n]+?)\s*,\s*"
+    r"(?P<f>\"[^\"\n]+\"|'[^'\n]+'|[^)\n]+?)\s*\)")
+_PS_RUNNER_RE = re.compile(
+    r"(?i)(?:\b(?:Start-Process|saps|start|Invoke-Item|ii|powershell|pwsh|cmd|msiexec"
+    r"|rundll32)(?:\.exe)?\b|(?:^|[\s(;|])[&.]\s)")
+_RUN_WINDOW = 20  # lines after the download in which a run of the file counts
+
+
+def _file_key(token: str) -> str:
+    """The file name a path token names, lowercased (`"$env:TEMP\\i.ps1"` -> i.ps1)."""
+    t = token.strip().strip("'\"")
+    return re.split(r"[\\/]", t)[-1].lower()
+
+
+def _runs_file(stmt: str, key: str) -> bool:
+    """``stmt`` runs the downloaded file ``key``: names it as a path, and either starts
+    with it (`.\\f.ps1`) or runs it through a runner (Start-Process, `&`, `.`, …)."""
+    if not key or not re.search(r"(?i)(?:^|[\s'\"\\/(=])" + re.escape(key)
+                                + r"(?=$|[\s'\")])", stmt):
+        return False
+    s = stmt.strip()
+    head = re.split(r"[\s(]", s, maxsplit=1)[0].strip("'\"")
+    return _file_key(head) == key or bool(_PS_RUNNER_RE.search(" " + s))
+
+
+def download_runs(lines: list[str]) -> dict[int, str]:
+    """``{line index: text}`` for each line that runs a file an earlier statement
+    downloaded (same line or up to ``_RUN_WINDOW`` lines before): the download read as
+    the pipe it amounts to (``<request and its flags> | iex``), which the pipe-to-shell
+    pattern matches and :func:`classify_line` grades."""
+    if not any("outf" in ln.lower() or "downloadfile" in ln.lower() for ln in lines):
+        return {}
+    out: dict[int, list[str]] = {}
+    for idx, ln in enumerate(lines):
+        dls: list[tuple[int, str, str]] = []  # (end of the download, file key, as pipe)
+        for m in _PS_DL_FILE_RE.finditer(ln):
+            dls.append((m.end(), _file_key(m.group("f")),
+                        f"{m.group('tool')}{m.group('a')}{m.group('b')} | iex"))
+        for m in _PS_DL_WEBCLIENT_RE.finditer(ln):
+            dls.append((m.end(), _file_key(m.group("f")),
+                        f"iwr {m.group('u').strip()} | iex"))
+        for pos, key, as_pipe in dls:
+            rest_here = ln[pos:]
+            if any(_runs_file(s, key) for s in re.split(r";|&&|\|\|", rest_here)):
+                out.setdefault(idx, []).append(as_pipe)
+                continue
+            for j in range(idx + 1, min(len(lines), idx + 1 + _RUN_WINDOW)):
+                if any(_runs_file(s, key) for s in re.split(r";|&&|\|\|", lines[j])):
+                    out.setdefault(j, []).append(as_pipe)
+                    break
+    return {i: "\n".join(v) for i, v in out.items()}
 
 
 # PowerShell: a download saved to a variable on one line and run on a later one
