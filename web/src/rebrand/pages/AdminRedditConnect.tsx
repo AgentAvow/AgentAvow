@@ -117,6 +117,7 @@ export default function RedditConnectPanel({ onSynced }: { onSynced?: () => void
     },
     onError: (e) => setMsg(detailOf(e, 'sync failed')),
   })
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false)
   const disconnect = useMutation({
     mutationFn: async () => (await api.delete('/admin/ad-spend/reddit')).data,
     onSuccess: () => { setMsg('disconnected'); setNotice(null); refresh() },
@@ -144,8 +145,18 @@ export default function RedditConnectPanel({ onSynced }: { onSynced?: () => void
             {s.edit_scope_missing && (
               <button className={btn} disabled={reconnect.isPending} onClick={() => { setMsg(null); reconnect.mutate() }}>{reconnect.isPending ? 'opening Reddit…' : 'Reconnect to allow edits'}</button>
             )}
-            <button className="px-2.5 py-1 rounded-lg font-mono text-[12px] text-text-muted hover:text-danger disabled:opacity-50" disabled={disconnect.isPending}
-              onClick={() => { if (window.confirm('Disconnect Reddit Ads? Spend already imported stays.')) disconnect.mutate() }}>Disconnect</button>
+            {/* In-page confirm step (no native dialog, so browser automation can drive it). */}
+            {confirmDisconnect ? (
+              <span className="inline-flex items-center gap-2 flex-wrap">
+                <span>Disconnect Reddit Ads? Spend already imported stays.</span>
+                <button className="px-2.5 py-1 rounded-lg font-mono text-[12px] bg-danger/15 text-danger hover:bg-danger/25 disabled:opacity-50" disabled={disconnect.isPending}
+                  onClick={() => { setConfirmDisconnect(false); disconnect.mutate() }}>Confirm disconnect</button>
+                <button className="px-2.5 py-1 rounded-lg font-mono text-[12px] text-text-muted hover:text-text" onClick={() => setConfirmDisconnect(false)}>Cancel</button>
+              </span>
+            ) : (
+              <button className="px-2.5 py-1 rounded-lg font-mono text-[12px] text-text-muted hover:text-danger disabled:opacity-50" disabled={disconnect.isPending}
+                onClick={() => setConfirmDisconnect(true)}>Disconnect</button>
+            )}
             {msg && <span className="text-text-muted">{msg}</span>}
           </div>
           <RedditCampaignsPanel />
