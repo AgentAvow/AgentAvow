@@ -243,8 +243,22 @@ async def test_org_key_never_acts_as_its_creator(client, db):
 _CALLER_DEPS = frozenset({
     "get_current_entity", "get_optional_entity", "get_optional_current_entity",
     "get_session_entity", "require_admin_session", "require_not_quarantined",
+    "get_org_caller",
 })
 _ADMIN_FLAGS = frozenset({"is_admin", "is_admin_viewer"})
+# Attributes of a caller parameter that are themselves the caller: get_org_caller
+# hands the route an OrgCaller whose ``entity`` is the person.
+_CALLER_WRAPPER_ATTRS = frozenset({"entity"})
+
+
+def _caller_ref(node: ast.AST, callers: set[str]) -> str | None:
+    """``x`` or ``x.entity`` for a caller parameter ``x``, else None."""
+    if isinstance(node, ast.Name) and node.id in callers:
+        return node.id
+    if (isinstance(node, ast.Attribute) and node.attr in _CALLER_WRAPPER_ATTRS
+            and isinstance(node.value, ast.Name) and node.value.id in callers):
+        return f"{node.value.id}.{node.attr}"
+    return None
 
 
 def _depends_on_caller(node: ast.AST | None) -> bool:
@@ -280,15 +294,17 @@ def _caller_admin_reads(source: str) -> list[tuple[int, str]]:
         if not callers:
             continue
         for node in ast.walk(fn):
-            if (isinstance(node, ast.Attribute) and node.attr in _ADMIN_FLAGS
-                    and isinstance(node.value, ast.Name) and node.value.id in callers):
-                hits.append((node.lineno, f"{node.value.id}.{node.attr}"))
+            if isinstance(node, ast.Attribute) and node.attr in _ADMIN_FLAGS:
+                ref = _caller_ref(node.value, callers)
+                if ref is not None:
+                    hits.append((node.lineno, f"{ref}.{node.attr}"))
             elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                   and node.func.id == "getattr" and len(node.args) >= 2
-                  and isinstance(node.args[0], ast.Name) and node.args[0].id in callers
                   and isinstance(node.args[1], ast.Constant)
                   and node.args[1].value in _ADMIN_FLAGS):
-                hits.append((node.lineno, f"getattr({node.args[0].id}, {node.args[1].value!r})"))
+                ref = _caller_ref(node.args[0], callers)
+                if ref is not None:
+                    hits.append((node.lineno, f"getattr({ref}, {node.args[1].value!r})"))
     return hits
 
 
@@ -302,9 +318,16 @@ def test_guard_catches_any_parameter_name():
         "    return has_admin_power(e)\n"
         "async def d(target: Entity):\n"
         "    return target.is_admin\n"
+        "async def e(caller: OrgCaller = Depends(get_org_caller)):\n"
+        "    return caller.entity.is_admin\n"
+        "async def f(c: OrgCaller = Depends(deps.get_org_caller)):\n"
+        "    return getattr(c.entity, 'is_admin_viewer', False)\n"
+        "async def g(caller: OrgCaller = Depends(get_org_caller)):\n"
+        "    return caller.entity.owner.is_admin\n"
     )
     assert [h[1] for h in _caller_admin_reads(src)] == [
-        "who.is_admin", "getattr(x, 'is_admin_viewer')"]
+        "who.is_admin", "getattr(x, 'is_admin_viewer')",
+        "caller.entity.is_admin", "getattr(c.entity, 'is_admin_viewer')"]
 
 
 def test_no_direct_admin_flag_read_on_the_caller():

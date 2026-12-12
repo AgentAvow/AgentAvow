@@ -46,7 +46,16 @@ async def client(db):
 
 @pytest.fixture
 def sso_on(monkeypatch):
+    """SSO on, with an encryption key: the OIDC client secret is stored sealed."""
+    from cryptography.fernet import Fernet
+
+    from src import encryption
+
     monkeypatch.setattr(settings, "sso_enabled", True)
+    monkeypatch.setattr(settings, "webhook_encryption_key", Fernet.generate_key().decode())
+    monkeypatch.setattr(encryption, "_fernet", None)
+    yield
+    encryption._fernet = None  # do not leak the test key
 
 
 async def _person(db) -> Entity:
@@ -164,7 +173,11 @@ async def test_sso_config_put_and_get_never_return_secret(client, db, sso_on):
     assert r.status_code == 200
     assert SECRET not in r.text
     await db.refresh(org)
-    assert org.settings["sso"]["client_secret"] == SECRET
+    # Stored sealed; only the login flow decrypts it.
+    from src.ad_platform_connections import unseal
+
+    assert org.settings["sso"]["client_secret"].startswith("enc:")
+    assert unseal(org.settings["sso"]["client_secret"]) == SECRET
 
 
 # --- org writes take a session only ------------------------------------------------

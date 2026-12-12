@@ -103,11 +103,32 @@ async def test_update_organization(client, db):
     h = {"Authorization": f"Bearer {token}"}
     cr = await client.post(PREFIX, json={"name": "upd-org", "display_name": "Upd"}, headers=h)
     org_id = cr.json()["id"]
-    upd = {"display_name": "Updated", "tier": "pro"}
+    upd = {"display_name": "Updated"}
     resp = await client.patch(f"{PREFIX}/{org_id}", json=upd, headers=h)
     assert resp.status_code == 200
     assert resp.json()["display_name"] == "Updated"
-    assert resp.json()["tier"] == "pro"
+    assert resp.json()["tier"] == "free"
+
+
+@pytest.mark.asyncio
+async def test_owner_cannot_set_own_tier(client, db):
+    """The plan is not the owner's to change: PATCH with ``tier`` is refused and
+    nothing in the request is applied."""
+    token, _ = await _create_user(client, "org5t@test.com", "OrgOwner5t")
+    h = {"Authorization": f"Bearer {token}"}
+    cr = await client.post(PREFIX, json={"name": "tier-org", "display_name": "T"}, headers=h)
+    org_id = cr.json()["id"]
+    resp = await client.patch(f"{PREFIX}/{org_id}",
+                              json={"display_name": "Changed", "tier": "enterprise"},
+                              headers=h)
+    assert resp.status_code == 422
+    assert "tier" in resp.json()["detail"]
+    got = (await client.get(f"{PREFIX}/{org_id}", headers=h)).json()
+    assert got["tier"] == "free"
+    assert got["display_name"] == "T"
+    # The admin route refuses the owner too.
+    resp = await client.put(f"{PREFIX}/{org_id}/tier", json={"tier": "pro"}, headers=h)
+    assert resp.status_code == 403
 
 
 @pytest.mark.asyncio
