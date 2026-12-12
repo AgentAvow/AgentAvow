@@ -646,6 +646,10 @@ class Settings(BaseSettings):
     reddit_ads_redirect_uri: str = (
         "https://agentavow.com/api/v1/admin/ad-spend/reddit/callback"
     )
+    # The highest daily budget, in whole US dollars, an admin may set on a Reddit
+    # campaign or ad group from /admin-dashboard (src/api/reddit_ads_router.py). The
+    # floor is a fixed $5; this may be lowered but never raised above the hard $200.
+    reddit_ads_max_daily_budget_usd: int = 200
 
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30
@@ -815,6 +819,15 @@ class Settings(BaseSettings):
     def _check_send_setup_limit(cls, v: int) -> int:
         if not 1 <= v <= 1000:
             raise ValueError("must be between 1 and 1000")
+        return v
+
+    @field_validator("reddit_ads_max_daily_budget_usd")
+    @classmethod
+    def _check_reddit_ads_max_daily_budget(cls, v: int) -> int:
+        # The same hard bounds as DAILY_BUDGET_FLOOR_USD / DAILY_BUDGET_CEILING_USD in
+        # src/api/reddit_ads_router.py.
+        if not 5 <= v <= 200:
+            raise ValueError("must be between 5 and 200 (US dollars per day)")
         return v
 
     @field_validator("digest_max_items")
