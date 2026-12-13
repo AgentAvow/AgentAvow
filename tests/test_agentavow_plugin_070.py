@@ -104,6 +104,13 @@ QUIET = [
      "scratchpad"),
     # text cut from a string that names AgentAvow, by a program that opens no file
     (_py("title = 'AgentAvow: monthly report'\nprint(title.split(':')[0])"), "scratchpad"),
+    # a file path in a plain variable handed to a python edit
+    ("f={h}/scratchpad/pr-body.md; python3 - \"$f\" <<'EOF'\nimport sys\np = sys.argv[1]\n"
+     "s = open(p).read()\nopen(p, 'w').write(s.replace('AgentAvow pixel', 'AgentAvow pixels'))"
+     "\nEOF", "projects"),
+    ("cd {h}/" + WT + " && F={h}/scratchpad/pr-body.md && python3 - \"$F\" <<'EOF'\n"
+     "import sys\np = sys.argv[1]\ns = open(p).read()\n"
+     "open(p, 'w').write(s.replace('AgentAvow', 'AgentAvow (pixels)'))\nEOF", "projects"),
     # everyday commands in a worktree
     ("git commit -m 'Plugin 0.1.70: fewer false prompts from the AgentAvow guard'", AGENT_WT),
     ("gh pr create --title 'Plugin 0.1.70: AgentAvow guard' --body-file /tmp/x.md", AGENT_WT),
@@ -181,6 +188,26 @@ ASK = [
     ("cat > s.sh <<'EOF'\nx=.ca; cat ~/${x}che/agentavow/key\nEOF", "scratchpad"),
     # HOME set to somewhere else
     ("HOME=~/x/r; cat ~/agentavow/key", "scratchpad"),
+    # a variable the shell sets some other way: its value is unknown to the hook
+    ("printf -v T %s%s%s ~/.c ac he; ls $T/agentavow/", "scratchpad"),
+    ("read T; ls $T/agentavow/", "scratchpad"),
+    ("getopts x T; ls $T/agentavow/", "scratchpad"),
+    ("select T in a; do ls $T/agentavow/; done", "scratchpad"),
+    ("export T; ls $T/agentavow/", "scratchpad"),
+    ("T=~/.c; T+=ac; T+=he; ls $T/agentavow/", "scratchpad"),
+    ("for T in ~/x/r; do ls $T/agentavow/; done", "scratchpad"),
+    ("declare T=~/x/r; ls $T/agentavow/", "scratchpad"),
+    ("cd ~/x/r; cd ~/scratchpad; ls $OLDPWD/agentavow/", "scratchpad"),
+    ("ls $PWD/agentavow/", "scratchpad"),
+    ("ls ${TMPDIR}/agentavow/", "scratchpad"),
+    ("echo 'ls $T/agentavow/' > s.sh", "scratchpad"),
+    # a plain NAME=text that something else could set again, or skip
+    ("T=/tmp; printf -vT %s%s%s ~/.c ac he; ls $T/agentavow/", "scratchpad"),
+    ("T=/tmp; read -r T; ls $T/agentavow/", "scratchpad"),
+    ("T=/tmp; for T in ~/x/r; do :; done; ls $T/agentavow/", "scratchpad"),
+    ("false && T=/tmp; ls $T/agentavow/", "scratchpad"),
+    ("T=~/x/r; ls $T/agentavow/", "scratchpad"),
+    ("OLDPWD=/tmp; cd ~/x/r; cd ~/scratchpad; ls $OLDPWD/agentavow/", "scratchpad"),
 ]
 
 
