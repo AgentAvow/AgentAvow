@@ -60,7 +60,7 @@ export default function CampaignPanel() {
     queryKey: ['admin-campaign-funnel', days],
     queryFn: async () => (await api.get('/analytics/attribution/campaigns', { params: { days } })).data,
   })
-  // Every channel, no campaign filter. Same query as the summary strip's cost tile.
+  // Every channel, no campaign filter, up to now. (The summary strip's cost tile asks for whole UTC days.)
   const channels = useQuery<ChannelView>({
     queryKey: ['admin-campaign-channels', days, 'previous'],
     queryFn: async () => { try { return (await api.get('/admin/ad-spend/cost-per-action', { params: { days, group_by: 'source', previous: true } })).data } catch { return { rows: [], total: { spend_usd: 0, sessions: 0, lp_view: 0, copy_plugin_cmd: 0, cost_per_lp_view: null, cost_per_copy_plugin_cmd: null } } } },
@@ -77,7 +77,7 @@ export default function CampaignPanel() {
     queryFn: async () => (await api.get('/admin/ad-spend', { params: { days: 60 } })).data,
     enabled: isAdmin,
   })
-  const refresh = () => ['admin-campaign-cost', 'admin-ad-spend', 'admin-campaign-channels'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }))
+  const refresh = () => ['admin-campaign-cost', 'admin-ad-spend', 'admin-campaign-channels', 'admin-ad-cost-per-install'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }))
 
   const all = funnel.data?.campaigns || []
   const campaigns = [...new Set([...Object.values(CAMPAIGN_BY_CHANNEL), ...all.map((r) => r.campaign).filter((c): c is string => !!c)])].sort()
