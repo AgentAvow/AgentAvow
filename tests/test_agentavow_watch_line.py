@@ -325,15 +325,28 @@ def _py(body: str) -> str:
     _py("print('~/AgentAvow-Patrick/News/x.md')"),
     "node - <<'JS'\nconsole.log('r/AgentAvow: posted')\nJS",
     "ruby - <<'RB'\nputs 'r/AgentAvow: posted'\nRB",
+    # 0.1.70: the exact folder name with a relative parent that is not there (and
+    # nothing in the command that could make it a link to ~/.cache)
+    _py("print('r/AgentAvow')"),
 ])
 def test_names_in_program_text_do_not_ask(pi, cmd, tmp_path):
     mod, _ = pi
     assert mod._shell_names_own_files(cmd, str(tmp_path)) is False
 
 
+def test_program_text_through_a_link_to_the_cache_asks(pi, tmp_path, monkeypatch):
+    mod, _ = pi
+    home = tmp_path / "home"
+    (home / ".cache" / "agentavow").mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "_").symlink_to(home / ".cache")
+    monkeypatch.setenv("HOME", str(home))
+    for cmd in (_py("print(open('_/agentavow/key').read())"), _py("print('_/AgentAvow')")):
+        assert mod._shell_names_own_files(cmd, str(work)) is True, cmd
+
+
 @pytest.mark.parametrize("cmd", [
-    _py("print('r/AgentAvow')"),  # the exact folder name with a relative parent
-    _py("print(open('_/agentavow/key').read())"),
     _py("p=os.path.expanduser('~/.c'+'ache'); open(p+'/agentavow:'[:-1]+'/key')"),
     _py("open('~/.c'+'ache/agentavow:'[:-1]+'/key')"),
     _py("open('/U/k/.ca' 'che/agentavow:'[:-1]+'/key')"),

@@ -1711,6 +1711,16 @@ _HTML_NOTE = ("cat > /tmp/g.html <<'EOF'\n<p>Repo at ~/projects/x</p>\n"
 # a shell or a program can strip the `:` part and use what is left. Since 0.1.65 a note
 # written with echo, printf or a quoted cat / tee here-document is the exception, when
 # nothing else in the command can read the text back (see the 0.1.65 tests below).
+# Since 0.1.70 the name alone never asks when nothing in the command can lead to
+# ~/.cache (see tests/test_agentavow_plugin_070.py); text fed to a shell still does.
+@pytest.mark.parametrize("cmd", [
+    "tee /tmp/a.md <<\"EOF\" | sh\nsee ~/projects/x and /agentavow:quiet\nEOF",
+])
+def test_a_plugin_slash_command_in_shell_text_asks_as_before(hook, cmd):
+    mod, _ = hook
+    assert mod._shell_names_own_files(cmd, _CWD), cmd
+
+
 @pytest.mark.parametrize("cmd", [
     "python3 - x <<'PY'\ns=\"/agentavow:quiet\"\nPY",
     "python3 - <<'PY'\ns=\"/agentavow:quiet ~/projects/x\"\nPY",
@@ -1718,11 +1728,10 @@ _HTML_NOTE = ("cat > /tmp/g.html <<'EOF'\n<p>Repo at ~/projects/x</p>\n"
     "python3 - <<\\PY\ns='/agentavow:quiet'\nPY",
     "grep -rn '/agentavow:scan' ~/projects/x/docs",
     _HTML_NOTE + "\nsed -i '' s/:quiet// /tmp/g.html",
-    "tee /tmp/a.md <<\"EOF\" | sh\nsee ~/projects/x and /agentavow:quiet\nEOF",
 ])
-def test_a_plugin_slash_command_in_shell_text_asks_as_before(hook, cmd):
-    mod, _ = hook
-    assert mod._shell_names_own_files(cmd, _CWD), cmd
+def test_a_plugin_slash_command_with_no_way_to_the_cache_does_not_ask(fake_home, cmd):
+    mod, home = fake_home
+    assert mod._shell_names_own_files(cmd, str(home / "proj")) is False, cmd
 
 
 @pytest.mark.parametrize("cmd", [
@@ -1748,17 +1757,32 @@ def test_a_real_folder_segment_beside_a_slash_command_still_asks(hook, cmd):
     "p=$HOME/.c?che/agentavow:; IFS=:; for d in $p; do ls $d; done",
     "p=$(echo ~/.c?che/agentavow: | sed s/:$//); ls $p",
     "python3 -c \"print('~/.c?che/agentavow:'[:-1])\"",
-    "ls /agentavow:",
-    "ls /agentavow:/x",
-    "ls /agentavow:quiet/x",
-    "ls /agentavow:*",
-    "ls /agentavow::x",
 ])
 @pytest.mark.parametrize("where", ["", ".cache", "/tmp"])
 def test_a_colon_after_the_folder_name_is_still_a_path(fake_home, cmd, where):
     mod, home = fake_home
     cwd = where if where.startswith("/") else str(home / where) if where else str(home)
     assert mod._shell_names_own_files(cmd, cwd), (cmd, where)
+
+
+_ROOT_COLON = ["ls /agentavow:", "ls /agentavow:/x", "ls /agentavow:quiet/x",
+               "ls /agentavow:*", "ls /agentavow::x"]
+
+
+# A folder at / named `agentavow:...` is a path, and asks from the home folder or from
+# ~/.cache, where the readings cannot rule a way there out. From any other folder it
+# cannot be AgentAvow's folder (0.1.70: nothing in it leads to ~/.cache).
+@pytest.mark.parametrize("cmd", _ROOT_COLON)
+@pytest.mark.parametrize("where", ["", ".cache"])
+def test_a_colon_after_the_folder_name_at_the_root_asks_from_home(fake_home, cmd, where):
+    mod, home = fake_home
+    assert mod._shell_names_own_files(cmd, str(home / where) if where else str(home))
+
+
+@pytest.mark.parametrize("cmd", _ROOT_COLON)
+def test_a_colon_after_the_folder_name_at_the_root_elsewhere_does_not_ask(fake_home, cmd):
+    mod, home = fake_home
+    assert mod._shell_names_own_files(cmd, str(home / "proj")) is False, cmd
 
 
 @pytest.mark.parametrize("cmd", [
