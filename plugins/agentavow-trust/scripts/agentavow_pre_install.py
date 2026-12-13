@@ -2905,121 +2905,24 @@ def _reach_hits(path: str, cache: set[str], above: set[str]) -> bool:
                                 for c in cache)
 
 
-def _reach_value(word: str, assigned: dict[str, str] | None = None) -> str | None:
-    """A shell word with `~`, `$HOME` and the plain assignments of
-    :func:`_plain_assignments` put in. None when it holds any other variable (the shell
-    can set one in many ways this hook does not follow, and its environment is not the
-    hook's), a variable glued to other text in one path part, or a `~` form other than
-    `~` or `~user`. (A command that sets HOME never gets here.)"""
-    values = dict(assigned or {}, HOME=str(pathlib.Path.home()))
-    parts = word.split("/")
+def _reach_value(word: str) -> str | None:
+    """A shell word with `~` and `$HOME` put in. None when it holds any other variable
+    (the shell can set one in many ways this hook does not follow, and its environment
+    is not the hook's), a `$HOME` glued to other text in one path part, or a `~` form
+    other than `~` or `~user`. (A command that sets HOME never gets here.)"""
+    home = str(pathlib.Path.home())
     out_parts = []
-    for part in parts:
+    for part in word.split("/"):
         if "$" in part:
-            m = re.fullmatch(r"\$(?:(\w+)|\{(\w+)\})", part)
-            name = m and (m.group(1) or m.group(2))
-            if not name or name not in values:
+            if not re.fullmatch(r"\$(?:HOME|\{HOME\})", part):
                 return None
-            part = values[name]
+            part = home
         out_parts.append(part)
     out = "/".join(out_parts)
     if out.startswith("~"):
         out = os.path.expanduser(out)
         if out.startswith("~"):
             return None
-    return out
-
-
-def _top_level_steps(text: str) -> list[tuple[str, str]] | None:
-    """Shell text split at its top-level separators (`;`, a newline, `&&`, `||`, `|`,
-    `&`), outside quotes, as (separator before, step). None for any grouping or
-    substitution (`(`, `{`, `$(`, a backtick) or a quote left open."""
-    out, cur, sep = [], [], ""
-    i, n, quote = 0, len(text), ""
-    while i < n:
-        c = text[i]
-        if quote:
-            if c == "\\" and quote == '"' and i + 1 < n:
-                cur.append(text[i:i + 2])
-                i += 2
-                continue
-            if c == quote:
-                quote = ""
-            cur.append(c)
-            i += 1
-            continue
-        if c == "\\" and i + 1 < n:
-            cur.append(text[i:i + 2])
-            i += 2
-            continue
-        if c in "'\"":
-            quote = c
-        elif c in "(){}`":
-            return None
-        elif c in ";\n&|":
-            two = text[i:i + 2]
-            s = two if two in ("&&", "||") else c
-            if (s == "&" and (text[i - 1:i] in ("<", ">") or text[i + 1:i + 2] == ">")) or (
-                    s == "|" and text[i - 1:i] == ">"):
-                cur.append(c)  # a redirect (`2>&1`, `&>`, `>|`), not a separator
-                i += 1
-                continue
-            out.append((sep, "".join(cur)))
-            cur, sep = [], s
-            i += len(s)
-            continue
-        cur.append(c)
-        i += 1
-    if quote:
-        return None
-    out.append((sep, "".join(cur)))
-    return out
-
-
-# Shell variables the shell itself sets or reads (a cd sets PWD and OLDPWD): never
-# taken from an assignment in the command.
-_SHELL_OWN_VARS = {"HOME", "PWD", "OLDPWD", "IFS", "CDPATH", "PATH", "ENV", "BASH_ENV",
-                   "SHELLOPTS", "BASHOPTS", "REPLY", "OPTARG", "OPTIND", "TMPDIR",
-                   "ZDOTDIR", "PS4", "PROMPT_COMMAND", "GLOBIGNORE"}
-
-
-def _plain_assignments(shell: str) -> dict[str, str] | None:
-    """`NAME=value` statements whose value is plain text, keyed by name, that the hook
-    can follow: each is a step of its own made only of assignments, the only place the
-    name appears bare in the shell text (no read, printf -v, for, export, +=, declare,
-    getopts and the like can set it again), reached for sure before any step that uses
-    it (only `;` and newlines before it, or a command joined by `&&` alone), and none
-    is a variable the shell sets itself. None when the text cannot be split plainly."""
-    steps = _top_level_steps(shell)
-    if steps is None:
-        return None
-    seps = [s for s, _ in steps[1:]]
-    all_and = all(s == "&&" for s in seps)
-    out: dict[str, str] = {}
-    for k, (_, step) in enumerate(steps):
-        try:
-            words = shlex.split(step, posix=True)
-        except ValueError:
-            return None
-        if not words or not all(re.match(r"^[A-Za-z_]\w*=", w) for w in words):
-            continue
-        before = [s for s, _ in steps[1:k + 1]]
-        if (not all_and and any(s not in (";", "\n") for s in before)) or re.search(
-                r"[$`(){}*?\[\]\\]", step):
-            continue
-        for w in words:
-            name, value = w.split("=", 1)
-            if name in _SHELL_OWN_VARS:
-                continue
-            # every spelling that can set it again, an option's glued value included
-            # (`printf -vNAME`, `read -aNAME`)
-            seen = re.findall(r"(?<![\w${])" + name + r"(?!\w)|(?<![\w-])-[A-Za-z]+" + name
-                              + r"(?!\w)", shell)
-            if len(seen) != 1:
-                continue
-            if any(re.search(r"\$\{?" + name + r"\b", s) for _, s in steps[:k + 1]):
-                continue
-            out[name] = os.path.expanduser(value) if value.startswith("~") else value
     return out
 
 
@@ -3363,22 +3266,12 @@ def _out_of_reach(command: str, cwd: object) -> bool:
     rest = "".join(command[a:b] for a, b in _gaps(code_bodies, len(command)))
     if _REACH_TEXT.search(re.sub(r"[\"'`\\]", "", rest).lower()):
         return False
-    # A variable other than HOME: the shell can set one in many ways (read, printf -v,
-    # getopts, for, export, +=, a cd for $OLDPWD), and its environment is not the
-    # hook's, so its value is unknown. The one exception is a plain `NAME=text` in the
-    # shell's own words that nothing else in the command can set again
-    # (:func:`_plain_assignments`); never in text a later step may run.
-    py_spans = {(m.start(), m.end()) for m in _code_bodies(command)}
-    other = printed + " " + " ".join(
-        command[body:end] for start, body, end, _ in spans
-        if not any(a <= start < b for a, b in py_spans))
-    if _REACH_VAR.search(other):
+    # Any variable other than HOME, in the shell's words or in text a later step may
+    # run: the shell can set one in many ways (an assignment, read, printf -v, getopts,
+    # for, export, +=, a cd for $OLDPWD), and its environment is not the hook's, so its
+    # value is unknown. Such a command is judged by the readings below, as before.
+    if _REACH_VAR.search(rest):
         return False
-    assigned = _plain_assignments(no_body) or {}
-    for m in _REACH_VAR.finditer(shell_text):
-        ref = re.match(r"\$(?:\{(\w+)\}|(\w+))", shell_text[m.start():])
-        if not ref or (ref.group(1) or ref.group(2)) not in assigned:
-            return False
     # Program text: every here-document body and printed text, or the whole command
     # when an interpreter takes its program from the command line or a file. It must not
     # be able to find the home folder (or climb from where it runs).
@@ -3447,7 +3340,7 @@ def _out_of_reach(command: str, cwd: object) -> bool:
         if alts is None:
             return False
         for alt in alts:
-            value = _reach_value(alt, assigned)
+            value = _reach_value(alt)
             if value is None:
                 return False
             url = re.match(r"^([A-Za-z][\w+.-]*):(//.*)$", value)
@@ -3471,7 +3364,7 @@ def _out_of_reach(command: str, cwd: object) -> bool:
             w = re.sub(r"^-+[A-Za-z]+", "", w)
         w = w.replace("\\", "")
         if "$" in w or w.startswith("~"):
-            w = _reach_value(w, assigned) or ""
+            w = _reach_value(w) or ""
         if not w or len(w) > _MAX_PATH:
             continue
         deepest = None
