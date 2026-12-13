@@ -11,11 +11,13 @@ import type { GlossaryKey } from './adminGlossaryTerms'
 import { avgOf, dayLabel, fmtAvg, pctOf, previousDays, rangeLabel, sumOf, useDashWindow } from './adminMetricsUtil'
 
 interface Row { day: string; [col: string]: number | string | null | undefined }
-/** `install` = visits that copied the /plugin command, or clicked Add to Claude or Add to
- *  ChatGPT, each visit once. The ad tile counts installs the same way. */
+/** `install` = visits that copied a plugin install command (Claude Code or Codex), or
+ *  clicked Add to Claude or Add to ChatGPT, each visit once. Here only visits that also
+ *  landed that day, so it is a share of the landed visits. The ad tile counts the same
+ *  actions, from visits that arrived from an ad. */
 interface LandingDay { date: string; lp_view: number; copy_plugin_cmd: number; install?: number }
 interface CostTotal { spend_usd: number; install?: number; ad_install?: number; cost_per_install?: number | null }
-interface CostRow { channel: string; label: string; spend_usd: number; install?: number; cost_per_install?: number | null }
+interface CostRow { channel: string; label: string; spend_usd: number; ad_install?: number; cost_per_install?: number | null }
 
 const num = (v: unknown) => (typeof v === 'number' ? v : null)
 const shift = (day: string, by: number) => new Date(Date.parse(`${day}T00:00:00Z`) + by * 86_400_000).toISOString().slice(0, 10)
@@ -130,7 +132,7 @@ export default function SummaryStrip() {
         <Tile label="Ad cost per install" k="cost_per_install" value={usd(cpi)} scope={`paid channels · ${windowScope}`}>
           {cost.data?.total && <div className="text-text-muted">{usd(cost.data.total.spend_usd)} spent · {(cost.data.total.ad_install ?? 0).toLocaleString()} installs from ads</div>}
           {paidRows.map((r) => (
-            <div key={r.channel} className="text-text-muted">{r.label}: <span className="font-semibold text-text">{perInstall(r)}</span> <span className="text-text-muted/70">({usd(r.spend_usd)} · {(r.install ?? 0).toLocaleString()})</span></div>
+            <div key={r.channel} className="text-text-muted">{r.label}: <span className="font-semibold text-text">{perInstall(r)}</span> <span className="text-text-muted/70">({usd(r.spend_usd)} · {(r.ad_install ?? 0).toLocaleString()} from ads)</span></div>
           ))}
           <Delta cur={cpi} prev={cpiPrev} better="down" prevText={prevText} />
         </Tile>

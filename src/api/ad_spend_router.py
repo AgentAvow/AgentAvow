@@ -692,13 +692,16 @@ async def _cost_view(
     """``(rows, total)``: spend ÷ funnel per utm_content (or per channel) over ``days``
     UTC days ending ``offset_days`` days ago (0 = today included), or, with
     ``start_day``, over the ``days`` whole UTC days from ``start_day``."""
-    from src.api.analytics_router import campaign_rows
+    from src.api.analytics_router import AD_MEDIUMS, campaign_rows
 
     def key_of(source: str | None, content: str | None) -> str:
         return channel_of(source) if by_source else (content or "")
 
-    empty = {"sessions": 0, "lp_view": 0, "copy_plugin_cmd": 0, "install": 0}
+    empty = {"sessions": 0, "lp_view": 0, "copy_plugin_cmd": 0, "install": 0,
+             "ad_install": 0}
     funnel: dict[str, dict] = {}
+    # Ad installs per channel, whatever the grouping, for the total (see below).
+    chan_ad_install: dict[str, int] = {}
     for r in await campaign_rows(db, days, offset_days, start_day=start_day):
         if want and r.campaign != want:
             continue
@@ -707,6 +710,12 @@ async def _cost_view(
         acc["lp_view"] += r.lp_view
         acc["copy_plugin_cmd"] += r.copy_plugin_cmd
         acc["install"] += r.install
+        # An ad install: the visit's first touch carries an ad medium (paid-social,
+        # paid-search, cpc, ...). An unpaid post tagged only utm_source=reddit is not one.
+        if (r.medium or "").strip().lower() in AD_MEDIUMS:
+            acc["ad_install"] += r.install
+            ch = channel_of(r.source)
+            chan_ad_install[ch] = chan_ad_install.get(ch, 0) + r.install
 
     start = start_day if start_day is not None else _window_start(days + offset_days)
     q = select(AdSpend).where(
@@ -714,7 +723,10 @@ async def _cost_view(
     if want:
         q = q.where(AdSpend.utm_campaign == want)
     spend: dict[str, dict] = {}
+    chan_spend: dict[str, Decimal] = {}
     for s in (await db.execute(q)).scalars().all():
+        ch = channel_of(s.utm_source)
+        chan_spend[ch] = chan_spend.get(ch, Decimal(0)) + s.spend_usd
         acc = spend.setdefault(key_of(s.utm_source, s.utm_content), {
             "spend": Decimal(0), "impressions": 0, "clicks": 0})
         acc["spend"] += s.spend_usd
@@ -735,16 +747,17 @@ async def _cost_view(
             **f,
             "cost_per_lp_view": _cost(sp["spend"], f["lp_view"]),
             "cost_per_copy_plugin_cmd": _cost(sp["spend"], f["copy_plugin_cmd"]),
-            "cost_per_install": _cost(sp["spend"], f["install"]),
+            "cost_per_install": _cost(sp["spend"], f["ad_install"]),
         })
     rows.sort(key=lambda r: (-r["spend_usd"], -r["lp_view"]))
     tot_spend = sum((sp["spend"] for sp in spend.values()), Decimal(0))
     tot_lp = sum(f["lp_view"] for f in funnel.values())
     tot_copy = sum(f["copy_plugin_cmd"] for f in funnel.values())
-    # Installs from ads: only the channels (or ads) that had spend in the window, so
-    # tagged visits nobody paid for (our bot posts, a newsletter) don't lower the cost.
-    ad_install = sum(f["install"] for k, f in funnel.items()
-                     if spend.get(k, {}).get("spend", Decimal(0)) > 0)
+    # Installs from ads: visits with an ad medium, from channels that had spend in the
+    # window. Summed per channel whatever the grouping, so per ad (group_by=content) the
+    # total still counts installs whose ad's spend row has no utm_content.
+    ad_install = sum(n for ch, n in chan_ad_install.items()
+                     if chan_spend.get(ch, Decimal(0)) > 0)
     total = {
         "spend_usd": float(tot_spend),
         "sessions": sum(f["sessions"] for f in funnel.values()),
@@ -784,10 +797,12 @@ async def cost_per_action(
     alike, and ``previous`` the ``days`` days before them. Without it the window runs
     up to now, as before.
 
-    Installs: ``install`` = sessions that took any install action (copy the /plugin
-    command, Add to Claude, Add to ChatGPT), each once; ``total.ad_install`` = those
-    from rows that had spend in the window; ``total.cost_per_install`` = spend ÷
-    ``ad_install``."""
+    Installs: ``install`` = sessions that took any install action (copy a plugin
+    install command, Add to Claude, Add to ChatGPT), each once; ``ad_install`` = those
+    whose first touch has an ad utm_medium (paid-social, paid-search, cpc, ...), and a
+    row's ``cost_per_install`` = its spend ÷ its ``ad_install``. ``total.ad_install``
+    counts ad installs per channel (utm_source) from channels that had spend in the
+    window, whatever ``group_by`` is, and ``total.cost_per_install`` = spend ÷ it."""
     # Read-only metric: a viewer may read it (masked). The spend list and every write
     # above keep require_admin.
     viewer = require_admin_or_viewer(current_entity)

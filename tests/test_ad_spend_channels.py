@@ -125,17 +125,21 @@ async def _install_visit(client, utm: dict, intents: tuple[str, ...]) -> None:  
 
 @pytest.mark.asyncio
 async def test_cost_per_install_counts_all_three_actions_once_per_visit(client, db):  # noqa: F811
-    """An install is any of copy the /plugin command, Add to Claude, Add to ChatGPT; a
-    visit that did two counts once. The total divides spend by installs from channels
-    that had spend, never by tagged visits nobody paid for."""
+    """An install is any of copy a plugin install command, Add to Claude, Add to
+    ChatGPT; a visit that did two counts once. Only visits with an ad utm_medium are ad
+    installs: an unpaid post tagged utm_source=reddit is not, nor is a newsletter."""
     token = await _token(client, db, admin=True)
-    google = {"utm_source": "google", "utm_campaign": "g", "utm_content": "d1-automatic"}
-    reddit = {"utm_source": "reddit", "utm_campaign": "r", "utm_content": "r1"}
+    google = {"utm_source": "google", "utm_medium": "paid-search", "utm_campaign": "g",
+              "utm_content": "d1-automatic"}
+    reddit = {"utm_source": "reddit", "utm_medium": "paid-social", "utm_campaign": "r",
+              "utm_content": "r1"}
     await _install_visit(client, google, ("copy_plugin_cmd",))
     await _install_visit(client, google, ("add_claude",))
     await _install_visit(client, google, ("copy_plugin_cmd", "add_claude"))  # once
     await _install_visit(client, google, ())  # landed only
     await _install_visit(client, reddit, ("add_chatgpt",))
+    await _install_visit(client, {"utm_source": "reddit", "utm_campaign": "post"},
+                         ("add_claude",))  # an unpaid Reddit post: not an ad install
     await _install_visit(client, {"utm_source": "newsletter", "utm_campaign": "nl"},
                          ("copy_plugin_cmd",))  # unpaid: not an ad install
     for campaign, source, spend in (("g", "google", "30.00"), ("r", "reddit", "20.00")):
@@ -148,12 +152,18 @@ async def test_cost_per_install_counts_all_three_actions_once_per_visit(client, 
                             params={"days": 7, "group_by": "source"})).json()
     rows = {r["channel"]: r for r in out["rows"]}
     assert rows["google"]["install"] == 3 and rows["google"]["copy_plugin_cmd"] == 2
-    assert rows["google"]["cost_per_install"] == 10.0
-    assert rows["reddit"]["install"] == 1 and rows["reddit"]["cost_per_install"] == 20.0
+    assert rows["google"]["ad_install"] == 3 and rows["google"]["cost_per_install"] == 10.0
+    assert rows["reddit"]["install"] == 2 and rows["reddit"]["ad_install"] == 1
+    assert rows["reddit"]["cost_per_install"] == 20.0
     assert rows["newsletter"]["install"] == 1 and rows["newsletter"]["cost_per_install"] is None
-    assert out["total"]["install"] == 5
+    assert out["total"]["install"] == 6
     assert out["total"]["ad_install"] == 4
     assert out["total"]["cost_per_install"] == 12.5  # $50 / 4
+    # Per ad, the spend rows above have no utm_content; the total still counts the
+    # channel's ad installs rather than dropping them.
+    by_ad = (await client.get(f"{URL}/cost-per-action", headers=_auth(token),
+                              params={"days": 7})).json()
+    assert by_ad["total"]["ad_install"] == 4 and by_ad["total"]["cost_per_install"] == 12.5
     # The per-campaign funnel carries the same install count.
     funnel = (await client.get("/api/v1/analytics/attribution/campaigns",
                                headers=_auth(token), params={"days": 7})).json()
@@ -165,7 +175,8 @@ async def test_cost_view_with_end_uses_whole_utc_days(client, db):  # noqa: F811
     """With ``end`` the window is the ``days`` whole UTC days ending on it, for spend
     and visits alike; ``previous`` is the same number of days just before."""
     token = await _token(client, db, admin=True)
-    tags = {"utm_source": "reddit", "utm_campaign": "w", "utm_content": "w1"}
+    tags = {"utm_source": "reddit", "utm_medium": "paid-social", "utm_campaign": "w",
+            "utm_content": "w1"}
     await _install_visit(client, tags, ("copy_plugin_cmd",))  # today
     for day, spend in ((_day(0), "1.00"), (_day(1), "2.00"), (_day(7), "4.00"),
                        (_day(8), "8.00"), (_day(14), "16.00")):

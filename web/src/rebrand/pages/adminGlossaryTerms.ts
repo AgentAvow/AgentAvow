@@ -54,7 +54,7 @@ export const GLOSSARY = {
   },
   site_install: {
     term: 'Install (from the website)',
-    def: 'A visit that copied the Claude Code /plugin install command, or clicked "Add to Claude" or "Add to ChatGPT". A visit that did two of these counts once. The closest thing to an install the website can see: the install itself happens in Claude Code, claude.ai or ChatGPT.',
+    def: 'A visit that copied a plugin install command (the Claude Code /plugin command or the Codex one), or clicked "Add to Claude" or "Add to ChatGPT". A visit that did two of these counts once. On "Landing visits → installs" only visits that also landed that day count, so it is a share of the landed visits. The closest thing to an install the website can see: the install itself happens in Claude Code, Codex, claude.ai or ChatGPT.',
   },
   install_click: {
     term: 'One-click install click',
@@ -74,7 +74,7 @@ export const GLOSSARY = {
   },
   cost_per_install: {
     term: 'Ad cost per install',
-    def: 'Ad spend divided by installs (copied the /plugin command, or clicked Add to Claude or Add to ChatGPT; each visit once) from visits that first arrived from a channel with spend, over the same whole UTC days as the other numbers. The lines under it split it by channel (Google, Reddit). Lower is better.',
+    def: 'Ad spend divided by installs from ads, over the same whole UTC days as the other numbers. An install is a copied plugin install command (Claude Code or Codex), or an Add to Claude or Add to ChatGPT click; each visit once. From ads = the visit first arrived on an ad link (utm_medium paid-social, paid-search, cpc and the like) from a channel with spend; an unpaid post tagged reddit does not count. The lines under it split it by channel (Google, Reddit). Spend is loaded once a night, so the newest day may have no spend yet and the cost can read low until it does. Google and Reddit report their own conversions from the ad pixels, which fire on a copy and on Add to ChatGPT but not on Add to Claude, so their counts can differ from ours. Lower is better.',
   },
   crawler: {
     term: 'Crawlers and monitors',

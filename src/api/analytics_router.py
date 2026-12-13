@@ -5,9 +5,10 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, literal_column, or_, select
+from sqlalchemy import and_, exists, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from src.api.deps import get_current_entity, require_admin, require_admin_or_viewer
 from src.api.rate_limit import rate_limit_analytics, rate_limit_reads, rate_limit_writes
@@ -75,8 +76,9 @@ CTA_DESTINATIONS = {
     "email_setup", "share_link",
 }
 
-# The website's install actions: copying the Claude Code /plugin command, and the
-# "Add to Claude" and "Add to ChatGPT" buttons. "Installs" on the admin dashboard is
+# The website's install actions: copying a plugin install command (copy_plugin_cmd fires
+# for the Claude Code /plugin command and the Codex one alike), and the "Add to Claude"
+# and "Add to ChatGPT" buttons. "Installs" on the admin dashboard is
 # distinct sessions that took any of them, so a visit that copied and added counts once.
 INSTALL_INTENTS = ("copy_plugin_cmd", "add_claude", "add_chatgpt")
 
@@ -91,6 +93,10 @@ CAMPAIGN_EVENT_TYPES = {
 # for the bare paid landing layout (web/src/rebrand/RebrandLayout.tsx, isPaidArrival).
 PAID_MEDIUMS = ("paid-social", "paid", "cpc", "ppc", "display")
 PAID_SOURCES = ("reddit", "meta", "facebook", "instagram")
+# The utm_medium values our own ad links carry: Reddit ads paid-social, Google ads
+# paid-search (plus the generic paid ones). Ad cost per install counts only visits whose
+# first touch has one of these, so an unpaid post tagged utm_source=reddit is not an ad.
+AD_MEDIUMS = (*PAID_MEDIUMS, "paid-search")
 
 FUNNEL_ORDER = [
     "guest_page_view",
@@ -136,8 +142,9 @@ class DailyConversion(BaseModel):
     period_days: int
     daily: list[dict]
     # Per day: distinct sessions that landed (lp_view), that copied the plugin command, and
-    # that took any install action (``install``: INSTALL_INTENTS, each session once), each
-    # also split out for sessions whose first touch was paid (see _paid_first_touch).
+    # that took any install action (``install``: INSTALL_INTENTS, each session once, and
+    # only sessions that also landed that day), each also split out for sessions whose
+    # first touch was paid (see _paid_first_touch).
     landing: list[dict] = Field(default_factory=list)
 
 
@@ -458,13 +465,23 @@ def _paid_first_touch():
 async def _daily_landing(db: AsyncSession, cutoff: datetime, day_col) -> list[dict]:
     """Per UTC day: distinct sessions with lp_view, with a copy_plugin_cmd click and with
     any install action (``install``, INSTALL_INTENTS: a session that copied and added
-    counts once), total and paid. One row per day that had any, oldest first."""
+    counts once), total and paid. ``install`` counts only sessions that also had an
+    lp_view that day, so it is a share of the landed visits and never exceeds them.
+    One row per day that had any, oldest first."""
     paid = func.coalesce(_paid_first_touch(), False)
     is_click = AnalyticsEvent.event_type == "cta_click"
+    lp = aliased(AnalyticsEvent)
+    landed_same_day = exists().where(
+        lp.session_id == AnalyticsEvent.session_id,
+        lp.event_type == "lp_view",
+        lp.ua_class.is_distinct_from("bot"),
+        func.date_trunc(literal_column("'day'"), lp.created_at) == day_col,
+    )
     steps = (
         ("lp_view", AnalyticsEvent.event_type == "lp_view"),
         ("copy_plugin_cmd", and_(is_click, AnalyticsEvent.intent == "copy_plugin_cmd")),
-        ("install", and_(is_click, AnalyticsEvent.intent.in_(INSTALL_INTENTS))),
+        ("install", and_(is_click, AnalyticsEvent.intent.in_(INSTALL_INTENTS),
+                         landed_same_day)),
     )
     by_day: dict[str, dict[str, int]] = {}
     for step_name, match in steps:
