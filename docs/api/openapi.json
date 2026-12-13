@@ -2500,6 +2500,11 @@
             "title": "Email Setup",
             "type": "integer"
           },
+          "install": {
+            "default": 0,
+            "title": "Install",
+            "type": "integer"
+          },
           "lp_view": {
             "default": 0,
             "title": "Lp View",
@@ -24592,7 +24597,7 @@
     },
     "/api/v1/admin/ad-spend/cost-per-action": {
       "get": {
-        "description": "Spend ÷ funnel per utm_content (``group_by=content``, the default) or per channel\n(``group_by=source``: utm_source, lowercased, twitter folded into x; reddit, x and\ngoogle always listed) for one campaign (or all), over ``days``.\n\nSpend is summed over the last ``days`` UTC days; the funnel is the same window of\n``/analytics/attribution/campaigns`` (distinct non-bot sessions by first touch).\nA cost is null when its action count is zero. Spend entered without a\nutm_content joins the \"(no content)\" row. ``previous=true`` adds ``previous``: the\nsame totals for the ``days`` before, for a change-vs-last-period readout.",
+        "description": "Spend ÷ funnel per utm_content (``group_by=content``, the default) or per channel\n(``group_by=source``: utm_source, lowercased, twitter folded into x; reddit, x and\ngoogle always listed) for one campaign (or all), over ``days``.\n\nSpend is summed over the last ``days`` UTC days; the funnel is the same window of\n``/analytics/attribution/campaigns`` (distinct non-bot sessions by first touch).\nA cost is null when its action count is zero. Spend entered without a\nutm_content joins the \"(no content)\" row. ``previous=true`` adds ``previous``: the\nsame totals for the ``days`` before, for a change-vs-last-period readout.\n\n``end`` (a UTC date) makes the window whole UTC days, the way the dashboard's other\ncards count: the ``days`` days ending on ``end`` (inclusive), spend and funnel\nalike, and ``previous`` the ``days`` days before them. Without it the window runs\nup to now, as before.\n\nInstalls: ``install`` = sessions that took any install action (copy the /plugin\ncommand, Add to Claude, Add to ChatGPT), each once; ``total.ad_install`` = those\nfrom rows that had spend in the window; ``total.cost_per_install`` = spend ÷\n``ad_install``.",
         "operationId": "cost_per_action_api_v1_admin_ad_spend_cost_per_action_get",
         "parameters": [
           {
@@ -24643,6 +24648,23 @@
               "default": false,
               "title": "Previous",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
             }
           },
           {

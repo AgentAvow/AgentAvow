@@ -113,6 +113,87 @@ async def test_previous_period_total(client, db):  # noqa: F811
     assert out["previous"]["lp_view"] == 0
 
 
+async def _install_visit(client, utm: dict, intents: tuple[str, ...]) -> None:  # noqa: F811
+    sid = str(uuid.uuid4())
+    await client.post("/api/v1/analytics/event", json={
+        "event_type": "lp_view", "session_id": sid, "page": "/claude-code", "metadata": utm})
+    for intent in intents:
+        await client.post("/api/v1/analytics/event", json={
+            "event_type": "cta_click", "session_id": sid, "page": "/claude-code",
+            "intent": intent})
+
+
+@pytest.mark.asyncio
+async def test_cost_per_install_counts_all_three_actions_once_per_visit(client, db):  # noqa: F811
+    """An install is any of copy the /plugin command, Add to Claude, Add to ChatGPT; a
+    visit that did two counts once. The total divides spend by installs from channels
+    that had spend, never by tagged visits nobody paid for."""
+    token = await _token(client, db, admin=True)
+    google = {"utm_source": "google", "utm_campaign": "g", "utm_content": "d1-automatic"}
+    reddit = {"utm_source": "reddit", "utm_campaign": "r", "utm_content": "r1"}
+    await _install_visit(client, google, ("copy_plugin_cmd",))
+    await _install_visit(client, google, ("add_claude",))
+    await _install_visit(client, google, ("copy_plugin_cmd", "add_claude"))  # once
+    await _install_visit(client, google, ())  # landed only
+    await _install_visit(client, reddit, ("add_chatgpt",))
+    await _install_visit(client, {"utm_source": "newsletter", "utm_campaign": "nl"},
+                         ("copy_plugin_cmd",))  # unpaid: not an ad install
+    for campaign, source, spend in (("g", "google", "30.00"), ("r", "reddit", "20.00")):
+        r = await client.put(URL, headers=_auth(token), json={
+            "day": _day(), "utm_campaign": campaign, "utm_source": source,
+            "spend_usd": spend})
+        assert r.status_code == 200, r.text
+
+    out = (await client.get(f"{URL}/cost-per-action", headers=_auth(token),
+                            params={"days": 7, "group_by": "source"})).json()
+    rows = {r["channel"]: r for r in out["rows"]}
+    assert rows["google"]["install"] == 3 and rows["google"]["copy_plugin_cmd"] == 2
+    assert rows["google"]["cost_per_install"] == 10.0
+    assert rows["reddit"]["install"] == 1 and rows["reddit"]["cost_per_install"] == 20.0
+    assert rows["newsletter"]["install"] == 1 and rows["newsletter"]["cost_per_install"] is None
+    assert out["total"]["install"] == 5
+    assert out["total"]["ad_install"] == 4
+    assert out["total"]["cost_per_install"] == 12.5  # $50 / 4
+    # The per-campaign funnel carries the same install count.
+    funnel = (await client.get("/api/v1/analytics/attribution/campaigns",
+                               headers=_auth(token), params={"days": 7})).json()
+    assert sum(r["install"] for r in funnel["campaigns"] if r["campaign"] == "g") == 3
+
+
+@pytest.mark.asyncio
+async def test_cost_view_with_end_uses_whole_utc_days(client, db):  # noqa: F811
+    """With ``end`` the window is the ``days`` whole UTC days ending on it, for spend
+    and visits alike; ``previous`` is the same number of days just before."""
+    token = await _token(client, db, admin=True)
+    tags = {"utm_source": "reddit", "utm_campaign": "w", "utm_content": "w1"}
+    await _install_visit(client, tags, ("copy_plugin_cmd",))  # today
+    for day, spend in ((_day(0), "1.00"), (_day(1), "2.00"), (_day(7), "4.00"),
+                       (_day(8), "8.00"), (_day(14), "16.00")):
+        await client.put(URL, headers=_auth(token), json={
+            "day": day, "utm_campaign": "w", "utm_content": day, "utm_source": "reddit",
+            "spend_usd": spend})
+
+    # Ending yesterday: today's spend and today's install are both left out.
+    out = (await client.get(f"{URL}/cost-per-action", headers=_auth(token), params={
+        "days": 7, "group_by": "source", "previous": "true", "end": _day(1)})).json()
+    assert out["start"] == _day(7) and out["end"] == _day(1)
+    assert out["total"]["spend_usd"] == 6.0  # days 1 and 7
+    assert out["total"]["install"] == 0 and out["total"]["cost_per_install"] is None
+    assert out["previous"]["spend_usd"] == 24.0  # days 8 and 14
+
+    # Ending today: today's visit counts.
+    out = (await client.get(f"{URL}/cost-per-action", headers=_auth(token), params={
+        "days": 7, "group_by": "source", "end": _day(0)})).json()
+    assert out["total"]["spend_usd"] == 3.0
+    assert out["total"]["ad_install"] == 1 and out["total"]["cost_per_install"] == 3.0
+
+    # A day far in the past or in the future is refused.
+    for bad in (_day(-2), _day(500)):
+        r = await client.get(f"{URL}/cost-per-action", headers=_auth(token),
+                             params={"days": 7, "end": bad})
+        assert r.status_code == 422
+
+
 @pytest.mark.asyncio
 async def test_one_channel_cannot_overwrite_another(client, db):  # noqa: F811
     token = await _token(client, db, admin=True)

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, literal_column, or_, select
+from sqlalchemy import and_, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,6 +75,11 @@ CTA_DESTINATIONS = {
     "email_setup", "share_link",
 }
 
+# The website's install actions: copying the Claude Code /plugin command, and the
+# "Add to Claude" and "Add to ChatGPT" buttons. "Installs" on the admin dashboard is
+# distinct sessions that took any of them, so a visit that copied and added counts once.
+INSTALL_INTENTS = ("copy_plugin_cmd", "add_claude", "add_chatgpt")
+
 UTM_FIELDS = ("utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term")
 UTM_MAX_LENGTH = 200
 
@@ -130,8 +135,9 @@ class ConversionSummary(BaseModel):
 class DailyConversion(BaseModel):
     period_days: int
     daily: list[dict]
-    # Per day: distinct sessions that landed (lp_view) and that copied the plugin command,
-    # each also split out for sessions whose first touch was paid (see _paid_first_touch).
+    # Per day: distinct sessions that landed (lp_view), that copied the plugin command, and
+    # that took any install action (``install``: INSTALL_INTENTS, each session once), each
+    # also split out for sessions whose first touch was paid (see _paid_first_touch).
     landing: list[dict] = Field(default_factory=list)
 
 
@@ -178,6 +184,8 @@ class CampaignRow(BaseModel):
     open_plugin_dir: int = 0
     add_claude: int = 0
     add_chatgpt: int = 0
+    # Sessions that took any install action (INSTALL_INTENTS), each counted once.
+    install: int = 0
     email_setup: int = 0
     share_link: int = 0
     badge_copied: int = 0
@@ -429,8 +437,8 @@ async def get_daily_conversion(
         daily_map[date_str][row[1]] = row[2]
 
     daily = [
-        {"date": date, **counts}
-        for date, counts in sorted(daily_map.items())
+        {"date": day_str, **counts}
+        for day_str, counts in sorted(daily_map.items())
     ]
 
     return viewer_safe(DailyConversion(
@@ -448,43 +456,41 @@ def _paid_first_touch():
 
 
 async def _daily_landing(db: AsyncSession, cutoff: datetime, day_col) -> list[dict]:
-    """Per UTC day: distinct sessions with lp_view and with a copy_plugin_cmd click, total
-    and paid. One row per day that had either, oldest first."""
-    step = case((AnalyticsEvent.event_type == "lp_view", "lp_view"), else_="copy_plugin_cmd")
+    """Per UTC day: distinct sessions with lp_view, with a copy_plugin_cmd click and with
+    any install action (``install``, INSTALL_INTENTS: a session that copied and added
+    counts once), total and paid. One row per day that had any, oldest first."""
     paid = func.coalesce(_paid_first_touch(), False)
-    rows = await db.execute(
-        select(
-            day_col.label("day"), step.label("step"), paid.label("paid"),
-            func.count(func.distinct(AnalyticsEvent.session_id)),
-        )
-        .select_from(AnalyticsEvent)
-        .outerjoin(
-            AnalyticsFirstTouch, AnalyticsFirstTouch.session_id == AnalyticsEvent.session_id,
-        )
-        .where(
-            AnalyticsEvent.created_at >= cutoff,
-            _NOT_BOT,
-            or_(
-                AnalyticsEvent.event_type == "lp_view",
-                and_(
-                    AnalyticsEvent.event_type == "cta_click",
-                    AnalyticsEvent.intent == "copy_plugin_cmd",
-                ),
-            ),
-        )
-        # By position: the CASE and the paid test carry bound parameters, which Postgres
-        # would not match between the select list and a repeated GROUP BY expression.
-        .group_by(literal_column("1"), literal_column("2"), literal_column("3"))
+    is_click = AnalyticsEvent.event_type == "cta_click"
+    steps = (
+        ("lp_view", AnalyticsEvent.event_type == "lp_view"),
+        ("copy_plugin_cmd", and_(is_click, AnalyticsEvent.intent == "copy_plugin_cmd")),
+        ("install", and_(is_click, AnalyticsEvent.intent.in_(INSTALL_INTENTS))),
     )
     by_day: dict[str, dict[str, int]] = {}
-    for day, step_name, is_paid, count in rows.all():
-        counts = by_day.setdefault(
-            day.isoformat()[:10],
-            {"lp_view": 0, "lp_view_paid": 0, "copy_plugin_cmd": 0, "copy_plugin_cmd_paid": 0},
+    for step_name, match in steps:
+        rows = await db.execute(
+            select(
+                day_col.label("day"), paid.label("paid"),
+                func.count(func.distinct(AnalyticsEvent.session_id)),
+            )
+            .select_from(AnalyticsEvent)
+            .outerjoin(
+                AnalyticsFirstTouch,
+                AnalyticsFirstTouch.session_id == AnalyticsEvent.session_id,
+            )
+            .where(AnalyticsEvent.created_at >= cutoff, _NOT_BOT, match)
+            # By position: the paid test carries bound parameters, which Postgres would
+            # not match between the select list and a repeated GROUP BY expression.
+            .group_by(literal_column("1"), literal_column("2"))
         )
-        counts[step_name] += count
-        if is_paid:
-            counts[f"{step_name}_paid"] += count
+        for day, is_paid, count in rows.all():
+            counts = by_day.setdefault(day.isoformat()[:10], {
+                "lp_view": 0, "lp_view_paid": 0, "copy_plugin_cmd": 0,
+                "copy_plugin_cmd_paid": 0, "install": 0, "install_paid": 0,
+            })
+            counts[step_name] += count
+            if is_paid:
+                counts[f"{step_name}_paid"] += count
     return [{"date": d, **c} for d, c in sorted(by_day.items())]
 
 
@@ -599,14 +605,19 @@ async def get_campaign_attribution(
 
 
 async def campaign_rows(
-    db: AsyncSession, days: int, offset_days: int = 0,
+    db: AsyncSession, days: int, offset_days: int = 0, *, start_day: date | None = None,
 ) -> list[CampaignRow]:
     """Per-campaign funnel rows (see ``get_campaign_attribution``), largest first.
     Shared with the admin cost-per-action view. ``offset_days`` moves the window back:
-    ``days=7, offset_days=7`` is the 7 days before the last 7 (the previous period)."""
-    now = datetime.now(timezone.utc)
-    end = now - timedelta(days=offset_days)
-    cutoff = end - timedelta(days=days)
+    ``days=7, offset_days=7`` is the 7 days before the last 7 (the previous period).
+    With ``start_day`` the window is whole UTC days instead: ``days`` days from
+    midnight UTC on ``start_day`` (``offset_days`` is then ignored)."""
+    if start_day is not None:
+        cutoff = datetime(start_day.year, start_day.month, start_day.day, tzinfo=timezone.utc)
+        end = cutoff + timedelta(days=days)
+    else:
+        end = datetime.now(timezone.utc) - timedelta(days=offset_days)
+        cutoff = end - timedelta(days=days)
     tags = (
         AnalyticsFirstTouch.utm_source,
         AnalyticsFirstTouch.utm_medium,
@@ -642,6 +653,17 @@ async def campaign_rows(
         row = rows[tuple(key)]
         # Sum across intents: badge_copied has one row per format.
         setattr(row, step, getattr(row, step) + count)
+
+    # Installs: sessions that took any install action, each once (not the sum of the
+    # three intents, which counts a session that copied and added twice).
+    installs = await db.execute(
+        select(*tags, sessions)
+        .where(*joined_in_window, AnalyticsEvent.event_type == "cta_click",
+               AnalyticsEvent.intent.in_(INSTALL_INTENTS))
+        .group_by(*tags)
+    )
+    for *key, count in installs.all():
+        rows[tuple(key)].install = count
 
     return sorted(rows.values(), key=lambda row: row.sessions, reverse=True)
 

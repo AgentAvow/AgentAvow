@@ -624,7 +624,11 @@ async def test_daily_landing_counts_sessions_and_splits_paid(client: AsyncClient
     organic = str(uuid.uuid4())
     await _send(client, "lp_view", organic, metadata={"utm_source": "newsletter"})
     await _send(client, "cta_click", organic, intent="copy_plugin_cmd")
-    await _send(client, "cta_click", organic, intent="add_claude")  # not counted
+    await _send(client, "cta_click", organic, intent="add_claude")  # not a copy; one install
+
+    chatgpt = str(uuid.uuid4())
+    await _send(client, "cta_click", chatgpt, intent="add_chatgpt")  # an install, not a copy
+    await _send(client, "cta_click", str(uuid.uuid4()), intent="email_setup")  # neither
 
     await _send(client, "lp_view", str(uuid.uuid4()))  # direct, no tags
     await _send(client, "lp_view", str(uuid.uuid4()), ua=BOT_UA)  # bots left out
@@ -639,6 +643,8 @@ async def test_daily_landing_counts_sessions_and_splits_paid(client: AsyncClient
         "date": landing[0]["date"],
         "lp_view": 3, "lp_view_paid": 1,
         "copy_plugin_cmd": 2, "copy_plugin_cmd_paid": 1,
+        # Any of copy / Add to Claude / Add to ChatGPT, each session once.
+        "install": 3, "install_paid": 1,
     }
     # The legacy per-type map is unchanged: no landing keys mixed into it.
     assert "lp_view_paid" not in resp.json()["daily"][0]

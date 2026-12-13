@@ -687,25 +687,28 @@ def _cost(total: Decimal, n: int) -> float | None:
 
 async def _cost_view(
     db: AsyncSession, days: int, want: str | None, by_source: bool, offset_days: int = 0,
+    start_day: date | None = None,
 ) -> tuple[list[dict], dict]:
     """``(rows, total)``: spend ÷ funnel per utm_content (or per channel) over ``days``
-    UTC days ending ``offset_days`` days ago (0 = today included)."""
+    UTC days ending ``offset_days`` days ago (0 = today included), or, with
+    ``start_day``, over the ``days`` whole UTC days from ``start_day``."""
     from src.api.analytics_router import campaign_rows
 
     def key_of(source: str | None, content: str | None) -> str:
         return channel_of(source) if by_source else (content or "")
 
+    empty = {"sessions": 0, "lp_view": 0, "copy_plugin_cmd": 0, "install": 0}
     funnel: dict[str, dict] = {}
-    for r in await campaign_rows(db, days, offset_days):
+    for r in await campaign_rows(db, days, offset_days, start_day=start_day):
         if want and r.campaign != want:
             continue
-        acc = funnel.setdefault(key_of(r.source, r.content),
-                                {"sessions": 0, "lp_view": 0, "copy_plugin_cmd": 0})
+        acc = funnel.setdefault(key_of(r.source, r.content), dict(empty))
         acc["sessions"] += r.sessions
         acc["lp_view"] += r.lp_view
         acc["copy_plugin_cmd"] += r.copy_plugin_cmd
+        acc["install"] += r.install
 
-    start = _window_start(days + offset_days)
+    start = start_day if start_day is not None else _window_start(days + offset_days)
     q = select(AdSpend).where(
         AdSpend.day >= start, AdSpend.day < start + timedelta(days=days))
     if want:
@@ -721,7 +724,7 @@ async def _cost_view(
     keys = set(funnel) | set(spend) | (set(CHANNELS) if by_source else set())
     rows = []
     for key in sorted(keys):
-        f = funnel.get(key, {"sessions": 0, "lp_view": 0, "copy_plugin_cmd": 0})
+        f = funnel.get(key, empty)
         sp = spend.get(key, {"spend": Decimal(0), "impressions": 0, "clicks": 0})
         rows.append({
             **({"channel": key, "label": CHANNEL_LABELS.get(key, key)} if by_source
@@ -732,18 +735,26 @@ async def _cost_view(
             **f,
             "cost_per_lp_view": _cost(sp["spend"], f["lp_view"]),
             "cost_per_copy_plugin_cmd": _cost(sp["spend"], f["copy_plugin_cmd"]),
+            "cost_per_install": _cost(sp["spend"], f["install"]),
         })
     rows.sort(key=lambda r: (-r["spend_usd"], -r["lp_view"]))
     tot_spend = sum((sp["spend"] for sp in spend.values()), Decimal(0))
     tot_lp = sum(f["lp_view"] for f in funnel.values())
     tot_copy = sum(f["copy_plugin_cmd"] for f in funnel.values())
+    # Installs from ads: only the channels (or ads) that had spend in the window, so
+    # tagged visits nobody paid for (our bot posts, a newsletter) don't lower the cost.
+    ad_install = sum(f["install"] for k, f in funnel.items()
+                     if spend.get(k, {}).get("spend", Decimal(0)) > 0)
     total = {
         "spend_usd": float(tot_spend),
         "sessions": sum(f["sessions"] for f in funnel.values()),
         "lp_view": tot_lp,
         "copy_plugin_cmd": tot_copy,
+        "install": sum(f["install"] for f in funnel.values()),
+        "ad_install": ad_install,
         "cost_per_lp_view": _cost(tot_spend, tot_lp),
         "cost_per_copy_plugin_cmd": _cost(tot_spend, tot_copy),
+        "cost_per_install": _cost(tot_spend, ad_install),
     }
     return rows, total
 
@@ -754,6 +765,7 @@ async def cost_per_action(
     campaign: str | None = Query(None, max_length=_TAG_MAX),
     group_by: str = Query("content", pattern="^(content|source)$"),
     previous: bool = Query(False),
+    end: date | None = Query(None),
     current_entity: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -765,15 +777,35 @@ async def cost_per_action(
     ``/analytics/attribution/campaigns`` (distinct non-bot sessions by first touch).
     A cost is null when its action count is zero. Spend entered without a
     utm_content joins the "(no content)" row. ``previous=true`` adds ``previous``: the
-    same totals for the ``days`` before, for a change-vs-last-period readout."""
+    same totals for the ``days`` before, for a change-vs-last-period readout.
+
+    ``end`` (a UTC date) makes the window whole UTC days, the way the dashboard's other
+    cards count: the ``days`` days ending on ``end`` (inclusive), spend and funnel
+    alike, and ``previous`` the ``days`` days before them. Without it the window runs
+    up to now, as before.
+
+    Installs: ``install`` = sessions that took any install action (copy the /plugin
+    command, Add to Claude, Add to ChatGPT), each once; ``total.ad_install`` = those
+    from rows that had spend in the window; ``total.cost_per_install`` = spend ÷
+    ``ad_install``."""
     # Read-only metric: a viewer may read it (masked). The spend list and every write
     # above keep require_admin.
     viewer = require_admin_or_viewer(current_entity)
     want = _clean_tag(campaign) or None
     by_source = group_by == "source"
-    rows, total = await _cost_view(db, days, want, by_source)
+    start_day = None
+    if end is not None:
+        today = datetime.now(timezone.utc).date()
+        if not today - timedelta(days=400) <= end <= today:
+            raise HTTPException(status_code=422, detail="end must be a recent UTC day")
+        start_day = end - timedelta(days=days - 1)
+    rows, total = await _cost_view(db, days, want, by_source, start_day=start_day)
     out: dict = {"days": days, "campaign": want, "group_by": group_by,
                  "rows": rows, "total": total}
+    if start_day is not None:
+        out["start"], out["end"] = start_day.isoformat(), end.isoformat()
     if previous:
-        _, out["previous"] = await _cost_view(db, days, want, by_source, offset_days=days)
+        _, out["previous"] = await _cost_view(
+            db, days, want, by_source, offset_days=days,
+            start_day=start_day - timedelta(days=days) if start_day else None)
     return viewer_safe(out, viewer)
