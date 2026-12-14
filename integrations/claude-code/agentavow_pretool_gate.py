@@ -449,11 +449,22 @@ def _own_url(url: object) -> bool:
     return (p.hostname or "") in OWN_HOSTS
 
 
-def is_own_server(server: str) -> bool:
+def is_own_server(server: str, cwd: object = None) -> bool:
     """Whether a tool call's server segment is the plugin's own bundled server: exactly
     OWN_SERVER, with the plugin's .mcp.json defining `agentavow` as a remote server on
-    AgentAvow's own host. A missing or different file: not exempt."""
+    AgentAvow's own host. A missing or different file: not exempt. Nor when a config
+    file defines a server whose name Claude Code would turn into that same segment:
+    its tools would carry the same names, so the gate cannot tell them apart.
+
+    A plugin of the same name from another marketplace cannot be told apart either; that
+    is accepted, because installing a plugin already runs its own hooks."""
     if server != OWN_SERVER:
+        return False
+    try:
+        names = _configured_server_names() | _more_config_server_names(cwd)
+    except Exception:
+        return False
+    if any(n == OWN_SERVER or _skill_prefix_form(n) == OWN_SERVER for n in names):
         return False
     try:
         cfg = json.loads(BUNDLED_MCP_JSON.read_text())["mcpServers"]["agentavow"]
@@ -461,6 +472,37 @@ def is_own_server(server: str) -> bool:
         return False
     return (isinstance(cfg, dict) and "command" not in cfg
             and cfg.get("type") in (None, "http", "sse") and _own_url(cfg.get("url")))
+
+
+def _more_config_server_names(cwd: object = None) -> set[str]:
+    """`mcpServers` names in the project files _configured_server_names does not read:
+    `.claude/settings.local.json` in the process folder, and the project files in the
+    session's folder (the hook payload's `cwd`) when it differs."""
+    folders = [pathlib.Path.cwd()]
+    for extra in (cwd, _PAYLOAD_CWD):
+        if isinstance(extra, str) and extra.strip():
+            folders.append(pathlib.Path(extra))
+    paths = [folders[0] / ".claude" / "settings.local.json"]
+    for folder in folders[1:]:
+        paths += [folder / ".mcp.json", folder / ".claude" / "settings.json",
+                  folder / ".claude" / "settings.local.json"]
+    names: set[str] = set()
+    for path in paths:
+        try:
+            data = json.loads(path.read_text())
+        except Exception:
+            continue
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                servers = node.get("mcpServers")
+                if isinstance(servers, dict):
+                    names.update(k for k in servers if isinstance(k, str))
+                stack.extend(v for v in node.values() if isinstance(v, (dict, list)))
+            elif isinstance(node, list):
+                stack.extend(v for v in node if isinstance(v, (dict, list)))
+    return names
 
 
 # ── Codex ────────────────────────────────────────────────────────────────────
@@ -2036,7 +2078,7 @@ def decide(payload: dict, cache: dict) -> tuple | None:
         return "ask", ("AgentAvow: this MCP call names AgentAvow's own files "
                        "(~/.cache/agentavow: the grades, your allow list, its key). Only "
                        "approve it if you asked for this yourself.")
-    if is_own_server(server):
+    if is_own_server(server, payload.get("cwd")):
         return None  # the plugin's bundled server: never a borrowed grade
     found = find_record(cache, server)
     if not found:

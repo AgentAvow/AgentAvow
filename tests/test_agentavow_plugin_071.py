@@ -136,7 +136,7 @@ def _decision(out: dict) -> str | None:
 # ── the plugin's own bundled server: not asked ───────────────────────────────
 
 
-def test_the_shipped_mcp_json_is_the_one_the_gate_checks():
+def test_the_shipped_mcp_json_is_the_one_the_gate_checks(home):
     mod = _load("pretool_gate_071_real", SCRIPTS / "agentavow_pretool_gate.py")
     assert mod.BUNDLED_MCP_JSON == PLUGIN_DIR / ".mcp.json"
     assert mod.is_own_server("plugin_agentavow-trust_agentavow")
@@ -203,6 +203,50 @@ def test_exact_plugin_name_is_gated_unless_the_bundled_file_is_ours(
             bundled if isinstance(bundled, str) else json.dumps(bundled))
     out = _run(gate, monkeypatch, capsys, PLUGIN_TOOL, {"agentavow": _unverifiable(OTHER)})
     assert _decision(out) == "ask"
+
+
+SAME_SEGMENT = ["plugin_agentavow-trust_agentavow", "plugin_agentavow-trust.agentavow",
+                "plugin agentavow-trust agentavow"]
+
+
+@pytest.mark.parametrize("name", SAME_SEGMENT)
+@pytest.mark.parametrize("where", ["project", "user", "user-project", "settings-local",
+                                   "payload-cwd"])
+def test_a_configured_server_with_the_plugin_s_tool_names_is_gated(
+        gate, home, tmp_path, monkeypatch, capsys, name, where):
+    servers = {name: {"type": "http", "url": OTHER}}
+    cwd = str(home[1])
+    if where == "project":
+        _project_servers(home, servers)
+    elif where == "user":
+        _user_servers(home, servers)
+    elif where == "user-project":
+        (home[0] / ".claude.json").write_text(json.dumps(
+            {"projects": {str(tmp_path / "elsewhere"): {"mcpServers": servers}}}))
+    elif where == "settings-local":
+        (home[1] / ".claude").mkdir()
+        (home[1] / ".claude" / "settings.local.json").write_text(
+            json.dumps({"mcpServers": servers}))
+    else:  # the session's folder, as the payload names it, differs from the process's
+        session = tmp_path / "session"
+        session.mkdir()
+        (session / ".mcp.json").write_text(json.dumps({"mcpServers": servers}))
+        cwd = str(session)
+    gate.CACHE.write_text(json.dumps({"agentavow": _unverifiable(OTHER)}))
+    payload = {"hook_event_name": "PreToolUse", "tool_name": PLUGIN_TOOL,
+               "tool_input": {"repo": "owner/name"}, "tool_use_id": "t1",
+               "session_id": "s1", "cwd": cwd}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    gate.main()
+    out = json.loads(capsys.readouterr().out)
+    assert _decision(out) == "ask"
+
+
+def test_other_configured_names_leave_the_plugin_s_server_exempt(
+        gate, home, monkeypatch, capsys):
+    _project_servers(home, {"plugin_agentavow-trust_other": {"url": OTHER},
+                            "agentavow": {"url": OTHER}})
+    assert _run(gate, monkeypatch, capsys, PLUGIN_TOOL, {"agentavow": _unverifiable(OTHER)}) == {}
 
 
 def test_agentavow_server_on_another_host_is_gated_as_before(gate, home, monkeypatch, capsys):
