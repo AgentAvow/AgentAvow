@@ -1,5 +1,5 @@
 """Per-tool check counts by app (src/tool_checks), the distinct-caller HyperLogLog, and
-the nightly copy into tool_check_daily (src/jobs/tool_check_daily, migration t48).
+the nightly copy into tool_check_daily (src/jobs/tool_check_daily, migration t49).
 
 Redis is an in-memory fake (HLLs are plain sets, so a test can read every stored
 member). The copy-job tests use the ``db`` fixture (rolled back after each test).
@@ -344,32 +344,32 @@ async def test_copy_job_deletes_rows_older_than_13_months(db, fake_redis):
     assert sorted(r[0] for r in await _rows(db)) == [date(2025, 11, 14), date(2026, 6, 1)]
 
 
-# --- migration t48 ---------------------------------------------------------------------
+# --- migration t49 ---------------------------------------------------------------------
 _MIG = (Path(__file__).resolve().parent.parent / "migrations" / "versions"
-        / "t48_tool_check_daily.py")
+        / "t49_tool_check_daily.py")
 
 
 def _load_migration():
-    spec = importlib.util.spec_from_file_location("t48_tool_check_daily", _MIG)
+    spec = importlib.util.spec_from_file_location("t49_tool_check_daily", _MIG)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-def test_migration_follows_t47_on_a_single_head():
+def test_migration_follows_t48_on_a_single_head():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
     mod = _load_migration()
-    assert (mod.revision, mod.down_revision) == ("t48", "t47")
+    assert (mod.revision, mod.down_revision) == ("t49", "t48")
     root = Path(__file__).resolve().parent.parent
     cfg = Config(str(root / "alembic.ini"))
     cfg.set_main_option("script_location", str(root / "migrations"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
     assert len(heads) == 1
-    # t48 is on the line to the head (a later migration may follow it)
-    assert "t48" in {r.revision for r in script.walk_revisions("base", heads[0])}
+    # t49 is on the line to the head (a later migration may follow it)
+    assert "t49" in {r.revision for r in script.walk_revisions("base", heads[0])}
 
 
 def test_migration_matches_the_model(monkeypatch):
