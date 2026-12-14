@@ -96,7 +96,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.70"
+__version__ = "0.1.71"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -424,11 +424,14 @@ def _resolve_target(name: str, cfg: dict) -> dict | None:
 def _take(servers: object, seen: dict[str, dict], scope: str = "project") -> None:
     """Add each scannable server in an ``mcpServers`` map to ``seen``. ``scope`` says
     where it came from: "user" (every session on this machine), "project" (this
-    folder) or "plugin" (bundled by an installed plugin)."""
+    folder) or "plugin" (bundled by an installed plugin). A server whose URL is
+    AgentAvow's own connector is left out, as the plugin's own is (_own_config)."""
     if not isinstance(servers, dict):
         return
     for sname, cfg in servers.items():
         if sname in seen or sname == META_KEY or not isinstance(cfg, dict):
+            continue
+        if _own_config(cfg):
             continue
         t = _resolve_target(sname, cfg)
         if t:
@@ -1316,9 +1319,32 @@ def _plugin_server_map(pdir: pathlib.Path) -> tuple[str, dict]:
     return name, {k: v for k, v in servers.items() if isinstance(k, str) and isinstance(v, dict)}
 
 
-def _own_connector(t: dict) -> bool:
-    host = (urllib.parse.urlsplit(t.get("url") or "").hostname or "").lower()
+def _own_url(url: object) -> bool:
+    """Whether a configured server URL is AgentAvow's own connector: https, and a host
+    that is one of OWN_HOSTS or a name under one. Anything in the URL a client could read
+    as a different host (user:password@, a backslash, a %-escape or ${...} placeholder,
+    non-ASCII, spaces or control characters) makes it not ours, so it is graded as usual.
+    The pre-tool gate holds the same check (plugin 0.1.71)."""
+    if not isinstance(url, str) or not url.isascii() or "\\" in url or "$" in url:
+        return False
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+        return False
+    try:
+        p = urllib.parse.urlsplit(url)
+        _ = p.port  # raises ValueError on a malformed port
+    except ValueError:
+        return False
+    if p.scheme != "https" or "@" in p.netloc or "%" in p.netloc:
+        return False
+    host = p.hostname or ""
+    if not re.fullmatch(r"[a-z0-9.-]+", host):
+        return False
     return host in OWN_HOSTS or host.endswith(tuple("." + h for h in OWN_HOSTS))
+
+
+def _own_config(cfg: object) -> bool:
+    """A server config whose URL is AgentAvow's own connector (see _own_url)."""
+    return isinstance(cfg, dict) and _own_url(cfg.get("url") or cfg.get("endpoint"))
 
 
 def _plugin_servers(seen: dict[str, dict]) -> None:
@@ -1340,7 +1366,7 @@ def _add_plugin_servers(name: str, servers: dict, seen: dict[str, dict]) -> None
     """Add one plugin's servers to ``seen`` (see _plugin_servers for the keys)."""
     for sname, cfg in servers.items():
         t = _resolve_target(sname, cfg)
-        if not t or _own_connector(t):
+        if not t or _own_config(cfg):
             continue
         if sname in seen and seen[sname]["id"] == t["id"]:
             continue  # the same server, already listed from your own config
