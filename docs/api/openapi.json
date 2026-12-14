@@ -4028,6 +4028,20 @@
         "title": "ConnectOnboardResponse",
         "type": "object"
       },
+      "ConnectOptionsRequest": {
+        "properties": {
+          "state": {
+            "maxLength": 256,
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "ConnectOptionsRequest",
+        "type": "object"
+      },
       "ConnectRequest": {
         "properties": {
           "installation_id": {
@@ -4041,6 +4055,22 @@
               }
             ],
             "title": "Installation Id"
+          },
+          "installation_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 32,
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installation Ids"
           },
           "state": {
             "anyOf": [
@@ -8809,6 +8839,16 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "tool_sitemap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GscToolSitemap"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -8887,6 +8927,86 @@
           "not_indexed"
         ],
         "title": "GscSitemapCounts",
+        "type": "object"
+      },
+      "GscToolSitemap": {
+        "description": "The tool sitemap's size (src/tool_sitemap_growth.py).",
+        "properties": {
+          "floor": {
+            "title": "Floor",
+            "type": "integer"
+          },
+          "index_build_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index Build Seconds"
+          },
+          "index_built_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index Built At"
+          },
+          "last_step_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Step At"
+          },
+          "listed": {
+            "title": "Listed",
+            "type": "integer"
+          },
+          "max": {
+            "title": "Max",
+            "type": "integer"
+          },
+          "next_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Size"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "required": [
+          "size",
+          "listed",
+          "floor",
+          "max",
+          "threshold"
+        ],
+        "title": "GscToolSitemap",
         "type": "object"
       },
       "HFDiscussionResponse": {
@@ -23012,7 +23132,7 @@
         ]
       },
       "post": {
-        "description": "Start a claim across any surface. Ownership proof is per-surface:\ngithub/openclaw → add the topic (or supply a read token for a private repo)\nnpm/pypi        → auto-granted if it links back to a repo you own, else add\n                  the keyword and re-verify\nmcp             → have the endpoint return the challenge, then re-verify.",
+        "description": "Start a claim across any surface. Ownership proof is per-surface:\ngithub/openclaw → add the topic (or, for a private repo, supply a token whose\n                  user has push or admin access to it)\nnpm/pypi        → auto-granted if it links back to a repo you own, else add\n                  the keyword and re-verify\nmcp             → have the endpoint return the challenge, then re-verify.",
         "operationId": "create_claim_api_v1_account_claims_post",
         "parameters": [
           {
@@ -23291,7 +23411,7 @@
     },
     "/api/v1/account/claims/{claim_id}/verify": {
       "post": {
-        "description": "Verify a claim via its surface's proof:\ngithub/openclaw → GitHub topic (or a read token for a private repo)\nnpm/pypi        → repo-link (provenance/declared) or the published keyword\nmcp             → the endpoint returns the challenge (header / serverInfo).",
+        "description": "Verify a claim via its surface's proof:\ngithub/openclaw → GitHub topic (or, for a private repo, a token with push or\n                  admin access to it)\nnpm/pypi        → repo-link (provenance/declared) or the published keyword\nmcp             → the endpoint returns the challenge (header / serverInfo).",
         "operationId": "verify_claim_api_v1_account_claims__claim_id__verify_post",
         "parameters": [
           {
@@ -23920,6 +24040,59 @@
         ]
       }
     },
+    "/api/v1/account/github-app/authorize-url": {
+      "get": {
+        "description": "GitHub's sign-in (OAuth) URL for connecting the App. Carries a fresh\n``state`` bound to the signed-in account (and, by cookie, to this browser);\nGitHub sends it back to the callback whether or not the App is already\ninstalled, and the callback refuses any other. Quick when the person has\nauthorized the App before.",
+        "operationId": "authorize_url_api_v1_account_github_app_authorize_url_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Authorize Url",
+        "tags": [
+          "account"
+        ]
+      }
+    },
     "/api/v1/account/github-app/claim-repo": {
       "post": {
         "description": "Claim ONE repo the owner reaches through a connected App installation. The\ninstall proves ownership, so we verify-claim it immediately (fast → shows in\n'Your repos' now) and scan it in the background (result populates shortly).",
@@ -23996,7 +24169,7 @@
     },
     "/api/v1/account/github-app/connect": {
       "post": {
-        "description": "Link an installation to the signed-in owner. Needs the state from the setup\ncallback, which records that GitHub confirmed the installer can access it and\nwhich account started the install; it works once, for that account only.",
+        "description": "Link the installations the owner picked. Needs the state from the setup\ncallback, which records the installations GitHub confirmed the user controls\nand which account started the connect; it works once, for that account only.\nEvery picked id must be in that proven set, or nothing is linked.",
         "operationId": "connect_api_v1_account_github_app_connect_post",
         "parameters": [
           {
@@ -24068,9 +24241,83 @@
         ]
       }
     },
+    "/api/v1/account/github-app/connect-options": {
+      "post": {
+        "description": "The installations GitHub confirmed the signed-in owner controls, for My\nTools to list as a checklist. Doesn't use up the state; /connect does.\n``checked`` is the suggested default: every box starts ticked, since a row\nthis account disconnected can't be told apart from one the 12-14 reconnect\nmigration revoked; the owner's pick on /connect is what counts.",
+        "operationId": "connect_options_api_v1_account_github_app_connect_options_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectOptionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Connect Options",
+        "tags": [
+          "account"
+        ]
+      }
+    },
     "/api/v1/account/github-app/install-url": {
       "get": {
-        "description": "The GitHub URL where the owner installs the App on their repos. Carries a\nfresh ``state`` bound to the signed-in account; the callback refuses any other.",
+        "description": "The GitHub URL where the owner installs the App on their repos. Carries a\nfresh ``state`` bound to the signed-in account and this browser; if GitHub\nsends it back, the callback goes on to the connect step at once, otherwise My\nTools asks to Connect.",
         "operationId": "install_url_api_v1_account_github_app_install_url_get",
         "parameters": [
           {
@@ -24123,7 +24370,7 @@
     },
     "/api/v1/account/github-app/setup": {
       "get": {
-        "description": "GitHub's callback after an install (with user authorization during\ninstallation on). Checks the ``state`` from /install-url, then confirms the\nGitHub user who installed can access ``installation_id``. Only then does it\nsend the browser to My Tools, with an opaque single-use state for /connect.",
+        "description": "The App's callback, for both GitHub's sign-in (from /authorize-url) and an\ninstall or configure (from /install-url or straight from GitHub).\n\nWith a valid ``state``, coming back to the browser it was issued to (the\ncookie): exchanges ``code``, finds every installation the GitHub user\ncontrols, and sends the browser to My Tools with an opaque single-use state\nfor choosing which to connect (or ``gh_setup=install_needed`` when none\nqualifies). Without one, nothing is linked: GitHub's install/configure return\ndoesn't carry the state, and a stateless ``code`` proves nothing about who\nstarted it. My Tools then says the app is installed and Connect finishes\nthrough sign-in. ``installation_id`` and ``setup_action`` are never trusted\nas proof. The browser cookie is cleared whatever the outcome.",
         "operationId": "setup_callback_api_v1_account_github_app_setup_get",
         "parameters": [
           {
@@ -24192,6 +24439,23 @@
                 }
               ],
               "title": "State"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "ag_gh_app_start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ag Gh App Start"
             }
           }
         ],
@@ -59072,7 +59336,7 @@
     },
     "/api/v1/public/scan-catalog/tool-pages": {
       "get": {
-        "description": "The checked tools whose result pages are listed for search engines (the same set\nas /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name\nand its kind. No answers: this list is baked into the static /browse page.",
+        "description": "The checked tools whose result pages are listed for search engines (the first\n``tool_pages_browse_links`` of the /sitemap-tools.xml set), for Browse's plain\nlinks. Each has its page path, its name and its kind. No answers: this list is\nbaked into the static /browse page.",
         "operationId": "tool_page_links_api_v1_public_scan_catalog_tool_pages_get",
         "responses": {
           "200": {

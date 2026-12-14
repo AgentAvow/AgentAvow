@@ -483,13 +483,24 @@ async def test_admin_routes_refuse_non_admins(client, db):
 
 @pytest.mark.asyncio
 async def test_admin_report_shape_and_refresh(client, db, monkeypatch):
+    from src.api.tool_pages_router import reset_index_cache
     admin = await _person(db, admin=True)
     monkeypatch.setattr(settings, "gsc_service_account_json", None)
+    monkeypatch.setattr(settings, "tool_pages_sitemap_size", 150)
+    reset_index_cache()
+    monkeypatch.setattr(settings, "tool_pages_sitemap_max", 1200)
     r = await client.get("/api/v1/admin/search-console", headers=_auth(admin))
     assert r.status_code == 200
-    assert r.json() == {"enabled": False, "property": settings.gsc_property,
-                        "budget": settings.gsc_inspect_budget, "running": False,
-                        "last_run": None, "partial_run": None, "last_failure": None}
+    body = r.json()
+    built_at = body["tool_sitemap"].pop("index_built_at")
+    took = body["tool_sitemap"].pop("index_build_seconds")
+    assert built_at and took >= 0
+    assert body == {"enabled": False, "property": settings.gsc_property,
+                    "budget": settings.gsc_inspect_budget, "running": False,
+                    "last_run": None, "partial_run": None, "last_failure": None,
+                    "tool_sitemap": {"size": 150, "listed": 0, "floor": 150, "max": 1200,
+                                     "next_size": 300, "threshold": 0.7,
+                                     "last_step_at": None}}
     r = await client.post("/api/v1/admin/search-console/refresh", headers=_auth(admin))
     assert r.status_code == 409 and "GSC_SERVICE_ACCOUNT_JSON" in r.json()["detail"]
 

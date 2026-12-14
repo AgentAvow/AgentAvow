@@ -277,7 +277,8 @@ def choose_urls(urls: list[tuple[str, str]], budget: int,
 
 
 async def tool_urls(db: AsyncSession) -> list[str]:
-    """The URLs /sitemap-tools.xml lists, from the same function the sitemap uses."""
+    """The URLs /sitemap-tools.xml lists (all its files, at the size in use), from the
+    same function the sitemap uses."""
     from src.api.tool_pages_router import SITE as TOOL_SITE
     from src.api.tool_pages_router import indexed_pages
 
@@ -471,11 +472,21 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
     raises for a Google, network or key problem: the run ends ``failed`` with a short
     reason instead, or ``partial`` (reason in ``error``) when inspection stopped before
     every chosen URL was tried. Commits once the URL list is read, so no transaction
-    sits open through the inspection loop; the caller commits the final writes."""
+    sits open through the inspection loop; the caller commits the final writes. A
+    complete run then checks whether the tool sitemap steps up
+    (``tool_sitemap_growth.maybe_step``)."""
+    from src import tool_sitemap_growth
+
     now = now or datetime.now(timezone.utc)
     rows: list[dict] = []
     listed: dict[str, int] = {}
+    # The tool sitemap size this run measures: the growth rule only counts runs taken
+    # at the size in use (src/tool_sitemap_growth.py). The index is rebuilt here, so the
+    # URLs read below (tool_urls, from the same cache) are the ones built at this size.
+    tool_size: int | None = None
     try:
+        from src.api.tool_pages_router import index_build
+        tool_size = (await index_build(db, fresh=True)).size
         account = parse_service_account(settings.gsc_service_account_json)
         async with httpx.AsyncClient(timeout=_TIMEOUT, transport=transport,
                                      follow_redirects=False) as client:
@@ -513,9 +524,15 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
                             robots_txt_state=r.get("robots_txt_state"),
                             page_fetch_state=r.get("page_fetch_state"),
                             last_crawl_time=r.get("last_crawl_time"), error=r.get("error")))
-    run.counts = _counts(listed, rows)
+    run.counts = {**_counts(listed, rows), tool_sitemap_growth.SIZE_KEY: tool_size}
     run.finished_at = datetime.now(timezone.utc)
     await db.flush()
+    if run.status == "ok":  # complete runs only: a partial run never steps
+        try:
+            async with db.begin_nested():  # a failed step can't spoil the run's commit
+                await tool_sitemap_growth.maybe_step(db, now)
+        except Exception as exc:  # noqa: BLE001 - the report stands without a step
+            logger.warning("Tool sitemap growth check failed: %s", type(exc).__name__)
     if run.status in ("ok", "partial"):
         c = run.counts
         logger.info("Search Console report%s: tools %d/%d indexed, pages %d/%d indexed%s",
@@ -637,10 +654,17 @@ def _sitemaps(run: GscRun, rows: list[GscUrlResult]) -> dict:
 
 async def report(db: AsyncSession) -> dict:
     """What the admin dashboard tile shows. ``last_run`` is the latest complete run; a
-    newer run that was cut short is ``partial_run``, shown apart and never as current."""
+    newer run that was cut short is ``partial_run``, shown apart and never as current.
+    ``tool_sitemap``: pages listed, the next step and the last step's date."""
+    from src import tool_sitemap_growth
+    from src.api.tool_pages_router import index_stats, indexed_pages
+
     out: dict = {"enabled": enabled(), "property": settings.gsc_property,
                  "budget": settings.gsc_inspect_budget, "running": False,
                  "last_run": None, "partial_run": None, "last_failure": None}
+    listed = len(await indexed_pages(db))
+    out["tool_sitemap"] = {**await tool_sitemap_growth.summary(db), "listed": listed,
+                           **index_stats()}
     runs = (await db.execute(select(GscRun).order_by(GscRun.started_at.desc())
                              .limit(20))).scalars().all()
     out["running"] = any(r.status == "running" and r.started_at

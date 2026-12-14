@@ -17,8 +17,33 @@ check). Left out:
 * "still checking" (202) answers, so a forced re-scan and the polls that wait for it
   count once, when the result lands.
 
-Best effort throughout: counting never fails or slows a scan by more than one Redis
-round trip.
+Per-client counts (from 2026-12-14). Beside that set, every check is also counted by
+the app it came from, in one sorted set per client and UTC day
+(``ag:checks:client:<client>:<YYYY-MM-DD>``, same members and scores, kept 14 days),
+and a HyperLogLog per tool, client and day (``ag:checks:uniq:<client>:<day>:<page_key>``,
+kept 3 days) estimates how many distinct callers checked it. The clients
+(``CLIENTS``) are derived from what the request already says, nothing new is read:
+
+* ``plugin``: the Claude Code / Codex plugin's hooks (``agentavow-precheck`` and
+  ``agentavow-preinstall`` User-Agents). These are counted here, and only here: the
+  set above, which the Trust Index card reads, is unchanged;
+* ``cli_api``: our other clients (CLI, SDKs, gates, Action: the rest of the
+  ``agentavow`` User-Agent class), also only here;
+* ``chatgpt`` / ``connector``: the hosted ``/mcp`` bridge, by the surface it forwards
+  (ChatGPT, or claude.ai, Claude Code and every other assistant on the hosted connector);
+* ``web``: a browser; ``other``: any other agent client calling the API directly.
+
+The HLL member is ``sha256(daily salt | client IP | User-Agent)``, the same daily salt
+as the admin dashboard's distinct-caller counts (``metrics_dashboard_router``): the salt
+lives 48 hours in Redis only, so nothing stored can be traced back to an IP and days
+cannot be joined. A week's figure is a sum of daily distincts. The plugin's install ID
+is never read here: it is used only to count active installs (plugin README, Legal
+section 5). A nightly job (``src/jobs/tool_check_daily``) copies each finished day into
+Postgres (``tool_check_daily``, kept 13 months, distinct callers under 5 stored as
+NULL). No route reads any of this yet.
+
+Best effort throughout: counting never fails, and costs at most two Redis round trips
+per check (the set above, then one pipeline for the per-client set and the HLL).
 """
 from __future__ import annotations
 
@@ -34,15 +59,33 @@ KEY_PREFIX = "ag:checks:tool:"
 KEEP_DAYS = 14
 WINDOW_DAYS = 7
 
+CLIENT_KEY_PREFIX = "ag:checks:client:"
+UNIQ_KEY_PREFIX = "ag:checks:uniq:"
+UNIQ_KEEP_DAYS = 3  # the nightly copy reads yesterday; a missed night has one more day
+CLIENTS = ("plugin", "connector", "chatgpt", "web", "cli_api", "other")
+# The clients the original set (and so the Trust Index card) counts.
+_CARD_CLIENTS = frozenset({"connector", "chatgpt", "web", "other"})
+# The plugin's hooks (src.api.metrics_dashboard_router.HOOK_UA_PREFIXES; kept equal by
+# a test). The pre-tool gate never calls AgentAvow.
+PLUGIN_UA_PREFIXES = ("agentavow-precheck", "agentavow-preinstall", "agentavow-pre_install")
+
 
 def day_key(day: date) -> str:
     return f"{KEY_PREFIX}{day.isoformat()}"
 
 
-def _expire_at(day: date) -> int:
-    """Unix time KEEP_DAYS after the end of ``day`` (UTC)."""
+def client_day_key(client: str, day: date) -> str:
+    return f"{CLIENT_KEY_PREFIX}{client}:{day.isoformat()}"
+
+
+def uniq_key(client: str, day: date, page_key: str) -> str:
+    return f"{UNIQ_KEY_PREFIX}{client}:{day.isoformat()}:{page_key}"
+
+
+def _expire_at(day: date, keep_days: int = KEEP_DAYS) -> int:
+    """Unix time ``keep_days`` after the end of ``day`` (UTC)."""
     end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=timezone.utc)
-    return int((end + timedelta(days=KEEP_DAYS)).timestamp())
+    return int((end + timedelta(days=keep_days)).timestamp())
 
 
 def _owner_ips() -> set[str]:
@@ -55,14 +98,14 @@ def _owner_ips() -> set[str]:
         return set()
 
 
-def counts_for(request: Any) -> bool:
-    """True when this request is a check by a person or an agent, from a machine that is
-    not the owner's."""
+def check_client(request: Any) -> str | None:
+    """Which app this check came from (one of ``CLIENTS``), or None when it is not a
+    check: automated traffic, the owner's machines, internal calls with no request."""
     try:
         from starlette.requests import Request
 
         if not isinstance(request, Request):
-            return False
+            return None
         from src.api.rate_limit import _get_client_ip, _internal_call
         from src.traffic_class import classify_user_agent
 
@@ -70,15 +113,90 @@ def counts_for(request: Any) -> bool:
         if internal is not None:
             # The MCP bridge: its own User-Agent is a library; the surface it forwards
             # says who the call is for ("other" = crawlers and unknown clients).
-            cls = "agent" if internal[1] not in ("", "other") else "automated"
+            surface = internal[1]
+            if surface in ("", "other"):
+                return None
+            client = "chatgpt" if surface == "chatgpt" else "connector"
         else:
-            cls = classify_user_agent(request.headers.get("user-agent"))
-        if cls not in ("human", "agent"):
-            return False
+            ua = request.headers.get("user-agent") or ""
+            cls = classify_user_agent(ua)
+            if cls == "human":
+                client = "web"
+            elif cls == "agentavow":
+                plugin = ua.strip().lower().startswith(PLUGIN_UA_PREFIXES)
+                client = "plugin" if plugin else "cli_api"
+            elif cls == "agent":
+                client = "other"
+            else:
+                return None
         ip = _get_client_ip(request)
-        return not (ip and ip in _owner_ips())
+        return None if (ip and ip in _owner_ips()) else client
     except Exception:
-        return False
+        return None
+
+
+def counts_for(request: Any) -> bool:
+    """True when this request is a check by a person or an agent, from a machine that is
+    not the owner's: what the original set (the Trust Index card) counts. Our own
+    clients (plugin, CLI, SDKs) are counted only per client (``check_client``)."""
+    return check_client(request) in _CARD_CLIENTS
+
+
+async def record_client_check(page_key: str, client: str, client_ip: str | None,
+                              user_agent: str | None, today: date | None = None) -> None:
+    """Add one check for ``page_key`` to today's set for ``client``, and the caller's
+    daily-salted hash to the tool's HLL for that client and day. Only the hash is
+    stored, never the IP or User-Agent; without the salt (Redis down) nothing is added
+    to the HLL. Never raises."""
+    if not page_key or client not in CLIENTS:
+        return
+    try:
+        import hashlib
+
+        from src.api.metrics_dashboard_router import _daily_salt
+        from src.redis_client import get_redis
+
+        r = get_redis()
+        day = today or datetime.now(timezone.utc).date()
+        salt = await _daily_salt(r, day.isoformat())
+        ckey = client_day_key(client, day)
+        async with r.pipeline(transaction=False) as p:
+            p.zincrby(ckey, 1, page_key)
+            p.expireat(ckey, _expire_at(day))
+            if salt:
+                raw = f"{salt}|{client_ip or ''}|{user_agent or ''}".encode("utf-8", "ignore")
+                ukey = uniq_key(client, day, page_key)
+                p.pfadd(ukey, hashlib.sha256(raw).hexdigest())
+                p.expireat(ukey, _expire_at(day, UNIQ_KEEP_DAYS))
+            await p.execute()
+    except Exception:
+        logger.debug("per-client tool check not recorded", exc_info=False)
+
+
+async def day_client_counts(day: date) -> dict[str, dict[str, tuple[int, int]]] | None:
+    """{client: {page_key: (checks, approx distinct callers)}} for one UTC day. None
+    when Redis could not be read. A tool whose HLL has expired or been evicted reads 0
+    distinct callers."""
+    out: dict[str, dict[str, tuple[int, int]]] = {}
+    try:
+        from src.redis_client import get_redis
+
+        r = get_redis()
+        for client in CLIENTS:
+            rows = await r.zrange(client_day_key(client, day), 0, -1, withscores=True)
+            keys = [(m.decode() if isinstance(m, bytes) else str(m), int(s))
+                    for m, s in rows or []]
+            if not keys:
+                continue
+            async with r.pipeline(transaction=False) as p:
+                for k, _ in keys:
+                    p.pfcount(uniq_key(client, day, k))
+                uniques = await p.execute()
+            out[client] = {k: (n, int(u or 0)) for (k, n), u in zip(keys, uniques)}
+    except Exception:
+        logger.warning("per-client tool check counts unavailable", exc_info=False)
+        return None
+    return out
 
 
 async def record_check(page_key: str, today: date | None = None) -> None:
@@ -148,10 +266,16 @@ def counted(key_of: Callable[[dict[str, Any]], str | None]):
             try:
                 status = getattr(resp, "status_code", 200)
                 request = kwargs.get("request")
-                if status == 200 and counts_for(request) and not is_example_read(request):
+                client = check_client(request) if status == 200 else None
+                if client and not is_example_read(request):
                     key = key_of(kwargs)
                     if key:
-                        await record_check(key)
+                        if client in _CARD_CLIENTS:
+                            await record_check(key)
+                        from src.api.rate_limit import _get_client_ip
+                        await record_client_check(
+                            key, client, _get_client_ip(request),
+                            request.headers.get("user-agent"))
             except Exception:
                 logger.debug("tool check skipped", exc_info=False)
             return resp

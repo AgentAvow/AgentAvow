@@ -173,6 +173,18 @@ async def _scheduler_loop(interval: int = SCHEDULER_INTERVAL) -> None:
         except Exception:
             logger.exception("Daily admin metrics failed")
 
+        # Job 2b2: per-tool, per-app check counts for finished days, Redis → Postgres
+        # (tool_check_daily). Idempotent upsert, so every tick may re-run it; see
+        # src/jobs/tool_check_daily.
+        try:
+            async with async_session() as session:
+                async with session.begin():
+                    from src.jobs.tool_check_daily import run_tool_check_daily
+
+                    await run_tool_check_daily(session)
+        except Exception:
+            logger.exception("Tool check daily copy failed")
+
         # Job 2c: Reddit ad spend (last 7 days from the Reddit Ads API into ad_spend).
         # Uses the /admin-dashboard connection, else the REDDIT_ADS_* settings; with
         # neither it answers not_configured before any network call. Failures are
