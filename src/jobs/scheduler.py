@@ -24,6 +24,8 @@ Runs multiple jobs on the same interval (default 6 hours):
 20. API health check — ping registered API endpoints every 15 minutes
 21. Monthly digest — the month's new Do not connect finds, by email (off until
     DIGEST_ENABLED; src/jobs/monthly_digest.py)
+22. IndexNow flush — send queued tool-page URLs to api.indexnow.org every few
+    minutes (off until INDEXNOW_KEY is set in production; src/indexnow.py)
 
 Started via a startup hook in ``src/main.py`` when the ``ENABLE_SCHEDULER``
 config flag is set.
@@ -2400,6 +2402,16 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
         asyncio.create_task(
             _behavioral_eval_loop(),
             name="behavioral-eval",
+        )
+
+    # IndexNow: send the queued tool-page URLs every few minutes (src/indexnow.py).
+    # Only with INDEXNOW_KEY set and in production.
+    from src import indexnow as _indexnow
+
+    if _indexnow.is_active():
+        asyncio.create_task(
+            _indexnow.flush_loop(),
+            name="indexnow-flush",
         )
 
     # MCP connector health: probe /mcp in both protocol eras (10 min) and watch the

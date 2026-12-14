@@ -63,6 +63,7 @@ from src.api.export_router import router as export_router
 from src.api.feed_router import router as feed_router
 from src.api.github_app_router import router as github_app_router
 from src.api.graph_router import router as graph_router
+from src.api.indexnow_router import router as indexnow_router
 from src.api.insights_router import router as insights_router
 from src.api.interaction_router import router as interaction_router
 from src.api.jwks_router import router as jwks_router
@@ -844,6 +845,8 @@ app.include_router(og_router, prefix=settings.api_v1_prefix)
 # Server-rendered tool pages for crawlers + /sitemap-tools.xml + Browse's links to them
 app.include_router(tool_pages_router, prefix=settings.api_v1_prefix)
 app.include_router(tool_pages_list_router, prefix=settings.api_v1_prefix)
+# IndexNow key file (src/indexnow.py), reached through nginx at /<key>.txt
+app.include_router(indexnow_router, prefix=settings.api_v1_prefix)
 
 # Trust gateway proxy — enforcement layer for agent tool execution
 app.include_router(trust_gateway_router, prefix=settings.api_v1_prefix)

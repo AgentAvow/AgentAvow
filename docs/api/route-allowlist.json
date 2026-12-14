@@ -121,6 +121,10 @@
       "reason": "XML sitemap of the indexable tool pages, served at /sitemap-tools.xml, not a JSON API."
     },
     {
+      "path": "/api/v1/indexnow/{name}",
+      "reason": "IndexNow key file (plain text), served at /<key>.txt for search engines to confirm the key, not a JSON API."
+    },
+    {
       "path": "/api/v1/legal/privacy",
       "reason": "Server-rendered HTML legal page, not a JSON API."
     },
