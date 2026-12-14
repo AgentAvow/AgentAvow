@@ -4031,14 +4031,30 @@
       "ConnectRequest": {
         "properties": {
           "installation_id": {
-            "maxLength": 32,
-            "title": "Installation Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installation Id"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
           }
         },
-        "required": [
-          "installation_id"
-        ],
         "title": "ConnectRequest",
         "type": "object"
       },
@@ -9803,6 +9819,218 @@
           }
         },
         "title": "LogoutRequest",
+        "type": "object"
+      },
+      "LookupRequest": {
+        "properties": {
+          "ids": {
+            "description": "Up to 50 tool ids: 'owner/repo', 'npm/chalk', 'pypi/requests', or an MCP server's https URL.",
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "LookupRequest",
+        "type": "object"
+      },
+      "LookupResponse": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/LookupResult"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "schema_version": {
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "title": "LookupResponse",
+        "type": "object"
+      },
+      "LookupResult": {
+        "properties": {
+          "adoption_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "0-100 adoption score.",
+            "title": "Adoption Score"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "safe",
+                  "review",
+                  "do_not_connect"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "answer_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Safe to connect, Review before you connect, or Do not connect.",
+            "title": "Answer Label"
+          },
+          "answer_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Reason"
+          },
+          "attestation_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "CORS-open JSON with the signed JWS (EdDSA) for offline checks.",
+            "title": "Attestation Url"
+          },
+          "certified": {
+            "default": false,
+            "title": "Certified",
+            "type": "boolean"
+          },
+          "coordinate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The id as AgentAvow keys it.",
+            "title": "Coordinate"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "description": "The id exactly as sent.",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "github",
+                  "npm",
+                  "pypi",
+                  "crates",
+                  "huggingface",
+                  "docker",
+                  "mcp"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "last_scanned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Scanned At"
+          },
+          "report_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Url"
+          },
+          "status": {
+            "description": "graded: we have an answer. not_scanned: we have not checked this tool (the lookup never starts a scan). invalid: the id could not be read.",
+            "enum": [
+              "graded",
+              "not_scanned",
+              "invalid"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trust_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signed 0-100 trust score.",
+            "title": "Trust Score"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "LookupResult",
         "type": "object"
       },
       "MarketingDashboardResponse": {
@@ -23415,7 +23643,7 @@
     },
     "/api/v1/account/github-app/connect": {
       "post": {
-        "description": "Associate a just-created installation with the signed-in owner. Verifies the\ninstallation is real + reachable by minting a token for it.",
+        "description": "Link an installation to the signed-in owner. Needs the state from the setup\ncallback, which records that GitHub confirmed the installer can access it and\nwhich account started the install; it works once, for that account only.",
         "operationId": "connect_api_v1_account_github_app_connect_post",
         "parameters": [
           {
@@ -23489,7 +23717,7 @@
     },
     "/api/v1/account/github-app/install-url": {
       "get": {
-        "description": "The GitHub URL where the owner installs the App on their repos.",
+        "description": "The GitHub URL where the owner installs the App on their repos. Carries a\nfresh ``state`` bound to the signed-in account; the callback refuses any other.",
         "operationId": "install_url_api_v1_account_github_app_install_url_get",
         "parameters": [
           {
@@ -23542,7 +23770,7 @@
     },
     "/api/v1/account/github-app/setup": {
       "get": {
-        "description": "GitHub redirects here after an install. Bounce to the frontend (which holds\nthe auth token) so it can POST /connect to associate the installation.",
+        "description": "GitHub's callback after an install (with user authorization during\ninstallation on). Checks the ``state`` from /install-url, then confirms the\nGitHub user who installed can access ``installation_id``. Only then does it\nsend the browser to My Tools, with an opaque single-use state for /connect.",
         "operationId": "setup_callback_api_v1_account_github_app_setup_get",
         "parameters": [
           {
@@ -23552,6 +23780,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 32,
                   "type": "string"
                 },
                 {
@@ -23568,6 +23797,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 32,
                   "type": "string"
                 },
                 {
@@ -23575,6 +23805,40 @@
                 }
               ],
               "title": "Setup Action"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
             }
           }
         ],
@@ -23831,7 +24095,7 @@
     },
     "/api/v1/account/private-report/{owner}/{repo}": {
       "get": {
-        "description": "Return the caller's stored private-repo scan report (from the scheduled\nGitHub App scan). Backs the frontend \"View report\" for a connected private\nrepo — re-renders from the stored ``result_json`` without re-scanning.\n\nOwner-scoped: only the account that owns the scan can read it. 404 if there\nis no stored report for this owner/repo under the caller's account.",
+        "description": "Return the caller's stored private-repo scan report (from the scheduled\nGitHub App scan). Backs the frontend \"View report\" for a connected private\nrepo — re-renders from the stored ``result_json`` without re-scanning.\n\nOwner-scoped: only the account that owns the scan can read it. 404 if there\nis no stored report for this owner/repo under the caller's account, or when the\ncaller's claim on it is not verified.",
         "operationId": "private_report_api_v1_account_private_report__owner___repo__get",
         "parameters": [
           {
@@ -23902,7 +24166,7 @@
     },
     "/api/v1/account/private-report/{owner}/{repo}/publish": {
       "post": {
-        "description": "Owner opt-in: publish a connected private repo's stored grade to the public\ncatalog + search. Unlike a one-time token check (which keeps nothing and re-scans\nwith a token), this publishes the ALREADY-STORED App scan result — no token\nneeded. Makes the repo's grade + name public; the owner's explicit choice.",
+        "description": "Owner opt-in: publish a connected private repo's stored grade to the public\ncatalog + search. Unlike a one-time token check (which keeps nothing and re-scans\nwith a token), this publishes the ALREADY-STORED App scan result — no token\nneeded. Makes the repo's grade + name public; the owner's explicit choice.\nNeeds a verified claim on the repo.",
         "operationId": "publish_private_report_api_v1_account_private_report__owner___repo__publish_post",
         "parameters": [
           {
@@ -58612,6 +58876,95 @@
         ]
       }
     },
+    "/api/v1/public/scan/lookup": {
+      "get": {
+        "description": "The answer, trust score and adoption score for many tools at once, for stores and directories that show AgentAvow's answer next to their listings. Cache-only: it never starts a scan, and every caller gets the same answer for the same tool. Results come back in the order sent. CORS open.",
+        "operationId": "lookup_get_api_v1_public_scan_lookup_get",
+        "parameters": [
+          {
+            "description": "A tool id; repeat for up to 50.",
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "A tool id; repeat for up to 50.",
+              "items": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "title": "Id",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Lookup Get",
+        "tags": [
+          "public-scan"
+        ]
+      },
+      "post": {
+        "description": "The answer, trust score and adoption score for many tools at once, for stores and directories that show AgentAvow's answer next to their listings. Cache-only: it never starts a scan, and every caller gets the same answer for the same tool. Results come back in the order sent. CORS open.",
+        "operationId": "lookup_post_api_v1_public_scan_lookup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Lookup Post",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
     "/api/v1/public/scan/mcp": {
       "get": {
         "description": "Grade a LIVE **MCP server** by its endpoint URL — enumerates the served\n`tools/list` and scores the capability surface (tool-poisoning, schema risk,\ndangerous-capability taxonomy + lethal trifecta, annotation truthfulness).\n`coverage.surface = mcp`, live-observed (point-in-time). Streamable-HTTP only.\nE.g. `/public/scan/mcp?endpoint=https://mcp.example.com/mcp`.\n`&probe=true` additionally runs the opt-in live probe (see `probe`).",
@@ -58816,6 +59169,44 @@
           }
         },
         "summary": "Mcp Card",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan/mcp/verdict.json": {
+      "get": {
+        "description": "The signed attestation for a live MCP endpoint, the MCP twin of\n``/{owner}/{repo}/verdict.json``. Cache-only: it never starts a scan. CORS open.",
+        "operationId": "mcp_verdict_api_v1_public_scan_mcp_verdict_json_get",
+        "parameters": [
+          {
+            "description": "The MCP server's Streamable-HTTP URL",
+            "in": "query",
+            "name": "endpoint",
+            "required": true,
+            "schema": {
+              "description": "The MCP server's Streamable-HTTP URL",
+              "title": "Endpoint",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mcp Verdict",
         "tags": [
           "public-scan"
         ]

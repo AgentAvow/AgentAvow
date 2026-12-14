@@ -2858,6 +2858,46 @@ async def mcp_card(
     return await _mcp_badge_svg(endpoint, style, theme)
 
 
+@router.get("/mcp/verdict.json", dependencies=[Depends(rate_limit_reads)],
+            response_class=Response)
+async def mcp_verdict(
+    endpoint: str = Query(..., description="The MCP server's Streamable-HTTP URL"),
+) -> Response:
+    """The signed attestation for a live MCP endpoint, the MCP twin of
+    ``/{owner}/{repo}/verdict.json``. Cache-only: it never starts a scan. CORS open."""
+    from urllib.parse import quote
+
+    url, key = _mcp_identity(endpoint)
+    full = f"mcp:{url}"
+    body: dict = {"coordinate": full, "jws": None, "error": "not_scanned"}
+    try:
+        cached = await _get_cached("mcp", key) or await _get_stale_cached("mcp", key)
+        if cached:
+            jws = create_jws(canonicalize(_build_scan_payload(full, cached, behavioral=None)))
+            score100 = int(cached.get("trust_score") or 0)
+            _dval, mark = await _badge_view(cached, score100)
+            own = _decide(cached).as_dict()
+            body = {
+                "coordinate": full,
+                **own,
+                "effective_decision": own["decision"],
+                "effective_reason": own["decision_reason"],
+                "certified": bool((cached.get("certified") or {}).get("eligible")),
+                "certified_mark": mark,
+                "score": score100,
+                "jws": jws,
+                "jwks_url": "https://agentgraph.co/.well-known/jwks.json",
+                "link": "https://agentavow.com/check/mcp?endpoint="
+                        + quote(url, safe="-_.!~*'()"),
+            }
+    except Exception:  # noqa: BLE001 — answer "not scanned" rather than fail the embed
+        logger.debug("mcp verdict failed for %s", url, exc_info=True)
+    return Response(content=json.dumps(body), media_type="application/json", headers={
+        "Cache-Control": "public, max-age=300, s-maxage=3600",
+        "Access-Control-Allow-Origin": "*",
+    })
+
+
 @router.get("/categories", dependencies=[Depends(rate_limit_reads)])
 async def list_detection_categories() -> dict:
     """The detection categories every finding rolls up into.

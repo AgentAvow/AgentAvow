@@ -131,6 +131,10 @@ class Settings(BaseSettings):
     # authenticated callers get 3x (see rate_limit_scans). Cache hits still count,
     # but 20/min/IP is generous for humans and stops abuse.
     rate_limit_scans_per_minute: int = 20
+    # Bulk answer lookup for stores and directories (/public/scan/lookup): per-IP
+    # calls a minute, each up to LOOKUP_MAX_IDS tools. Cache-only, so it is cheap; the
+    # cap stops one caller from crawling the whole catalog in a loop.
+    rate_limit_lookups_per_minute: int = 60
     # The MCP bridge calls this same API from inside the container, so without these
     # every tool call from every user shared one 127.0.0.1 bucket. With
     # MCP_INTERNAL_TOKEN set, the bridge proves it is the bridge and forwards the real
@@ -252,6 +256,12 @@ class Settings(BaseSettings):
     # Public "slug" of the App (the github.com/apps/<slug> name) — used to build
     # the per-owner install URL for opt-in private-repo scanning.
     github_app_slug: str | None = None
+    # The App's OAuth client id + secret (App settings -> "Client ID" / "Generate a
+    # new client secret"; NOT the separate GitHub OAuth app above). Connecting an
+    # installation exchanges the code GitHub sends after install for a short-lived
+    # user token, used once to check the installer can access that installation.
+    github_app_client_id: str | None = None
+    github_app_client_secret: str | None = None
 
     # Route bulk repo file-content fetches through raw.githubusercontent.com,
     # which is UNMETERED (does not consume the GitHub API rate-limit budget) —
@@ -445,7 +455,8 @@ class Settings(BaseSettings):
     # --- Indexable tool pages (src/api/tool_pages_router.py) -------------------------
     # How many tool pages /sitemap-tools.xml lists (and Browse links to). Grow it in
     # steps (50, then 150, then 300) while Search Console shows the pages indexed.
-    tool_pages_sitemap_size: int = 50
+    # 150 since 12-14: the 50 have their own submitted sitemap and Google read it.
+    tool_pages_sitemap_size: int = 150
     # A tool page scanned before this date (YYYY-MM-DD) gets noindex until re-checked.
     tool_pages_min_scanned_at: str = "2026-10-01"
 
