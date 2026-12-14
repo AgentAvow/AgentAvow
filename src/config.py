@@ -454,10 +454,21 @@ class Settings(BaseSettings):
     catalog_rescan_spacing_seconds: float = 1.5      # sleep between scans to smooth bursts
 
     # --- Indexable tool pages (src/api/tool_pages_router.py) -------------------------
-    # How many tool pages /sitemap-tools.xml lists (and Browse links to). Grow it in
-    # steps (50, then 150, then 300) while Search Console shows the pages indexed.
-    # 150 since 12-14: the 50 have their own submitted sitemap and Google read it.
+    # The floor for how many tool pages /sitemap-tools.xml lists. The size in use is the
+    # larger of this and the size the weekly Search Console run stepped up to
+    # (src/tool_sitemap_growth.py: 150 -> 300 -> ... -> 10,000 while >= 70% of the listed
+    # pages are indexed two runs in a row). 150 since 12-14.
     tool_pages_sitemap_size: int = 150
+    # The ceiling on that size, whatever the steps say: the ladder's top until index
+    # build times at bigger sizes are measured (the admin tile shows the last build's
+    # time). The ladder itself goes to 10,000.
+    tool_pages_sitemap_max: int = 1200
+    # Most URLs one tool sitemap file holds. Past this, /sitemap-tools.xml becomes a
+    # sitemap index over /sitemap-tools-1.xml, -2.xml, ... (the protocol allows 50,000).
+    tool_pages_sitemap_file_cap: int = 10000
+    # How many tool pages Browse links to (GET /public/scan-catalog/tool-pages, baked
+    # into the static /browse page). Capped apart from the sitemap so it stays small.
+    tool_pages_browse_links: int = 300
     # A tool page scanned before this date (YYYY-MM-DD) gets noindex until re-checked.
     tool_pages_min_scanned_at: str = "2026-10-01"
     # IndexNow (src/indexnow.py): when a tool page the sitemap would list is created or
