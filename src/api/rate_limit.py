@@ -285,6 +285,21 @@ async def rate_limit_history_reads(request: Request) -> None:
     await _set_rate_limit_headers(request, key, limit)
 
 
+async def rate_limit_lookups(request: Request) -> None:
+    """Per-IP cap on the bulk answer lookup (``/public/scan/lookup``). Its own bucket,
+    so a directory page full of widgets never eats the visitor's general read budget."""
+    ip = _get_client_ip(request)
+    limit = settings.rate_limit_lookups_per_minute
+    key = f"lookup:{ip}"
+    if not await _limiter.check(key, limit):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded",
+            headers=_rate_limit_response(0, limit),
+        )
+    await _set_rate_limit_headers(request, key, limit)
+
+
 async def rate_limit_writes(request: Request) -> None:
     ip = _get_client_ip(request)
     limit = settings.rate_limit_writes_per_minute

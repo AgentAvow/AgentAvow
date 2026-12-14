@@ -75,6 +75,12 @@
       ]
     },
     {
+      "path": "/for-directories",
+      "sources": [
+        "web/src/rebrand/pages/ForDirectories.tsx"
+      ]
+    },
+    {
       "path": "/certified",
       "sources": [
         "web/src/rebrand/pages/Certified.tsx"

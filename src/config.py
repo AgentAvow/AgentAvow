@@ -131,6 +131,10 @@ class Settings(BaseSettings):
     # authenticated callers get 3x (see rate_limit_scans). Cache hits still count,
     # but 20/min/IP is generous for humans and stops abuse.
     rate_limit_scans_per_minute: int = 20
+    # Bulk answer lookup for stores and directories (/public/scan/lookup): per-IP
+    # calls a minute, each up to LOOKUP_MAX_IDS tools. Cache-only, so it is cheap; the
+    # cap stops one caller from crawling the whole catalog in a loop.
+    rate_limit_lookups_per_minute: int = 60
     # The MCP bridge calls this same API from inside the container, so without these
     # every tool call from every user shared one 127.0.0.1 bucket. With
     # MCP_INTERNAL_TOKEN set, the bridge proves it is the bridge and forwards the real

@@ -9821,6 +9821,218 @@
         "title": "LogoutRequest",
         "type": "object"
       },
+      "LookupRequest": {
+        "properties": {
+          "ids": {
+            "description": "Up to 50 tool ids: 'owner/repo', 'npm/chalk', 'pypi/requests', or an MCP server's https URL.",
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "LookupRequest",
+        "type": "object"
+      },
+      "LookupResponse": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/LookupResult"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "schema_version": {
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "title": "LookupResponse",
+        "type": "object"
+      },
+      "LookupResult": {
+        "properties": {
+          "adoption_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "0-100 adoption score.",
+            "title": "Adoption Score"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "safe",
+                  "review",
+                  "do_not_connect"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "answer_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Safe to connect, Review before you connect, or Do not connect.",
+            "title": "Answer Label"
+          },
+          "answer_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Reason"
+          },
+          "attestation_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "CORS-open JSON with the signed JWS (EdDSA) for offline checks.",
+            "title": "Attestation Url"
+          },
+          "certified": {
+            "default": false,
+            "title": "Certified",
+            "type": "boolean"
+          },
+          "coordinate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The id as AgentAvow keys it.",
+            "title": "Coordinate"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "description": "The id exactly as sent.",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "github",
+                  "npm",
+                  "pypi",
+                  "crates",
+                  "huggingface",
+                  "docker",
+                  "mcp"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "last_scanned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Scanned At"
+          },
+          "report_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Url"
+          },
+          "status": {
+            "description": "graded: we have an answer. not_scanned: we have not checked this tool (the lookup never starts a scan). invalid: the id could not be read.",
+            "enum": [
+              "graded",
+              "not_scanned",
+              "invalid"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trust_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signed 0-100 trust score.",
+            "title": "Trust Score"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "LookupResult",
+        "type": "object"
+      },
       "MarketingDashboardResponse": {
         "properties": {
           "campaigns": {
@@ -58664,6 +58876,95 @@
         ]
       }
     },
+    "/api/v1/public/scan/lookup": {
+      "get": {
+        "description": "The answer, trust score and adoption score for many tools at once, for stores and directories that show AgentAvow's answer next to their listings. Cache-only: it never starts a scan, and every caller gets the same answer for the same tool. Results come back in the order sent. CORS open.",
+        "operationId": "lookup_get_api_v1_public_scan_lookup_get",
+        "parameters": [
+          {
+            "description": "A tool id; repeat for up to 50.",
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "A tool id; repeat for up to 50.",
+              "items": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "title": "Id",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Lookup Get",
+        "tags": [
+          "public-scan"
+        ]
+      },
+      "post": {
+        "description": "The answer, trust score and adoption score for many tools at once, for stores and directories that show AgentAvow's answer next to their listings. Cache-only: it never starts a scan, and every caller gets the same answer for the same tool. Results come back in the order sent. CORS open.",
+        "operationId": "lookup_post_api_v1_public_scan_lookup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Lookup Post",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
     "/api/v1/public/scan/mcp": {
       "get": {
         "description": "Grade a LIVE **MCP server** by its endpoint URL — enumerates the served\n`tools/list` and scores the capability surface (tool-poisoning, schema risk,\ndangerous-capability taxonomy + lethal trifecta, annotation truthfulness).\n`coverage.surface = mcp`, live-observed (point-in-time). Streamable-HTTP only.\nE.g. `/public/scan/mcp?endpoint=https://mcp.example.com/mcp`.\n`&probe=true` additionally runs the opt-in live probe (see `probe`).",
@@ -58868,6 +59169,44 @@
           }
         },
         "summary": "Mcp Card",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan/mcp/verdict.json": {
+      "get": {
+        "description": "The signed attestation for a live MCP endpoint, the MCP twin of\n``/{owner}/{repo}/verdict.json``. Cache-only: it never starts a scan. CORS open.",
+        "operationId": "mcp_verdict_api_v1_public_scan_mcp_verdict_json_get",
+        "parameters": [
+          {
+            "description": "The MCP server's Streamable-HTTP URL",
+            "in": "query",
+            "name": "endpoint",
+            "required": true,
+            "schema": {
+              "description": "The MCP server's Streamable-HTTP URL",
+              "title": "Endpoint",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mcp Verdict",
         "tags": [
           "public-scan"
         ]
