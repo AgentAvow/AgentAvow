@@ -24,11 +24,15 @@ Rules:
   ``_page_decision``), else ``decide`` over the stored score and counts, as Browse
   does. This module never decides an answer of its own.
 
-``/sitemap-tools.xml`` lists the first ``settings.tool_pages_sitemap_size`` indexable
-pages (the MCP servers people search for first, then by adoption). A Do not connect
-page is listed only after a person confirmed its finding (``dnc_reviews``, owner rule
-2026-11-11); it can still be indexed when found through a link. Browse links to the
-same set through ``GET /api/v1/public/scan-catalog/tool-pages``.
+``/sitemap-tools.xml`` lists the first N indexable pages (the MCP servers people search
+for first, then by adoption), N being the larger of ``settings.tool_pages_sitemap_size``
+and the size the weekly Search Console run stepped up to (``src/tool_sitemap_growth.py``).
+Past ``settings.tool_pages_sitemap_file_cap`` URLs it becomes a sitemap index over
+``/sitemap-tools-<n>.xml``; ``/sitemap.xml`` is served from here too, listing every
+file. A Do not connect page is listed only after a person confirmed its finding
+(``dnc_reviews``, owner rule 2026-11-11); it can still be indexed when found through a
+link. Browse links to the first ``settings.tool_pages_browse_links`` of them through
+``GET /api/v1/public/scan-catalog/tool-pages``.
 """
 from __future__ import annotations
 
@@ -81,7 +85,7 @@ PRIORITY_PAGES: tuple[str, ...] = (
     "/check/pkg/pypi/browser-use",
 )
 _INDEX_TTL_SECONDS = 600
-_index_cache: tuple[float, list[IndexedPage]] | None = None
+_index_cache: tuple[float, list[IndexedPage]] | None = None  # (expires, pages)
 
 
 # --- what a page is about -------------------------------------------------------
@@ -270,6 +274,11 @@ def gate(page: ToolPage) -> list[str]:
     items = (page.snapshot or {}).get("items") or []
     if (page.findings_count or 0) > 0 and not items:
         out.append("findings-not-stored")
+    elif not items and page.source == "live" and (page.findings_count or 0) == 0 \
+            and page.coord.surface != "mcp" and not _files_read(page):
+        # A thin page: no findings and no record of what was read, so all it could say
+        # is the answer itself. (An MCP endpoint check reads tool definitions, not files.)
+        out.append("nothing-read-on-record")
     if page.answer is not None and page.answer.decision == "do_not_connect" and not any(
         i.get("file_path") or i.get("capability") for i in items
     ):
@@ -703,39 +712,82 @@ def _lock() -> asyncio.Lock:
 
 
 async def indexed_pages(db: AsyncSession, limit: int | None = None) -> list[IndexedPage]:
-    """``_indexed_pages`` behind the per-process cache; concurrent misses wait for one
-    build instead of each reading the table (stampede guard)."""
+    """``_indexed_pages`` at the size in use (``tool_sitemap_growth.current_size``)
+    behind the per-process cache; concurrent misses wait for one build instead of each
+    reading the table (stampede guard). ``limit`` builds afresh at that size."""
     if limit is not None:
         return await _indexed_pages(db, limit)
-    size = max(0, int(settings.tool_pages_sitemap_size))
     if _index_cache is not None and _index_cache[0] > time.monotonic():
-        return _index_cache[1][:size]
+        return _index_cache[1]
     async with _lock():
+        if _index_cache is not None and _index_cache[0] > time.monotonic():
+            return _index_cache[1]
         return await _indexed_pages(db, None)
+
+
+# Rows read in one go when walking the ranking; only these carry page_snapshot.
+_INDEX_CHUNK = 250
+# The ranking reads at most this many rows per listed page (rejects included).
+_INDEX_READ_FACTOR = 4
+
+
+def _light_columns() -> tuple:
+    """The ranking's columns: enough to order, dedupe and pick rows, never the
+    snapshot (``test_index_ranking_reads_light_columns``)."""
+    from src.models import CommunityScan
+    return (CommunityScan.id, CommunityScan.surface, CommunityScan.owner, CommunityScan.repo,
+            CommunityScan.decision)
+
+
+async def _full_rows(db: AsyncSession, ids: list[Any]) -> dict[Any, Any]:
+    from src.models import CommunityScan
+    if not ids:
+        return {}
+    rows = (await db.execute(select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
+                             .where(CommunityScan.id.in_(ids)))).scalars().all()
+    return {r.id: r for r in rows}
+
+
+async def _repo_rows_for(db: AsyncSession, coords: list[Coord]) -> set[tuple[str, str]]:
+    """(owner, repo), lowercased, of the GitHub rows behind these skill coords."""
+    from src.models import CommunityScan
+    if not coords:
+        return set()
+    owners = {c.owner.lower() for c in coords}
+    repos = {c.repo.lower() for c in coords}
+    rows = (await db.execute(select(CommunityScan.owner, CommunityScan.repo).where(
+        CommunityScan.surface == "github",
+        func.lower(CommunityScan.owner).in_(owners),
+        func.lower(CommunityScan.repo).in_(repos),
+    ))).all()
+    return {(o.lower(), r.lower()) for o, r in rows}
 
 
 async def _indexed_pages(db: AsyncSession, limit: int | None = None) -> list[IndexedPage]:
     """The pages the sitemap lists: indexable (``gate``), priority pages first, then by
     adoption; one per tool (a repo's skill row yields to its repo row); a Do not connect
-    page only once a person confirmed its finding. Cached per process for 10 minutes."""
+    page only once a person confirmed its finding. Cached per process for 10 minutes.
+
+    Cost stays bounded as the size grows (up to 10,000): the ranking reads light columns
+    only, for at most ``size * 4`` rows; full rows (with ``page_snapshot``) are read in
+    chunks of ``_INDEX_CHUNK`` only until ``size`` pages pass the gate."""
     global _index_cache
-    size = limit if limit is not None else max(0, int(settings.tool_pages_sitemap_size))
-    now = time.monotonic()
-    if limit is None and _index_cache is not None and _index_cache[0] > now:
-        return _index_cache[1][:size]
+    from src import tool_sitemap_growth
     from src.models import CommunityScan
 
+    size = limit if limit is not None else await tool_sitemap_growth.current_size(db)
+    size = max(0, int(size))
+    now = time.monotonic()
     try:
-        base = select(CommunityScan).options(undefer(CommunityScan.page_snapshot)).where(
-            CommunityScan.trust_score.is_not(None),
-            CommunityScan.last_scanned_at >= min_scanned_at(),
-            CommunityScan.surface.in_(("github", "openclaw", "mcp", *_PKG_SURFACES)),
-        )
         ranked = (await db.execute(
-            base.order_by(CommunityScan.adoption_count.desc().nulls_last(),
-                          CommunityScan.last_scanned_at.desc())
-            .limit(max(size * 4, 100))
-        )).scalars().all()
+            select(*_light_columns()).where(
+                CommunityScan.trust_score.is_not(None),
+                CommunityScan.last_scanned_at >= min_scanned_at(),
+                CommunityScan.surface.in_(("github", "openclaw", "mcp", *_PKG_SURFACES)),
+            ).order_by(CommunityScan.adoption_count.desc().nulls_last(),
+                       CommunityScan.last_scanned_at.desc())
+            .limit(max(size * _INDEX_READ_FACTOR, 100))
+        )).all()
     except Exception:  # noqa: BLE001
         logger.warning("tool page index read failed", exc_info=True)
         return []
@@ -747,7 +799,8 @@ async def _indexed_pages(db: AsyncSession, limit: int | None = None) -> list[Ind
             r = await _community_row(db, coord)
             if r is not None and r.trust_score is not None:
                 seeds.append(r)
-    rows = sorted(seeds, key=lambda r: priority.get(_coord_of(r).path.lower(), 99)) + list(ranked)
+    seeds.sort(key=lambda r: priority.get(_coord_of(r).path.lower(), 99))
+    rows = seeds + list(ranked)
 
     # A skill row whose repo also has a row: the repo page leads.
     repo_names = {(r.owner.lower(), r.repo.lower()) for r in rows if r.surface == "github"}
@@ -762,30 +815,40 @@ async def _indexed_pages(db: AsyncSession, limit: int | None = None) -> list[Ind
             continue
         seen.add(k)
         candidates.append((r, coord))
-    dnc_keys = [c.page_key for r, c in candidates if (r.decision or "") == "do_not_connect"]
-    confirmed = await _confirmed_dnc(db, dnc_keys)
 
     out: list[IndexedPage] = []
-    for r, coord in candidates:
+    for i in range(0, len(candidates), _INDEX_CHUNK):
         if len(out) >= size:
             break
-        if coord.surface == "openclaw" and await _community_row(
-                db, Coord("github", coord.owner, coord.repo)) is not None:
-            continue  # its repo page leads (and this page carries noindex)
-        page = await _page_from_row(r, coord)
-        if coord.surface == "github":
-            # The sitemap lists the answer the page leads with (option A).
-            await _apply_skill_collection(
-                page, Coord("openclaw", page.coord.owner, page.coord.repo))
-        if gate(page):
-            continue
-        if page.answer and page.answer.decision == "do_not_connect":
-            k = coord.page_key
-            if k not in confirmed or (confirmed[k] or "") != (page.answer.reason or ""):
+        chunk = candidates[i:i + _INDEX_CHUNK]
+        full = await _full_rows(db, [r.id for r, _ in chunk
+                                     if not isinstance(r, CommunityScan)])
+        skill_repos = await _repo_rows_for(db, [c for _, c in chunk if c.surface == "openclaw"])
+        dnc_keys = [c.page_key for r, c in chunk if (r.decision or "") == "do_not_connect"]
+        confirmed = await _confirmed_dnc(db, dnc_keys)
+        for r, coord in chunk:
+            if len(out) >= size:
+                break
+            row = r if isinstance(r, CommunityScan) else full.get(r.id)
+            if row is None:
+                continue  # deleted since the ranking read
+            if coord.surface == "openclaw" and (coord.owner.lower(),
+                                                coord.repo.lower()) in skill_repos:
+                continue  # its repo page leads (and this page carries noindex)
+            page = await _page_from_row(row, coord)
+            if coord.surface == "github":
+                # The sitemap lists the answer the page leads with (option A).
+                await _apply_skill_collection(
+                    page, Coord("openclaw", page.coord.owner, page.coord.repo))
+            if gate(page):
                 continue
-        out.append(IndexedPage(page.coord.path, page.coord.short, page.coord.surface,
-                               page.answer.decision if page.answer else "",
-                               _aware(page.scanned_at) or min_scanned_at()))
+            if page.answer and page.answer.decision == "do_not_connect":
+                k = coord.page_key
+                if k not in confirmed or (confirmed[k] or "") != (page.answer.reason or ""):
+                    continue
+            out.append(IndexedPage(page.coord.path, page.coord.short, page.coord.surface,
+                                   page.answer.decision if page.answer else "",
+                                   _aware(page.scanned_at) or min_scanned_at()))
     if limit is None:
         _index_cache = (now + _INDEX_TTL_SECONDS, out)
     return out[:size]
@@ -1566,10 +1629,24 @@ async def mcp_page(endpoint: str = Query("", max_length=2048),
     return await _respond(db, coord, "/check/mcp")
 
 
-@router.get("/sitemap.xml", include_in_schema=False)
-async def tools_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
-    """/sitemap-tools.xml: the indexable tool pages, ``tool_pages_sitemap_size`` of them."""
-    pages = await indexed_pages(db)
+def _file_cap() -> int:
+    """URLs per tool sitemap file (the protocol's limit is 50,000)."""
+    return min(50_000, max(1, int(settings.tool_pages_sitemap_file_cap)))
+
+
+def tool_sitemap_files(count: int) -> list[str]:
+    """The tool sitemap URLs a sitemap index lists: /sitemap-tools.xml while every page
+    fits one file, else /sitemap-tools-1.xml ... -N.xml."""
+    cap = _file_cap()
+    if count <= cap:
+        return [f"{SITE}/sitemap-tools.xml"]
+    return [f"{SITE}/sitemap-tools-{n}.xml" for n in range(1, -(-count // cap) + 1)]
+
+
+_XML_HEADERS = {"Cache-Control": "public, max-age=3600"}
+
+
+def _urlset(pages: list[IndexedPage]) -> Response:
     urls = "".join(
         f"  <url><loc>{html.escape(SITE + p.path)}</loc>"
         f"<lastmod>{p.scanned_at.date().isoformat()}</lastmod></url>\n"
@@ -1578,8 +1655,46 @@ async def tools_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
     body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
             f"{urls}</urlset>\n")
-    return Response(body, media_type="application/xml",
-                    headers={"Cache-Control": "public, max-age=3600"})
+    return Response(body, media_type="application/xml", headers=_XML_HEADERS)
+
+
+def _sitemapindex(locs: list[str]) -> Response:
+    entries = "".join(f"  <sitemap><loc>{html.escape(u)}</loc></sitemap>\n" for u in locs)
+    body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            f"{entries}</sitemapindex>\n")
+    return Response(body, media_type="application/xml", headers=_XML_HEADERS)
+
+
+@router.get("/sitemap.xml", include_in_schema=False)
+async def tools_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
+    """/sitemap-tools.xml: the indexable tool pages at the size in use. Past
+    ``tool_pages_sitemap_file_cap`` URLs it is a sitemap index over the numbered files
+    (robots.txt lists it directly, so it is never nested under another index)."""
+    pages = await indexed_pages(db)
+    if len(pages) <= _file_cap():
+        return _urlset(pages)
+    return _sitemapindex(tool_sitemap_files(len(pages)))
+
+
+@router.get("/sitemap-{part:int}.xml", include_in_schema=False)
+async def tools_sitemap_part(part: int, db: AsyncSession = Depends(get_db)) -> Response:
+    """/sitemap-tools-<n>.xml: the n-th ``tool_pages_sitemap_file_cap`` tool pages."""
+    pages = await indexed_pages(db)
+    cap = _file_cap()
+    if part < 1 or (part - 1) * cap >= max(len(pages), 1):
+        return Response("Not found", status_code=404, media_type="text/plain",
+                        headers={"Cache-Control": "public, max-age=300"})
+    return _urlset(pages[(part - 1) * cap:part * cap])
+
+
+@router.get("/sitemap-index.xml", include_in_schema=False)
+async def site_sitemap_index(db: AsyncSession = Depends(get_db)) -> Response:
+    """/sitemap.xml: the site's sitemap index, the pages sitemap (built with the web
+    app) and every tool sitemap file. nginx falls back to the static
+    web/public/sitemap.xml when the backend can't answer."""
+    pages = await indexed_pages(db)
+    return _sitemapindex([f"{SITE}/sitemap-pages.xml", *tool_sitemap_files(len(pages))])
 
 
 class ToolPageLink(BaseModel):
@@ -1595,10 +1710,11 @@ class ToolPageLinks(BaseModel):
 @list_router.get("/tool-pages", response_model=ToolPageLinks,
                  dependencies=[Depends(rate_limit_reads)])
 async def tool_page_links(db: AsyncSession = Depends(get_db)) -> ToolPageLinks:
-    """The checked tools whose result pages are listed for search engines (the same set
-    as /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name
-    and its kind. No answers: this list is baked into the static /browse page."""
-    pages = await indexed_pages(db)
+    """The checked tools whose result pages are listed for search engines (the first
+    ``tool_pages_browse_links`` of the /sitemap-tools.xml set), for Browse's plain
+    links. Each has its page path, its name and its kind. No answers: this list is
+    baked into the static /browse page."""
+    pages = (await indexed_pages(db))[:max(0, int(settings.tool_pages_browse_links))]
     return ToolPageLinks(pages=[
         ToolPageLink(path=p.path, name=p.name, surface=p.surface)
         for p in pages

@@ -273,7 +273,8 @@ def choose_urls(urls: list[tuple[str, str]], budget: int,
 
 
 async def tool_urls(db: AsyncSession) -> list[str]:
-    """The URLs /sitemap-tools.xml lists, from the same function the sitemap uses."""
+    """The URLs /sitemap-tools.xml lists (all its files, at the size in use), from the
+    same function the sitemap uses."""
     from src.api.tool_pages_router import SITE as TOOL_SITE
     from src.api.tool_pages_router import indexed_pages
 
@@ -459,9 +460,16 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
     """Fill ``run``: inspect the sitemap URLs, pull top queries and pages, save. Never
     raises for a Google, network or key problem: the run ends ``failed`` with a short
     reason instead. The caller commits."""
+    from src import tool_sitemap_growth
+
     now = now or datetime.now(timezone.utc)
     rows: list[dict] = []
     listed: dict[str, int] = {}
+    # The tool sitemap size this run measures: the growth rule only counts runs taken
+    # at the size in use (src/tool_sitemap_growth.py). A step only happens at the end
+    # of a run, and resets this process's index cache, so the URLs read below are at
+    # this size.
+    tool_size = await tool_sitemap_growth.current_size(db)
     try:
         account = parse_service_account(settings.gsc_service_account_json)
         async with httpx.AsyncClient(timeout=_TIMEOUT, transport=transport,
@@ -493,9 +501,15 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
                             robots_txt_state=r.get("robots_txt_state"),
                             page_fetch_state=r.get("page_fetch_state"),
                             last_crawl_time=r.get("last_crawl_time"), error=r.get("error")))
-    run.counts = _counts(listed, rows)
+    run.counts = {**_counts(listed, rows), tool_sitemap_growth.SIZE_KEY: tool_size}
     run.finished_at = datetime.now(timezone.utc)
     await db.flush()
+    if run.status == "ok":
+        try:
+            async with db.begin_nested():  # a failed step can't spoil the run's commit
+                await tool_sitemap_growth.maybe_step(db, now)
+        except Exception:  # noqa: BLE001 - the report stands without a step
+            logger.exception("Tool sitemap growth check failed")
     if run.status == "ok":
         c = run.counts
         logger.info("Search Console report: tools %d/%d indexed, pages %d/%d indexed%s",
@@ -586,9 +600,14 @@ async def _results(db: AsyncSession, run_id: uuid.UUID) -> list[GscUrlResult]:
 
 async def report(db: AsyncSession) -> dict:
     """What the admin dashboard tile shows."""
+    from src import tool_sitemap_growth
+    from src.api.tool_pages_router import indexed_pages
+
     out: dict = {"enabled": enabled(), "property": settings.gsc_property,
                  "budget": settings.gsc_inspect_budget, "running": False,
                  "last_run": None, "last_failure": None}
+    out["tool_sitemap"] = {**await tool_sitemap_growth.summary(db),
+                           "listed": len(await indexed_pages(db))}
     runs = (await db.execute(select(GscRun).order_by(GscRun.started_at.desc())
                              .limit(20))).scalars().all()
     out["running"] = any(r.status == "running" and r.started_at

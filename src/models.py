@@ -1526,6 +1526,24 @@ class GscUrlResult(Base):
     __table_args__ = (Index("ix_gsc_url_results_run", "run_id", "sitemap"),)
 
 
+class ToolSitemapStep(Base):
+    """One step up of the tool sitemap's size (src/tool_sitemap_growth.py). The newest
+    row's ``size`` is the stored size; the size in use is the larger of it and
+    ``settings.tool_pages_sitemap_size``. ``run_ids`` / ``ratios`` are the two Search
+    Console runs (newest first) whose indexed share allowed the step."""
+
+    __tablename__ = "tool_sitemap_steps"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    stepped_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    previous_size = Column(Integer, nullable=False)
+    size = Column(Integer, nullable=False)
+    run_ids = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
+    ratios = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
+
+    __table_args__ = (Index("ix_tool_sitemap_steps_at", "stepped_at"),)
+
+
 class AdPlatformConnection(Base):
     """An ad platform API connection made from the admin dashboard (today only
     ``reddit``): the app id and secret the admin pasted, the refresh token from the

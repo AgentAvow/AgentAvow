@@ -2,7 +2,8 @@
 
   * GET  /admin/search-console          -> the last run: pages indexed per sitemap, why
     the rest aren't, top queries and pages (28 days), pages that dropped out of the
-    index since the run before, and whether a run is in progress
+    index since the run before, whether a run is in progress, and the tool sitemap's
+    size with its next step (src/tool_sitemap_growth.py)
   * POST /admin/search-console/refresh  -> start a run now, in the background (202).
     409 while one is running, or while GSC_SERVICE_ACCOUNT_JSON is unset.
 """
@@ -74,6 +75,17 @@ class GscFailure(BaseModel):
     error: str | None = None
 
 
+class GscToolSitemap(BaseModel):
+    """The tool sitemap's size (src/tool_sitemap_growth.py)."""
+
+    size: int                       # pages it may list now (floor or stored step)
+    listed: int                     # pages it lists now (those passing the gate)
+    floor: int                      # settings.tool_pages_sitemap_size
+    next_size: int | None = None    # the next step; None at the top of the ladder
+    threshold: float                # indexed share needed two runs running
+    last_step_at: datetime | None = None
+
+
 class GscReport(BaseModel):
     enabled: bool
     property: str
@@ -81,6 +93,7 @@ class GscReport(BaseModel):
     running: bool
     last_run: GscLastRun | None = None
     last_failure: GscFailure | None = None
+    tool_sitemap: GscToolSitemap | None = None
 
 
 class GscRefresh(BaseModel):
