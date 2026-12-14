@@ -16,39 +16,54 @@ from src.models import Entity, TrustScore
 
 logger = logging.getLogger(__name__)
 
-# Redis key for global propagation freeze
+# Redis key for global propagation freeze. It has no TTL, so it lives on the security
+# Redis (noeviction in prod): on the main Redis an eviction would silently lift it.
 _FREEZE_KEY = "safety:propagation_freeze"
+
+
+async def _read_freeze() -> str | None:
+    """The freeze value, from the security Redis. A freeze set before the security
+    Redis split off is still read from the main Redis until someone lifts it (lifting
+    clears both). Raises when Redis can't be reached."""
+    from src.redis_client import get_redis, get_security_redis, security_redis_is_separate
+
+    val = await get_security_redis().get(_FREEZE_KEY)
+    if val is None and security_redis_is_separate():
+        val = await get_redis().get(_FREEZE_KEY)
+    return val
 
 
 async def is_propagation_frozen() -> bool:
     """Check whether a global propagation freeze is active.
 
-    Returns False on Redis failure (graceful degradation).
+    Fails open (False) when Redis can't be reached, logged at error: it gates the
+    feed and crosslink writes (require_not_frozen), and failing closed would stop
+    them on every Redis blip. The key no longer gets evicted (security Redis).
     """
     try:
-        from src.redis_client import get_redis
-
-        r = get_redis()
-        val = await r.get(_FREEZE_KEY)
-        return val is not None
+        return await _read_freeze() is not None
     except Exception:
-        logger.warning("Redis unavailable for freeze check, defaulting to unfrozen")
+        logger.error("Redis unavailable for the propagation freeze check; treating as "
+                     "unfrozen", exc_info=True)
         return False
 
 
 async def set_propagation_freeze(active: bool) -> None:
     """Activate or deactivate the global propagation freeze.
 
-    When active, sets a Redis key. When deactivated, removes it.
+    When active, sets the key on the security Redis. When deactivated, removes it
+    there and on the main Redis (where a freeze set before the split may still sit).
     """
     try:
-        from src.redis_client import get_redis
+        from src.redis_client import get_redis, get_security_redis, security_redis_is_separate
 
-        r = get_redis()
+        r = get_security_redis()
         if active:
             await r.set(_FREEZE_KEY, "1")
         else:
             await r.delete(_FREEZE_KEY)
+            if security_redis_is_separate():
+                await get_redis().delete(_FREEZE_KEY)
     except Exception:
         logger.error("Failed to set propagation freeze in Redis", exc_info=True)
         raise
@@ -57,11 +72,7 @@ async def set_propagation_freeze(active: bool) -> None:
 async def get_freeze_timestamp() -> str | None:
     """Get the freeze value if frozen, else None."""
     try:
-        from src.redis_client import get_redis
-
-        r = get_redis()
-        val = await r.get(_FREEZE_KEY)
-        return val
+        return await _read_freeze()
     except Exception:
         return None
 

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import api from '../lib/api'
 import type { Entity } from '../types'
 
@@ -6,7 +6,8 @@ interface AuthContextType {
   user: Entity | null
   token: string | null
   login: (email: string, password: string) => Promise<void>
-  loginWithToken: (accessToken: string, refreshToken: string) => Promise<void>
+  /** Store the session and load the profile before resolving (the signed-in account, or null). */
+  loginWithToken: (accessToken: string, refreshToken: string) => Promise<Entity | null>
   register: (email: string, password: string, displayName: string, sessionId?: string) => Promise<void>
   logout: () => void
   isLoading: boolean
@@ -18,6 +19,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Entity | null>(null)
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('token'))
   const [isLoading, setIsLoading] = useState(true)
+  // True while loginWithToken loads the profile itself: the token effect skips its own
+  // fetch then, so the two can't race (a late failure clearing a fresh session).
+  const signingIn = useRef(false)
 
   const fetchMe = useCallback(async () => {
     try {
@@ -34,6 +38,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
+    if (signingIn.current) return
     if (token) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- session bootstrap: fetchMe syncs user/loading state from the API whenever the token changes
       fetchMe()
@@ -49,10 +54,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(data.access_token)
   }, [])
 
-  const loginWithToken = useCallback(async (accessToken: string, refreshToken: string) => {
+  const loginWithToken = useCallback(async (accessToken: string, refreshToken: string): Promise<Entity | null> => {
     localStorage.setItem('token', accessToken)
     localStorage.setItem('refreshToken', refreshToken)
+    // Loading until the profile is in: the caller navigates right after this, and an
+    // account page that sees "not loading, no user" sends the person back to sign-in.
+    signingIn.current = true
+    setIsLoading(true)
     setToken(accessToken)
+    try {
+      const { data: me } = await api.get<Entity>('/auth/me', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+      setUser(me)
+      return me
+    } catch {
+      // The new session doesn't work: signed out, as fetchMe does.
+      localStorage.removeItem('token')
+      localStorage.removeItem('refreshToken')
+      setToken(null)
+      setUser(null)
+      return null
+    } finally {
+      signingIn.current = false
+      setIsLoading(false)
+    }
   }, [])
 
   const register = useCallback(async (email: string, password: string, displayName: string, sessionId?: string) => {

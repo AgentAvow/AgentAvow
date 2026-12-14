@@ -84,7 +84,7 @@ const SECTIONS: Section[] = [
   {
     title: 'Verification & trust',
     items: [
-      { q: 'What makes the score verifiable?', a: 'Every result is signed with Ed25519 (JWS). You can verify any attestation offline against our public keys — no call back to us required. If a single byte of the score is altered, verification fails. It\'s a signature, not just a badge.' },
+      { q: 'What makes the score verifiable?', a: 'Every result is signed with Ed25519 (JWS), and full reports are also signed with ML-DSA-87 (FIPS 204), alongside Ed25519. The signature covers the trust score; the adoption score sits beside it unsigned. You can verify any attestation offline against our public keys — no call back to us required. If a single byte of the score is altered, verification fails. It\'s a signature, not just a badge.' },
       { q: 'How do I verify a score myself?', a: 'Use the live verification tool on the How-it-works page, or check any attestation against our public JWKS. The evidence format and conformance vectors are published and versioned in the open.' },
       { q: 'Isn\'t this just a directory\'s score or a self-assigned badge?', a: 'No. A directory\'s in-house number and a self-assigned badge are figures you take on faith — they live on one platform and disappear off it. An AgentAvow score is cryptographically signed and recomputable by anyone: it travels with your tool (README, npm, CI) and doesn\'t depend on us being online. A directory optimizes for discoverability; we grade for safety, and we let you check our work.' },
     ],
@@ -93,7 +93,7 @@ const SECTIONS: Section[] = [
     title: 'For developers',
     items: [
       { q: 'How do I add a trust badge to my README?', a: 'Check your repo and copy one line of Markdown. The badge is kept up to date from the current scan and links back to the full, signed, verifiable report — no account needed to mint one.' },
-      { q: 'Is there an API, SDK, or CI gate?', a: 'Yes — a REST API, an npm SDK (agentavow-trust) with gates for the Vercel AI SDK, Flue, the Claude Agent SDK and the OpenAI Agents SDK (Python gates are in the repository), a Python client (agentavow-sdk), a local CLI, a GitHub Action, a GitLab CI component, a Bitbucket Pipe, an Azure Pipelines template, an Open Policy Agent policy, and a LiteLLM proxy guardrail for its MCP gateway. The CI gates fail the build when the answer is Do not connect (fail_on: do_not_connect, the default; set review to be stricter). The Action also prints the sandbox result, and with fail_on_behavioral: true it fails the build on a high or critical sandbox finding. See the developer page and docs.' },
+      { q: 'Is there an API, SDK, or CI gate?', a: 'Yes — a REST API, an npm SDK (agentavow-trust) with gates for the Vercel AI SDK, Flue, the Claude Agent SDK and the OpenAI Agents SDK, Python gates for LangChain, Google ADK, the Claude Agent SDK, the OpenAI Agents SDK and LiteLLM (the MIT package agentavow-gates), a Python client (agentavow-sdk), a local CLI, a GitHub Action, a GitLab CI component, a Bitbucket Pipe, an Azure Pipelines template, and an Open Policy Agent policy. The CI gates fail the build when the answer is Do not connect (fail_on: do_not_connect, the default; set review to be stricter). The Action also prints the sandbox result, and with fail_on_behavioral: true it fails the build on a high or critical sandbox finding. See the developer page and docs.' },
       { q: 'What does the Claude Code plugin show?', a: 'When you add an MCP server that runs from an npm or PyPI package, the plugin\'s session-start check prints one line per server: the answer and its reason, the trust score, then the sandbox result (for example "sandbox: called 9 tools, no network beyond the registry", the number of behavioral findings, or why the server could not be exercised). If the maintainer has deprecated the package, the line says so. The session-start check only warns. Installing something that reads Do not connect asks you first, the per-call gate stops a tool on a server that reads Do not connect, and it asks you before using a tool whose definition changed since it was checked. Skills an MCP server ships get the same check before Claude loads one: stopped when the server reads Do not connect, and a question first when the server\'s skills changed since the check.' },
       {
         id: 'context-tokens',
@@ -106,6 +106,12 @@ const SECTIONS: Section[] = [
         q: 'Does it work in Codex?',
         a: 'Yes. In the Codex CLI, the AgentAvow plugin checks your MCP servers when a session starts, and stops a codex mcp add or package install that reads Do not connect, with the reason. The Codex IDE extension doesn\'t run plugins; add the connector there and ask your agent to check a tool before it connects.',
         extra: <p className="mt-2 text-text-muted text-[14px]"><a href={rp('/rebrand/codex')} className="text-primary-light hover:underline">AgentAvow for Codex</a> · <Link to={rp('/rebrand/docs/codex')} className="text-primary-light hover:underline">Codex setup guide</Link></p>,
+      },
+      {
+        id: 'grok',
+        q: 'Does it work in Grok?',
+        a: 'Yes, in Grok Build, xAI\'s coding agent. It runs the Claude Code plugin as it is: it checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that\'s already connected. The check on skills an MCP server ships doesn\'t run there yet.',
+        extra: <p className="mt-2 text-text-muted text-[14px]"><Link to={rp('/rebrand/get')} className="text-primary-light hover:underline">Install steps for Grok Build</Link></p>,
       },
       { q: 'Can I scan a private repo?', a: 'Yes. Sign in and scan it through the GitHub App, or with a GitHub token you supply that\'s used once and never stored. Claiming with a GitHub topic proves ownership of a public repo only.' },
     ],

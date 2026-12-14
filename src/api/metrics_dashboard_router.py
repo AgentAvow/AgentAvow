@@ -315,6 +315,52 @@ async def _read_daily_counter(name: str, day_strs: list[str]) -> dict[str, int]:
         return {}
 
 
+async def _mcp_error_detail(day_strs: list[str], surfaces: list[str]) -> dict:
+    """The /mcp error counters that say WHY calls failed (src/bridges/mcp_streamable):
+
+    - ``failures_window`` / ``failures_by_surface``: errors whose reason is a failure
+      (FAILURE_REASONS: timeouts, other API errors, rate limits, crashes, a sign-in
+      server's source failing), as opposed to a normal "can't answer that" (not found,
+      not gradable, still scanning, bad input). ``result:error`` keeps counting both.
+    - ``errors_by_tool``: {tool: {reason: n}}, non-zero cells only.
+    - ``upstream_status``: {status label: n} for upstream_error and rate_limited answers.
+
+    Counted from 2026-12-08 on (failures from the reason counters of 2026-12-04)."""
+    from src.bridges.mcp_streamable import (
+        _TOOL_NAMES,
+        ERROR_REASONS,
+        FAILURE_REASONS,
+        UPSTREAM_STATUS_LABELS,
+    )
+
+    async def total(name: str) -> int:
+        return sum((await _read_daily_counter(name, day_strs)).values())
+
+    failures = 0
+    for r in FAILURE_REASONS:
+        failures += await total(f"mcp:result:error_reason:{r}")
+    by_surface = {}
+    for s in surfaces:
+        n = 0
+        for r in FAILURE_REASONS:
+            n += await total(f"mcp:result:error_reason:{r}:{s}")
+        by_surface[s] = n
+    by_tool: dict[str, dict[str, int]] = {}
+    for t in [*sorted(_TOOL_NAMES), "unlisted"]:
+        cells = {}
+        for r in ERROR_REASONS:
+            n = await total(f"mcp:result:error_tool:{t}:{r}")
+            if n:
+                cells[r] = n
+        if cells:
+            by_tool[t] = cells
+    status = {}
+    for label in UPSTREAM_STATUS_LABELS:
+        status[label] = await total(f"mcp:result:upstream_status:{label}")
+    return {"failures_window": failures, "failures_by_surface": by_surface,
+            "errors_by_tool": by_tool, "upstream_status": status}
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -599,6 +645,9 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
         for r in _MCP_ERROR_REASONS
     }
     mcp_safe_window = sum((await _read_daily_counter("mcp:verdict:safe", day_strs)).values())
+    mcp_surfaces = ["claude", "chatgpt", "claude-code", "cursor", "vscode", "codex", "grok",
+                    "gemini", "other"]
+    mcp_error_detail = await _mcp_error_detail(day_strs, mcp_surfaces)
     mcp_review_window = sum(
         (await _read_daily_counter("mcp:verdict:needs_review", day_strs)).values()
     )
@@ -618,7 +667,7 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
     mcp_checks_by_day = await _read_daily_counter("mcp:checks", day_strs)
     # Per-surface attribution (from the request User-Agent, tagged in
     # src/bridges/mcp_streamable._bump_s). Surfaces sum back to the aggregate.
-    mcp_surfaces = ["claude", "chatgpt", "claude-code", "cursor", "vscode", "codex", "other"]
+    # (mcp_surfaces is defined above, with the error detail.)
     # Per-day calls and distinct callers per surface (the trend lines). Callers come
     # from the salted per-day HLL fed by src/bridges/mcp_streamable._record_caller.
     mcp_calls_by_surface_day = {
@@ -646,6 +695,7 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
             "errors": sum(
                 (await _read_daily_counter(f"mcp:result:error:{s}", day_strs)).values()
             ),
+            "failures": mcp_error_detail["failures_by_surface"][s],
             "safe": sum(
                 (await _read_daily_counter(f"mcp:verdict:safe:{s}", day_strs)).values()
             ),
@@ -861,6 +911,11 @@ async def _aggregate(db: AsyncSession, window: str, include_today: bool = True) 
             "callers_window": int(mcp_callers_window),
             "errors_window": int(mcp_errors_window),
             "errors_by_reason": {r: int(n) for r, n in mcp_errors_by_reason.items()},
+            # Errors that are failures (see _mcp_error_detail); the rest are normal
+            # "can't answer that" replies.
+            "failures_window": int(mcp_error_detail["failures_window"]),
+            "errors_by_tool": mcp_error_detail["errors_by_tool"],
+            "upstream_status": mcp_error_detail["upstream_status"],
             "ok_window": int(max(0, mcp_calls_window - mcp_errors_window)),
             "safe_window": int(mcp_safe_window),
             "needs_review_window": int(mcp_review_window),
@@ -1210,6 +1265,11 @@ _TRAFFIC_INT_COLUMNS = (
     "cc_machines_plugin", "checked_machines_plugin",
     "d7w_cohort", "d7w_returned", "returning_machines", "returning_machines_excl_cloud",
     "codex_plugin_machines", "codex_plugin_reqs", "codex_checked_machines_7d",
+    "d1_cohort_plugin", "d1_returned_plugin", "d1_cohort_connector", "d1_returned_connector",
+    "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
+    "d7w_returned_connector",
+    "calls_grok", "callers_grok", "calls_gemini", "callers_gemini",
+    "checks_grok", "checks_gemini",
 )
 _TRAFFIC_NOTES = [
     "checked_machines_7d and cc_machines_7d are rolling 7-day counts of distinct machines, "
@@ -1224,6 +1284,15 @@ _TRAFFIC_NOTES = [
     "this day, not only on this day. returning_machines = this day's machines, owner "
     "excluded, first seen on an earlier day; _excl_cloud also drops machines seen on a "
     "cloud entrypoint in the last 30 days. From 2026-11-17.",
+    "d1_cohort_plugin / d1_cohort_connector and d7w_cohort_plugin / d7w_cohort_connector "
+    "split the d1 and d7w cohorts by whether any plugin signal came from that address on "
+    "or before the day it was first seen: a hook check, the plugin's own connector "
+    "(POST /mcp?via=plugin) or its once-a-day active request (plugin) or none of them "
+    "(connector only: no plugin signal from that address by its first day). The matching "
+    "*_returned_* columns use the same return test, so each pair sums to the unsplit "
+    "column. A plugin on a version older than 0.1.37 (no ?via=plugin) and 0.1.41 (no "
+    "active request) whose check was answered from its cache can still read as connector "
+    "only. From 2026-12-10; empty (null) on earlier days, never 0.",
     "codex_plugin_machines / codex_plugin_reqs = distinct machines and requests, owner "
     "excluded, where the plugin's session-start or install-time hook ran in Codex (plugin "
     "0.1.44+ tags its User-Agent '(plugin; codex)'); codex_checked_machines_7d = the same "
@@ -1350,7 +1419,8 @@ async def traffic_metrics(
                     "checked_machines", "checked_machines_excl_owner", "preinstall_machines",
                     "preinstall_reqs", "cc_machines_7d", "checked_machines_7d",
                     "d7_cohort", "d7_returned", "d7w_cohort", "d7w_returned",
-                    "returning_machines", "gate_machines", "tool_gate_machines",
+                    "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
+                    "d7w_returned_connector", "returning_machines", "gate_machines", "tool_gate_machines",
                     "a2a_card_fetches", "codex_plugin_machines", "codex_plugin_reqs",
                     "codex_checked_machines_7d")
     }

@@ -51,9 +51,11 @@ from src.scanner.verdict import is_advisory_block
 from src.scanner.verdict import is_safe as _is_safe
 from src.scanner.verdict import verdict_label as _verdict_label
 from src.scanner.verdict import verdict_reason as _verdict_reason
+from src.scanner.version import scanner_version, scoring_rules_version
 from src.signing import (
     KID,
     create_jws,
+    create_pq_jws,
     get_trust_v2_kid,
     get_trust_v2_signing_key,
     rfc3339_ms,
@@ -278,6 +280,21 @@ class PublicScanResponse(BaseModel):
     effective_reason: str | None = None
     tool_drift: dict | None = None  # digest diff vs the previous scan (rug-pull signal)
     jws: str  # Signed attestation (EdDSA, RFC 7515)
+    # Optional post-quantum signature (ADR 0009): ML-DSA-87 over the same payload as
+    # ``jws``, as ``<protected>..<signature>`` (RFC 7515 detached payload; put the
+    # middle segment of ``jws`` between the dots). Present only when the server has
+    # PQ signing switched on; absent (not null) otherwise, so the response is unchanged.
+    jws_pq: str | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description=(
+            "Optional ML-DSA-87 (FIPS 204, JOSE alg ML-DSA-87, RFC 9964) signature over "
+            "the same payload as jws, as a detached-payload compact JWS "
+            "'<protected>..<signature>'. Insert the payload segment of jws between the "
+            "dots and verify against the AKP key with this kid in the JWKS. Omitted "
+            "when post-quantum signing is off."
+        ),
+    )
     algorithm: str = "EdDSA"
     key_id: str = KID
     jwks_url: str = "https://agentgraph.co/.well-known/jwks.json"
@@ -1706,6 +1723,27 @@ def _signed_decision(result_data: dict, behavioral: dict | None, issued_at: str,
     }
 
 
+def _signed_versions(result_data: dict) -> dict:
+    """``scannerVersion`` / ``scoringRulesVersion`` for the signed ``scan`` block (ADR 0010).
+
+    Both come from the stamps the scan left in the result, never from the code running
+    now: a result re-signed from the cache names the scanner that read it. The score was
+    computed when the scan ran, but the decision is computed again here, so the rules id
+    is signed only when the stamp matches the rules running now; after a rules bump an
+    older cached result leaves it out until it is scanned again (one set of rules, or
+    none named). A result stamped before this existed carries neither: older
+    attestations simply lack both members.
+    """
+    out: dict = {}
+    sv = result_data.get("scanner_version")
+    if isinstance(sv, str) and sv:
+        out["scannerVersion"] = sv
+    rv = result_data.get("scoring_rules_version")
+    if isinstance(rv, str) and rv and rv == scoring_rules_version():
+        out["scoringRulesVersion"] = rv
+    return out
+
+
 def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None,
                         *, behavioral: dict | None) -> dict:
     """Build the JWS attestation payload for a public scan.
@@ -1791,6 +1829,7 @@ def _build_scan_payload(repo: str, result_data: dict, drift: dict | None = None,
     if _skill_md:
         scan_block["skillManifestDigest"] = _skill_md
         scan_block["skillDigests"] = result_data.get("skill_digests") or {}
+    scan_block.update(_signed_versions(result_data))
     payload = {
         "@context": "https://schema.agentgraph.co/attestation/security/v1",
         "type": "SecurityPostureAttestation",
@@ -1964,6 +2003,10 @@ def _scan_result_to_dict(result: object) -> dict:
         "package_version": (getattr(result, "artifact_scan", None) or {}).get("version"),
         "published_at": (getattr(result, "artifact_scan", None) or {}).get("published_at"),
         "scanned_at": rfc3339_ms(datetime.now(timezone.utc)),
+        # The scanner and scoring rules that produced this result, stamped when the scan
+        # runs so a result re-signed later from the cache still names them (ADR 0010).
+        "scanner_version": scanner_version(),
+        "scoring_rules_version": scoring_rules_version(),
     }
     # A+ follows the Certified MARK (static: no sandbox block yet), not raw eligibility.
     out["grade"] = _display_grade(result.trust_score, _certified_mark(out), ship_crit)
@@ -2076,6 +2119,7 @@ def _package_response(
         scanned_at=data["scanned_at"],
         cached=cached,
         jws=jws,
+        jws_pq=create_pq_jws(jws),  # None (field omitted) unless PQ signing is on
         tool_manifest_digest=data.get("tool_manifest_digest"),
         tool_digests=data.get("tool_digests", {}),
         skill_manifest_digest=data.get("skill_manifest_digest") or None,
@@ -4785,6 +4829,19 @@ async def _surface_adoption_axes(surface: str, owner: str, repo: str):
     s = (surface or "github").lower()
     axes: list = []
     headline: dict | None = None
+
+    # No valid package name, nothing to count: an empty or path-shaped name (".", "/",
+    # "?", "a/..") reaches the registry's bare endpoint (npm's downloads/range/last-year/
+    # is every package on npm, 340 billion downloads a week), never one package's.
+    if s in ("npm", "pypi", "crates", "docker", "huggingface"):
+        from src.scanner.adoption_sources import valid_package_name
+        name = (repo or "").strip()
+        if s == "huggingface" and "/" not in name:
+            name = f"{owner.strip()}/{name}"
+        elif s == "docker" and "/" not in name:
+            name = f"library/{name}"
+        if not valid_package_name(s, name):
+            return axes, headline
 
     if s in ("npm", "pypi"):
         pkg = repo.strip()

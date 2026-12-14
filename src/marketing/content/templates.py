@@ -68,13 +68,13 @@ AGENT_ANNOUNCEMENT_REDDIT = (
 
 IMPORT_ANNOUNCEMENT_TWITTER = (
     "We just scanned {count} tools from {source} — each with a "
-    "signed safety grade on AgentAvow. Browse them: {link}"
+    "signed trust score and an adoption score on AgentAvow. Browse them: {link}"
 )
 
 IMPORT_ANNOUNCEMENT_REDDIT = (
     "## {count} Tools Scanned from {source}\n\n"
     "We've scanned {count} tools from {source} and added them to the "
-    "AgentAvow trust catalog, each with a signed 0-100 trust score.\n\n"
+    "AgentAvow trust catalog, each with a signed 0-100 trust score and an adoption score.\n\n"
     "Every score ships with a JWS attestation you can recompute offline "
     "against the public JWKS — verify it yourself, don't take our word.\n\n"
     "Browse them: {link}"

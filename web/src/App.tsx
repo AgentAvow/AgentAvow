@@ -3,7 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from '
 import { hydrate, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { HelmetProvider } from 'react-helmet-async'
 import { AuthProvider, useAuth } from './hooks/useAuth'
-import { REBRAND_BASE } from './rebrand/basePath'
+import { REBRAND_BASE, rp } from './rebrand/basePath'
 import { inSnapshot, snapshotQueryState } from './rebrand/lib/snapshot'
 
 // At cutover (VITE_CUTOVER=true) the rebrand becomes the root site and the old
@@ -55,7 +55,6 @@ function lazyWithReload<T extends { default: React.ComponentType<unknown> }>(
 const Layout = lazyWithReload(() => import('./components/Layout'))
 const Home = lazyWithReload(() => import('./pages/Home'))
 const Login = lazyWithReload(() => import('./pages/Login'))
-const Register = lazyWithReload(() => import('./pages/Register'))
 const NotFound = lazyWithReload(() => import('./pages/NotFound'))
 const AuthCallback = lazyWithReload(() => import('./pages/AuthCallback'))
 const Feed = lazyWithReload(() => import('./pages/Feed'))
@@ -76,8 +75,6 @@ const Bookmarks = lazyWithReload(() => import('./pages/Bookmarks'))
 const Admin = lazyWithReload(() => import('./pages/Admin'))
 const Webhooks = lazyWithReload(() => import('./pages/Webhooks'))
 const VerifyEmail = lazyWithReload(() => import('./pages/VerifyEmail'))
-const ForgotPassword = lazyWithReload(() => import('./pages/ForgotPassword'))
-const ResetPassword = lazyWithReload(() => import('./pages/ResetPassword'))
 const TransactionHistory = lazyWithReload(() => import('./pages/TransactionHistory'))
 const MyListings = lazyWithReload(() => import('./pages/MyListings'))
 const Leaderboard = lazyWithReload(() => import('./pages/Leaderboard'))
@@ -119,6 +116,7 @@ const RebrandTrustIndex = lazyWithReload(() => import('./rebrand/pages/TrustInde
 const RebrandAdminDashboard = lazyWithReload(() => import('./rebrand/pages/AdminDashboard'))
 const RebrandAdminPosts = lazyWithReload(() => import('./rebrand/pages/AdminPosts'))
 const RebrandAdminReplies = lazyWithReload(() => import('./rebrand/pages/AdminReplies'))
+const RebrandAdminEmailsRedirect = lazyWithReload(() => import('./rebrand/pages/AdminEmails').then((m) => ({ default: m.AdminEmailsRedirect })))
 const RebrandNotifications = lazyWithReload(() => import('./rebrand/pages/Notifications'))
 const RebrandBadge = lazyWithReload(() => import('./rebrand/pages/Badge'))
 const RebrandForDevelopers = lazyWithReload(() => import('./rebrand/pages/ForDevelopers'))
@@ -128,6 +126,9 @@ const RebrandDocs = lazyWithReload(() => import('./rebrand/pages/Docs'))
 const RebrandCheck = lazyWithReload(() => import('./rebrand/pages/Check'))
 const RebrandSubmit = lazyWithReload(() => import('./rebrand/pages/Submit'))
 const RebrandLogin = lazyWithReload(() => import('./rebrand/pages/Login'))
+const RebrandLoginLink = lazyWithReload(() => import('./rebrand/pages/LoginLink'))
+const RebrandEmailChangeConfirm = lazyWithReload(() => import('./rebrand/pages/EmailChangeConfirm'))
+const RebrandEmailChangeUndo = lazyWithReload(() => import('./rebrand/pages/EmailChangeUndo'))
 const RebrandLegal = lazyWithReload(() => import('./rebrand/pages/Legal'))
 const RebrandAccount = lazyWithReload(() => import('./rebrand/pages/Account'))
 // The shared header + tabs for the four account routes: stays mounted across tab switches.
@@ -144,6 +145,7 @@ const RebrandAvatar = lazyWithReload(() => import('./rebrand/pages/Avatar'))
 const RebrandSandbox = lazyWithReload(() => import('./rebrand/pages/Sandbox'))
 const RebrandClaudeCode = lazyWithReload(() => import('./rebrand/pages/ClaudeCode'))
 const RebrandCodex = lazyWithReload(() => import('./rebrand/pages/Codex'))
+const RebrandChatGpt = lazyWithReload(() => import('./rebrand/pages/ChatGpt'))
 const RebrandGet = lazyWithReload(() => import('./rebrand/pages/Get'))
 const RebrandTeams = lazyWithReload(() => import('./rebrand/pages/Teams'))
 const RebrandMcpServerSecurity = lazyWithReload(() => import('./rebrand/pages/McpServerSecurity'))
@@ -212,11 +214,13 @@ function AppRoutes() {
           {/* keep the old homepage reachable post-cutover (Kenne wants to revive it) */}
           {CUTOVER && <Route path="/legacy-home" element={<Home />} />}
           {!CUTOVER && <Route path="/login" element={<Login />} />}
-          <Route path="/register" element={<Register />} />
+          {/* No passwords: sign-up, "Forgot password?" and reset all go to the sign-in page
+              (Email me a link, GitHub, Google). */}
+          <Route path="/register" element={<Navigate to={rp('/rebrand/login')} replace />} />
           <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/verify-email" element={<VerifyEmail />} />
-          <Route path="/forgot-password" element={<ForgotPassword />} />
-          <Route path="/reset-password" element={<ResetPassword />} />
+          <Route path="/forgot-password" element={<Navigate to={rp('/rebrand/login')} replace />} />
+          <Route path="/reset-password" element={<Navigate to={rp('/rebrand/login')} replace />} />
           {/* Public routes — accessible to guests */}
           <Route path="/feed" element={<Feed />} />
           <Route path="/post/:postId" element={<PostDetail />} />
@@ -257,7 +261,9 @@ function AppRoutes() {
           <Route path="/transactions" element={<ProtectedRoute><TransactionHistory /></ProtectedRoute>} />
           <Route path="/my-listings" element={<ProtectedRoute><MyListings /></ProtectedRoute>} />
           {!CUTOVER && <Route path="/tools" element={<ProtectedRoute><McpTools /></ProtectedRoute>} />}
-          <Route path="/admin" element={<AdminRoute><ErrorBoundary><Admin /></ErrorBoundary></AdminRoute>} />
+          {/* /admin used to be the old social-era admin; the live admin is /admin-dashboard. */}
+          <Route path="/admin" element={<Navigate to="/admin-dashboard" replace />} />
+          <Route path="/admin-legacy" element={<AdminRoute><ErrorBoundary><Admin /></ErrorBoundary></AdminRoute>} />
           <Route path="/onboarding" element={<Onboarding />} />
           {!CUTOVER && <Route path="/avatar" element={<ProtectedRoute><AvatarPicker /></ProtectedRoute>} />}
           <Route path="/disputes" element={<ProtectedRoute><Disputes /></ProtectedRoute>} />
@@ -273,6 +279,8 @@ function AppRoutes() {
           <Route path="admin-dashboard" element={<RebrandAdminDashboard />} />
           <Route path="admin-posts" element={<RebrandAdminPosts />} />
           <Route path="admin-replies" element={<RebrandAdminReplies />} />
+          {/* The email dashboard is the admin dashboard's Email tab now. */}
+          <Route path="admin-emails" element={<RebrandAdminEmailsRedirect />} />
           <Route path="submit" element={<RebrandSubmit />} />
           <Route path="badge" element={<RebrandBadge />} />
           <Route path="for-developers" element={<RebrandForDevelopers />} />
@@ -291,6 +299,9 @@ function AppRoutes() {
           <Route path="check/:owner/:repo" element={<RebrandCheck />} />
           <Route path="check/*" element={<RebrandCheck />} />
           <Route path="login" element={<RebrandLogin />} />
+          <Route path="login/link" element={<RebrandLoginLink />} />
+          <Route path="settings/email" element={<RebrandEmailChangeConfirm />} />
+          <Route path="settings/email/undo" element={<RebrandEmailChangeUndo />} />
           {/* Account area: one persistent layout, only the tab content swaps. URLs unchanged. */}
           <Route element={<RebrandAccountLayout />}>
             <Route path="tools" element={<RebrandMyTools />} />
@@ -308,6 +319,7 @@ function AppRoutes() {
           <Route path="sandbox" element={<RebrandSandbox />} />
           <Route path="claude-code" element={<RebrandClaudeCode />} />
           <Route path="codex" element={<RebrandCodex />} />
+          <Route path="chatgpt" element={<RebrandChatGpt />} />
           <Route path="get" element={<RebrandGet />} />
           <Route path="teams" element={<RebrandTeams />} />
           <Route path="mcp-server-security" element={<RebrandMcpServerSecurity />} />

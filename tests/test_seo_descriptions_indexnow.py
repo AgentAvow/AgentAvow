@@ -45,7 +45,7 @@ ROUTES = _route_components()
 
 
 def test_every_prerendered_route_is_covered():
-    assert len(ROUTES) == 18  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04)
+    assert len(ROUTES) == 19  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04), /chatgpt (12-10)
     assert all(p.exists() for p in ROUTES.values())
 
 
@@ -174,3 +174,9 @@ def test_successful_ping_records_state_for_changed_only(monkeypatch, capsys, tmp
     assert ix.main(["--changed-only", "--state", str(state)]) == 0
     assert len(sent) == 1  # nothing moved, nothing sent
     assert "no changed URLs" in capsys.readouterr().out
+
+
+def test_npm_description_fits_the_registry_limit():
+    """npm cuts a package description at 255 characters on its page and in search."""
+    desc = json.loads((ROOT / "sdk/js/package.json").read_text())["description"]
+    assert len(desc) <= 255, len(desc)

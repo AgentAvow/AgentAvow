@@ -84,6 +84,8 @@ _ITALIC_RE = re.compile(
 # ./some-slug.md or ./some-slug.md#anchor  → /docs/some-slug or /docs/some-slug#anchor
 _INTRA_RE = re.compile(r"^\./([\w-]+)\.md(#[\w-]+)?$")
 _META_DESCRIPTION_MAX = 155
+# A doc's description ends on a full sentence when one of at least this length fits.
+_MIN_SENTENCE_CUT = 110
 
 
 def _rewrite_href(href: str) -> str:
@@ -104,10 +106,20 @@ def _slugify(text: str) -> str:
     return text.strip(" ").replace(" ", "-")
 
 
-def _meta_description(text: str, limit: int = _META_DESCRIPTION_MAX) -> str:
-    """Cut at the last word boundary so the whole thing (ellipsis included) fits."""
+def _meta_description(text: str, limit: int = _META_DESCRIPTION_MAX,
+                      sentence_floor: int = 0) -> str:
+    """Cut at the last word boundary so the whole thing (ellipsis included) fits.
+
+    With ``sentence_floor`` set, end at the last full sentence that fits instead, when
+    that keeps at least ``sentence_floor`` characters: a search snippet that stops mid-thought
+    on "…" reads worse than one that ends on a period.
+    """
     if len(text) <= limit:
         return text
+    if sentence_floor:
+        ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", text[: limit + 1])]
+        if ends and ends[-1] >= sentence_floor:
+            return text[: ends[-1]]
     cut = text[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:—-")
     return f"{cut}…"
 
@@ -478,7 +490,7 @@ async def docs_page(slug: str) -> HTMLResponse:
     )
     # Same title as the SPA's SEOHead ("<Doc> · Docs" + " · AgentAvow").
     page_title = f"{title} · Docs · AgentAvow"
-    description = _meta_description(_first_paragraph(md)) or f"AgentAvow documentation — {title}."
+    description = _meta_description(_first_paragraph(md), sentence_floor=_MIN_SENTENCE_CUT) or f"AgentAvow documentation — {title}."
     url = f"{page_meta.SITE}/docs/{slug}"
     head = "\n".join([
         page_meta.social_meta(page_title, description, url, og_type="article"),

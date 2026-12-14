@@ -58,7 +58,7 @@
    "version": "22.2.3",
    "score": 74,
    "label": "review",
-   "reason": "too little code to check: 2 files read",
+   "reason": "code ships as a few large bundled files: 2 files read, 1 over 500 KB not fully read",
    "files_scanned": 2,
    "severity": {
     "critical": 0,
@@ -1608,7 +1608,7 @@
    "version": "7.1.1",
    "score": 82,
    "label": "review",
-   "reason": "too little code to check: 4 files read",
+   "reason": "code ships as a few large bundled files: 4 files read, 2 over 500 KB not fully read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,
@@ -2340,12 +2340,13 @@
     "critical": 0,
     "high": 0,
     "medium": 7,
-    "low": 0,
+    "low": 1,
     "info": 0
    },
    "capabilities": 9,
    "not_installed": 0,
    "rules": {
+    "low: Compiled program or library that the package's own code uses (windows-kill.exe, a Windows program)": 1,
     "medium: execSync / spawn (Node.js)": 7
    }
   },
@@ -2599,7 +2600,7 @@
    "version": "19.3.1",
    "score": 82,
    "label": "review",
-   "reason": "too little code to check: 4 files read",
+   "reason": "code ships as a few large bundled files: 4 files read, 1 over 500 KB not fully read",
    "files_scanned": 4,
    "severity": {
     "critical": 0,

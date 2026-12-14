@@ -226,7 +226,7 @@
    "version": "8.0.6",
    "score": 74,
    "label": "review",
-   "reason": "too little code to check: 3 files read",
+   "reason": "code ships as a few large bundled files: 3 files read, 1 over 500 KB not fully read",
    "files_scanned": 3,
    "severity": {
     "critical": 0,
@@ -1026,7 +1026,7 @@
    "version": "3.2.3",
    "score": 74,
    "label": "review",
-   "reason": "too little code to check: 1 file read",
+   "reason": "code ships as a few large bundled files: 1 file read, 1 over 500 KB not fully read",
    "files_scanned": 1,
    "severity": {
     "critical": 0,
@@ -1373,7 +1373,7 @@
    "version": "3.4.2",
    "score": 82,
    "label": "review",
-   "reason": "too little code to check: 5 files read",
+   "reason": "code ships as a few large bundled files: 5 files read, 1 over 500 KB not fully read",
    "files_scanned": 5,
    "severity": {
     "critical": 0,
@@ -2406,7 +2406,7 @@
    "version": "0.14.3",
    "score": 82,
    "label": "review",
-   "reason": "too little code to check: 6 files read",
+   "reason": "code ships as a few large bundled files: 6 files read, 2 over 500 KB not fully read",
    "files_scanned": 6,
    "severity": {
     "critical": 0,
@@ -4028,22 +4028,20 @@
   },
   "pypi/av": {
    "version": "19.0.2",
-   "score": 45,
-   "label": "do_not_connect",
-   "reason": "one critical finding in its code: obfuscated eval (Python)",
+   "score": 86,
+   "label": "safe",
+   "reason": "nothing found in 59 files",
    "files_scanned": 59,
    "severity": {
-    "critical": 1,
+    "critical": 0,
     "high": 0,
     "medium": 0,
     "low": 0,
     "info": 0
    },
-   "capabilities": 2,
+   "capabilities": 3,
    "not_installed": 0,
-   "rules": {
-    "critical: Obfuscated eval (Python)": 1
-   }
+   "rules": {}
   },
   "pypi/azure-core": {
    "version": "1.41.0",

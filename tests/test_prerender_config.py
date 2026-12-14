@@ -70,7 +70,7 @@ def test_prerendered_routes_are_real_routes_in_the_sitemap():
     known = [g.to_regex(p) for p in g.route_paths(g.APP.read_text())]
     sitemap = pages_sitemap_text()
     routes = _prerendered_routes()
-    assert len(routes) == 18  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04)
+    assert len(routes) == 19  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04), /chatgpt (12-10)
     for route in routes:
         assert any(re.match(p, route) for p in known), route
         assert f"<loc>https://agentavow.com{route if route != '/' else ''}" in sitemap, route

@@ -205,6 +205,22 @@ export function thinReason(files: number): string {
   if (files <= 0) return THIN_REASON_NO_CODE
   return `${THIN_REASON_PREFIX}: ${fmtInt(files)} file${files === 1 ? '' : 's'} read`
 }
+// The same Review for a published package read from its artifact (not a GitHub repo)
+// whose scan also met files over 500 KB
+// not read in full: the code ships as a few large bundled files. Twin of BUNDLED_REASON_PREFIX /
+// bundled_reason() / is_thin_reason() in src/scanner/verdict.py.
+export const BUNDLED_REASON_PREFIX = 'code ships as a few large bundled files'
+
+/** `code ships as a few large bundled files: 6 files read, 2 over 500 KB not fully read`. */
+export function bundledReason(files: number, oversized: number): string {
+  return `${BUNDLED_REASON_PREFIX}: ${fmtInt(files)} file${files === 1 ? '' : 's'} read, ` +
+    `${fmtInt(oversized)} over 500 KB not fully read`
+}
+
+/** True for either wording of the thin-coverage Review reason. */
+export function isThinReason(reason: string): boolean {
+  return reason.startsWith(THIN_REASON_PREFIX) || reason.startsWith(BUNDLED_REASON_PREFIX)
+}
 // An unread MCP tool list reads Review (Kenne, 10-20); twin of TOOL_LIST_UNREAD_REASON.
 export const TOOL_LIST_UNREAD_REASON = "the server's tool list could not be read"
 // A tool list read only in part reads Review too; twin of TOOL_LIST_PAGED_REASON.
@@ -430,7 +446,8 @@ export function singleSkillRepoReadInFull(input: unknown): boolean {
   if (SKILL_REPO_ZERO_KEYS.some((k) => !(isInt(lay[k]) && lay[k] === 0))) return false
   const digests = data.tool_digests
   if (!isObj(digests) || !Object.prototype.hasOwnProperty.call(digests, md)) return false
-  if (Object.keys(digests).some((k) => k !== md && k.toLowerCase().endsWith('skill.md'))) return false
+  // Another file named SKILL.md (any case) was read: a collection, not one skill.
+  if (Object.keys(digests).some((k) => k !== md && (k.split('/').pop() || '').toLowerCase() === 'skill.md')) return false
   const meta = data.metadata
   if (!isObj(meta)) return false
   const files = meta.files_scanned
@@ -624,6 +641,8 @@ export function coverageGapNotes(input: unknown): string[] {
   if (n > 0) notes.push(`${filesPhrase(n, 'agent-facing text')} ${was(n)} not fully decoded`)
   n = toInt(g.bytecode_unread)
   if (n > 0) notes.push(`${filesPhrase(n, 'Python bytecode file')} ${was(n)} not read`)
+  n = toInt(g.native_binary_unread) + toInt(g.native_binary_unread_other)
+  if (n > 0) notes.push(`${filesPhrase(n, 'compiled program file')} ${was(n)} not read`)
   n = toInt(g.oversized_files)
   if (n > 0) notes.push(`${filesPhrase(n)} over 500 KB ${was(n)} not fully read`)
   n = toInt(g.fetch_failed)
@@ -854,6 +873,12 @@ export function decide(input: unknown, opts: { reviewHighDeps?: boolean } = {}):
   // MCP server, an A2A card and an x402 listing are not code scans: not thin coverage.
   if (filesKnown && files >= 0 && files < THIN_COVERAGE_FILES && !(a2a || x402 || remoteMcp || skill || skillRepo)) {
     if (files === 0 && docker) return done('review', THIN_REASON_IMAGE_CONFIG)
+    // A package (not a repo) whose scan also met files over 500 KB not read in full: the
+    // code ships as a few large bundled files. Same Review; only the words differ.
+    const oversized = toInt(gap.oversized_files)
+    // Read from a published package's artifact (coverage.scan_depth "artifact"), not a repo.
+    const fromPackage = asObj(data.coverage).scan_depth === 'artifact'
+    if (files > 0 && oversized > 0 && fromPackage) return done('review', bundledReason(files, oversized))
     return done('review', thinReason(files))
   }
 
@@ -954,6 +979,8 @@ export function cheapCoverageGap(input: unknown): boolean {
   if (toInt(g.oversized_agent_files) > 0 || toInt(g.skill_refs_unread) > 0) return true
   if (toInt(g.encoded_text_unread) > 0) return true
   if (toInt(g.bytecode_unread) > 0) return true
+  // A compiled program a skill or plugin ships; one in an ordinary package is not.
+  if (toInt(g.native_binary_unread) > 0) return true
   if (toInt(g.skills_ungraded) > 0) return true
   // A skill a live MCP server ships, not read in full or generated on request.
   if (g.skill_list_unread === true || toInt(g.server_skills_unread) > 0

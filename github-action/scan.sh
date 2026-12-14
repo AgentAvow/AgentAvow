@@ -29,8 +29,27 @@ PR_NUMBER="${PR_NUMBER:-}"
 echo "::group::AgentAvow Trust Scan"
 echo "Scanning ${OWNER}/${REPO} ..."
 
-HTTP_CODE=$(curl -s -A "${USER_AGENT}" -o /tmp/ag_scan.json -w "%{http_code}" \
-  "${API_BASE}/${OWNER}/${REPO}")
+# A repo the API hasn't checked recently answers 202 {"state":"checking","retry_after":N}
+# while the scan runs. Wait and ask again (up to ~5 minutes) instead of failing the job.
+CHECK_WAIT_MAX="${CHECK_WAIT_MAX:-300}"
+WAITED=0
+while :; do
+  HTTP_CODE=$(curl -s -A "${USER_AGENT}" -o /tmp/ag_scan.json -w "%{http_code}" \
+    "${API_BASE}/${OWNER}/${REPO}")
+  [ "$HTTP_CODE" = "202" ] || break
+  RETRY=$(jq -r '.retry_after // 15' /tmp/ag_scan.json 2>/dev/null || echo 15)
+  case "$RETRY" in ''|*[!0-9]*) RETRY=15 ;; esac
+  [ "$RETRY" -lt 5 ] && RETRY=5
+  [ "$RETRY" -gt 30 ] && RETRY=30
+  if [ $((WAITED + RETRY)) -gt "$CHECK_WAIT_MAX" ]; then
+    echo "::error::AgentAvow is still checking ${OWNER}/${REPO} after ${WAITED}s; re-run this job in a few minutes"
+    echo "::endgroup::"
+    exit 1
+  fi
+  echo "AgentAvow is still checking ${OWNER}/${REPO}; asking again in ${RETRY}s ..."
+  sleep "$RETRY"
+  WAITED=$((WAITED + RETRY))
+done
 
 if [ "$HTTP_CODE" -ne 200 ]; then
   echo "::error::AgentAvow API returned HTTP ${HTTP_CODE}"

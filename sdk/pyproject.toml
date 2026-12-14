@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentavow-sdk"
-version = "0.3.1"
+version = "0.4.0"
 description = "Python SDK and CLI for the AgentAvow trust and identity platform (formerly agentgraph-sdk)"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -46,6 +46,10 @@ Repository = "https://github.com/AgentAvow/AgentAvow"
 packages = ["agentgraph_sdk"]
 
 [project.optional-dependencies]
+# ML-DSA-87 checks of the post-quantum jws_pq (verify_scan_attestation): cryptography
+# 48.0 is the first release that can verify ML-DSA-87. Without it, jws_pq reads as
+# "unsupported", not as a failure.
+pq = ["cryptography>=48"]
 dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.21",

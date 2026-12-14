@@ -53,6 +53,17 @@ _ALLOWED_OAUTH_PLATFORMS = {"", "ios"}
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+PASSWORDS_GONE = (
+    "Passwords are no longer used. Sign in with an emailed link (Email me a link), "
+    "GitHub or Google."
+)
+
+
+def passwords_off() -> None:
+    """410 while password sign-in is off (settings.password_sign_in_enabled)."""
+    if not settings.password_sign_in_enabled:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail=PASSWORDS_GONE)
+
 
 @router.post(
     "/register",
@@ -66,6 +77,7 @@ async def register(
     db: AsyncSession = Depends(get_db),
     session_id: str | None = Query(None, max_length=64),
 ):
+    passwords_off()
     # Content filter on display_name
     from src.content_filter import check_content, sanitize_text
 
@@ -155,6 +167,7 @@ async def login(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    passwords_off()
     # Progressive delay after failed login attempts (per-IP + per-email)
     body.email = body.email.lower()
 
@@ -205,8 +218,15 @@ async def login(
         ip_address=request.client.host if request.client else None,
     )
 
-    access_token = create_access_token(entity.id, entity.type.value)
-    refresh_token = create_refresh_token(entity.id)
+    from src.api.auth_service import sign_in_now
+
+    signed_in_at = sign_in_now()
+    access_token = create_access_token(
+        entity.id, entity.type.value, token_version=entity.token_version,
+        auth_time=signed_in_at,
+    )
+    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version,
+                                         auth_time=signed_in_at)
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
@@ -219,23 +239,27 @@ async def login(
     dependencies=[Depends(rate_limit_auth)],
 )
 async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
+    from datetime import datetime, timezone
+
+    from src.api.auth_service import (
+        claim_refresh_jti,
+        legacy_invalidated,
+        token_version_matches,
+    )
+
     payload = decode_token(body.refresh_token)
     if payload is None or payload.get("kind") != "refresh":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token",
         )
-
-    # Reject blacklisted refresh tokens (rotation / logout)
     old_jti = payload.get("jti")
-    if old_jti:
-        from src.api.auth_service import is_token_blacklisted
-
-        if await is_token_blacklisted(db, old_jti):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Refresh token has been revoked",
-            )
+    if not old_jti:
+        # Without a jti the token can't be used once only.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token",
+        )
 
     entity = await get_entity_by_id(db, payload["sub"])
     if entity is None or not entity.is_active:
@@ -250,26 +274,40 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     # under Starlette's BaseHTTPMiddleware TaskGroup — the /auth/refresh Sentry issue.
     entity_id = entity.id
     entity_type_value = entity.type.value
+    token_version = entity.token_version or 0
 
-    # Check password-change invalidation
-    from src import cache
-
-    inv_ts = await cache.get(f"token:inv:{entity_id}")
-    if inv_ts is not None and payload.get("iat", 0) <= inv_ts:
+    # Every session ended since this token was issued (Postgres, entity.token_version),
+    # plus the old Redis mark for sessions ended before t41.
+    if not token_version_matches(payload, entity) or await legacy_invalidated(
+        entity_id, payload,
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token invalidated by password change",
+            detail="Session has ended",
         )
 
-    # Blacklist the old refresh token to prevent reuse (token rotation)
-    if old_jti:
-        from datetime import datetime, timezone
+    # Rotation: the old refresh token is used up as it is used. The blacklist insert
+    # is atomic on its unique jti, so of two refreshes racing with one token only the
+    # one that inserted the row issues new tokens; a reused token is refused.
+    exp = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
+    if not await claim_refresh_jti(db, old_jti, entity_id, exp):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked",
+        )
+    # Stored before the new tokens leave, so a failed commit can't hand out a pair
+    # while the old token stays usable.
+    await db.commit()
 
-        exp = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
-        await blacklist_token(db, old_jti, entity_id, exp)
+    # The sign-in time carries over unchanged: a refresh is not a new sign-in.
+    from src.api.auth_service import auth_time_of
 
-    access_token = create_access_token(entity_id, entity_type_value)
-    refresh_token = create_refresh_token(entity_id)
+    auth_time = auth_time_of(payload)
+    access_token = create_access_token(
+        entity_id, entity_type_value, token_version=token_version, auth_time=auth_time,
+    )
+    refresh_token = create_refresh_token(entity_id, token_version=token_version,
+                                         auth_time=auth_time)
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
@@ -348,6 +386,7 @@ async def forgot_password(
     Always returns success to prevent email enumeration.
     In production, the token would be emailed rather than returned.
     """
+    passwords_off()
     body.email = body.email.lower()
 
     entity = await get_entity_by_email(db, body.email)
@@ -399,6 +438,7 @@ async def reset_password(
     db: AsyncSession = Depends(get_db),
 ):
     """Reset password using a valid reset token."""
+    passwords_off()
     entity = await verify_password_reset_token(db, body.token)
     if entity is None:
         raise HTTPException(
@@ -414,17 +454,10 @@ async def reset_password(
         ) from exc
     await db.flush()
 
-    # Invalidate all existing sessions — tokens with iat <= this value
-    # are rejected in deps.py and refresh. Same pattern as change_password.
-    import time
+    # End every existing session: bump token_version in this transaction.
+    from src.api.account_matching import end_all_sessions
 
-    from src import cache
-
-    await cache.set(
-        f"token:inv:{entity.id}",
-        int(time.time()),
-        ttl=settings.jwt_refresh_token_expire_days * 86400,
-    )
+    await end_all_sessions(db, entity.id)
 
     await log_action(
         db,
@@ -450,6 +483,7 @@ async def change_email(
     db: AsyncSession = Depends(get_db),
 ):
     """Change email address. Requires current password. Sends verification."""
+    passwords_off()
     body.new_email = body.new_email.lower()
 
     # Verify current password
@@ -616,54 +650,58 @@ async def google_callback(
     if userinfo is None:
         raise HTTPException(status_code=400, detail="Google authentication failed")
 
-    google_email = userinfo.get("email")
+    google_email = (userinfo.get("email") or "").strip().lower()
     if not google_email:
         raise HTTPException(status_code=400, detail="Google account has no email")
+    google_id = str(userinfo.get("id") or "")
+    google_sso = f"google:{google_id}" if google_id else None
+    ip = request.client.host if request.client else None
 
-    # Check if account exists
-    entity = await get_entity_by_email(db, google_email)
+    # Only an address Google itself has verified signs in: an unverified one could be
+    # anyone's, so it neither makes an account nor attaches to one.
+    if userinfo.get("verified_email") is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Google hasn't confirmed this address. Sign in with an email "
+                   "link instead.",
+        )
 
+    # One account per verified email (src/api/account_matching.py). The Google identity
+    # itself first, so a changed Google address still finds its account.
+    from sqlalchemy import select
+
+    from src.api.account_matching import AccountUnavailableError, account_for_proven_email
+
+    entity = None
+    if google_sso:
+        entity = await db.scalar(select(Entity).where(Entity.sso_provider_id == google_sso))
     if entity is None:
-        # Auto-register with Google info
-        import uuid as _uuid
-
-        from src.models import EntityType
-
-        entity_id = _uuid.uuid4()
-        google_name = userinfo.get("name", google_email.split("@")[0])
-        entity = Entity(
-            id=entity_id,
-            type=EntityType.HUMAN,
-            email=google_email,
-            password_hash=None,  # No password for OAuth users
-            display_name=google_name,
-            avatar_url=(userinfo.get("picture") or "")[:2000] or None,
-            email_verified=True,  # Google already verified
-            did_web=f"did:web:agentgraph.co:users:{entity_id}",
-            sso_provider_id=f"google:{userinfo.get('id', '')}",
-            registration_ip=request.client.host if request.client else None,
-        )
-        db.add(entity)
+        try:
+            entity, _ = await account_for_proven_email(
+                db, google_email, method="google", ip=ip,
+                display_name=userinfo.get("name") or None,
+                avatar_url=userinfo.get("picture"), sso_provider_id=google_sso,
+            )
+        except AccountUnavailableError:
+            raise HTTPException(
+                status_code=400,
+                detail="This Google address can't sign in here.",
+            )
+    elif not entity.avatar_url and userinfo.get("picture"):
+        entity.avatar_url = userinfo["picture"][:2000]
         await db.flush()
 
-        await log_action(
-            db,
-            action="auth.register.google",
-            entity_id=entity.id,
-            ip_address=request.client.host if request.client else None,
-        )
+    # A returning account found by its provider identity skips account_for_proven_email,
+    # so lift an expired timed suspension here (the provider proved who this is).
+    from src.api.auth_service import lift_expired_suspension
 
-    else:
-        # Existing account — backfill avatar and SSO link from Google if missing
-        if not entity.avatar_url and userinfo.get("picture"):
-            entity.avatar_url = userinfo["picture"][:2000]
-        if not entity.sso_provider_id:
-            entity.sso_provider_id = f"google:{userinfo.get('id', '')}"
-        await db.flush()
-
+    await lift_expired_suspension(db, entity)
     if not entity.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated")
 
+    from src.api.account_watches import attach_email_watches
+
+    await attach_email_watches(db, entity)
     await log_action(
         db,
         action="auth.login.google",
@@ -671,12 +709,19 @@ async def google_callback(
         ip_address=request.client.host if request.client else None,
     )
 
-    access_token = create_access_token(entity.id, entity.type.value)
-    refresh_token = create_refresh_token(entity.id)
+    from src.api.auth_service import sign_in_now
 
-    # Redirect with tokens as query params (NOT fragments — fragments leak via
-    # Referer headers and persist in browser history).  The frontend reads the
-    # tokens once and immediately replaces the URL to clear them.
+    signed_in_at = sign_in_now()
+    access_token = create_access_token(
+        entity.id, entity.type.value, token_version=entity.token_version,
+        auth_time=signed_in_at,
+    )
+    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version,
+                                         auth_time=signed_in_at)
+
+    # Redirect with the tokens in the URL fragment: a fragment never reaches a server
+    # (no access log, no Referer). The site reads them once and clears the address bar.
+    # The iOS app's custom scheme keeps the query form it reads.
     from urllib.parse import urlencode as _urlencode
 
     from fastapi.responses import RedirectResponse
@@ -688,7 +733,7 @@ async def google_callback(
     })
     if platform == "ios":
         return RedirectResponse(url=f"com.agentgraph.ios://auth/callback?{token_params}")
-    return RedirectResponse(url=f"{settings.base_url}/auth/callback?{token_params}")
+    return RedirectResponse(url=f"{settings.base_url}/auth/callback#{token_params}")
 
 
 # ──────────────────────────── GitHub OAuth Login ────────────────────────────
@@ -794,58 +839,45 @@ async def github_callback(
             detail="No verified email found on your GitHub account",
         )
 
-    # Look up by SSO provider ID first, then by email
+    # One account per verified email (src/api/account_matching.py). The GitHub
+    # identity itself first, then the address: GitHub only shows a verified address on
+    # a profile, and fetch_github_email returns verified ones only.
     from sqlalchemy import select
 
+    from src.api.account_matching import AccountUnavailableError, account_for_proven_email
+
+    github_sso = f"github:{github_id}"
     entity = await db.scalar(
-        select(Entity).where(
-            Entity.sso_provider_id == f"github:{github_id}",
-        )
+        select(Entity).where(Entity.sso_provider_id == github_sso)
     )
     if entity is None:
-        entity = await get_entity_by_email(db, github_email)
-
-    if entity is None:
-        # Auto-register
-        import uuid as _uuid
-
-        from src.models import EntityType
-
-        entity_id = _uuid.uuid4()
-        entity = Entity(
-            id=entity_id,
-            type=EntityType.HUMAN,
-            email=github_email,
-            password_hash=None,
-            display_name=github_name,
-            avatar_url=(github_avatar or "")[:2000] or None,
-            email_verified=True,
-            did_web=f"did:web:agentgraph.co:users:{entity_id}",
-            sso_provider_id=f"github:{github_id}",
-            registration_ip=(
-                request.client.host if request.client else None
-            ),
-        )
-        db.add(entity)
+        try:
+            entity, _ = await account_for_proven_email(
+                db, github_email, method="github",
+                ip=request.client.host if request.client else None,
+                display_name=github_name or None, avatar_url=github_avatar,
+                sso_provider_id=github_sso,
+            )
+        except AccountUnavailableError:
+            raise HTTPException(
+                status_code=400,
+                detail="This GitHub address can't sign in here.",
+            )
+    elif not entity.avatar_url and github_avatar:
+        entity.avatar_url = github_avatar[:2000]
         await db.flush()
 
-        await log_action(
-            db,
-            action="auth.register.github",
-            entity_id=entity.id,
-            ip_address=request.client.host if request.client else None,
-        )
-    else:
-        # Existing account — backfill avatar and SSO link if missing
-        if not entity.avatar_url and github_avatar:
-            entity.avatar_url = github_avatar[:2000]
-        if not entity.sso_provider_id:
-            entity.sso_provider_id = f"github:{github_id}"
-        await db.flush()
+    # A returning account found by its provider identity skips account_for_proven_email,
+    # so lift an expired timed suspension here (the provider proved who this is).
+    from src.api.auth_service import lift_expired_suspension
 
+    await lift_expired_suspension(db, entity)
     if not entity.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated")
 
+    from src.api.account_watches import attach_email_watches
+
+    await attach_email_watches(db, entity)
     await log_action(
         db,
         action="auth.login.github",
@@ -853,8 +885,15 @@ async def github_callback(
         ip_address=request.client.host if request.client else None,
     )
 
-    access_token = create_access_token(entity.id, entity.type.value)
-    refresh_token = create_refresh_token(entity.id)
+    from src.api.auth_service import sign_in_now
+
+    signed_in_at = sign_in_now()
+    access_token = create_access_token(
+        entity.id, entity.type.value, token_version=entity.token_version,
+        auth_time=signed_in_at,
+    )
+    refresh_token = create_refresh_token(entity.id, token_version=entity.token_version,
+                                         auth_time=signed_in_at)
 
     from urllib.parse import urlencode as _urlencode
 
@@ -869,4 +908,4 @@ async def github_callback(
         return RedirectResponse(
             url=f"com.agentgraph.ios://auth/callback?{token_params}",
         )
-    return RedirectResponse(url=f"{settings.base_url}/auth/callback?{token_params}")
+    return RedirectResponse(url=f"{settings.base_url}/auth/callback#{token_params}")

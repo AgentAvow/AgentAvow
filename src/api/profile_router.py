@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
 from src import cache
-from src.api.deps import get_current_entity, get_optional_entity
+from src.api.deps import get_current_entity, get_optional_entity, has_admin_power
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.database import get_db
 from src.models import (
@@ -548,7 +548,7 @@ async def update_profile(
 
     # Platform bot SVGs are admin-only
     av = update_data.get("avatar_url")
-    if av and av.startswith("/avatars/") and not current_entity.is_admin:
+    if av and av.startswith("/avatars/") and not has_admin_power(current_entity):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Platform bot avatars are reserved for administrators",

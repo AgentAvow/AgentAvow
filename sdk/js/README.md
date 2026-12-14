@@ -41,16 +41,61 @@ npm install agentavow-trust
 The package ships an `agentavow-trust` bin, so `npx` runs it without installing:
 
 ```bash
-npx agentavow-trust scan modelcontextprotocol/servers   # GitHub repo
-npx agentavow-trust scan npm:chalk                      # npm / pypi / crates / docker / hf
-npx agentavow-trust badge you/your-repo                 # prints the README badge line
+npx agentavow-trust scan modelcontextprotocol/servers     # GitHub repo
+npx agentavow-trust scan npm:chalk                        # npm / pypi / crates / docker / hf
+npx agentavow-trust scan https://mcp.deepwiki.com/mcp     # live MCP server (or mcp:<https-url>)
+npx agentavow-trust scan skill:anthropics/skills/skills/pdf   # agent skill: skill:owner/repo[/path]
+npx agentavow-trust badge you/your-repo                   # prints the README badge line
 ```
 
-`scan` prints the 0–100 trust score, trust tier, finding counts, the report
-link, and whether the result carries a signed attestation. `badge` prints the
-markdown for a live badge that links to the full report. Both hit the free
-public API (`AGENTAVOW_API` overrides the base, default
-`https://agentavow.com/api/v1`).
+`scan` leads with the answer (Safe to connect, Review before you connect or Do not
+connect) and its reason, then the trust score, the adoption score, the top finding
+and the report link:
+
+```
+  modelcontextprotocol/servers
+  Review before you connect: one high finding in its code: execSync / spawn (Node.js)
+  Trust score     82/100
+  Adoption score  55/100 (92.8K stars)
+  Top finding     high: execSync / spawn (Node.js), scripts/sdk-watch.mjs:645
+  Findings        0 critical, 1 high, 68 total
+  Report          https://agentavow.com/check/modelcontextprotocol/servers
+  Signed          yes, verify offline against https://agentgraph.co/.well-known/jwks.json
+```
+
+An MCP server URL is sent without its login (`user:pass@`), query string and
+fragment, so a token there stays on your machine. A URL whose path or host looks
+like it holds a key (a UUID, `sk-…`, `ghp_…`, a JWT, `token=…` and similar) is not
+sent at all; remove the key and try again. Neither is a URL with no host
+(`https:///…`). A `https://github.com/owner/repo/…` URL is checked as the repo.
+
+The first check of a tool can take about a minute. Until it lands, `scan` prints
+"Still checking" on stderr. It exits 0 with the default `--fail-on none`, and 3
+when `--fail-on` is set. `--retry <n>` asks again up to `n` times, waiting the
+time the API suggests (at most 60 seconds) between tries.
+
+### Fail a build on the answer
+
+```bash
+npx agentavow-trust scan owner/repo --fail-on do_not_connect   # exit 1 on Do not connect
+npx agentavow-trust scan npm:some-pkg --fail-on review --retry 4   # exit 1 on Review or Do not connect
+```
+
+`--fail-on` takes `do_not_connect`, `review` (Review or worse) or `none` (the
+default: the answer never changes the exit code).
+
+### CLI exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | An answer came back and it is better than `--fail-on`. With the default `--fail-on none`, also any answer, and a check that is still running. |
+| `1` | The answer matches `--fail-on` (that answer or worse). |
+| `2` | The check could not run: bad arguments, a refused URL, or an API or network error. (0.4.x exited 1 here.) |
+| `3` | Still checking, with `--fail-on` set: the first check of this tool has not finished. Try again in a minute, or pass `--retry`. |
+
+Everything hits the free public API (`AGENTAVOW_API` overrides the base, default
+`https://agentavow.com/api/v1`). `badge` prints the markdown for a live badge that
+links to the full report (GitHub repos only).
 
 ## Trust Score v2 — signed, self-verifiable envelopes
 
@@ -174,11 +219,13 @@ The policy is one JSON-able object:
 | `cacheTtlMs` | 1 hour | In-memory grade cache; a stale entry is served while one refresh runs. |
 | `pins` | `{}` | `{ server: { toolName: 'sha256:…' } }`: expected digests you reviewed; they replace the signed map for that server. |
 | `verifySignature` | `true` | Verify the JWS and decide on signed fields only. See below. |
+| `requirePq` | `false` | Also require the post-quantum `jws_pq` (ML-DSA-87) to be present and verified. See below. |
 | `unmapped` | `'allow'` | A tool that maps to no server (your own function). |
 | `baseUrl`, `jwksUrl`, `timeoutMs`, `headers` | AgentAvow's public API and JWKS | Endpoints and transport. |
 
 Hooks (not JSON): `fetch` (injected for tests and proxies), `confirm`,
-`onWarn`, `jwks` (an inline JWKS for air-gapped verification).
+`onWarn`, `jwks` (an inline JWKS for air-gapped verification), `mlDsaVerify`
+(an ML-DSA-87 verify function for `jws_pq`, see below).
 
 **Signatures.** Every scan response carries `jws`, `key_id` and `jwks_url`. With
 `verifySignature: true` the gate verifies the EdDSA (Ed25519) JWS against the
@@ -193,6 +240,29 @@ With `verifySignature: false` the unsigned JSON is trusted as served over https,
 the same trust you place in the API itself; use it only where WebCrypto Ed25519
 is unavailable.
 
+**The post-quantum signature.** Full scan reports are also signed with ML-DSA-87
+(FIPS 204), alongside Ed25519: `jws_pq`, a detached-payload JWS
+(`<protected>..<signature>`) over the same payload as `jws`, with the `AKP` key
+`agentgraph-security-mldsa87-v1` in the same JWKS. Ed25519 stays required. When
+`jws_pq` is present it must verify too, or the grade is `invalid`. When it is
+absent (older responses; a relay can also strip it) the gate decides on Ed25519
+alone unless `requirePq: true`. Web Crypto has no ML-DSA yet, so the check uses
+[`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum), an
+optional peer dependency (`npm i @noble/post-quantum@0.7`). Without it, `jws_pq`
+reads as `unsupported`: allowed by default, refused with `requirePq`. The same goes
+for an inline `jwks` that holds no ML-DSA-87 key (one saved before the key was
+published). A `jws_pq` kid the cached JWKS lacks refetches it once, as for Ed25519;
+an inline `jwks` that has ML-DSA-87 keys but not that kid is `invalid`, so update a
+pinned JWKS when the ML-DSA key rotates. In a
+bundled app pass the function itself, since a runtime import may not resolve:
+
+```js
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
+const gate = createGate({ requirePq: true, mlDsaVerify: ml_dsa87.verify })
+```
+
+`grade.pqSignature` reports `verified`, `absent`, `unsupported` or `invalid`.
+
 The hot path never scans. `check` reads the cache (the API's own result is
 cached an hour server-side too), and `checkToolCall` is an in-memory digest
 compare. `gate.observeTools(server, tools)` records a `tools/list` so later
@@ -203,7 +273,8 @@ Also exported: `deriveDecision` (the three-phrase rule, pure), `applyDrift`,
 `resolvePolicy`, `GradeClient`, `verifyGrade`, `toolDigest` / `toolKey` /
 `digestMap`, `parseCoordinate` / `subjectId`, `captureRpc` / `readRpc` (JSON-RPC
 replies, plain or SSE-framed), `GateError`. `agentavow-trust/jws` exports the
-bare `verifyJws(jws, jwks, { expectKid })` and `JwksCache`.
+bare `verifyJws(jws, jwks, { expectKid })`, `verifyPqJws(jwsPq, jws, jwks, { mlDsaVerify })`
+and `JwksCache`.
 
 ## Flue: `agentavow-trust/flue`
 
