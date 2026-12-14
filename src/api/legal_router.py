@@ -135,7 +135,8 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      'assistant product). To count distinct callers we store a one-way hash of '
      'the IP address and User-Agent combined with a salt that changes every '
      'day, not the IP address itself. Metrics are kept for up to 90 '
-     'days.</li>'
+     'days. Daily totals per tool, with no information about people and small '
+     'counts left out, are kept for up to 13 months.</li>'
      '<li><strong>Claude Code plugin install ID:</strong> The Claude Code '
      "plugin sends a random install ID with each check, and once a day "
      'with only the plugin version and app type (desktop, CLI, SDK or cloud), '
