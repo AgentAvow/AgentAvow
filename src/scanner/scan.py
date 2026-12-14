@@ -9685,6 +9685,10 @@ async def _run_supply_chain(
                 _dedupe_regex_vs_osv(result, osv_findings)
                 result.findings.extend(osv_findings)
                 scored = True
+            # Known-exploited CVEs in dev-only deps: shown as info / not-installed
+            # findings, which the scorer and verdict ignore (ADR 0011).
+            dev_kev = [Finding(**d) for d in getattr(sc, "dev_toolchain_kev", None) or []]
+            result.findings.extend(f for f in dev_kev if f.name not in _seen_vulns)
             if sc.ok and sc.deps_total and not any(
                 p == "Dependency pinning" for p in result.positive_signals
             ):
@@ -9702,6 +9706,7 @@ async def _run_supply_chain(
                 "ecosystems": sc.ecosystems,
                 "counts": sc.counts,
                 "malicious": sc.malicious,
+                "dev_toolchain_kev": [f.name for f in dev_kev],
                 "scorecard": sc.scorecard,
                 "github_depth": sc.github_depth,
                 "db_snapshots": sc.db_snapshots,
