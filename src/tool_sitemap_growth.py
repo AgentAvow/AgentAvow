@@ -83,16 +83,6 @@ async def current_size(db: AsyncSession) -> int:
     return (await state(db)).size
 
 
-def _complete(run: Any) -> bool:
-    """An ok run that inspected everything it chose (a run cut short by quota is
-    ``partial``)."""
-    if getattr(run, "status", None) != "ok":
-        return False
-    if getattr(run, "partial", False):
-        return False
-    return not (run.counts or {}).get("partial")
-
-
 def _run_size(run: Any) -> int | None:
     v = (run.counts or {}).get(SIZE_KEY)
     return v if isinstance(v, int) and not isinstance(v, bool) else None
@@ -120,20 +110,20 @@ def decide_step(runs: list[Any], size: int, last_step_at: datetime | None,
     for run in recent:
         if _run_size(run) != size or not _inspected_enough(run):
             return None
-        ratio = tool_indexed_ratio(run)
+        ratio = tool_indexed_ratio(run)  # None for a run that isn't complete
         if ratio is None or ratio < THRESHOLD:
             return None
     return target
 
 
 async def _recent_complete_runs(db: AsyncSession, n: int = RUNS_NEEDED) -> list[Any]:
-    """The newest ``n`` complete runs. Partial runs are skipped, not counted as a break:
-    they measured too little to say either way."""
+    """The newest ``n`` complete runs (status ``ok``). A ``partial`` run (cut short, e.g.
+    by the inspection quota) or a failed one is skipped, not counted as a break: it
+    measured too little to say either way."""
     from src.models import GscRun
 
-    runs = (await db.execute(select(GscRun).where(GscRun.status == "ok")
-                             .order_by(GscRun.started_at.desc()).limit(n * 5))).scalars().all()
-    return [r for r in runs if _complete(r)][:n]
+    return list((await db.execute(select(GscRun).where(GscRun.status == "ok")
+                                  .order_by(GscRun.started_at.desc()).limit(n))).scalars().all())
 
 
 async def maybe_step(db: AsyncSession, now: datetime | None = None) -> int | None:

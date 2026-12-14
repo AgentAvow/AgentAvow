@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from src import gsc_report as g
 from src.api.auth_service import create_access_token
-from src.config import settings
+from src.config import ConfigError, load_settings, settings
 from src.database import get_db
 from src.main import app
 from src.models import Entity, EntityType, GscRun, GscUrlResult
@@ -225,17 +225,25 @@ async def test_inspect_urls_errors_quota_and_refusal():
     urls = [("https://agentavow.com/a", "pages"), ("https://agentavow.com/b", "pages"),
             ("https://agentavow.com/c", "pages"), ("https://agentavow.com/d", "pages")]
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-        rows = await g.inspect_urls(c, "tok", "sc-domain:agentavow.com", urls,
-                                    g.Throttle(sleep=nosleep))
+        rows, stopped = await g.inspect_urls(c, "tok", "sc-domain:agentavow.com", urls,
+                                             g.Throttle(sleep=nosleep))
     assert [r["url"][-1] for r in rows] == ["a", "b"]  # stopped at the quota answer
+    assert "quota" in stopped
     assert rows[0]["verdict"] == "PASS" and rows[1]["error"] == "500: backend error"
     assert len(calls) == 3
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(
             lambda r: httpx.Response(403, json={"error": {"message": "no access"}}))) as c:
         out: list = []
-        with pytest.raises(g.GscApiError, match="Add the service account"):
+        with pytest.raises(g.GscAccessError, match="Add the service account"):
             await g.inspect_urls(c, "tok", "p", urls, g.Throttle(sleep=nosleep), out=out)
+
+    many = [(f"https://agentavow.com/e{i}", "tools") for i in range(30)]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda r: httpx.Response(500))) as c:
+        rows, stopped = await g.inspect_urls(c, "tok", "p", many, g.Throttle(sleep=nosleep))
+    assert len(rows) == g.MAX_CONSECUTIVE_ERRORS and "in a row" in stopped
+    assert all(r["error"] for r in rows)
 
 
 @pytest.mark.asyncio
@@ -484,7 +492,7 @@ async def test_admin_report_shape_and_refresh(client, db, monkeypatch):
     assert r.status_code == 200
     assert r.json() == {"enabled": False, "property": settings.gsc_property,
                         "budget": settings.gsc_inspect_budget, "running": False,
-                        "last_run": None, "last_failure": None,
+                        "last_run": None, "partial_run": None, "last_failure": None,
                         "tool_sitemap": {"size": 150, "listed": 0, "floor": 150,
                                          "next_size": 300, "threshold": 0.7,
                                          "last_step_at": None}}
@@ -523,3 +531,109 @@ async def test_admin_report_shape_and_refresh(client, db, monkeypatch):
                                              "Discovered - currently not indexed": 1}}
     assert last["tool_indexed_ratio"] == 0.5
     assert last["top_queries"][0]["key"] == "q" and last["dropped"] == []
+
+    # A complete run today: another Refresh would spend the day's quota twice.
+    r3 = await client.post("/api/v1/admin/search-console/refresh", headers=_auth(admin))
+    assert r3.status_code == 409 and "already finished today" in r3.json()["detail"]
+    assert len(started) == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_allowed_after_a_partial_or_yesterdays_run(client, db, monkeypatch):
+    admin = await _person(db, admin=True)
+    monkeypatch.setattr(settings, "gsc_service_account_json", B64)
+
+    async def fake_finish(run_id):
+        return None
+
+    monkeypatch.setattr(g, "finish_in_background", fake_finish)
+    now = datetime.now(timezone.utc)
+    db.add(GscRun(started_at=now - timedelta(days=1, hours=1), status="ok", property="p",
+                  counts={}))
+    db.add(GscRun(started_at=now - timedelta(minutes=5), status="partial", property="p",
+                  counts={}, error="URL Inspection quota reached after 3 URLs"))
+    await db.flush()
+    r = await client.post("/api/v1/admin/search-console/refresh", headers=_auth(admin))
+    assert r.status_code == 202
+
+
+# ── runs cut short ───────────────────────────────────────────────────────────
+
+
+def _quota_after(n: int, indexed: set[str]):
+    inner, calls = _google(indexed)
+
+    async def handler(req):
+        if str(req.url) == g.INSPECT_URL and calls["inspect"] >= n:
+            return httpx.Response(429, json={"error": {"message": "Quota exceeded"}})
+        return await inner.handle_async_request(req)
+
+    return httpx.MockTransport(handler), calls
+
+
+@pytest.mark.asyncio
+async def test_quota_stop_is_a_partial_run_and_counts_for_nothing(db, gsc_on):
+    transport, _ = _quota_after(2, set(TOOL_URLS))
+    out = await g.run_report(db, transport=transport, sleep=_nosleep)
+    assert out["status"] == "partial" and "quota" in out["error"]
+    run = await db.get(GscRun, uuid.UUID(out["run_id"]))
+    assert run.counts["tools"]["inspected"] == 2 and run.sampled is False
+    # Not the week's run: due again tomorrow, not in 7 days.
+    now = datetime.now(timezone.utc)
+    assert not await g.is_due(db, now)
+    assert await g.is_due(db, now + timedelta(days=1, minutes=1))
+    # Never feeds sitemap growth.
+    assert g.tool_indexed_ratio(run) is None
+    assert await g.recent_tool_indexed_ratios(db) == []
+    # Shown apart, labelled; never as the current run.
+    rep = await g.report(db)
+    assert rep["last_run"] is None
+    p = rep["partial_run"]
+    assert "quota" in p["reason"] and p["sitemaps"]["tools"]["inspected"] == 2
+    # A manual refresh is still allowed the same day (no complete run yet).
+    assert not await g.complete_run_today(db)
+
+
+@pytest.mark.asyncio
+async def test_partial_after_a_complete_run_keeps_the_complete_one_current(db, gsc_on):
+    transport, _ = _google(set(TOOL_URLS[:3]))
+    first = await g.run_report(db, transport=transport, sleep=_nosleep)
+    ok = await db.get(GscRun, uuid.UUID(first["run_id"]))
+    ok.started_at -= timedelta(days=8)
+    await db.flush()
+    transport, _ = _quota_after(1, set())
+    second = await g.run_report(db, transport=transport, sleep=_nosleep)
+    assert second["status"] == "partial"
+    assert await g.recent_tool_indexed_ratios(db) == [0.75]
+    rep = await g.report(db)
+    assert rep["last_run"]["id"] == ok.id and rep["last_run"]["tool_indexed_ratio"] == 0.75
+    assert rep["partial_run"]["id"] == uuid.UUID(second["run_id"])
+    assert await g.is_due(db, datetime.now(timezone.utc) + timedelta(days=1, minutes=1))
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_logs_no_traceback(db, gsc_on, caplog):
+    caplog.set_level(logging.DEBUG)
+    inner, _ = _google(set())
+
+    async def handler(req):
+        if str(req.url) == g.INSPECT_URL:
+            raise RuntimeError("boom")
+        return await inner.handle_async_request(req)
+
+    out = await g.run_report(db, transport=httpx.MockTransport(handler), sleep=_nosleep)
+    assert out["status"] == "failed" and out["error"] == "unexpected: RuntimeError"
+    assert not any(r.exc_info for r in caplog.records if r.name == "src.gsc_report")
+    assert "Bearer" not in caplog.text
+
+
+@pytest.mark.parametrize("value", [0, -1, 2001])
+def test_inspect_budget_bounds(value):
+    with pytest.raises(ConfigError) as exc:
+        load_settings(_env_file=None, gsc_inspect_budget=value)
+    assert "GSC_INSPECT_BUDGET" in str(exc.value)
+
+
+def test_inspect_budget_in_bounds():
+    assert load_settings(_env_file=None, gsc_inspect_budget=1).gsc_inspect_budget == 1
+    assert load_settings(_env_file=None, gsc_inspect_budget=2000).gsc_inspect_budget == 2000

@@ -33,14 +33,12 @@ SNAP = {"tool_description": "A tool.", "items": [], "files_scanned": 40,
 
 
 def _run(ratio: float, size: int, *, inspected: int = 100, started: datetime = NOW,
-         status: str = "ok", partial: bool = False) -> GscRun:
+         status: str = "ok") -> GscRun:
     indexed = round(ratio * inspected)
     counts = {"tools": {"listed": size, "inspected": inspected, "indexed": indexed,
                         "errors": 0},
               "pages": {"listed": 10, "inspected": 10, "indexed": 10, "errors": 0},
               grow.SIZE_KEY: size}
-    if partial:
-        counts["partial"] = True
     return GscRun(id=uuid.uuid4(), started_at=started, status=status, trigger="scheduled",
                   property="sc-domain:agentavow.com", counts=counts)
 
@@ -76,6 +74,7 @@ def test_two_runs_at_threshold_and_same_size_step_up():
     [_run(0.95, 300), _run(0.95, 300)],                          # runs at another size
     [_run(0.95, 150, inspected=5), _run(0.95, 150)],             # too few inspected
     [_run(0.95, 150, inspected=0), _run(0.95, 150)],             # nothing inspected
+    [_run(0.95, 150, status="partial"), _run(0.95, 150)],        # not complete
 ])
 def test_no_step_unless_every_condition_holds(runs):
     assert grow.decide_step(runs, 150, None, NOW) is None
@@ -126,7 +125,7 @@ async def test_maybe_step_stores_logs_and_waits_for_runs_at_the_new_size(db, cap
     assert await grow.maybe_step(db, NOW + timedelta(days=8)) is None
     # Two complete runs at 300; a partial run in between is skipped, not a break.
     db.add_all([_run(0.9, 300, started=NOW + timedelta(days=7)),
-                _run(0.1, 300, started=NOW + timedelta(days=10), partial=True),
+                _run(0.1, 300, started=NOW + timedelta(days=10), status="partial"),
                 _run(0.9, 300, started=NOW + timedelta(days=14))])
     await db.flush()
     assert await grow.maybe_step(db, NOW + timedelta(days=14, hours=1)) == 600

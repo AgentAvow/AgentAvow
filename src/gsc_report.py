@@ -139,9 +139,9 @@ def parse_service_account(raw: str | None) -> ServiceAccount:
     return ServiceAccount(email, key, kid if isinstance(kid, str) else None)
 
 
-async def access_token(client: httpx.AsyncClient, account: ServiceAccount,
-                       now: float | None = None) -> str:
-    """Trade a signed JWT for a one-hour access token (OAuth 2.0 JWT bearer grant)."""
+def _grant(account: ServiceAccount, now: float | None) -> dict[str, str]:
+    """The JWT bearer grant form. Built here so the signed assertion is a local of no
+    frame that is still running when a later call fails (error reporters capture locals)."""
     iat = int(now if now is not None else time.time())
     claims = {"iss": account.client_email, "scope": SCOPE, "aud": TOKEN_URL,
               "iat": iat, "exp": iat + 3600}
@@ -152,10 +152,14 @@ async def access_token(client: httpx.AsyncClient, account: ServiceAccount,
     except Exception:  # noqa: BLE001 - the message could quote key material
         raise GscConfigError(
             "GSC_SERVICE_ACCOUNT_JSON private_key could not sign (not an RSA key?)") from None
-    resp = await client.post(TOKEN_URL, data={
-        "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
-        "assertion": assertion,
-    })
+    return {"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": assertion}
+
+
+async def access_token(client: httpx.AsyncClient, account: ServiceAccount,
+                       now: float | None = None) -> str:
+    """Trade a signed JWT for a one-hour access token (OAuth 2.0 JWT bearer grant)."""
+    resp = await client.post(TOKEN_URL, data=_grant(account, now))
     if resp.status_code != 200:
         raise GscApiError(f"Google refused the service account ({resp.status_code}: "
                           f"{_google_error(resp)})")
@@ -342,45 +346,52 @@ class Throttle:
         self._last = self._clock()
 
 
+def _auth(token: str) -> dict[str, str]:
+    """The Authorization header, built here so no caller frame holds it."""
+    return {"Authorization": f"Bearer {token}"}
+
+
 async def inspect_urls(client: httpx.AsyncClient, token: str, prop: str,
                        urls: list[tuple[str, str]], throttle: Throttle,
-                       out: list[dict] | None = None) -> list[dict]:
+                       out: list[dict] | None = None) -> tuple[list[dict], str | None]:
     """One result dict per URL inspected, appended to ``out`` as it goes (so a caller
-    keeps what was done when this raises). Stops early on a quota answer (429: the rest
-    are left out) and raises GscApiError when access is refused (same for every URL)."""
+    keeps what was done when this raises), and why it stopped early (None when every
+    URL was tried): a quota answer (429) or ``MAX_CONSECUTIVE_ERRORS`` failures in a
+    row. Raises GscAccessError when access is refused (the same for every URL)."""
     out = [] if out is None else out
     in_a_row = 0
     for url, sitemap in urls:
         await throttle.wait()
         row: dict = {"url": url, "sitemap": sitemap, "error": None}
         try:
-            resp = await client.post(INSPECT_URL, headers={"Authorization": f"Bearer {token}"},
+            resp = await client.post(INSPECT_URL, headers=_auth(token),
                                      json={"inspectionUrl": url, "siteUrl": prop})
         except httpx.HTTPError as exc:
             row["error"] = f"network: {type(exc).__name__}"
         else:
             if resp.status_code in (401, 403):
-                raise GscApiError(
+                raise GscAccessError(
                     f"Search Console refused access ({resp.status_code}: "
                     f"{_google_error(resp)}). Add the service account as a user on {prop}.")
             if resp.status_code == 429:
                 logger.warning("Search Console report: URL Inspection quota reached after "
                                "%d URLs; the rest wait for the next run", len(out))
-                break
+                return out, f"URL Inspection quota reached after {len(out)} URLs"
             if resp.status_code != 200:
                 row["error"] = f"{resp.status_code}: {_google_error(resp)}"[:200]
             else:
                 row.update(parse_inspection(_json(resp)))
+        out.append(row)
         if row["error"]:
             in_a_row += 1
             if in_a_row >= MAX_CONSECUTIVE_ERRORS:
-                out.append(row)
-                raise GscApiError(f"URL Inspection failed {in_a_row} times in a row "
-                                  f"(last: {row['error']})")
+                reason = (f"URL Inspection failed {in_a_row} times in a row "
+                          f"(last: {row['error']})")
+                logger.warning("Search Console report: %s; stopping", reason)
+                return out, reason
         else:
             in_a_row = 0
-        out.append(row)
-    return out
+    return out, None
 
 
 async def search_analytics(client: httpx.AsyncClient, token: str, prop: str,
@@ -390,7 +401,7 @@ async def search_analytics(client: httpx.AsyncClient, token: str, prop: str,
             "endDate": (today - timedelta(days=1)).isoformat(),
             "dimensions": [dimension], "rowLimit": TOP_N, "type": "web"}
     resp = await client.post(ANALYTICS_URL.format(site=quote(prop, safe="")),
-                             headers={"Authorization": f"Bearer {token}"}, json=body)
+                             headers=_auth(token), json=body)
     if resp.status_code in (401, 403):
         raise GscAccessError(f"Search Console refused access ({resp.status_code}: "
                              f"{_google_error(resp)}). Add the service account as a user "
@@ -459,7 +470,11 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
                       now: datetime | None = None) -> GscRun:
     """Fill ``run``: inspect the sitemap URLs, pull top queries and pages, save. Never
     raises for a Google, network or key problem: the run ends ``failed`` with a short
-    reason instead. The caller commits."""
+    reason instead, or ``partial`` (reason in ``error``) when inspection stopped before
+    every chosen URL was tried. Commits once the URL list is read, so no transaction
+    sits open through the inspection loop; the caller commits the final writes. A
+    complete run then checks whether the tool sitemap steps up
+    (``tool_sitemap_growth.maybe_step``)."""
     from src import tool_sitemap_growth
 
     now = now or datetime.now(timezone.utc)
@@ -475,6 +490,7 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
         async with httpx.AsyncClient(timeout=_TIMEOUT, transport=transport,
                                      follow_redirects=False) as client:
             urls = await collect_urls(db, client)
+            await db.commit()  # the next statement opens a new transaction at the end
             for _, m in urls:
                 listed[m] = listed.get(m, 0) + 1
             chosen, run.sampled = choose_urls(urls, settings.gsc_inspect_budget,
@@ -482,9 +498,14 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
             token = await access_token(client, account)
             run.top_queries = await _top(client, token, run.property, "query", now.date())
             run.top_pages = await _top(client, token, run.property, "page", now.date())
-            await inspect_urls(client, token, run.property, chosen,
-                               Throttle(sleep=sleep), out=rows)
-        run.status = "ok"
+            _, stopped = await inspect_urls(client, token, run.property, chosen,
+                                            Throttle(sleep=sleep), out=rows)
+        if stopped is None and len(rows) < len(chosen):
+            stopped = f"stopped after {len(rows)} of {len(chosen)} URLs"
+        if stopped is not None:
+            run.status, run.error = "partial", stopped[:300]
+        else:
+            run.status = "ok"
     except (GscConfigError, GscApiError) as exc:
         run.status, run.error = "failed", str(exc)[:300]
         logger.warning("Search Console report failed: %s", run.error)
@@ -492,8 +513,9 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
         run.status, run.error = "failed", f"network: {type(exc).__name__}"
         logger.warning("Search Console report failed: %s", run.error)
     except Exception as exc:  # noqa: BLE001 - never let one run take the loop down
+        # Type name only: a traceback's locals could hold the token or the assertion.
         run.status, run.error = "failed", f"unexpected: {type(exc).__name__}"
-        logger.exception("Search Console report failed")
+        logger.warning("Search Console report failed: %s", run.error)
     for r in rows:
         db.add(GscUrlResult(run_id=run.id, url=r["url"][:2048], sitemap=r["sitemap"],
                             verdict=r.get("verdict"), coverage_state=r.get("coverage_state"),
@@ -504,15 +526,16 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
     run.counts = {**_counts(listed, rows), tool_sitemap_growth.SIZE_KEY: tool_size}
     run.finished_at = datetime.now(timezone.utc)
     await db.flush()
-    if run.status == "ok":
+    if run.status == "ok":  # complete runs only: a partial run never steps
         try:
             async with db.begin_nested():  # a failed step can't spoil the run's commit
                 await tool_sitemap_growth.maybe_step(db, now)
-        except Exception:  # noqa: BLE001 - the report stands without a step
-            logger.exception("Tool sitemap growth check failed")
-    if run.status == "ok":
+        except Exception as exc:  # noqa: BLE001 - the report stands without a step
+            logger.warning("Tool sitemap growth check failed: %s", type(exc).__name__)
+    if run.status in ("ok", "partial"):
         c = run.counts
-        logger.info("Search Console report: tools %d/%d indexed, pages %d/%d indexed%s",
+        logger.info("Search Console report%s: tools %d/%d indexed, pages %d/%d indexed%s",
+                    " (partial)" if run.status == "partial" else "",
                     c[TOOLS]["indexed"], c[TOOLS]["inspected"], c[PAGES]["indexed"],
                     c[PAGES]["inspected"], " (sampled)" if run.sampled else "")
     return run
@@ -542,13 +565,14 @@ async def finish_in_background(run_id: uuid.UUID) -> None:
                 return
             await execute_run(db, run)
             await db.commit()
-    except Exception:  # noqa: BLE001
-        logger.exception("Search Console report (refresh) failed")
+    except Exception as exc:  # noqa: BLE001 - type name only, as in execute_run
+        logger.warning("Search Console report (refresh) failed: %s", type(exc).__name__)
 
 
 async def is_due(db: AsyncSession, now: datetime) -> bool:
-    """Weekly: no ok run in the last 7 days and no run at all in the last day (so a
-    failing setup is retried daily, not every tick)."""
+    """Weekly: no complete (``ok``) run in the last 7 days and no run at all in the last
+    day. A failed or partial run doesn't count as the week's run: it is retried the
+    next day (the quota resets daily), not every tick."""
     last_ok = (await db.execute(select(GscRun.started_at).where(GscRun.status == "ok")
                                 .order_by(GscRun.started_at.desc()).limit(1))).scalar()
     last_any = (await db.execute(select(GscRun.started_at)
@@ -556,6 +580,15 @@ async def is_due(db: AsyncSession, now: datetime) -> bool:
     if last_ok is not None and last_ok > now - WEEKLY:
         return False
     return last_any is None or last_any <= now - timedelta(days=1)
+
+
+async def complete_run_today(db: AsyncSession, now: datetime | None = None) -> bool:
+    """A complete run already started today (UTC): another would spend the day's
+    2,000-inspection quota twice."""
+    now = now or datetime.now(timezone.utc)
+    day = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (await db.execute(select(GscRun.id).where(
+        GscRun.status == "ok", GscRun.started_at >= day).limit(1))).scalar() is not None
 
 
 async def weekly_loop(tick: int = LOOP_TICK_SECONDS,
@@ -571,8 +604,8 @@ async def weekly_loop(tick: int = LOOP_TICK_SECONDS,
                 async with async_session() as db:
                     if await is_due(db, datetime.now(timezone.utc)):
                         await run_report(db, trigger="scheduled")
-        except Exception:  # noqa: BLE001
-            logger.exception("Search Console report tick failed")
+        except Exception as exc:  # noqa: BLE001 - type name only, as in execute_run
+            logger.warning("Search Console report tick failed: %s", type(exc).__name__)
         await asyncio.sleep(tick)
 
 
@@ -580,14 +613,18 @@ async def weekly_loop(tick: int = LOOP_TICK_SECONDS,
 
 def tool_indexed_ratio(run: GscRun) -> float | None:
     """Share of the inspected tool-sitemap URLs that Google has indexed in ``run`` (an
-    estimate when the run was sampled); None when none were inspected."""
+    estimate when the run was sampled); None when none were inspected or the run is not
+    complete (a partial run's share depends on where it stopped)."""
+    if run.status != "ok":
+        return None
     c = (run.counts or {}).get(TOOLS) or {}
     inspected = int(c.get("inspected") or 0)
     return (int(c.get("indexed") or 0) / inspected) if inspected else None
 
 
 async def recent_tool_indexed_ratios(db: AsyncSession, n: int = 2) -> list[float | None]:
-    """``tool_indexed_ratio`` for the last ``n`` successful runs, newest first."""
+    """``tool_indexed_ratio`` for the last ``n`` complete runs, newest first (partial and
+    failed runs are left out)."""
     runs = (await db.execute(select(GscRun).where(GscRun.status == "ok")
                              .order_by(GscRun.started_at.desc()).limit(n))).scalars().all()
     return [tool_indexed_ratio(r) for r in runs]
@@ -598,14 +635,32 @@ async def _results(db: AsyncSession, run_id: uuid.UUID) -> list[GscUrlResult]:
         GscUrlResult.run_id == run_id))).scalars().all())
 
 
+def _sitemaps(run: GscRun, rows: list[GscUrlResult]) -> dict:
+    """Counts per sitemap, plus why the URLs not indexed aren't (most common first)."""
+    reasons: dict[str, dict[str, int]] = {m: {} for m in SITEMAPS}
+    for r in rows:
+        if r.verdict == "PASS":
+            continue
+        why = "Inspection failed" if r.error else (r.coverage_state or r.verdict or "Unknown")
+        bucket = reasons.setdefault(r.sitemap, {})
+        bucket[why] = bucket.get(why, 0) + 1
+    counts = run.counts or {}
+    return {m: {**{k: int((counts.get(m) or {}).get(k) or 0) for k in
+                   ("listed", "inspected", "indexed", "errors")},
+                "not_indexed": dict(sorted(reasons.get(m, {}).items(), key=lambda kv: -kv[1]))}
+            for m in SITEMAPS}
+
+
 async def report(db: AsyncSession) -> dict:
-    """What the admin dashboard tile shows."""
+    """What the admin dashboard tile shows. ``last_run`` is the latest complete run; a
+    newer run that was cut short is ``partial_run``, shown apart and never as current.
+    ``tool_sitemap``: pages listed, the next step and the last step's date."""
     from src import tool_sitemap_growth
     from src.api.tool_pages_router import indexed_pages
 
     out: dict = {"enabled": enabled(), "property": settings.gsc_property,
                  "budget": settings.gsc_inspect_budget, "running": False,
-                 "last_run": None, "last_failure": None}
+                 "last_run": None, "partial_run": None, "last_failure": None}
     out["tool_sitemap"] = {**await tool_sitemap_growth.summary(db),
                            "listed": len(await indexed_pages(db))}
     runs = (await db.execute(select(GscRun).order_by(GscRun.started_at.desc())
@@ -616,32 +671,28 @@ async def report(db: AsyncSession) -> dict:
     failed = next((r for r in runs if r.status == "failed"), None)
     if failed is not None and (not ok or failed.started_at > ok[0].started_at):
         out["last_failure"] = {"at": failed.started_at, "error": failed.error}
+    partial = next((r for r in runs if r.status == "partial"), None)
+    if partial is not None and (not ok or partial.started_at > ok[0].started_at):
+        out["partial_run"] = {
+            "id": partial.id, "started_at": partial.started_at,
+            "finished_at": partial.finished_at, "reason": partial.error,
+            "sampled": bool(partial.sampled),
+            "sitemaps": _sitemaps(partial, await _results(db, partial.id)),
+        }
     if not ok:
         return out
     last = ok[0]
     rows = await _results(db, last.id)
-    reasons: dict[str, dict[str, int]] = {m: {} for m in SITEMAPS}
-    for r in rows:
-        if r.verdict == "PASS":
-            continue
-        why = "Inspection failed" if r.error else (r.coverage_state or r.verdict or "Unknown")
-        bucket = reasons.setdefault(r.sitemap, {})
-        bucket[why] = bucket.get(why, 0) + 1
     dropped: list[dict] = []
     if len(ok) > 1:
         before = {r.url for r in await _results(db, ok[1].id) if r.verdict == "PASS"}
         dropped = [{"url": r.url, "sitemap": r.sitemap,
                     "coverage_state": r.coverage_state or r.error}
                    for r in rows if r.url in before and r.verdict != "PASS"]
-    counts = last.counts or {}
     out["last_run"] = {
         "id": last.id, "started_at": last.started_at, "finished_at": last.finished_at,
         "trigger": last.trigger, "sampled": bool(last.sampled),
-        "sitemaps": {m: {**{k: int((counts.get(m) or {}).get(k) or 0) for k in
-                            ("listed", "inspected", "indexed", "errors")},
-                         "not_indexed": dict(sorted(reasons.get(m, {}).items(),
-                                                    key=lambda kv: -kv[1]))}
-                     for m in SITEMAPS},
+        "sitemaps": _sitemaps(last, rows),
         "tool_indexed_ratio": tool_indexed_ratio(last),
         "top_queries": last.top_queries or [],
         "top_pages": last.top_pages or [],

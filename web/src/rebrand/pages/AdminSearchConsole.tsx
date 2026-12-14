@@ -23,6 +23,13 @@ interface GscReport {
     top_pages: SearchRow[]
     dropped: { url: string; sitemap: string; coverage_state: string | null }[]
   }
+  /** A newer run cut short (quota, repeated failures): never shown as the current numbers. */
+  partial_run: null | {
+    started_at: string
+    reason: string | null
+    sampled: boolean
+    sitemaps: Record<'tools' | 'pages', SitemapCounts>
+  }
   last_failure: null | { at: string; error: string | null }
   tool_sitemap?: null | {
     size: number
@@ -120,7 +127,7 @@ export function SearchConsoleTile() {
         <div>
           <h2 className="text-lg font-bold">Google Search Console <span className="text-text-muted text-[13px] font-normal">· weekly</span></h2>
           <p className="mt-0.5 font-mono text-[11.5px] text-primary-light/90">
-            {last ? `Last run ${when(last.finished_at || last.started_at)} · searches: last 28 days` : 'No run yet'}
+            {last ? `Last complete run ${when(last.finished_at || last.started_at)} · searches: last 28 days` : 'No run yet'}
             {data?.running ? ' · running now…' : ''}
           </p>
         </div>
@@ -141,6 +148,13 @@ export function SearchConsoleTile() {
       {data?.tool_sitemap && <ToolSitemapLine s={data.tool_sitemap} />}
       {data?.last_failure && (
         <p className="mt-3 text-[12.5px] text-danger">Run on {when(data.last_failure.at)} failed: {data.last_failure.error}</p>
+      )}
+      {data?.partial_run && (
+        <p className="mt-3 text-[12.5px] text-text-muted">
+          <span className="font-semibold text-text">Partial run, not counted</span> ({when(data.partial_run.started_at)}): {data.partial_run.reason}.
+          {' '}It inspected {fmt(data.partial_run.sitemaps.tools.inspected)} tool pages ({fmt(data.partial_run.sitemaps.tools.indexed)} indexed) and {fmt(data.partial_run.sitemaps.pages.inspected)} site pages ({fmt(data.partial_run.sitemaps.pages.indexed)} indexed).
+          {last ? ' The numbers below are from the last complete run.' : ''}
+        </p>
       )}
       {last && (
         <>
