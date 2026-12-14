@@ -26,6 +26,8 @@ Runs multiple jobs on the same interval (default 6 hours):
     DIGEST_ENABLED; src/jobs/monthly_digest.py)
 22. IndexNow flush — send queued tool-page URLs to api.indexnow.org every few
     minutes (off until INDEXNOW_KEY is set in production; src/indexnow.py)
+24. Search Console report — weekly: sitemap pages indexed, why not, top searches
+    (off until GSC_SERVICE_ACCOUNT_JSON; src/gsc_report.py)
 
 Started via a startup hook in ``src/main.py`` when the ``ENABLE_SCHEDULER``
 config flag is set.
@@ -2373,6 +2375,15 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
     asyncio.create_task(
         monthly_digest_loop(),
         name="monthly-digest",
+    )
+
+    # Weekly Search Console report for the admin dashboard (src/gsc_report.py). Does
+    # nothing until GSC_SERVICE_ACCOUNT_JSON is set.
+    from src.gsc_report import weekly_loop as _gsc_weekly_loop
+
+    asyncio.create_task(
+        _gsc_weekly_loop(),
+        name="gsc-report",
     )
 
     # GitHub App private-repo re-scan (daily loop over connected installations)

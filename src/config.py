@@ -671,6 +671,17 @@ class Settings(BaseSettings):
     # floor is a fixed $5; this may be lowered but never raised above the hard $200.
     reddit_ads_max_daily_budget_usd: int = 200
 
+    # Weekly Google Search Console report on /admin-dashboard (src/gsc_report.py): how
+    # many sitemap pages Google has indexed, why the rest aren't, top searches. Off
+    # unless GSC_SERVICE_ACCOUNT_JSON is set: a Google service account's JSON key, raw
+    # or base64 (prod: .env.secrets). The service account must be a user (Restricted is
+    # enough) on the Search Console property. Never logged.
+    gsc_service_account_json: str | None = None
+    gsc_property: str = "sc-domain:agentavow.com"
+    # Most URLs one run inspects (URL Inspection allows 2,000 a day per property). With
+    # more sitemap URLs than this, a run inspects a sample, the same one all week.
+    gsc_inspect_budget: int = 1500
+
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30
     email_retry_max_attempts: int = 3
@@ -860,6 +871,14 @@ class Settings(BaseSettings):
         # src/api/reddit_ads_router.py.
         if not 5 <= v <= 200:
             raise ValueError("must be between 5 and 200 (US dollars per day)")
+        return v
+
+    @field_validator("gsc_inspect_budget")
+    @classmethod
+    def _check_gsc_inspect_budget(cls, v: int) -> int:
+        # URL Inspection allows 2,000 calls a day per property.
+        if not 1 <= v <= 2000:
+            raise ValueError("must be between 1 and 2000 (URL inspections per run)")
         return v
 
     @field_validator("digest_max_items")
