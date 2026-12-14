@@ -28,3 +28,4 @@ new record that supersedes the old one and set the old one's status to
 | [0008](0008-signed-scan-decision.md) | The scan decision, its phrase and the client's target id are signed inside the scan attestation | Proposed |
 | [0009](0009-post-quantum-signatures.md) | Attestations get an optional ML-DSA-87 (post-quantum) signature beside the unchanged Ed25519 one; off until the owner turns it on | Accepted |
 | [0010](0010-signed-scan-versions.md) | Signed scan results name the scanner version and the scoring-rule version | Proposed |
+| [0011](0011-dev-deps-shown-when-known-exploited.md) | Dev dependencies are never graded; one with a CISA KEV-listed CVE is shown as an info finding | Proposed |
