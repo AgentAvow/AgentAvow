@@ -39,7 +39,7 @@ def test_rows_skip_malformed():
 
 
 @pytest.mark.asyncio
-async def test_capture_writes_and_replaces_the_index(client, db):
+async def test_capture_writes_and_replaces_the_index(db):
     from sqlalchemy import select
 
     from src.api.public_scan_router import _capture_community_scan
