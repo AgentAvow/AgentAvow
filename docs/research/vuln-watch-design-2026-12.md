@@ -1,6 +1,6 @@
 # Vulnerability watch: from announcement to protection in minutes
 
-- **Status:** Draft design, asked for by the Admiral (2026-12-14). Tracking: #689.
+- **Status:** Design agreed (Kenne's answers 2026-12-14, below); asked for by the Admiral (2026-12-14). Tracking: #689.
 - **Goal:** when a new vulnerability or malware campaign is announced, AgentAvow users are protected within minutes for data-only changes, and a reviewed PR is open within hours for anything that needs new detection logic.
 
 ## What exists today
@@ -74,7 +74,15 @@ Lane 3 runs as an OpenClaw automation in this Prime's workspace: a script trigge
 3. Lane 1: GHSA + KEV feeds, watcher notifications.
 4. Lane 2 housekeeping workflow.
 
-## Open questions for the Admiral
+## Decisions (Kenne, 2026-12-14, on #690)
 
-1. Should lane 1 re-scans run in production on its own (only moving answers **worse**), or post a list for approval first like `redecide_known_malicious.py`? The draft says automatic, because speed is the point and it can only make answers stricter.
-2. Is there budget to add a paid early-warning feed later (e.g. Socket's malware feed) if the free feeds lag? Not needed for the MVP.
+1. **Lane 1 re-scans start approval-first.** Each tick posts the list of packages it would re-scan for Kenne's approval, like `redecide_known_malicious.py --dry-run`. After about two weeks without surprises, they run on their own.
+2. **Per-tick cap: about 50 re-scans**, to stay well inside the GitHub quota and EC2 load. Raise later.
+3. **Re-scan now:** critical severity and anything on CISA KEV. Everything else waits for the daily pass.
+4. **Notifications:** watchers get an email (and their webhook) only when an answer gets worse. The admin digest is a short email to Kenne.
+5. **Badges and catalog:** a worse answer goes public right away. A better answer waits for a second scan to confirm it.
+6. **Dependency index:** add a per-repo dependency table and its migration, so matching an advisory to stored answers is a lookup.
+7. **Lane 3 (agent PRs from news):** not now; revisit in January.
+8. **Paid early-warning feed (Socket):** no spend now; revisit in January.
+
+Build order is now: lane 1 (dependency table → feed poll + match → approval list → re-scan + notify), then lane 2. Lane 3 waits for January.
