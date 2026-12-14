@@ -89,7 +89,7 @@ async def community_moves(apply: bool, batch: int = BATCH, session_factory=None,
                           cached_version=_cached_version, gone=_gone,
                           ) -> tuple[list[dict], list[dict]]:
     """(moves, unresolved). ``cached_version`` and ``gone`` are injectable for tests."""
-    from sqlalchemy import select, update
+    from sqlalchemy import func, select, update
     from sqlalchemy.orm import undefer
 
     from scripts.redecide_stricter_safe import uncertified_grade
@@ -126,7 +126,8 @@ async def community_moves(apply: bool, batch: int = BATCH, session_factory=None,
             moves.append({**row, "new_decision": new[0], "new_reason": new[1], "how": how})
             if not apply:
                 continue
-            values = {"decision": new[0], "decision_reason": new[1], "grade": grade}
+            values = {"decision": new[0], "decision_reason": new[1], "grade": grade,
+                      "answer_changed_at": func.now()}  # the sitemap's <lastmod>
             if version and snap is not None and not snap.get("package_version"):
                 values["page_snapshot"] = {**snap, "package_version": version}
             await writer.execute(

@@ -1416,6 +1416,7 @@ async def _capture_community_scan(
     launch corpus. Upsert one row per (surface, owner, repo) — latest scan wins,
     scan_count++. `surface` defaults to github so existing repo callers are
     unchanged; npm/pypi/mcp/openclaw claims publish under their real surface."""
+    from sqlalchemy import case, or_
     from sqlalchemy import func as safunc
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -1503,9 +1504,22 @@ async def _capture_community_scan(
             logger.warning("indexnow: prior answer lookup failed for %s", _full,
                            exc_info=True)
             _ix_on = False
-    stmt = pg_insert(CommunityScan).values(**values).on_conflict_do_update(
+    ins = pg_insert(CommunityScan).values(**values, answer_changed_at=safunc.now())
+    # The tool sitemap's <lastmod>: moves only when the answer, its reason or the score
+    # changes. A row from before t50 with the same answer keeps its previous scan time.
+    # (In ON CONFLICT ... SET, a CommunityScan column is the stored row's old value.)
+    _answer_changed = or_(
+        CommunityScan.trust_score.is_distinct_from(ins.excluded.trust_score),
+        CommunityScan.decision.is_distinct_from(ins.excluded.decision),
+        CommunityScan.decision_reason.is_distinct_from(ins.excluded.decision_reason),
+    )
+    stmt = ins.on_conflict_do_update(
         constraint="uq_community_scan_target",
         set_=dict(
+            answer_changed_at=case(
+                (_answer_changed, safunc.now()),
+                else_=safunc.coalesce(CommunityScan.answer_changed_at,
+                                      CommunityScan.last_scanned_at)),
             trust_score=values["trust_score"],
             grade=values["grade"],
             decision=values["decision"],

@@ -32,7 +32,13 @@ Past ``settings.tool_pages_sitemap_file_cap`` URLs it becomes a sitemap index ov
 file. A Do not connect page is listed only after a person confirmed its finding
 (``dnc_reviews``, owner rule 2026-11-11); it can still be indexed when found through a
 link. Browse links to the first ``settings.tool_pages_browse_links`` of them through
-``GET /api/v1/public/scan-catalog/tool-pages``.
+``GET /api/v1/public/scan-catalog/tool-pages``. A URL's ``<lastmod>`` is when its
+answer, reason or score last changed (``community_scans.answer_changed_at``), so a
+re-scan with the same answer doesn't move it.
+
+Every page ends with up to ``SIMILAR_LINKS`` "Similar tools": listed pages only, the
+same surface group (and MCP servers with MCP servers) first, nearest in rank, picked
+from the cached build (``SimilarIndex``) so the links are stable and cost no query.
 """
 from __future__ import annotations
 
@@ -682,6 +688,98 @@ class IndexedPage:
     surface: str
     decision: str
     scanned_at: datetime
+    # The sitemap's <lastmod>: when the answer, reason or score last changed
+    # (``community_scans.answer_changed_at``), never later than ``scanned_at``. None:
+    # read ``scanned_at``.
+    lastmod: datetime | None = None
+    # "mcp" for an MCP server (an endpoint, or a repo or package the scan read as one),
+    # else "": the Similar tools section prefers the same kind within a surface group.
+    kind: str = ""
+
+
+def _lastmod(changed: datetime | None, scanned: datetime) -> datetime:
+    """``answer_changed_at`` capped at the scan date; the scan date when it is NULL."""
+    changed = _aware(changed)
+    if changed is None or changed > scanned:
+        return scanned
+    return changed
+
+
+# --- similar tools ---------------------------------------------------------------------
+
+SIMILAR_LINKS = 5
+
+
+def similar_group(surface: str) -> str:
+    """The surface group a page's similar tools come from first: repos and skills
+    together, each package registry on its own, MCP servers together."""
+    s = (surface or "").lower()
+    return "repo" if s in ("github", "openclaw") else s
+
+
+class SimilarIndex:
+    """Built once per index build: the listed pages' positions (their rank: priority
+    pages, then adoption) per surface group and per (group, kind), so a page's picks are
+    a few bisects and steps, never a query or a scan of the whole list."""
+
+    def __init__(self, pages: list[IndexedPage]) -> None:
+        self.pages = pages
+        self.rank: dict[str, int] = {}
+        self.by_group: dict[str, list[int]] = {}
+        self.by_kind: dict[tuple[str, str], list[int]] = {}
+        for i, p in enumerate(pages):
+            self.rank.setdefault(p.path.lower(), i)
+            g = similar_group(p.surface)
+            self.by_group.setdefault(g, []).append(i)
+            self.by_kind.setdefault((g, p.kind), []).append(i)
+        self.everyone = list(range(len(pages)))
+
+    def pick(self, path: str, surface: str, kind: str = "", *,
+             exclude: tuple[str, ...] = (), n: int = SIMILAR_LINKS) -> list[IndexedPage]:
+        """Up to ``n`` listed pages like this one, nearest in rank: the same group and
+        kind first, then the same group, then any listed page. Never ``path`` itself or
+        a path in ``exclude``. A page not in the list gets a rank seeded by its path, so
+        its picks are stable too."""
+        if not self.pages or n <= 0:
+            return []
+        import zlib
+
+        key = path.lower()
+        skip = {key, *(e.lower() for e in exclude if e)}
+        rank = self.rank.get(key)
+        if rank is None:
+            rank = zlib.crc32(key.encode("utf-8")) % len(self.pages)
+        g = similar_group(surface)
+        out: list[int] = []
+        taken: set[int] = set()
+        for pool in (self.by_kind.get((g, kind)) or [], self.by_group.get(g) or [],
+                     self.everyone):
+            for i in _nearest(pool, rank):
+                if len(out) >= n:
+                    break
+                if i in taken or self.pages[i].path.lower() in skip:
+                    continue
+                taken.add(i)
+                out.append(i)
+            if len(out) >= n:
+                break
+        return [self.pages[i] for i in out]
+
+
+def _nearest(pool: list[int], rank: int):
+    """``pool`` (ascending ranks) walked outward from ``rank``, nearest first; on a tie
+    the better-ranked (more adopted) page first."""
+    import bisect
+
+    hi = bisect.bisect_left(pool, rank)
+    lo = hi - 1
+    while lo >= 0 or hi < len(pool):
+        if hi >= len(pool) or (lo >= 0 and rank - pool[lo] <= pool[hi] - rank):
+            yield pool[lo]
+            lo -= 1
+        else:
+            yield pool[hi]
+            hi += 1
 
 
 async def _confirmed_dnc(db: AsyncSession, keys: list[str]) -> dict[str, str | None]:
@@ -719,6 +817,10 @@ class IndexBuild:
     built_at: datetime
     seconds: float
     expires: float  # time.monotonic() deadline; past it the list is served stale
+    similar: SimilarIndex = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.similar = SimilarIndex(self.pages)
 
 
 _index_lock: tuple[Any, asyncio.Lock] | None = None
@@ -938,9 +1040,14 @@ async def _indexed_pages(db: AsyncSession, limit: int | None = None, *,
                 k = coord.page_key
                 if k not in confirmed or (confirmed[k] or "") != (page.answer.reason or ""):
                     continue
+            scanned = _aware(page.scanned_at) or min_scanned_at()
+            is_mcp = coord.surface == "mcp" or bool((page.snapshot or {}).get("is_mcp_server"))
             out.append(IndexedPage(page.coord.path, page.coord.short, page.coord.surface,
                                    page.answer.decision if page.answer else "",
-                                   _aware(page.scanned_at) or min_scanned_at()))
+                                   scanned,
+                                   lastmod=_lastmod(getattr(row, "answer_changed_at", None),
+                                                    scanned),
+                                   kind="mcp" if is_mcp else ""))
     return out[:size]
 
 
@@ -985,6 +1092,9 @@ _EXTRA_STYLE = """
   .maint { margin-top:28px; padding:14px 16px; border:1px solid var(--line); border-radius:12px;
            background:var(--surface); font-size:14px; color:var(--muted); }
   .maint a { font-weight:600; }
+  .similar .safe { color:#22c55e; }
+  .similar .review { color:#f59e0b; }
+  .similar .do_not_connect { color:#ef4444; }
 """
 
 
@@ -1492,16 +1602,34 @@ def _sibling_html(page: ToolPage) -> str:
             f"trust score {sib.score}/100</a></p>")
 
 
-def _related_html(page: ToolPage, related: list[IndexedPage]) -> str:
-    links = [r for r in related if r.path != page.coord.path][:6]
+def similar_for(page: ToolPage, index: SimilarIndex) -> list[IndexedPage]:
+    """The Similar tools links for ``page``: listed pages only, never the page itself or
+    its repo/skill twin."""
+    sib = page.sibling.coord.path if page.sibling is not None else ""
+    kind = "mcp" if (page.coord.surface == "mcp"
+                     or (page.snapshot or {}).get("is_mcp_server")) else ""
+    return index.pick(page.coord.path, page.coord.surface, kind,
+                      exclude=(sib, page.skill_link))
+
+
+def _similar_html(page: ToolPage, similar: list[IndexedPage]) -> str:
+    """Plain links to listed pages like this one, each with its answer phrase."""
+    from src.trust_tiers import verdict_phrase
+
+    own = page.coord.path.lower()
+    links = [r for r in similar if r.path.lower() != own][:SIMILAR_LINKS]
     if not links:
         return ""
-    lis = "".join(f'<li><a href="{_esc(r.path)}">Is {_esc(r.name)} safe?</a></li>' for r in links)
-    return (f"<h2>Other checked tools</h2>\n<ul>{lis}</ul>\n"
+    lis = []
+    for r in links:
+        phrase = (f' · <span class="{_esc(r.decision)}">{_esc(verdict_phrase(r.decision))}'
+                  "</span>") if r.decision else ""
+        lis.append(f'<li><a href="{_esc(r.path)}">{_esc(r.name)}</a>{phrase}</li>')
+    return (f'<h2>Similar tools</h2>\n<ul class="similar">{"".join(lis)}</ul>\n'
             '<p><a href="/browse">Browse every checked tool</a></p>')
 
 
-def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str:
+def render_page(page: ToolPage, similar: list[IndexedPage] | None = None) -> str:
     from src.api.docs_content_router import _STYLE
 
     c = page.coord
@@ -1579,7 +1707,7 @@ def render_page(page: ToolPage, related: list[IndexedPage] | None = None) -> str
         f'<div class="maint">Maintainer? <a href="{_esc(claim)}" rel="nofollow">Request a '
         're-check</a>: claim this tool to re-check it, get alerts when its answer changes, '
         'and respond to a finding. <a href="/docs/check-guide">Reading your result</a>.</div>')
-    parts.append(_related_html(page, related or []))
+    parts.append(_similar_html(page, similar or []))
 
     robots = "" if page.indexable else '<meta name="robots" content="noindex">'
     nodes = [
@@ -1670,12 +1798,13 @@ async def _respond(db: AsyncSession, coord: Coord | None, path: str,
         return HTMLResponse(render_not_found(path), status_code=404,
                             headers={"X-Robots-Tag": "noindex",
                                      "Cache-Control": "public, max-age=300"})
-    related = await indexed_pages(db) if page.indexable else []
+    # Any page links its similar tools, always pages the sitemap lists (cached build).
+    similar = similar_for(page, (await index_build(db)).similar)
     headers = {"Cache-Control": "public, max-age=600"}
     if not page.indexable:
         headers["X-Robots-Tag"] = "noindex"
         headers["X-Tool-Page-Gate"] = ",".join(page.gate_failures)
-    return HTMLResponse(render_page(page, related), headers=headers)
+    return HTMLResponse(render_page(page, similar), headers=headers)
 
 
 # --- routes ----------------------------------------------------------------------------
@@ -1752,7 +1881,7 @@ _XML_HEADERS = {"Cache-Control": "public, max-age=3600"}
 def _urlset(pages: list[IndexedPage]) -> Response:
     urls = "".join(
         f"  <url><loc>{html.escape(SITE + p.path)}</loc>"
-        f"<lastmod>{p.scanned_at.date().isoformat()}</lastmod></url>\n"
+        f"<lastmod>{(p.lastmod or p.scanned_at).date().isoformat()}</lastmod></url>\n"
         for p in pages
     )
     body = ('<?xml version="1.0" encoding="UTF-8"?>\n'

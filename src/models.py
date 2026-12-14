@@ -2929,6 +2929,12 @@ class CommunityScan(Base):
     page_snapshot = deferred(Column(JSONB(none_as_null=True), nullable=True))
     first_scanned_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_scanned_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # When the page's answer last changed: set on a new row and whenever a scan or a
+    # re-decide writes a different trust score, decision or decision reason; a re-scan
+    # with the same answer leaves it alone. The tool sitemap's <lastmod>
+    # (src/api/tool_pages_router.py). Null on rows not re-scanned since t51: read
+    # last_scanned_at instead.
+    answer_changed_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         # surface in the key so a github repo and an openclaw skill sharing
