@@ -382,6 +382,7 @@ async def test_claim_repo_works_after_a_proper_connect(client, db, env, monkeypa
         RepoClaim.entity_id == me.id, RepoClaim.full_name == "acme/secret-sauce",
     ))).scalar_one()
     assert claim.status == "verified" and claim.is_private is True
+    assert claim.proof_method == "app"
 
 
 @pytest.mark.asyncio

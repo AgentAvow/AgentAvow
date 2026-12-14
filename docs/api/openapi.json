@@ -23883,7 +23883,7 @@
     },
     "/api/v1/account/private-report/{owner}/{repo}": {
       "get": {
-        "description": "Return the caller's stored private-repo scan report (from the scheduled\nGitHub App scan). Backs the frontend \"View report\" for a connected private\nrepo — re-renders from the stored ``result_json`` without re-scanning.\n\nOwner-scoped: only the account that owns the scan can read it. 404 if there\nis no stored report for this owner/repo under the caller's account.",
+        "description": "Return the caller's stored private-repo scan report (from the scheduled\nGitHub App scan). Backs the frontend \"View report\" for a connected private\nrepo — re-renders from the stored ``result_json`` without re-scanning.\n\nOwner-scoped: only the account that owns the scan can read it. 404 if there\nis no stored report for this owner/repo under the caller's account, or when the\ncaller's claim on it is not verified.",
         "operationId": "private_report_api_v1_account_private_report__owner___repo__get",
         "parameters": [
           {
@@ -23954,7 +23954,7 @@
     },
     "/api/v1/account/private-report/{owner}/{repo}/publish": {
       "post": {
-        "description": "Owner opt-in: publish a connected private repo's stored grade to the public\ncatalog + search. Unlike a one-time token check (which keeps nothing and re-scans\nwith a token), this publishes the ALREADY-STORED App scan result — no token\nneeded. Makes the repo's grade + name public; the owner's explicit choice.",
+        "description": "Owner opt-in: publish a connected private repo's stored grade to the public\ncatalog + search. Unlike a one-time token check (which keeps nothing and re-scans\nwith a token), this publishes the ALREADY-STORED App scan result — no token\nneeded. Makes the repo's grade + name public; the owner's explicit choice.\nNeeds a verified claim on the repo.",
         "operationId": "publish_private_report_api_v1_account_private_report__owner___repo__publish_post",
         "parameters": [
           {

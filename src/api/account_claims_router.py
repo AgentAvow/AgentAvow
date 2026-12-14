@@ -507,7 +507,13 @@ async def list_claims(
         ).where(PrivateScanResult.entity_id == entity.id)
     )).all()
     private_summary: dict[str, dict] = {}
+    # A stored private result shows only beside a VERIFIED claim: a claim set back
+    # to pending (e.g. an App connection that has to reconnect) hides it until the
+    # owner proves access again.
+    verified_names = {c.full_name for c in claims if c.status == "verified"}
     for fn, pub, grade, score, crit, high in priv_rows:
+        if fn not in verified_names:
+            continue
         meta[fn] = {"scanned": True, "published": bool(pub), "grade": grade, "score": score}
         private_summary[fn] = summary_from_score(score, crit, high)
 
@@ -900,7 +906,10 @@ async def private_report(
     repo — re-renders from the stored ``result_json`` without re-scanning.
 
     Owner-scoped: only the account that owns the scan can read it. 404 if there
-    is no stored report for this owner/repo under the caller's account."""
+    is no stored report for this owner/repo under the caller's account, or when the
+    caller's claim on it is not verified."""
+    if not await _user_owns_repo(db, entity.id, f"{owner}/{repo}"):
+        raise HTTPException(status_code=404, detail="No private report for this repo")
     row = (
         await db.execute(
             select(PrivateScanResult).where(
@@ -935,7 +944,10 @@ async def publish_private_report(
     """Owner opt-in: publish a connected private repo's stored grade to the public
     catalog + search. Unlike a one-time token check (which keeps nothing and re-scans
     with a token), this publishes the ALREADY-STORED App scan result — no token
-    needed. Makes the repo's grade + name public; the owner's explicit choice."""
+    needed. Makes the repo's grade + name public; the owner's explicit choice.
+    Needs a verified claim on the repo."""
+    if not await _user_owns_repo(db, entity.id, f"{owner}/{repo}"):
+        raise HTTPException(status_code=404, detail="No private report to publish")
     row = (
         await db.execute(
             select(PrivateScanResult).where(
