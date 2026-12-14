@@ -2906,6 +2906,35 @@ class ScanHistory(Base):
     )
 
 
+class ScanDependency(Base):
+    """One dependency (name@version) a stored scan's lockfiles pin, so a new advisory
+    can be matched to the answers it may change with an index lookup instead of a
+    re-scan of everything (vulnerability watch, #689; Kenne's decision 6 on #690).
+
+    Replaced wholesale each time ``_capture_community_scan`` stores a scan of
+    ``full_name``: the latest scan's dependency set is the truth. Dev-only deps are
+    kept (flagged ``dev``) so a known-exploited dev-toolchain CVE can be matched too.
+    """
+
+    __tablename__ = "scan_dependencies"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    full_name = Column(String(512), nullable=False)  # CommunityScan.full_name
+    surface = Column(String(16), nullable=False)
+    ecosystem = Column(String(32), nullable=False)  # OSV ecosystem id: npm, PyPI, …
+    name = Column(String(255), nullable=False)
+    version = Column(String(128), nullable=False)
+    dev = Column(Boolean, default=False, server_default="false", nullable=False)
+    recorded_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("full_name", "ecosystem", "name", "version",
+                         name="uq_scan_dependency"),
+        Index("ix_scan_dependencies_package", "ecosystem", "name"),
+        Index("ix_scan_dependencies_full_name", "full_name"),
+    )
+
+
 class PrivateScanResult(Base):
     """The stored result of a scheduled PRIVATE-repo scan run via a connected
     GitHub App installation. Owner-scoped and NEVER surfaced in the public catalog

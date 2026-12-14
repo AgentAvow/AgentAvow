@@ -92,6 +92,9 @@ class SupplyChainResult:
     # Dev-only deps with an advisory on CISA's Known Exploited Vulnerabilities list
     # (ADR 0011): shown, never graded. Scanner-Finding dicts, severity "info".
     dev_toolchain_kev: list[dict] = field(default_factory=list)
+    # Every parsed dep, prod and dev, as "eco|name|version|dev" (capped): the
+    # vulnerability watch's index (#689). Not graded.
+    dependencies: list[str] = field(default_factory=list)
     error: str | None = None
 
     @property
@@ -387,6 +390,23 @@ def summarize_osv(
                 "reachability": "direct" if getattr(dep, "direct", True) else "transitive",
             })
     return findings, counts, malicious
+
+
+# Cap on the per-scan dependency index, so a giant monorepo lockfile can't bloat a row.
+MAX_INDEXED_DEPS = 2000
+
+
+def dependency_keys(deps: list[Dep]) -> list[str]:
+    """``eco|name|version|dev`` per unique dep, sorted, capped at ``MAX_INDEXED_DEPS``.
+    A dep listed as both prod and dev reads prod."""
+    best: dict[tuple[str, str, str], bool] = {}
+    for d in deps:
+        if not (d.ecosystem and d.name and d.version):
+            continue
+        k = (d.ecosystem, d.name, d.version)
+        best[k] = best.get(k, True) and bool(d.dev)
+    return [f"{e}|{n}|{v}|{int(dev)}" for (e, n, v), dev in sorted(best.items())
+            ][:MAX_INDEXED_DEPS]
 
 
 def _cve_ids(detail: dict) -> set[str]:
@@ -769,6 +789,7 @@ async def analyze_supply_chain(
     # published: what only they pull in is graded like a dev dependency.
     all_deps = parse_all(lockfiles, private_importers)
     deps = [d for d in all_deps if not d.dev]
+    result.dependencies = dependency_keys(all_deps)
     result.deps_total = len(deps)
     result.deps_dev_excluded = len(all_deps) - len(deps)
     result.ecosystems = sorted({d.ecosystem for d in deps})
