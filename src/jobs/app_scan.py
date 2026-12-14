@@ -241,6 +241,7 @@ async def _ensure_verified_claim(
         if claim.status != "verified":
             claim.status = "verified"
             claim.verified_at = safunc.now()
+            claim.proof_method = "app"
             changed = True
         if is_private is not None and bool(claim.is_private) != bool(is_private):
             claim.is_private = bool(is_private)
@@ -256,6 +257,7 @@ async def _ensure_verified_claim(
             repo=repo,
             full_name=full_name,
             status="verified",
+            proof_method="app",
             verify_code=secrets.token_hex(8),  # NOT NULL — unused for App-proof claims
             is_private=bool(is_private) if is_private is not None else False,
             verified_at=safunc.now(),

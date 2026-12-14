@@ -256,6 +256,12 @@ class Settings(BaseSettings):
     # Public "slug" of the App (the github.com/apps/<slug> name) — used to build
     # the per-owner install URL for opt-in private-repo scanning.
     github_app_slug: str | None = None
+    # The App's OAuth client id + secret (App settings -> "Client ID" / "Generate a
+    # new client secret"; NOT the separate GitHub OAuth app above). Connecting an
+    # installation exchanges the code GitHub sends after install for a short-lived
+    # user token, used once to check the installer can access that installation.
+    github_app_client_id: str | None = None
+    github_app_client_secret: str | None = None
 
     # Route bulk repo file-content fetches through raw.githubusercontent.com,
     # which is UNMETERED (does not consume the GitHub API rate-limit budget) —

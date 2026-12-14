@@ -581,6 +581,12 @@ async def test_private_report_returns_owner_json_and_404s_for_others(
         prev_score=70,
         source="app",
     ))
+    # The report shows only beside a verified claim.
+    db.add(RepoClaim(
+        id=uuid.uuid4(), entity_id=ent_a.id, owner="me", repo="secret",
+        full_name="me/secret", status="verified", verify_code="rpt",
+        proof_method="app", is_private=True, verified_at=func.now(),
+    ))
     await db.flush()
 
     # Owner A can read their stored report.
