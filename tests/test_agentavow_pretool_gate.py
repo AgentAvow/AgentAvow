@@ -39,6 +39,8 @@ def gate(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     # No real config files: the test supplies the server config directly.
     monkeypatch.setattr(mod, "_server_config", lambda name: None)
+    monkeypatch.setattr(mod, "_configured_server_names", lambda: set())
+    monkeypatch.setattr(mod, "_more_config_server_names", lambda cwd=None: set())
     return mod
 
 
