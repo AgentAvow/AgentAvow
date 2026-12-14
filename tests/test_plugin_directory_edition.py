@@ -35,6 +35,9 @@ BANNED_CREDENTIAL = [
     r"environment variable", r"\benv\s+var", r"\$(?!ARGUMENTS\b)[A-Z_]{3,}", r"api[\s_-]?key",
     r"Authorization", r"bearer", r"\.env\b", r"\bsecrets?\b", r"AGENTAVOW_",
     r"sign\s+in\s+(with|using)", r"log\s*in\s+with", r"credential", r"planted",
+    # Plain words the directory reads as credential handling, even in a skip list.
+    r"\bkeys?\b", r"\bpasswords?\b", r"\bsign[\s-]?ins?\b", r"\blog[\s-]?ins?\b",
+    r"\bauth(entic\w*|oriz\w*)?\b", r"\bcredentials?\b", r"\bprivate[\s_-]?keys?\b",
 ]
 CLOSING = ("This directory edition checks a server, package or repo when you ask, or when "
            "you ask Claude to add one. Automatic checks before every install need the full "
