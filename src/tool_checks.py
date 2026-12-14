@@ -39,7 +39,8 @@ lives 48 hours in Redis only, so nothing stored can be traced back to an IP and 
 cannot be joined. A week's figure is a sum of daily distincts. The plugin's install ID
 is never read here: it is used only to count active installs (plugin README, Legal
 section 5). A nightly job (``src/jobs/tool_check_daily``) copies each finished day into
-Postgres (``tool_check_daily``). No route reads any of this yet.
+Postgres (``tool_check_daily``, kept 13 months, distinct callers under 5 stored as
+NULL). No route reads any of this yet.
 
 Best effort throughout: counting never fails, and costs at most two Redis round trips
 per check (the set above, then one pipeline for the per-client set and the HLL).

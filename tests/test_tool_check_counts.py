@@ -275,9 +275,10 @@ async def test_copy_job_is_idempotent_per_day(db, fake_redis):
                                           today=date(2026, 12, 14))
 
     out = await run_tool_check_daily(db, today=date(2026, 12, 14))
-    assert out == {"2026-12-13": 2, "2026-12-12": 0}
-    want = [(DAY, "plugin", "npm", "npm", "left-pad", "/check/pkg/npm/left-pad", 2, 2),
-            (DAY, "web", "github", "acme", "tool", "/check/acme/tool", 1, 1)]
+    assert out == {"2026-12-13": 2, "2026-12-12": 0, "pruned": 0}
+    # checks as-is; distinct callers under 5 stored as NULL
+    want = [(DAY, "plugin", "npm", "npm", "left-pad", "/check/pkg/npm/left-pad", 2, None),
+            (DAY, "web", "github", "acme", "tool", "/check/acme/tool", 1, None)]
     assert await _rows(db) == want
 
     # a second run writes the same rows, not new ones
@@ -299,8 +300,48 @@ async def test_copy_job_writes_nothing_when_redis_is_unreadable(db, monkeypatch)
         return None
     monkeypatch.setattr(tool_checks, "day_client_counts", unreadable)
     out = await job.run_tool_check_daily(db, today=date(2026, 12, 14))
-    assert out == {"2026-12-13": None, "2026-12-12": None}
+    assert out == {"2026-12-13": None, "2026-12-12": None, "pruned": 0}
     assert await _rows(db) == []
+
+
+@pytest.mark.asyncio
+async def test_small_distinct_counts_are_stored_as_null(db, fake_redis):
+    from src.jobs.tool_check_daily import run_tool_check_daily
+
+    for i in range(5):  # five machines: kept
+        await tool_checks.record_client_check("/check/a/five", "plugin", f"203.0.113.{i}",
+                                              PLUGIN_UA, today=DAY)
+    for i in range(4):  # four machines, six checks: checks kept, distincts NULL
+        await tool_checks.record_client_check("/check/a/four", "plugin", f"203.0.113.{i}",
+                                              PLUGIN_UA, today=DAY)
+    await tool_checks.record_client_check("/check/a/four", "plugin", "203.0.113.0",
+                                          PLUGIN_UA, today=DAY)
+    await tool_checks.record_client_check("/check/a/four", "plugin", "203.0.113.1",
+                                          PLUGIN_UA, today=DAY)
+    await run_tool_check_daily(db, today=date(2026, 12, 14))
+    got = {r[5]: (r[6], r[7]) for r in await _rows(db)}
+    assert got == {"/check/a/five": (5, 5), "/check/a/four": (6, None)}
+
+
+def test_retention_cutoff_is_13_months():
+    from src.jobs.tool_check_daily import retention_cutoff
+    assert retention_cutoff(date(2026, 12, 14)) == date(2025, 11, 14)
+    assert retention_cutoff(date(2027, 1, 31)) == date(2025, 12, 31)
+    assert retention_cutoff(date(2027, 3, 31)) == date(2026, 2, 28)
+
+
+@pytest.mark.asyncio
+async def test_copy_job_deletes_rows_older_than_13_months(db, fake_redis):
+    from src.jobs.tool_check_daily import run_tool_check_daily
+    from src.models import ToolCheckDaily
+
+    for d in (date(2025, 11, 13), date(2025, 11, 14), date(2026, 6, 1)):
+        db.add(ToolCheckDaily(day=d, page_key="/check/a/b", client="web", surface="github",
+                              owner="a", repo="b", checks=9, approx_uniques=None))
+    await db.flush()
+    out = await run_tool_check_daily(db, today=date(2026, 12, 14))
+    assert out["pruned"] == 1
+    assert sorted(r[0] for r in await _rows(db)) == [date(2025, 11, 14), date(2026, 6, 1)]
 
 
 # --- migration t47 ---------------------------------------------------------------------

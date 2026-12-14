@@ -6,7 +6,8 @@ callers 3 days, and Redis may evict them). This job writes each finished UTC day
 loop and copies yesterday and the day before (a missed night is caught up on the next
 run). Idempotent: rows are upserted on (day, client, page_key), and a re-run keeps the
 larger of the stored and the read value, so a later read of a key Redis has since
-evicted never lowers a stored count.
+evicted never lowers a stored count. Each run also deletes rows older than 13 months
+(Legal section 5), and a distinct-caller estimate under 5 is stored as NULL.
 
 Counts only. Nothing here reads or writes an IP, a User-Agent, an install ID, a session
 or an account; no public route reads the table.
@@ -24,6 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 DAYS_BACK = 2
+MIN_UNIQUES = 5  # distinct-caller estimates below this are stored as NULL
+KEEP_MONTHS = 13  # Legal section 5: daily totals per tool kept up to 13 months
 _MAX_OWNER = 255
 _MAX_REPO = 1024
 
@@ -69,11 +72,14 @@ async def copy_day(db: AsyncSession, day: date) -> int | None:
             surface, owner, repo = coords
             if len(surface) > 16 or len(owner) > _MAX_OWNER or len(repo) > _MAX_REPO:
                 continue
+            # An estimate can't exceed the checks it came from. Under MIN_UNIQUES it is
+            # stored as NULL: "2 machines checked this tool on this day", joined with
+            # watches or claims, can point to one person.
+            approx = min(int(uniques), int(checks))
             rows.append({"day": day, "page_key": page_key, "client": client,
                          "surface": surface, "owner": owner, "repo": repo,
                          "checks": int(checks),
-                         # an estimate can't exceed the checks it came from
-                         "approx_uniques": min(int(uniques), int(checks))})
+                         "approx_uniques": approx if approx >= MIN_UNIQUES else None})
     for i in range(0, len(rows), 500):
         stmt = insert(ToolCheckDaily).values(rows[i:i + 500])
         stmt = stmt.on_conflict_do_update(
@@ -89,15 +95,37 @@ async def copy_day(db: AsyncSession, day: date) -> int | None:
     return len(rows)
 
 
+def retention_cutoff(today: date, months: int = KEEP_MONTHS) -> date:
+    """The first day still kept: the same day of the month ``months`` months back
+    (clamped to that month's last day)."""
+    import calendar
+
+    y, m = divmod(today.year * 12 + today.month - 1 - months, 12)
+    m += 1
+    return date(y, m, min(today.day, calendar.monthrange(y, m)[1]))
+
+
+async def prune(db: AsyncSession, today: date) -> int:
+    """Delete rows older than KEEP_MONTHS. The number deleted."""
+    from sqlalchemy import delete
+
+    from src.models import ToolCheckDaily
+
+    res = await db.execute(
+        delete(ToolCheckDaily).where(ToolCheckDaily.day < retention_cutoff(today)))
+    return int(res.rowcount or 0)
+
+
 async def run_tool_check_daily(db: AsyncSession, today: date | None = None,
                                days_back: int = DAYS_BACK) -> dict[str, int | None]:
     """Copy the last ``days_back`` finished days (never today, which is still
-    counting). {day: rows written, or None if Redis was unreadable}. The caller
-    commits."""
+    counting), then delete rows past the retention. {day: rows written, or None if
+    Redis was unreadable; "pruned": rows deleted}. The caller commits."""
     today = today or datetime.now(timezone.utc).date()
     out: dict[str, int | None] = {}
     for i in range(1, days_back + 1):
         day = today - timedelta(days=i)
         out[day.isoformat()] = await copy_day(db, day)
+    out["pruned"] = await prune(db, today)
     logger.info("tool check daily copy: %s", out)
     return out

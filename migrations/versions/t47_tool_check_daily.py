@@ -3,8 +3,8 @@
 The per-tool check counts live in Redis for 14 days and can be evicted. A nightly job
 (src/jobs/tool_check_daily.py) copies each finished day here: one row per day, app
 (plugin, connector, chatgpt, web, cli_api, other) and tool page, with the check count
-and an approximate count of distinct callers. Counts only; no IP, User-Agent, install
-ID, session or account. No end date. No public route reads it.
+and an approximate count of distinct callers (NULL under 5). Counts only; no IP,
+User-Agent, install ID, session or account. Kept 13 months. No public route reads it.
 
 Additive: a new table, nothing existing is touched.
 
@@ -35,7 +35,7 @@ def upgrade() -> None:
         sa.Column("owner", sa.String(255), nullable=False),
         sa.Column("repo", sa.String(1024), nullable=False),
         sa.Column("checks", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("approx_uniques", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("approx_uniques", sa.Integer(), nullable=True),
         sa.Column("updated_at", sa.DateTime(timezone=True),
                   server_default=sa.func.now(), nullable=False),
         sa.UniqueConstraint("day", "client", "page_key",
