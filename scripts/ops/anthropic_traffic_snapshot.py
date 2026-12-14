@@ -24,11 +24,13 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import os
 import secrets
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -40,6 +42,10 @@ SEEN_PATH = os.path.join(DATA, "anthropic-traffic-seen.json")
 CHECKED_PATH = os.path.join(DATA, "anthropic-traffic-checked.json")
 # {hash: first day the hook checked something on it}, kept 45 days (from 2026-11-12).
 FIRST_CHECKED_PATH = os.path.join(DATA, "anthropic-traffic-first-checked.json")
+# {hash: first day ANY plugin signal came from it}, kept 45 days (from 2026-12-10): a hook
+# check (as first_checked), the plugin's own connector (POST /mcp?via=plugin) or the
+# once-a-day active request (agentavow-active/). Seeded from first_checked on first run.
+FIRST_PLUGIN_PATH = os.path.join(DATA, "anthropic-traffic-first-plugin.json")
 # {hash: last day it connected from Anthropic's cloud (a remote* entrypoint)}, 30 days.
 CLOUD_PATH = os.path.join(DATA, "anthropic-traffic-cloud.json")
 # {hash: last day the plugin checked something on it from Codex}, 7 days (from 2026-11-18).
@@ -129,6 +135,19 @@ COLUMNS = [
     # the same day they are left OUT of the Claude Code hook/checked columns above
     # (hook_*, preinstall_*, checked_machines*), which before 0.1.44 had no Codex traffic.
     "codex_plugin_machines", "codex_plugin_reqs", "codex_checked_machines_7d",
+    # Added 2026-12-10. The d1 and d7w cohorts split by whether any plugin signal came
+    # from that address (anthropic-traffic-first-plugin.json: a hook check, the plugin's
+    # connector POST /mcp?via=plugin, or the daily active request) on or before the day
+    # it was first seen: _plugin = one did, _connector = none did (no plugin signal seen
+    # from that address by its first day). Each pair sums to d1_cohort/d1_returned and
+    # d7w_cohort/d7w_returned. Empty on earlier days.
+    "d1_cohort_plugin", "d1_returned_plugin", "d1_cohort_connector", "d1_returned_connector",
+    "d7w_cohort_plugin", "d7w_returned_plugin", "d7w_cohort_connector",
+    "d7w_returned_connector",
+    # Added 2026-12-11. Grok Build and Gemini CLI (their own surfaces since #651), so
+    # calls_* per surface add up to calls_total again. Empty on earlier days.
+    "calls_grok", "callers_grok", "calls_gemini", "callers_gemini",
+    "checks_grok", "checks_gemini",
 ]
 
 # The hooks that tag a Codex request with "; codex" in their User-Agent comment.
@@ -215,8 +234,8 @@ day = sys.argv[1]
 async def main():
     r = get_redis()
     out = {}
-    for s in ("claude", "claude-code", "chatgpt", "cursor", "vscode", "codex", "other",
-              "total"):
+    for s in ("claude", "claude-code", "chatgpt", "cursor", "vscode", "codex", "grok",
+              "gemini", "other", "total"):
         # The aggregate keys carry no surface segment (mcp_streamable._bump_s bumps
         # "calls:total" and "calls:total:<surface>"), so "total" reads the bare key.
         sfx = "" if s == "total" else f"{s}:"
@@ -282,14 +301,62 @@ def _redis_counts(day: str) -> dict:
         return {}
 
 
+def _write_atomic(path: str, text: str, mode: int = 0o644) -> None:
+    """Write ``text`` to ``path`` through a temp file in the same directory and
+    os.replace, so a crash or a full disk mid-write leaves the old file, never a
+    truncated one (a truncated state file would read as empty and reset the rolling
+    sets). The temp file is created with ``mode`` from the start."""
+    directory = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".",
+                               suffix=".tmp")
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _write_json(path: str, data: dict) -> None:
+    _write_atomic(path, json.dumps(data))
+
+
 def _salt() -> str:
     os.makedirs(DATA, exist_ok=True)
     if not os.path.exists(SALT_PATH):
-        with open(SALT_PATH, "w") as fh:
-            fh.write(secrets.token_hex(32))
+        # Written in full to a 0600 temp file, then hard-linked into place: the link
+        # fails if the salt already exists (two runs at once: the loser reads the
+        # winner's), and a reader never sees a partial or empty salt.
+        fd, tmp = tempfile.mkstemp(dir=DATA, prefix=".anthropic-traffic-salt.",
+                                   suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(secrets.token_hex(32))
+                fh.flush()
+                os.fsync(fh.fileno())
+            try:
+                os.link(tmp, SALT_PATH)
+            except FileExistsError:
+                pass
+        finally:
+            os.unlink(tmp)
+    # A salt made before this check could be group- or world-readable: tighten it.
+    if os.stat(SALT_PATH).st_mode & 0o077:
         os.chmod(SALT_PATH, 0o600)
     with open(SALT_PATH) as fh:
-        return fh.read().strip()
+        salt = fh.read().strip()
+    if not salt:
+        # An empty salt would make the stored machine hashes plain hashes of IPs.
+        raise SystemExit(f"{SALT_PATH} is empty; refusing to hash without a salt")
+    return salt
 
 
 def _owner_ips() -> set[str]:
@@ -338,6 +405,36 @@ def _reach_fields(seen: dict[str, list[str]], checked_last: dict[str, str],
                 1 for h in cohort if h in today or seen[h][0] < seen[h][1] <= day)
     fields["returning_machines"] = sum(
         1 for h in today - owner if h in seen and seen[h][0] < day)
+    return fields
+
+
+def _cohort_split_fields(seen: dict[str, list[str]], first_plugin: dict[str, str],
+                         today: set[str], day: str, owner: set[str]) -> dict:
+    """The d1 and d7w cohorts of _reach_fields, split by plugin vs connector only.
+
+    A cohort machine counts as a plugin machine when any plugin signal came from that
+    address on or before the day it was first seen (``first_plugin[h] <= first``): a hook
+    check, the plugin's own connector (?via=plugin) or its daily active request. The last
+    two matter for a plugin user whose address changed and whose session-start check was
+    answered from the local cache, so no check was sent. Otherwise it is connector only.
+    Deciding on the first day, not on any later day, keeps
+    the split fair: a machine that comes back gets more chances to run the hook, so
+    "hook ever ran" would pull returning machines into the plugin group. Returned is the
+    same test as _reach_fields (d1: in ``today``; d7w: back on any later day through
+    ``day``), so each pair sums to the unsplit column."""
+    date = datetime.strptime(day, "%Y-%m-%d")
+    fields: dict = {}
+    for n, name in ((1, "d1"), (7, "d7w")):
+        first = (date - timedelta(days=n)).strftime("%Y-%m-%d")
+        cohort = {h for h, v in seen.items() if v[0] == first and h not in owner}
+        plugin = {h for h in cohort if first_plugin.get(h, "9999") <= first}
+        if n == 1:
+            back = cohort & today
+        else:
+            back = {h for h in cohort if h in today or seen[h][0] < seen[h][1] <= day}
+        for group, members in (("plugin", plugin), ("connector", cohort - plugin)):
+            fields[f"{name}_cohort_{group}"] = len(members)
+            fields[f"{name}_returned_{group}"] = len(members & back)
     return fields
 
 
@@ -415,6 +512,7 @@ def snapshot(day: str, since_hours: int) -> dict:
     pre_ips: set[str] = set()
     plugin_ips: set[str] = set()
     codex_ips: set[str] = set()
+    active_ips: set[str] = set()
     hook_versions: dict[str, int] = defaultdict(int)
     n = defaultdict(int)
     hours_seen: set[int] = set()
@@ -459,6 +557,8 @@ def snapshot(day: str, since_hours: int) -> dict:
             hook_versions[ua.split()[0].split("/", 1)[1]] += 1
             if is_owner:
                 n["owner_hook_reqs"] += 1
+        if ua.startswith("agentavow-active/"):
+            active_ips.add(ip)
         if ua.startswith("agentavow-gate/"):
             gate_ips.add(ip)
         if ua.startswith("agentavow-tool-gate/"):
@@ -524,22 +624,24 @@ def snapshot(day: str, since_hours: int) -> dict:
         first_checked[h] = min(first_checked.get(h, day), day)
     activation = _activation_fields(
         seen, checked_last, first_checked, set(cloud), today_h, checked_today_h, day, owner_h)
+    first_plugin = _rolling(_load_json(FIRST_PLUGIN_PATH), day, FIRST_CHECKED_WINDOW_DAYS)
+    for h, d in first_checked.items():  # seeds the file on its first run
+        first_plugin[h] = min(first_plugin.get(h, d), d)
+    for h in {machine(ip) for ip in plugin_ips | active_ips}:
+        first_plugin[h] = min(first_plugin.get(h, day), day)
+    activation.update(_cohort_split_fields(seen, first_plugin, today_h, day, owner_h))
     for g in ENTRYPOINT_GROUPS:
         activation[f"cc_machines_{g}"] = len(ep_ips[g] - owner)
         activation[f"checked_machines_{g}"] = len((ep_ips[g] & (hook_ips | pre_ips)) - owner)
     activation["cc_machines_plugin"] = len(plugin_ips - owner)
     activation["checked_machines_plugin"] = len((plugin_ips & (hook_ips | pre_ips)) - owner)
     os.makedirs(DATA, exist_ok=True)
-    with open(SEEN_PATH, "w") as fh:
-        json.dump(seen, fh)
-    with open(CHECKED_PATH, "w") as fh:
-        json.dump(checked_last, fh)
-    with open(CLOUD_PATH, "w") as fh:
-        json.dump(cloud, fh)
-    with open(FIRST_CHECKED_PATH, "w") as fh:
-        json.dump(first_checked, fh)
-    with open(CODEX_CHECKED_PATH, "w") as fh:
-        json.dump(codex_last, fh)
+    _write_json(SEEN_PATH, seen)
+    _write_json(CHECKED_PATH, checked_last)
+    _write_json(CLOUD_PATH, cloud)
+    _write_json(FIRST_CHECKED_PATH, first_checked)
+    _write_json(CODEX_CHECKED_PATH, codex_last)
+    _write_json(FIRST_PLUGIN_PATH, first_plugin)
 
     row = {
         "day": day,
@@ -617,13 +719,12 @@ def write_row(row: dict, path: str = CSV_PATH) -> None:
             existing = [r for r in csv.DictReader(fh) if r.get("day") != row["day"]]
     existing.append(row)
     existing.sort(key=lambda r: r["day"])
-    tmp = path + ".tmp"
-    with open(tmp, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=COLUMNS, extrasaction="ignore")
-        w.writeheader()
-        for r in existing:
-            w.writerow({c: r.get(c, "") for c in COLUMNS})
-    os.replace(tmp, path)
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=COLUMNS, extrasaction="ignore")
+    w.writeheader()
+    for r in existing:
+        w.writerow({c: r.get(c, "") for c in COLUMNS})
+    _write_atomic(path, buf.getvalue())
 
 
 def main() -> int:

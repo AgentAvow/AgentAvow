@@ -1,7 +1,9 @@
 """Rate limiting using Redis sliding window counters.
 
 Supports per-IP and per-entity limits for reads, writes, and auth.
-Falls back to in-memory tracking if Redis is unavailable.
+Falls back to in-memory tracking if Redis is unavailable (fail open to a per-worker
+count, as before). Counters live on the security Redis (get_security_redis), which
+prod runs with noeviction so a full cache can't reset a limit.
 
 Tiered rate limiting (rate_limit_reads_tiered / rate_limit_writes_tiered)
 applies different limits based on entity type and trust score:
@@ -49,9 +51,9 @@ class RedisRateLimiter:
     async def check(self, key: str, limit: int, window_seconds: int = 60) -> bool:
         """Returns True if request is allowed, False if rate limited."""
         try:
-            from src.redis_client import get_redis
+            from src.redis_client import get_security_redis
 
-            r = get_redis()
+            r = get_security_redis()
             now = time.time()
             redis_key = f"rl:{key}"
 
@@ -74,9 +76,9 @@ class RedisRateLimiter:
     async def get_remaining(self, key: str, limit: int, window_seconds: int = 60) -> int:
         """Return how many requests remain in the current window."""
         try:
-            from src.redis_client import get_redis
+            from src.redis_client import get_security_redis
 
-            r = get_redis()
+            r = get_security_redis()
             now = time.time()
             redis_key = f"rl:{key}"
             await r.zremrangebyscore(redis_key, 0, now - window_seconds)
@@ -88,9 +90,9 @@ class RedisRateLimiter:
     async def get_reset_time(self, key: str, window_seconds: int = 60) -> int:
         """Return seconds until the oldest request in the window expires."""
         try:
-            from src.redis_client import get_redis
+            from src.redis_client import get_security_redis
 
-            r = get_redis()
+            r = get_security_redis()
             redis_key = f"rl:{key}"
             oldest = await r.zrange(redis_key, 0, 0, withscores=True)
             if not oldest:
@@ -136,9 +138,9 @@ class RedisRateLimiter:
         """Clear in-memory fallback AND Redis rate limit keys. For testing."""
         self._fallback.clear()
         try:
-            from src.redis_client import get_redis
+            from src.redis_client import get_security_redis
 
-            r = get_redis()
+            r = get_security_redis()
             cursor = 0
             while True:
                 cursor, keys = await r.scan(cursor, match="rl:*", count=200)

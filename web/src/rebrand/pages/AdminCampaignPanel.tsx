@@ -10,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '../../lib/api'
 import { useAdminAccess } from './adminAccess'
 import { Info } from './AdminGlossary'
+import RedditConnectPanel from './AdminRedditConnect'
 import { useDashWindow } from './adminMetricsUtil'
 
 /** The dropdown opens on every campaign added up; each campaign is still a choice. */
@@ -36,6 +37,8 @@ interface CostRow {
 interface CostView { rows: CostRow[]; total: Omit<CostRow, 'utm_content' | 'impressions' | 'clicks'> }
 type ChannelRow = Omit<CostRow, 'utm_content'> & { channel: string; label?: string }
 interface ChannelView { rows: ChannelRow[]; total: CostView['total']; previous?: CostView['total'] }
+interface SyncInfo { at: string | null; source: string | null; label: string | null; rows: number | null; imported: number | null; failed_at: string | null }
+type LastSynced = Record<'google' | 'reddit', SyncInfo | null>
 interface SpendRow { id: string; day: string; utm_source: string | null; utm_campaign: string; utm_content: string | null; spend_usd: number; impressions: number | null; clicks: number | null; source: string }
 
 const fmt = (n: number | null | undefined) => (n ?? 0).toLocaleString()
@@ -57,7 +60,7 @@ export default function CampaignPanel() {
     queryKey: ['admin-campaign-funnel', days],
     queryFn: async () => (await api.get('/analytics/attribution/campaigns', { params: { days } })).data,
   })
-  // Every channel, no campaign filter. Same query as the summary strip's cost tile.
+  // Every channel, no campaign filter, up to now. (The summary strip's cost tile asks for whole UTC days.)
   const channels = useQuery<ChannelView>({
     queryKey: ['admin-campaign-channels', days, 'previous'],
     queryFn: async () => { try { return (await api.get('/admin/ad-spend/cost-per-action', { params: { days, group_by: 'source', previous: true } })).data } catch { return { rows: [], total: { spend_usd: 0, sessions: 0, lp_view: 0, copy_plugin_cmd: 0, cost_per_lp_view: null, cost_per_copy_plugin_cmd: null } } } },
@@ -69,12 +72,12 @@ export default function CampaignPanel() {
   // The spend rows and the editor are admin-only; a read-only viewer sees the funnel and
   // cost per action (the server 403s a viewer on /admin/ad-spend and its writes).
   const { isAdmin } = useAdminAccess()
-  const spend = useQuery<{ rows: SpendRow[]; total_usd: number }>({
+  const spend = useQuery<{ rows: SpendRow[]; total_usd: number; last_synced?: LastSynced }>({
     queryKey: ['admin-ad-spend'],
     queryFn: async () => (await api.get('/admin/ad-spend', { params: { days: 60 } })).data,
     enabled: isAdmin,
   })
-  const refresh = () => ['admin-campaign-cost', 'admin-ad-spend', 'admin-campaign-channels'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }))
+  const refresh = () => ['admin-campaign-cost', 'admin-ad-spend', 'admin-campaign-channels', 'admin-ad-cost-per-install'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }))
 
   const all = funnel.data?.campaigns || []
   const campaigns = [...new Set([...Object.values(CAMPAIGN_BY_CHANNEL), ...all.map((r) => r.campaign).filter((c): c is string => !!c)])].sort()
@@ -203,8 +206,35 @@ export default function CampaignPanel() {
         <p className="mt-2 text-[11px] text-text-muted/60">Spend is summed over the last {days} UTC days, today included; the funnel covers visits active in the last {days} × 24 hours. A cost shows once its count is above zero.</p>
       </div>
 
+      {isAdmin && <RedditConnectPanel onSynced={refresh} />}
+      {isAdmin && <SyncStatus synced={spend.data?.last_synced} />}
       {isAdmin && <SpendEditor rows={spend.data?.rows || []} onChange={refresh} />}
     </section>
+  )
+}
+
+/** "2026-12-10 06:02 UTC" from an ISO time. */
+const utcTime = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
+
+/** When each automatic import last ran: Google (the Google Ads Script) and Reddit (the
+ *  server's daily Reddit Ads API pull). Spend from those needs no typing. */
+function SyncStatus({ synced }: { synced?: LastSynced }) {
+  if (!synced) return null
+  const one = (key: 'google' | 'reddit', name: string) => {
+    const s = synced[key]
+    if (!s) return <span key={key}>{name}: <span className="text-text-muted/70">not set up yet</span></span>
+    return (
+      <span key={key}>
+        {name}: {s.at ? <span className="text-text">{utcTime(s.at)}</span> : <span className="text-text-muted/70">never</span>}
+        {s.label && <span className="text-text-muted/70"> ({s.label}{s.rows != null ? `, ${s.rows} rows` : ''})</span>}
+        {s.failed_at && <span className="text-danger"> · last try failed {utcTime(s.failed_at)}</span>}
+      </span>
+    )
+  }
+  return (
+    <p className="mt-3 font-mono text-[11.5px] text-text-muted">
+      Last synced: {one('google', 'Google')}, {one('reddit', 'Reddit')}. Automatic imports re-send recent days and replace them; API rows replace hand-entered Reddit days. X spend is still pasted below.
+    </p>
   )
 }
 

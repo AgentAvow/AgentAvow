@@ -11,8 +11,13 @@ import type { GlossaryKey } from './adminGlossaryTerms'
 import { avgOf, dayLabel, fmtAvg, pctOf, previousDays, rangeLabel, sumOf, useDashWindow } from './adminMetricsUtil'
 
 interface Row { day: string; [col: string]: number | string | null | undefined }
-interface LandingDay { date: string; lp_view: number; copy_plugin_cmd: number }
-interface CostTotal { spend_usd: number; lp_view: number; copy_plugin_cmd: number; cost_per_copy_plugin_cmd: number | null }
+/** `install` = visits that copied a plugin install command (Claude Code or Codex), or
+ *  clicked Add to Claude or Add to ChatGPT, each visit once. Here only visits that also
+ *  landed that day, so it is a share of the landed visits. The ad tile counts the same
+ *  actions, from visits that arrived from an ad. */
+interface LandingDay { date: string; lp_view: number; copy_plugin_cmd: number; install?: number }
+interface CostTotal { spend_usd: number; install?: number; ad_install?: number; cost_per_install?: number | null }
+interface CostRow { channel: string; label: string; spend_usd: number; ad_install?: number; cost_per_install?: number | null }
 
 const num = (v: unknown) => (typeof v === 'number' ? v : null)
 const shift = (day: string, by: number) => new Date(Date.parse(`${day}T00:00:00Z`) + by * 86_400_000).toISOString().slice(0, 10)
@@ -53,9 +58,11 @@ export default function SummaryStrip() {
     queryKey: ['admin-dash-landing-daily', 2 * n + 1],
     queryFn: async () => { try { return (await api.get('/analytics/conversion/daily', { params: { days: 2 * n + 1 } })).data } catch { return {} } },
   })
-  const cost = useQuery<{ total?: CostTotal; previous?: CostTotal }>({
-    queryKey: ['admin-campaign-channels', n, 'previous'],
-    queryFn: async () => { try { return (await api.get('/admin/ad-spend/cost-per-action', { params: { days: n, group_by: 'source', previous: true } })).data } catch { return {} } },
+  // The page window's whole UTC days (ending yesterday), like every other tile here.
+  const lastDay = w.complete[w.complete.length - 1]
+  const cost = useQuery<{ rows?: CostRow[]; total?: CostTotal; previous?: CostTotal }>({
+    queryKey: ['admin-ad-cost-per-install', n, lastDay],
+    queryFn: async () => { try { return (await api.get('/admin/ad-spend/cost-per-action', { params: { days: n, group_by: 'source', previous: true, end: lastDay } })).data } catch { return {} } },
   })
 
   const byDay = Object.fromEntries((traffic.data?.rows || []).map((r) => [r.day, r]))
@@ -83,16 +90,19 @@ export default function SummaryStrip() {
   const newPrev = anyNew(prevDays) ? sumOf(col(prevDays, 'new_checked_same_day')) : null
 
   const lby = Object.fromEntries((landing.data?.landing || []).map((d) => [d.date, d]))
-  const lsum = (days: string[], k: 'lp_view' | 'copy_plugin_cmd') => days.reduce((a, d) => a + (lby[d]?.[k] ?? 0), 0)
+  const lsum = (days: string[], k: 'lp_view' | 'install') => days.reduce((a, d) => a + (lby[d]?.[k] ?? 0), 0)
   const hasLanding = !!landing.data?.landing
   const landedCur = hasLanding ? lsum(w.complete, 'lp_view') : null
-  const copiedCur = hasLanding ? lsum(w.complete, 'copy_plugin_cmd') : null
+  const installedCur = hasLanding ? lsum(w.complete, 'install') : null
   const landedPrev = hasLanding ? lsum(prevDays, 'lp_view') : null
-  const copiedPrev = hasLanding ? lsum(prevDays, 'copy_plugin_cmd') : null
+  const installedPrev = hasLanding ? lsum(prevDays, 'install') : null
 
-  const cpc = cost.data?.total?.cost_per_copy_plugin_cmd ?? null
-  const cpcPrev = cost.data?.previous?.cost_per_copy_plugin_cmd ?? null
+  const cpi = cost.data?.total?.cost_per_install ?? null
+  const cpiPrev = cost.data?.previous?.cost_per_install ?? null
   const usd = (v: number | null) => (v == null ? '—' : `$${v.toFixed(2)}`)
+  // The paid channels, one line each: Google and Reddit always, any other with spend.
+  const paidRows = (cost.data?.rows || []).filter((r) => r.channel === 'google' || r.channel === 'reddit' || r.spend_usd > 0)
+  const perInstall = (r: CostRow) => (r.cost_per_install != null ? `${usd(r.cost_per_install)}/install` : r.spend_usd > 0 ? 'no installs yet' : 'no spend')
   const windowScope = `${rangeLabel(w.complete)} (UTC)`
 
   return (
@@ -114,14 +124,17 @@ export default function SummaryStrip() {
         <Tile label="New plugin installs" k="new_installs" value={newCur != null ? newCur.toLocaleString() : 'Not ready'} scope={`first-time machines checked · ${windowScope}`}>
           <Delta cur={newCur} prev={newPrev} better="up" prevText={prevText} />
         </Tile>
-        <Tile label="Landing visits → copies" k="copy" value={landedCur != null ? `${landedCur.toLocaleString()} → ${(copiedCur ?? 0).toLocaleString()}` : '—'} scope={`landed → copied the install command · ${windowScope}`}>
-          {landedCur != null && <div className="text-text-muted">{pctOf(copiedCur ?? 0, landedCur)} of landed visits copied</div>}
+        <Tile label="Landing visits → installs" k="site_install" value={landedCur != null ? `${landedCur.toLocaleString()} → ${(installedCur ?? 0).toLocaleString()}` : '—'} scope={`landed → copied the command or clicked Add · ${windowScope}`}>
+          {landedCur != null && <div className="text-text-muted">{pctOf(installedCur ?? 0, landedCur)} of landed visits installed</div>}
           <div>Landed: <Delta cur={landedCur} prev={landedPrev} better="up" prevText={prevText} /></div>
-          <div>Copied: <Delta cur={copiedCur} prev={copiedPrev} better="up" /></div>
+          <div>Installs: <Delta cur={installedCur} prev={installedPrev} better="up" /></div>
         </Tile>
-        <Tile label="Ad cost per copy" k="cost_per_copy" value={usd(cpc)} scope={`all channels · last ${n} days up to now`}>
-          {cost.data?.total && <div className="text-text-muted">{usd(cost.data.total.spend_usd)} spent · {cost.data.total.copy_plugin_cmd.toLocaleString()} copies from ads</div>}
-          <Delta cur={cpc} prev={cpcPrev} better="down" prevText={`vs the ${n} days before`} />
+        <Tile label="Ad cost per install" k="cost_per_install" value={usd(cpi)} scope={`paid channels · ${windowScope}`}>
+          {cost.data?.total && <div className="text-text-muted">{usd(cost.data.total.spend_usd)} spent · {(cost.data.total.ad_install ?? 0).toLocaleString()} installs from ads</div>}
+          {paidRows.map((r) => (
+            <div key={r.channel} className="text-text-muted">{r.label}: <span className="font-semibold text-text">{perInstall(r)}</span> <span className="text-text-muted/70">({usd(r.spend_usd)} · {(r.ad_install ?? 0).toLocaleString()} from ads)</span></div>
+          ))}
+          <Delta cur={cpi} prev={cpiPrev} better="down" prevText={prevText} />
         </Tile>
       </div>
     </section>

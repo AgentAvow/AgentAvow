@@ -41,16 +41,61 @@ npm install agentavow-trust
 The package ships an `agentavow-trust` bin, so `npx` runs it without installing:
 
 ```bash
-npx agentavow-trust scan modelcontextprotocol/servers   # GitHub repo
-npx agentavow-trust scan npm:chalk                      # npm / pypi / crates / docker / hf
-npx agentavow-trust badge you/your-repo                 # prints the README badge line
+npx agentavow-trust scan modelcontextprotocol/servers     # GitHub repo
+npx agentavow-trust scan npm:chalk                        # npm / pypi / crates / docker / hf
+npx agentavow-trust scan https://mcp.deepwiki.com/mcp     # live MCP server (or mcp:<https-url>)
+npx agentavow-trust scan skill:anthropics/skills/skills/pdf   # agent skill: skill:owner/repo[/path]
+npx agentavow-trust badge you/your-repo                   # prints the README badge line
 ```
 
-`scan` prints the 0–100 trust score, trust tier, finding counts, the report
-link, and whether the result carries a signed attestation. `badge` prints the
-markdown for a live badge that links to the full report. Both hit the free
-public API (`AGENTAVOW_API` overrides the base, default
-`https://agentavow.com/api/v1`).
+`scan` leads with the answer (Safe to connect, Review before you connect or Do not
+connect) and its reason, then the trust score, the adoption score, the top finding
+and the report link:
+
+```
+  modelcontextprotocol/servers
+  Review before you connect: one high finding in its code: execSync / spawn (Node.js)
+  Trust score     82/100
+  Adoption score  55/100 (92.8K stars)
+  Top finding     high: execSync / spawn (Node.js), scripts/sdk-watch.mjs:645
+  Findings        0 critical, 1 high, 68 total
+  Report          https://agentavow.com/check/modelcontextprotocol/servers
+  Signed          yes, verify offline against https://agentgraph.co/.well-known/jwks.json
+```
+
+An MCP server URL is sent without its login (`user:pass@`), query string and
+fragment, so a token there stays on your machine. A URL whose path or host looks
+like it holds a key (a UUID, `sk-…`, `ghp_…`, a JWT, `token=…` and similar) is not
+sent at all; remove the key and try again. Neither is a URL with no host
+(`https:///…`). A `https://github.com/owner/repo/…` URL is checked as the repo.
+
+The first check of a tool can take about a minute. Until it lands, `scan` prints
+"Still checking" on stderr. It exits 0 with the default `--fail-on none`, and 3
+when `--fail-on` is set. `--retry <n>` asks again up to `n` times, waiting the
+time the API suggests (at most 60 seconds) between tries.
+
+### Fail a build on the answer
+
+```bash
+npx agentavow-trust scan owner/repo --fail-on do_not_connect   # exit 1 on Do not connect
+npx agentavow-trust scan npm:some-pkg --fail-on review --retry 4   # exit 1 on Review or Do not connect
+```
+
+`--fail-on` takes `do_not_connect`, `review` (Review or worse) or `none` (the
+default: the answer never changes the exit code).
+
+### CLI exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | An answer came back and it is better than `--fail-on`. With the default `--fail-on none`, also any answer, and a check that is still running. |
+| `1` | The answer matches `--fail-on` (that answer or worse). |
+| `2` | The check could not run: bad arguments, a refused URL, or an API or network error. (0.4.x exited 1 here.) |
+| `3` | Still checking, with `--fail-on` set: the first check of this tool has not finished. Try again in a minute, or pass `--retry`. |
+
+Everything hits the free public API (`AGENTAVOW_API` overrides the base, default
+`https://agentavow.com/api/v1`). `badge` prints the markdown for a live badge that
+links to the full report (GitHub repos only).
 
 ## Trust Score v2 — signed, self-verifiable envelopes
 

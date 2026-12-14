@@ -4,7 +4,6 @@ same table with byte-identical output."""
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,6 +19,7 @@ from src.trust_tiers import (
     is_certified,
     verdict_phrase,
 )
+from tests._node_ts import lacks_type_stripping, no_node, require_node
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -178,6 +178,10 @@ CASES = [
     ("thin_github_skill_second_skill_md_read_is_review",
      _skill_repo(82, 2, digests={"SKILL.md": "a", "x/SKILL.md": "b"}),
      "review", True, "too little code to check: 2 files read"),
+    # Only a file NAMED SKILL.md is a second skill (review, 2026-12-11).
+    ("thin_github_skill_md_named_document_is_not_a_second_skill",
+     _skill_repo(82, 2, digests={"SKILL.md": "a", "docs/writing-a-skill.md": "b"}),
+     "safe", True, "nothing found in 2 files"),
     ("thin_github_skill_sampled_is_review", _skill_repo(82, 2, meta={"sampled": True}),
      "review", True, "too little code to check: 2 files read"),
     ("thin_github_skill_selected_not_read_is_review",
@@ -1010,9 +1014,9 @@ def test_phrase_table():
     assert decision_color("safe") == "#22C55E"
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_ts_twin_is_byte_identical():
     """Run the TS decide() (node type stripping) over the same table."""
+    require_node()
     payload = json.dumps([c[1] for c in CASES])
     script = (
         "const m = await import(process.argv[1]);"
@@ -1025,8 +1029,8 @@ def test_ts_twin_is_byte_identical():
         ["node", "--no-warnings", "--experimental-strip-types", "--input-type=module",
          "-e", script, str(ts)],
         input=payload, capture_output=True, text=True, timeout=60)
-    if proc.returncode != 0 and "strip-types" in proc.stderr:
-        pytest.skip("node lacks type stripping")
+    if proc.returncode != 0 and lacks_type_stripping(proc.stderr):
+        no_node("node lacks type stripping")
     assert proc.returncode == 0, proc.stderr
     got = json.loads(proc.stdout)
     want = [{"decision": c[2], "final": c[3], "reason": c[4]} for c in CASES]
@@ -1234,8 +1238,8 @@ def test_mark_uses_the_passed_decision():
     assert certified_mark(data, Decision("safe", False, "x")) is False
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_ts_certified_mark_twin_is_byte_identical():
+    require_node()
     payload = json.dumps([c[1] for c in MARK_CASES])
     script = (
         "const m = await import(process.argv[1]);"
@@ -1248,8 +1252,8 @@ def test_ts_certified_mark_twin_is_byte_identical():
         ["node", "--no-warnings", "--experimental-strip-types", "--input-type=module",
          "-e", script, str(ts)],
         input=payload, capture_output=True, text=True, timeout=60)
-    if proc.returncode != 0 and "strip-types" in proc.stderr:
-        pytest.skip("node lacks type stripping")
+    if proc.returncode != 0 and lacks_type_stripping(proc.stderr):
+        no_node("node lacks type stripping")
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == [[c[2], c[3]] for c in MARK_CASES]
 

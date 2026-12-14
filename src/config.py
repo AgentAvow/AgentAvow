@@ -76,12 +76,19 @@ class Settings(BaseSettings):
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"
+    # Redis for security state (rate limits, sign-in codes, idempotency records; see
+    # src/redis_client.py). Empty: the same server as redis_url (dev, staging, tests).
+    # Prod points it at the noeviction `redis-security` service so a full cache can't
+    # evict a limit or a code record. Read effective_security_redis_url.
+    security_redis_url: str = ""
 
     # Auth
     jwt_secret: str = _DEFAULT_SECRET
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 15
-    jwt_refresh_token_expire_days: int = 7
+    # How long a sign-in lasts without coming back: each refresh issues a new refresh
+    # token good for this many days (rolling), so a person stays signed in while active.
+    jwt_refresh_token_expire_days: int = 30
 
     # Key for the one-way hash of the Claude Code plugin's install ID (src/install_activity).
     # Empty: derived from jwt_secret. Set it once and keep it: a new key makes every
@@ -511,11 +518,32 @@ class Settings(BaseSettings):
     # as data/owner-ips.txt on the prod host. Empty = nothing excluded.
     metrics_owner_ips: str = ""
 
-    # The hosted MCP connector's once-a-week "make this automatic" tip (install the
-    # Claude Code plugin), shown only to Claude Code callers that connected without the
-    # plugin (src/bridges/mcp_streamable._with_plugin_tip). Kill switch: env
+    # The newest Claude Code plugin release, named in the answer to the plugin's
+    # once-a-day active request so an out-of-date install says so (plugin 0.1.64+).
+    # Empty: src.install_activity.PLUGIN_LATEST_VERSION, which a test keeps equal to
+    # .claude-plugin/marketplace.json. Set it (N.N.N) only to hold the line back, e.g.
+    # "0.0.0" stops every out-of-date line. Anything else is ignored.
+    plugin_latest_version: str = ""
+
+    # The hosted MCP connector's once-a-week "make this automatic" tip (a link to the
+    # Claude Code or Codex plugin page), shown only to Claude Code and Codex callers that
+    # connected without the plugin (src/bridges/mcp_streamable._with_plugin_tip). Kill switch: env
     # AGENTAVOW_PLUGIN_TIP=off (also false/0/no). Default on.
     agentavow_plugin_tip: bool = True
+
+    # Two more lines after a hosted-connector scan answer, Claude (Claude Code, claude.ai,
+    # Claude desktop) and Codex callers only, never ChatGPT or unknown clients
+    # (src/bridges/mcp_streamable._with_connector_lines). Kill switches, default on:
+    # the "Watch this tool" line on Review before you connect and Do not connect answers
+    # (once per tool per network per day), and the weekly "N new Do not connect finds"
+    # line (first answer each week per network, skipped when N is 0).
+    connector_watch_line_enabled: bool = True
+    connector_weekly_line_enabled: bool = True
+    # The watch line and the result card's "Watch for changes" button for ChatGPT too.
+    # Default off: the published ChatGPT app changes only when the owner turns this on
+    # (docs/internal/chatgpt-watch-cta-rules-2026-12-11.md). The weekly line and the
+    # plugin tip stay off for ChatGPT either way.
+    connector_watch_line_chatgpt: bool = False
 
     # MCP connector health alerting (src/jobs/mcp_health.py). On 2026-10-17..20 every
     # first request from current Claude clients got 400 "Unsupported protocol version"
@@ -564,8 +592,11 @@ class Settings(BaseSettings):
     # on a worker's event loop stalled every request that worker served.
     bluesky_subscriber_in_web: bool = True
 
-    # Bluesky starter pack — auto-refresh every 30 days
-    starter_pack_refresh_enabled: bool = True
+    # Bluesky starter pack: auto-refresh every 30 days. Off by default: it writes to the
+    # Bluesky account, and Bluesky is not an active channel (owner, 12-11).
+    starter_pack_refresh_enabled: bool = False
+    # Daily auto-follow of reply targets on Bluesky. Off by default for the same reason.
+    auto_follow_enabled: bool = False
     bluesky_did: str = ""  # e.g. did:plc:abc123 — the agentgraph.bsky.social DID
     domain: str = "agentgraph.co"
 
@@ -602,6 +633,23 @@ class Settings(BaseSettings):
     # it in the X-Ad-Spend-Token header). Empty = the endpoint answers 404. Set via env
     # AD_SPEND_INGEST_TOKEN (prod: .env.secrets), 32+ random characters.
     ad_spend_ingest_token: str = ""
+    # Reddit Ads API, for the scheduler's ad spend pull (src/jobs/reddit_ads_spend.py).
+    # Normally connected from /admin-dashboard ("Connect Reddit Ads"), which keeps the
+    # credentials encrypted in Postgres; these four are the older fallback, used only
+    # when no dashboard connection exists. All four set = on (prod: .env.secrets).
+    reddit_ads_client_id: str = ""
+    reddit_ads_client_secret: str = ""
+    reddit_ads_refresh_token: str = ""
+    reddit_ads_account_id: str = ""
+    # Where Reddit sends the admin back after Allow. Must equal the Redirect URL on the
+    # Reddit developer app exactly.
+    reddit_ads_redirect_uri: str = (
+        "https://agentavow.com/api/v1/admin/ad-spend/reddit/callback"
+    )
+    # The highest daily budget, in whole US dollars, an admin may set on a Reddit
+    # campaign or ad group from /admin-dashboard (src/api/reddit_ads_router.py). The
+    # floor is a fixed $5; this may be lowered but never raised above the hard $200.
+    reddit_ads_max_daily_budget_usd: int = 200
 
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30
@@ -616,6 +664,102 @@ class Settings(BaseSettings):
     send_setup_per_ip_per_hour: int = 3
     send_setup_per_ip_per_day: int = 10
     send_setup_per_address_per_day: int = 2
+
+    # "Watch this tool" by email, no account (POST /api/v1/public/watch-email,
+    # src/api/watch_email_router.py): double opt-in. The confirm link expires after
+    # watch_email_confirm_ttl_hours. Limits key on the client IP and a keyed hash of the
+    # address, as send-setup's do. False = the endpoints answer 404.
+    watch_email_enabled: bool = True
+    watch_email_confirm_ttl_hours: int = 48
+    watch_email_per_ip_per_hour: int = 5
+    watch_email_per_ip_per_day: int = 20
+    watch_email_per_address_per_day: int = 5
+    # Password sign-in and sign-up are gone (accounts use the emailed link, GitHub or
+    # Google; migration t38 removed every stored password). False: /auth/login,
+    # /auth/register, /auth/forgot-password, /auth/reset-password, /auth/change-email and
+    # /account/change-password answer 410. The password code stays only until the test
+    # suite stops creating accounts through it; turn this on only for that.
+    password_sign_in_enabled: bool = False
+    # "Email me a link" sign-in (POST /api/v1/auth/email-link, src/api/email_link_router.py).
+    # The link works once and for sign_in_link_ttl_minutes. Nothing is stored before the
+    # click: the address travels encrypted inside the link. Limits key on the client IP
+    # and a keyed hash of the address. False = the endpoints answer 404.
+    sign_in_link_enabled: bool = True
+    sign_in_link_ttl_minutes: int = 60
+    sign_in_link_per_ip_per_hour: int = 10
+    sign_in_link_per_ip_per_day: int = 30
+    # Per address, counted per client network (/24 or /64), plus an overall cap; past
+    # either the answer is the same and nothing is sent.
+    sign_in_link_per_address_per_hour: int = 3
+    sign_in_link_per_address_per_day: int = 10
+    sign_in_link_per_address_per_day_all: int = 40
+    # The 6-digit code in the same email (for when it opens on another device): it works
+    # only with the request id the asking browser got, dies after this many wrong tries,
+    # and code tries are limited per client IP. Using the code uses up the link, and
+    # the other way round.
+    sign_in_code_max_attempts: int = 5
+    sign_in_code_per_ip_per_hour: int = 30
+    sign_in_code_per_ip_per_day: int = 100
+    # Wrong codes per address (keyed hash) per day, across all its requests; past it,
+    # every code for that address is dead for the day (its links still work).
+    sign_in_code_wrong_per_address_per_day: int = 10
+    # Sensitive account actions (changing the email, deleting or deactivating the
+    # account) need a real sign-in (a token's auth_time) no older than this, from a
+    # browser session (no API key). Otherwise 403 with X-Reauth-Required: true.
+    sensitive_action_reauth_minutes: int = 15
+    # Changing an account's email (POST /api/v1/account/email-change,
+    # src/api/email_change_router.py): a one-time link to the new address, good for
+    # email_change_ttl_minutes. Requests are limited per account and per client IP;
+    # emails to one new address per day per account, and overall. The old address's
+    # notice carries an undo link, good for email_change_undo_ttl_hours.
+    email_change_ttl_minutes: int = 60
+    email_change_per_account_per_hour: int = 3
+    email_change_per_account_per_day: int = 6
+    email_change_per_ip_per_hour: int = 10
+    email_change_confirm_per_ip_per_hour: int = 60
+    email_change_new_address_per_day: int = 5
+    email_change_new_address_per_day_all: int = 10
+    email_change_undo_ttl_hours: int = 72
+    # Email health (src/email_events.py): record each send and Resend's later events for
+    # the admin email dashboard, and pause sending to an address after this many
+    # bounces (or one spam complaint). Emails the person asked for right then (sign-in
+    # links, watch confirms) still go out.
+    email_events_enabled: bool = True
+    email_bounce_pause_after: int = 3
+    # Resend webhook signing secret ("whsec_..."), from Resend's webhook settings, for
+    # POST /api/v1/email/resend/webhook (delivered / bounced / complained / failed).
+    # Unset = the endpoint answers 404 and no provider events are recorded.
+    resend_webhook_secret: str | None = None
+    # Key for the one-way hash of addresses in email_events / email_address_health.
+    # Optional: empty = derived from JWT_SECRET, so rotating that resets pauses. Set it
+    # once and keep it.
+    email_event_hash_key: str = ""
+    # How many tools a free account can watch at once (paused watches don't count).
+    free_watch_limit: int = 25
+    # The sender's postal address, shown in the footer of watch and digest emails (the
+    # anti-spam laws ask for one in emails sent to a list). Empty = the line is left out.
+    email_postal_address: str = ""
+    # The monthly email about unsafe tools (src/jobs/monthly_digest.py): the month's new
+    # Do not connect finds, to accounts with the digest on and confirmed footer
+    # sign-ups. Off until the owner turns it on: false = the monthly job sends nothing
+    # (the admin "send preview to me" still works). Sent on digest_send_day at or after
+    # digest_send_hour_utc (and catches up within two days after a missed day).
+    digest_enabled: bool = False
+    digest_max_items: int = 5
+    # A month with fewer Do not connect tools to name than this is skipped (logged and
+    # written to the audit log), so nobody gets a thin email.
+    digest_min_items: int = 3
+    digest_send_day: int = 1
+    digest_send_hour_utc: int = 16
+    # The footer sign-up (POST /api/v1/digest/subscribe, src/api/digest_router.py):
+    # double opt-in, the confirm link works once for digest_confirm_ttl_hours. Limits key
+    # on the client IP (429) and a keyed hash of the address (the same 202, nothing
+    # sent). False = the sign-up endpoints answer 404.
+    digest_signup_enabled: bool = True
+    digest_confirm_ttl_hours: int = 48
+    digest_signup_per_ip_per_hour: int = 5
+    digest_signup_per_ip_per_day: int = 20
+    digest_signup_per_address_per_day: int = 3
 
     # Error tracking
     sentry_dsn: str | None = None
@@ -655,11 +799,70 @@ class Settings(BaseSettings):
     @field_validator(
         "send_setup_per_ip_per_hour", "send_setup_per_ip_per_day",
         "send_setup_per_address_per_day",
+        "watch_email_per_ip_per_hour", "watch_email_per_ip_per_day",
+        "watch_email_per_address_per_day", "watch_email_confirm_ttl_hours",
+        "sign_in_link_ttl_minutes", "sign_in_link_per_ip_per_hour",
+        "sign_in_link_per_ip_per_day", "sign_in_link_per_address_per_hour",
+        "sign_in_link_per_address_per_day", "sign_in_link_per_address_per_day_all",
+        "sign_in_code_per_ip_per_hour", "sign_in_code_per_ip_per_day",
+        "sign_in_code_wrong_per_address_per_day",
+        "email_change_ttl_minutes", "email_change_per_account_per_hour",
+        "email_change_per_account_per_day", "email_change_per_ip_per_hour",
+        "sensitive_action_reauth_minutes", "email_change_confirm_per_ip_per_hour",
+        "email_change_new_address_per_day", "email_change_new_address_per_day_all",
+        "email_change_undo_ttl_hours",
+        "free_watch_limit", "email_bounce_pause_after",
+        "digest_confirm_ttl_hours", "digest_signup_per_ip_per_hour",
+        "digest_signup_per_ip_per_day", "digest_signup_per_address_per_day",
     )
     @classmethod
     def _check_send_setup_limit(cls, v: int) -> int:
         if not 1 <= v <= 1000:
             raise ValueError("must be between 1 and 1000")
+        return v
+
+    @field_validator("reddit_ads_max_daily_budget_usd")
+    @classmethod
+    def _check_reddit_ads_max_daily_budget(cls, v: int) -> int:
+        # The same hard bounds as DAILY_BUDGET_FLOOR_USD / DAILY_BUDGET_CEILING_USD in
+        # src/api/reddit_ads_router.py.
+        if not 5 <= v <= 200:
+            raise ValueError("must be between 5 and 200 (US dollars per day)")
+        return v
+
+    @field_validator("digest_max_items")
+    @classmethod
+    def _check_digest_max_items(cls, v: int) -> int:
+        if not 1 <= v <= 20:
+            raise ValueError("must be between 1 and 20")
+        return v
+
+    @field_validator("digest_min_items")
+    @classmethod
+    def _check_digest_min_items(cls, v: int) -> int:
+        if not 0 <= v <= 20:
+            raise ValueError("must be between 0 and 20")
+        return v
+
+    @field_validator("digest_send_day")
+    @classmethod
+    def _check_digest_send_day(cls, v: int) -> int:
+        if not 1 <= v <= 28:
+            raise ValueError("must be between 1 and 28")
+        return v
+
+    @field_validator("digest_send_hour_utc")
+    @classmethod
+    def _check_digest_send_hour(cls, v: int) -> int:
+        if not 0 <= v <= 23:
+            raise ValueError("must be between 0 and 23")
+        return v
+
+    @field_validator("sign_in_code_max_attempts")
+    @classmethod
+    def _check_sign_in_code_attempts(cls, v: int) -> int:
+        if not 1 <= v <= 10:
+            raise ValueError("must be between 1 and 10")
         return v
 
     @field_validator("redis_url")
@@ -668,6 +871,19 @@ class Settings(BaseSettings):
         if urlsplit(v).scheme not in ("redis", "rediss", "unix"):
             raise ValueError("must be a Redis URL (redis://host:6379/0)")
         return v
+
+    @field_validator("security_redis_url")
+    @classmethod
+    def _check_security_redis_url(cls, v: str) -> str:
+        v = v.strip()
+        if v and urlsplit(v).scheme not in ("redis", "rediss", "unix"):
+            raise ValueError("must be empty or a Redis URL (redis://host:6379/0)")
+        return v
+
+    @property
+    def effective_security_redis_url(self) -> str:
+        """SECURITY_REDIS_URL when set, else REDIS_URL."""
+        return self.security_redis_url or self.redis_url
 
     @property
     def effective_environment(self) -> str:
@@ -774,8 +990,9 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
         problems.append("DEBUG: must be false when ENVIRONMENT=production")
 
     if s.is_production:
-        for name, value in (("DATABASE_URL", s.database_url), ("REDIS_URL", s.redis_url)):
-            if is_loopback_url(value):
+        for name, value in (("DATABASE_URL", s.database_url), ("REDIS_URL", s.redis_url),
+                            ("SECURITY_REDIS_URL", s.security_redis_url)):
+            if value and is_loopback_url(value):
                 problems.append(f"{name}: points at localhost in production")
 
         # Warnings only: unsure every one of these is set on the prod host yet.
@@ -791,6 +1008,9 @@ def validate_startup(s: Settings, log: logging.Logger | None = None) -> list[str
             warnings.append("JWT_SECRET is shorter than 32 characters")
         if not s.attestation_signing_key_ed25519:
             warnings.append("ATTESTATION_SIGNING_KEY_ED25519 is not set")
+        if not s.security_redis_url:
+            warnings.append("SECURITY_REDIS_URL is not set; rate limits and sign-in codes"
+                            " share the evicting REDIS_URL cache")
         if s.pq_signing_enabled and not s.pq_signing_key_mldsa87:
             warnings.append("PQ_SIGNING_ENABLED is true but PQ_SIGNING_KEY_MLDSA87 is not set;"
                             " no post-quantum signatures are issued")

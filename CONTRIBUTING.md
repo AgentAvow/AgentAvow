@@ -15,8 +15,9 @@ material and the Claude Code plugin take outside contributions; the product does
 | `docs/standards/jws-pq-signature-vectors-v0/` | Apache-2.0 | Welcome: new vectors, verifier fixes, reproductions |
 | `docs/standards/attribution-record-v0/` | Apache-2.0 | Welcome: record format, fixtures, verifier fixes |
 | `plugins/agentavow-trust/` | MIT | Welcome: bug fixes and hook improvements |
+| `sdk/python-gates/` (the `agentavow-gates` PyPI package) | MIT | Welcome: bug fixes and framework adapter improvements |
 | CTEF specification documents in `docs/standards/` (listed in `docs/standards/CTEF-LICENSE.md`) | CC BY 4.0 | Welcome: spec diffs for the next version, corrections, worked examples |
-| Everything else (`src/`, `web/`, `sdk/`, `scripts/`, …) | All rights reserved (see `LICENSE`) | Not accepted. Please open an issue instead |
+| Everything else (`src/`, `web/`, the rest of `sdk/`, `scripts/`, …) | All rights reserved (see `LICENSE`) | Not accepted. Please open an issue instead |
 
 Files under `docs/standards/attribution-record-v0/pins/` are byte copies of other projects'
 artifacts under their own licences. Fix those upstream, not here.

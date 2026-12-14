@@ -23,7 +23,7 @@ import os
 import re
 import time
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 import jsonschema
@@ -347,6 +347,34 @@ def _norm_name(s: str) -> str:
 
 
 _NAME_LOOKUP_TIMEOUT_S = 15.0
+_HOST_PREFIXES = ("mcp.", "www.", "api.")
+
+
+def _host_label(endpoint_url: object) -> str:
+    """The registrable label of an https endpoint's host ('https://mcp.deepwiki.com/mcp'
+    → 'deepwiki'), compared to a normalized name as is. One leading mcp./www./api. is
+    dropped; then the host must be exactly '<label>.<tld>' with a plain ASCII [a-z0-9]+
+    label. '' for anything else: not https, no host, an IP address, a free subdomain
+    (x.vercel.app, x.github.io), a multi-part suffix (x.co.uk), a hyphen or punycode
+    (deep-wiki.com, xn--…), or a non-ASCII (IDN) label, so none of those can be steered
+    to match a name."""
+    try:
+        parts = urlsplit(str(endpoint_url or "").strip())
+        host = (parts.hostname or "").lower().rstrip(".")
+        scheme = parts.scheme.lower()
+    except ValueError:
+        return ""
+    if scheme != "https" or not host or ":" in host or host.replace(".", "").isdigit():
+        return ""
+    for prefix in _HOST_PREFIXES:
+        if host.startswith(prefix):
+            host = host[len(prefix):]
+            break
+    labels = host.split(".")
+    if len(labels) != 2:
+        return ""
+    label = labels[0]
+    return label if re.fullmatch(r"[a-z0-9]+", label) else ""
 
 
 def _entity_uuid(value: object) -> str | None:
@@ -362,9 +390,11 @@ def _entity_uuid(value: object) -> str | None:
 
 async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
     """A connector/server NAME (not a URL) → its endpoint URL from the AgentAvow catalog
-    of scanned MCP servers. Returns (url, candidates): url when there is one clear
-    match (exact normalized name, or a single hit); otherwise None and up to five
-    candidates so the person can pick."""
+    of scanned MCP servers. Returns (url, candidates): url only when exactly one row
+    matches exactly (normalized name, the part of full_name after its last '/', or the
+    registrable label of its https endpoint host, for rows named by their URL);
+    otherwise None and up to five candidates so the person can pick. A single search
+    hit that only contains the name is a candidate, never a match."""
     try:
         # Bounded: the scan that follows has its own budget, and the whole call must stay
         # under nginx's 120 s /mcp read timeout.
@@ -377,12 +407,12 @@ async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
     if not rows:
         return None, []
     want = _norm_name(name)
-    exact = [r for r in rows if _norm_name(str(r.get("name") or "")) == want
-             or _norm_name(str(r.get("full_name") or "")).endswith(want)]
+    exact = [r for r in rows if want and (
+        _norm_name(str(r.get("name") or "")) == want
+        or _norm_name(str(r.get("full_name") or "").rsplit("/", 1)[-1]) == want
+        or _host_label(r.get("endpoint_url")) == want)]
     if len(exact) == 1:
         return str(exact[0]["endpoint_url"]), []
-    if len(rows) == 1:
-        return str(rows[0]["endpoint_url"]), []
     return None, (exact or rows)[:5]
 
 
@@ -586,12 +616,29 @@ def _is_via_plugin(query_string: bytes | str | None) -> bool:
 # "codex" before "chatgpt" (a Codex client may also name OpenAI). The Codex needle is
 # unconfirmed against prod logs (2026-11-11): if Codex sends no "codex" in its
 # User-Agent its calls stay in "chatgpt" or "other", as before.
+#
+# Where the strings come from (checked 2026-12-11):
+# - VS Code sends "Visual Studio Code/<version>" (product.nameLong/version;
+#   microsoft/vscode src/vs/workbench/api/common/extHostMcp.ts, _fetch). Insiders is
+#   "Visual Studio Code - Insiders/<version>".
+# - Cursor is closed source. As a VS Code fork its nameLong is "Cursor", and forum
+#   captures show "Cursor/<version> (<os> <arch>)"; some builds send plain "node".
+# - Grok Build sends "grok-cli/<version>" on every MCP data-plane request
+#   (xai-org/grok-build crates/codegen/xai-grok-mcp/src/servers.rs, DEFAULT_USER_AGENT;
+#   user guide 07-mcp-servers.md; changelog 1.0.9).
+# - Gemini CLI sets no User-Agent on MCP requests (google-gemini/gemini-cli
+#   packages/core/src/tools/mcp-client.ts passes only the configured headers), so it
+#   arrives as Node's default "node" and stays "other". "gemini-cli" matches only a
+#   caller that sends it on purpose, e.g. our Gemini extension through its
+#   mcpServers.headers. No matcher for Windsurf: no source for its string.
 _SURFACE_MATCHERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("codex", ("codex",)),
     ("chatgpt", ("openai", "chatgpt")),
     ("claude-code", ("claude-code", "claude code", "claudecode")),
     ("cursor", ("cursor",)),
     ("vscode", ("vscode", "visual studio code")),
+    ("grok", ("grok-cli",)),
+    ("gemini", ("gemini-cli",)),
     ("claude", ("claude", "anthropic")),
 )
 
@@ -793,17 +840,24 @@ async def _record_caller() -> None:
 
 # Once-a-week "make this automatic" tip. Most Claude Code machines that use the
 # connector added it by hand and never get the plugin's automatic checks; this line,
-# after a scan answer, tells them how. Shown only when ALL hold: the surface is
-# 'claude-code', the request is not ?via=plugin, it is not the health probe, the
-# AGENTAVOW_PLUGIN_TIP kill switch is on, and this machine has not seen it in 7 days.
-# Any other surface (ChatGPT above all: its published app pins the response bytes) never
-# reaches Redis and gets its content back unchanged. Text content only: structuredContent
-# is never touched.
+# after a scan answer, links them to the plugin's page. Shown only when ALL hold: the
+# surface is 'claude-code' or 'codex', the request is not ?via=plugin (the plugin's own
+# connector, in both apps), it is not the health probe, the AGENTAVOW_PLUGIN_TIP kill
+# switch is on, and this machine has not seen it in 7 days. Any other surface (ChatGPT
+# above all: its published app pins the response bytes) never reaches Redis and gets
+# its content back unchanged. Text content only: structuredContent is never touched.
+# The utm_* tags make the visits show as their own channel (utm_source=mcp) in the
+# admin attribution and campaign panels.
+_PLUGIN_TIP_UTM = "utm_source=mcp&utm_medium=connector&utm_campaign=plugin-nudge"
 PLUGIN_TIP = (
-    "Make this automatic: in Claude Code run `/plugin marketplace add AgentAvow/AgentAvow`, "
-    "then `/plugin install agentavow-trust@agentavow`. It checks each new MCP server and "
-    "package before Claude uses it, and costs Claude zero tokens per check."
+    "Get this answer automatically before every install in Claude Code: "
+    f"https://agentavow.com/claude-code?{_PLUGIN_TIP_UTM}"
 )
+CODEX_PLUGIN_TIP = (
+    "Get this answer automatically before every install in Codex: "
+    f"https://agentavow.com/codex?{_PLUGIN_TIP_UTM}"
+)
+_PLUGIN_TIPS = {"claude-code": PLUGIN_TIP, "codex": CODEX_PLUGIN_TIP}
 _PLUGIN_TIP_PREFIX = "mcp:plugin_tip:"
 _PLUGIN_TIP_TTL = 7 * 24 * 3600
 
@@ -826,40 +880,257 @@ def _plugin_tip_machine_key(ip: str) -> str | None:
     return hashlib.sha256(f"{salt}|{ip}".encode("utf-8", "ignore")).hexdigest()
 
 
-async def _should_show_plugin_tip() -> bool:
-    """See the block comment above. Fails closed: any error means no tip."""
+async def _plugin_tip_to_show() -> str | None:
+    """The tip line for this caller, or None. See the block comment above. Fails
+    closed: any error means no tip."""
     try:
-        if _SURFACE.get() != "claude-code" or _VIA_PLUGIN.get() or _HEALTH_PROBE.get():
-            return False
+        tip = _PLUGIN_TIPS.get(_SURFACE.get())
+        if tip is None or _VIA_PLUGIN.get() or _HEALTH_PROBE.get():
+            return None
         from src.config import settings
 
         if not settings.agentavow_plugin_tip:
-            return False
+            return None
         machine = _plugin_tip_machine_key(_CLIENT_IP.get())
         if machine is None:
-            return False
+            return None
         from src.redis_client import get_redis
 
         # SET NX EX: one atomic round trip; only the first call in the window wins.
-        return bool(await get_redis().set(f"{_PLUGIN_TIP_PREFIX}{machine}", "1",
-                                          nx=True, ex=_PLUGIN_TIP_TTL))
+        won = await get_redis().set(f"{_PLUGIN_TIP_PREFIX}{machine}", "1",
+                                    nx=True, ex=_PLUGIN_TIP_TTL)
+        return tip if won else None
     except Exception:  # noqa: BLE001 — Redis down or anything else: no tip
-        return False
+        return None
 
 
 async def _with_plugin_tip(content: list) -> list:
-    """`content` with PLUGIN_TIP appended (after a blank line) to its last text block,
-    when _should_show_plugin_tip says so; otherwise `content` itself, unchanged."""
+    """`content` with the caller's tip line appended (after a blank line) to its last
+    text block, when _plugin_tip_to_show gives one; otherwise `content` itself,
+    unchanged. At most one tip per result: a text that already carries one is left
+    alone."""
     if not content or getattr(content[-1], "text", None) is None:
         return content
-    if not await _should_show_plugin_tip():
+    if any(t in (getattr(c, "text", None) or "") for c in content
+           for t in _PLUGIN_TIPS.values()):
+        return content
+    tip = await _plugin_tip_to_show()
+    if tip is None:
         return content
     last = content[-1]
     tipped = types.TextContent(
-        type="text", text=last.text + "\n\n" + PLUGIN_TIP,
+        type="text", text=last.text + "\n\n" + tip,
         **({"annotations": last.annotations} if getattr(last, "annotations", None) else {}))
     await _bump_s("plugin_tip_shown")
     return [*content[:-1], tipped]
+
+
+# Two more lines after a scan answer, for Claude (Claude Code, claude.ai, Claude desktop:
+# surfaces 'claude-code' and 'claude'), Codex, Cursor, VS Code, Grok Build and Gemini CLI
+# callers only. ChatGPT gets the watch line alone, and only with
+# CONNECTOR_WATCH_LINE_CHATGPT on (default off; OpenAI's rules check is
+# docs/internal/chatgpt-watch-cta-rules-2026-12-11.md). Every other or unknown client
+# never reaches Redis and gets its content back unchanged. Both lines name no client and
+# no plugin feature, so the same text suits every client; only utm_content differs. Text
+# content only: structuredContent and the tool list are never touched.
+#
+# 1. The watch line, on Review before you connect and Do not connect answers for a tool
+#    that can be watched: a link to its report page with ?watch=1, which opens the Watch
+#    box. At most once per tool per network per day (CONNECTOR_WATCH_LINE_ENABLED).
+# 2. The weekly line: how many new Do not connect finds the public catalog had in the
+#    last 7 days: tools first checked then whose final answer reads Do not connect
+#    (src.jobs.monthly_digest.new_dnc_finds_count, the digest's rule).
+#    First answer each week per network; skipped when the count is 0 or not yet known
+#    (CONNECTOR_WEEKLY_LINE_ENABLED). No personal counts: a network can be many people.
+#
+# Precedence with the plugin tip (#616): the plugin tip keeps its own rules and goes
+# first. The weekly line is only tried in an answer that got no plugin tip, so the two
+# never share an answer; a network that saw the tip this week (or never gets it: claude.ai,
+# or the plugin's own connector) gets the weekly line instead. The watch line is about the
+# tool in this answer and can sit beside either. Order at the end of the text: watch line,
+# then the plugin tip or the weekly line, each after a blank line.
+#
+# "Network" is the salted client-IP hash the plugin tip uses (_plugin_tip_machine_key).
+_CONNECTOR_LINE_CLIENTS = {"claude-code": "claude", "claude": "claude", "codex": "codex",
+                           "cursor": "cursor", "vscode": "vscode", "gemini": "gemini",
+                           "grok": "grok"}
+# Of those, the surfaces whose host renders MCP Apps cards (Claude; Cursor since 2.6; VS
+# Code since 1.109), mapped to the card button's utm_source fallback. Codex keeps the
+# "claude" fallback it had, so its card bytes do not move. Gemini CLI and Grok Build are
+# terminals: no card, so no button.
+_CARD_WATCH_CLIENTS = {"claude-code": "claude", "claude": "claude", "codex": "claude",
+                       "cursor": "cursor", "vscode": "vscode"}
+# Surfaces POST /watches accepts (src/api/watch_router.py), as _scan_struct names them.
+_WATCHABLE_TARGET_TYPES = frozenset({"github", "npm", "pypi", "docker", "mcp"})
+WATCH_LINE_LEAD = "Get an email if this tool changes or its answer moves: Watch it \u2192 "
+_WATCH_LINE_PREFIX = "mcp:watch_line:"
+_WATCH_LINE_TTL = 24 * 3600
+_WEEKLY_LINE_URL = "https://agentavow.com/tools?utm_source=connector&utm_medium=weekly_line"
+_WEEKLY_LINE_PREFIX = "mcp:weekly_line:"
+_WEEKLY_LINE_TTL = 7 * 24 * 3600
+_WEEKLY_COUNT_KEY = "mcp:weekly_line:dnc_count"
+_WEEKLY_COUNT_TTL = 6 * 3600
+_WEEKLY_COUNT_LOCK = "mcp:weekly_line:dnc_count:lock"
+_WEEKLY_COUNT_LOCK_TTL = 15 * 60
+_WEEKLY_COUNT_TASKS: set = set()
+
+
+def watch_line(report_url: str, client: str) -> str:
+    """The watch line for a report page. A report URL can already carry a query
+    (?endpoint=, ?version=), so the tags join it with & then."""
+    sep = "&" if "?" in report_url else "?"
+    return (f"{WATCH_LINE_LEAD}{report_url}{sep}watch=1&utm_source=connector"
+            f"&utm_medium=watch_line&utm_content={client}")
+
+
+def weekly_line(n: int) -> str:
+    finds = "find" if n == 1 else "finds"
+    return (f"AgentAvow this week: {n} new Do not connect {finds}. Get told if a tool you "
+            f"use changes \u2192 {_WEEKLY_LINE_URL}")
+
+
+def _connector_line_client() -> str | None:
+    """The utm_content label ('claude', 'codex', 'cursor', 'vscode', 'gemini', 'grok')
+    for a caller that may get the lines, else None."""
+    if _HEALTH_PROBE.get():
+        return None
+    return _CONNECTOR_LINE_CLIENTS.get(_SURFACE.get())
+
+
+def _watch_line_client() -> str | None:
+    """The client for the watch line: the clients above, and ChatGPT only when
+    CONNECTOR_WATCH_LINE_CHATGPT is on (default off; the owner switches it on after his
+    look at the published app). The weekly line and the plugin tip never go to ChatGPT."""
+    client = _connector_line_client()
+    if client is not None or _HEALTH_PROBE.get() or _SURFACE.get() != "chatgpt":
+        return client
+    from src.config import settings
+
+    return "chatgpt" if settings.connector_watch_line_chatgpt else None
+
+
+async def _watch_line_to_show(struct: dict | None, text: str) -> str | None:
+    """The watch line for this answer, or None. Fails closed."""
+    try:
+        client = _watch_line_client()
+        if client is None or not isinstance(struct, dict):
+            return None
+        if struct.get("decision") not in ("review", "do_not_connect"):
+            return None
+        if struct.get("target_type") not in _WATCHABLE_TARGET_TYPES:
+            return None
+        url = struct.get("report_url")
+        if not isinstance(url, str) or not url or "utm_medium=watch_line" in text:
+            return None
+        from src.config import settings
+
+        if not settings.connector_watch_line_enabled:
+            return None
+        machine = _plugin_tip_machine_key(_CLIENT_IP.get())
+        if machine is None:
+            return None
+        import hashlib
+
+        from src.redis_client import get_redis
+
+        tool = hashlib.sha256(url.lower().encode("utf-8", "ignore")).hexdigest()[:32]
+        won = await get_redis().set(f"{_WATCH_LINE_PREFIX}{machine}:{tool}", "1",
+                                    nx=True, ex=_WATCH_LINE_TTL)
+        return watch_line(url, client) if won else None
+    except Exception:  # noqa: BLE001 — Redis down or anything else: no line
+        return None
+
+
+async def _refresh_weekly_dnc_count() -> None:
+    """Count the week's new Do not connect finds and cache the number. Runs in the
+    background (it reads the whole catalog), never inside a tool call."""
+    try:
+        from src.database import async_session
+        from src.jobs.monthly_digest import new_dnc_finds_count
+        from src.redis_client import get_redis
+
+        async with async_session() as db:
+            n = await new_dnc_finds_count(db)
+        await get_redis().set(_WEEKLY_COUNT_KEY, str(int(n)), ex=_WEEKLY_COUNT_TTL)
+    except Exception:  # noqa: BLE001 — the next call after the lock expires tries again
+        logger.warning("weekly connector line: counting new Do not connect finds failed",
+                       exc_info=True)
+
+
+async def _weekly_dnc_count() -> int | None:
+    """The cached weekly count, or None when it is not known yet. A miss starts one
+    background count (one worker at a time, by a Redis lock) and answers None, so a tool
+    call never waits on it."""
+    from src.redis_client import get_redis
+
+    r = get_redis()
+    raw = await r.get(_WEEKLY_COUNT_KEY)
+    if raw is not None:
+        return int(raw)
+    if await r.set(_WEEKLY_COUNT_LOCK, "1", nx=True, ex=_WEEKLY_COUNT_LOCK_TTL):
+        task = asyncio.get_running_loop().create_task(_refresh_weekly_dnc_count())
+        _WEEKLY_COUNT_TASKS.add(task)
+        task.add_done_callback(_WEEKLY_COUNT_TASKS.discard)
+    return None
+
+
+async def _weekly_line_to_show(text: str) -> str | None:
+    """The weekly line for this caller, or None. Fails closed."""
+    try:
+        if _connector_line_client() is None or "utm_medium=weekly_line" in text:
+            return None
+        from src.config import settings
+
+        if not settings.connector_weekly_line_enabled:
+            return None
+        machine = _plugin_tip_machine_key(_CLIENT_IP.get())
+        if machine is None:
+            return None
+        n = await _weekly_dnc_count()
+        if not n or n < 0:
+            return None
+        from src.redis_client import get_redis
+
+        won = await get_redis().set(f"{_WEEKLY_LINE_PREFIX}{machine}", "1",
+                                    nx=True, ex=_WEEKLY_LINE_TTL)
+        return weekly_line(n) if won else None
+    except Exception:  # noqa: BLE001 — Redis down or anything else: no line
+        return None
+
+
+async def _with_connector_lines(content: list, struct: dict | None) -> list:
+    """`content` with the lines this caller gets appended to its last text block (see
+    the block comment above for which, and in what order); `content` itself when there
+    are none."""
+    if not content or getattr(content[-1], "text", None) is None:
+        return content
+    last = content[-1]
+    text = last.text
+    lines: list[str] = []
+    shown: list[str] = []
+    watch = await _watch_line_to_show(struct, text)
+    if watch:
+        lines.append(watch)
+        shown.append("watch_line_shown")
+    tip = None
+    if not any(t in text for t in _PLUGIN_TIPS.values()):
+        tip = await _plugin_tip_to_show()
+    if tip:
+        lines.append(tip)
+        shown.append("plugin_tip_shown")
+    else:
+        weekly = await _weekly_line_to_show(text)
+        if weekly:
+            lines.append(weekly)
+            shown.append("weekly_line_shown")
+    if not lines:
+        return content
+    out = types.TextContent(
+        type="text", text=text + "\n\n" + "\n\n".join(lines),
+        **({"annotations": last.annotations} if getattr(last, "annotations", None) else {}))
+    for metric in shown:
+        await _bump_s(metric)
+    return [*content[:-1], out]
 
 
 def _trust_bar(score: int) -> str:
@@ -2522,11 +2793,33 @@ async def _on_list_resources(
     return types.ListResourcesResult(resources=await _list_resources())
 
 
+def _watch_on_chatgpt() -> bool:
+    """settings.connector_watch_line_chatgpt, read per request (False if unreadable)."""
+    try:
+        from src.config import settings
+
+        return bool(settings.connector_watch_line_chatgpt)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def _read_resource(uri: object) -> list[ReadResourceContents]:
     version = _CARD_VERSION_BY_URI.get(str(uri).rstrip("/"))
     if version is not None:
+        # The watch button goes only to callers positively identified as a host that
+        # renders the card (_CARD_WATCH_CLIENTS: Claude, Codex, Cursor, VS Code), and to
+        # ChatGPT once CONNECTOR_WATCH_LINE_CHATGPT is on. Every other caller (unknown,
+        # empty UA, bots, OpenAI's prober, Gemini CLI, Grok Build, ChatGPT with the
+        # setting off) gets the card without it: the exact bytes of v14 before the
+        # button.
+        on_chatgpt = _watch_on_chatgpt()
+        surface = _SURFACE.get()
+        fallback = _CARD_WATCH_CLIENTS.get(surface)
+        watch = fallback is not None or (surface == "chatgpt" and on_chatgpt)
         return [ReadResourceContents(
-            content=trust_card_html(HEADLINE_FOLLOWS_DECISION, card_version=version),
+            content=trust_card_html(HEADLINE_FOLLOWS_DECISION, card_version=version,
+                                    watch_on_chatgpt=on_chatgpt,
+                                    watch=watch, watch_client=fallback or "claude"),
             mime_type=_CARD_MIME, meta=_CARD_CONTENTS_META)]
     return []
 
@@ -2647,8 +2940,9 @@ async def _call_tool(
         # also keeps a model from reading "not scanned" as an answer.
         return types.CallToolResult(content=out, isError=True)
     content, struct = out
-    # A scan answer (never an error): the once-a-week plugin tip, Claude Code only.
-    content = await _with_plugin_tip(content)
+    # A scan answer (never an error): the watch line, the once-a-week plugin tip or the
+    # weekly line, identified clients only (_with_connector_lines).
+    content = await _with_connector_lines(content, struct)
     try:
         jsonschema.validate(instance=struct, schema=_SCAN_OUTPUT_SCHEMA)
     except jsonschema.ValidationError as e:

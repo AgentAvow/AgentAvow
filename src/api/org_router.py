@@ -15,7 +15,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from src.api.deps import get_current_entity
+from src.api.deps import (
+    OrgCaller,
+    get_org_caller,
+    get_session_entity,
+    require_admin_session,
+)
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.audit import log_action
 from src.database import get_db
@@ -46,7 +51,13 @@ class UpdateOrgRequest(BaseModel):
     display_name: str | None = Field(None, min_length=1, max_length=200)
     description: str | None = Field(None, max_length=2000)
     settings: dict | None = None
-    tier: str | None = Field(None, pattern="^(free|pro|enterprise)$")
+    # Refused here (422): the plan is changed by platform admins only, with
+    # PUT /organizations/{org_id}/tier. Kept in the schema so the error is clear.
+    tier: str | None = Field(
+        None, pattern="^(free|pro|enterprise)$",
+        description="Not accepted here: an admin changes the plan with "
+                    "PUT /api/v1/organizations/{org_id}/tier.",
+    )
 
     @field_validator("settings")
     @classmethod
@@ -61,6 +72,16 @@ class UpdateOrgRequest(BaseModel):
         if len(v) > 50:
             raise ValueError("settings must have at most 50 keys")
         return v
+
+
+class SetOrgTierRequest(BaseModel):
+    tier: str = Field(..., pattern="^(free|pro|enterprise)$")
+
+
+TIER_ADMIN_ONLY = (
+    "An organization's plan (tier) is changed by AgentAvow staff only, "
+    "not with this request."
+)
 
 
 class AddMemberRequest(BaseModel):
@@ -95,6 +116,29 @@ async def _check_org_role(
     return membership
 
 
+async def _check_org_read(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    caller: OrgCaller,
+    required_roles: list[OrgRole] | None = None,
+) -> None:
+    """A read endpoint's access check. The org's own API key may read (get_org_caller
+    already matched it to ``org_id``); a person needs membership with the role."""
+    if caller.is_org_key:
+        return
+    await _check_org_role(db, org_id, caller.entity.id, required_roles)
+
+
+def _public_settings(org_settings: dict | None) -> dict:
+    """Org settings safe to return: the SSO config's write-only fields are redacted."""
+    from src.api.sso_router import redact_sso_config
+
+    out = dict(org_settings or {})
+    if "sso" in out:
+        out["sso"] = redact_sso_config(out["sso"])
+    return out
+
+
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
 
 
@@ -103,7 +147,7 @@ _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
 @router.post("", status_code=201)
 async def create_organization(
     body: CreateOrgRequest,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ) -> dict:
@@ -150,7 +194,7 @@ async def create_organization(
 @router.get("/{org_id}")
 async def get_organization(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ) -> dict:
@@ -158,6 +202,7 @@ async def get_organization(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
+    await _check_org_read(db, org_id, caller)
     count_q = (
         select(func.count()).select_from(OrganizationMembership)
         .where(OrganizationMembership.organization_id == org_id)
@@ -165,7 +210,7 @@ async def get_organization(
     member_count = await db.scalar(count_q) or 0
     return {
         "id": str(org.id), "name": org.name, "display_name": org.display_name,
-        "description": org.description, "settings": org.settings or {},
+        "description": org.description, "settings": _public_settings(org.settings),
         "tier": org.tier, "is_active": org.is_active,
         "created_by": str(org.created_by), "created_at": org.created_at.isoformat(),
         "member_count": member_count,
@@ -177,7 +222,7 @@ async def get_organization(
 async def update_organization(
     org_id: uuid.UUID,
     body: UpdateOrgRequest,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ) -> dict:
@@ -186,14 +231,23 @@ async def update_organization(
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    if body.tier is not None:
+        raise HTTPException(status_code=422, detail=TIER_ADMIN_ONLY)
     if body.display_name is not None:
         org.display_name = body.display_name
     if body.description is not None:
         org.description = body.description
     if body.settings is not None:
-        org.settings = body.settings
-    if body.tier is not None:
-        org.tier = body.tier
+        if "sso" in body.settings:
+            raise HTTPException(
+                status_code=422,
+                detail="Set SSO with PUT /api/v1/sso/config/{org_id}.",
+            )
+        # SSO is kept as it is: only the SSO route (with its URL checks) changes it.
+        new_settings = dict(body.settings)
+        if "sso" in (org.settings or {}):
+            new_settings["sso"] = org.settings["sso"]
+        org.settings = new_settings
     await db.flush()
     await db.refresh(org)
     count_q = (
@@ -203,11 +257,39 @@ async def update_organization(
     member_count = await db.scalar(count_q) or 0
     return {
         "id": str(org.id), "name": org.name, "display_name": org.display_name,
-        "description": org.description, "settings": org.settings or {},
+        "description": org.description, "settings": _public_settings(org.settings),
         "tier": org.tier, "is_active": org.is_active,
         "created_by": str(org.created_by), "created_at": org.created_at.isoformat(),
         "member_count": member_count,
     }
+
+
+@router.put("/{org_id}/tier")
+async def set_organization_tier(
+    org_id: uuid.UUID,
+    body: SetOrgTierRequest,
+    admin: Entity = Depends(require_admin_session),
+    db: AsyncSession = Depends(get_db),
+    _: None = Depends(rate_limit_writes),
+) -> dict:
+    """Change an organization's plan (free, pro, enterprise). Platform admins only,
+    signed in on the dashboard: org owners cannot set their own plan."""
+    org = await db.get(Organization, org_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    previous = org.tier
+    org.tier = body.tier
+    await db.flush()
+    await db.refresh(org)
+    await log_action(
+        db,
+        action="org.tier_change",
+        entity_id=admin.id,
+        resource_type="organization",
+        resource_id=org.id,
+        details={"from": previous, "to": org.tier},
+    )
+    return {"id": str(org.id), "name": org.name, "tier": org.tier}
 
 
 
@@ -215,18 +297,40 @@ async def update_organization(
 async def add_member(
     org_id: uuid.UUID,
     body: AddMemberRequest,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ) -> dict:
-    """Add a member to the organization. Only owner/admin."""
+    """Add a member to the organization. Only owner/admin.
+
+    Only an agent the caller operates can be added this way. Adding any other
+    account needs its consent, so it is refused here (403).
+    """
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    caller_membership = await _check_org_role(
+        db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN],
+    )
+    # An admin can grant at most admin; only an owner can make another owner.
+    if OrgRole(body.role) == OrgRole.OWNER and caller_membership.role != OrgRole.OWNER:
+        raise HTTPException(status_code=403, detail="Only an owner can add an owner")
     target = await db.get(Entity, body.entity_id)
     if target is None:
         raise HTTPException(status_code=404, detail="Entity not found")
+    operates_target = (
+        target.type == EntityType.AGENT
+        and target.operator_id is not None
+        and target.operator_id == entity.id
+    )
+    if target.id != entity.id and not operates_target:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "You can add only agents you operate. Adding another account "
+                "needs its consent, and invitations are not available yet."
+            ),
+        )
     existing = await db.scalar(
         select(OrganizationMembership).where(
             OrganizationMembership.organization_id == org_id,
@@ -254,7 +358,7 @@ async def add_member(
 async def remove_member(
     org_id: uuid.UUID,
     entity_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ) -> dict:
@@ -282,7 +386,7 @@ async def remove_member(
 @router.get("/{org_id}/members")
 async def list_members(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
     limit: int = Query(50, ge=1, le=200),
@@ -292,7 +396,7 @@ async def list_members(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id)
+    await _check_org_read(db, org_id, caller)
     base = (
         select(OrganizationMembership, Entity)
         .join(Entity, OrganizationMembership.entity_id == Entity.id)
@@ -324,7 +428,7 @@ async def list_members(
 @router.get("/{org_id}/fleet")
 async def fleet_dashboard(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ) -> dict:
@@ -332,7 +436,7 @@ async def fleet_dashboard(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id)
+    await _check_org_read(db, org_id, caller)
     from src.enterprise.fleet import get_fleet_dashboard
     return await get_fleet_dashboard(db, org_id)
 
@@ -342,11 +446,17 @@ async def fleet_dashboard(
 async def fleet_bulk_action(
     org_id: uuid.UUID,
     body: BulkActionRequest,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ) -> dict:
-    """Bulk enable/disable agents. Only owner/admin."""
+    """Bulk enable/disable the org's agents. Only owner/admin.
+
+    Only agents operated by an owner or admin of the org are changed; any other
+    entity gets the per-item status ``not_allowed``. Enable lifts only a disable made
+    by this org's fleet, with no suspension end date; anything else answers
+    ``not_fleet_disabled``.
+    """
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
@@ -359,7 +469,7 @@ async def fleet_bulk_action(
 @router.get("/{org_id}/compliance")
 async def compliance_report(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ) -> dict:
@@ -367,7 +477,7 @@ async def compliance_report(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    await _check_org_read(db, org_id, caller, [OrgRole.OWNER, OrgRole.ADMIN])
     from src.enterprise.compliance import generate_compliance_report
     return await generate_compliance_report(db, org_id)
 
@@ -376,7 +486,7 @@ async def compliance_report(
 @router.get("/{org_id}/stats")
 async def org_stats(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ) -> dict:
@@ -384,7 +494,7 @@ async def org_stats(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id)
+    await _check_org_read(db, org_id, caller)
     # Single subquery for member IDs — reused in all aggregations
     member_sub = (
         select(OrganizationMembership.entity_id)
@@ -430,7 +540,7 @@ async def export_org_audit_logs(
     format: str = Query("json", pattern="^(json|csv)$"),
     days: int = Query(30, ge=1, le=365),
     action_filter: str | None = Query(None),
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ):
@@ -438,7 +548,7 @@ async def export_org_audit_logs(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    await _check_org_read(db, org_id, caller, [OrgRole.OWNER, OrgRole.ADMIN])
 
     from src.enterprise.audit_export import export_audit_logs as do_export
 
@@ -458,7 +568,7 @@ async def export_org_audit_logs(
 async def get_usage(
     org_id: uuid.UUID,
     days: int = Query(30, ge=1, le=365),
-    entity: Entity = Depends(get_current_entity),
+    caller: OrgCaller = Depends(get_org_caller),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ):
@@ -466,7 +576,7 @@ async def get_usage(
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
-    await _check_org_role(db, org_id, entity.id, [OrgRole.OWNER, OrgRole.ADMIN])
+    await _check_org_read(db, org_id, caller, [OrgRole.OWNER, OrgRole.ADMIN])
 
     from src.enterprise.usage_metering import get_usage_stats
 
@@ -485,11 +595,16 @@ class CreateOrgApiKeyRequest(BaseModel):
 async def create_org_api_key(
     org_id: uuid.UUID,
     body: CreateOrgApiKeyRequest,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ):
-    """Create an org-scoped API key (owner/admin only)."""
+    """Create an org-scoped API key (owner/admin only).
+
+    The key acts as the organization, read-only: send it as ``X-API-Key`` to the GET
+    endpoints under /organizations/{org_id}. Every other endpoint refuses it (403).
+    ``entity_id`` records who created it; the key never acts as that account.
+    """
     org = await db.get(Organization, org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Organization not found")
@@ -533,7 +648,7 @@ async def create_org_api_key(
 @router.get("/{org_id}/api-keys")
 async def list_org_api_keys(
     org_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
     limit: int = Query(50, ge=1, le=200),
@@ -578,7 +693,7 @@ async def list_org_api_keys(
 async def revoke_org_api_key(
     org_id: uuid.UUID,
     key_id: uuid.UUID,
-    entity: Entity = Depends(get_current_entity),
+    entity: Entity = Depends(get_session_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ):

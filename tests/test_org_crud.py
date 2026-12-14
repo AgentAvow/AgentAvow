@@ -33,6 +33,23 @@ async def _create_user(client, email, name):
     return token, me.json()["id"]
 
 
+async def _join_org(db, org_id, entity_id, role="member"):
+    """Make an account a member directly, as a consented join (e.g. SSO) would.
+
+    The members endpoint adds only agents the caller operates.
+    """
+    import uuid as _uuid
+
+    from src.models import OrganizationMembership, OrgRole
+
+    db.add(OrganizationMembership(
+        organization_id=_uuid.UUID(str(org_id)),
+        entity_id=_uuid.UUID(str(entity_id)),
+        role=OrgRole(role),
+    ))
+    await db.flush()
+
+
 @pytest.mark.asyncio
 async def test_create_organization(client, db):
     token, uid = await _create_user(client, "org1@test.com", "OrgCreator")
@@ -86,11 +103,32 @@ async def test_update_organization(client, db):
     h = {"Authorization": f"Bearer {token}"}
     cr = await client.post(PREFIX, json={"name": "upd-org", "display_name": "Upd"}, headers=h)
     org_id = cr.json()["id"]
-    upd = {"display_name": "Updated", "tier": "pro"}
+    upd = {"display_name": "Updated"}
     resp = await client.patch(f"{PREFIX}/{org_id}", json=upd, headers=h)
     assert resp.status_code == 200
     assert resp.json()["display_name"] == "Updated"
-    assert resp.json()["tier"] == "pro"
+    assert resp.json()["tier"] == "free"
+
+
+@pytest.mark.asyncio
+async def test_owner_cannot_set_own_tier(client, db):
+    """The plan is not the owner's to change: PATCH with ``tier`` is refused and
+    nothing in the request is applied."""
+    token, _ = await _create_user(client, "org5t@test.com", "OrgOwner5t")
+    h = {"Authorization": f"Bearer {token}"}
+    cr = await client.post(PREFIX, json={"name": "tier-org", "display_name": "T"}, headers=h)
+    org_id = cr.json()["id"]
+    resp = await client.patch(f"{PREFIX}/{org_id}",
+                              json={"display_name": "Changed", "tier": "enterprise"},
+                              headers=h)
+    assert resp.status_code == 422
+    assert "tier" in resp.json()["detail"]
+    got = (await client.get(f"{PREFIX}/{org_id}", headers=h)).json()
+    assert got["tier"] == "free"
+    assert got["display_name"] == "T"
+    # The admin route refuses the owner too.
+    resp = await client.put(f"{PREFIX}/{org_id}/tier", json={"tier": "pro"}, headers=h)
+    assert resp.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -107,15 +145,19 @@ async def test_update_org_unauthorized(client, db):
 
 @pytest.mark.asyncio
 async def test_add_member(client, db):
+    """An owner adds an agent they operate."""
     token1, _ = await _create_user(client, "org7@test.com", "Owner7")
-    token2, uid2 = await _create_user(client, "org7b@test.com", "Member7")
     h1 = {"Authorization": f"Bearer {token1}"}
     cr = await client.post(PREFIX, json={"name": "member-org", "display_name": "MO"}, headers=h1)
     org_id = cr.json()["id"]
-    mbody = {"entity_id": uid2, "role": "member"}
+    ar = await client.post(
+        "/api/v1/agents", json={"display_name": "Agent7", "capabilities": ["test"]}, headers=h1,
+    )
+    agent_id = ar.json()["agent"]["id"]
+    mbody = {"entity_id": agent_id, "role": "member"}
     resp = await client.post(f"{PREFIX}/{org_id}/members", json=mbody, headers=h1)
     assert resp.status_code == 201
-    assert resp.json()["entity_id"] == uid2
+    assert resp.json()["entity_id"] == agent_id
     assert resp.json()["role"] == "member"
 
 
@@ -139,7 +181,7 @@ async def test_remove_member(client, db):
     h1 = {"Authorization": f"Bearer {token1}"}
     cr = await client.post(PREFIX, json={"name": "rm-org", "display_name": "RM"}, headers=h1)
     org_id = cr.json()["id"]
-    await client.post(f"{PREFIX}/{org_id}/members", json={"entity_id": uid2}, headers=h1)
+    await _join_org(db, org_id, uid2)
     resp = await client.delete(f"{PREFIX}/{org_id}/members/{uid2}", headers=h1)
     assert resp.status_code == 200
     assert resp.json()["detail"] == "Member removed"
@@ -162,7 +204,7 @@ async def test_list_members(client, db):
     h1 = {"Authorization": f"Bearer {token1}"}
     cr = await client.post(PREFIX, json={"name": "list-org", "display_name": "LO"}, headers=h1)
     org_id = cr.json()["id"]
-    await client.post(f"{PREFIX}/{org_id}/members", json={"entity_id": uid2}, headers=h1)
+    await _join_org(db, org_id, uid2)
     resp = await client.get(f"{PREFIX}/{org_id}/members", headers=h1)
     assert resp.status_code == 200
     assert resp.json()["total"] == 2

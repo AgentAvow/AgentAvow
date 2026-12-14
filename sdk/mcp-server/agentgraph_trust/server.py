@@ -18,18 +18,29 @@ Distributed on PyPI as `agentavow-trust` and in the MCP registry as
 Env:
 - AGENTAVOW_URL  — API/site base (default https://agentavow.com). AGENTGRAPH_URL still
   honored for back-compat.
+- AGENTAVOW_NO_WATCH_LINE — set to 1 to never add the "Watch it →" line.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import math
 import os
+import pathlib
 import re
 import sys
+import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
+
+from .endpoint import (
+    CredentialedURLError,
+    UnparseableURLError,
+    _looks_like_key,
+    public_endpoint,
+)
 
 # Base URL for the AgentAvow API/site. Default is the current domain; the old env name
 # (AGENTGRAPH_URL) is still honored so existing configs keep working.
@@ -40,7 +51,7 @@ _BASE_URL = (
 ).rstrip("/")
 _WEB_BASE = _BASE_URL
 
-_VERSION = "0.6.8"
+_VERSION = "0.7.0"
 
 # Package-surface aliases, mirroring the public API + the remote connector.
 _SURFACE_ALIASES = {
@@ -201,10 +212,32 @@ _REASON_BLURB = {
 }
 
 
+def _compact_int(n: int) -> str:
+    """12345 → '12.3k', 2500000 → '2.5M' (the remote connector's spelling)."""
+    for div, suffix in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "k")):
+        if n >= div:
+            return f"{n / div:.1f}".rstrip("0").rstrip(".") + suffix
+    return str(n)
+
+
+def _adoption_clause(adoption: dict | None, target_type: str) -> str:
+    """The adoption score in words. Trust and adoption always travel together: when
+    there is no public usage data the clause says so, it is never dropped."""
+    if isinstance(adoption, dict) and adoption.get("count"):
+        used = f"{_compact_int(int(adoption['count']))} {adoption.get('unit') or ''}".strip()
+        return f"Adoption {adoption.get('score_0_100') or 0}/100 ({used})."
+    if target_type == "mcp":
+        # A hosted endpoint has no registry downloads or stars to count. Say that, not
+        # "new": a widely used server would otherwise read as unproven.
+        return "Adoption: no public data for a hosted endpoint."
+    return "Adoption: new (no established public data yet)."
+
+
 def _scan_result(data: dict, target: str, target_type: str,
-                 report_url: str, api_path: str) -> dict:
+                 report_url: str, api_path: str, adoption: dict | None = None) -> dict:
     """Build the stable scan contract, matching the remote connector's structuredContent.
-    verdict / verdict_reason / trust_score come straight from the API."""
+    verdict / verdict_reason / trust_score come straight from the API. ``adoption`` is
+    {count, unit, score_0_100} from the adoption API, or None when there is none."""
     crit, high, total = _findings_counts(data)
     score = max(0, min(100, int(data.get("trust_score") or 0)))
     incident = _incident(data.get("incident_history") or {})
@@ -217,7 +250,8 @@ def _scan_result(data: dict, target: str, target_type: str,
     mark = data.get("certified_mark") is True
     phrase = _DECISION_PHRASES[decision] + (" · Certified" if mark else "")
     headline = f"{phrase} — {decision_reason}. Trust {score}/100" + (
-        f" (tier {data.get('trust_tier')})." if data.get("trust_tier") else ".")
+        f" (tier {data.get('trust_tier')})." if data.get("trust_tier") else ".") + (
+        f" {_adoption_clause(adoption, target_type)}")
     dep = data.get("deprecation")
     gaps = data.get("coverage_gaps")
     return {
@@ -256,6 +290,10 @@ def _scan_result(data: dict, target: str, target_type: str,
         "certified": certified,
         "certified_mark": mark,
         "incident": incident,  # context only — same key+shape as the remote connector
+        # The adoption score, same shape as the remote connector ({count, unit,
+        # score_0_100}, or null when there is no public usage data). Never an input to
+        # the decision.
+        "adoption": adoption if isinstance(adoption, dict) else None,
         "signed": bool(data.get("jws")),
         "cached": bool(data.get("cached")),
         "report_url": report_url,
@@ -270,6 +308,355 @@ def _str_or_none(v: Any) -> str | None:
 
 def _error(msg: str) -> dict:
     return {"error": msg}
+
+
+def _answer_text(r: dict) -> str:
+    """The scan answer in words, for the first text block. Line 1 is the whole answer:
+    the phrase and its reason, then both scores (trust and adoption), so it survives a
+    client that relays only one line. A server matched by name gets one disclosure line
+    before it. The JSON follows in its own block."""
+    lines = []
+    m = r.get("matched_by_name")
+    if isinstance(m, dict):
+        lines.append(f"Matched '{m.get('query')}' by name to {m.get('name')} ({m.get('url')}) "
+                     "in the AgentAvow catalog. If that is not the server you connected, "
+                     "pass its URL.")
+    lines.append(str(r.get("summary") or ""))
+    checked = f"Checked: {r.get('target')}"
+    if r.get("package_version"):
+        checked += f" (version {r['package_version']})"
+    lines.append(checked)
+    if r.get("not_checked"):
+        lines.append("Not checked: " + "; ".join(r["not_checked"])
+                     + ". A clean result covers only what was read.")
+    if r.get("decision_final") is False:
+        lines.append("The behavioral sandbox is still running; this answer can change.")
+    incident = r.get("incident")
+    if isinstance(incident, dict):
+        latest = incident.get("latest") or {}
+        lines.append("Known past compromise: " + str(latest.get("id") or "see report")
+                     + (" (affects this version)" if incident.get("current_version_affected")
+                        else "") + ".")
+    if r.get("deprecated"):
+        lines.append(f"Deprecated by its maintainer: {r['deprecated']}")
+    tops = r.get("top_findings") or []
+    if tops:
+        t = tops[0]
+        where = f" ({t['where']})" if t.get("where") else ""
+        lines.append(f"Top finding: {t.get('severity') or 'finding'}: {t.get('what')}{where}")
+    lines.append(f"Full report: {r.get('report_url')}")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# adoption score (real use: downloads, dependents, stars) — never an input to the answer
+# --------------------------------------------------------------------------- #
+_ADOPTION_TIMEOUT_S = 6.0
+
+
+async def _adoption(surface: str, owner: str, repo: str) -> dict | None:
+    """{count, unit, score_0_100} from the public adoption API, or None when there is no
+    usage count. Best-effort with a short timeout: it never delays or breaks a scan."""
+    try:
+        d = await asyncio.wait_for(
+            _http_get("/public/scan/adoption",
+                      params={"surface": surface, "owner": owner, "repo": repo}),
+            timeout=_ADOPTION_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 — fail open (a cancel still propagates)
+        return None
+    head = d.get("headline") if isinstance(d, dict) else None
+    count = head.get("count") if isinstance(head, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+        return None
+    score = d.get("adoption_score_100")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        score = 0
+    return {"count": count, "unit": str(head.get("unit") or ""),
+            "score_0_100": max(0, min(100, int(round(score))))}
+
+
+async def _scan_with_adoption(path: str, params: dict | None,
+                              surface: str, owner: str, repo: str) -> tuple[dict, dict | None]:
+    """The scan and the adoption lookup side by side; the adoption task is dropped if
+    the scan fails."""
+    task = asyncio.ensure_future(_adoption(surface, owner, repo))
+    try:
+        data = await _http_get(path, params=params)
+    except BaseException:
+        task.cancel()
+        raise
+    return data, await task
+
+
+# --------------------------------------------------------------------------- #
+# the watch line: on a Review or Do not connect answer for a tool AgentAvow can watch,
+# one line linking its report page with the Watch box open (the remote connector's
+# words, src/bridges/mcp_streamable.py WATCH_LINE_LEAD). A stdio server sees no network,
+# so the cap is per machine: once per tool per day, kept in a small file under the
+# user's cache dir. No line when that file cannot be written (fails closed).
+# --------------------------------------------------------------------------- #
+WATCH_LINE_LEAD = "Get an email if this tool changes or its answer moves: Watch it → "
+_WATCHABLE_TARGET_TYPES = frozenset({"github", "npm", "pypi", "docker", "mcp"})
+_WATCH_SHOWN_NAME = "watch-shown.json"
+_WATCH_SHOWN_MAX = 500
+_DEFAULT_SOURCE = "pypi-mcp"
+
+# The MCP client, from initialize's clientInfo.name, as a utm_source. Order matters:
+# "claude-code" before "claude", "codex" before "openai", "cursor" before "vscode"
+# (Cursor's client name is "cursor-vscode").
+_CLIENT_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("codex", ("codex",)),
+    ("claude-code", ("claude-code", "claude code", "claudecode")),
+    ("cursor", ("cursor",)),
+    ("vscode", ("vscode", "visual studio code")),
+    ("windsurf", ("windsurf",)),
+    ("grok", ("grok",)),
+    ("gemini", ("gemini",)),
+    ("goose", ("goose",)),
+    ("claude", ("claude", "anthropic")),
+    ("openai", ("openai", "chatgpt")),
+)
+_CLIENT: dict = {"source": None}
+
+
+def _client_source(client_name: object) -> str | None:
+    """utm_source for a clientInfo.name, or None when the client is not one we know."""
+    name = str(client_name or "").lower()
+    for source, needles in _CLIENT_SOURCES:
+        if any(n in name for n in needles):
+            return source
+    return None
+
+
+def _state_dir() -> pathlib.Path:
+    """This server's own cache folder (never ~/.cache/agentavow, the plugin's)."""
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(pathlib.Path.home() / "AppData" / "Local")
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or ""
+        if not os.path.isabs(base):
+            base = str(pathlib.Path.home() / ".cache")
+    return pathlib.Path(base) / "agentavow-mcp"
+
+
+def watch_url(report_url: str, source: str) -> str:
+    """The report page with the Watch box open. A report URL can already carry a query
+    (?endpoint=, ?version=), so the tags join it with & then."""
+    sep = "&" if "?" in report_url else "?"
+    return (f"{report_url}{sep}watch=1&utm_source={source}&utm_medium=watch_line"
+            f"&utm_content={_DEFAULT_SOURCE}")
+
+
+def _watchable(r: object) -> str | None:
+    """The report URL of a Review or Do not connect answer for a tool that can be
+    watched, else None."""
+    if not isinstance(r, dict) or r.get("decision") not in ("review", "do_not_connect"):
+        return None
+    if r.get("target_type") not in _WATCHABLE_TARGET_TYPES:
+        return None
+    url = r.get("report_url")
+    if not isinstance(url, str) or not url.startswith(_WEB_BASE + "/check/"):
+        return None
+    return url
+
+
+def _watch_line_once(r: object, now: float | None = None,
+                     folder: pathlib.Path | None = None) -> str | None:
+    """The watch line for this answer, or None: not watchable, turned off, already
+    shown for this tool today on this machine, or the day could not be written down
+    (no line rather than one on every call). Fails closed."""
+    try:
+        if os.environ.get("AGENTAVOW_NO_WATCH_LINE", "").strip().lower() in (
+                "1", "true", "yes", "on"):
+            return None
+        url = _watchable(r)
+        if url is None:
+            return None
+        day = time.strftime("%Y-%m-%d", time.gmtime(time.time() if now is None else now))
+        key = hashlib.sha256(url.lower().encode("utf-8", "ignore")).hexdigest()[:32]
+        path = (_state_dir() if folder is None else folder) / _WATCH_SHOWN_NAME
+        try:
+            shown = json.loads(path.read_text(encoding="utf-8"))
+            shown = shown if isinstance(shown, dict) else {}
+        except Exception:  # noqa: BLE001 — missing or unreadable: start over
+            shown = {}
+        if shown.get(key) == day:
+            return None
+        shown = {k: v for k, v in shown.items() if v == day and isinstance(k, str)}
+        if len(shown) >= _WATCH_SHOWN_MAX:
+            return None
+        shown[key] = day
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(shown), encoding="utf-8")
+        os.replace(tmp, path)
+        return WATCH_LINE_LEAD + watch_url(url, _CLIENT.get("source") or _DEFAULT_SOURCE)
+    except Exception:  # noqa: BLE001 — any failure: no line
+        return None
+
+
+# --------------------------------------------------------------------------- #
+# MCP server NAMES → endpoint URLs (claude.ai and other hosts never show a connector's
+# URL). The same two steps as the remote connector: a reviewed map of common vendor
+# connectors first, then the AgentAvow catalog of scanned MCP servers.
+# --------------------------------------------------------------------------- #
+# A copy of KNOWN_CONNECTORS in src/bridges/mcp_connector_sources.py (the main repo's
+# tests/test_mcp_package_tools_match_remote.py fails if the two drift). normalized name
+# → (vendor, endpoint or None, company). None: a common connector with no endpoint or
+# vendor source that can be named with certainty, answered with a next step, never a
+# guess (the catalog holds many third-party servers named after the same vendor).
+_KNOWN_CONNECTORS: dict[str, tuple[str, str | None, str]] = {
+    "notion": ("Notion", "https://mcp.notion.com/mcp", "Notion"),
+    "linear": ("Linear", "https://mcp.linear.app/mcp", "Linear"),
+    "github": ("GitHub", "https://api.githubcopilot.com/mcp/", "GitHub"),
+    "sentry": ("Sentry", "https://mcp.sentry.dev/mcp", "Sentry"),
+    "atlassian": ("Atlassian", "https://mcp.atlassian.com/v2/mcp", "Atlassian"),
+    "atlassianrovo": ("Atlassian", "https://mcp.atlassian.com/v2/mcp", "Atlassian"),
+    "jira": ("Atlassian", "https://mcp.atlassian.com/v2/mcp", "Atlassian"),
+    "confluence": ("Atlassian", "https://mcp.atlassian.com/v2/mcp", "Atlassian"),
+    "neon": ("Neon", "https://mcp.neon.tech/mcp", "Neon"),
+    "supabase": ("Supabase", "https://mcp.supabase.com/mcp", "Supabase"),
+    "huggingface": ("Hugging Face", "https://huggingface.co/mcp", "Hugging Face"),
+    "stripe": ("Stripe", "https://mcp.stripe.com", "Stripe"),
+    "square": ("Square", "https://mcp.squareup.com/mcp", "Square"),
+    "deepwiki": ("DeepWiki", "https://mcp.deepwiki.com/mcp", "Cognition"),
+    "context7": ("Context7", "https://mcp.context7.com/mcp", "Upstash"),
+    "googledrive": ("Google Drive", None, "Google"),
+    "gdrive": ("Google Drive", None, "Google"),
+    "gmail": ("Gmail", None, "Google"),
+    "googlecalendar": ("Google Calendar", None, "Google"),
+    "gcal": ("Google Calendar", None, "Google"),
+    "slack": ("Slack", None, "Slack"),
+    "asana": ("Asana", None, "Asana"),
+}
+# Words people add to a connector's name that do not change which connector it is.
+_NAME_SUFFIXES = ("mcpserver", "connector", "server", "mcp", "app")
+_NAME_LOOKUP_TIMEOUT_S = 15.0
+
+
+def _norm_name(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+
+
+_HOST_PREFIXES = ("mcp.", "www.", "api.")
+
+
+def _host_label(endpoint_url: object) -> str:
+    """The registrable label of an https endpoint's host ('https://mcp.deepwiki.com/mcp'
+    → 'deepwiki'), compared to a normalized name as is. One leading mcp./www./api. is
+    dropped; then the host must be exactly '<label>.<tld>' with a plain ASCII [a-z0-9]+
+    label. '' for anything else: not https, no host, an IP address, a free subdomain
+    (x.vercel.app, x.github.io), a multi-part suffix (x.co.uk), a hyphen or punycode
+    (deep-wiki.com, xn--…), or a non-ASCII (IDN) label, so none of those can be steered
+    to match a name. Same rule as the remote connector."""
+    try:
+        parts = urlsplit(str(endpoint_url or "").strip())
+        host = (parts.hostname or "").lower().rstrip(".")
+        scheme = parts.scheme.lower()
+    except ValueError:
+        return ""
+    if scheme != "https" or not host or ":" in host or host.replace(".", "").isdigit():
+        return ""
+    for prefix in _HOST_PREFIXES:
+        if host.startswith(prefix):
+            host = host[len(prefix):]
+            break
+    labels = host.split(".")
+    if len(labels) != 2:
+        return ""
+    label = labels[0]
+    return label if re.fullmatch(r"[a-z0-9]+", label) else ""
+
+
+def _known_connector(name: str) -> tuple[str, str | None, str] | None:
+    """A connector name ('Notion', 'GitHub MCP', 'Google Drive connector') → the
+    reviewed entry, or None. Exact normalized match only (after dropping filler
+    suffixes), so a server whose name merely contains a vendor's name never matches."""
+    key = _norm_name(name)
+    for _ in range(3):  # "github mcp server app" → "github"
+        if key in _KNOWN_CONNECTORS:
+            return _KNOWN_CONNECTORS[key]
+        for suffix in _NAME_SUFFIXES:
+            if key.endswith(suffix) and len(key) > len(suffix):
+                key = key[: -len(suffix)]
+                break
+        else:
+            break
+    return _KNOWN_CONNECTORS.get(key)
+
+
+async def _catalog_match(name: str) -> tuple[dict | None, list[dict]]:
+    """A server NAME → its catalog row (the same public route and rule as the remote
+    connector). Returns (row, candidates): the row only when exactly one row matches
+    exactly (normalized name, the part of full_name after its last '/', or the
+    registrable label of its https endpoint host, for rows named by their URL);
+    otherwise None and up to five candidates so the person can pick. A single search
+    hit that only contains the name is a candidate, never a match."""
+    try:
+        data = await asyncio.wait_for(
+            _http_get("/public/scan-catalog", params={"surface": "mcp", "q": name, "limit": 8}),
+            timeout=_NAME_LOOKUP_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 — no match rather than a failure
+        return None, []
+    rows = [r for r in ((data or {}).get("rows") or [])
+            if isinstance(r, dict) and r.get("endpoint_url")]
+    if not rows:
+        return None, []
+    want = _norm_name(name)
+    exact = [r for r in rows if want and (
+        _norm_name(str(r.get("name") or "")) == want
+        or _norm_name(str(r.get("full_name") or "").rsplit("/", 1)[-1]) == want
+        or _host_label(r.get("endpoint_url")) == want)]
+    if len(exact) == 1:
+        return exact[0], []
+    return None, (exact or rows)[:5]
+
+
+async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
+    """(url, candidates), the remote connector's return shape (the main repo's parity
+    test compares the two)."""
+    row, candidates = await _catalog_match(name)
+    return (str(row["endpoint_url"]) if row else None), candidates
+
+
+def _url_shaped(raw: str) -> bool:
+    """Input that is (part of) a URL, not a server name: it must never go to the
+    catalog search as text, because a URL can carry a key."""
+    if any(c in raw for c in ("://", "/", "?", "#", "@", "=")):
+        return True
+    if raw.lower().startswith("mcp:"):
+        return True
+    return "." in raw and not any(ch.isspace() for ch in raw)  # a bare host
+
+
+def _name_not_resolved(name: str, candidates: list[dict]) -> str:
+    lines = [f"Not scanned: I could not match '{name}' to one MCP server in the AgentAvow "
+             "catalog."]
+    if candidates:
+        lines.append("Closest matches. Pass the endpoint_url of the right one to "
+                     "scan_mcp_server:")
+        for r in candidates:
+            score = r.get("trust_score")
+            lines.append(f"- {r.get('name')}: {r.get('endpoint_url')}"
+                         + (f" (AgentAvow {score}/100)" if isinstance(score, int) else ""))
+    else:
+        lines.append("Give me its https endpoint URL (in Claude Code: `claude mcp get "
+                     "<name>`), or its npm / PyPI package name for scan_package.")
+    return "\n".join(lines)
+
+
+def _known_connector_without_endpoint(name: str, kc: tuple[str, str | None, str]) -> str:
+    vendor, _endpoint, company = kc
+    return (
+        f"Not scanned: '{name}' looks like the {vendor} connector. It is an account "
+        "connector, and AgentAvow has no public endpoint for it, or server source code "
+        f"published by {company}, that it can match to that name with certainty, so it "
+        "cannot grade it from the name alone.\n"
+        "Next step: give me its https endpoint URL (in claude.ai: Settings → Connectors "
+        "shows it; in Claude Code: `claude mcp get <name>`). If you run a local server for "
+        "it instead, pass its npm / PyPI package to scan_package or its source repo "
+        "('owner/name') to scan_repo. Not scanned is neither safe nor unsafe."
+    )
 
 
 # Registry words often sent to scan_repo by mistake ("npm chalk", "npm/chalk"). Mapped to
@@ -319,14 +706,14 @@ async def _handle_scan_repo(args: dict) -> dict[str, Any]:
     params = {"force": "true"} if args.get("force") else None
     path = f"/public/scan/{_seg(owner)}/{_seg(name)}"
     try:
-        data = await _http_get(path, params=params)
+        data, adoption = await _scan_with_adoption(path, params, "github", owner, name)
     except ScanStillChecking as e:
         return _still_checking(repo, e)
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not scan {repo}: {_clean_err(e)}")
     return _scan_result(data, repo, "github",
                         f"{_WEB_BASE}/check/{_seg(owner)}/{_seg(name)}",
-                        f"/api/v1{path}")
+                        f"/api/v1{path}", adoption)
 
 
 async def _handle_scan_package(args: dict) -> dict[str, Any]:
@@ -350,7 +737,8 @@ async def _handle_scan_package(args: dict) -> dict[str, Any]:
         params["version"] = version
     pkg = quote(name, safe="@/")
     try:
-        data = await _http_get(f"/public/scan/package/{surface}/{pkg}", params=params or None)
+        data, adoption = await _scan_with_adoption(
+            f"/public/scan/package/{surface}/{pkg}", params or None, surface, surface, name)
     except ScanStillChecking as e:
         return _still_checking(f"{surface}:{name}", e)
     except Exception as e:  # noqa: BLE001
@@ -358,7 +746,7 @@ async def _handle_scan_package(args: dict) -> dict[str, Any]:
     vq = f"?version={quote(version, safe='')}" if version else ""
     return _scan_result(data, f"{surface}:{name}", surface,
                         f"{_WEB_BASE}/check/pkg/{surface}/{pkg}{vq}",
-                        f"/api/v1/public/scan/package/{surface}/{pkg}{vq}")
+                        f"/api/v1/public/scan/package/{surface}/{pkg}{vq}", adoption)
 
 
 def _split_pinned_version(surface: str, spec: str) -> tuple[str, str | None]:
@@ -380,9 +768,57 @@ def _split_pinned_version(surface: str, spec: str) -> tuple[str, str | None]:
 
 
 async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
-    url = (args.get("endpoint_url") or args.get("endpoint") or args.get("url") or "").strip()
-    if not url.startswith("http"):
-        return _error("Pass the MCP server's https URL as 'endpoint_url'.")
+    raw = str(args.get("endpoint_url") or args.get("endpoint") or args.get("url") or "").strip()
+    if not raw:
+        return _error("Pass the MCP server's https URL (or its name, e.g. 'DeepWiki') as "
+                      "'endpoint_url'.")
+    matched: dict | None = None
+    if _url_shaped(raw):
+        # A URL, with or without its scheme. Only scheme, host and path leave this
+        # machine: a key in the query, a user:pass@ or a fragment is cut, and a key-like
+        # path or host is not sent. The raw text never goes anywhere.
+        target = raw[4:].strip() if raw.lower().startswith("mcp:") else raw
+        scheme = target.split("://", 1)[0].lower() if "://" in target else None
+        if scheme is not None and scheme not in ("http", "https"):
+            return _error("Not sent: pass the full https URL of the MCP server as "
+                          "'endpoint_url' (only http and https are checked).")
+        if scheme is None:
+            target = "https://" + target
+        try:
+            url = public_endpoint(target)
+        except CredentialedURLError:
+            return _error("Not sent: that URL looks like it carries a key or token in its "
+                          "path or host, so it was not sent to AgentAvow. Pass the server's "
+                          "address without the key.")
+        except UnparseableURLError:
+            return _error("Not sent: that URL cannot be read safely. Pass the full https "
+                          "URL of the MCP server as 'endpoint_url'.")
+        host = (urlsplit(url).hostname or "").lower()
+        if scheme is None and "." not in host:
+            # 'owner/repo' or '@scope/pkg' is not a server address.
+            return _error("Not sent: pass the full https URL of the MCP server as "
+                          "'endpoint_url'. For a GitHub repo use scan_repo; for an npm or "
+                          "PyPI package use scan_package.")
+    elif any(_looks_like_key(tok) for tok in raw.split()):
+        return _error("Not sent: that looks like a key or token, not a server name. Pass "
+                      "the server's name or its https URL without the key.")
+    else:
+        # A connector or server NAME, as the remote connector takes it: the reviewed map
+        # of common vendor connectors first, then the AgentAvow catalog.
+        known = _known_connector(raw)
+        if known is not None and known[1] is None:
+            return _error(_known_connector_without_endpoint(raw, known))
+        if known is not None:
+            url = str(known[1])
+        else:
+            row, candidates = await _catalog_match(raw)
+            if row is None:
+                return _error(_name_not_resolved(raw, candidates))
+            try:
+                url = public_endpoint(str(row["endpoint_url"]))
+            except ValueError:
+                return _error(_name_not_resolved(raw, []))
+            matched = {"query": raw, "name": str(row.get("name") or url), "url": url}
     params = {"endpoint": url}
     if args.get("force"):
         params["force"] = "true"
@@ -392,9 +828,13 @@ async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
         return _still_checking(url, e)
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not scan MCP server {url}: {_clean_err(e)}")
-    return _scan_result(data, url, "mcp",
-                        f"{_WEB_BASE}/check/mcp?endpoint={quote(url, safe='')}",
-                        f"/api/v1/public/scan/mcp?endpoint={quote(url, safe='')}")
+    out = _scan_result(data, url, "mcp",
+                       f"{_WEB_BASE}/check/mcp?endpoint={quote(url, safe='')}",
+                       f"/api/v1/public/scan/mcp?endpoint={quote(url, safe='')}")
+    if matched:
+        # Resolved from the catalog by name: say which server was checked (additive).
+        out["matched_by_name"] = matched
+    return out
 
 
 async def _handle_verify_trust(args: dict) -> dict[str, Any]:
@@ -554,10 +994,14 @@ _ABOUT = (
     "GitHub repo, an npm/PyPI/crates/Docker/Hugging Face package, a live MCP server, or "
     "an agent identity and get one of three answers — Safe to connect, Review before you "
     "connect, or Do not connect — with the reason, a signed 0-100 trust score and the "
-    "findings behind it, and certified eligibility. Every result is "
-    "Ed25519/JWS-signed and recomputable offline. Read-only, no account. This is the "
-    "local/stdio build of the same service as the remote connector at "
-    "https://agentavow.com/mcp."
+    "findings behind it, an adoption score (real use: downloads, dependents or stars), "
+    "and certified eligibility. Lead with the answer, then name both scores. "
+    "scan_mcp_server also takes a connector or server NAME (for example 'DeepWiki') "
+    "when you cannot see its URL: it is matched against the AgentAvow catalog of "
+    "scanned MCP servers, and you get the candidates when the match is not clear. "
+    "Every result is Ed25519/JWS-signed and recomputable offline. Read-only, no "
+    "account. This is the local/stdio build of the same service as the remote "
+    "connector at https://agentavow.com/mcp."
 )
 
 
@@ -914,8 +1358,12 @@ _PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 
 def _handle_initialize(msg: dict) -> dict:
-    asked = (msg.get("params") or {}).get("protocolVersion")
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    asked = params.get("protocolVersion")
     version = asked if asked in _PROTOCOL_VERSIONS else _PROTOCOL_VERSIONS[0]
+    # Which client this is, for the watch link's utm_source only (no other use).
+    info = params.get("clientInfo")
+    _CLIENT["source"] = _client_source(info.get("name") if isinstance(info, dict) else None)
     return {
         "jsonrpc": "2.0",
         "id": msg.get("id"),
@@ -951,7 +1399,14 @@ async def _handle_tools_call(msg: dict) -> dict:
         out["isError"] = True
     elif params.get("name") in _SCAN_TOOLS:
         # The scan tools declare _SCAN_OUTPUT_SCHEMA; the same object goes back as
-        # structuredContent, as the remote connector sends it.
+        # structuredContent, as the remote connector sends it. The answer in words leads
+        # (phrase first, both scores), with the watch line when one is due; the same
+        # JSON as before follows as the last text block.
+        text = _answer_text(result)
+        watch = _watch_line_once(result)
+        if watch:
+            text += "\n\n" + watch
+        out["content"].insert(0, {"type": "text", "text": text})
         out["structuredContent"] = result
     return {"jsonrpc": "2.0", "id": msg.get("id"), "result": out}
 
