@@ -33,8 +33,9 @@ file. A Do not connect page is listed only after a person confirmed its finding
 (``dnc_reviews``, owner rule 2026-11-11); it can still be indexed when found through a
 link. Browse links to the first ``settings.tool_pages_browse_links`` of them through
 ``GET /api/v1/public/scan-catalog/tool-pages``. A URL's ``<lastmod>`` is when its
-answer, reason or score last changed (``community_scans.answer_changed_at``), so a
-re-scan with the same answer doesn't move it.
+answer, reason or score last changed (``community_scans.answer_changed_at``: a scan,
+a sandbox refresh or a re-decide script that changes it), capped at now; a re-scan with
+the same answer doesn't move it. NULL (not re-scanned since t51) reads the scan date.
 
 Every page ends with up to ``SIMILAR_LINKS`` "Similar tools": listed pages only, the
 same surface group (and MCP servers with MCP servers) first, nearest in rank, picked
@@ -689,20 +690,23 @@ class IndexedPage:
     decision: str
     scanned_at: datetime
     # The sitemap's <lastmod>: when the answer, reason or score last changed
-    # (``community_scans.answer_changed_at``), never later than ``scanned_at``. None:
-    # read ``scanned_at``.
+    # (``community_scans.answer_changed_at``, a re-decide included), never in the
+    # future. None: read ``scanned_at``.
     lastmod: datetime | None = None
     # "mcp" for an MCP server (an endpoint, or a repo or package the scan read as one),
     # else "": the Similar tools section prefers the same kind within a surface group.
     kind: str = ""
 
 
-def _lastmod(changed: datetime | None, scanned: datetime) -> datetime:
-    """``answer_changed_at`` capped at the scan date; the scan date when it is NULL."""
+def _lastmod(changed: datetime | None, scanned: datetime,
+             now: datetime | None = None) -> datetime:
+    """``answer_changed_at`` when set (a re-decide moves it without a scan, so it may be
+    later than the scan date), capped at now so it is never in the future; the scan
+    date when it is NULL."""
     changed = _aware(changed)
-    if changed is None or changed > scanned:
+    if changed is None:
         return scanned
-    return changed
+    return min(changed, now or datetime.now(timezone.utc))
 
 
 # --- similar tools ---------------------------------------------------------------------

@@ -596,21 +596,38 @@ async def test_sitemap_lastmod_reads_answer_changed_at(client, db):
 
 
 @pytest.mark.asyncio
-async def test_sitemap_lastmod_falls_back_to_scan_date_and_never_passes_it(client, db):
+async def test_sitemap_lastmod_falls_back_to_scan_date_and_shows_a_redecide(client, db):
     null_row = _row(owner="lm", repo="null", snapshot=_snapshot(), adoption=10)
-    future = _row(owner="lm", repo="future", snapshot=_snapshot(), adoption=9)
-    future.answer_changed_at = RECENT + timedelta(days=5)
-    await _add(db, null_row, future)
+    # A re-decide script moved the answer after the last scan: lastmod shows it.
+    redecided = _row(owner="lm", repo="redecided", snapshot=_snapshot(), adoption=9)
+    redecided.answer_changed_at = RECENT + timedelta(days=5)
+    await _add(db, null_row, redecided)
     t = (await client.get("/api/v1/toolpages/sitemap.xml")).text
     assert "<loc>https://agentavow.com/check/lm/null</loc><lastmod>2026-11-20</lastmod>" in t
-    assert "<loc>https://agentavow.com/check/lm/future</loc><lastmod>2026-11-20</lastmod>" in t
+    assert ("<loc>https://agentavow.com/check/lm/redecided</loc>"
+            "<lastmod>2026-11-25</lastmod>") in t
 
 
 def test_lastmod_helper():
-    assert tp._lastmod(None, RECENT) == RECENT
-    assert tp._lastmod(OLD, RECENT) == OLD
-    assert tp._lastmod(RECENT + timedelta(seconds=1), RECENT) == RECENT
-    assert tp._lastmod(OLD.replace(tzinfo=None), RECENT) == OLD
+    now = RECENT + timedelta(days=10)
+    assert tp._lastmod(None, RECENT, now) == RECENT
+    assert tp._lastmod(OLD, RECENT, now) == OLD
+    later = RECENT + timedelta(days=2)
+    assert tp._lastmod(later, RECENT, now) == later            # a re-decide after the scan
+    assert tp._lastmod(now + timedelta(days=1), RECENT, now) == now  # never in the future
+    assert tp._lastmod(OLD.replace(tzinfo=None), RECENT, now) == OLD
+    assert tp._lastmod(datetime(2999, 1, 1, tzinfo=timezone.utc), RECENT) <= \
+        datetime.now(timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_failed_rescan_with_no_score_keeps_answer_changed_at(db):
+    await _capture(db, _lm_data())
+    await _age_row(db, OLD, RECENT)
+    await _capture(db, {"trust_score": None, "findings": {}, "metadata": {}})
+    row = await _lm_row(db)
+    assert row.trust_score is None
+    assert row.answer_changed_at == OLD
 
 
 def test_migration_t51_adds_and_drops_the_column(monkeypatch):
