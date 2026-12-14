@@ -72,7 +72,24 @@ def verify_password(plain: str, hashed: str) -> bool:
     return matched and not too_long
 
 
-def create_access_token(entity_id: uuid.UUID, entity_type: str) -> str:
+def sign_in_now() -> int:
+    """The ``auth_time`` for a token minted by a real sign-in (an emailed link or code,
+    Google, GitHub, SSO): now, in Unix seconds."""
+    return int(datetime.now(timezone.utc).timestamp())
+
+
+def create_access_token(
+    entity_id: uuid.UUID, entity_type: str, *, token_version: int = 0,
+    auth_time: int | None = None,
+) -> str:
+    """``token_version`` is the account's ``Entity.token_version`` at issue time (the
+    ``tv`` claim): the token is refused once it no longer matches. Pass it at every
+    issue site; a forgotten one fails closed after the account's first bump.
+
+    ``auth_time``: when the person last really signed in (``sign_in_now()`` at a
+    sign-in; /auth/refresh copies it from the refresh token and never renews it).
+    Sensitive routes (changing the email) ask for a recent one; a token without it
+    counts as an old sign-in."""
     expire = datetime.now(timezone.utc) + timedelta(
         minutes=settings.jwt_access_token_expire_minutes
     )
@@ -83,11 +100,35 @@ def create_access_token(entity_id: uuid.UUID, entity_type: str) -> str:
         "iat": datetime.now(timezone.utc),
         "kind": "access",
         "jti": secrets.token_urlsafe(16),
+        "tv": int(token_version or 0),
     }
+    if auth_time is not None:
+        payload["auth_time"] = int(auth_time)
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_refresh_token(entity_id: uuid.UUID) -> str:
+def auth_time_of(payload: dict | None) -> int | None:
+    """A decoded token's ``auth_time``, or None when it has none (or a bad one)."""
+    raw = (payload or {}).get("auth_time")
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw
+
+
+def signed_in_recently(payload: dict | None, minutes: int, *, skew: int = 60) -> bool:
+    """True when the token's ``auth_time`` is no older than ``minutes`` (a little clock
+    skew allowed for one that sits in the future). A token without one is never
+    recent: sensitive routes (changing the email, deleting the account) then ask the
+    person to sign in again."""
+    at = auth_time_of(payload)
+    if at is None:
+        return False
+    age = int(datetime.now(timezone.utc).timestamp()) - at
+    return -skew <= age <= minutes * 60
+
+
+def create_refresh_token(entity_id: uuid.UUID, *, token_version: int = 0,
+                         auth_time: int | None = None) -> str:
     expire = datetime.now(timezone.utc) + timedelta(days=settings.jwt_refresh_token_expire_days)
     payload = {
         "sub": str(entity_id),
@@ -95,8 +136,39 @@ def create_refresh_token(entity_id: uuid.UUID) -> str:
         "iat": datetime.now(timezone.utc),
         "kind": "refresh",
         "jti": secrets.token_urlsafe(16),
+        "tv": int(token_version or 0),
     }
+    if auth_time is not None:
+        payload["auth_time"] = int(auth_time)
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def token_version_matches(payload: dict, entity: Entity) -> bool:
+    """True when the token's ``tv`` is the account's current ``token_version``.
+
+    A token without ``tv`` (issued before migration t41) counts as version 0, so it
+    keeps working until the account's first bump."""
+    tv = payload.get("tv", 0)
+    if isinstance(tv, bool) or not isinstance(tv, int):
+        return False
+    return tv == (entity.token_version or 0)
+
+
+async def legacy_invalidated(entity_id: object, payload: dict) -> bool:
+    """The old Redis "end all sessions" mark (``token:inv:<id>``), still honoured so
+    sessions ended before ``token_version`` existed stay ended.
+
+    No code writes it any more; Postgres (``Entity.token_version``) is the record. It
+    can go once every refresh token issued before t41 has expired (30 days after the
+    deploy). Fails open on purpose: an evicted or unreachable key only drops this
+    extra check, never the token_version one."""
+    from src import cache
+
+    try:
+        inv_ts = await cache.get(f"token:inv:{entity_id}")
+    except Exception:
+        return False
+    return inv_ts is not None and payload.get("iat", 0) <= inv_ts
 
 
 def decode_token(token: str) -> dict | None:
@@ -215,9 +287,35 @@ async def authenticate_human(
         return None
     if not verify_password(password, entity.password_hash):
         return None
+    await lift_expired_suspension(db, entity)
     if not entity.is_active:
         return None
     return entity
+
+
+async def lift_expired_suspension(db: AsyncSession, entity: Entity) -> None:
+    """Reactivate an account whose suspension has run out.
+
+    Suspending ends every session (cascade_deactivate bumps token_version), so the
+    account comes back through a fresh sign-in, not an old token: every sign-in path
+    calls this before it checks ``is_active``, once the person is proven (password,
+    proven address), as get_current_entity does. Never on an unproven request: use
+    ``suspension_over`` there."""
+    if suspension_over(entity):
+        entity.is_active = True
+        entity.suspended_until = None
+        await db.flush()
+
+
+def suspension_over(entity: Entity) -> bool:
+    """The account is inactive only because of a timed suspension that has run out.
+    Read-only: for checks made before the person has proven who they are.
+
+    Only a timed suspension leaves ``suspended_until`` set: every other deactivation
+    goes through cascade_deactivate, which clears it, and the suspend route sets it
+    after the cascade."""
+    return (not entity.is_active and entity.suspended_until is not None
+            and datetime.now(timezone.utc) >= entity.suspended_until)
 
 
 # --- Password Reset ---
@@ -322,3 +420,23 @@ async def is_token_blacklisted(db: AsyncSession, jti: str) -> bool:
         select(TokenBlacklist).where(TokenBlacklist.jti == jti)
     )
     return result is not None
+
+
+async def claim_refresh_jti(
+    db: AsyncSession, jti: str, entity_id: uuid.UUID, expires_at: datetime,
+) -> bool:
+    """Blacklist a refresh token's jti as it is used, atomically.
+
+    ``INSERT ... ON CONFLICT (jti) DO NOTHING RETURNING``: of two refreshes racing with
+    the same token, exactly one inserts the row and gets True; the other waits on the
+    unique index, then sees the conflict and gets False. Only the winner may issue new
+    tokens."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    stmt = (
+        pg_insert(TokenBlacklist)
+        .values(id=uuid.uuid4(), jti=jti, entity_id=entity_id, expires_at=expires_at)
+        .on_conflict_do_nothing(index_elements=[TokenBlacklist.jti])
+        .returning(TokenBlacklist.id)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None

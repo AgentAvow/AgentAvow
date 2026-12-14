@@ -77,6 +77,7 @@ const exactRoutes: Record<string, Intensity> = {
   '/state-of-agent-security-2026': 'medium',
   '/scans': 'medium',
   '/admin': 'none',
+  '/admin-legacy': 'none',
 }
 
 const prefixRoutes: Array<[string, Intensity]> = [

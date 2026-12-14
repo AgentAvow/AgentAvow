@@ -1,7 +1,9 @@
 """Rate limiting using Redis sliding window counters.
 
 Supports per-IP and per-entity limits for reads, writes, and auth.
-Falls back to in-memory tracking if Redis is unavailable.
+Falls back to in-memory tracking if Redis is unavailable (fail open to a per-worker
+count, as before). Counters live on the security Redis (get_security_redis), which
+prod runs with noeviction so a full cache can't reset a limit.
 
 Tiered rate limiting (rate_limit_reads_tiered / rate_limit_writes_tiered)
 applies different limits based on entity type and trust score:
@@ -49,9 +51,9 @@ class RedisRateLimiter:
     async def check(self, key: str, limit: int, window_seconds: int = 60) -> bool:
         """Returns True if request is allowed, False if rate limited."""
         try:
-            from src.redis_client import get_redis
+            from src.redis_client import get_security_redis
 
-            r = get_redis()
+            r = get_security_redis()
             now = time.time()
             redis_key = f"rl:{key}"
 
@@ -74,9 +76,9 @@ class RedisRateLimiter:
     async def get_remaining(self, key: str, limit: int, window_seconds: int = 60) -> int:
         """Return how many requests remain in the current window."""
         try:
-            from src.redis_client import get_redis
+            from src.redis_client import get_security_redis
 
-            r = get_redis()
+            r = get_security_redis()
             now = time.time()
             redis_key = f"rl:{key}"
             await r.zremrangebyscore(redis_key, 0, now - window_seconds)
@@ -88,9 +90,9 @@ class RedisRateLimiter:
     async def get_reset_time(self, key: str, window_seconds: int = 60) -> int:
         """Return seconds until the oldest request in the window expires."""
         try:
-            from src.redis_client import get_redis
+            from src.redis_client import get_security_redis
 
-            r = get_redis()
+            r = get_security_redis()
             redis_key = f"rl:{key}"
             oldest = await r.zrange(redis_key, 0, 0, withscores=True)
             if not oldest:
@@ -136,9 +138,9 @@ class RedisRateLimiter:
         """Clear in-memory fallback AND Redis rate limit keys. For testing."""
         self._fallback.clear()
         try:
-            from src.redis_client import get_redis
+            from src.redis_client import get_security_redis
 
-            r = get_redis()
+            r = get_security_redis()
             cursor = 0
             while True:
                 cursor, keys = await r.scan(cursor, match="rl:*", count=200)
@@ -382,11 +384,26 @@ async def enforce_fresh_scan_limit(request: Request) -> None:
 
     ip = _get_client_ip(request)
     per_ip_limit = settings.rate_limit_fresh_scans_per_minute
+    ip_key = f"freshscan:{ip}"
+    internal = _internal_call(request)
+    if internal:
+        # An MCP tool call for one end user: their own bucket, and the vendor-proxy
+        # multiplier the read and scan limits already get (every claude.ai / ChatGPT
+        # user arrives from a handful of egress addresses, which otherwise shared one
+        # 10/min fresh-scan bucket). The global cap below still applies.
+        per_ip_limit = _mcp_limit(per_ip_limit, internal[1])
+        ip_key = f"freshscan:mcp:{ip}"
     entity_id = _get_entity_id(request)
     effective_ip_limit = per_ip_limit * 3 if entity_id else per_ip_limit
+    if internal:
+        # The surface (and so the multiplier) comes from the end user's User-Agent, which
+        # anyone can set. Keep one MCP caller below half the global cap so it can never
+        # use up every fresh scan for everyone else.
+        effective_ip_limit = min(
+            effective_ip_limit,
+            max(1, settings.rate_limit_global_fresh_scans_per_minute // 2))
 
     # Per-IP cap first — a spammy IP is rejected without consuming a global slot.
-    ip_key = f"freshscan:{ip}"
     if not await _limiter.check(ip_key, effective_ip_limit):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

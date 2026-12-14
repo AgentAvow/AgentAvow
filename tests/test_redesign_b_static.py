@@ -55,9 +55,9 @@ def test_private_repo_copy_is_honest():
 
 def test_get_order_claude_code_then_apps_then_codex():
     names = re.findall(r"\{ name: '([^']+)'", GET[GET.index("const GROUPS"):])
-    assert names[:7] == [
-        "Claude Code and Cowork plugin", "Claude and ChatGPT", "Codex", "Cursor",
-        "VS Code", "Gemini CLI", "Any MCP client",
+    assert names[:8] == [
+        "Claude Code and Cowork plugin", "Claude and ChatGPT", "Codex", "Grok Build",
+        "Cursor", "VS Code", "Gemini CLI", "Any MCP client",
     ]
     for later in ("npm gates", "PyPI", "GitHub Action", "GitLab CI/CD Catalog", "API"):
         assert later in names
@@ -165,3 +165,18 @@ def test_home_certified_is_a_compact_row_under_the_answers():
     assert answers < home.index("<CertifiedRow") < where
     why = home[home.index("You don't have to take our word for it."):]
     assert "<BuiltInTheOpen" in why
+
+
+def test_grok_build_rows_use_the_plugin_readme_commands():
+    # Grok Build runs the Claude Code plugin's hooks; its install lines come from the
+    # plugin README, and /get and the score-page chooser share them (installLinks.ts).
+    readme = (ROOT / "plugins" / "agentavow-trust" / "README.md").read_text()
+    links = (ROOT / "web" / "src" / "rebrand" / "lib" / "installLinks.ts").read_text()
+    cmds = re.findall(r"'(grok plugin [^']+)'", links)
+    assert cmds == ["grok plugin marketplace add AgentAvow/AgentAvow",
+                    "grok plugin install agentavow-trust --trust"]
+    assert "\n".join(cmds) in readme
+    assert "## Works in Grok Build too" in readme
+    paths = (ROOT / "web" / "src" / "rebrand" / "lib" / "agentavowPaths.ts").read_text()
+    for src in (GET, paths):
+        assert "GROK_PLUGIN_COMMANDS.join('\\n')" in src

@@ -37,6 +37,23 @@ async def _create_org(client, token, name):
     return resp.json()["id"]
 
 
+async def _join_org(db, org_id, entity_id, role="member"):
+    """Make an account a member directly, as a consented join (e.g. SSO) would.
+
+    The members endpoint adds only agents the caller operates.
+    """
+    import uuid as _uuid
+
+    from src.models import OrganizationMembership, OrgRole
+
+    db.add(OrganizationMembership(
+        organization_id=_uuid.UUID(str(org_id)),
+        entity_id=_uuid.UUID(str(entity_id)),
+        role=OrgRole(role),
+    ))
+    await db.flush()
+
+
 @pytest.mark.asyncio
 async def test_compliance_report_basic(client, db):
     token, _ = await _create_user(client, "comp1@test.com", "Comp1")
@@ -116,10 +133,8 @@ async def test_compliance_report_requires_admin(client, db):
     token1, _ = await _create_user(client, "comp7@test.com", "Owner7")
     token2, uid2 = await _create_user(client, "comp7b@test.com", "Mem7")
     org_id = await _create_org(client, token1, "comp-admin")
-    h1 = {"Authorization": f"Bearer {token1}"}
     h2 = {"Authorization": f"Bearer {token2}"}
-    body = {"entity_id": uid2, "role": "member"}
-    await client.post(f"{PREFIX}/{org_id}/members", json=body, headers=h1)
+    await _join_org(db, org_id, uid2, "member")
     resp = await client.get(f"{PREFIX}/{org_id}/compliance", headers=h2)
     assert resp.status_code == 403
 

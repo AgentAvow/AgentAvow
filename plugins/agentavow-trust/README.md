@@ -18,7 +18,12 @@ it, and stops calls to a server that's already connected, unless you allow that 
 
 The servers your other plugins bring are checked too. In a folder with nothing of its own
 (no project, or your home folder), the hook says once a day what your own servers read,
-for example "AgentAvow: your 3 tools are fine — all Safe to connect."
+for example "AgentAvow: your 3 tools are fine — all Safe to connect." If that line
+changes during the day (say you add a server that reads Do not connect), it is shown
+again. A connected server that reads Do not connect is never left out: when a session
+start reports something else, its line ends "Still connected: '<name>' Do not connect —
+<reason>", and in a project folder where nothing is new that line is shown on its own,
+once a day.
 
 Check whether a tool is safe before your agent connects to it. AgentAvow scans an MCP
 server, a package, or a GitHub repo and returns one of three answers with its reason,
@@ -38,7 +43,7 @@ Scanning is free and needs no account.
 | Scan command | Ask in plain words ("scan npm chalk", "is this MCP server safe?"), or use the command: `/agentavow-trust:scan npm chalk`, `/agentavow-trust:scan owner/repo`, `/agentavow-trust:scan https://mcp.example.com/mcp`. Claude Code puts the plugin's name in front of plugin commands, so a plain `/scan` is not found. | Chat, Cowork, Claude Code |
 | `scan-before-connect` skill | When you ask Claude to add an MCP server or install a package you name, Claude scans it first and tells you the answer before it goes ahead. | Chat, Cowork, Claude Code |
 | Install-time hook | When a server is about to be added (`claude mcp add …`, or a write to `.mcp.json`), grades it first. "Do not connect": Claude Code asks you, with the answer as the reason. Anything else (Safe to connect; Review before you connect; not scannable): a one-line answer and the add proceeds. Never denies. | Claude Code, Cowork |
-| Package installs | When Claude runs `npm`/`pnpm`/`yarn`/`bun` add or install, `pip`/`python -m pip` install, `uv add`, `uv pip install`, `pipx install` or `poetry add` with named packages (up to 5 per command; with more, it asks first and names the ones it did not check), each is checked against its stored grade. Safe to connect: silent, unless part of the package could not be read (a file past the read cap or past the unpack budget), which gets one quiet note. Deprecated by its maintainer: a one-line note that it is deprecated (not a security finding). Review before you connect: a one-line note and the install proceeds; when the only reason is too little code to check (fewer than 8 files read), the note is a quiet ℹ️ line that says so. Do not connect: Claude Code asks you first. Lockfile installs (`npm install`, `npm ci`, `uv sync`), requirements files, local paths and repository or URL installs are left alone; a package AgentAvow could not grade (not found, not scannable, or the service is busy) gets a one-line "not checked" note; an offline or slow check stays silent. The next session start mentions once how many installs were checked. Turn it off with `AGENTAVOW_INSTALL_CHECKS=off`. | Claude Code, Cowork |
+| Package installs | When Claude runs `npm`/`pnpm`/`yarn`/`bun` add or install, `pip`/`python -m pip` install, `uv add`, `uv pip install`, `pipx install` or `poetry add` with named packages (up to 5 per command; with more, it asks first and names the ones it did not check), each is checked against its stored grade. Safe to connect: silent, unless part of the package could not be read (a file past the read cap or past the unpack budget), which gets one quiet note. Deprecated by its maintainer: a one-line note that it is deprecated (not a security finding). Review before you connect: a one-line note and the install proceeds; when the only reason is too little code to check (fewer than 8 files read), or code that ships as a few large bundled files not read in full, the note is a quiet ℹ️ line that says so. Do not connect: Claude Code asks you first. Lockfile installs (`npm install`, `npm ci`, `uv sync`), requirements files, local paths and repository or URL installs are left alone; a package AgentAvow could not grade (not found, not scannable, or the service is busy) gets a one-line "not checked" note; an offline or slow check stays silent. The next session start mentions once how many installs were checked. Turn it off with `AGENTAVOW_INSTALL_CHECKS=off`. | Claude Code, Cowork |
 | SessionStart hook | At the start of a session, grades each MCP server this session can use (user scope, this project, and the servers your installed plugins bring) that it has not seen before, and the project's direct dependencies: package.json `dependencies` (or `devDependencies` when there are none), requirements.txt, pyproject `[project].dependencies`, and Cargo.toml `[dependencies]` (Rust crates). In a workspace root with no manifest of its own, it reads the manifests one folder down (up to 5 sub-projects; never in your home folder). Up to 8 dependencies per start, re-graded only when the declared version changes; `AGENTAVOW_PRECHECK_DEPS=off` turns the dependency pass off. A server whose check has no answer within the start's time limit (a first scan can take a minute or more) is named as still being checked and asked about again at the next start until its answer shows (at most 5 starts or 24 hours; then it is reported once as "not checked: check timed out" and checked again in a week). Servers for other projects are counted and graded when you open them. Claude opens its first reply with a one-line summary (how many Safe / Review / Don't connect, the one needing attention), and keeps one line per server and dependency for when you ask. Dependencies are already installed: their answer is advice, never a stop. | Claude Code, Cowork |
 | PreToolUse gate | Before each MCP tool call, checks the answer on file for that server. Stops a call to a server whose answer is "Do not connect" (and, as before, one in the blocked tier), unless you allowed that one server; asks before a tool whose definition changed since it was scanned. "Review before you connect" never prompts. | Claude Code, Cowork |
 | Skills an MCP server ships | MCP servers can ship skills (Skills over MCP, named `<server>:<skill>`). The session-start line for a server that is not Safe, or whose skills have a finding, says how many skills it ships and the top finding in them. Before Claude loads one of those skills, the gate checks the server's signed answer on file, exactly as it does for the server's tools (no verified grade on file asks): a server that reads Do not connect is already connected, so its skills are stopped too (unless you allowed that server), and Safe to connect and Review before you connect load as usual. If the server's skills changed since AgentAvow checked them ("this server's skills changed since it was checked"), it asks before the skill loads: when the signed grade saw no skills and one is now called, or when AgentAvow's current signed scan of the server shows a different skill manifest than the one on file. The gate never connects to the server for this; it asks AgentAvow's scan API, and if that can't be reached the skill loads as usual. Your own skills, project skills and plugin skills are never gated. A skill you type yourself as `/<server>:<skill>` loads without a tool call, so the gate does not see it. | Claude Code |
@@ -182,6 +187,10 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
     names next to a `.cache` path;
   - uses the name AgentAvow next to a `.cache` path, either after a `cd` or `pushd` into
     a `.cache` folder, or as a path or string piece (`agentavow/...`, or quoted);
+  - since 0.1.63, makes a link to, or a copy, move or archive of, that folder or the
+    `~/.cache` folder that holds it (`ln`, `cp`, `mv`, `rsync`, `ditto`, `tar`, `zip`
+    and the like), however the path is spelled, or makes a link to any folder above it
+    (your home folder, `/`);
   - runs with Claude's working directory inside that folder (any command), or in
     `~/.cache` with a relative path that reaches it (`agentavow/...`, `agentavow`, or a
     glob such as `agent*` or `*`);
@@ -198,7 +207,12 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
     checked. Since 0.1.56 that also covers a file fed on stdin (`sh < f`), handed to
     `xargs sh` or `exec`, run after one `cp f g` / `mv f g`, or named another way in
     the same command (`$TMPDIR/f` for `/tmp/f` when TMPDIR is unset or /tmp, a relative
-    name after `cd /tmp`). Writing a file in one command and running it in another is
+    name after `cd /tmp`). Since 0.1.59 it also follows `..` in a path (`cd /tmp/x &&
+    sh ../f`), copies through more than one hop and through `install` or `ln -s`
+    (`cp f g && ln -s g h && sh h`), and keeps a `cd` inside `( ... )` to that subshell.
+    The copies it follows are `cp`, `mv`, `install` and `ln`, through a chain of any
+    length and with combined flags (`-vt DIR`).
+    Writing a file in one command and running it in another is
     out of reach of a per-command check.
 
   The gate asks too for an MCP tool call that names the folder or a file. This is a
@@ -206,7 +220,32 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   it; an allow line Claude writes lacks your code and allows nothing anyway. Words in
   prose do not ask: the name AgentAvow in a status note or an `echo`, "allowed" or "scanned" in a note about
   something else, and a different folder that happens to be named AgentAvow, such as
-  a checkout of this repo or the plugin's own install folder.
+  a checkout of this repo or the plugin's own install folder. Since 0.1.61 a `~`
+  inside a folder name (like macOS iCloud's `com~apple~CloudDocs`) no longer counts
+  as your home folder. Since 0.1.65 a folder named AgentAvow somewhere else (an iCloud
+  folder, `r/AgentAvow` in a note) is judged by where it really is, including after a
+  `cd` to a plain folder and inside a program's text, and a plugin slash command such
+  as `/agentavow:link` in a note written with `echo`, `printf` or a quoted `cat` / `tee`
+  here-document no longer asks when the rest of the command only moves between folders
+  or reads and prints. It still asks for `~/.cache/AgentAvow` in any letter case, for a
+  folder named AgentAvow that is a link into AgentAvow's folder, after a `cd` it can't
+  follow, and for a slash command anywhere else in a shell command (a shell or program
+  can turn that text into a path). The slash command itself, typed in Claude Code,
+  never asks. Since 0.1.66, in program text (a quoted here-document fed to python,
+  node, ruby or perl) a name followed by other punctuation, such as `r/AgentAvow:` or
+  `AgentAvow!`, is a name, not the folder, when the folder before it is written out
+  plainly; and a command nested more than 64 `$(` deep always asks. Since 0.1.67 that
+  reading is kept only for a program that neither cuts or swaps characters in its
+  strings nor changes folder, makes a link or runs a command; for one that does, such
+  a name asks again. Since 0.1.70 the name alone never asks: a command asks only when
+  something in it could lead to `~/.cache` (that folder in any spelling, a glob, a link
+  to it that already exists where the command looks, a step run from your home folder
+  or `~/.cache`, a folder change it can't follow, text the shell builds or runs, or a
+  program that can find your home folder or climb out of the folder it runs in). Notes,
+  pages, PR bodies, worktree folders named `AgentAvow-wt-...`, `r/AgentAvow` and slash
+  commands such as `/agentavow:link` stay quiet otherwise. A python program that cuts or
+  joins strings that name AgentAvow stays quiet only when every file it opens is
+  written out whole.
 
 Settings, all optional, read from the environment and never sent anywhere:
 
@@ -220,6 +259,29 @@ Settings, all optional, read from the environment and never sent anywhere:
   AgentAvow's current scan is asked about a server's skills.
 - `AGENTAVOW_GATE=off` turns the gate off. Uninstalling the plugin removes it.
 
+## Install and keep it updated
+
+In Claude Code:
+
+```
+/plugin marketplace add AgentAvow/AgentAvow
+/plugin install agentavow-trust@agentavow
+```
+
+Then turn on auto-update, so fixes reach you: run `/plugin`, open the **Marketplaces**
+tab, select `agentavow` and turn auto-update on. Claude Code auto-updates only Anthropic's
+own marketplaces by default; a marketplace like this one stays off until you turn it on.
+To update by hand, run `claude plugin update agentavow-trust@agentavow` in a terminal (or
+pick the plugin on the **Installed** tab in `/plugin` and choose **Update now**), then
+start a new session or run `/reload-plugins`. Steps from
+[Claude Code's docs](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
+
+Since 0.1.64, an install that is behind says so once a day at session start, for
+example: "AgentAvow 0.1.45 is out of date (latest 0.1.70). Run claude plugin update
+agentavow-trust@agentavow in a terminal, or turn on auto-update in /plugin →
+Marketplaces → agentavow." It learns the latest version from the answer to the
+once-a-day active request (see below), so `AGENTAVOW_ANON_ID=off` turns it off too.
+
 ## Try it
 
 Ask Claude to "scan npm chalk", or run:
@@ -231,8 +293,22 @@ Ask Claude to "scan npm chalk", or run:
 Then add an MCP server and start a new session. The hook reports a line such as:
 
 ```
-⚠️ MCP 'example' (https://mcp.example.com/mcp): Review before you connect — one high finding: shell command built from user input · AgentAvow 66/100.
+⚠️ MCP 'example' (https://mcp.example.com/mcp): Review before you connect — one high finding: shell command built from user input · AgentAvow 66/100 · adoption n/a (hosted server).
 ```
+
+Every line that shows the trust score shows the adoption score beside it (real use:
+downloads, dependents or stars; since 0.1.69 with the count behind it, such as
+"adoption 44/100 (609.8k downloads/wk)"; "new" only when there is no public count yet,
+"n/a" for a remote server). Since 0.1.66, a Review before you connect or Do not connect answer for
+a tool you can watch (a remote MCP server, an npm, PyPI or Docker package) adds one
+line, at most once per tool per day on your machine:
+
+```
+Get an email if this tool changes or its answer moves: Watch it → https://agentavow.com/check/mcp?endpoint=…&watch=1&utm_source=claude-code&utm_medium=watch_line
+```
+
+The days are kept in `~/.cache/agentavow/watch-shown.json`. In Codex the link says
+`utm_source=codex`, in Grok Build `utm_source=grok`.
 
 ## Works in Codex too
 
@@ -255,6 +331,46 @@ installs listed above. Codex hooks cannot ask, so where Claude Code asks, Codex 
 the step and says why, with the report and how to go ahead anyway (run it yourself in
 your own terminal outside Codex, or switch AgentAvow's hooks off in `/hooks`). Review
 before you connect is still a one-line note.
+
+## Works in Grok Build too
+
+Grok Build (xAI) loads this plugin's hooks as they are:
+
+```
+grok plugin marketplace add AgentAvow/AgentAvow
+grok plugin install agentavow-trust --trust
+```
+
+There the session-start check reads the servers in `~/.grok/config.toml` (`$GROK_HOME`)
+and each project `.grok/config.toml`, then the Claude Code config Grok Build also loads.
+The install check watches `grok mcp add` (and `claude mcp add`), writes to
+`.grok/config.toml` or `.mcp.json`, and the package installs listed above. Grok Build
+can ask, so the answers are the ones Claude Code gives: Do not connect stops the call,
+with the report and the per-server allow line (shown only to you), and a changed tool
+definition asks first. To switch the hooks off for a session, open `/hooks`, select
+them and press Space. Grok Build has no Skill tool, so the skill gate does not run there.
+
+## Gemini CLI
+
+Gemini CLI does not load this plugin, but the AgentAvow extension for it carries copies
+of these same three hook scripts (since 0.1.68):
+
+```
+gemini extensions install https://github.com/AgentAvow/agentavow-gemini
+```
+
+There the session-start check reads the `mcpServers` in `~/.gemini/settings.json`, the
+project's `.gemini/settings.json`, Gemini's system settings and the extensions enabled
+for the folder (Gemini CLI does not load Claude Code's config). The install check
+watches `gemini mcp add` (and `claude mcp add`), writes to `.gemini/settings.json` or
+`.mcp.json`, and the package installs listed above. A `gemini mcp add` it can't read as
+one server asks first. `gemini extensions install` is not checked when it runs: the new
+extension's servers are checked at the next session start. The gate runs before every
+MCP tool call. Gemini CLI can ask, so the answers are the ones Claude
+Code gives: Do not connect stops the call, with the report and the per-server allow line
+(shown only to you), and a changed tool definition asks first. To switch the gate off,
+run `/hooks disable agentavow-gate`. In Gemini CLI the watch link says
+`utm_source=gemini`.
 
 ## The sandbox result in the line
 
@@ -310,6 +426,12 @@ current folder, or one folder down in a workspace root with none of its own.
   string, and fragment are removed first), or
 - a package name and its registry (npm, PyPI or crates.io).
 
+For a package it also asks `https://agentavow.com/api/v1/public/scan/adoption` for the
+adoption score, with the same package name and registry and nothing else (since 0.1.66;
+it waits at most 3 seconds and is skipped for the rest of the run if AgentAvow doesn't
+answer; since 0.1.67 it counts against the hook's time limit and is skipped when less
+than 4 seconds of it are left).
+
 Each of those requests also carries the install ID, as the `X-AgentAvow-Install`
 header: a random UUID made once, with Python's `uuid.uuid4()`, and kept in
 `~/.cache/agentavow/install_id` (readable only by you). Nothing about you, your
@@ -322,14 +444,15 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.56", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.70", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
 answers from its cache and sends nothing else. The day it was sent is kept in the
 hook's cache file so it never goes twice in a day; it waits at most 2 seconds, runs
 beside the check, prints nothing, and a failure is simply skipped. `AGENTAVOW_ANON_ID=off`
-turns it off too.
+turns it off too. Its answer is the same for everyone, `{"latest": "0.1.70"}`: the newest
+plugin version, kept in the cache file so the hook can say when your copy is behind.
 
 **It does not send:**
 
@@ -372,8 +495,8 @@ if needed), prints one line to your terminal, and sends nothing.
 The first time the hook finds nothing to scan (no MCP servers it can grade and no
 manifest), it shows one line saying so and how to scan a tool on demand. That line is
 shown once per machine, is recorded in the same file, and makes no request. The "your N
-tools are fine" line is built from the same file, at most once a day, and makes no
-request either.
+tools are fine" line is built from the same file, once a day (again the same day only
+when what it says has changed), and makes no request either.
 
 If the network is down or anything unexpected happens, every hook prints nothing and
 exits cleanly. The session-start hook cannot stop a session from starting. The gate

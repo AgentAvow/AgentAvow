@@ -184,7 +184,7 @@ async def test_memory_fallback_when_redis_unavailable():
 
         # Make Redis fail so it falls through to memory
         with patch(
-            "src.email_queue.get_redis",
+            "src.email_queue.get_security_redis",
             side_effect=Exception("no redis"),
         ):
             r1 = await send_email_rated("a@b.com", "T1", "<p></p>")

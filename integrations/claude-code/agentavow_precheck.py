@@ -49,11 +49,21 @@ Once a UTC day the hook also sends one small "active" request: the anonymous ins
 ID, the plugin version and the app type (desktop, cli, sdk, cloud or other). Nothing
 about your tools, servers, files or code. It lets AgentAvow count machines the plugin
 protects. AGENTAVOW_ANON_ID=off turns it off along with the install ID.
+Its answer names the newest plugin release. When this copy is older, the session start
+shows one line saying so and how to update (through the same systemMessage-plus-context
+channel), at most once a UTC day, and not at all once updated.
 
 In Codex (which runs this same plugin's hooks), the servers come from Codex's own config:
 ``[mcp_servers.<name>]`` in ~/.codex/config.toml ($CODEX_HOME), each ``.codex/config.toml``
 of a project you trusted, and the servers your enabled Codex plugins bring. Codex is
 recognised from the hook payload (see detect_host); everything else is Claude Code.
+In Grok Build (which also runs this plugin's hooks), the servers in ~/.grok/config.toml
+($GROK_HOME) and each project .grok/config.toml are read first, then the Claude Code
+sources above, which Grok Build also loads.
+In Gemini CLI (the agentavow-gemini extension ships copies of these scripts), the servers
+are the ``mcpServers`` in ~/.gemini/settings.json ($GEMINI_CLI_HOME), the project's
+.gemini/settings.json, Gemini's system settings, and the extensions enabled for this
+folder; Gemini CLI does not load Claude Code's files, so those are not read.
 
 Design guarantees (deliberate):
   • OPT-IN — nothing runs unless YOU install this hook. AgentAvow's MCP server never
@@ -67,9 +77,11 @@ Install / test: https://agentavow.com/docs/auto-scan-claude-code
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import os
@@ -84,7 +96,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.56"
+__version__ = "0.1.70"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -477,8 +489,8 @@ def _set_session_cwd(payload: object) -> None:
 # MCP servers live in ~/.codex/config.toml, it has its own `codex mcp add`, and a
 # PreToolUse hook there cannot "ask" (only deny). Every Codex-only path below is taken
 # only when the hook is sure it runs in Codex; anything else is Claude Code, unchanged.
-HOST_ENV = "AGENTAVOW_HOST"  # OPTIONAL override: "codex" or "claude"
-_HOST: str | None = None  # "codex" or "claude", set by main() from the payload
+HOST_ENV = "AGENTAVOW_HOST"  # OPTIONAL override: "codex", "grok", "gemini" or "claude"
+_HOST: str | None = None  # "codex", "grok", "gemini" or "claude", set by main()
 
 
 def _codex_home() -> pathlib.Path:
@@ -498,13 +510,21 @@ def _inside(path: object, root: pathlib.Path) -> bool:
 
 
 def detect_host(payload: object) -> str:
-    """"codex" when the hook payload or environment can only come from Codex: a
+    """"grok" for Grok Build: its payload carries the camelCase ``hookEventName`` key
+    (Claude Code and Codex send only ``hook_event_name``). GROK_HOOK_EVENT alone is not
+    enough: it can be inherited by a Claude Code session started from Grok.
+    "codex" when the hook payload or environment can only come from Codex: a
     ``turn_id`` (Codex adds it to every tool hook; Claude Code never sends one), a
     transcript under the Codex home, or a plugin root (PLUGIN_ROOT, which Codex sets
-    beside CLAUDE_PLUGIN_ROOT) under the Codex home. "claude" otherwise."""
+    beside CLAUDE_PLUGIN_ROOT) under the Codex home. "gemini" for Gemini CLI (see
+    _is_gemini_payload). "claude" otherwise."""
     forced = os.environ.get(HOST_ENV, "").strip().lower()
-    if forced in ("codex", "claude"):
+    if forced in ("codex", "claude", "grok", "gemini"):
         return forced
+    if isinstance(payload, dict) and isinstance(payload.get("hookEventName"), str):
+        return "grok"  # the payload alone decides: GROK_HOOK_EVENT can leak into Claude
+    if _is_gemini_payload(payload):
+        return "gemini"
     home = _codex_home()
     if isinstance(payload, dict):
         if isinstance(payload.get("turn_id"), str) and payload["turn_id"]:
@@ -526,6 +546,441 @@ def _set_host(payload: object) -> None:
 
 def _in_codex() -> bool:
     return _HOST == "codex"
+
+
+# --------------------------------------------------------------------------- #
+# Grok Build (xAI) running this same plugin
+# --------------------------------------------------------------------------- #
+# Grok Build loads a Claude Code plugin's hooks/hooks.json and sets CLAUDE_PLUGIN_ROOT.
+# Its payload keys are camelCase (with snake_case copies of most), its tool names are
+# its own (run_terminal_command, search_replace, write; an MCP tool is
+# "<server>__<tool>"), and its MCP servers live in ~/.grok/config.toml ($GROK_HOME) and
+# each .grok/config.toml from the git root down to the session folder, as
+# [mcp_servers.<name>]. It reads one JSON object from a hook's stdout and does accept
+# "ask". Source: github.com/xai-org/grok-build, crates/codegen/xai-grok-hooks.
+_GROK_EVENTS = {"pre_tool_use": "PreToolUse", "session_start": "SessionStart"}
+_GROK_TOOLS = {"run_terminal_command": "Bash", "write": "Write",
+               "search_replace": "Edit", "hashline_edit": "Edit"}
+_CAMEL_KEYS = (("sessionId", "session_id"), ("toolName", "tool_name"),
+               ("toolInput", "tool_input"), ("toolUseId", "tool_use_id"),
+               ("transcriptPath", "transcript_path"), ("permissionMode", "permission_mode"),
+               ("workspaceRoot", "workspace_root"))
+
+
+def _in_grok() -> bool:
+    return _HOST == "grok"
+
+
+def grok_tool_name(name: object) -> object:
+    """A Grok Build tool name in Claude Code's spelling: its shell and edit tools by
+    their Claude names, and an MCP tool "<server>__<tool>" as "mcp__<server>__<tool>"
+    (the server is the part before the first ``__``; the tool's own name may contain
+    more). A name already in Claude's form, or anything else, is returned as it is."""
+    if not isinstance(name, str):
+        return name
+    if name in _GROK_TOOLS:
+        return _GROK_TOOLS[name]
+    if name.startswith("mcp__"):
+        return name
+    head, sep, tail = name.partition("__")
+    if sep and head and tail:
+        return f"mcp__{name}"
+    return name
+
+
+def normalize_payload(payload: object, host: str | None = None) -> object:
+    """The hook payload with snake_case keys filled in from camelCase ones where only the
+    camelCase key is present, and, when ``host`` is "grok", the tool name in Claude
+    Code's spelling (see grok_tool_name). A Claude Code or Codex payload has no
+    camelCase keys and comes back equal to what was passed in."""
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    for camel, snake in _CAMEL_KEYS:
+        if camel in out and snake not in out:
+            out[snake] = out[camel]
+    event = out.get("hookEventName")
+    if "hook_event_name" not in out and isinstance(event, str):
+        out["hook_event_name"] = _GROK_EVENTS.get(event, event)
+    if not out.get("cwd") and isinstance(out.get("workspace_root"), str):
+        out["cwd"] = out["workspace_root"]
+    if host == "grok" and "tool_name" in out:
+        out["tool_name"] = grok_tool_name(out["tool_name"])
+    if host == "gemini":
+        event = out.get("hook_event_name")
+        if isinstance(event, str):
+            out["hook_event_name"] = _GEMINI_EVENTS.get(event, event)
+        name = out.get("tool_name")
+        inp = out.get("tool_input")
+        if name == "run_shell_command" and isinstance(inp, dict):
+            # The command runs in path.resolve(cwd, dir_path); the own-files check reads
+            # it from there. A dir_path that can't be resolved is flagged, and asked.
+            raw = inp.get("dir_path", inp.get("directory"))
+            if raw is not None:
+                where = gemini_shell_cwd(out.get("cwd"), raw)
+                if where is None:
+                    out[GEMINI_CWD_UNREAD] = True
+                else:
+                    out["cwd"] = where
+        if isinstance(name, str):
+            ctx = out.get("mcp_context")
+            servers: object = ()
+            if (name.startswith("mcp_") and not name.startswith("mcp__")
+                    and not isinstance(ctx, dict)):
+                _set_session_cwd(out)
+                servers = list(gemini_servers())
+            out["tool_name"] = gemini_tool_name(name, ctx, servers)
+    return out
+
+
+def _grok_home() -> pathlib.Path:
+    """$GROK_HOME, else ~/.grok (where Grok Build keeps config.toml)."""
+    raw = os.environ.get("GROK_HOME", "").strip()
+    return pathlib.Path(raw).expanduser() if raw else pathlib.Path.home() / ".grok"
+
+
+def grok_servers() -> dict[str, tuple[dict, str]]:
+    """{name: (server table, scope)} for the MCP servers in Grok Build's own config:
+    ``[mcp_servers.<name>]`` in $GROK_HOME/config.toml ("user") and each
+    ``.grok/config.toml`` from the git root down to the session folder ("project";
+    nearer wins). A server switched off (``enabled = false``, or named in the user
+    config's ``disabled_mcp_servers``) is left out. Never raises."""
+    out: dict[str, tuple[dict, str]] = {}
+    disabled: set = set()
+    try:
+        user_path = _grok_home() / "config.toml"
+        user_cfg = _read_toml(user_path)
+        off = user_cfg.get("disabled_mcp_servers")
+        disabled = {n for n in off if isinstance(n, str)} if isinstance(off, list) else set()
+        layers = [(user_cfg, "user")]
+        cwd = _cwd()
+        try:
+            cwd = cwd.resolve()
+        except Exception:
+            pass
+        chain = [cwd, *cwd.parents]
+        root = next((d for d in chain if (d / ".git").exists()), None)
+        upto = chain[:chain.index(root) + 1] if root is not None else [cwd]
+        for d in reversed(upto):
+            path = d / ".grok" / "config.toml"
+            if path.is_file() and os.path.realpath(path) != os.path.realpath(user_path):
+                layers.append((_read_toml(path), "project"))
+        for cfg, scope in layers:
+            for name, server in _codex_server_map(cfg).items():
+                out[name] = (server, scope)
+    except Exception:
+        pass
+    return {k: v for k, v in out.items()
+            if v[0].get("enabled") is not False and k not in disabled}
+
+
+# --------------------------------------------------------------------------- #
+# Gemini CLI (Google) running these scripts from the agentavow-gemini extension
+# --------------------------------------------------------------------------- #
+# The extension's hooks/hooks.json runs these same three scripts. Gemini CLI's payload is
+# snake_case like Claude Code's, but its events and tools have their own names
+# (BeforeTool; run_shell_command, write_file, replace), and an MCP tool is
+# "mcp_<server>_<tool>" with the server and tool also given apart in ``mcp_context``.
+# It sets GEMINI_SESSION_ID to the payload's session_id for every hook. It parses a
+# hook's whole stdout as one JSON value; a BeforeTool hook answers with top-level
+# ``decision`` ("allow", "deny", or "ask", which forces Gemini's confirmation prompt
+# and shows ``systemMessage`` in it) and ``reason`` (sent to the model on a deny).
+# MCP servers live in ``mcpServers`` of ~/.gemini/settings.json, the project's
+# .gemini/settings.json, the system settings and system defaults (JSON with comments),
+# and the enabled extensions' gemini-extension.json, with ``httpUrl`` (streamable HTTP)
+# or ``url``. Source: github.com/google-gemini/gemini-cli, docs/hooks/reference.md,
+# packages/core/src/hooks (hookRunner.ts, types.ts), scheduler/scheduler.ts,
+# packages/cli/src/config (settings.ts, extensions/extensionEnablement.ts).
+_GEMINI_EVENTS = {"BeforeTool": "PreToolUse"}
+_GEMINI_ONLY_EVENTS = frozenset({"BeforeTool", "AfterTool", "BeforeAgent", "AfterAgent",
+                                 "BeforeModel", "AfterModel", "BeforeToolSelection",
+                                 "PreCompress"})
+_GEMINI_TOOLS = {"run_shell_command": "Bash", "write_file": "Write", "replace": "Edit"}
+
+
+def _is_gemini_payload(payload: object) -> bool:
+    """A payload only Gemini CLI sends: an event name Claude Code does not have
+    (BeforeTool, ...), or a SessionStart whose session_id equals GEMINI_SESSION_ID
+    (Gemini CLI sets it from the same value for each hook). The session-id match counts
+    for SessionStart only: a tool-call payload is Gemini's only by its own event name,
+    so a Claude Code PreToolUse can never be answered in Gemini's shape (Claude Code
+    would read it as no decision)."""
+    if not isinstance(payload, dict):
+        return False
+    event = payload.get("hook_event_name")
+    if event in _GEMINI_ONLY_EVENTS:
+        return True
+    if event != "SessionStart":
+        return False
+    sid = os.environ.get("GEMINI_SESSION_ID", "").strip()
+    return bool(sid) and payload.get("session_id") == sid
+
+
+def _in_gemini() -> bool:
+    return _HOST == "gemini"
+
+
+# Set on a normalized Gemini payload whose shell dir_path could not be resolved: the
+# install hook then treats the command as touching AgentAvow's files (it asks).
+GEMINI_CWD_UNREAD = "_agentavow_cwd_unread"
+
+
+def gemini_shell_cwd(cwd: object, dir_path: object) -> str | None:
+    """Where Gemini CLI runs a shell command: path.resolve(cwd, dir_path) (an absolute
+    dir_path stands alone; "~" is not expanded, as in Node). "" or None leaves ``cwd``.
+    None when it cannot be worked out (no absolute session folder, a dir_path that is
+    not a string or has a NUL)."""
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return None
+    if dir_path is None or dir_path == "":
+        return os.path.normpath(cwd)
+    if not isinstance(dir_path, str) or "\x00" in dir_path:
+        return None
+    try:
+        return os.path.normpath(os.path.join(cwd, dir_path))
+    except Exception:
+        return None
+
+
+def gemini_tool_name(name: object, mcp_context: object = None,
+                     servers: object = ()) -> object:
+    """A Gemini CLI tool name in Claude Code's spelling: its shell and edit tools by
+    their Claude names, and an MCP tool as "mcp__<server>__<tool>". The server and tool
+    come from ``mcp_context`` (Gemini's own split); without it, from the longest
+    configured server name in ``servers`` that "mcp_<server>_" starts, else the first
+    "_" after "mcp_" (so the gate still reads the call, e.g. for AgentAvow's own files).
+    Anything else is returned as it is."""
+    if not isinstance(name, str):
+        return name
+    if name in _GEMINI_TOOLS:
+        return _GEMINI_TOOLS[name]
+    if name.startswith("mcp__"):
+        return name
+    if isinstance(mcp_context, dict):
+        server, tool = mcp_context.get("server_name"), mcp_context.get("tool_name")
+        if isinstance(server, str) and server and isinstance(tool, str) and tool:
+            return f"mcp__{server}__{tool}"
+    if name.startswith("mcp_"):
+        for server in sorted((s for s in servers if isinstance(s, str) and s),
+                             key=len, reverse=True):
+            head = f"mcp_{server}_"
+            if name.startswith(head) and len(name) > len(head):
+                return f"mcp__{server}__{name[len(head):]}"
+        server, sep, tool = name[len("mcp_"):].partition("_")
+        if sep and server and tool:
+            return f"mcp__{server}__{tool}"
+    return name
+
+
+def _gemini_home() -> pathlib.Path:
+    """$GEMINI_CLI_HOME, else the home folder; Gemini CLI keeps .gemini/ under it."""
+    raw = os.environ.get("GEMINI_CLI_HOME", "").strip()
+    return pathlib.Path(raw).expanduser() if raw else pathlib.Path.home()
+
+
+def _strip_json_comments(text: str) -> str:
+    """``//`` and ``/* */`` comments and trailing commas removed, outside strings, as
+    Gemini CLI reads its settings.json."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            out.append(ch)
+            i += 1
+    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+
+
+def _read_jsonc(path: pathlib.Path) -> object:
+    try:
+        text = path.read_text()
+    except Exception:
+        return None
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    try:
+        return json.loads(_strip_json_comments(text))
+    except Exception:
+        return None
+
+
+def gemini_server_table(cfg: dict) -> dict:
+    """A Gemini CLI mcpServers entry in the shape the rest of this file reads: its
+    ``httpUrl`` (which Gemini CLI prefers when both are set) or SSE ``url`` as ``url``."""
+    out = dict(cfg)
+    http = cfg.get("httpUrl")
+    if isinstance(http, str) and http:
+        out["url"] = http
+    return out
+
+
+OWN_GEMINI_EXTENSION = "agentavow"  # this extension: its connector is not graded
+
+
+def _gemini_system_settings_path() -> pathlib.Path:
+    """Gemini CLI's system settings (getSystemSettingsPath in its settings.ts)."""
+    raw = os.environ.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "").strip()
+    if raw:
+        return pathlib.Path(raw)
+    if sys.platform == "darwin":
+        return pathlib.Path("/Library/Application Support/GeminiCli/settings.json")
+    if sys.platform.startswith("win"):
+        return pathlib.Path("C:\\ProgramData\\gemini-cli\\settings.json")
+    return pathlib.Path("/etc/gemini-cli/settings.json")
+
+
+def _gemini_system_defaults_path() -> pathlib.Path:
+    raw = os.environ.get("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", "").strip()
+    if raw:
+        return pathlib.Path(raw)
+    return _gemini_system_settings_path().parent / "system-defaults.json"
+
+
+def _gemini_rule_matches(rule: str, folder: str) -> tuple[bool, bool] | None:
+    """One extension-enablement override against ``folder`` (slashes at both ends):
+    (matches, disables), as Override.fromFileRule / matchesPath in Gemini CLI's
+    extensionEnablement.ts ("!" disables; a trailing "*" takes subfolders too)."""
+    if not isinstance(rule, str):
+        return None
+    off = rule.startswith("!")
+    base = rule[1:] if off else rule
+    subdirs = base.endswith("*")
+    glob = base[:-1] + "*" if subdirs else base
+    pattern = re.sub(r"[.+?^${}()|\[\]\\]", lambda m: "\\" + m.group(0), glob)
+    pattern = re.sub(r"(/?)\*", r"(\1.*)?", pattern)
+    try:
+        return re.fullmatch(pattern, folder) is not None, off
+    except re.error:
+        return None
+
+
+def _gemini_extension_enabled(name: str, rules: object, cwd: pathlib.Path) -> bool:
+    """Enabled unless the last override matching the session folder disables it."""
+    folder = str(cwd).replace("\\", "/")
+    folder = ("" if folder.startswith("/") else "/") + folder
+    folder = folder if folder.endswith("/") else folder + "/"
+    enabled = True
+    overrides = rules.get("overrides") if isinstance(rules, dict) else None
+    for rule in overrides if isinstance(overrides, list) else []:
+        hit = _gemini_rule_matches(rule, folder)
+        if hit and hit[0]:
+            enabled = not hit[1]
+    return enabled
+
+
+def _gemini_extension_servers() -> dict[str, dict]:
+    """{name: server table} from the mcpServers of each extension installed in
+    ~/.gemini/extensions/<dir>/gemini-extension.json and enabled for this folder
+    (extension-enablement.json), AgentAvow's own extension left out. ${extensionPath}
+    and ${/} in a command or args are filled in as Gemini CLI fills them in."""
+    out: dict[str, dict] = {}
+    base = _gemini_home() / ".gemini" / "extensions"
+    enablement = _read_jsonc(base / "extension-enablement.json")
+    enablement = enablement if isinstance(enablement, dict) else {}
+    try:
+        cwd = _cwd().resolve()
+    except Exception:
+        cwd = _cwd()
+    try:
+        dirs = sorted(d for d in base.iterdir() if d.is_dir())
+    except Exception:
+        return out
+    for d in dirs[:PLUGIN_DIRS_CAP]:
+        manifest = _read_jsonc(d / "gemini-extension.json")
+        if not isinstance(manifest, dict):
+            continue
+        name = manifest.get("name") if isinstance(manifest.get("name"), str) else d.name
+        if name == OWN_GEMINI_EXTENSION:
+            continue
+        if not _gemini_extension_enabled(name, enablement.get(name), cwd):
+            continue
+        servers = manifest.get("mcpServers")
+        if not isinstance(servers, dict):
+            continue
+        for sname, cfg in servers.items():
+            if not (isinstance(sname, str) and isinstance(cfg, dict)):
+                continue
+            filled = json.loads(json.dumps(cfg).replace("${extensionPath}", str(d))
+                                .replace("${/}", os.sep.replace("\\", "\\\\")))
+            out.setdefault(sname, gemini_server_table(filled))
+    _note_past_cap("installed Gemini CLI extensions", [x.name for x in dirs[PLUGIN_DIRS_CAP:]],
+                   "they are read at a later session start")
+    return out
+
+
+def gemini_servers() -> dict[str, tuple[dict, str]]:
+    """{name: (server table, scope)} for the MCP servers a Gemini CLI session here can
+    use, lowest precedence first (a later layer wins a name clash, as Gemini CLI merges
+    them): the enabled extensions' mcpServers ("extension"), then ``mcpServers`` in the
+    system defaults ("system"), ~/.gemini/settings.json ("user"), the session folder's
+    .gemini/settings.json ("project") and the system settings ("system"). Names in a
+    ``mcp.excluded`` list are left out, and when a ``mcp.allowed`` list is set only
+    those are kept. Never raises."""
+    out: dict[str, tuple[dict, str]] = {}
+    excluded: set = set()
+    allowed: set | None = None
+    try:
+        try:
+            for name, table in _gemini_extension_servers().items():
+                out[name] = (table, "extension")
+        except Exception:
+            pass  # fail-open: an extension's manifest never breaks the settings list
+        user_path = _gemini_home() / ".gemini" / "settings.json"
+        project_path = _cwd() / ".gemini" / "settings.json"
+        layers = [(_gemini_system_defaults_path(), "system"), (user_path, "user")]
+        try:
+            same = os.path.realpath(project_path) == os.path.realpath(user_path)
+        except Exception:
+            same = False
+        if not same:
+            layers.append((project_path, "project"))
+        layers.append((_gemini_system_settings_path(), "system"))
+        for path, scope in layers:
+            data = _read_jsonc(path)
+            if not isinstance(data, dict):
+                continue
+            mcp = data.get("mcp") if isinstance(data.get("mcp"), dict) else {}
+            if isinstance(mcp.get("excluded"), list):
+                excluded |= {n for n in mcp["excluded"] if isinstance(n, str)}
+            if isinstance(mcp.get("allowed"), list):
+                allowed = {n for n in mcp["allowed"] if isinstance(n, str)}
+            servers = data.get("mcpServers")
+            if isinstance(servers, dict):
+                for name, cfg in servers.items():
+                    if isinstance(name, str) and isinstance(cfg, dict):
+                        out[name] = (gemini_server_table(cfg), scope)
+    except Exception:
+        pass
+    return {k: v for k, v in out.items()
+            if k not in excluded and (allowed is None or k in allowed)}
+
+
+def _gemini_targets() -> list[dict]:
+    """The Gemini CLI counterpart of _targets(): the servers in its settings files and
+    enabled extensions (AgentAvow's own extension, and so its connector, left out)."""
+    seen: dict[str, dict] = {}
+    for name, (server, scope) in gemini_servers().items():
+        if name == META_KEY:
+            continue
+        t = _resolve_target(name, server)
+        if t:
+            t["scope"] = scope
+            seen[name] = t
+    return list(seen.values())
 
 
 def _toml_load(text: str) -> dict:
@@ -748,10 +1203,21 @@ def _targets() -> list[dict]:
     scope (``~/.claude.json`` → ``projects[cwd].mcpServers``), and project scope
     (``./.mcp.json``, ``./.claude/settings*.json``). Servers configured for other
     projects are graded when those projects are opened (see _servers_elsewhere), so
-    the summary matches the list the person can see. In Codex: _codex_targets()."""
+    the summary matches the list the person can see. In Codex: _codex_targets(). In
+    Grok Build: its own config.toml servers first (they win a name clash there), then
+    the Claude Code sources below, which Grok Build also loads. In Gemini CLI:
+    _gemini_targets() only (it does not load Claude Code's files)."""
     if _in_codex():
         return _codex_targets()
+    if _in_gemini():
+        return _gemini_targets()
     seen: dict[str, dict] = {}
+    if _in_grok():
+        for name, (server, scope) in grok_servers().items():
+            t = _resolve_target(name, server) if name != META_KEY else None
+            if t:
+                t["scope"] = scope
+                seen[name] = t
     data = _read_json(pathlib.Path.home() / ".claude.json")
     if isinstance(data, dict):
         _take(data.get("mcpServers"), seen, "user")
@@ -1172,7 +1638,8 @@ def _dep_lines_and_graded(cache: dict, deps: list[dict], now: float, started: fl
         refresh = _refresh_only(entry, t["id"], now)
         unscannable_reason = ""
         try:
-            r: dict | None = _scan(t, stored=True)
+            with _budget_ends(started + BUDGET):
+                r: dict | None = _scan(t, stored=True)
         except _UnscannableError as e:
             r = None
             unscannable_reason = str(e) if not str(e).isdigit() else ""
@@ -1206,7 +1673,7 @@ def _dep_lines_and_graded(cache: dict, deps: list[dict], now: float, started: fl
         sandbox = f"; {r['sandbox']}" if r.get("sandbox") else ""
         # Already installed: the answer is advice, never a stop.
         lines.append(f"{_flag(r)} dependency '{t['pkg']}' ({_dep_coord(t)}): "
-                     f"{was}{_answer(r)}{sandbox}.")
+                     f"{was}{_answer(rec)}{sandbox}.")
     graded: list[tuple[str, dict]] = []
     unscannable = 0
     for t in deps:
@@ -1250,6 +1717,25 @@ def _deps_clause(graded: list[tuple[str, dict]], total: int, throttled: bool = F
 
 
 _RANK = {"do_not_connect": 0, "review": 1, "safe": 2}
+
+
+def _session_watch_line(cache: dict, server_names: list[str], deps: list[dict],
+                        now: float) -> str | None:
+    """At most one watch line for a session start: the tool that needs attention most
+    among the servers graded now, then the project's dependencies, skipping one already
+    shown today (watch_line_once)."""
+    records = [cache.get(n) for n in server_names] + [cache.get(t["name"]) for t in deps]
+    risky = [r for r in records if isinstance(r, dict) and "score" in r
+             and _dval(r) != "safe"]
+    risky.sort(key=lambda r: (_RANK[_dval(r)], int(r.get("score") or 0)))
+    for r in risky[:WATCH_TRIES]:
+        line = watch_line_once(r, watch_source(), now)
+        if line:
+            return line
+    return None
+
+
+WATCH_TRIES = 8  # records looked at for one session start's watch line
 
 
 def _counts(graded: list[tuple[str, dict]]) -> str:
@@ -1311,11 +1797,13 @@ _LEGEND = ("Legend: each line leads with one of three answers and its reason. �
 
 
 def _quiet_context(cache: dict, targets: list[dict], deps: list[dict],
-                   not_read: list[str] | None = None) -> None:
+                   not_read: list[str] | None = None, message: str = "") -> None:
     """Nothing new since the last start: say nothing to the person (no systemMessage),
     but give Claude the full graded list so "show the AgentAvow pre-check" answers from
     the same rules as the summary instead of guessing from the cache file. ``not_read``:
-    what a cap left unread this start, named at the end of that list."""
+    what a cap left unread this start, named at the end of that list. ``message``: a
+    line for the person (a server that still reads Do not connect), shown as the
+    systemMessage; Claude's context is the same either way."""
     try:
         earlier = _previously_graded(cache, targets, deps, []) + list(not_read or [])
     except Exception:
@@ -1327,16 +1815,19 @@ def _quiet_context(cache: dict, targets: list[dict], deps: list[dict],
         "AgentAvow unless the user asks about it. If they ask for the pre-check, this is the "
         "complete current list:\n" + "\n".join(earlier) + "\n" + _LEGEND
         + " Full reports: https://agentavow.com/check")
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                             "additionalContext": context}}))
+    out: dict = {"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                        "additionalContext": context}}
+    if message:
+        out = {"systemMessage": message, **out}
+    print(json.dumps(out))
 
 
 def _servers_elsewhere(here: list[dict]) -> int:
     """How many scannable servers are configured for OTHER projects on this machine
     (not in this session's list). Reported as a count only; they are graded when
-    those projects are opened. 0 on any error, and 0 in Codex (its config.toml has no
-    per-project server lists of other folders)."""
-    if _in_codex():
+    those projects are opened. 0 on any error, and 0 in Codex and Gemini CLI (their
+    config has no per-project server lists of other folders)."""
+    if _in_codex() or _in_gemini():
         return 0
     try:
         data = _read_json(pathlib.Path.home() / ".claude.json")
@@ -1509,13 +2000,54 @@ def _why(r: dict) -> str:
     return f" — {why}" if why else ""
 
 
+def _compact_count(n: int) -> str:
+    """609815 -> '609.8k', as the hosted connector writes counts."""
+    for div, suf in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "k")):
+        if n >= div:
+            return f"{n / div:.1f}".rstrip("0").rstrip(".") + suf
+    return str(n)
+
+
+def _adoption_count(a: dict) -> str:
+    """' (609.8k downloads/wk)' from an adoption record's real count, or ""."""
+    count, unit = a.get("count"), a.get("unit")
+    if (isinstance(count, int) and not isinstance(count, bool) and count > 0
+            and isinstance(unit, str) and _ADOPTION_UNIT.fullmatch(unit)):
+        return f" ({_compact_count(count)} {unit})"
+    return ""
+
+
+def adoption_text(r: object) -> str:
+    """The adoption score beside the trust score (the two always travel together):
+    'adoption 44/100 (609.8k downloads/wk)' with the real count behind it when there is
+    one (since 0.1.69), 'adoption 59/100' without; 'adoption: new' only when AgentAvow
+    has no public count for it yet; 'adoption n/a (hosted server)' for a remote MCP
+    server, which has no downloads or stars to count. "" when it is not known (AgentAvow
+    did not answer, or a grade cached before 0.1.66). Never an input to the answer."""
+    if not isinstance(r, dict):
+        return ""
+    a = r.get("adoption")
+    if isinstance(a, dict):
+        if a.get("hosted"):
+            return "adoption n/a (hosted server)"
+        score = a.get("score")
+        if isinstance(score, int) and not isinstance(score, bool) and 0 <= score <= 100:
+            return f"adoption {score}/100{_adoption_count(a)}"
+        return "adoption: new"
+    if r.get("kind") == "mcp":
+        return "adoption n/a (hosted server)"
+    return ""
+
+
 def _answer(r: dict) -> str:
-    """'Review before you connect — one high finding: … · AgentAvow 85/100'. When the
-    answer is a skill's (the effective answer), the score is labelled as the repository's
-    own: '… · its own score is 90/100'."""
+    """'Review before you connect — one high finding: … · AgentAvow 85/100 · adoption
+    59/100'. When the answer is a skill's (the effective answer), the score is labelled
+    as the repository's own: '… · its own score is 90/100'."""
+    adopt = adoption_text(r)
+    adopt = f" · {adopt}" if adopt else ""
     if r.get("decision_from_skills"):
-        return f"{_headline(r)}{_why(r)} · its own score is {r.get('score')}/100"
-    return f"{_headline(r)}{_why(r)} · AgentAvow {r.get('score')}/100"
+        return f"{_headline(r)}{_why(r)} · its own score is {r.get('score')}/100{adopt}"
+    return f"{_headline(r)}{_why(r)} · AgentAvow {r.get('score')}/100{adopt}"
 
 
 def _flag(r: dict) -> str:
@@ -1863,9 +2395,12 @@ def _skills_drifted(entry: dict) -> bool:
 
 
 def _install_source() -> str:
-    # Installed as a plugin, this file sits at <plugin>/scripts/ beside .claude-plugin/.
+    # Installed as a plugin, this file sits at <plugin>/scripts/ beside .claude-plugin/
+    # (or, in the Gemini CLI extension, beside gemini-extension.json).
     plugin_root = pathlib.Path(__file__).resolve().parent.parent
-    return "plugin" if (plugin_root / ".claude-plugin").is_dir() else "manual"
+    if (plugin_root / ".claude-plugin").is_dir():
+        return "plugin"
+    return "plugin" if (plugin_root / "gemini-extension.json").is_file() else "manual"
 
 
 # Which hook is calling, for AgentAvow's usage counts only. The install-time hook
@@ -1876,8 +2411,10 @@ UA_PRODUCT = "agentavow-precheck"
 
 
 def _user_agent() -> str:
-    # In Codex: "(plugin; codex)", so AgentAvow can count Codex installs apart.
-    host = "; codex" if _in_codex() else ""
+    # In Codex: "(plugin; codex)", so AgentAvow can count Codex installs apart (Grok
+    # Build: "; grok", Gemini CLI: "; gemini").
+    host = ("; codex" if _in_codex() else "; grok" if _in_grok()
+            else "; gemini" if _in_gemini() else "")
     return f"{UA_PRODUCT}/{__version__} ({_install_source()}{host})"
 
 
@@ -2012,10 +2549,131 @@ def _send_active(iid: str) -> None:
         INSTALL_ID_HEADER: iid,
     })
     try:
-        with urllib.request.urlopen(req, timeout=ACTIVE_TIMEOUT):  # noqa: S310 (https only)
-            pass
+        with urllib.request.urlopen(req, timeout=ACTIVE_TIMEOUT) as resp:  # noqa: S310
+            raw = resp.read(LATEST_MAX_BODY + 1)
+        latest = _parse_latest(raw)
+        if latest:
+            _LATEST[:] = [latest]
     except Exception:
         pass  # fail-open and silent
+
+
+# Out of date (0.1.64). The active request's answer names the newest plugin release,
+# {"latest": "0.1.64"} (older servers answer 204 with no body). It is kept in the hook
+# state, so the request still goes only once a day; when it is newer than this copy, the
+# session start shows one line saying so and how to update, at most once a UTC day, and
+# never again once updated. Claude Code updates third-party marketplace plugins only
+# when the person turns auto-update on for that marketplace, so without this an install
+# can stay months behind. No active request (AGENTAVOW_ANON_ID=off): no line.
+LATEST_MAX_BODY = 512
+LATEST_KEY = "latest_version"  # meta: the newest release AgentAvow named
+UPDATE_NUDGE_DAY_KEY = "update_nudged_day"  # meta: the UTC day the line was last shown
+_LATEST: list[str] = []  # set by the active request's thread
+_RELEASE = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
+
+
+def _parse_latest(raw: object) -> str | None:
+    """The "latest" version in the active request's answer, only in the plain
+    N.N.N form; None for anything else (an empty 204, junk, an oversized body)."""
+    if not isinstance(raw, (bytes, bytearray)) or not raw or len(raw) > LATEST_MAX_BODY:
+        return None
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None
+    latest = data.get("latest") if isinstance(data, dict) else None
+    return latest if isinstance(latest, str) and _RELEASE.fullmatch(latest) else None
+
+
+def _version_key(v: object) -> tuple[int, ...] | None:
+    if not isinstance(v, str) or not re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){0,3}", v):
+        return None
+    parts = [int(x) for x in v.split(".")]
+    return tuple(parts + [0] * (4 - len(parts)))
+
+
+def is_newer(latest: object, current: object) -> bool:
+    """True when ``latest`` is a later release than ``current``, compared number by
+    number (0.1.10 is later than 0.1.9). False when either is not a version."""
+    a, b = _version_key(latest), _version_key(current)
+    return a is not None and b is not None and a > b
+
+
+def update_message(current: str, latest: str) -> str:
+    """The one line, worded for where the hook runs. Claude Code: the shell command
+    (there is no /plugin update inside a session) and the auto-update switch, per
+    https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated."""
+    head = f"AgentAvow {current} is out of date (latest {latest})."
+    if _install_source() == "manual":
+        return (f"{head} Copy the three hook scripts again from "
+                "https://github.com/AgentAvow/AgentAvow/tree/main/integrations/claude-code.")
+    if _in_codex() or _in_grok():
+        return (f"{head} Update the agentavow-trust plugin from its agentavow marketplace, "
+                "then start a new session.")
+    return (f"{head} Run claude plugin update agentavow-trust@agentavow in a terminal, or "
+            "turn on auto-update in /plugin → Marketplaces → agentavow.")
+
+
+def _nudge_context(line: str) -> str:
+    return ("AgentAvow update notice. The user has NOT seen this. At the start of your "
+            "first reply (after any AgentAvow pre-check line), in one short line, tell "
+            f"them: \"{line}\" This holds even where the text above says not to mention "
+            "AgentAvow. Do not mention it again.")
+
+
+def _merge_nudge(out: str, line: str) -> str | None:
+    """The hook's output with the line added (to the systemMessage and Claude's
+    context), or a new output when the hook printed nothing. None when the output is
+    not one JSON object, so it is left exactly as it was."""
+    if not out.strip():
+        obj: dict = {}
+    else:
+        try:
+            obj = json.loads(out)
+        except Exception:
+            return None
+        if not isinstance(obj, dict):
+            return None
+    shown = obj.get("systemMessage")
+    obj["systemMessage"] = f"{shown}\n{line}" if isinstance(shown, str) and shown else line
+    hso = obj.get("hookSpecificOutput")
+    if not isinstance(hso, dict):
+        hso = {"hookEventName": "SessionStart"}
+    ctx = hso.get("additionalContext")
+    note = _nudge_context(line)
+    hso["additionalContext"] = f"{ctx}\n{note}" if isinstance(ctx, str) and ctx else note
+    obj["hookSpecificOutput"] = hso
+    return json.dumps(obj)
+
+
+def _with_update_nudge(out: str, now: float) -> str:
+    """``out`` with the out-of-date line added when it is due: a newer release is
+    known (from today's answer, else the one kept from an earlier day), this copy is
+    older, and the line was not shown yet this UTC day. The day is written before the
+    line is shown; if it can't be written, the line is not shown, so it can never nag.
+    Never in Gemini CLI: the extension carries its own copy of these scripts, released
+    apart from the plugin, so a newer plugin is no reason to tell the person to update."""
+    if _install_id_off() or _in_gemini():
+        return out
+    cache = _load_cache()
+    meta = cache.get(META_KEY) if isinstance(cache.get(META_KEY), dict) else {}
+    fresh = _LATEST[0] if _LATEST else None
+    latest = fresh or meta.get(LATEST_KEY)
+    if not isinstance(latest, str) or not _RELEASE.fullmatch(latest):
+        return out
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    due = is_newer(latest, __version__) and meta.get(UPDATE_NUDGE_DAY_KEY) != day
+    merged = _merge_nudge(out, update_message(__version__, latest)) if due else None
+    updates = {}
+    if fresh and meta.get(LATEST_KEY) != fresh:
+        updates[LATEST_KEY] = fresh
+    if merged is not None:
+        updates[UPDATE_NUDGE_DAY_KEY] = day
+    if not updates:
+        return out
+    cache[META_KEY] = dict(meta, **updates)
+    saved = _save_cache(cache)
+    return merged + "\n" if merged is not None and saved else out
 
 
 def _start_active() -> threading.Thread | None:
@@ -2057,17 +2715,162 @@ def _fetch(path: str, params: dict) -> dict:
 def _scan(target: dict, force: bool = False, stored: bool = False) -> dict:
     """``stored``: ask for the last stored grade only (instant, no fresh scan, no
     fresh-scan budget); the API refreshes in the background and answers 202 → _QueuedError
-    when it has nothing yet. Used for dependencies, which are many and already installed."""
+    when it has nothing yet. Used for dependencies, which are many and already installed.
+    Under :func:`_budget_ends`, the adoption lookup is skipped when too little of the
+    caller's time budget is left (:func:`_adoption`)."""
     if target["kind"] == "mcp":
         params = {"endpoint": target["url"]}
         if force:
             params["force"] = "true"  # the definitions changed; a cached grade is stale
-        return _with_signed_decision(_verdict(_fetch("/mcp", params)), target)
+        out = _with_signed_decision(_verdict(_fetch("/mcp", params)), target)
+        out["adoption"] = {"hosted": True}  # no downloads or stars for a remote server
+        return out
     params = {"stored": "true"} if stored else {}
     if target.get("version"):
         params["version"] = str(target["version"])  # the pinned release, not the latest
-    return _with_signed_decision(
+    out = _with_signed_decision(
         _verdict(_fetch(f"/package/{target['registry']}/{target['pkg']}", params)), target)
+    adoption = _adoption(target)
+    if adoption is not None:
+        out["adoption"] = adoption
+    return out
+
+
+# The time.monotonic() at which the current caller's time budget runs out (the session
+# start's BUDGET, the install check's PKG_BUDGET), while one is set by _budget_ends.
+_DEADLINE: list[float] = []
+
+
+@contextlib.contextmanager
+def _budget_ends(deadline: float):
+    """Scans inside this block count the adoption lookup against the caller's budget,
+    which runs out at ``deadline`` (a ``time.monotonic()``)."""
+    _DEADLINE.append(deadline)
+    try:
+        yield
+    finally:
+        _DEADLINE.pop()
+
+
+# The adoption score (real use: downloads, dependents, stars), asked for beside each
+# package grade so the plugin's lines carry both scores, as every AgentAvow surface does.
+ADOPTION_TIMEOUT = 3  # seconds; best-effort, never holds up a grade
+# Asked only while at least this much of the caller's time budget is left: the lookup's
+# own timeout plus a second for the rest of the run (session start BUDGET, PKG_BUDGET).
+ADOPTION_MIN_LEFT = 4.0
+_ADOPTION_SURFACES = frozenset({"npm", "pypi", "crates", "docker", "huggingface"})
+_ADOPTION_OFF: list[bool] = []  # set once AgentAvow did not answer: not asked again this run
+# The headline unit as the API words it ("downloads/wk", "dependents", "stars (linked
+# repo)"); anything else is not shown.
+_ADOPTION_UNIT = re.compile(r"[a-z0-9][a-z0-9 /()-]{0,23}")
+
+
+def _adoption(target: dict) -> dict | None:
+    """{"score": 0-100 or None, "count": n, "unit": "downloads/wk"} for a package, from
+    AgentAvow's /adoption; None when unknown (another kind of target, no answer, or less
+    than ADOPTION_MIN_LEFT seconds left of the caller's budget, :func:`_budget_ends`).
+    The score is kept when the API has a real count behind it (its ``headline``), even
+    on one axis (``insufficient_data``: a CLI with 600k downloads a week and no
+    dependents); it is None ("new") only with no count and no established score.
+    Fails open: one timeout or error stops the asking for the rest of this run."""
+    registry = target.get("registry")
+    if _ADOPTION_OFF or registry not in _ADOPTION_SURFACES or not target.get("pkg"):
+        return None
+    if _DEADLINE and _DEADLINE[-1] - time.monotonic() < ADOPTION_MIN_LEFT:
+        return None  # the budget is nearly spent: the grade goes out without it
+    url = f"{API}/adoption?" + urllib.parse.urlencode(
+        {"surface": registry, "owner": registry, "repo": str(target["pkg"])})
+    try:
+        req = urllib.request.Request(url, headers=_headers())
+        timeout = min(ADOPTION_TIMEOUT, TIMEOUT)  # the install check lowers TIMEOUT
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            data = json.loads(resp.read(65536) or b"{}")
+    except Exception:
+        _ADOPTION_OFF.append(True)
+        return None
+    if not isinstance(data, dict):
+        return None
+    out: dict = {}
+    head = data.get("headline")
+    if isinstance(head, dict):
+        count, unit = head.get("count"), head.get("unit")
+        if (isinstance(count, int) and not isinstance(count, bool) and count > 0
+                and isinstance(unit, str) and _ADOPTION_UNIT.fullmatch(unit)):
+            out = {"count": count, "unit": unit}
+    score = data.get("adoption_score_100")
+    if ((data.get("insufficient_data") and not out) or isinstance(score, bool)
+            or not isinstance(score, (int, float)) or not 0 <= score <= 100):
+        return {"score": None}
+    return {"score": int(round(score)), **out}
+
+
+# ── the watch line ───────────────────────────────────────────────────────────
+# On a Review before you connect or Do not connect answer for a tool AgentAvow can
+# watch, one line links its report page with the Watch box open, in the connector's
+# words (src/bridges/mcp_streamable.py WATCH_LINE_LEAD). At most once per tool per day
+# on this machine: the days are kept in watch-shown.json beside scanned.json.
+WATCH_LINE_LEAD = "Get an email if this tool changes or its answer moves: Watch it → "
+WATCH_SHOWN_NAME = "watch-shown.json"
+_WATCH_REGISTRIES = frozenset({"npm", "pypi", "docker"})  # what POST /watches takes
+_WATCH_SOURCES = {"codex": "codex", "grok": "grok",
+                  "gemini": "gemini"}  # anything else: claude-code
+WATCH_SHOWN_MAX = 500
+
+
+def watch_source(host: object = None) -> str:
+    """The utm_source for the watch link: codex, grok or claude-code."""
+    return _WATCH_SOURCES.get(str(host if host is not None else _HOST), "claude-code")
+
+
+def watch_url(report_url: str, source: str) -> str:
+    sep = "&" if "?" in report_url else "?"
+    return f"{report_url}{sep}watch=1&utm_source={source}&utm_medium=watch_line"
+
+
+def _watchable(r: object) -> str | None:
+    """The report URL of a Review or Do not connect answer for a tool that can be
+    watched (a remote MCP server, an npm, PyPI or Docker package), else None."""
+    if not isinstance(r, dict) or _dval(r) not in ("review", "do_not_connect"):
+        return None
+    url = r.get("report_url")
+    if not isinstance(url, str) or not url.startswith(WEB + "/check/"):
+        return None
+    if r.get("kind") == "mcp" or r.get("registry") in _WATCH_REGISTRIES:
+        return url
+    return None
+
+
+def watch_line_once(r: object, source: str, now: float | None = None,
+                    folder: pathlib.Path | None = None) -> str | None:
+    """The watch line for this answer, or None: not watchable, already shown for this
+    tool today on this machine, or the day could not be written down (no line rather
+    than one on every call). ``folder``: where the days are kept (default: beside
+    CACHE). Fails closed."""
+    try:
+        url = _watchable(r)
+        if url is None:
+            return None
+        day = time.strftime("%Y-%m-%d", time.gmtime(time.time() if now is None else now))
+        key = hashlib.sha256(url.lower().encode("utf-8", "ignore")).hexdigest()[:32]
+        path = (CACHE.parent if folder is None else folder) / WATCH_SHOWN_NAME
+        try:
+            shown = json.loads(path.read_text())
+            shown = shown if isinstance(shown, dict) else {}
+        except Exception:
+            shown = {}
+        if shown.get(key) == day:
+            return None
+        shown = {k: v for k, v in shown.items() if v == day and isinstance(k, str)}
+        if len(shown) >= WATCH_SHOWN_MAX:
+            return None
+        shown[key] = day
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(shown))
+        os.replace(tmp, path)
+        return WATCH_LINE_LEAD + watch_url(url, source)
+    except Exception:
+        return None
 
 
 def _load_cache() -> dict:
@@ -2382,6 +3185,22 @@ def _intro_message() -> str:
                 "and again at your next session start; open a project and its direct "
                 "dependencies are checked too. To check any tool right now, ask Codex "
                 '"is <tool> safe?" or open https://agentavow.com/check.')
+    if _in_grok():
+        return ("AgentAvow: nothing to grade here yet — no MCP servers it can grade and no "
+                "package.json, requirements.txt, pyproject.toml or Cargo.toml in this folder. "
+                "Add a server (for example `grok mcp add --transport http <name> <https url>` "
+                "or `grok mcp add <name> -- npx <package>`) and it is checked before it is "
+                "added and again at your next session start; open a project and its direct "
+                "dependencies are checked too. To check any tool right now, ask Grok "
+                '"is <tool> safe?" or open https://agentavow.com/check.')
+    if _in_gemini():
+        return ("AgentAvow: nothing to grade here yet — no MCP servers it can grade and no "
+                "package.json, requirements.txt, pyproject.toml or Cargo.toml in this folder. "
+                "Add a server (for example `gemini mcp add --transport http <name> <https "
+                "url>` or `gemini mcp add <name> npx <package>`) and it is checked before it "
+                "is added and again at your next session start; open a project and its "
+                "direct dependencies are checked too. To check any tool right now, ask "
+                'Gemini "is <tool> safe?" or open https://agentavow.com/check.')
     how = (
         "run /agentavow-trust:scan <MCP URL | npm or pypi package | owner/repo>"
         if _install_source() == "plugin"
@@ -2458,46 +3277,85 @@ def _fine_message(cache: dict, targets: list[dict]) -> str:
     """'AgentAvow: your 3 tools are fine — all Safe to connect. …' for a session in a
     folder with nothing of its own (no project servers, no dependencies) whose servers
     (your user-scope servers and the ones your plugins bring) were all graded earlier.
-    Empty when any server here belongs to the project, or none has a grade yet."""
+    Every server here is counted: one without a grade on file for it reads "not
+    checked", never left out. Empty when any server here belongs to the project, or
+    none has a grade yet."""
     if not targets or any(t.get("scope") not in ("user", "plugin") for t in targets):
         return ""
     graded = []
+    unchecked = 0
     for t in targets:
         e = cache.get(t["name"])
         if isinstance(e, dict) and e.get("id") == t["id"] and "score" in e:
             graded.append((t["name"], e))
+        else:
+            unchecked += 1
     if not graded:
         return ""
-    n = len(graded)
+    n = len(graded) + unchecked
     tools = f"{n} tool{'' if n == 1 else 's'}"
     tail = (" Open a project folder and its direct dependencies are checked too. "
             "Ask for the AgentAvow pre-check for details.")
     worst = _worst(graded)
-    if not worst:
+    not_checked = f", {unchecked} not checked" if unchecked else ""
+    if not worst and not unchecked:
         return (f"AgentAvow: your {tools} {'is' if n == 1 else 'are'} fine — "
                 f"{'Safe' if n == 1 else 'all Safe'} to connect." + tail)
+    if not worst:
+        return f"AgentAvow: your {tools}: {_counts(graded)}{not_checked}." + tail
     name, r = worst
-    return (f"AgentAvow: your {tools}: {_counts(graded)} "
+    return (f"AgentAvow: your {tools}: {_counts(graded)}{not_checked} "
             f"(needs attention: '{name}' {_headline(r)}{_why(r)})." + tail)
 
 
 FINE_SHOWN_KEY = "fine_shown_day"  # meta: the day the "your N tools" line was last shown
+# meta: {"day": "<day>", "marks": [<fingerprint of each line shown that day>]}. The line
+# is shown once a day per distinct line, so one that changed since it was shown today (a
+# server added, a grade moved, or another copy of this hook showed a different list) is
+# shown again rather than kept back.
+FINE_MARKS_KEY = "fine_shown_marks"
+
+
+def _mark_shown_today(cache: dict, msg: str, now: float) -> bool:
+    """Record ``msg`` as shown today (FINE_MARKS_KEY) and save the cache. False when
+    this exact line was already shown today, or the cache can't be written (then it
+    is not shown, so it can never nag)."""
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    mark = hashlib.sha256(msg.encode("utf-8")).hexdigest()[:16]
+    meta = cache.get(META_KEY) if isinstance(cache.get(META_KEY), dict) else {}
+    shown = meta.get(FINE_MARKS_KEY)
+    marks = (shown.get("marks") if isinstance(shown, dict) and shown.get("day") == day
+             else None)
+    marks = [m for m in marks if isinstance(m, str)][-20:] if isinstance(marks, list) else []
+    if mark in marks:
+        return False
+    cache[META_KEY] = dict(meta, **{FINE_SHOWN_KEY: day,
+                                    FINE_MARKS_KEY: {"day": day, "marks": marks + [mark]}})
+    return _save_cache(cache)
+
+
+def _mark_named_in(summary: str, cache: dict, targets: list[dict], now: float) -> None:
+    """When ``summary`` (shown now) names every server here that reads Do not connect,
+    record the quiet start's "Still connected" line as shown today, so the next start
+    with nothing new does not repeat what the person just read."""
+    still = _still_connected(cache, targets, [])
+    if not still:
+        return
+    names = [t["name"] for t in targets
+             if isinstance(cache.get(t["name"]), dict)
+             and cache[t["name"]].get("id") == t["id"] and "score" in cache[t["name"]]
+             and _dval(cache[t["name"]]) == "do_not_connect"]
+    if all(f"'{n}'" in summary for n in names):
+        _mark_shown_today(cache, "AgentAvow:" + still, now)
 
 
 def _show_fine_once_a_day(cache: dict, targets: list[dict], now: float) -> bool:
     """In a folder with nothing of its own, say once a day what the person's own tools
     read, instead of the intro line or silence. Shown to the person only; recorded in
-    the cache so it never repeats that day (and is skipped if the cache can't be
-    written). No request. True when shown."""
+    the cache so the same line never repeats that day (and is skipped if the cache
+    can't be written); a different line is shown. No request. True when shown."""
     msg = _fine_message(cache, targets)
-    if not msg:
-        return False
-    day = time.strftime("%Y-%m-%d", time.localtime(now))
-    meta = cache.get(META_KEY) if isinstance(cache.get(META_KEY), dict) else {}
-    if meta.get(FINE_SHOWN_KEY) == day:
-        return False
-    cache[META_KEY] = dict(meta, **{FINE_SHOWN_KEY: day})
-    if not _save_cache(cache):
+    if not msg or not _mark_shown_today(cache, msg, now):
         return False
     earlier = _previously_graded(cache, targets, [], [])
     print(json.dumps({
@@ -2513,6 +3371,34 @@ def _show_fine_once_a_day(cache: dict, targets: list[dict], now: float) -> bool:
         },
     }))
     return True
+
+
+def _still_connected(cache: dict, targets: list[dict],
+                     graded: list[tuple[str, dict]], rechecked: set | None = None) -> str:
+    """' Still connected: 'x' Do not connect — <reason> (checked earlier).' for the
+    servers of this session that read Do not connect and were not reported again this
+    time, so a summary about something else never leaves them out. ``rechecked``: names
+    re-checked this start with the same answer; for those "(checked earlier)" is left
+    off. Empty when there are none."""
+    named = {n for n, _ in graded}
+    rechecked = rechecked or set()
+    hits = []
+    for t in targets:
+        if t["name"] in named:
+            continue
+        e = cache.get(t["name"])
+        if (isinstance(e, dict) and e.get("id") == t["id"] and "score" in e
+                and _dval(e) == "do_not_connect"):
+            hits.append((t["name"], e))
+    if not hits:
+        return ""
+    if len(hits) == 1:
+        name, e = hits[0]
+        when = "" if name in rechecked else " (checked earlier)"
+        return f" Still connected: '{name}' {_headline(e)}{_why(e)}{when}."
+    when = "" if any(n in rechecked for n, _ in hits) else ", checked earlier"
+    return (f" Still connected: {len(hits)} servers that read Do not connect ("
+            + ", ".join(f"'{n}'" for n, _ in hits) + f"){when}.")
 
 
 def _waiting_clause(pending: int, timed_out: int, alone: bool) -> str:
@@ -2532,13 +3418,14 @@ def _waiting_clause(pending: int, timed_out: int, alone: bool) -> str:
 
 def _summary(graded: list[tuple[str, dict]], elsewhere: int = 0, deps: str = "",
              servers_present: bool = True, server_news: bool = True,
-             pending: int = 0, timed_out: int = 0) -> str:
+             pending: int = 0, timed_out: int = 0, still: str = "") -> str:
     """One line a person can act on: how many servers were graded, how many are safe,
     and the one that needs attention most, then the dependency clause. Shown as the
     hook's systemMessage and relayed by Claude at the top of its first reply.
     ``elsewhere`` = servers configured for other projects, mentioned so nothing looks
     silently skipped. ``servers_present`` False = this project has no MCP servers and
-    the line is about dependencies only."""
+    the line is about dependencies only. ``still``: the _still_connected clause, so a
+    server that reads Do not connect is named even when the news is about others."""
     n = len(graded)
     tail = (f" {elsewhere} more MCP server{'' if elsewhere == 1 else 's'} configured for other "
             "projects, checked when you open them." if elsewhere else "")
@@ -2547,14 +3434,14 @@ def _summary(graded: list[tuple[str, dict]], elsewhere: int = 0, deps: str = "",
                 + " Ask for the AgentAvow pre-check for details." + tail)
     if not n and not server_news:
         # Every server was already graded; only dependencies are new this time.
-        return ("AgentAvow pre-check: MCP servers unchanged." + deps
+        return ("AgentAvow pre-check: MCP servers unchanged." + still + deps
                 + " Ask for the AgentAvow pre-check for details." + tail)
     if not n and (pending or timed_out):
         return ("AgentAvow pre-check: " + _waiting_clause(pending, timed_out, True) + "."
-                + deps + " Ask for the AgentAvow pre-check for details." + tail)
+                + still + deps + " Ask for the AgentAvow pre-check for details." + tail)
     if not n:
         return ("AgentAvow pre-check: a configured MCP server could not be scanned; "
-                "ask for the AgentAvow pre-check for details." + deps + tail)
+                "ask for the AgentAvow pre-check for details." + still + deps + tail)
     parts = [f"AgentAvow pre-check: checked {n} MCP server{'' if n == 1 else 's'} — "
              + _counts(graded)]
     worst = _worst(graded)
@@ -2563,7 +3450,7 @@ def _summary(graded: list[tuple[str, dict]], elsewhere: int = 0, deps: str = "",
         parts.append(f" (needs attention: '{name}' {_headline(r)}{_why(r)})")
     if pending or timed_out:
         parts.append("; " + _waiting_clause(pending, timed_out, False))
-    parts.append("." + deps + " Ask for the AgentAvow pre-check for details." + tail)
+    parts.append("." + still + deps + " Ask for the AgentAvow pre-check for details." + tail)
     return "".join(parts)
 
 
@@ -2777,7 +3664,8 @@ def _stored_fallback(t: dict, e: BaseException, started: float) -> dict | None:
     if time.monotonic() - started + TIMEOUT > BUDGET:
         return None
     try:
-        return _scan(t, stored=True)
+        with _budget_ends(started + BUDGET):
+            return _scan(t, stored=True)
     except Exception:
         return None
 
@@ -2823,11 +3711,21 @@ def _pending(cache: dict, t: dict, entry: object, now: float, asked: bool,
 def main() -> None:
     started = time.monotonic()
     active = _start_active()
+    buf = io.StringIO()  # the hook's one JSON object, held so the update line can join it
     try:
-        _main()
+        with contextlib.redirect_stdout(buf):
+            _main()
     finally:
         if active is not None:  # wait for it only up to ACTIVE_TIMEOUT from the start
             active.join(max(0.0, ACTIVE_TIMEOUT - (time.monotonic() - started)))
+        out = buf.getvalue()
+        try:
+            out = _with_update_nudge(out, time.time())
+        except Exception:
+            pass  # fail-open: the check's own output goes out unchanged
+        if out:
+            sys.stdout.write(out)
+            sys.stdout.flush()
 
 
 def _main() -> None:
@@ -2837,11 +3735,15 @@ def _main() -> None:
         payload = json.load(sys.stdin)  # the SessionStart payload: ``cwd`` is the session folder
     except Exception:
         payload = None
+    _set_host(payload)
+    try:
+        payload = normalize_payload(payload, _HOST)
+    except Exception:
+        pass
     try:
         _set_session_cwd(payload)
     except Exception:
         pass
-    _set_host(payload)
 
     try:
         targets = _targets()
@@ -2868,6 +3770,7 @@ def _main() -> None:
     lines: list[str] = []
     graded: list[tuple[str, dict]] = []  # (server name, verdict) for the summary line
     pending = timed_out = 0  # servers still being checked / given up on, this session
+    rechecked: set[str] = set()  # re-checked this start, same answer as before
     for t in targets:
         entry = cache.get(t["name"])
         if _is_cached(entry, t["id"], now):
@@ -2888,7 +3791,8 @@ def _main() -> None:
                 timed_out += state == "timed_out"
                 continue
             try:
-                results[t["id"]] = _scan(t, force=regraded)
+                with _budget_ends(started + BUDGET):
+                    results[t["id"]] = _scan(t, force=regraded)
             except _UnscannableError:
                 results[t["id"]] = None
             except Exception as e:
@@ -2914,6 +3818,7 @@ def _main() -> None:
             continue
         cache[t["name"]] = _record(t, result, now)
         if refresh and _dval(result) == _dval(entry):
+            rechecked.add(t["name"])
             continue  # routine re-check, same answer: nothing to say
         graded.append((t["name"], result))
         changed = ("its skills changed since the last grade; re-checked: "
@@ -2923,7 +3828,7 @@ def _main() -> None:
                    f"updated grade (was: {_answer(entry)}): " if refresh else "")
         sandbox = f"; {result['sandbox']}" if result.get("sandbox") else ""
         lines.append(f"{_flag(result)} MCP '{t['name']}' ({coord}): {changed}"
-                     f"{_answer(result)}{_skills_clause(result)}{sandbox}.")
+                     f"{_answer(cache[t['name']])}{_skills_clause(result)}{sandbox}.")
 
     server_lines = len(lines)
     dep_clause = ""
@@ -2940,16 +3845,27 @@ def _main() -> None:
             pass  # fail-open: the dependency pass can never break the server report
 
     _save_cache(cache)
+    try:
+        still = _still_connected(cache, targets, graded, rechecked)
+    except Exception:
+        still = ""
     if not lines:
         if install_clause:
-            _print_install_only(install_clause.strip())
+            _print_install_only((install_clause + still).strip())
             return
+        message = ""
         try:
-            if not deps and not _NOT_READ and _show_fine_once_a_day(cache, targets, now):
-                return
+            if not deps and not _NOT_READ and _fine_message(cache, targets):
+                # The "your N tools" line names the worst server; it governs here.
+                if _show_fine_once_a_day(cache, targets, now):
+                    return
+            elif still and _mark_shown_today(cache, "AgentAvow:" + still, now):
+                # A project folder (or a capped read): nothing new, but a connected server
+                # reads Do not connect. Said once a day per wording, never left unsaid.
+                message = "AgentAvow:" + still
         except Exception:
             pass
-        _quiet_context(cache, targets, deps, list(_NOT_READ))
+        _quiet_context(cache, targets, deps, list(_NOT_READ), message)
         return
     lines += _NOT_READ  # what a cap left unread, named (never silent)
 
@@ -2959,7 +3875,13 @@ def _main() -> None:
         elsewhere = 0
     summary = _summary(graded, elsewhere, dep_clause, servers_present=bool(targets),
                        server_news=bool(server_lines), pending=pending,
-                       timed_out=timed_out) + install_clause
+                       timed_out=timed_out, still=still) + install_clause
+    try:
+        watch = _session_watch_line(cache, [n for n, _ in graded], deps, now)
+    except Exception:
+        watch = None
+    if watch:
+        summary += "\n" + watch
     try:
         earlier = _previously_graded(cache, targets, deps, lines)
     except Exception:
@@ -2977,6 +3899,10 @@ def _main() -> None:
         + "\n".join(lines)
         + "\n" + _LEGEND + " Full reports: https://agentavow.com/check"
     )
+    try:
+        _mark_named_in(summary, cache, targets, now)
+    except Exception:
+        pass
     print(json.dumps({
         "systemMessage": summary,
         "hookSpecificOutput": {

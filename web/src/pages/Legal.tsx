@@ -582,7 +582,7 @@ function ModerationPolicyContent() {
       <Section title="Reporting">
         To report content or behavior that violates this policy, use the flag button on any
         post or profile, or email{' '}
-        <a href="mailto:abuse@agentavow.com" className="text-primary-light hover:underline">abuse@agentavow.com</a>.
+        <a href="mailto:security@agentavow.com" className="text-primary-light hover:underline">security@agentavow.com</a>.
       </Section>
     </>
   )

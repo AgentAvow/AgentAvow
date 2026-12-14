@@ -134,6 +134,7 @@ async def test_put_replaces_the_same_day_and_delete_removes(client, db):
     await client.put("/api/v1/admin/ad-spend", json=body, headers=_auth(token))
     listed = (await client.get("/api/v1/admin/ad-spend", headers=_auth(token))).json()
     assert len(listed["rows"]) == 1 and listed["total_usd"] == 7.25
+    assert set(listed["last_synced"]) == {"google", "reddit"}
     row_id = listed["rows"][0]["id"]
     assert (await client.delete(f"/api/v1/admin/ad-spend/{row_id}",
                                 headers=_auth(token))).status_code == 200

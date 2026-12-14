@@ -156,13 +156,15 @@ def test_every_source_is_owned_by_the_vendors_own_org():
     ("Google Calendar", "Google Calendar", None),
     ("Slack", "Slack", None),
     ("Asana", "Asana", None),
+    ("DeepWiki", "DeepWiki", "https://mcp.deepwiki.com/mcp"),
+    ("Context7 MCP", "Context7", "https://mcp.context7.com/mcp"),
 ])
 def test_known_connector_names(name, vendor, endpoint):
     kc = srcmap.known_connector(name)
     assert kc is not None and kc.vendor == vendor and kc.endpoint == endpoint
 
 
-@pytest.mark.parametrize("name", ["DeepWiki", "notion-helper", "my github tools", "mcp",
+@pytest.mark.parametrize("name", ["DeepWiki Pro", "notion-helper", "my github tools", "mcp",
                                   "", "slackbot", "Linearizer"])
 def test_other_names_are_not_known_connectors(name):
     assert srcmap.known_connector(name) is None

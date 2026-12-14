@@ -863,6 +863,195 @@ def _ruamel_safe_receiver(content: str, line: str) -> bool:
     return bool(re.search(r"\b" + recv + r"\s*=\s*(?:ruamel\.yaml\.)?YAML\s*\(", content))
 
 
+WHY_RUAMEL_FACTORY = (
+    "ruamel.yaml loader built with a safe loader type (round-trip or safe), which "
+    "builds no arbitrary Python objects. Reported for visibility.")
+# Code that makes a ruamel loader build arbitrary objects: an unsafe type, a
+# constructor registered or swapped (on an instance or on a constructor class).
+_RUAMEL_UNSAFE_ANY_RE = re.compile(
+    r"""typ\s*=\s*\[?\s*['"](?:unsafe|full)['"]|\bunsafe_load\b|"""
+    r"""\badd_(?:multi_)?constructor\b|\bUnsafe\w*(?:Constructor|Loader)\b|"""
+    r"""\.\s*[Cc]onstructor\s*=(?!=)|"""
+    r"""\bruamel\.yaml\.constructor\b|\b\w*Constructor\b\s*\.|\bregister_class\b""")
+
+
+def _ruamel_factory_line(content: str, line: str) -> bool:
+    """The yaml.load on ``line`` is a ruamel loader from a safe factory function
+    (:func:`_ruamel_factory_receiver`), and nothing in this file registers or swaps a
+    constructor or names an unsafe loader."""
+    m = re.search(r"\b(\w+)\.load(?:_all)?\s*\(", line)
+    if not m or "unsafe_load" in line or _RUAMEL_UNSAFE_ANY_RE.search(content):
+        return False
+    return _ruamel_factory_receiver(content, m.group(1))
+
+
+def restore_vendor_key_sends(findings: list, texts: dict[str, str]) -> list:
+    """A .env key send excused as its vendor's own authentication
+    (``vendor_restore``: the disclosure, or the high of the 3-character form) becomes
+    the critical credential-file send again when any file in view sets a ``*_proxy``
+    environment variable (the request may go through someone else's proxy), or
+    another Python file writes one of the module-level URL constants the host rested
+    on (``mod.API_BASE = …``, ``setattr(mod, "API_BASE", …)``). Mutates and returns
+    ``findings``."""
+    marked = [f for f in findings if getattr(f, "vendor_restore", None) is not None]
+    if not marked:
+        return findings
+    from src.scanner.loopback_pickle import _sets_proxy
+    proxy = any(t and _sets_proxy(p, t) for p, t in texts.items())
+    for f in marked:
+        consts, _stem, payload = f.vendor_restore
+        bad = proxy
+        own = getattr(f, "file_path", "") or ""
+        for p, t in texts.items():
+            if bad:
+                break
+            if not t or p == own or not p.lower().endswith((".py", ".pyi")):
+                continue
+            for n in consts:
+                ne = re.escape(n)
+                if re.search(r"\.\s*" + ne + r"\s*=(?!=)", t) or (
+                        re.search(r"""['"]""" + ne + r"""['"]""", t)
+                        and re.search(r"\bsetattr\s*\(|__dict__|\bvars\s*\(", t)):
+                    bad = True
+                    break
+        if bad:
+            f.name, f.severity, f.kind, f.capability = (
+                _CREDENTIAL_EXFIL_NAME, "critical", "defect", "")
+            f.payload, f.remediation = payload, ""
+    return findings
+
+
+def restore_ruamel_factory(findings: list, texts: dict[str, str]) -> list:
+    """Give a ruamel factory load (``ruamel_pre``) its grade back when any Python file
+    in view registers or swaps a ruamel constructor (``RoundTripConstructor.
+    add_multi_constructor(…)`` at class level makes every round-trip loader unsafe) or
+    names an unsafe loader. Mutates and returns ``findings``."""
+    lowered = [f for f in findings if getattr(f, "ruamel_pre", None) is not None
+               and f.severity == "low" and f.remediation == WHY_RUAMEL_FACTORY]
+    if not lowered:
+        return findings
+    if any(p.lower().endswith((".py", ".pyi")) and t and _RUAMEL_UNSAFE_ANY_RE.search(t)
+           for p, t in texts.items()):
+        for f in lowered:
+            f.severity, f.payload = f.ruamel_pre
+            f.remediation = ""
+    return findings
+
+
+# ruamel.yaml loader types that build no arbitrary Python objects: the default
+# round-trip loader (``typ=None`` / ``"rt"``), ``"safe"`` and ``"base"``.
+_RUAMEL_SAFE_TYPS = frozenset({None, "rt", "safe", "base"})
+_RUAMEL_IMPORT_RE = re.compile(
+    r"^\s*from\s+ruamel\.yaml\s+import\s+[^\n]*\bYAML\b(?!\s+as\b)", re.MULTILINE)
+
+
+def _ruamel_factory_receiver(content: str, recv: str) -> bool:
+    """``recv.load(...)`` where every binding of ``recv`` in the file is a call to a
+    module-level function of this file that only returns a ruamel ``YAML(typ=…)`` with
+    a safe loader type (serena's ``yaml = _create_yaml(...)``, whose ``typ`` is ``None``
+    or ``"safe"``). Strict: ``YAML`` imported from ruamel.yaml under its own name,
+    ``recv`` never a module import, every ``typ`` a literal (or a local bound only to
+    literals) from :data:`_RUAMEL_SAFE_TYPS`, and nothing in the file replaces a
+    loader's constructor or type (``y.Constructor = …``, ``y.typ = …``)."""
+    import ast
+    if not _RUAMEL_IMPORT_RE.search(content):
+        return False
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    binds: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if any((a.asname or a.name.split(".")[0]) == recv for a in node.names):
+                return False
+            if any((a.asname or a.name) == "YAML" for a in node.names) and not (
+                    isinstance(node, ast.ImportFrom) and node.module == "ruamel.yaml"):
+                return False  # another module's YAML
+        if (isinstance(node, ast.Name) and node.id == "YAML"
+                and not isinstance(node.ctx, ast.Load)) or (
+                isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == "YAML"):
+            return False  # YAML rebound in this file
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and \
+                node.attr in ("Constructor", "constructor", "typ", "Loader"):
+            return False
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            args = node.args
+            if any(a.arg == recv for a in [*args.posonlyargs, *args.args,
+                                           *args.kwonlyargs, args.vararg, args.kwarg] if a):
+                return False
+        if isinstance(node, ast.Name) and node.id == recv and \
+                isinstance(node.ctx, (ast.Store, ast.Del)):
+            binds.append(node)
+    if not binds:
+        return False
+
+    def safe_typ(value: ast.AST, scope: ast.AST) -> bool:
+        if isinstance(value, ast.Constant):
+            return value.value in _RUAMEL_SAFE_TYPS
+        if isinstance(value, (ast.List, ast.Tuple)):
+            return bool(value.elts) and all(safe_typ(e, scope) for e in value.elts)
+        if isinstance(value, ast.IfExp):
+            return safe_typ(value.body, scope) and safe_typ(value.orelse, scope)
+        if isinstance(value, ast.Name):
+            sets = [n for n in ast.walk(scope) if isinstance(n, ast.Name)
+                    and n.id == value.id and not isinstance(n.ctx, ast.Load)]
+            vals = [a.value for a in ast.walk(scope) if isinstance(a, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == value.id for t in a.targets)]
+            return bool(vals) and len(vals) == len(sets) and all(
+                safe_typ(v, scope) for v in vals)
+        return False
+
+    def safe_yaml_call(value: ast.AST, scope: ast.AST) -> bool:
+        if not isinstance(value, ast.Call) or value.args:
+            return False
+        f = value.func
+        if not (isinstance(f, ast.Name) and f.id == "YAML"):
+            return False
+        for kw in value.keywords:
+            if kw.arg is None:
+                return False  # **kwargs
+            if kw.arg == "typ" and not safe_typ(kw.value, scope):
+                return False
+        return True
+
+    def safe_factory(fn: ast.FunctionDef) -> bool:
+        rets = [n for n in ast.walk(fn) if isinstance(n, ast.Return)]
+        if not rets:
+            return False
+        for r in rets:
+            v = r.value
+            if v is None:
+                return False
+            if safe_yaml_call(v, fn):
+                continue
+            if not isinstance(v, ast.Name):
+                return False
+            sets = [n for n in ast.walk(fn) if isinstance(n, ast.Name)
+                    and n.id == v.id and not isinstance(n.ctx, ast.Load)]
+            vals = [a.value for a in ast.walk(fn) if isinstance(a, ast.Assign)
+                    and len(a.targets) == 1 and isinstance(a.targets[0], ast.Name)
+                    and a.targets[0].id == v.id]
+            if not vals or len(vals) != len(sets) or not all(
+                    safe_yaml_call(x, fn) for x in vals):
+                return False
+        return True
+
+    assigns = [a for a in ast.walk(tree) if isinstance(a, ast.Assign)
+               and len(a.targets) == 1 and isinstance(a.targets[0], ast.Name)
+               and a.targets[0].id == recv]
+    if len(assigns) != len(binds):
+        return False  # a for / with / walrus / tuple binding, or a del
+    for a in assigns:
+        v = a.value
+        if not (isinstance(v, ast.Call) and isinstance(v.func, ast.Name)
+                and v.func.id in funcs and safe_factory(funcs[v.func.id])):
+            return False
+    return True
+
+
 def _yaml_receiver_not_pyyaml(content: str, line: str) -> bool:
     """``YAML.load(...)`` (any receiver spelled other than the module's own ``yaml``)
     where this file binds that name to its own class: ``class YAML`` or ``from <a
@@ -2229,25 +2418,35 @@ _SAFE_DB_EXEC_RE = re.compile(
 # not, by itself, evidence of a vulnerable install. (`pyyaml>=5.3.1` allows safe 6.x —
 # it was wrongly flagged as the `<6.0` critical on typer/fastapi.)
 _VER = r"\s*(?:==|<=?|~=|=)\s*['\"]?"
+# The package name starts a requirement, never the tail of another name:
+# ``types-requests==2.31.0.1`` / ``types-PyYAML==5.4`` / ``pytest-flask==1.3`` are
+# other packages (stubs and plugins), not a pin of requests / PyYAML / Flask.
+_PKG = r"(?<![\w.-])"
+# The same operators, with the operator and the version captured for a rule that
+# compares versions (``_VULN_FIXED_IN``) instead of matching a version prefix.
+_VER_CAPTURE = (r"\s*(?P<op>==|<=?|~=|=)\s*['\"]?"
+                r"(?P<ver>\d+(?:\.\d+)*(?:\.\*|\.?[A-Za-z][\w.]*)?)")
 
 _VULN_DEPS: list[tuple[str, re.Pattern[str], str, str]] = [
     # -- Python packages --
     (
         "requests",
-        re.compile(r"requests" + _VER + r"2\.\d{1,2}\b"),
+        # Compared as a version (``_VULN_FIXED_IN``): the old ``2\.\d{1,2}`` prefix
+        # matched every pinned 2.x, fixed releases included (``requests==2.33.0``).
+        re.compile(_PKG + r"requests" + _VER_CAPTURE),
         "high",
         "requests <2.31.0 leaks Proxy-Authorization header",
     ),
     (
         "urllib3",
-        re.compile(r"urllib3" + _VER + r"1\.2[0-5]\b"),
+        re.compile(_PKG + r"urllib3" + _VER + r"1\.2[0-5]\b"),
         "high",
         "urllib3 <1.26.18 cookie/header leak",
     ),
     (
         "cryptography",
         re.compile(
-            r"cryptography" + _VER
+            _PKG + r"cryptography" + _VER
             + r"(3\d*\.|[012]\.|40\.|41\.0\.[012]\b)",
         ),
         "critical",
@@ -2255,26 +2454,26 @@ _VULN_DEPS: list[tuple[str, re.Pattern[str], str, str]] = [
     ),
     (
         "pyjwt",
-        re.compile(r"[Pp]y[Jj][Ww][Tt]" + _VER + r"[01]\."),
+        re.compile(_PKG + r"[Pp]y[Jj][Ww][Tt]" + _VER + r"[01]\."),
         "high",
         "PyJWT <2.0 algorithm confusion vulnerability",
     ),
     (
         "django",
-        re.compile(r"[Dd]jango" + _VER + r"[0-3]\."),
+        re.compile(_PKG + r"[Dd]jango" + _VER + r"[0-3]\."),
         "critical",
         "Django <4.0 EOL with unpatched CVEs",
     ),
     (
         "flask",
-        re.compile(r"[Ff]lask" + _VER + r"[01]\."),
+        re.compile(_PKG + r"[Ff]lask" + _VER + r"[01]\."),
         "high",
         "Flask <2.0 missing security fixes",
     ),
     (
         "pillow",
         re.compile(
-            r"[Pp]illow" + _VER + r"(9\.[0-4]\.|[0-8]\.)",
+            _PKG + r"[Pp]illow" + _VER + r"(9\.[0-4]\.|[0-8]\.)",
         ),
         "high",
         "Pillow <9.5.0 buffer overflow CVEs",
@@ -2282,53 +2481,53 @@ _VULN_DEPS: list[tuple[str, re.Pattern[str], str, str]] = [
     (
         "setuptools",
         re.compile(
-            r"setuptools" + _VER + r"(6[0-4]\.|[0-5]\d?\.)",
+            _PKG + r"setuptools" + _VER + r"(6[0-4]\.|[0-5]\d?\.)",
         ),
         "medium",
         "setuptools <65.5.1 CVE-2022-40897 ReDoS",
     ),
     (
         "certifi",
-        re.compile(r"certifi" + _VER + r"202[0-2]\."),
+        re.compile(_PKG + r"certifi" + _VER + r"202[0-2]\."),
         "high",
         "certifi <2023.07.22 revoked e-Tugra root cert",
     ),
     (
         "aiohttp",
-        re.compile(r"aiohttp" + _VER + r"3\.[0-8]\."),
+        re.compile(_PKG + r"aiohttp" + _VER + r"3\.[0-8]\."),
         "high",
         "aiohttp <3.9.0 HTTP request smuggling CVEs",
     ),
     (
         "jinja2",
-        re.compile(r"[Jj]inja2" + _VER + r"[0-2]\."),
+        re.compile(_PKG + r"[Jj]inja2" + _VER + r"[0-2]\."),
         "high",
         "Jinja2 <3.0 sandbox escape vulnerabilities",
     ),
     (
         "sqlalchemy",
         re.compile(
-            r"[Ss][Qq][Ll][Aa]lchemy" + _VER + r"1\.[0-3]\.",
+            _PKG + r"[Ss][Qq][Ll][Aa]lchemy" + _VER + r"1\.[0-3]\.",
         ),
         "medium",
         "SQLAlchemy <1.4 SQL injection edge cases",
     ),
     (
         "lxml",
-        re.compile(r"lxml" + _VER + r"4\.[0-8]\."),
+        re.compile(_PKG + r"lxml" + _VER + r"4\.[0-8]\."),
         "high",
         "lxml <4.9.1 CVE-2022-2309",
     ),
     (
         "paramiko",
-        re.compile(r"paramiko" + _VER + r"[0-2]\."),
+        re.compile(_PKG + r"paramiko" + _VER + r"[0-2]\."),
         "high",
         "paramiko <3.0 auth bypass / RCE vulnerabilities",
     ),
     (
         "pyyaml",
         re.compile(
-            r"[Pp][Yy][Yy][Aa][Mm][Ll]" + _VER + r"[0-5]\.",
+            _PKG + r"[Pp][Yy][Yy][Aa][Mm][Ll]" + _VER + r"[0-5]\.",
         ),
         "critical",
         "PyYAML <6.0 unsafe YAML deserialization",
@@ -2395,6 +2594,65 @@ _VULN_DEPS: list[tuple[str, re.Pattern[str], str, str]] = [
         "passport <0.6.0 session fixation",
     ),
 ]
+
+# Rules matched by ``_VER_CAPTURE`` and decided by comparing versions: the first fixed
+# release. The rule fires only when the constraint allows NOTHING at or above it.
+_VULN_FIXED_IN: dict[str, tuple[int, ...]] = {
+    "requests": (2, 31, 0),
+}
+
+
+def _version_key(ver: str) -> tuple[int, ...]:
+    """``2.31.0`` -> (2, 31, 0). A pre-release / dev segment (``2.31.0rc1``) sorts just
+    below its release: (2, 31, 0, -1)."""
+    out: list[int] = []
+    for seg in ver.split("."):
+        m = re.match(r"\d+", seg)
+        if not m:
+            # A separate pre-release / dev segment (``2.31.dev0``, ``2.31.0.rc1``) sorts
+            # below the release; ``post`` sorts after it.
+            if seg and not seg.lower().startswith("post"):
+                out.append(-1)
+            break
+        out.append(int(m.group(0)))
+        if m.end() < len(seg):
+            out.append(-1)
+            break
+    return tuple(out)
+
+
+def _version_cmp(a: tuple[int, ...], b: tuple[int, ...]) -> int:
+    n = max(len(a), len(b))
+    a2, b2 = a + (0,) * (n - len(a)), b + (0,) * (n - len(b))
+    return (a2 > b2) - (a2 < b2)
+
+
+def _pin_only_below(op: str, ver: str, fixed: tuple[int, ...]) -> bool:
+    """Does the constraint ``<op><ver>`` allow only versions below ``fixed``?
+
+    ``==`` / ``=``: the version itself (``==2.30.*``: every 2.30 release);
+    ``<``: everything below ``ver``; ``<=``: up to ``ver``; ``~=``: ``ver`` up to the
+    next release of its prefix (``~=2.28.0`` is 2.28.x, ``~=2.28`` is any 2.x >= 2.28).
+    """
+    if ver.endswith(".*"):
+        if op not in ("==", "="):
+            return False
+        prefix = _version_key(ver[:-2])
+        return bool(prefix) and -1 not in prefix and prefix < fixed[:len(prefix)]
+    key = _version_key(ver)
+    if not key:
+        return False
+    if op in ("==", "=", "<="):
+        return _version_cmp(key, fixed) < 0
+    if op == "<":
+        return _version_cmp(key, fixed) <= 0
+    if op == "~=":
+        if len(key) < 2 or -1 in key:
+            return False
+        upper = key[:-2] + (key[-2] + 1,)
+        return _version_cmp(upper, fixed) <= 0
+    return False
+
 
 # Dependency file names we parse
 _DEP_FILES = frozenset({
@@ -2557,6 +2815,24 @@ def _blocking_high_count(result: object) -> int:
     return getattr(result, "high_count", 0) if v is None else v
 
 
+def _owner_excluded(path: str, excl: set[str]) -> bool:
+    """Whether the repo's own scan config (``.agentgraph-scan.yml`` ``exclude``, lower
+    case) leaves ``path`` out: a case-insensitive substring match."""
+    low = path.lower()
+    return any(e in low for e in excl)
+
+
+def _is_scannable_item(it: dict, excl: set[str]) -> bool:
+    """Whether a tree item is in the repo scan's selectable set (before the file cap)."""
+    path = it["path"]
+    return (not _should_skip_path(path)
+            and it.get("size", 0) <= _MAX_FILE_SIZE
+            and (_is_source_file(path) or _is_git_config_file(path)
+                 or _is_git_hook_file(path) or _hook_script_path(path)
+                 or _hook_named_file(path))
+            and not _owner_excluded(path, excl))
+
+
 def _select_scan_files(
     tree: list[dict], user_excludes: set[str] | None = None,
 ) -> tuple[list[dict], int, bool]:
@@ -2568,20 +2844,7 @@ def _select_scan_files(
     so the two paths select the SAME files — file selection can't drift between them.
     """
     excl = {e.lower() for e in (user_excludes or set())}
-
-    def _excluded(path: str) -> bool:
-        low = path.lower()
-        return any(e in low for e in excl)
-
-    scannable = [
-        it for it in tree
-        if not _should_skip_path(it["path"])
-        and it.get("size", 0) <= _MAX_FILE_SIZE
-        and (_is_source_file(it["path"]) or _is_git_config_file(it["path"])
-             or _is_git_hook_file(it["path"]) or _hook_script_path(it["path"])
-             or _hook_named_file(it["path"]))
-        and not _excluded(it["path"])
-    ]
+    scannable = [it for it in tree if _is_scannable_item(it, excl)]
     total = len(scannable)
     sampled = total > _MAX_FILES_PER_REPO
     if total > _MAX_FILES_PER_REPO:
@@ -2712,6 +2975,92 @@ def _looks_padded(head: str, file_path: str) -> bool:
         total = head.count("\n") + 1
         return len(_python_prose_lines(head)) / total >= 0.9
     return False
+
+
+_TRIPLE_OPENER_RE = re.compile(r"""^([rRbBuU]{0,2})('''|\"\"\")""")
+
+
+def oversized_tail(text: str, file_path: str) -> str:
+    """The tail window of an oversized file whose WHOLE text is in hand (a package
+    scan). A Python window cut inside a multi-line string reads the closing quotes as
+    opening ones, so the string's text becomes code and the code after it becomes
+    prose (huggingface_hub's 728 KB hf_api.py: `webhook.site` in `list_webhooks`
+    doctest output read as 4 critical exfil URLs, 2026-12-11). The full file's
+    tokenizer finds the string that straddles the window's first line, and:
+
+    * when that string opens at most ``_OVERSIZED_WINDOW`` bytes before the window,
+      the window starts on the line where it opens, so the string is read exactly as
+      a full scan reads it (the window only grows: no new gap);
+    * when it opens further back and is a real docstring (the first statement of a
+      module, class or function body), the window is unchanged and the docstring's
+      opening quotes are put back in front of it, which again reads its text as a
+      full scan would;
+    * anything else (any other string, an f-string, a file that does not tokenize or
+      parse) keeps the plain window.
+
+    The result is passed as ``tail`` to :func:`_scan_oversized_text`, which drops its
+    first (partial) line: an aligned window is returned behind a newline."""
+    import io
+    import tokenize
+
+    plain = text[-_OVERSIZED_WINDOW:]
+    if Path(file_path).suffix.lower() not in (".py", ".pyw") or len(text) <= _OVERSIZED_WINDOW:
+        return plain
+    start = len(text) - _OVERSIZED_WINDOW
+    first = text.find("\n", start) + 1  # the first whole line in the window
+    if first <= 0:
+        return plain
+    row = text.count("\n", 0, first) + 1  # 1-based
+    fstring_rows: list[int] = []
+    fs_start = getattr(tokenize, "FSTRING_START", None)
+    fs_end = getattr(tokenize, "FSTRING_END", None)
+    straddle: tuple[int, int, str] | None = None  # (open row, close row, token text)
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            srow, erow = tok.start[0], tok.end[0]
+            if srow > row and not fstring_rows:
+                break
+            if fs_start is not None and tok.type == fs_start:
+                fstring_rows.append(srow)
+                continue
+            if fs_end is not None and tok.type == fs_end and fstring_rows:
+                opened = fstring_rows.pop()
+                if not fstring_rows and opened < row <= erow:
+                    straddle = (opened, erow, "")
+                    break
+                continue
+            if tok.type == tokenize.STRING and srow < row <= erow:
+                straddle = (srow, erow, tok.string)
+                break
+    except (tokenize.TokenError, SyntaxError, IndentationError, ValueError):
+        return plain
+    if straddle is None:
+        return plain
+    srow, erow, tok_text = straddle
+    off = 0
+    for _ in range(srow - 1):
+        off = text.find("\n", off) + 1
+        if off <= 0:
+            return plain
+    if start - off <= _OVERSIZED_WINDOW:
+        return "\n" + text[off:]
+    om = _TRIPLE_OPENER_RE.match(tok_text)
+    if not om:
+        return plain
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return plain
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                                 ast.AsyncFunctionDef)) or not node.body:
+            continue
+        d = node.body[0]
+        if (isinstance(d, ast.Expr) and isinstance(d.value, ast.Constant)
+                and isinstance(d.value.value, str) and d.lineno == srow
+                and d.end_lineno == erow):
+            return "\n" + om.group(0) + "\n" + text[first:]
+    return plain
 
 
 def _scan_oversized_text(
@@ -4185,10 +4534,77 @@ _CLEAN_CLOSE_RE = re.compile(r"""^\s*[\])}]+\s*[,;]?\s*(?://.*)?$""")
 _CJS_WRAPPER_OPEN_RE = re.compile(
     r"""^\s*var\s+[A-Za-z_$][\w$]*\s*=\s*__commonJS\w*\(\s*\{\s*"[^"\n]*"\s*"""
     r"""\(\s*exports\s*,\s*module\s*\)\s*\{\s*$""")
-_ONE_TOKEN_ELEM_RE = re.compile(r"""^\s*(['"])[^\s'"\\]+\1\s*,?\s*$""")
+# A `\uXXXX` escape is one character of the token: esbuild writes an IDN PSL entry
+# (`"公司.cn"`) as `"公司.cn"` in an ASCII-only bundle (@mastra/core 1.89's
+# test-utils/llm-mock.js, 2026-12-11). Any other backslash still ends the run.
+_ONE_TOKEN_ELEM_RE = re.compile(
+    r"""^\s*(['"])(?:[^\s'"\\]|\\u[0-9A-Fa-f]{4})+\1\s*,?\s*$""")
 
 
-def _bundled_domain_list_entry(lines: list[str], idx: int, pattern: re.Pattern[str]) -> bool:
+# esbuild's CommonJS runtime helper, exactly as it emits it (three lines).
+_ESBUILD_CJS_DEF_RE = (
+    re.compile(r"^var (?P<n>__commonJS\d*) = \(cb, mod\) => function __require\d*\(\) \{$"),
+    re.compile(r"^\s*return mod \|\| \(0, cb\[__getOwnPropNames\d*\(cb\)\[0\]\]\)"
+               r"\(\(mod = \{ exports: \{\} \}\)\.exports, mod\), mod\.exports;$"),
+    re.compile(r"^\};$"),
+)
+# The `psl` package's one read of its bundled rules (node_modules/psl/index.js),
+# line by line: every rule is mapped to a record used only for suffix matching.
+_PSL_MAP_BLOCK_RE = (
+    re.compile(r"^\s*internals\.rules = (?P<n>[A-Za-z_$][\w$]*)\(\)\.map\(function\(rule\) \{$"),
+    re.compile(r"^\s*return \{$"),
+    re.compile(r"^\s*rule,$"),
+    re.compile(r"""^\s*suffix: rule\.replace\(/\^\(\\\*\\\.\|\\!\)/, ""\),$"""),
+    re.compile(r"^\s*punySuffix: -1,$"),
+    re.compile(r"""^\s*wildcard: rule\.charAt\(0\) === "\*",$"""),
+    re.compile(r"""^\s*exception: rule\.charAt\(0\) === "!"$"""),
+    re.compile(r"^\s*\};$"),
+    re.compile(r"^\s*\}\);$"),
+)
+
+
+def _psl_runtime_blanked(lines: list[str], names: set[str], helper: str) -> list[str] | None:
+    """A copy of ``lines`` with two exact, known-inert code shapes blanked, or None when
+    either is missing: esbuild's ``__commonJS`` runtime helper named ``helper`` (so the
+    wrapper call around the rules module is not "a call into the package's own code")
+    and psl's ``internals.rules = <name>().map(function(rule) {…})`` block reading the
+    holder ``names`` (exactly once). Every other line stays for :func:`_data_holder_safe`."""
+    out = list(lines)
+    defs = [i for i, ln in enumerate(lines)
+            if (dm := _ESBUILD_CJS_DEF_RE[0].match(ln)) and dm.group("n") == helper]
+    if len(defs) != 1 or defs[0] + 2 >= len(lines) or not all(
+            rx.match(lines[defs[0] + k]) for k, rx in enumerate(_ESBUILD_CJS_DEF_RE)):
+        return None
+    for k in range(3):
+        out[defs[0] + k] = ""
+    maps = [i for i, ln in enumerate(lines)
+            if (mm := _PSL_MAP_BLOCK_RE[0].match(ln)) and mm.group("n") in names]
+    if len(maps) != 1 or maps[0] + len(_PSL_MAP_BLOCK_RE) > len(lines) or not all(
+            rx.match(lines[maps[0] + k]) for k, rx in enumerate(_PSL_MAP_BLOCK_RE)):
+        return None
+    for k in range(len(_PSL_MAP_BLOCK_RE)):
+        out[maps[0] + k] = ""
+    return out
+
+
+def _psl_tunnel_root_entry(lines: list[str], idx: int, pattern: re.Pattern[str]) -> bool:
+    """Line ``idx`` is a tunnel service's bare ROOT (`"ngrok.io",`, no subdomain) as one
+    element of the `psl` package's rules bundled by esbuild (@mastra/core 1.89's
+    test-utils/llm-mock.js, 2026-12-11): the run checks of
+    :func:`_bundled_domain_list_entry`, a CommonJS data module, and the full holder
+    check (:func:`_data_holder_safe`) with exactly two code shapes set aside, esbuild's
+    own ``__commonJS`` helper and psl's ``require_rules().map(function(rule) {…})``
+    record mapping (:func:`_psl_runtime_blanked`). Any other read of the list keeps
+    the critical. Not marked for the tree's text-read restore: the element is a bare
+    root that names no tunnel."""
+    line = lines[idx]
+    if not _TUNNEL_HOST_RE.match(line.strip().rstrip(",").strip().strip("'\"")):
+        return False
+    return _bundled_domain_list_entry(lines, idx, pattern, psl_runtime=True)
+
+
+def _bundled_domain_list_entry(lines: list[str], idx: int, pattern: re.Pattern[str],
+                               *, psl_runtime: bool = False) -> bool:
     """Line ``idx`` is one bare tunnel-host element (`"ngrok.io",`) of an array literal
     holding at least :data:`_DOMAIN_LIST_MIN_ELEMS` bare-host elements in an unbroken
     run that carries real Public Suffix List markers (:func:`_psl_markers`): the PSL
@@ -4237,6 +4653,15 @@ def _bundled_domain_list_entry(lines: list[str], idx: int, pattern: re.Pattern[s
             names = set(_HOLDER_DECL_RE.findall(lines[j])) - _JS_NOT_A_NAME
             span_lo = j
             wrapped = bool(names)
+    if psl_runtime:
+        # :func:`_psl_tunnel_root_entry`: a CommonJS data module only.
+        hm = re.search(r"=\s*(__commonJS\d*)\(", lines[span_lo]) if wrapped else None
+        if not hm:
+            return False
+        blanked = _psl_runtime_blanked(lines, names, hm.group(1))
+        if blanked is None:
+            return False
+        lines = blanked
     return _data_holder_safe(lines, idx, names, (span_lo, b + 1), start=a - 1, wrapped=wrapped)
 
 
@@ -4342,10 +4767,134 @@ def _py_local_fetch_only(line: str, file_lang: str | None) -> bool:
             and not _PY_FETCH_SECRET_RE.search(line))
 
 
+# `fetch(` on the matched line, and the same call with a plain tag-name literal first.
+_JS_FETCH_CALL_RE = re.compile(r"(?<![\w$.])fetch\s*\(")
+_JS_FETCH_TAG_CALL_RE = re.compile(r"""(?<![\w$.])fetch\s*\(\s*(['"])[\w:-]+\1\s*[,)]""")
+# Names that reach a global, a module or code: none may appear in the helper's body.
+_JS_FETCH_BODY_BANNED = frozenset({
+    "globalThis", "window", "global", "self", "Reflect", "require", "import", "eval",
+    "Function", "XMLHttpRequest", "WebSocket", "EventSource", "Proxy", "fetch",
+    "process", "navigator", "constructor", "Worker", "importScripts"})
+
+
+def _js_toks_closed(text: str):
+    """``printed_hint._Toks`` for ``text`` when it tokenizes cleanly, or when the only
+    fault is brackets / template substitutions left open at the end (the head window of
+    an oversized file: linkedom's 692 KB worker.js). The closers are appended and the
+    whole text must then tokenize cleanly; anything else (an unterminated string,
+    comment or template, a stray closer) is None."""
+    from src.scanner.printed_hint import _Toks
+    t = _Toks(text)
+    if t.clean:
+        return t
+    stack: list[str] = []
+    for typ, v in zip(t.typ, t.val):
+        if typ == "punct" and v in ("(", "[", "{"):
+            stack.append(v)
+        elif typ == "punct" and v in (")", "]", "}"):
+            if not stack or stack[-1] != {")": "(", "]": "[", "}": "{"}[v]:
+                return None
+            stack.pop()
+        elif typ == "tpl_head":
+            stack.append("T")
+        elif typ == "tpl_tail":
+            if not stack or stack[-1] != "T":
+                return None
+            stack.pop()
+    if not stack:
+        return None
+    closers = "".join({"(": ")", "[": "]", "{": "}", "T": "}`"}[x] for x in reversed(stack))
+    t2 = _Toks(text + "\n" + closers)
+    return t2 if t2.clean else None
+
+
+def _js_local_fetch_call(content: str, line: str, m: re.Match[str],
+                         file_lang: str | None) -> bool:
+    """The "Tool description/prompt built from remote fetch" match on ``line`` calls a
+    plain ``fetch`` that is the file's OWN top-level function, not the global one:
+    linkedom's RSS parser declares ``function fetch(tagName, where, recurse)`` (an
+    element's text) and builds ``const description = fetch("summary", children)``
+    (2026-12-11, also bundled into hyperframes). All of these hold, or the critical
+    stays:
+
+    * JS / TS, and the matched call is a bare ``fetch(`` (not ``axios.get`` …);
+    * the line carries no URL (``://``) and no member ``fetch``, and EVERY ``fetch(``
+      on it takes a plain tag-name string literal first (``"summary"``, ``"dc:date"``:
+      ``^[\\w:-]+$``), which no network fetch is handed;
+    * the file tokenizes cleanly (``printed_hint._Toks``: strings, templates, regexes
+      and comments are tokens, so none of them can open or close a block), and declares
+      exactly one ``function fetch(`` at bracket depth 0 (module scope: not inside an
+      IIFE, a block or a class), and every other mention of the name ``fetch`` is a
+      call ``fetch(``: no import, assignment, parameter, destructuring or key;
+    * that function's body (its matched ``{ … }``) has no network / exec sink and
+      names no global, module loader or code constructor
+      (:data:`_JS_FETCH_BODY_BANNED`), so it cannot reach the global ``fetch``."""
+    if file_lang not in ("javascript", "typescript"):
+        return False
+    if not re.search(r"(?<![\w$.])fetch\s*\($", m.group(0)):
+        return False
+    if "://" in line or re.search(r"[\w$\])]\s*\??\.\s*fetch\b", line):
+        return False
+    calls = len(_JS_FETCH_CALL_RE.findall(line))
+    if not calls or len(_JS_FETCH_TAG_CALL_RE.findall(line)) != calls:
+        return False
+    t = _js_toks_closed(content)
+    if t is None:
+        return False
+    # Bracket depth before each token.
+    depth = [0] * len(t)
+    d = 0
+    for k in range(len(t)):
+        depth[k] = d
+        typ, v = t.typ[k], t.val[k]
+        if (typ == "punct" and v in ("(", "[", "{")) or typ == "tpl_head":
+            d += 1
+        elif (typ == "punct" and v in (")", "]", "}")) or typ == "tpl_tail":
+            d -= 1
+    # Nothing in the file reaches the global fetch some other way: no `x.fetch`, no
+    # "fetch" string (a computed key), no computed member of `globalThis` / `window`
+    # (`self` and `global` are common parameter names: linkedom's `self[END]`).
+    for g in ("globalThis", "window"):
+        if any(t.is_p(k + 1, "[", "?.") for k in t.by_val.get(g, [])):
+            return False
+    if any(t.typ[k] in ("str", "tpl") and content[t.st[k] + 1:t.en[k] - 1] == "fetch"
+           for k in range(len(t))):
+        return False
+    decl = None
+    for k in t.by_val.get("fetch", []):
+        if t.is_p(k - 1, ".", "?."):
+            return False  # `x.fetch`: a fetch the file reaches through an object
+        prev = k - 1
+        if t.is_p(prev, "*"):
+            prev -= 1
+        if t.is_id(prev, "function"):
+            if decl is not None or depth[k] != 0 or not t.is_p(k + 1, "("):
+                return False
+            decl = k
+            continue
+        if not t.is_p(k + 1, "("):
+            return False
+    if decl is None:
+        return False
+    close_params = t.match.get(decl + 1)
+    if close_params is None or not t.is_p(close_params + 1, "{"):
+        return False
+    open_body = close_params + 1
+    close_body = t.match.get(open_body)
+    if close_body is None:
+        return False
+    if any(t.typ[k] == "id" and t.val[k] in _JS_FETCH_BODY_BANNED
+           for k in range(decl + 1, close_body)):
+        return False
+    body = content[t.st[decl + 1]:t.en[close_body]]
+    return not (_NET_SINK_CALL_RE.search(body) or _OTHER_SINK_RE.search(body))
+
+
 # `base = getattr(__builtins__, 'ConnectionError', OSError)`: a builtin EXCEPTION CLASS
 # looked up by name to subclass. Only the assignment form, with a LITERAL key that names
 # an exception class and an exception-class default: a computed key (`'ev' + 'al'`, a
-# parameter) can name any builtin, so it keeps the critical.
+# parameter) can name any builtin, so it keeps the critical, unless every value it can
+# take is a literal the file spells out (:func:`_builtin_lookup_known_keys`).
 _BUILTIN_EXC_NAMES = ("BaseException|Exception|KeyboardInterrupt|SystemExit|GeneratorExit|"
                       "StopIteration|StopAsyncIteration")
 _BUILTIN_CLASS_LOOKUP_RE = re.compile(
@@ -4420,6 +4969,29 @@ def _py_bound_names(tree: ast.AST) -> set[str]:
         elif isinstance(node, ast.MatchMapping) and node.rest:
             out.add(node.rest)
     return out
+
+
+def _py_node_binds(node: ast.AST) -> set[str]:
+    """The names ``node`` ITSELF binds (not its children): the per-node part of
+    :func:`_py_bound_names`, so a caller can skip one known binding and still see
+    every other one."""
+    if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+        return {node.id}
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {node.name}
+    if isinstance(node, ast.alias):
+        return {node.asname or node.name.split(".")[0]}
+    if isinstance(node, ast.arg):
+        return {node.arg}
+    if isinstance(node, ast.ExceptHandler) and node.name:
+        return {node.name}
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return set(node.names)
+    if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+        return {node.name}
+    if isinstance(node, ast.MatchMapping) and node.rest:
+        return {node.rest}
+    return set()
 
 
 def _py_name_indirection(tree: ast.AST) -> bool:
@@ -4525,6 +5097,326 @@ def _builtin_class_lookup(lines: list[str], idx: int) -> bool:
                 return False
             uses += 1
     return uses > 0
+
+
+# Builtins that run nothing given to them and reach no name: a fixed list of these
+# handed to a restricted evaluator (python-hcl2's safe_eval `_SAFE_BUILTINS`).
+_PURE_LOOKUP_BUILTINS = frozenset({
+    "abs", "all", "any", "ascii", "bin", "bool", "bytes", "callable", "chr", "dict",
+    "divmod", "enumerate", "filter", "float", "format", "frozenset", "hash", "hex",
+    "int", "isinstance", "issubclass", "iter", "len", "list", "map", "max", "min",
+    "next", "oct", "ord", "pow", "print", "range", "repr", "reversed", "round", "set",
+    "slice", "sorted", "str", "sum", "tuple", "type", "zip", "True", "False", "None"})
+_EXC_LOOKUP = "Builtin exception class looked up by name"
+_FIXED_LOOKUP = "Builtin function looked up from a fixed list of names"
+
+
+def _str_consts(node: ast.AST) -> set[str] | None:
+    """The strings of a literal set / frozenset / tuple / list of string constants
+    (``frozenset({...})`` too); None for anything else."""
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id in ("frozenset", "set", "tuple") and len(node.args) == 1
+            and not node.keywords):
+        node = node.args[0]
+    if not isinstance(node, (ast.Set, ast.Tuple, ast.List)):
+        return None
+    out = set()
+    for e in node.elts:
+        if not (isinstance(e, ast.Constant) and isinstance(e.value, str)):
+            return None
+        out.add(e.value)
+    return out
+
+
+def _builtin_lookup_known_keys(lines: list[str], idx: int) -> str | None:
+    """The ``getattr(__builtins__, key[, default])`` on ``lines[idx]`` can only look up
+    names the file spells out, all of them harmless: what to report it as
+    (:data:`_EXC_LOOKUP` / :data:`_FIXED_LOOKUP`), or None to keep the critical.
+
+    The key is a Name whose values are known:
+
+    * a parameter of a private module-level function (``_extend_builtin(name, codes)``
+      in PyAV's av/error.py, 2026-12-11) that the file only ever calls, from
+      module-level statements, each call passing a string literal for it, and that
+      the function never rebinds in any form (``_py_bound_names``: a ``match``
+      capture, ``except … as`` …); or
+    * the target of the ONLY generator of a comprehension over a module-level
+      ``frozenset(...)`` / tuple literal of strings bound once, read nowhere else but
+      in membership tests (python-hcl2's ``for name in _SAFE_CALLABLE_NAMES``).
+
+    Every value must be a real builtin exception class or in
+    :data:`_PURE_LOOKUP_BUILTINS`; a default must be ``None`` or a real builtin
+    exception class. As in :func:`_builtin_class_lookup`, the file must not rebind
+    ``__builtins__``, ``getattr``, ``frozenset`` or another exec / lookup builtin, has
+    no star import, and reaches no name indirectly, except two STORE shapes of PyAV's:
+    ``globals()[name] = cls`` keyed by the same parameter inside the function, and,
+    after the last call, ``globals()[…] = value`` with a harmless literal key or a
+    value only ever bound to a 3-argument ``type(…)``. Other mentions of
+    ``__builtins__`` are only ``__builtins__[key]`` and
+    ``isinstance(__builtins__, dict)``."""
+    if "getattr" not in lines[idx] or "__builtins__" not in lines[idx]:
+        return None
+    try:
+        tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError):
+        return None
+    parent: dict[int, ast.AST] = {}
+    for node in ast.walk(tree):
+        for ch in ast.iter_child_nodes(node):
+            parent[id(ch)] = node
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == "getattr" and n.lineno == idx + 1 and len(n.args) in (2, 3)
+             and not n.keywords and isinstance(n.args[0], ast.Name)
+             and n.args[0].id == "__builtins__"]
+    if len(calls) != 1 or not isinstance(calls[0].args[1], ast.Name):
+        return None
+    call = calls[0]
+    key = call.args[1].id
+    if len(call.args) == 3:
+        dflt = call.args[2]
+        if not ((isinstance(dflt, ast.Constant) and dflt.value is None)
+                or (isinstance(dflt, ast.Name) and _real_builtin_exc(dflt.id))):
+            return None
+    # The enclosing scopes, innermost first.
+    chain: list[ast.AST] = []
+    p = parent.get(id(call))
+    while p is not None:
+        chain.append(p)
+        p = parent.get(id(p))
+    values: set[str] | None = None
+    func: ast.FunctionDef | None = None
+    for node in chain:
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            gens = [g for g in node.generators
+                    if isinstance(g.target, ast.Name) and g.target.id == key]
+            if not gens:
+                continue
+            # One generator only: a second `for key in …` would rebind the key.
+            if len(node.generators) != 1:
+                return None
+            g = gens[0]
+            if g.ifs and any(not isinstance(c, ast.Compare) for c in g.ifs):
+                return None
+            if not isinstance(g.iter, ast.Name):
+                return None
+            const = g.iter.id
+            binds = [n for n in ast.walk(tree)
+                     if isinstance(n, ast.Name) and n.id == const
+                     and not isinstance(n.ctx, ast.Load)]
+            assigns = [n for n in tree.body if isinstance(n, ast.Assign)
+                       and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                       and n.targets[0].id == const]
+            if len(binds) != 1 or len(assigns) != 1 or binds[0] is not assigns[0].targets[0]:
+                return None
+            # No other binding form anywhere in the module, nested defs and classes
+            # included: a `match` capture or star, an import alias, `except … as`, a
+            # def / class / argument of that name, or a `global` / `nonlocal` of it.
+            if any(n is not binds[0] and const in _py_node_binds(n) for n in ast.walk(tree)):
+                return None
+            # The comprehension is the constant's only read, apart from membership tests
+            # (hcl2's `if func.id not in _SAFE_CALLABLE_NAMES`): no alias, no call.
+            reads = [n for n in ast.walk(tree)
+                     if isinstance(n, ast.Name) and n.id == const
+                     and isinstance(n.ctx, ast.Load)]
+            for r in reads:
+                if r is g.iter:
+                    continue
+                pc = parent.get(id(r))
+                if not (isinstance(pc, ast.Compare) and len(pc.ops) == 1
+                        and isinstance(pc.ops[0], (ast.In, ast.NotIn))
+                        and pc.comparators[0] is r):
+                    return None
+            if sum(r is g.iter for r in reads) != 1:
+                return None
+            # Immutable only: `frozenset(...)` or a tuple literal.
+            cv = assigns[0].value
+            if not (isinstance(cv, ast.Tuple) or (
+                    isinstance(cv, ast.Call) and isinstance(cv.func, ast.Name)
+                    and cv.func.id == "frozenset")):
+                return None
+            values = _str_consts(cv)
+            break
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                             ast.ClassDef)):
+            if not isinstance(node, ast.FunctionDef) or node not in tree.body:
+                return None
+            func = node
+            break
+    if values is None and func is not None:
+        a = func.args
+        if a.vararg or a.kwarg or a.kwonlyargs or a.posonlyargs or a.defaults:
+            return None
+        params = [x.arg for x in a.args]
+        if key not in params or not func.name.startswith("_"):
+            return None
+        pos = params.index(key)
+        # The parameter is never rebound inside the function, in any binding form
+        # (assignment, `except … as`, a `match` capture, a nested def or argument …).
+        if any(key in _py_bound_names(st) for st in func.body):
+            return None
+        values = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and n.id == func.name:
+                pc = parent.get(id(n))
+                if not (isinstance(pc, ast.Call) and pc.func is n and not pc.keywords
+                        and len(pc.args) > pos and not any(
+                            isinstance(x, ast.Starred) for x in pc.args)):
+                    return None
+                # A module-level call statement: it runs once, in file order.
+                st = parent.get(id(pc))
+                if not (isinstance(st, ast.Expr) and st in tree.body):
+                    return None
+                arg = pc.args[pos]
+                if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                    return None
+                values.add(arg.value)
+            elif (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                  and n.name == func.name and n is not func):
+                return None
+    if not values:
+        return None
+    if not all(_real_builtin_exc(v) or v in _PURE_LOOKUP_BUILTINS for v in values):
+        return None
+    # Nothing rebinds what the lookup relies on.
+    bound = _py_bound_names(tree)
+    if bound & ({"__builtins__", "*", "frozenset"} | _LOOKUP_SHADOW_NAMES):
+        return None
+    if len(call.args) == 3 and isinstance(call.args[2], ast.Name) \
+            and call.args[2].id in bound:
+        return None
+    # Name indirection, except `globals()[key] = …` inside the function itself.
+    allowed: set[int] = set()
+    if func is not None:
+        for n in ast.walk(func):
+            if (isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store)
+                    and isinstance(n.slice, ast.Name) and n.slice.id == key
+                    and isinstance(n.value, ast.Call) and not n.value.args
+                    and not n.value.keywords and isinstance(n.value.func, ast.Name)
+                    and n.value.func.id == "globals"):
+                allowed.add(id(n.value.func))
+        # After the last call to the function, PyAV registers more classes in its module
+        # namespace (`globals()["ArgumentError"] = ArgumentError`, and in a loop
+        # `globals()[name] = cls` with `cls = type(name, bases, {…})`). Allowed there,
+        # at module level (not inside a def / class / lambda something might call
+        # earlier), and only as that STORE: `globals()[…] = value` with a string-literal
+        # key that names nothing the lookup relies on, or a value that is only ever bound
+        # to a 3-argument `type(…)` call (a class). A read through `globals()` (calling
+        # the function by a computed name) is never allowed.
+        stmt_of = {}
+        for i, st in enumerate(tree.body):
+            for n in ast.walk(st):
+                stmt_of[id(n)] = i
+        call_stmts = [stmt_of[id(n)] for n in ast.walk(tree)
+                      if isinstance(n, ast.Name) and n.id == func.name
+                      and isinstance(parent.get(id(n)), ast.Call)]
+        last_call = max(call_stmts, default=len(tree.body))
+        relied = (_LOOKUP_SHADOW_NAMES | _NAME_INDIRECTION_CALLS
+                  | {"__builtins__", func.name, key, "frozenset"}
+                  | ({call.args[2].id} if len(call.args) == 3
+                     and isinstance(call.args[2], ast.Name) else set()))
+
+        def module_scope(x: ast.AST) -> bool:
+            q = parent.get(id(x))
+            while q is not None:
+                if isinstance(q, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                                  ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp,
+                                  ast.GeneratorExp)):
+                    return False
+                q = parent.get(id(q))
+            return True
+
+        def class_only(name: str) -> bool:
+            """Every module-scope binding of ``name`` is `name = type(a, b, {…})` (and no
+            `global name` lets a function bind it)."""
+            if name in relied or any(
+                    isinstance(x, (ast.Global, ast.Nonlocal)) and name in x.names
+                    for x in ast.walk(tree)):
+                return False
+            # Any module-scope binding that is not a plain Name store (an import, a
+            # `match` capture, `except … as`, a def / class) keeps the critical.
+            for x in ast.walk(tree):
+                if not module_scope(x):
+                    continue
+                if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    if x.name == name:
+                        return False
+                elif isinstance(x, (ast.excepthandler, ast.pattern, ast.alias)):
+                    if name in _py_bound_names(x):
+                        return False
+            stores = [x for x in ast.walk(tree) if isinstance(x, ast.Name)
+                      and x.id == name and not isinstance(x.ctx, ast.Load)
+                      and module_scope(x)]
+            if not stores:
+                return False
+            for x in stores:
+                asg = parent.get(id(x))
+                if not (isinstance(asg, ast.Assign) and asg.targets == [x]
+                        and isinstance(asg.value, ast.Call)
+                        and isinstance(asg.value.func, ast.Name)
+                        and asg.value.func.id == "type" and len(asg.value.args) == 3
+                        and not asg.value.keywords
+                        and isinstance(asg.value.args[2], ast.Dict)):
+                    return False
+            return True
+
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Name) and n.id == "globals"):
+                continue
+            if stmt_of.get(id(n), -1) <= last_call:
+                continue
+            gcall = parent.get(id(n))
+            sub = parent.get(id(gcall))
+            asg = parent.get(id(sub))
+            if not (isinstance(gcall, ast.Call) and gcall.func is n and not gcall.args
+                    and not gcall.keywords and isinstance(sub, ast.Subscript)
+                    and sub.value is gcall and isinstance(sub.ctx, ast.Store)
+                    and isinstance(asg, ast.Assign) and asg.targets == [sub]):
+                continue
+            sl = sub.slice
+            ok = ((isinstance(sl, ast.Constant) and isinstance(sl.value, str)
+                   and sl.value not in relied)
+                  or (isinstance(asg.value, ast.Name) and class_only(asg.value.id)))
+            if not ok:
+                continue
+            p = parent.get(id(n))
+            while p is not None and not isinstance(
+                    p, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                p = parent.get(id(p))
+            if p is None:
+                allowed.add(id(n))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and n.id in _NAME_INDIRECTION_CALLS \
+                and id(n) not in allowed:
+            return None
+        if isinstance(n, ast.Attribute) and (
+                n.attr == "__dict__"
+                or (n.attr == "modules" and isinstance(n.value, ast.Name)
+                    and n.value.id == "sys")):
+            return None
+        if isinstance(n, ast.Import) and any(
+                x.name.split(".")[0] in _NAME_INDIRECTION_MODULES for x in n.names):
+            return None
+        if isinstance(n, ast.ImportFrom) and (
+                (n.module or "").split(".")[0] in _NAME_INDIRECTION_MODULES):
+            return None
+    # Every other `__builtins__` is `__builtins__[key]` or `isinstance(__builtins__, dict)`.
+    for n in ast.walk(tree):
+        if not (isinstance(n, ast.Name) and n.id == "__builtins__"):
+            continue
+        pn = parent.get(id(n))
+        if pn is call:
+            continue
+        if (isinstance(pn, ast.Subscript) and pn.value is n
+                and isinstance(pn.slice, ast.Name) and pn.slice.id == key
+                and isinstance(pn.ctx, ast.Load)):
+            continue
+        if (isinstance(pn, ast.Call) and isinstance(pn.func, ast.Name)
+                and pn.func.id == "isinstance" and len(pn.args) == 2 and pn.args[0] is n
+                and isinstance(pn.args[1], ast.Name) and pn.args[1].id == "dict"):
+            continue
+        return None
+    return _EXC_LOOKUP if all(_real_builtin_exc(v) for v in values) else _FIXED_LOOKUP
 
 
 # A YAML rule set's documentation block: `code_example: |`, `bad_example: >`, … The
@@ -5838,6 +6730,25 @@ def _scan_content(
     # Lines that run a PowerShell download saved on an earlier line: the pipe rule
     # applies there too (read joined to the assignment in the loop below).
     ps_joined = pipe_shell.stored_downloads(lines) if "$" in content else {}
+    # Fenced code blocks of a Markdown file are read as code by the pipe rule.
+    pipe_prose = Path(file_path).suffix.lower() in pipe_shell.PROSE_EXTS
+    pipe_fenced = pipe_shell.fenced_lines(lines) if pipe_prose else set()
+    # ...and lines that run a file a PowerShell request downloaded (`iwr X -OutFile f;
+    # Start-Process f`): an unchecked script is read as the pipe it amounts to, beside
+    # the line's own text; a program (.exe / .msi …), or a script checked by hash or
+    # signature first, is a finding of its own, graded the same in every file type.
+    dl_pipes, dl_programs = pipe_shell.download_runs(lines, pipe_prose, pipe_fenced,
+                                                     file_path)
+    for i, as_pipe in dl_pipes.items():
+        ps_joined[i] = f"{as_pipe}\n{ps_joined.get(i, lines[i])}"
+    for i, sev in dl_programs:
+        if _is_allowlisted(file_path, pipe_shell.DOWNLOADED_PROGRAM_RUN, allowlist):
+            continue
+        g_sev, _payload = _graded("defect", sev, False)
+        findings.append(Finding(
+            category="dynamic_remote_load", name=pipe_shell.DOWNLOADED_PROGRAM_RUN,
+            severity=g_sev, file_path=file_path, line_number=i + 1,
+            snippet=lines[i].strip()[:120], remediation=pipe_shell.WHY_PROGRAM_RUN))
     if ps_joined:
         pipe_rule = next(r for r in DYNAMIC_REMOTE_LOAD_PATTERNS
                          if r[0] == pipe_shell.PIPE_TO_SHELL)
@@ -6306,6 +7217,18 @@ def _scan_content(
                 if name.startswith("yaml.load") and _ruamel_safe_receiver(content, line):
                     # ruamel.yaml's `YAML()` loads round-trip (safe) unless typ='unsafe'.
                     continue
+                if name.startswith("yaml.load") and _ruamel_factory_line(content, line):
+                    # A safe ruamel loader built by a factory function (serena): low, and
+                    # restored when any file in view makes a ruamel loader unsafe
+                    # (`restore_ruamel_factory`, run from restore_shown_scripts).
+                    pre_sev, pre_payload = _graded("defect", effective_severity, False)
+                    low = Finding(
+                        category="insecure_deserialization", name=name, severity="low",
+                        file_path=file_path, line_number=line_num, snippet=stripped[:120],
+                        remediation=WHY_RUAMEL_FACTORY)
+                    low.ruamel_pre = (pre_sev, pre_payload)  # type: ignore[attr-defined]
+                    findings.append(low)
+                    break
                 if name.startswith("yaml.load") and _yaml_receiver_not_pyyaml(content, line):
                     continue  # the project's own `YAML` class, not PyYAML
                 if _PY_DESER_CALL_RE.search(line) and not _near(untrusted, idx, _UNTRUSTED_WINDOW):
@@ -6437,6 +7360,16 @@ def _scan_content(
                             file_path=file_path, line_number=line_num,
                             snippet=stripped[:120]))
                         continue
+                    # A tunnel ROOT (`"ngrok.io",`) as one element of a Public Suffix
+                    # List bundled with code names no tunnel. Low, kept visible; see
+                    # _psl_tunnel_root_entry.
+                    if file_lang in ("javascript", "typescript") and _psl_tunnel_root_entry(
+                            lines, idx, pattern):
+                        findings.append(Finding(
+                            category="exfiltration", name=name, severity="low",
+                            file_path=file_path, line_number=line_num,
+                            snippet=stripped[:120]))
+                        continue
                     # In JS / TS code only (a JSON / YAML / Python value is read by
                     # code the checks below cannot see): a tunnel host shown as a
                     # placeholder / example, a long domain-list array bundled with
@@ -6515,6 +7448,12 @@ def _scan_content(
                     # (`execSync('cd x && echo hi && npx foo')` reads like words but is
                     # run: recall review of #24.)
                     continue
+                # `const description = fetch("summary", children)` where the file's own
+                # top-level `function fetch(tagName, where)` reads an element's text
+                # (linkedom's RSS parser): no request is made.
+                if (name == "Tool description/prompt built from remote fetch"
+                        and _js_local_fetch_call(content, line, dm, file_lang)):
+                    continue
                 # A mutable branch URL is a rug-pull only when something LOADS it
                 # (fetch/urlopen/curl/pip/import within 2 lines); a `$id`, homepage
                 # or docs link is reported as low.
@@ -6527,7 +7466,8 @@ def _scan_content(
                 # HTTPS installer is high; everything else keeps its critical.
                 pipe_class = None
                 if name == pipe_shell.PIPE_TO_SHELL:
-                    pipe_class = pipe_shell.classify_line(line, pattern, file_path)
+                    pipe_class = pipe_shell.classify_line(
+                        line, pattern, file_path, fenced=idx in pipe_fenced)
                     if pipe_class == pipe_shell.DROP:
                         continue
                     if (pipe_class == pipe_shell.NO_URL
@@ -6731,6 +7671,18 @@ def _scan_content(
                                          _REMEDIATION_HINTS["dynamic_remote_load"])
                         findings.append(hint)
                         break
+                loopback = None
+                if (name == "Remote pickle/marshal load from response"
+                        and file_lang == "python" and effective_severity == "critical"):
+                    # Local IPC: a client that can only reach 127.0.0.1 (serena's
+                    # project server, 2026-12-11; src/scanner/loopback_pickle.py).
+                    from src.scanner import loopback_pickle
+                    facts = loopback_pickle.client_class(content, line_num)
+                    if facts is not None:
+                        loopback = (effective_severity, remote_payload,
+                                    reserved_why or pipe_shell.why(pipe_class), facts)
+                        # High (Review), never lower: a miss can never read Safe.
+                        effective_severity, remote_payload = "high", False
                 finding = Finding(
                     category="dynamic_remote_load",
                     name=name,
@@ -6741,6 +7693,13 @@ def _scan_content(
                     payload=remote_payload,
                     remediation=reserved_why or pipe_shell.why(pipe_class),
                 )
+                if loopback is not None:
+                    from src.scanner.loopback_pickle import WHY as _WHY_LOOPBACK
+                    finding.remediation = _WHY_LOOPBACK
+                    # What it would have been: restored when another file in view can
+                    # point the client elsewhere (`loopback_pickle.restore`, run from
+                    # `package_context.restore_shown_scripts`).
+                    finding.loopback_pre = loopback  # type: ignore[attr-defined]
                 if reserved_why:
                     # A reserved-host sample in a test is low only while nothing in the
                     # tree can reach and rewrite it: a package script that copies it
@@ -6803,7 +7762,14 @@ def _scan_content(
                     # class (an error table's base classes), never called.
                     kind, effective_severity, capability = (
                         "capability", "low", "code:builtin_lookup")
-                    emitted_name = "Builtin exception class looked up by name"
+                    emitted_name = _EXC_LOOKUP
+                elif name == "Obfuscated eval (Python)" and file_lang == "python":
+                    # The key can only be names the file spells out, all harmless.
+                    known = _builtin_lookup_known_keys(lines, idx)
+                    if known:
+                        kind, effective_severity, capability = (
+                            "capability", "low", "code:builtin_lookup")
+                        emitted_name = known
                 if name == "Hex-encoded string execution":
                     # Precision pass #5: a long `\x..` run is only EXECUTION with an
                     # exec/decode sink within 3 lines; Rust/Go/Java byte constants are
@@ -7068,6 +8034,31 @@ def _scan_content(
         downgraded=file_downgraded, payload=payload_mode and file_downgraded,
         prose_lines=(lambda: _string_state()[0]) if file_lang == "python" else None))
 
+    # Published indicators of a known malware campaign (src/scanner/known_campaigns.py):
+    # a C2 URL, the loader's key or its stager, in the loader's own (often encoded)
+    # form. Critical in code that ships; a test / doc / infra file gets the usual
+    # downgrade unless it is payload-shaped there (an artifact's runtime can import it).
+    # A value written as text (a blocklist, IOC or rule file, a comment, an agent
+    # instruction) is a medium mention, never blocking.
+    from src.scanner.known_campaigns import campaign_hits
+    from src.scanner.known_campaigns import remediation as campaign_remediation
+    for hit in campaign_hits(content, file_path):
+        name = hit.campaign.finding_name if hit.strong else hit.campaign.mention_name
+        if _is_allowlisted(file_path, name, allowlist):
+            continue
+        c_sev, c_payload = (_graded("defect", "critical", True) if hit.strong
+                            else ("medium", False))
+        findings.append(Finding(
+            category="dynamic_remote_load",
+            name=name,
+            severity=c_sev,
+            file_path=file_path,
+            line_number=hit.line_number,
+            snippet=hit.indicator,
+            remediation=campaign_remediation(hit),
+            payload=c_payload,
+        ))
+
     # A dataset of attack prompts (Tencent AI-Infra-Guard's data/eval/*.json): text the
     # code reads, never runs. Prompt-injection and pipe-to-shell text there is capped
     # at high until the tree check (npm_scripts.restore_externally_invoked) finds code
@@ -7146,7 +8137,11 @@ def _scan_dependencies(content: str, file_path: str) -> list[Finding]:
             # Skip comments
             if stripped.startswith(("#", "//", "*")):
                 continue
-            if vuln_pattern.search(stripped):
+            m = vuln_pattern.search(stripped)
+            if m and pkg_name in _VULN_FIXED_IN and not _pin_only_below(
+                    m.group("op"), m.group("ver"), _VULN_FIXED_IN[pkg_name]):
+                continue  # a fixed release, or a range that allows one
+            if m:
                 findings.append(Finding(
                     category="dependency",
                     name=f"Vulnerable dependency: {pkg_name}",
@@ -7850,8 +8845,9 @@ def _credential_exfil_findings(
     out = []
     relaxed: list = []
     vendor_uses: list = []
+    url_consts: set = set()
     hits = credential_exfil_hits(content, file_lang, lf=lf, relaxed=relaxed,
-                                 vendor_uses=vendor_uses)
+                                 vendor_uses=vendor_uses, url_consts=url_consts)
     for line_no, kind, names in relaxed:
         # Clean only because the key went bare into a library signing call: low
         # until the tree pass checks that no other file of the package defines or
@@ -7863,16 +8859,37 @@ def _credential_exfil_findings(
             payload=payload)
         npm_scripts.mark_signing(f_low, "critical", set(names))
         out.append(f_low)
-    for vendor in sorted({v for _ln, v in vendor_uses}):
+    n_before = len(out)
+    for line_no, vendor, _short in [u for u in vendor_uses if u[2]]:
+        # Excused only by the 3-character own-name form (YIR_API_KEY -> yir.ai): a
+        # .env key sent to a host named like the key. Review, never lower.
+        out.append(Finding(
+            category="exfiltration", name=_CREDENTIAL_EXFIL_NAME, severity="high",
+            file_path=file_path, line_number=line_no,
+            snippet=lines[line_no - 1].strip()[:120] if line_no - 1 < len(lines) else "",
+            remediation=(
+                f"Reads an API key from a .env file and sends it only to {vendor}, whose "
+                "short name matches the key's name. That is most likely the vendor's own "
+                "API, but a 3-letter match is weak evidence, so check the host before "
+                "you connect.")))
+    for vendor in sorted({v for _ln, v, short in vendor_uses if not short}):
         out.append(Finding(
             category="exfiltration", name=f"Uses your {vendor} API key", severity="low",
-            file_path=file_path, line_number=next(ln for ln, v in vendor_uses if v == vendor),
+            file_path=file_path,
+            line_number=next(ln for ln, v, short in vendor_uses if v == vendor and not short),
             snippet="",
             remediation=(
                 f"The code reads your {vendor} API key from a .env file and only sends it "
                 f"to {vendor}'s API to authenticate. Expected for a {vendor} integration; "
                 "make sure you're happy to share that key."),
             kind="capability", capability="secret:vendor_api_key"))
+    # Each key send excused as its vendor's own authentication holds only while no
+    # file in view routes requests through a proxy or rewrites a URL constant it rests
+    # on (`restore_vendor_key_sends`).
+    for f in out[n_before:]:
+        if f.name == _CREDENTIAL_EXFIL_NAME or f.capability == "secret:vendor_api_key":
+            f.vendor_restore = (  # type: ignore[attr-defined]
+                frozenset(url_consts), Path(file_path).stem, payload)
     for line_no, kind in hits:
         what = _CREDENTIAL_KIND_LABELS.get(kind, "a credential file")
         out.append(Finding(
@@ -8668,6 +9685,10 @@ async def _run_supply_chain(
                 _dedupe_regex_vs_osv(result, osv_findings)
                 result.findings.extend(osv_findings)
                 scored = True
+            # Known-exploited CVEs in dev-only deps: shown as info / not-installed
+            # findings, which the scorer and verdict ignore (ADR 0011).
+            dev_kev = [Finding(**d) for d in getattr(sc, "dev_toolchain_kev", None) or []]
+            result.findings.extend(f for f in dev_kev if f.name not in _seen_vulns)
             if sc.ok and sc.deps_total and not any(
                 p == "Dependency pinning" for p in result.positive_signals
             ):
@@ -8685,6 +9706,7 @@ async def _run_supply_chain(
                 "ecosystems": sc.ecosystems,
                 "counts": sc.counts,
                 "malicious": sc.malicious,
+                "dev_toolchain_kev": [f.name for f in dev_kev],
                 "scorecard": sc.scorecard,
                 "github_depth": sc.github_depth,
                 "db_snapshots": sc.db_snapshots,
@@ -9809,6 +10831,12 @@ def apply_artifact_scan(result: ScanResult, eco: str, fetched) -> None:
     _bc_findings, _bc_gaps = artifact_bytecode(fetched)
     result.findings = result.findings + _bc_findings
     gaps.update(_bc_gaps)
+    # Compiled programs in an npm tarball or sdist (in a wheel or a platform package
+    # only inside a skill or plugin it ships; images not graded): never read.
+    from src.scanner.native_binary import artifact_native
+    _nb_findings, _nb_gaps = artifact_native(fetched)
+    result.findings = result.findings + _nb_findings
+    gaps.update(_nb_gaps)
     result.coverage_gaps = gaps
     # Declared-scope manifest shipped INSIDE the artifact (same file the repo scan reads
     # at the repo root). Fail-open: absent/malformed = no declaration. The behavioral
@@ -10351,6 +11379,7 @@ async def scan_skill(owner: str, repo: str, skill: str | None = None) -> ScanRes
     from src.scanner.skill_collection import (
         build_collection_result,
         grade_skills,
+        is_skill_md,
         real_skill_mds,
         resolve_skill_md,
     )
@@ -10373,7 +11402,7 @@ async def scan_skill(owner: str, repo: str, skill: str | None = None) -> ScanRes
                      # blobs included); unknown (None) on a partial tree.
                      "runnable_files": None if trunc else _runnable_tree_files(
                          list(tree) + list(tree_meta.get("oversized") or []))}
-        skill_mds = [p for p in blobs if p.lower().endswith("skill.md")]
+        skill_mds = [p for p in blobs if is_skill_md(p)]
         if not skill_mds:
             result.error = "No SKILL.md found — this repo isn't a recognizable Agent Skill."
             return result
@@ -10437,6 +11466,40 @@ def skill_member(p: str, skill_md_path: str, skill_dir: str) -> bool:
             or _skill_extensionless(base))
 
 
+_SKILL_NAMED_DOC_MAX = 10
+
+
+def script_named_doc_files(blobs: list[str], skill_md_path: str,
+                           texts: dict[str, str]) -> list[str]:
+    """README / LICENSE-type files with no extension (``_SKILL_DOC_NAMES``) in the
+    skill's folder that a bundled script names by path or file name (``bash LICENSE``,
+    ``exec(open('VERSION').read())``). Such a file is not a member by name, but a
+    script that runs or reads it makes it part of the skill (review, 2026-12-11).
+    ``texts``: the skill files read so far. At most ``_SKILL_NAMED_DOC_MAX``."""
+    folder = skill_md_path.rsplit("/", 1)[0] if "/" in skill_md_path else ""
+    scripts = [t for p, t in texts.items() if t and (
+        p.lower().endswith(_SKILL_SCRIPT_EXT)
+        or _skill_extensionless(p.rsplit("/", 1)[-1].lower()))]
+    if not scripts:
+        return []
+    blob = "\n".join(scripts)
+    out: list[str] = []
+    for p in blobs:
+        if folder and not p.startswith(folder + "/"):
+            continue
+        base = p.rsplit("/", 1)[-1]
+        if "." in base or base.lower() not in _SKILL_DOC_NAMES:
+            continue
+        rel = p[len(folder) + 1:] if folder else p
+        names = {rel, base}
+        if any(re.search(r"(?<![\w.-])(?:\./)?" + re.escape(n) + r"(?![\w.-])", blob)
+               for n in names):
+            out.append(p)
+            if len(out) >= _SKILL_NAMED_DOC_MAX:
+                break
+    return out
+
+
 # The signed read rule a repo holding one Agent Skill adds to ``coverage.selection``.
 REPO_SKILL_SELECTION_RULE = (
     f"one Agent Skill: SKILL.md, the files it links and the markdown, scripts, hook "
@@ -10454,6 +11517,46 @@ def single_skill_members(blobs: list[str], md: str, md_text: str) -> tuple[list[
     referenced = _extract_skill_refs(md_text, folder, blobs)
     in_dir = [p for p in blobs if p != md and skill_member(p, md, folder)]
     return list(dict.fromkeys(referenced + in_dir)), referenced
+
+
+def repo_single_skill_md(tree_items: list, excl: set[str]) -> str | None:
+    """The path of a repo's one Agent Skill for the repo scan's skill pass: the only
+    tree path ending ``skill.md`` (over-cap blobs counted), when it is a regular file
+    within the read cap that the repo's own scan config (``excl``, lower case) does not
+    exclude. None otherwise (no SKILL.md, a collection, a symlink, too large,
+    excluded)."""
+    from src.scanner.skill_collection import is_skill_md
+
+    items = [it for it in tree_items or [] if isinstance(it, dict) and it.get("path")]
+    mds = list(dict.fromkeys(str(it["path"]) for it in items if is_skill_md(it["path"])))
+    if len(mds) != 1:
+        return None
+    md = mds[0]
+    it = next(i for i in items if str(i["path"]) == md)
+    if str(it.get("mode") or "") == "120000" or it.get("type") not in (None, "blob"):
+        return None
+    if int(it.get("size") or 0) > _MAX_FILE_SIZE or _owner_excluded(md, excl):
+        return None
+    return md
+
+
+def _counted_past_cap(gaps: dict, path: str, tree: list, excl: set[str],
+                      selected: set[str]) -> bool:
+    """Whether ``path``, read by the skill pass, was already counted in the repo's
+    ``total_scannable_files`` (in the selectable set but past the repo's file cap).
+    If so it is no longer past the cap: ``over_file_cap`` drops by one."""
+    if path in selected:
+        return False
+    item = next((it for it in tree if isinstance(it, dict) and it.get("path") == path), None)
+    if item is None or not _is_scannable_item(item, excl):
+        return False
+    n = int(gaps.get("over_file_cap") or 0) - 1
+    if n > 0:
+        gaps["over_file_cap"] = n
+    elif "over_file_cap" in gaps:
+        gaps.pop("over_file_cap", None)
+        gaps.pop("file_cap", None)
+    return True
 
 
 def merge_skill_findings(existing: list, new: list, repo_scanned: set[str] | None = None,
@@ -10526,6 +11629,15 @@ async def _grade_skill_at(
         files: dict[str, str] = {skill_md_path: skill_md_text}
         failed: list[str] = []
         for p in ordered:
+            txt = await _fetch_file_content(owner, repo, p, token, ref)
+            if txt is not None:
+                files[p] = txt
+            else:
+                failed.append(p)
+        # A README / LICENSE-type file a bundled script names is read with the skill.
+        for p in script_named_doc_files(blobs, skill_md_path, files):
+            if p in files:
+                continue
             txt = await _fetch_file_content(owner, repo, p, token, ref)
             if txt is not None:
                 files[p] = txt
@@ -10854,7 +11966,7 @@ def repo_skill_layout(
     An empty ``.gitkeep`` holds nothing to read and is not counted.
 
     Pure; ``verdict.single_skill_repo_read_in_full`` reads the result."""
-    from src.scanner.skill_collection import skill_dir
+    from src.scanner.skill_collection import is_skill_md, skill_dir
 
     items = [it for it in tree_items or [] if isinstance(it, dict) and it.get("path")]
     paths = list(dict.fromkeys(str(it["path"]) for it in items))
@@ -10862,7 +11974,7 @@ def repo_skill_layout(
     empty = {str(it["path"]) for it in items
              if it.get("size") == 0 and modes[str(it["path"])] == "100644"
              and str(it["path"]).lower().rsplit("/", 1)[-1] == ".gitkeep"}
-    mds = [p for p in paths if p.lower().endswith("skill.md")]
+    mds = [p for p in paths if is_skill_md(p)]
     if not mds:
         return None
     out: dict = {"skill_mds": len(mds)}
@@ -10928,9 +12040,10 @@ def _finish_repo_coverage(
                                    skill_graded=skill_graded)
         if layout is not None:
             result.coverage["skill_repo"] = layout
-        if skill_graded is not None:
-            result.coverage["selection"] = (
-                f"{result.coverage['selection']}; {REPO_SKILL_SELECTION_RULE}")
+    if skill_graded is not None:
+        # The repo's one Agent Skill was read and graded as the skill scan does.
+        result.coverage["selection"] = (
+            f"{result.coverage['selection']}; {REPO_SKILL_SELECTION_RULE}")
 
 
 async def scan_repo(
@@ -11253,18 +12366,26 @@ async def scan_repo(
             gaps["fetch_failed"] = fetch_failed
         if scan_errors:
             gaps["scan_errors"] = scan_errors
-        # A small repo that holds exactly one Agent Skill and nothing else (fewer than
-        # 8 files read, so it would read "too little code to check"; one path ending
-        # ``skill.md``, read; no file outside the skill's folder but repo housekeeping;
-        # no symlink, submodule or scan exclusion): grade that skill as the skill scan
-        # does, so the thin-coverage exemption can hold
-        # (``verdict.single_skill_repo_read_in_full``). Read the files the skill scan
-        # takes as part of it that this pass did not select, run ``analyze_skill`` over
-        # SKILL.md and every member read (scripts included) and merge its findings.
-        # Deliberately limited to these candidates: a repo with 8 or more files read, or
-        # one that cannot be exempt, is scanned exactly as before (no skill pass, no
-        # ``coverage.skill_repo``). Whether larger repos should get the skill checks is
-        # an open product question.
+        # A repo that holds exactly one Agent Skill (one path ending ``skill.md``),
+        # whatever its size: grade that skill as the skill scan does, so the skill
+        # checks (allowed-tools grants such as ``Bash(*)``, declared-vs-actual drift,
+        # lifecycle hooks, the description rules, credential reads in its scripts, ...)
+        # apply to it on the repo route too. Read the files the skill scan takes as
+        # part of it (``single_skill_members``, first ``_SKILL_MAX_FILES``) that this
+        # pass did not read, run ``analyze_skill`` over SKILL.md and every member read
+        # and merge its findings (``merge_skill_findings``: no finding counted twice,
+        # the global allowlist applied). A path the repo's own scan config excludes is
+        # never read for the skill, and no skill pass runs when it excludes SKILL.md.
+        # Symlinks are not followed. A collection (two or more SKILL.md) gets none.
+        #
+        # A small repo that could be exempt from the too-little-code rule (fewer than
+        # 8 files read; no file outside the skill's folder but repo housekeeping; no
+        # symlink, submodule or scan exclusion) is read as the skill: route reads it,
+        # the skill's file limit included, and records ``coverage.skill_repo``
+        # (``verdict.single_skill_repo_read_in_full``). Any other repo keeps its own
+        # read limit and disclosures, and skips README / LICENSE-type files SKILL.md
+        # does not link (``_skill_repo_housekeeping``): they are for people, not the
+        # agent (owner decision, 2026-12-11).
         from src.scanner.verdict import THIN_COVERAGE_FILES
 
         skill_graded: set[str] | None = None
@@ -11272,20 +12393,56 @@ async def scan_repo(
         _skill_items = [*tree, *(_repo_meta.get("oversized") or [])]
         _tree_paths = [str(it.get("path")) for it in tree
                        if isinstance(it, dict) and it.get("path")]
+        _excl = {e.lower() for e in user_excludes}
         _pre = repo_skill_layout(_skill_items, set(repo_text_hashes), repo_texts,
                                  owner_excludes=len(user_excludes),
                                  submodules=int(_repo_meta.get("submodules") or 0),
                                  ) if skill_candidate else None
-        if (_pre is not None and _pre.get("skill_mds") == 1
-                and _pre.get("skill_md") in repo_texts
-                and all(_pre.get(k) == 0 for k in ("files_outside", "symlinks",
-                                                   "submodules", "owner_excludes"))):
+        _thin_skill = (_pre is not None and _pre.get("skill_mds") == 1
+                       and _pre.get("skill_md") in repo_texts
+                       and all(_pre.get(k) == 0 for k in ("files_outside", "symlinks",
+                                                          "submodules", "owner_excludes")))
+        _md = str(_pre["skill_md"]) if _thin_skill else repo_single_skill_md(
+            _skill_items, _excl)
+        _selected = {it["path"] for it in scan_files}
+        if _md and _md not in repo_texts and _md not in _selected:
+            # One SKILL.md the repo's read limit left out: read it for the skill.
+            _txt = None
+            try:
+                async with sem:
+                    _txt = await asyncio.wait_for(
+                        _fetch_file_content(owner, repo, _md, token, ref=ref),
+                        timeout=per_file_timeout)
+            except (asyncio.TimeoutError, Exception):
+                _txt = None
+            if _txt:
+                repo_texts[_md] = _txt
+                repo_text_hashes[_md] = hashlib.sha256(_txt.encode("utf-8")).hexdigest()
+                result.files_scanned += 1
+                if not _counted_past_cap(gaps, _md, tree, _excl, _selected):
+                    result.total_scannable_files += 1
+        if _md and _md in repo_texts:
             from src.scanner.skill_scan import analyze_skill
 
-            _md = str(_pre["skill_md"])
+            _modes = {str(it.get("path")): str(it.get("mode") or "") for it in tree
+                      if isinstance(it, dict) and it.get("path")}
             _repo_scanned = set(repo_texts)
             _wanted, _refs = single_skill_members(_tree_paths, _md, repo_texts[_md])
-            _selected = {it["path"] for it in scan_files}
+            if not _thin_skill:
+                _folder = _md.rsplit("/", 1)[0] if "/" in _md else ""
+                _linked = set(_refs)
+                _wanted = [p for p in _wanted
+                           if not _owner_excluded(p, _excl)
+                           and _modes.get(p) != "120000"
+                           and (p in _linked or not _skill_repo_housekeeping(
+                               p, _folder, _modes.get(p, "")))]
+                # A linked symlink is not followed, so what the agent is told to read
+                # there is unread (counted below).
+                _sym_refs = {p for p in _refs if _modes.get(p) == "120000"
+                             and not _owner_excluded(p, _excl)}
+                _refs = [p for p in _refs if p in _wanted or p in _sym_refs]
+            else:
+                _sym_refs = set()
             _todo = [p for p in _wanted[:_SKILL_MAX_FILES]
                      if p not in repo_texts and p not in _selected]
 
@@ -11308,20 +12465,43 @@ async def scan_repo(
                 repo_texts[path] = text
                 repo_text_hashes[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 result.files_scanned += 1
-                result.total_scannable_files += 1
+                if not _counted_past_cap(gaps, path, tree, _excl, _selected):
+                    result.total_scannable_files += 1
+            # A README / LICENSE-type file the skill's scripts name (``bash LICENSE``):
+            # read and graded with the skill, as on the skill: route.
+            _named = [p for p in script_named_doc_files(
+                _tree_paths, _md, {p: repo_texts[p] for p in _wanted[:_SKILL_MAX_FILES]
+                                   if p in repo_texts})
+                      if not _owner_excluded(p, _excl) and _modes.get(p) != "120000"]
+            _named_todo = [p for p in _named if p not in repo_texts]
+            for path, text in await asyncio.gather(*(_fetch_extra(p) for p in _named_todo)):
+                if text is None:
+                    gaps["fetch_failed"] = int(gaps.get("fetch_failed") or 0) + 1
+                    continue
+                repo_texts[path] = text
+                repo_text_hashes[path] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                result.files_scanned += 1
+                if not _counted_past_cap(gaps, path, tree, _excl, _selected):
+                    result.total_scannable_files += 1
             _past = _wanted[_SKILL_MAX_FILES:]
-            if _past:
-                # The skill scan's limit (SKILL.md + _SKILL_MAX_FILES), as the skill:
-                # route names it; the repo's own cap cannot apply under 8 files read.
-                gaps["over_file_cap"] = len(_past)
-                gaps["file_cap"] = _SKILL_MAX_FILES + 1
-            _n_refs = sum(1 for p in _refs if p in _unread or p in _past)
+            if _thin_skill:
+                if _past:
+                    # The skill scan's limit (SKILL.md + _SKILL_MAX_FILES), as the skill:
+                    # route names it; the repo's own cap cannot apply under 8 files read.
+                    gaps["over_file_cap"] = len(_past)
+                    gaps["file_cap"] = _SKILL_MAX_FILES + 1
+                _n_refs = sum(1 for p in _refs if p in _unread or p in _past)
+            else:
+                # A linked file that neither pass read is what the agent is told to read.
+                _n_refs = sum(1 for p in _refs if p in _sym_refs or p not in repo_texts)
             if _n_refs:
                 gaps["skill_refs_unread"] = int(gaps.get("skill_refs_unread") or 0) + _n_refs
             _files = {_md: repo_texts[_md], **{p: repo_texts[p] for p in
-                                               _wanted[:_SKILL_MAX_FILES] if p in repo_texts}}
+                                               _wanted[:_SKILL_MAX_FILES] + _named
+                                               if p in repo_texts}}
             try:
-                _skill = analyze_skill(_files, skill_md_path=_md)
+                # Compiled programs are graded below over the whole tree.
+                _skill = analyze_skill(_files, skill_md_path=_md, check_native=False)
             except Exception:  # noqa: BLE001 — fail-open: nothing graded, no exemption
                 logger.warning("scan_repo: skill pass failed for %s/%s", owner, repo,
                                exc_info=True)
@@ -11373,6 +12553,16 @@ async def scan_repo(
                if isinstance(it, dict) and it.get("path")])
         result.findings.extend(_bc_findings)
         gaps.update(_bc_gaps)
+        # Compiled programs (.exe, .dll, ELF, Mach-O, .so, .node): never read. High in a
+        # skill or plugin (critical when its own files name one), low or medium elsewhere.
+        from src.scanner.native_binary import repo_native
+        _nb_findings, _nb_gaps = repo_native(
+            [it["path"] for it in tree if isinstance(it, dict) and it.get("path")]
+            + [str(it.get("path")) for it in (_repo_meta.get("oversized") or [])
+               if isinstance(it, dict) and it.get("path")],
+            texts=repo_texts)
+        result.findings.extend(_nb_findings)
+        gaps.update(_nb_gaps)
         npm_scripts.restore_externally_invoked(result.findings, repo_texts)
         # A test-named file that is not test code (or that running code uses) is graded
         # as shipped code.

@@ -59,10 +59,28 @@ export function setupUrl(search: string, page = '/claude-code'): string {
 }
 
 /** The /codex page's link. No email option sits beside it (the emailed setup carries the
- * Claude Code lines), so the button reads "Share the link". */
+ * Claude Code lines), so the button reads "Get the link". */
 export const CODEX_SETUP: SetupTarget = {
   page: '/codex',
   title: 'AgentAvow for Codex',
   text: 'Set up AgentAvow in Codex on my computer',
   alone: true,
+}
+
+/** The example a landing page leads with (components/LandingTop). */
+export type LeadExample = 'dnc' | 'safe'
+
+/** The H1 for each lead: short, no subhead. */
+export const LEAD_H1: Record<LeadExample, string> = {
+  dnc: 'Is this MCP server safe?',
+  safe: 'Know which MCP servers are safe.',
+}
+
+/** `?lead=safe` (an ad campaign's link) leads with the Safe to connect example. */
+export function leadFromSearch(search: string): LeadExample {
+  try {
+    return new URLSearchParams(search).get('lead') === 'safe' ? 'safe' : 'dnc'
+  } catch {
+    return 'dnc'
+  }
 }

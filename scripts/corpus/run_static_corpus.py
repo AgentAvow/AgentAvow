@@ -72,6 +72,10 @@ SEVERITIES = ("critical", "high", "medium", "low", "info")
 # 3 files read", "...: no files read"). Since 2026-12-04 it reads review; the report
 # lists these packages separately.
 THIN_REASON_PREFIX = "too little code to check"
+# The same Review when some of those few files were over 500 KB and read only in part
+# ("code ships as a few large bundled files: 6 files read, 2 over 500 KB read only in part").
+BUNDLED_REASON_PREFIX = "code ships as a few large bundled files"
+THIN_REASON_PREFIXES = (THIN_REASON_PREFIX, BUNDLED_REASON_PREFIX)
 
 
 @dataclass
@@ -110,7 +114,7 @@ def real_decide(result) -> Decision:
                    and f.severity in ("critical", "high", "medium")][:5]
     else:
         why = []
-    coverage = d.decision == "review" and d.reason.startswith(THIN_REASON_PREFIX)
+    coverage = d.decision == "review" and d.reason.startswith(THIN_REASON_PREFIXES)
     return Decision(d.decision, [d.reason] + [_reason(f) for f in why], why, d.reason,
                     coverage)
 
@@ -261,9 +265,10 @@ def gate(manifest: dict, results: dict[str, dict]) -> list[str]:
 
 
 def _is_thin(r: dict) -> bool:
-    """Review on thin coverage: too little code to check (fewer than 8 files)."""
+    """Review on thin coverage: too little code to check (fewer than 8 files), or a few
+    large bundled files read only in part."""
     return (r.get("label") == "review"
-            and str(r.get("reason") or "").startswith(THIN_REASON_PREFIX))
+            and str(r.get("reason") or "").startswith(THIN_REASON_PREFIXES))
 
 
 def public(r: dict) -> dict:

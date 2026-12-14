@@ -57,6 +57,12 @@
       ]
     },
     {
+      "path": "/chatgpt",
+      "sources": [
+        "web/src/rebrand/pages/ChatGpt.tsx"
+      ]
+    },
+    {
       "path": "/mcp-server-security",
       "sources": [
         "web/src/rebrand/pages/McpServerSecurity.tsx"

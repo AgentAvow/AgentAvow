@@ -152,6 +152,43 @@ def _walk_tree(root: Path) -> list[dict]:
     return out
 
 
+# Files whose first bytes are read to recognise a compiled program (a local tree).
+_MAGIC_MAX_FILES = 20_000
+
+
+def _native_magic(root: Path, tree: list[dict]) -> dict[str, str]:
+    """``{path: format}`` for the files that start with a compiled program's header."""
+    from src.scanner.native_binary import HEAD_BYTES, magic_kind
+
+    out: dict[str, str] = {}
+    for it in tree[:_MAGIC_MAX_FILES]:
+        fp = root / it["path"]
+        try:
+            if fp.is_symlink() or not fp.is_file():
+                continue
+            with open(fp, "rb") as fh:
+                kind = magic_kind(fh.read(HEAD_BYTES))
+        except OSError:
+            continue
+        if kind:
+            out[it["path"]] = kind
+    return out
+
+
+def _skill_texts(root: Path, tree: list[dict], texts: dict[str, str]) -> dict[str, str]:
+    """The files read as text, plus each SKILL.md and hook manifest that was not (a
+    skill's own files name the programs it runs)."""
+    out = dict(texts)
+    for it in tree:
+        p = it["path"]
+        if p not in out and p.rsplit("/", 1)[-1].lower() in (
+                "skill.md", "hooks.json", "plugin.json", ".mcp.json"):
+            t = _read_text(root / p)
+            if t:
+                out[p] = t
+    return out
+
+
 def scan_local(root: str | Path, *, name: str | None = None) -> ScanResult:
     """Scan a local directory and return a fully-scored ScanResult.
 
@@ -315,6 +352,15 @@ def scan_local(root: str | Path, *, name: str | None = None) -> ScanResult:
     from src.scanner.scan import restore_unread_rule_examples
     restore_unread_rule_examples(result.findings, local_texts,
                                  [it["path"] for it in tree if it.get("size", 1)])
+
+    # Compiled programs (.exe, .dll, ELF, Mach-O, .so, .node), by name and by their
+    # first bytes: never read (as scan_repo grades them).
+    from src.scanner.native_binary import repo_native
+    _nb_findings, _nb_gaps = repo_native(
+        [it["path"] for it in tree], texts=_skill_texts(root, tree, local_texts),
+        magic=_native_magic(root, tree))
+    result.findings.extend(_nb_findings)
+    gaps.update(_nb_gaps)
 
     result.coverage_gaps = {k: gaps[k] for k in sorted(gaps)}
     result.tool_manifest_digest = _compute_manifest_digest(result.tool_digests)

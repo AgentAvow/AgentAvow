@@ -19,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import deferred, relationship
@@ -181,6 +182,22 @@ class Entity(Base):
     )
     is_quarantined = Column(Boolean, default=False)
     suspended_until = Column(DateTime(timezone=True), nullable=True)
+    # Set only by an org's fleet disable (enterprise.fleet.bulk_action), which is the
+    # only thing a fleet enable may undo, and only by the org that disabled it
+    # (fleet_disabled_by_org_id). Every other deactivation clears both
+    # (cascade_deactivate, agent delete, expire_provisional), so a fleet enable cannot
+    # revive an account a platform admin banned or suspended. Migration t44.
+    fleet_disabled = Column(Boolean, default=False, server_default="false", nullable=False)
+    fleet_disabled_by_org_id = Column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True
+    )
+    # The monthly digest of unsafe tools is on for every account; this is its off
+    # switch (Settings, or the digest's own one-click link). Migration t39.
+    digest_opt_out = Column(Boolean, default=False, server_default="false", nullable=False)
+    # Session generation: every access and refresh token carries it as ``tv`` and is
+    # refused once it no longer matches. Ending every session bumps it
+    # (account_matching.end_all_sessions). Migration t41.
+    token_version = Column(Integer, default=0, server_default="0", nullable=False)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
@@ -198,6 +215,12 @@ class Entity(Base):
         Index(
             "ix_entities_email", "email", unique=True,
             postgresql_where=Column("email").isnot(None),
+        ),
+        # One account per address whatever its case: lookups use lower(email)
+        # (auth_service.get_entity_by_email). Migration t45.
+        Index(
+            "ix_entities_email_lower", text("lower(email)"), unique=True,
+            postgresql_where=text("email IS NOT NULL"),
         ),
         Index("ix_entities_operator_id", "operator_id"),
         Index("ix_entities_organization_id", "organization_id"),
@@ -579,6 +602,75 @@ class PasswordResetToken(Base):
         Index("ix_password_reset_token", "token"),
         Index("ix_password_reset_entity", "entity_id"),
     )
+
+
+class UsedSignInLink(Base):
+    """A one-time emailed link (sign-in) that has been used, so it can't be used again.
+
+    The links themselves are never stored: the address and purpose travel encrypted
+    inside the link (src/sign_in_links.py), so an address that never clicks is never
+    kept. Only a SHA-256 of a link that WAS used sits here, until the link would have
+    expired anyway (``expires_at``); then the row can go."""
+
+    __tablename__ = "used_sign_in_links"
+
+    token_hash = Column(String(64), primary_key=True)
+    purpose = Column(String(32), nullable=False)
+    used_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index("ix_used_sign_in_links_expires", "expires_at"),
+    )
+
+
+class EmailEvent(Base):
+    """One thing that happened to an email we sent: we sent it (or it failed), or
+    Resend reported it delivered, bounced, complained or failed (src/email_events.py).
+    For the admin email dashboard and the bounce pause. Holds no email body and never
+    the address: a keyed hash of it, and its domain."""
+
+    __tablename__ = "email_events"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # confirm | alert | digest | sign_in | setup | welcome | account | other
+    kind = Column(String(16), nullable=False)
+    # sent | failed | suppressed | delivered | delayed | bounced | complained
+    event = Column(String(16), nullable=False)
+    # NULL for the emails people ask for before they have an account or after it's
+    # gone (sign-in links, watch confirms, "Email me the setup", the account-deleted
+    # note): those are counted, never tied to an address.
+    recipient_hash = Column(String(64), nullable=True)
+    recipient_domain = Column(String(253), nullable=True)
+    # Resend's id for the email, to tie its later events to the send.
+    provider_id = Column(String(64), nullable=True)
+    # The webhook delivery id (svix-id), so a retried delivery is counted once.
+    webhook_id = Column(String(64), nullable=True)
+    # A short reason for a failure, bounce or complaint, with any address removed.
+    error = Column(String(300), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("webhook_id", name="uq_email_events_webhook_id"),
+        Index("ix_email_events_created", "created_at"),
+        Index("ix_email_events_provider_id", "provider_id"),
+        Index("ix_email_events_recipient", "recipient_hash"),
+    )
+
+
+class EmailAddressHealth(Base):
+    """Per-address sending health, keyed by the same hash as email_events: bounces and
+    complaints so far, and when sending to it was paused (after
+    ``settings.email_bounce_pause_after`` bounces, or a complaint)."""
+
+    __tablename__ = "email_address_health"
+
+    recipient_hash = Column(String(64), primary_key=True)
+    bounces = Column(Integer, nullable=False, default=0, server_default="0")
+    complaints = Column(Integer, nullable=False, default=0, server_default="0")
+    paused_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(),
+                        onupdate=func.now(), nullable=False)
 
 
 class TokenBlacklist(Base):
@@ -1383,6 +1475,47 @@ class AdSpend(Base):
             "day", "utm_campaign", "utm_content", name="uq_ad_spend_day_campaign_content",
         ),
         Index("ix_ad_spend_day", "day"),
+    )
+
+
+class AdPlatformConnection(Base):
+    """An ad platform API connection made from the admin dashboard (today only
+    ``reddit``): the app id and secret the admin pasted, the refresh token from the
+    OAuth consent and the chosen ad account. Every credential column holds Fernet
+    ciphertext (src/encryption.py, WEBHOOK_ENCRYPTION_KEY), never plaintext, and none
+    is ever sent back to the browser. One row per platform."""
+
+    __tablename__ = "ad_platform_connections"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    platform = Column(String(32), nullable=False)
+    # pending: app id + secret saved, waiting for the consent; choose_account: token
+    # held, the admin picks an ad account; connected: the sync uses it.
+    status = Column(String(16), nullable=False, default="pending")
+    client_id_enc = Column(Text, nullable=False)
+    client_secret_enc = Column(Text, nullable=False)
+    refresh_token_enc = Column(Text, nullable=True)
+    account_id_enc = Column(Text, nullable=True)
+    # The ad accounts the consent can see, [{"id", "name"}] as encrypted JSON.
+    account_choices_enc = Column(Text, nullable=True)
+    account_name = Column(String(200), nullable=True)
+    # The OAuth scopes Reddit granted the stored refresh token, space separated (for
+    # example "adsread adsedit"). NULL for connections made before edits existed:
+    # those are read-only until the admin reconnects.
+    granted_scope = Column(String(200), nullable=True)
+    connected_by = Column(
+        UUID(as_uuid=True), ForeignKey("entities.id", ondelete="SET NULL"), nullable=True,
+    )
+    connected_at = Column(DateTime(timezone=True), nullable=True)
+    last_sync_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(String(200), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False,
+    )
+
+    __table_args__ = (
+        UniqueConstraint("platform", name="uq_ad_platform_connections_platform"),
     )
 
 
@@ -2434,11 +2567,20 @@ class ToolWatch(Base):
     __tablename__ = "tool_watches"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # The account that watches. NULL only for a watch made by email without an account
+    # (email_watch_id set instead; exactly one of the two, ck_tool_watch_owner).
     watcher_id = Column(
         UUID(as_uuid=True),
         ForeignKey("entities.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
+    )
+    # "Watch this tool" by email (src/api/watch_email_router.py): the confirmed email
+    # watch this row re-scans for. Deleting the email watch (unsubscribe) deletes this.
+    email_watch_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("email_watches.id", ondelete="CASCADE", name="fk_tool_watches_email_watch_id"),
+        nullable=True,
     )
     # Multi-surface: 'github' (owner/repo) · 'npm'/'pypi' (repo = package name) ·
     # 'mcp' (repo = endpoint URL) · 'openclaw' (owner/repo skill). Default github
@@ -2474,11 +2616,107 @@ class ToolWatch(Base):
     active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_checked_at = Column(DateTime(timezone=True), nullable=True)
+    # When the re-scan loop last TRIED this watch, scan failed or not. The loop takes
+    # the least recently tried first, so failing watches can't hold the front.
+    last_attempt_at = Column(DateTime(timezone=True), nullable=True)
+    # The one-click unsubscribe code in this watch's alert emails (no sign-in), for an
+    # account watch. A watch moved over from a watch made by email keeps that watch's
+    # code, so the links in emails already sent keep working. Migration t39.
+    unsubscribe_token = Column(String(64), nullable=True)
 
     __table_args__ = (
         # surface is part of the key: the same owner/repo can be watched both as a
         # github repo and as an openclaw skill (they share coordinates).
         UniqueConstraint("watcher_id", "surface", "owner", "repo", name="uq_tool_watch_target"),
+        UniqueConstraint("email_watch_id", name="uq_tool_watches_email_watch_id"),
+        UniqueConstraint("unsubscribe_token", name="uq_tool_watches_unsubscribe_token"),
+        CheckConstraint(
+            "(watcher_id IS NULL) <> (email_watch_id IS NULL)", name="ck_tool_watch_owner",
+        ),
+    )
+
+
+class EmailWatch(Base):
+    """A confirmed "watch this tool" by email, with no account (double opt-in through
+    src/api/watch_email_router.py). Nothing is stored before the confirm link is
+    clicked: the request's details travel inside the encrypted, expiring confirm token.
+    Unsubscribing deletes the row (and its tool_watches row, by cascade).
+
+    Holds only what sending needs: the address, the tool, whether the monthly digest was
+    asked for, and the random token in every email's one-click unsubscribe link."""
+
+    __tablename__ = "email_watches"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email = Column(String(254), nullable=False)  # stored lower-cased
+    surface = Column(String(16), nullable=False)
+    owner = Column(String(255), nullable=False)
+    repo = Column(String(512), nullable=False)
+    digest = Column(Boolean, nullable=False, default=False, server_default="false")
+    unsubscribe_token = Column(String(64), nullable=False)
+    confirmed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("email", "surface", "owner", "repo", name="uq_email_watch_target"),
+        UniqueConstraint("unsubscribe_token", name="uq_email_watches_unsubscribe_token"),
+        Index("ix_email_watches_email", "email"),
+    )
+
+
+class DigestSubscriber(Base):
+    """An address signed up for the monthly email about unsafe tools from the site
+    footer, with no account (double opt-in through src/api/digest_router.py). Nothing
+    is stored before the confirm link is clicked: the address travels inside the
+    encrypted, expiring confirm token. Turning the email off deletes the row.
+
+    An address that belongs to an account is never stored here: confirming turns that
+    account's digest on instead (``entities.digest_opt_out``)."""
+
+    __tablename__ = "digest_subscribers"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email = Column(String(254), nullable=False)  # stored lower-cased
+    confirmed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_digest_subscribers_email"),
+    )
+
+
+class DigestSend(Base):
+    """One monthly digest to one address (src/jobs/monthly_digest.py): at most one per
+    address per month, so a re-run after a crash never sends twice. Keyed by the same
+    keyed hash of the address as email_events, never the address itself.
+
+    ``unsubscribe_token_hash`` is a SHA-256 of the random code in that email's one-click
+    "Turn off" link; the code itself is never stored. The row points at what the address
+    was sent as (an account, a footer sign-up, or an email watch that asked for the
+    digest) so the link can turn the digest off without a sign-in."""
+
+    __tablename__ = "digest_sends"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # The month sent, "YYYY-MM"; an admin preview uses "p" + a timestamp.
+    period = Column(String(16), nullable=False)
+    recipient_hash = Column(String(64), nullable=False)
+    entity_id = Column(UUID(as_uuid=True), ForeignKey("entities.id", ondelete="SET NULL"),
+                       nullable=True)
+    subscriber_id = Column(UUID(as_uuid=True),
+                           ForeignKey("digest_subscribers.id", ondelete="SET NULL"),
+                           nullable=True)
+    email_watch_id = Column(UUID(as_uuid=True),
+                            ForeignKey("email_watches.id", ondelete="SET NULL"),
+                            nullable=True)
+    # claimed (being sent) | sent | failed | preview
+    status = Column(String(16), nullable=False, default="claimed")
+    unsubscribe_token_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("period", "recipient_hash", name="uq_digest_sends_period_recipient"),
+        UniqueConstraint("unsubscribe_token_hash", name="uq_digest_sends_unsubscribe"),
+        Index("ix_digest_sends_recipient", "recipient_hash"),
     )
 
 

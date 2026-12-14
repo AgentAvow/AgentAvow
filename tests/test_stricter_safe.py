@@ -28,6 +28,7 @@ from src.scanner.supply_chain import (
     summarize_osv,
 )
 from src.scanner.verdict import (
+    bundled_reason,
     certified_mark_status,
     decide,
     finding_decides,
@@ -61,6 +62,21 @@ def test_thin_reason(files, reason):
     assert thin_reason(files) == reason
     d = decide(_scan(82, files))
     assert (d.decision, d.reason) == ("review", reason)
+
+
+@pytest.mark.parametrize("files,oversized,reason", [
+    (1, 1, "code ships as a few large bundled files: 1 file read, 1 over 500 KB not fully "
+           "read"),
+    (6, 2, "code ships as a few large bundled files: 6 files read, 2 over 500 KB not fully "
+           "read"),
+    (7, 1, "code ships as a few large bundled files: 7 files read, 1 over 500 KB not fully "
+           "read"),
+])
+def test_bundled_reason(files, oversized, reason):
+    assert bundled_reason(files, oversized) == reason
+    d = decide(_scan(82, files, coverage={"surface": "npm", "scan_depth": "artifact"},
+                     coverage_gaps={"oversized_files": oversized}))
+    assert (d.decision, d.reason, d.kind) == ("review", reason, "thin_coverage")
 
 
 def test_eight_files_is_not_thin():

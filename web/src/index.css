@@ -421,3 +421,10 @@ a:focus-visible,
 html[data-ad-hero="wallet"] [data-hero="default"] {
   visibility: hidden;
 }
+
+/* A landing page opened with ?lead=safe: hide the prerendered Do not connect lead (the
+   headline and the card) until the app swaps in the Safe to connect one (ad-hero.js). */
+html[data-lead="safe"] #prerender [data-lead-h1="dnc"],
+html[data-lead="safe"] #prerender [data-lead="dnc"] {
+  visibility: hidden;
+}

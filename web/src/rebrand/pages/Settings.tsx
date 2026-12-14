@@ -1,10 +1,15 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { rp } from '../basePath'
 import api from '../../lib/api'
 import { useAuth } from '../../hooks/useAuth'
 import { useTheme } from '../../hooks/useTheme'
+import { loginHref } from '../lib/returnTo'
+import { pendingChange } from '../lib/emailChange'
+import { forgetEmail } from '../lib/rememberedEmail'
+import { maskEmail, reauthLine, reauthLoginHref, saveReauthHint } from '../lib/reauth'
+import { savePendingEmailChange, takePendingEmailChange } from '../lib/pendingEmailChange'
 import { ConfirmAction, LoadError, SkeletonRows, btnGhostSm, btnSm, rowAct } from '../components/AccountBits'
 
 /**
@@ -89,25 +94,81 @@ function ApiKeys() {
   )
 }
 
+/** The sign-in is too old for this (403 + X-Reauth-Required): sign in again, then come back. */
+function needsReauth(err: unknown): boolean {
+  const res = (err as { response?: { status?: number; headers?: Record<string, string> } })?.response
+  return res?.status === 403 && res.headers?.['x-reauth-required'] === 'true'
+}
+
+/** Change the account's email: a link goes to the new address; nothing changes until it's clicked. */
+function ChangeEmail({ current, accountId }: { current: string | null | undefined; accountId: string }) {
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [email, setEmail] = useState('')
+  const [sentTo, setSentTo] = useState('')
+  const [pending] = useState(pendingChange)
+  // The sign-in is too old: say which account to sign in as before leaving the page.
+  const [reauth, setReauth] = useState(false)
+  const masked = current ? maskEmail(current) : ''
+  const change = useMutation({
+    mutationFn: async (to: string) => (await api.post<{ message: string }>('/account/email-change', { email: to })).data,
+    onSuccess: (_d, to) => { setSentTo(to); setEmail(''); setOpen(false) },
+    onError: (err) => { if (needsReauth(err)) setReauth(true) },
+  })
+  // Back from signing in again: send the change that was asked for, once. Without this
+  // the request was dropped and nothing happened, which read as being signed out.
+  const resumed = useRef(false)
+  useEffect(() => {
+    if (resumed.current || !accountId) return
+    resumed.current = true
+    const to = takePendingEmailChange(accountId)
+    if (to) change.mutate(to)
+  }, [accountId, change])
+  const goSignIn = () => {
+    if (change.variables && accountId) savePendingEmailChange(change.variables, accountId)
+    saveReauthHint(masked)
+    navigate(reauthLoginHref(rp('/rebrand/settings')))
+  }
+  return (
+    <div className="mt-3 pt-3 border-t border-border/60">
+      {pending && (
+        <p className="mb-2 text-[13px]" role="status">
+          You have an email change to confirm. <Link to={rp('/rebrand/settings/email')} className="text-primary-light hover:text-primary font-semibold">Confirm it →</Link>
+        </p>
+      )}
+      <div className="flex items-center justify-between gap-3 flex-wrap text-[14px]">
+        <span className="min-w-0">Email: <span className="text-text break-all">{current || 'none'}</span></span>
+        {!open && <button type="button" onClick={() => { setOpen(true); setSentTo(''); setReauth(false); change.reset() }} className={btnGhostSm}>Change email</button>}
+      </div>
+      {open && (
+        <form onSubmit={(e) => { e.preventDefault(); const to = email.trim(); if (to) change.mutate(to) }} className="mt-2.5">
+          <p className="text-text-muted text-[13px]">We&apos;ll email a link to the new address. Your email changes when you click it. For 3 days, your old address can undo this change. A linked Google or GitHub sign-in still opens your account.</p>
+          <div className="mt-2 flex gap-2 flex-wrap">
+            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="New email" aria-label="New email" autoComplete="email" className={`${inputCls} flex-[1_1_220px] w-auto`} />
+            <button type="submit" disabled={change.isPending} className={btnSm}>{change.isPending ? 'Sending…' : 'Send link'}</button>
+            <button type="button" onClick={() => { setOpen(false); setReauth(false); change.reset() }} className={btnGhostSm}>Cancel</button>
+          </div>
+        </form>
+      )}
+      {reauth && (
+        <div className="mt-2.5 rounded-xl bg-primary/10 border border-primary/30 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap" role="status">
+          <span className="text-[13px]">{reauthLine(masked)}</span>
+          <button type="button" onClick={goSignIn} className={btnSm}>Confirm it&apos;s me</button>
+        </div>
+      )}
+      {sentTo && <p className="mt-2 text-[13px] text-success" role="status">Check {sentTo} for the link. Your email changes when you click it.</p>}
+      {change.isError && !reauth && <div className="mt-2 text-[12.5px] text-danger" role="alert">{errText(change.error)}</div>}
+    </div>
+  )
+}
+
 function SettingsBody() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { theme, toggleTheme } = useTheme()
 
-  const [curPass, setCurPass] = useState('')
-  const [newPass, setNewPass] = useState('')
-  const [newEmail, setNewEmail] = useState('')
-  const [emailPass, setEmailPass] = useState('')
 
-  const changePassword = useMutation({
-    mutationFn: () => api.post('/account/change-password', { current_password: curPass, new_password: newPass }),
-    onSuccess: () => { setCurPass(''); setNewPass('') },
-  })
-  const changeEmail = useMutation({
-    mutationFn: () => api.post('/auth/change-email', { new_email: newEmail.trim(), current_password: emailPass }),
-    onSuccess: () => { setNewEmail(''); setEmailPass('') },
-  })
   const resendVerify = useMutation({ mutationFn: () => api.post('/auth/resend-verification') })
 
   const { data: prefs, isError: prefsError } = useQuery<NotifPrefs>({
@@ -132,9 +193,24 @@ function SettingsBody() {
       URL.revokeObjectURL(url)
     },
   })
+  const { data: emailSettings, isError: digestError } = useQuery<{ digest: boolean }>({
+    queryKey: ['rebrand-email-settings'],
+    queryFn: async () => (await api.get('/account/email-settings')).data,
+    staleTime: 5 * 60_000,
+  })
+  const updateDigest = useMutation({
+    mutationFn: (digest: boolean) => api.patch('/account/email-settings', { digest }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['rebrand-email-settings'] }),
+  })
+  const deleteAccount = useMutation({
+    mutationFn: () => api.post('/account/delete', { confirm: true }),
+    onSuccess: () => { forgetEmail(); logout(); navigate(rp('/rebrand')) },
+    onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
+  })
   const deactivate = useMutation({
     mutationFn: () => api.post('/account/deactivate'),
-    onSuccess: () => { logout(); navigate(rp('/rebrand')) },
+    onSuccess: () => { forgetEmail(); logout(); navigate(rp('/rebrand')) },
+    onError: (err) => { if (needsReauth(err)) navigate(loginHref(rp('/rebrand/settings'))) },
   })
 
   if (!user) return null
@@ -162,21 +238,11 @@ function SettingsBody() {
       </SetCard>
 
       <SetCard title="Sign-in">
-        <p className="text-text-muted text-[13.5px] mt-0.5">Change your password or email.</p>
-        <form onSubmit={(e) => { e.preventDefault(); changePassword.mutate() }} className="mt-3 flex flex-col gap-2">
-          <input type="password" autoComplete="current-password" placeholder="Current password" aria-label="Current password" value={curPass} onChange={(e) => setCurPass(e.target.value)} className={inputCls} />
-          <input type="password" autoComplete="new-password" placeholder="New password" aria-label="New password" value={newPass} onChange={(e) => setNewPass(e.target.value)} className={inputCls} />
-          <button type="submit" disabled={changePassword.isPending || !curPass || !newPass} className={`${btnGhostSm} self-start`}>{changePassword.isPending ? 'Saving…' : 'Change password'}</button>
-          {changePassword.isSuccess && <div className="text-[13px] text-success">Password updated ✓</div>}
-          {changePassword.isError && <div className="text-[13px] text-danger" role="alert">{errText(changePassword.error)}</div>}
-        </form>
-        <form onSubmit={(e) => { e.preventDefault(); changeEmail.mutate() }} className="mt-4 pt-3 border-t border-border/60 flex flex-col gap-2">
-          <input type="email" placeholder="New email" aria-label="New email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className={inputCls} />
-          <input type="password" autoComplete="current-password" placeholder="Current password" aria-label="Current password for email change" value={emailPass} onChange={(e) => setEmailPass(e.target.value)} className={inputCls} />
-          <button type="submit" disabled={changeEmail.isPending || !newEmail || !emailPass} className={`${btnGhostSm} self-start`}>{changeEmail.isPending ? 'Saving…' : 'Change email'}</button>
-          {changeEmail.isSuccess && <div className="text-[13px] text-success">Email updated. Check your inbox to verify it.</div>}
-          {changeEmail.isError && <div className="text-[13px] text-danger" role="alert">{errText(changeEmail.error)}</div>}
-        </form>
+        <p className="text-text-muted text-[13.5px] mt-0.5">
+          There&apos;s no password. Sign in with an emailed link to <span className="text-text break-all">{user.email}</span>,
+          or with GitHub or Google using that same address: every way in opens this one account.
+        </p>
+        <ChangeEmail current={user.email} accountId={user.id} />
       </SetCard>
 
       <SetCard title="Appearance">
@@ -192,7 +258,11 @@ function SettingsBody() {
           <span>Email me when a tool I watch changes: its answer gets worse or the Certified mark comes off, its trust score drops, a tool definition changes, or it gets safer. Account emails too.</span>
           <Toggle on={emailOn} disabled={updatePref.isPending} onClick={() => updatePref.mutate({ email_notifications_enabled: !emailOn })} label="Email alerts" />
         </div>
-        {(prefsError || updatePref.isError) && <div className="text-[12.5px] text-danger" role="alert">Couldn&apos;t {updatePref.isError ? 'save' : 'load'} this setting. Try again.</div>}
+        <div className="flex justify-between items-center gap-3 py-2 text-[14px] border-t border-border/60">
+          <span>Monthly Trust Index email: new unsafe tools, the most relied-upon tools and newly Certified ones.</span>
+          <Toggle on={emailSettings?.digest ?? true} disabled={updateDigest.isPending || !emailSettings} onClick={() => updateDigest.mutate(!(emailSettings?.digest ?? true))} label="Monthly digest" />
+        </div>
+        {(prefsError || updatePref.isError || digestError || updateDigest.isError) && <div className="text-[12.5px] text-danger" role="alert">Couldn&apos;t {updatePref.isError || updateDigest.isError ? 'save' : 'load'} this setting. Try again.</div>}
       </SetCard>
 
       <SetCard title="Developer" id="developer">
@@ -207,12 +277,21 @@ function SettingsBody() {
       </SetCard>
 
       <SetCard title="Deactivate" tone="danger">
-        <p className="text-text-muted text-[13.5px] mt-0.5">Deactivating disables your account and signs you out. To delete your data, email privacy@agentavow.com. Public scan results about tools stay public.</p>
+        <p className="text-text-muted text-[13.5px] mt-0.5">Deactivating disables your account and signs you out. To remove it for good, use Delete account below. Public scan results about tools stay public.</p>
         <div className="mt-2.5">
           <ConfirmAction label="Deactivate" question="Deactivate your account?" confirmLabel="Deactivate" className={btnGhostSm}
             onConfirm={() => deactivate.mutate()} pending={deactivate.isPending} pendingLabel="Deactivating…" />
         </div>
         {deactivate.isError && <div className="mt-2 text-[12.5px] text-danger" role="alert">{errText(deactivate.error)}</div>}
+      </SetCard>
+
+      <SetCard title="Delete account" tone="danger">
+        <p className="text-text-muted text-[13.5px] mt-0.5">Deletes your watches, your digest setting and your ways to sign in, and signs you out everywhere. We send one email to say it&apos;s done, then nothing. You can start a new account with the same address later.</p>
+        <div className="mt-2.5">
+          <ConfirmAction label="Delete account" question="Delete your account for good?" confirmLabel="Delete account" className={btnGhostSm}
+            onConfirm={() => deleteAccount.mutate()} pending={deleteAccount.isPending} pendingLabel="Deleting…" />
+        </div>
+        {deleteAccount.isError && <div className="mt-2 text-[12.5px] text-danger" role="alert">{errText(deleteAccount.error)}</div>}
       </SetCard>
     </div>
   )
