@@ -11,8 +11,10 @@ What's identical to a hosted scan: file selection, the 14 detection categories,
 suppression/allowlist, MCP/media context discounting, dependency findings, and
 the trust-score / certified computation — all imported from ``scan.py``, not
 re-implemented, so scores can't drift. What's absent (hosted-only, network
-signals): OSV supply-chain enrichment, published-artifact diffing, and maintainer
-metadata. Those are additive; their absence leaves the base static grade intact.
+signals): published-artifact diffing, deps.dev/Scorecard enrichment and maintainer
+metadata. OSV advisory lookup is opt-in with ``--advisories`` (package names and
+versions go to OSV; code never leaves the machine). Without it the base static grade
+is intact.
 
 Signing is deliberately NOT done here — a verifiable attestation requires
 AgentAvow's private key. A local scan proves the findings; the hosted service
@@ -31,6 +33,7 @@ from src.scanner.scan import (
     _DEP_FILES,
     _MAX_FILES_PER_REPO,
     _OVERSIZED_WINDOW,
+    Finding,
     ScanResult,
     _calculate_category_scores,
     _calculate_trust_score,
@@ -38,8 +41,10 @@ from src.scanner.scan import (
     _certified_status,
     _compute_manifest_digest,
     _dedupe_findings,
+    _dedupe_regex_vs_osv,
     _detect_language,
     _finding_is_blocking,
+    _is_production_lockfile,
     _load_allowlist,
     _oversized_gap_counts,
     _oversized_scan_files,
@@ -189,7 +194,75 @@ def _skill_texts(root: Path, tree: list[dict], texts: dict[str, str]) -> dict[st
     return out
 
 
-def scan_local(root: str | Path, *, name: str | None = None) -> ScanResult:
+# Lockfile names the hosted supply-chain pass reads (``scan.py``, ``lock_names``).
+_ADVISORY_LOCKFILES = frozenset({
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt",
+    "poetry.lock", "pipfile.lock", "cargo.lock", "go.sum",
+})
+_MAX_ADVISORY_LOCKFILES = 10
+
+
+def _add_advisories(root: Path, tree: list[dict], result: ScanResult) -> None:
+    """Opt-in (``--advisories``): look the tree's lockfiles up in OSV, like the hosted
+    scan. Sends package names and versions to api.osv.dev and fetches CISA's KEV feed;
+    no code leaves the machine. Advisories on production deps are graded as in a hosted
+    scan; a dev-only dep shows only when its CVE is known-exploited, ungraded (ADR 0011).
+    Fail-open: a network error records ``coverage_gaps["advisory_lookup"]`` and leaves
+    the offline result as it was.
+    """
+    import asyncio
+
+    from src.scanner.supply_chain import analyze_supply_chain
+
+    lockfiles: dict[str, str] = {}
+    for it in tree:
+        path = it["path"]
+        if (Path(path).name.lower() in _ADVISORY_LOCKFILES
+                and not _should_skip_path(path) and _is_production_lockfile(path)):
+            text = _read_text(root / path)
+            if text:
+                lockfiles[path] = text
+        if len(lockfiles) >= _MAX_ADVISORY_LOCKFILES:
+            break
+    if not lockfiles:
+        return
+    try:
+        sc = asyncio.run(analyze_supply_chain(
+            lockfiles, use_depsdev=False, use_scorecard=False))
+    except Exception as exc:  # noqa: BLE001 — fail-open, like the hosted pass
+        sc = None
+        err = str(exc)
+    if sc is None or not sc.ok:
+        gaps = dict(result.coverage_gaps or {})
+        gaps["advisory_lookup"] = "failed"
+        result.coverage_gaps = gaps
+        result.supply_chain = {"ok": False,
+                               "error": (sc.error if sc is not None else err) or ""}
+        return
+    seen: set[str] = set()
+    graded = []
+    for d in sc.findings:
+        f = Finding(**d)
+        if f.name not in seen:
+            seen.add(f.name)
+            graded.append(f)
+    if graded:
+        _dedupe_regex_vs_osv(result, graded)
+        result.findings.extend(graded)
+    dev_kev = [Finding(**d) for d in sc.dev_toolchain_kev]
+    result.findings.extend(f for f in dev_kev if f.name not in seen)
+    result.supply_chain = {
+        "ok": True, "advisory": False, "scored": bool(graded),
+        "deps_total": sc.deps_total, "lockfiles_scanned": len(lockfiles),
+        "unique_vulns": len(graded), "ecosystems": sc.ecosystems,
+        "counts": sc.counts, "malicious": sc.malicious,
+        "dev_toolchain_kev": [f.name for f in dev_kev],
+        "db_snapshots": sc.db_snapshots,
+    }
+
+
+def scan_local(root: str | Path, *, name: str | None = None,
+               advisories: bool = False) -> ScanResult:
     """Scan a local directory and return a fully-scored ScanResult.
 
     Mirrors the ordering of ``scan_repo`` (language → declared scope → hygiene →
@@ -377,6 +450,10 @@ def scan_local(root: str | Path, *, name: str | None = None) -> ScanResult:
         if dep_content:
             result.findings.extend(_scan_dependencies(dep_content, dep_item["path"]))
 
+    # --- advisories (opt-in network: OSV + CISA KEV, as the hosted scan does) ---
+    if advisories:
+        _add_advisories(root, tree, result)
+
     # --- score (identical helpers to the hosted path) ---
     result.findings = _dedupe_findings(result.findings)
     result.trust_score = _calculate_trust_score(result)
@@ -460,6 +537,8 @@ def result_to_dict(result: ScanResult) -> dict:
         "primary_language": result.primary_language,
         "is_mcp_server": result.is_mcp_server,
         "declared_scope": result.declared_scope or {},
+        # Present only after ``--advisories`` (the hosted ``supply_chain`` block).
+        **({"supply_chain": result.supply_chain} if result.supply_chain else {}),
         "suppressed": result.suppressed_count,
         "counts": {
             "critical": sev_counts.get("critical", 0),
@@ -772,6 +851,9 @@ def main(argv: list[str] | None = None) -> int:
                          "(critical | high | medium). Repeat to combine an answer gate "
                          "with a severity gate.")
     sc.add_argument("--quiet", action="store_true", help="suppress the human summary")
+    sc.add_argument("--advisories", action="store_true",
+                    help="also look dependencies up in OSV and CISA KEV (sends package "
+                         "names and versions, never code; off by default)")
     # allow bare `agentavow <path>` as shorthand for `agentavow scan <path>`
     args, _ = p.parse_known_args(argv)
     if args.cmd != "scan":
@@ -779,7 +861,8 @@ def main(argv: list[str] | None = None) -> int:
         p.print_help(sys.stderr)
         return 2
 
-    result = scan_local(args.path, name=args.name)
+    result = scan_local(args.path, name=args.name,
+                        advisories=getattr(args, "advisories", False))
     if result.error:
         print(f"agentavow: {result.error}", file=sys.stderr)
         return 2
