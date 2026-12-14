@@ -9810,6 +9810,7 @@
           "ids": {
             "description": "Up to 50 tool ids: 'owner/repo', 'npm/chalk', 'pypi/requests', or an MCP server's https URL.",
             "items": {
+              "maxLength": 512,
               "type": "string"
             },
             "maxItems": 50,
@@ -58836,6 +58837,7 @@
             "schema": {
               "description": "A tool id; repeat for up to 50.",
               "items": {
+                "maxLength": 512,
                 "type": "string"
               },
               "title": "Id",

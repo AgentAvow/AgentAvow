@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -59,8 +59,11 @@ Kind = Literal["github", "npm", "pypi", "crates", "huggingface", "docker", "mcp"
 Status = Literal["graded", "not_scanned", "invalid"]
 
 
+LookupId = Annotated[str, Field(max_length=LOOKUP_MAX_ID_LENGTH)]
+
+
 class LookupRequest(BaseModel):
-    ids: list[str] = Field(
+    ids: list[LookupId] = Field(
         ..., min_length=1, max_length=LOOKUP_MAX_IDS,
         description=f"Up to {LOOKUP_MAX_IDS} tool ids: 'owner/repo', 'npm/chalk', "
                     "'pypi/requests', or an MCP server's https URL.")
@@ -297,7 +300,7 @@ _LOOKUP_DOC = (
 @router.get("/lookup", response_model=LookupResponse,
             dependencies=[Depends(rate_limit_lookups)], description=_LOOKUP_DOC)
 async def lookup_get(
-    id: list[str] = Query(  # noqa: A002 — the public query name
+    id: list[LookupId] = Query(  # noqa: A002 — the public query name
         ..., description=f"A tool id; repeat for up to {LOOKUP_MAX_IDS}."),
     db: AsyncSession = Depends(get_db),
 ) -> JSONResponse:

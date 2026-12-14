@@ -10,10 +10,11 @@ import { H2_CLASS, PageHeader, SECTION_CLASS } from '../components/PageBits'
  * lookup and the promises. Self-contained on purpose: the site gets an overhaul later.
  * No brand or competitor names on this page.
  *
- * The mock listing draws sample pills in React (labelled as examples): web/public/answer.js
- * has no way to show an answer it did not get from the lookup, so a host page can never
- * dress up an answer of its own in our colours. The live widgets below load the real
- * script and show AgentAvow's own tools.
+ * The mock listing draws sample pills in React (labelled as examples). web/public/answer.js
+ * has no option to show an answer it did not get from the lookup. That doesn't stop a
+ * host from drawing a look-alike; what proves an answer is ours is the report it links to
+ * and the signed attestation, which anyone can check offline. The live widgets below
+ * load the real script and show AgentAvow's own tools.
  */
 
 const CONTACT = 'hello@agentavow.com'
@@ -162,6 +163,7 @@ export default function RebrandForDirectories() {
             <li>Two sizes: a pill (the default) or <code className="font-mono text-[13px]">data-size=&quot;card&quot;</code>. Add <code className="font-mono text-[13px]">data-theme=&quot;light&quot;</code> on a light page.</li>
             <li>No cookies, no storage, no tracking. Each widget draws in its own shadow root, so your styles and ours never mix.</li>
             <li>It never starts a scan. A tool we haven&apos;t checked shows &quot;Not checked yet&quot; and links to a page where anyone can run the check.</li>
+            <li>Using a Content-Security-Policy? Add <code className="font-mono text-[13px]">https://agentavow.com</code> to <code className="font-mono text-[13px]">script-src</code> and <code className="font-mono text-[13px]">connect-src</code>. Current browsers need no <code className="font-mono text-[13px]">style-src</code> change.</li>
           </ul>
         </div>
       </div>

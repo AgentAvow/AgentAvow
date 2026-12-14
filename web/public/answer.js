@@ -11,7 +11,9 @@
  * costs one call. It never starts a scan.
  *
  * It sets no cookies, uses no storage, adds no globals and no styles to your page:
- * each widget draws inside its own shadow root. The request carries no credentials.
+ * each widget draws inside its own shadow root. The request
+ * carries no credentials. Under a Content-Security-Policy, allow
+ * script-src https://agentavow.com and connect-src https://agentavow.com.
  *
  * Attributes on each element:
  *   data-agentavow-answer  required: "owner/repo", "npm/chalk", "pypi/requests",
@@ -19,8 +21,9 @@
  *   data-size              "pill" (default) | "card"
  *   data-theme             "dark" (default) | "light"
  *
- * Listings added later (a single-page app) are picked up on their own; dispatching
- * `agentavow:render` on document forces a pass.
+ * Listings added later, or an element whose data-agentavow-answer changes (a
+ * single-page app), are picked up on their own; dispatching `agentavow:render` on
+ * document forces a pass.
  */
 (function () {
   'use strict';
@@ -29,8 +32,14 @@
   var ORIGIN = (function () {
     try { return new URL(SCRIPT.src).origin; } catch (e) { return 'https://agentavow.com'; }
   })();
+  var ATTR = 'data-agentavow-answer';
+  var SEL = '[' + ATTR + ']';
+  var ENDPOINT = ORIGIN + '/api/v1/public/scan/lookup?';
+  // One request carries at most MAX_IDS ids and stays under MAX_URL characters, so a
+  // page of long MCP URLs never gets a 414.
   var MAX_IDS = 50;
-  var SEL = '[data-agentavow-answer]';
+  var MAX_URL = 6000;
+  var has = Object.prototype.hasOwnProperty;
 
   var PHRASE = {
     safe: { text: 'Safe to connect', dark: '#22C55E', light: '#15803D' },
@@ -69,12 +78,24 @@
     '.foot{display:flex;justify-content:space-between;font-size:11.5px;color:var(--m)}' +
     '.reason{font-size:12px;color:var(--m);line-height:1.4}';
 
+  // A constructable stylesheet is not subject to a style-src CSP, so the widget draws
+  // on hosts without 'unsafe-inline'. Older browsers get a <style> element instead.
+  var SHEET = (function () {
+    try {
+      var s = new CSSStyleSheet();
+      s.replaceSync(CSS);
+      return s;
+    } catch (e) { return null; }
+  })();
+
   function h(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
     if (text != null) n.textContent = text;
     return n;
   }
+
+  function idOf(n) { return (n.getAttribute(ATTR) || '').trim(); }
 
   function scoreText(v) { return typeof v === 'number' ? String(v) : '–'; }
 
@@ -97,10 +118,14 @@
     var card = host.getAttribute('data-size') === 'card';
     var root = host.shadowRoot || host.attachShadow({ mode: 'open' });
     while (root.firstChild) root.removeChild(root.firstChild);
-    var style = h('style', null, CSS);
-    root.appendChild(style);
+    if (SHEET && 'adoptedStyleSheets' in root) {
+      root.adoptedStyleSheets = [SHEET];
+    } else {
+      root.appendChild(h('style', null, CSS));
+    }
 
-    var graded = res && res.status === 'graded' && PHRASE[res.answer];
+    var graded = res && res.status === 'graded' && typeof res.answer === 'string' &&
+      has.call(PHRASE, res.answer);
     var p = graded ? PHRASE[res.answer] : null;
     var color = p ? (isLight ? p.light : p.dark) : theme.muted;
     var a = h('a', card ? 'card' : null);
@@ -153,19 +178,42 @@
     root.appendChild(a);
   }
 
+  function param(id) { return 'id=' + encodeURIComponent(id); }
+
+  // Split ids into requests by count and by URL length.
+  function chunks(ids) {
+    var out = [];
+    var cur = [];
+    var len = ENDPOINT.length;
+    ids.forEach(function (id) {
+      var add = param(id).length + 1;
+      if (cur.length && (cur.length >= MAX_IDS || len + add > MAX_URL)) {
+        out.push(cur);
+        cur = [];
+        len = ENDPOINT.length;
+      }
+      cur.push(id);
+      len += add;
+    });
+    if (cur.length) out.push(cur);
+    return out;
+  }
+
   function lookup(ids) {
-    var qs = ids.map(function (id) { return 'id=' + encodeURIComponent(id); }).join('&');
-    return fetch(ORIGIN + '/api/v1/public/scan/lookup?' + qs, { credentials: 'omit', mode: 'cors' })
+    return fetch(ENDPOINT + ids.map(param).join('&'), { credentials: 'omit', mode: 'cors' })
       .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
       .then(function (body) {
-        var out = {};
-        (body.results || []).forEach(function (x) { out[x.id] = x; });
+        var out = Object.create(null);
+        (body && Array.isArray(body.results) ? body.results : []).forEach(function (x) {
+          if (x && typeof x.id === 'string') out[x.id] = x;
+        });
         return out;
       });
   }
 
-  // Elements already looked up (or being looked up), so a re-render never asks twice.
-  var seen = typeof WeakSet === 'function' ? new WeakSet() : null;
+  // The id each element was last drawn (or is being looked up) for. An element whose
+  // id changes is drawn again; one already showing its id is left alone.
+  var drawn = typeof WeakMap === 'function' ? new WeakMap() : null;
 
   function render(scope) {
     var nodes = (scope || document).querySelectorAll(SEL);
@@ -173,29 +221,32 @@
     var ids = [];
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
-      var id = (n.getAttribute('data-agentavow-answer') || '').trim();
-      if (!id || n.shadowRoot || (seen && seen.has(n))) continue;
-      if (seen) seen.add(n);
+      var id = idOf(n);
+      if (!id) continue;
+      if (drawn ? drawn.get(n) === id : n.shadowRoot) continue;
+      if (drawn) drawn.set(n, id);
       pending.push(n);
       if (ids.indexOf(id) < 0) ids.push(id);
     }
-    for (var s = 0; s < ids.length; s += MAX_IDS) {
-      (function (chunk) {
-        lookup(chunk).then(function (byId) {
-          pending.forEach(function (n) {
-            var id = (n.getAttribute('data-agentavow-answer') || '').trim();
-            if (chunk.indexOf(id) >= 0) draw(n, byId[id]);
-          });
-        }).catch(function () {
-          // Leave the element empty (the listing still works); a later render retries.
-          pending.forEach(function (n) { if (seen) seen.delete(n); });
+    chunks(ids).forEach(function (chunk) {
+      var mine = pending.filter(function (n) { return chunk.indexOf(idOf(n)) >= 0; });
+      lookup(chunk).then(function (byId) {
+        mine.forEach(function (n) {
+          var id = idOf(n);
+          // Skip an element whose id changed while this request was out; the newer
+          // lookup draws it.
+          if (drawn && drawn.get(n) !== id) return;
+          if (chunk.indexOf(id) >= 0) draw(n, byId[id]);
         });
-      })(ids.slice(s, s + MAX_IDS));
-    }
+      }).catch(function () {
+        // Leave the element as it is (the listing still works); a later pass retries.
+        mine.forEach(function (n) { if (drawn && drawn.get(n) === idOf(n)) drawn.delete(n); });
+      });
+    });
   }
 
-  // Listings added later (a single-page app, infinite scroll) are picked up on their
-  // own; `agentavow:render` on document forces a pass.
+  // Listings added later (a single-page app, infinite scroll) and changed ids are
+  // picked up on their own; `agentavow:render` on document forces a pass.
   var timer = null;
   function soon() {
     if (timer) return;
@@ -204,7 +255,9 @@
   function start() {
     render();
     if (typeof MutationObserver === 'function') {
-      new MutationObserver(soon).observe(document.documentElement, { childList: true, subtree: true });
+      new MutationObserver(soon).observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, attributeFilter: [ATTR],
+      });
     }
   }
 

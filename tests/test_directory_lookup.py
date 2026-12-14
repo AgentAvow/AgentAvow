@@ -143,6 +143,14 @@ async def test_bad_get_queries_are_refused(client, rows):
 
 
 @pytest.mark.asyncio
+async def test_an_overlong_id_is_refused(client, rows):
+    long_id = "https://mcp.example.com/" + "a" * dl.LOOKUP_MAX_ID_LENGTH
+    assert (await client.post(URL, json={"ids": [long_id]})).status_code == 422
+    assert (await client.get(URL, params={"id": long_id})).status_code == 422
+    rows.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_rate_limited_per_ip(client, rows, monkeypatch):
     from src.config import settings
 
