@@ -373,6 +373,11 @@ class Settings(BaseSettings):
     # behavioral_backfill_retry_days. Needs scanner_behavioral_enabled; does nothing
     # otherwise. The on-change trigger (re-run when a tool's version / tool digest
     # moves) is NOT gated by these — it rides the catalog and watch re-scan loops.
+    # Vulnerability watch lane 1 (#689): poll OSV for new advisories, match them to
+    # stored answers, list re-scans for approval. Off until the owner turns it on.
+    vuln_watch_enabled: bool = False
+    vuln_watch_interval_seconds: int = 600
+    vuln_watch_max_pending: int = 50
     behavioral_backfill_enabled: bool = True
     behavioral_backfill_interval_minutes: int = 10
     behavioral_backfill_batch: int = 6

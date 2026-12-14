@@ -2395,6 +2395,9 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
             behavioral_backfill_loop(),
             name="behavioral-backfill",
         )
+    # Vulnerability watch lane 1 (#689). Gated inside the loop on vuln_watch_enabled.
+    from src.jobs.vuln_watch import vuln_watch_loop
+    asyncio.create_task(vuln_watch_loop(), name="vuln-watch")
     # Weekly behavioral eval (sandbox fixtures + known-good corpus; alerts on regression)
     if getattr(_sched_settings, "behavioral_eval_enabled", True):
         asyncio.create_task(
