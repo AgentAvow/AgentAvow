@@ -250,6 +250,24 @@ function GitHubAppConnection() {
   }, [params, connect, setParams])
 
   const [installing, setInstalling] = useState(false)
+  // After GitHub, the callback may ask for one more step: Connect (the app is
+  // installed but GitHub didn't say who installed it) or Install (nothing of
+  // yours to connect yet).
+  const [nextStep] = useState<{ text: string; action: 'connect' | 'install' } | null>(() => {
+    if (params.get('gh_connect')) return null
+    const setup = params.get('gh_setup')
+    if (setup === 'installed') return { text: 'The app is installed. Select Connect to finish.', action: 'connect' }
+    if (setup === 'install_needed') {
+      const org = params.get('gh_org')
+      return {
+        text: org
+          ? `Only an admin of ${org} on GitHub can connect it. To connect your own repos, install the app on your GitHub account.`
+          : 'Install the app on your GitHub account to connect your repos.',
+        action: 'install',
+      }
+    }
+    return null
+  })
   // The callback sends ?gh_setup=error (with a gh_reason) when the connect didn't finish.
   const [installErr, setInstallErr] = useState<string | null>(() => {
     if (params.get('gh_setup') === 'request') return 'Your request went to the account owner. Once they approve the install in GitHub, connect again here.'
@@ -263,7 +281,7 @@ function GitHubAppConnection() {
   })
   useEffect(() => {
     const setup = params.get('gh_setup')
-    if ((setup === 'error' || setup === 'request') && !params.get('gh_connect')) {
+    if (setup && ['error', 'request', 'installed', 'install_needed'].includes(setup) && !params.get('gh_connect')) {
       params.delete('gh_setup'); params.delete('gh_reason'); params.delete('gh_org')
       setParams(params, { replace: true })
     }
@@ -272,16 +290,21 @@ function GitHubAppConnection() {
     ? ((connect.error as { response?: { data?: { detail?: string } } })?.response?.data?.detail
       || "Couldn't link the installation. Reconnect through GitHub.")
     : null
-  const startInstall = async () => {
+  // Connect signs in through GitHub, which reports every installation you can
+  // connect, also when the app is already installed. Install opens GitHub's page
+  // for putting the app on an account.
+  const goToGitHub = async (action: 'connect' | 'install') => {
     setInstalling(true); setInstallErr(null)
     try {
-      const { url } = (await api.get<{ url: string }>('/account/github-app/install-url')).data
+      const path = action === 'connect' ? '/account/github-app/authorize-url' : '/account/github-app/install-url'
+      const { url } = (await api.get<{ url: string }>(path)).data
       window.location.href = url  // navigates away to GitHub
     } catch {
       setInstalling(false)
-      setInstallErr("Couldn't open the GitHub install page. Try again in a moment.")
+      setInstallErr("Couldn't open GitHub. Try again in a moment.")
     }
   }
+  const startInstall = () => goToGitHub('connect')
 
   const configured = data?.app_configured
   const installs = (data?.installations ?? []).filter((i) => !i.revoked)
@@ -319,6 +342,14 @@ function GitHubAppConnection() {
             </span>
           </div>
         ))
+      )}
+      {nextStep && (
+        <div className="glass rounded-xl p-4 flex items-center justify-between gap-3 flex-wrap">
+          <div className="min-w-0 text-[12.5px] text-text-muted">{nextStep.text}</div>
+          <button onClick={() => goToGitHub(nextStep.action)} disabled={installing} className="shrink-0 text-[13px] font-semibold px-4 py-2 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">
+            {installing ? 'Opening…' : nextStep.action === 'connect' ? 'Connect' : 'Install on GitHub'}
+          </button>
+        </div>
       )}
       {installErr && <div className="text-[12.5px] text-danger">{installErr}</div>}
       {connectErr && <div className="text-[12.5px] text-danger">{connectErr}</div>}

@@ -1,9 +1,11 @@
-"""Linking a GitHub App installation (src/api/github_app_router.py) needs GitHub's
-user authorization during installation: the setup callback checks the OAuth state,
-exchanges the code for a user token, and accepts the installation only when
-GET /user/installations lists it. /connect then takes the opaque single-use state
-the callback handed to My Tools, for the account that started the install only.
-No network: GitHub is an httpx.MockTransport, Redis a dict."""
+"""Linking GitHub App installations (src/api/github_app_router.py) goes through
+GitHub's OAuth sign-in: /authorize-url hands out a state bound to the signed-in
+account, GitHub sends it back to the setup callback with a code, and the callback
+exchanges the code, lists GET /user/installations and keeps only installations on
+the user's own account or on an org they are an active admin of. /connect then
+takes the opaque single-use state the callback handed to My Tools, for the account
+that started only. A callback without a valid state (GitHub's install or configure
+return) links nothing. No network: GitHub is an httpx.MockTransport, Redis a dict."""
 from __future__ import annotations
 
 import logging
@@ -15,7 +17,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 import src.api.github_app_router as gh
 from src.api.auth_service import create_access_token
@@ -54,10 +56,13 @@ class FakeGitHub:
         # Installations the user can see: id -> account. Default: an org install.
         self.installations: dict[str, dict] = {
             INSTALL_ID: {"login": "acme", "type": "Organization", "id": 9001}}
+        # Extra fields per installation id (e.g. app_id).
+        self.extra: dict[str, dict] = {}
         self.user = {"id": 4242, "login": "alice"}
         # org -> (state, role) of the user's membership; missing org -> 404.
         self.memberships: dict[str, tuple[str, str]] = {"acme": ("active", "admin")}
         self.exchange: dict | None = None  # override the code-exchange body
+        self.installations_status = 200
         self.calls: list[httpx.Request] = []
 
     def paths(self) -> list[str]:
@@ -78,7 +83,10 @@ class FakeGitHub:
             return httpx.Response(204)
         assert req.headers["Authorization"] == f"Bearer {USER_TOKEN}"
         if path == "/user/installations":
-            items = [{"id": int(i), "account": a} for i, a in self.installations.items()]
+            if self.installations_status != 200:
+                return httpx.Response(self.installations_status, json={})
+            items = [{"id": int(i), "account": a, **self.extra.get(i, {})}
+                     for i, a in self.installations.items()]
             per_page = int(req.url.params["per_page"])
             page = int(req.url.params["page"])
             chunk = items[(page - 1) * per_page: page * per_page]
@@ -101,6 +109,8 @@ def env(monkeypatch):
     monkeypatch.setattr(settings, "github_app_slug", "agentavow-test")
     monkeypatch.setattr(settings, "github_app_client_id", CLIENT_ID)
     monkeypatch.setattr(settings, "github_app_client_secret", CLIENT_SECRET)
+    monkeypatch.setattr(settings, "github_app_id", None)
+    monkeypatch.setattr(settings, "base_url", "https://agentavow.test")
     import src.redis_client
 
     redis = FakeRedis()
@@ -140,6 +150,14 @@ def _query(url: str) -> dict:
     return {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
 
 
+async def _authorize_state(client, who: Entity) -> str:
+    r = await client.get(f"{BASE}/authorize-url", headers=_auth(who))
+    assert r.status_code == 200, r.text
+    url = r.json()["url"]
+    assert url.startswith("https://github.com/login/oauth/authorize?")
+    return _query(url)["state"]
+
+
 async def _install_state(client, who: Entity) -> str:
     r = await client.get(f"{BASE}/install-url", headers=_auth(who))
     assert r.status_code == 200, r.text
@@ -158,17 +176,54 @@ async def _callback(client, **params) -> dict:
     return _query(loc)
 
 
-async def _connect_state(client, who: Entity, installation_id: str = INSTALL_ID) -> str:
-    state = await _install_state(client, who)
-    q = await _callback(client, installation_id=installation_id, setup_action="install",
-                        code=CODE, state=state)
-    assert q.get("gh_setup") == "install" and "gh_connect" in q, q
+async def _setup_for(client, who) -> dict:
+    state = await _authorize_state(client, who)
+    return await _callback(client, code=CODE, state=state)
+
+
+async def _connect_state(client, who: Entity) -> str:
+    q = await _setup_for(client, who)
+    assert q.get("gh_setup") == "connect" and "gh_connect" in q, q
     return q["gh_connect"]
+
+
+async def _connect(client, who: Entity) -> httpx.Response:
+    st = await _connect_state(client, who)
+    return await client.post(f"{BASE}/connect", headers=_auth(who), json={"state": st})
 
 
 async def _rows(db, who: Entity) -> list[GitHubAppInstallation]:
     return list((await db.execute(select(GitHubAppInstallation).where(
         GitHubAppInstallation.entity_id == who.id))).scalars().all())
+
+
+# --- /authorize-url ---------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_authorize_url_carries_a_state_bound_to_the_account(client, db, env):
+    me = await _person(db)
+    r = await client.get(f"{BASE}/authorize-url", headers=_auth(me))
+    assert r.status_code == 200, r.text
+    q = _query(r.json()["url"])
+    assert q["client_id"] == CLIENT_ID
+    assert q["redirect_uri"] == "https://agentavow.test/api/v1/account/github-app/setup"
+    assert gh._STATE_RE.match(q["state"])
+    assert CLIENT_SECRET not in r.text
+    (stored,) = env.redis.data.values()
+    assert str(me.id) in stored and '"flow": "authorize"' in stored
+    assert set(env.redis.ttls.values()) == {gh.STATE_TTL_SECONDS}
+    assert env.calls == []
+
+
+@pytest.mark.asyncio
+async def test_authorize_url_needs_sign_in_and_the_app_credentials(client, db, env,
+                                                                   monkeypatch):
+    assert (await client.get(f"{BASE}/authorize-url")).status_code in (401, 403)
+    me = await _person(db)
+    monkeypatch.setattr(settings, "github_app_client_secret", None)
+    assert (await client.get(f"{BASE}/authorize-url", headers=_auth(me))).status_code == 503
+    assert (await client.get(f"{BASE}/install-url", headers=_auth(me))).status_code == 503
 
 
 # --- /connect refuses anything unproven -----------------------------------------------
@@ -191,10 +246,9 @@ async def test_connect_refuses_a_raw_installation_id(client, db, env):
 @pytest.mark.asyncio
 async def test_connect_accepts_a_proven_state_for_its_account(client, db, env):
     me = await _person(db)
-    st = await _connect_state(client, me)
-    r = await client.post(f"{BASE}/connect", headers=_auth(me), json={"state": st})
+    r = await _connect(client, me)
     assert r.status_code == 201, r.text
-    body = r.json()
+    (body,) = r.json()["installations"]
     assert body["installation_id"] == INSTALL_ID
     assert body["account_login"] == "acme" and body["account_type"] == "Organization"
     (row,) = await _rows(db, me)
@@ -204,12 +258,13 @@ async def test_connect_accepts_a_proven_state_for_its_account(client, db, env):
 
 
 @pytest.mark.asyncio
-async def test_connect_state_works_for_the_starting_account_only(client, db, env):
+async def test_a_state_for_another_account_is_refused(client, db, env):
     me, other = await _person(db), await _person(db)
     st = await _connect_state(client, me)
     r = await client.post(f"{BASE}/connect", headers=_auth(other), json={"state": st})
     assert r.status_code == 403
     assert await _rows(db, other) == []
+    assert await _rows(db, me) == []
 
 
 @pytest.mark.asyncio
@@ -234,31 +289,88 @@ async def test_connect_state_expires(client, db, env, monkeypatch):
     assert await _rows(db, me) == []
 
 
-# --- the setup callback ---------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_revoked_row_comes_back_only_through_a_proven_connect(client, db, env):
+    me = await _person(db)
+    db.add(GitHubAppInstallation(entity_id=me.id, installation_id=INSTALL_ID,
+                                 account_login="acme", account_type="Organization",
+                                 revoked_at=func.now()))
+    await db.flush()
+    r = await client.post(f"{BASE}/connect", headers=_auth(me),
+                          json={"installation_id": INSTALL_ID})
+    assert r.status_code == 403
+    (row,) = await _rows(db, me)
+    assert row.revoked_at is not None
+    assert (await _connect(client, me)).status_code == 201
+    (row,) = await _rows(db, me)
+    await db.refresh(row)
+    assert row.revoked_at is None
+
+
+# --- the callback with a valid state ---------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_callback_refuses_an_installation_the_user_cannot_access(client, db, env):
+async def test_only_qualifying_installations_are_linked(client, db, env):
+    me = await _person(db)
+    env.installations = {
+        "1001": {"login": "alice", "type": "User", "id": 4242},      # own account
+        "1002": {"login": "acme", "type": "Organization", "id": 9001},  # org admin
+        "1003": {"login": "beta", "type": "Organization", "id": 9002},  # plain member
+        "1004": {"login": "bob", "type": "User", "id": 7777},        # someone else
+        "1005": {"login": "pend", "type": "Organization", "id": 9003},  # pending admin
+    }
+    env.memberships = {"acme": ("active", "admin"), "beta": ("active", "member"),
+                       "pend": ("pending", "admin")}
+    r = await _connect(client, me)
+    assert r.status_code == 201, r.text
+    got = {i["installation_id"]: i["account_type"] for i in r.json()["installations"]}
+    assert got == {"1001": "User", "1002": "Organization"}
+    assert sorted(row.installation_id for row in await _rows(db, me)) == ["1001", "1002"]
+    # The own account needs no membership call; each org does.
+    assert "GET api.github.com/user/memberships/orgs/alice" not in env.paths()
+    assert "GET api.github.com/user/memberships/orgs/beta" in env.paths()
+
+
+@pytest.mark.asyncio
+async def test_installation_id_and_setup_action_in_the_url_are_not_proof(client, db, env):
+    me = await _person(db)
+    env.installations = {"1001": {"login": "alice", "type": "User", "id": 4242}}
+    state = await _authorize_state(client, me)
+    q = await _callback(client, code=CODE, state=state, installation_id="999999",
+                        setup_action="update")
+    st = q["gh_connect"]
+    r = await client.post(f"{BASE}/connect", headers=_auth(me), json={"state": st})
+    assert [i["installation_id"] for i in r.json()["installations"]] == ["1001"]
+
+
+@pytest.mark.asyncio
+async def test_an_install_state_coming_back_works_the_same_way(client, db, env):
     me = await _person(db)
     state = await _install_state(client, me)
-    q = await _callback(client, installation_id="999999", setup_action="install",
+    q = await _callback(client, installation_id=INSTALL_ID, setup_action="install",
                         code=CODE, state=state)
-    assert q == {"gh_setup": "error", "gh_reason": "no_access"}
-    assert env.redis.data == {}  # nothing left to connect with
-
-
-async def _setup_for(client, who, installation_id=INSTALL_ID) -> dict:
-    state = await _install_state(client, who)
-    return await _callback(client, installation_id=installation_id,
-                           setup_action="install", code=CODE, state=state)
+    assert q["gh_setup"] == "connect" and "gh_connect" in q
 
 
 @pytest.mark.asyncio
-async def test_org_admin_is_accepted(client, db, env):
+async def test_a_user_install_matches_by_numeric_id_not_login(client, db, env):
     me = await _person(db)
+    # Same login (renamed account taken over), different id: refused.
+    env.installations = {INSTALL_ID: {"login": "alice", "type": "User", "id": 1}}
     q = await _setup_for(client, me)
-    assert "gh_connect" in q
-    assert "GET api.github.com/user/memberships/orgs/acme" in env.paths()
+    assert q == {"gh_setup": "install_needed"}
+    assert env.redis.data == {}
+
+
+@pytest.mark.asyncio
+async def test_no_qualifying_installation_asks_to_install(client, db, env):
+    me = await _person(db)
+    env.installations = {}
+    q = await _setup_for(client, me)
+    assert q == {"gh_setup": "install_needed"}
+    assert env.redis.data == {}
+    assert f"DELETE api.github.com/applications/{CLIENT_ID}/token" in env.paths()
 
 
 @pytest.mark.asyncio
@@ -270,31 +382,34 @@ async def test_org_member_who_is_not_an_active_admin_is_refused(client, db, env,
     else:
         env.memberships["acme"] = membership
     q = await _setup_for(client, me)
-    assert q == {"gh_setup": "error", "gh_reason": "not_org_admin", "gh_org": "acme"}
+    assert q == {"gh_setup": "install_needed", "gh_org": "acme"}
     assert env.redis.data == {}
     # The token is revoked whatever the outcome.
     assert f"DELETE api.github.com/applications/{CLIENT_ID}/token" in env.paths()
 
 
 @pytest.mark.asyncio
-async def test_own_user_install_is_accepted(client, db, env):
+async def test_another_apps_installation_is_ignored(client, db, env, monkeypatch):
     me = await _person(db)
-    env.installations = {INSTALL_ID: {"login": "Alice", "type": "User", "id": 4242}}
-    q = await _setup_for(client, me)
-    st = q["gh_connect"]
-    r = await client.post(f"{BASE}/connect", headers=_auth(me), json={"state": st})
-    assert r.status_code == 201, r.text
-    assert r.json()["account_type"] == "User"
-    assert not any("/memberships/" in p for p in env.paths())
+    monkeypatch.setattr(settings, "github_app_id", "77")
+    env.installations = {"1001": {"login": "alice", "type": "User", "id": 4242},
+                         "1002": {"login": "alice", "type": "User", "id": 4242}}
+    env.extra = {"1001": {"app_id": 77}, "1002": {"app_id": 88}}
+    r = await _connect(client, me)
+    assert [i["installation_id"] for i in r.json()["installations"]] == ["1001"]
 
 
 @pytest.mark.asyncio
-async def test_another_users_install_is_refused(client, db, env):
+async def test_installations_past_the_first_page_are_found(client, db, env):
     me = await _person(db)
-    env.installations = {INSTALL_ID: {"login": "bob", "type": "User", "id": 7777}}
-    q = await _setup_for(client, me)
-    assert q == {"gh_setup": "error", "gh_reason": "no_access"}
-    assert env.redis.data == {}
+    others = {str(100000 + n): {"login": f"org{n}", "type": "Organization", "id": n}
+              for n in range(150)}
+    env.installations = {**others,
+                         INSTALL_ID: {"login": "acme", "type": "Organization", "id": 9001}}
+    r = await _connect(client, me)
+    assert [i["installation_id"] for i in r.json()["installations"]] == [INSTALL_ID]
+    pages = [r.url.params["page"] for r in env.calls if r.url.path == "/user/installations"]
+    assert pages == ["1", "2"]
 
 
 @pytest.mark.asyncio
@@ -305,6 +420,17 @@ async def test_exchange_error_answer_is_a_clean_refusal(client, db, env):
     q = await _setup_for(client, me)
     assert q == {"gh_setup": "error", "gh_reason": "github"}
     assert env.paths() == ["POST github.com/login/oauth/access_token"]
+    assert env.redis.data == {}
+
+
+@pytest.mark.asyncio
+async def test_installations_list_error_is_a_clean_refusal(client, db, env):
+    me = await _person(db)
+    env.installations_status = 502
+    q = await _setup_for(client, me)
+    assert q == {"gh_setup": "error", "gh_reason": "github"}
+    assert f"DELETE api.github.com/applications/{CLIENT_ID}/token" in env.paths()
+    assert env.redis.data == {}
 
 
 @pytest.mark.asyncio
@@ -320,47 +446,53 @@ async def test_non_json_answers_are_a_clean_refusal(client, db, env, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_installation_found_past_the_first_page(client, db, env):
-    me = await _person(db)
-    others = {str(100000 + n): {"login": f"org{n}", "type": "Organization", "id": n}
-              for n in range(150)}
-    env.installations = {**others,
-                         INSTALL_ID: {"login": "acme", "type": "Organization", "id": 9001}}
-    q = await _setup_for(client, me)
-    assert "gh_connect" in q
-    pages = [r.url.params["page"] for r in env.calls if r.url.path == "/user/installations"]
-    assert pages == ["1", "2"]
-
-
-@pytest.mark.asyncio
-async def test_callback_needs_the_state_from_install_url(client, db, env):
-    me = await _person(db)
-    # No state, an unknown one, and a reused one: GitHub is never asked.
-    for params in ({}, {"state": "u" * 43}):
-        q = await _callback(client, installation_id=INSTALL_ID, code=CODE, **params)
-        assert q == {"gh_setup": "error", "gh_reason": "start_over"}
-    assert env.calls == []
-    state = await _install_state(client, me)
-    await _callback(client, installation_id=INSTALL_ID, code=CODE, state=state)
-    q = await _callback(client, installation_id=INSTALL_ID, code=CODE, state=state)
-    assert q == {"gh_setup": "error", "gh_reason": "start_over"}
-
-
-@pytest.mark.asyncio
 async def test_callback_without_a_code_asks_to_authorize(client, db, env):
     me = await _person(db)
-    state = await _install_state(client, me)
-    q = await _callback(client, installation_id=INSTALL_ID, state=state)
+    state = await _authorize_state(client, me)
+    q = await _callback(client, state=state, error="access_denied")
     assert q == {"gh_setup": "error", "gh_reason": "authorize"}
     assert env.calls == []
 
 
+# --- the callback without a valid state ------------------------------------------------
+
+
 @pytest.mark.asyncio
-async def test_install_url_needs_the_app_client_credentials(client, db, env, monkeypatch):
+async def test_callback_without_a_state_links_nothing(client, db, env):
     me = await _person(db)
-    monkeypatch.setattr(settings, "github_app_client_secret", None)
-    r = await client.get(f"{BASE}/install-url", headers=_auth(me))
-    assert r.status_code == 503
+    # GitHub's install/configure return: a code, maybe an installation id, no state.
+    for params in ({"code": CODE},
+                   {"code": CODE, "installation_id": INSTALL_ID, "setup_action": "update"},
+                   {"code": CODE, "installation_id": INSTALL_ID, "setup_action": "install",
+                    "state": "u" * 43},
+                   {"installation_id": INSTALL_ID, "setup_action": "install"}):
+        q = await _callback(client, **params)
+        assert q == {"gh_setup": "installed"}
+    # The stateless code was never exchanged.
+    assert env.calls == []
+    assert env.redis.data == {}
+    assert await _rows(db, me) == []
+
+
+@pytest.mark.asyncio
+async def test_a_used_state_counts_as_no_state(client, db, env):
+    me = await _person(db)
+    state = await _authorize_state(client, me)
+    assert "gh_connect" in await _callback(client, code=CODE, state=state)
+    calls = len(env.calls)
+    q = await _callback(client, code=CODE, state=state)
+    assert q == {"gh_setup": "installed"}
+    assert len(env.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_an_install_request_links_nothing(client, db, env):
+    me = await _person(db)
+    state = await _install_state(client, me)
+    q = await _callback(client, setup_action="request", state=state)
+    assert q == {"gh_setup": "request"}
+    assert env.redis.data == {}  # the state was used up
+    assert env.calls == []
 
 
 # --- after a proper connect -----------------------------------------------------------
@@ -369,9 +501,7 @@ async def test_install_url_needs_the_app_client_credentials(client, db, env, mon
 @pytest.mark.asyncio
 async def test_claim_repo_works_after_a_proper_connect(client, db, env, monkeypatch):
     me = await _person(db)
-    st = await _connect_state(client, me)
-    assert (await client.post(f"{BASE}/connect", headers=_auth(me),
-                              json={"state": st})).status_code == 201
+    assert (await _connect(client, me)).status_code == 201
     monkeypatch.setattr(gh, "_installation_repos", AsyncMock(
         return_value=[{"full_name": "acme/secret-sauce", "private": True}]))
     monkeypatch.setattr(gh, "_scan_one_repo_bg", AsyncMock(return_value=None))
