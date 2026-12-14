@@ -34,8 +34,11 @@ BANNED_CREDENTIAL = [
     r"~/", r"\.config\b", r"\.netrc", r"\.npmrc", r"\.pypirc", r"\bssh\b",
     r"environment variable", r"\benv\s+var", r"\$(?!ARGUMENTS\b)[A-Z_]{3,}", r"api[\s_-]?key",
     r"Authorization", r"bearer", r"\.env\b", r"\bsecrets?\b", r"AGENTAVOW_",
-    r"sign\s+in\s+(with|using)", r"log\s*in\s+with",
+    r"sign\s+in\s+(with|using)", r"log\s*in\s+with", r"credential", r"planted",
 ]
+CLOSING = ("This directory edition checks a server, package or repo when you ask, or when "
+           "you ask Claude to add one. Automatic checks before every install need the full "
+           "version from")
 
 
 def _build(out: Path, *extra: str) -> subprocess.CompletedProcess:
@@ -119,8 +122,14 @@ def test_user_messaging_points_to_the_full_version(edition):
     assert scan.splitlines()[-1].rstrip('"').endswith(FULL_VERSION_URL)
     skill = (edition / "skills" / "scan-before-connect" / "SKILL.md").read_text()
     assert FULL_VERSION_URL in skill and "first time you report a result in a session" in skill
+    for rel in ("commands/scan.md", "skills/scan-before-connect/SKILL.md", "README.md"):
+        flat = re.sub(r"\s+", " ", (edition / rel).read_text())
+        assert CLOSING in flat, rel
+    assert CLOSING.replace("version from", "version from agentavow.com") in desc
     for rel, text in _files(edition).items():
+        assert "—" not in text, f"{rel}: em dash"
         for url in re.findall(r"https?://agentavow\.com/[^\s\"'`)<>]*", text):
+            url = url.rstrip(".,;:")
             assert url in (FULL_VERSION_URL, DECLARED_MCP) or "/legal/" in url, f"{rel}: {url}"
 
 

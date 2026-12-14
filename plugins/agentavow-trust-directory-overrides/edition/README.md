@@ -18,12 +18,9 @@ offline. Scanning is free and needs no account.
   before adding it.
 
 It is plain Markdown and JSON: nothing runs on your machine. What leaves your machine
-is the server URL, package name or repo you ask about.
-
-## Automatic checks
-
-This directory edition checks a server, package or repo when you ask. Automatic checks
-before every install need the full version from https://agentavow.com/claude-code
+is the server URL, package name or repo you ask about. This directory edition checks a
+server, package or repo when you ask, or when you ask Claude to add one. Automatic checks
+before every install need the full version from https://agentavow.com/claude-code.
 
 ## Links
 
