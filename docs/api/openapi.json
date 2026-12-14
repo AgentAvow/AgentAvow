@@ -23132,7 +23132,7 @@
         ]
       },
       "post": {
-        "description": "Start a claim across any surface. Ownership proof is per-surface:\ngithub/openclaw → add the topic (or supply a read token for a private repo)\nnpm/pypi        → auto-granted if it links back to a repo you own, else add\n                  the keyword and re-verify\nmcp             → have the endpoint return the challenge, then re-verify.",
+        "description": "Start a claim across any surface. Ownership proof is per-surface:\ngithub/openclaw → add the topic (or, for a private repo, supply a token whose\n                  user has push or admin access to it)\nnpm/pypi        → auto-granted if it links back to a repo you own, else add\n                  the keyword and re-verify\nmcp             → have the endpoint return the challenge, then re-verify.",
         "operationId": "create_claim_api_v1_account_claims_post",
         "parameters": [
           {
@@ -23411,7 +23411,7 @@
     },
     "/api/v1/account/claims/{claim_id}/verify": {
       "post": {
-        "description": "Verify a claim via its surface's proof:\ngithub/openclaw → GitHub topic (or a read token for a private repo)\nnpm/pypi        → repo-link (provenance/declared) or the published keyword\nmcp             → the endpoint returns the challenge (header / serverInfo).",
+        "description": "Verify a claim via its surface's proof:\ngithub/openclaw → GitHub topic (or, for a private repo, a token with push or\n                  admin access to it)\nnpm/pypi        → repo-link (provenance/declared) or the published keyword\nmcp             → the endpoint returns the challenge (header / serverInfo).",
         "operationId": "verify_claim_api_v1_account_claims__claim_id__verify_post",
         "parameters": [
           {

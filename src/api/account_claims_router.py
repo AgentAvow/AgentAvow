@@ -29,11 +29,13 @@ router = APIRouter(prefix="/account", tags=["account"])
 _VALID = "abcdefghijklmnopqrstuvwxyz0123456789-._"
 
 
-async def _repo_accessible_with_token(owner: str, repo: str, token: str) -> bool:
-    """True if the supplied GitHub token can read the repo. For a PRIVATE repo
-    this is the ownership proof — our scanner token can't read a private repo's
-    topics, so the topic method can't verify private repos. The token is used
-    transiently here and never stored or logged."""
+async def _token_can_write_repo(owner: str, repo: str, token: str) -> bool:
+    """True only if the supplied GitHub token's user has admin or push permission on
+    the repo (the ``permissions`` object GitHub returns for the authenticated user;
+    org-owned repos work the same way). Reading is not enough: any token can read a
+    public repo. Missing or malformed permissions are refused. This is the ownership
+    proof for a PRIVATE repo, whose topics our scanner token can't read. The token is
+    used transiently here and never stored or logged."""
     try:
         import httpx
 
@@ -45,7 +47,13 @@ async def _repo_accessible_with_token(owner: str, repo: str, token: str) -> bool
                     "Authorization": f"Bearer {token}",
                 },
             )
-        return resp.status_code == 200
+        if resp.status_code != 200:
+            return False
+        body = resp.json()
+        perms = body.get("permissions") if isinstance(body, dict) else None
+        if not isinstance(perms, dict):
+            return False
+        return perms.get("admin") is True or perms.get("push") is True
     except Exception:
         return False
 
@@ -421,13 +429,14 @@ class ClaimRequest(BaseModel):
     surface: str = Field("github", max_length=16)
     owner: str = Field("", max_length=255)
     repo: str = Field(..., max_length=512)
-    # Optional: a read token proving access. When present + valid the claim is
+    # Optional: a token whose user has push or admin access to the repo. When valid the claim is
     # verified immediately (the path for PRIVATE github repos, which can't use a topic).
     token: str | None = Field(None, max_length=255)
 
 
 class VerifyRequest(BaseModel):
-    # Optional read token — supply it to verify a PRIVATE github repo (proves access).
+    # Optional token — supply it to verify a PRIVATE github repo. Its user must have
+    # push or admin access to the repo (read access proves nothing).
     # Omit it to verify via the surface's native proof (topic/keyword/mcp-challenge).
     token: str | None = Field(None, max_length=255)
 
@@ -584,7 +593,8 @@ async def create_claim(
     _: None = Depends(rate_limit_writes),
 ):
     """Start a claim across any surface. Ownership proof is per-surface:
-      github/openclaw → add the topic (or supply a read token for a private repo)
+      github/openclaw → add the topic (or, for a private repo, supply a token whose
+                        user has push or admin access to it)
       npm/pypi        → auto-granted if it links back to a repo you own, else add
                         the keyword and re-verify
       mcp             → have the endpoint return the challenge, then re-verify."""
@@ -630,7 +640,7 @@ async def create_claim(
         # Make a claimed GitHub repo discoverable (skills aren't in the catalog yet).
         if surface == "github":
             background.add_task(_scan_into_catalog, owner, repo)
-        verified = bool(token) and await _repo_accessible_with_token(owner, repo, token)
+        verified = bool(token) and await _token_can_write_repo(owner, repo, token)
         proof_method = "token" if verified else None
     # --- npm / PyPI: try to auto-grant by linking to a repo you own. ---
     elif surface in ("npm", "pypi", "crates"):
@@ -690,7 +700,8 @@ async def verify_claim(
     _: None = Depends(rate_limit_writes),
 ):
     """Verify a claim via its surface's proof:
-      github/openclaw → GitHub topic (or a read token for a private repo)
+      github/openclaw → GitHub topic (or, for a private repo, a token with push or
+                        admin access to it)
       npm/pypi        → repo-link (provenance/declared) or the published keyword
       mcp             → the endpoint returns the challenge (header / serverInfo)."""
     claim = await db.get(RepoClaim, claim_id)
@@ -750,11 +761,12 @@ async def verify_claim(
     # --- GitHub / OpenClaw skill: token path (private) then topic path.
     token = (body.token.strip() if body and body.token else "")
     if token:
-        if await _repo_accessible_with_token(claim.owner, claim.repo, token):
+        if await _token_can_write_repo(claim.owner, claim.repo, token):
             return await _mark_verified("token")
         return {
             "verified": False,
-            "detail": "That token can't read this repo — check it has read access to it.",
+            "detail": ("That token doesn't show write access to this repo. Use a token "
+                       "from an account with push or admin access to it."),
         }
 
     expected = f"agentavow-verify-{claim.verify_code}"
