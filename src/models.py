@@ -1478,6 +1478,54 @@ class AdSpend(Base):
     )
 
 
+class GscRun(Base):
+    """One Search Console report run (src/gsc_report.py): when it ran, whether it
+    inspected a sample, counts per sitemap, and the 28-day top queries and pages.
+    ``status`` is running | ok | failed."""
+
+    __tablename__ = "gsc_runs"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    started_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    status = Column(String(16), nullable=False, default="running", server_default="running")
+    trigger = Column(String(16), nullable=False, default="scheduled",
+                     server_default="scheduled")  # scheduled | manual
+    property = Column(String(200), nullable=False)
+    sampled = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    # Per sitemap ("tools", "pages"): {"listed": n, "inspected": n, "indexed": n,
+    # "errors": n}.
+    counts = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    # Search Analytics, last 28 days: [{key, clicks, impressions, ctr, position}].
+    top_queries = Column(JSONB, nullable=True)
+    top_pages = Column(JSONB, nullable=True)
+    error = Column(String(300), nullable=True)
+
+    __table_args__ = (Index("ix_gsc_runs_started", "started_at"),)
+
+
+class GscUrlResult(Base):
+    """What URL Inspection said about one sitemap URL in one run. ``verdict`` PASS
+    means the URL is on Google; ``error`` holds a short reason when the call failed."""
+
+    __tablename__ = "gsc_url_results"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id = Column(UUID(as_uuid=True), ForeignKey("gsc_runs.id", ondelete="CASCADE"),
+                    nullable=False)
+    url = Column(String(2048), nullable=False)
+    sitemap = Column(String(16), nullable=False)  # tools | pages
+    verdict = Column(String(32), nullable=True)
+    coverage_state = Column(String(200), nullable=True)
+    indexing_state = Column(String(64), nullable=True)
+    robots_txt_state = Column(String(64), nullable=True)
+    page_fetch_state = Column(String(64), nullable=True)
+    last_crawl_time = Column(DateTime(timezone=True), nullable=True)
+    error = Column(String(200), nullable=True)
+
+    __table_args__ = (Index("ix_gsc_url_results_run", "run_id", "sitemap"),)
+
+
 class AdPlatformConnection(Base):
     """An ad platform API connection made from the admin dashboard (today only
     ``reddit``): the app id and secret the admin pasted, the refresh token from the

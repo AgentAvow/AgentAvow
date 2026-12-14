@@ -662,6 +662,17 @@ class Settings(BaseSettings):
     # floor is a fixed $5; this may be lowered but never raised above the hard $200.
     reddit_ads_max_daily_budget_usd: int = 200
 
+    # Weekly Google Search Console report on /admin-dashboard (src/gsc_report.py): how
+    # many sitemap pages Google has indexed, why the rest aren't, top searches. Off
+    # unless GSC_SERVICE_ACCOUNT_JSON is set: a Google service account's JSON key, raw
+    # or base64 (prod: .env.secrets). The service account must be a user (Restricted is
+    # enough) on the Search Console property. Never logged.
+    gsc_service_account_json: str | None = None
+    gsc_property: str = "sc-domain:agentavow.com"
+    # Most URLs one run inspects (URL Inspection allows 2,000 a day per property). With
+    # more sitemap URLs than this, a run inspects a sample, the same one all week.
+    gsc_inspect_budget: int = 1500
+
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30
     email_retry_max_attempts: int = 3

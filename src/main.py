@@ -20,6 +20,7 @@ from src.api.activity_router import router as activity_router
 from src.api.ad_platform_router import router as ad_platform_router
 from src.api.ad_spend_router import router as ad_spend_router
 from src.api.admin_email_router import router as admin_email_router
+from src.api.admin_gsc_router import router as admin_gsc_router
 from src.api.admin_jobs_router import router as admin_jobs_router
 from src.api.admin_router import router as admin_router
 from src.api.agent_router import router as agent_router
@@ -719,6 +720,7 @@ install_problem_handlers(app)
 app.include_router(account_router, prefix=settings.api_v1_prefix)
 app.include_router(account_settings_router, prefix=settings.api_v1_prefix)
 app.include_router(admin_email_router, prefix=settings.api_v1_prefix)
+app.include_router(admin_gsc_router, prefix=settings.api_v1_prefix)
 app.include_router(digest_router, prefix=settings.api_v1_prefix)
 app.include_router(digest_admin_router, prefix=settings.api_v1_prefix)
 app.include_router(resend_webhook_router, prefix=settings.api_v1_prefix)
