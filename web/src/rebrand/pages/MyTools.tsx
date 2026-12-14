@@ -50,6 +50,8 @@ interface Claim extends RowArt {
   proof?: ClaimProof; proof_method?: string | null
   private?: boolean; scanned?: boolean; published?: boolean; grade?: string | null; score?: number | null
 }
+/** An installation GitHub confirmed you control, offered on the connect checklist. */
+interface ConnectOption { installation_id: string; account_login: string | null; account_type: string | null; connected: boolean; checked: boolean }
 interface Installation { id: string; installation_id: string; account_login: string | null; revoked: boolean; repos?: { full_name: string; private: boolean }[] }
 
 /** Parse a free-form coordinate the way the Check page does →
@@ -229,25 +231,39 @@ function GitHubAppConnection() {
   const qc = useQueryClient()
   const [params, setParams] = useSearchParams()
   const { data, isLoading } = useAppStatus()
+  // The server's GitHub callback redirects back with ?gh_connect=<state>, the
+  // opaque single-use value recording the accounts GitHub confirmed you control.
+  // List them so you pick which to connect; nothing is linked until you do.
+  const [pickState] = useState(() => params.get('gh_connect'))
+  const [picked, setPicked] = useState<Record<string, boolean>>({})
+  const options = useQuery({
+    queryKey: ['github-app-connect-options', pickState],
+    enabled: !!pickState,
+    retry: false,
+    staleTime: Infinity,
+    queryFn: async () => {
+      const res = (await api.post<{ installations: ConnectOption[] }>('/account/github-app/connect-options', { state: pickState })).data
+      setPicked(Object.fromEntries(res.installations.map((i) => [i.installation_id, i.checked])))
+      return res
+    },
+  })
   const connect = useMutation({
-    // `state` is the opaque, single-use value the server's GitHub callback passed
-    // back after GitHub confirmed you can access the installation.
-    mutationFn: async (state: string) => (await api.post('/account/github-app/connect', { state })).data,
+    mutationFn: async (ids: string[]) => (await api.post('/account/github-app/connect', { state: pickState, installation_ids: ids })).data,
     onSuccess: () => qc.refetchQueries({ queryKey: APP_KEY }),
   })
   const disconnect = useMutation({
     mutationFn: async (pk: string) => api.delete(`/account/github-app/${pk}`),
     onSuccess: () => { qc.refetchQueries({ queryKey: APP_KEY }); qc.refetchQueries({ queryKey: CLAIMS_KEY }) },
   })
-  // The server's GitHub callback redirects back with ?gh_connect=<state> — link it.
+  // Keep the state out of the address bar and history once it's read.
   useEffect(() => {
-    const st = params.get('gh_connect')
-    if (st && !connect.isPending && !connect.isSuccess) {
-      connect.mutate(st)
+    if (params.get('gh_connect')) {
       params.delete('gh_connect'); params.delete('gh_setup')
       setParams(params, { replace: true })
     }
-  }, [params, connect, setParams])
+  }, [params, setParams])
+  const pickedIds = Object.keys(picked).filter((id) => picked[id])
+  const showPicker = !!pickState && !!options.data && !connect.isSuccess
 
   const [installing, setInstalling] = useState(false)
   // After GitHub, the callback may ask for one more step: Connect (the app is
@@ -286,8 +302,8 @@ function GitHubAppConnection() {
       setParams(params, { replace: true })
     }
   }, [params, setParams])
-  const connectErr = connect.isError
-    ? ((connect.error as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+  const connectErr = connect.isError || options.isError
+    ? (((connect.error ?? options.error) as { response?: { data?: { detail?: string } } })?.response?.data?.detail
       || "Couldn't link the installation. Reconnect through GitHub.")
     : null
   // Connect signs in through GitHub, which reports every installation you can
@@ -317,7 +333,24 @@ function GitHubAppConnection() {
   }
   return (
     <div className="flex flex-col gap-2">
-      {connect.isPending && <div className="text-[12.5px] text-text-muted">Linking your installation…</div>}
+      {options.isLoading && <div className="text-[12.5px] text-text-muted">Checking with GitHub…</div>}
+      {showPicker && (
+        <div className="glass rounded-xl p-4 flex flex-col gap-2.5">
+          <div className="text-[13.5px] font-semibold">Connect these GitHub accounts</div>
+          {options.data!.installations.map((i) => (
+            <label key={i.installation_id} className="flex items-center gap-2 text-[13px] cursor-pointer">
+              <input type="checkbox" checked={!!picked[i.installation_id]}
+                onChange={(e) => setPicked((p) => ({ ...p, [i.installation_id]: e.target.checked }))} />
+              <span className="font-mono">@{i.account_login || i.installation_id}</span>
+              <span className="text-text-muted text-[12px]">{i.account_type === 'Organization' ? 'organization' : 'your account'}{i.connected ? ' · connected' : ''}</span>
+            </label>
+          ))}
+          <button onClick={() => connect.mutate(pickedIds)} disabled={connect.isPending || pickedIds.length === 0}
+            className="self-start text-[13px] font-semibold px-4 py-2 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">
+            {connect.isPending ? 'Connecting…' : 'Connect'}
+          </button>
+        </div>
+      )}
       {installs.length === 0 ? (
         <div className="glass rounded-xl p-4 flex items-center justify-between gap-3 flex-wrap">
           <div className="min-w-0">

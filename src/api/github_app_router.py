@@ -19,13 +19,20 @@ Flow:
      Without a valid ``state`` (a fresh install or a configure coming back from
      GitHub) nothing is linked: a stateless ``code`` is never proof of who started
      it. 302 to My Tools with ?gh_setup=installed, whose Connect button runs step 1.
-  3. POST /account/github-app/connect       -> {"state": <opaque>}: links every proven
-     installation to the signed-in owner (who must be the one who started step 1)
+  3. POST /account/github-app/connect-options -> {"state": <opaque>}: the proven
+     installations, which My Tools shows as a checklist (doesn't use up the state)
+     POST /account/github-app/connect       -> {"state": <opaque>, "installation_ids":
+     [...]}: links the picked installations, each of which must be in the proven
+     set, to the signed-in owner (who must be the one who started step 1)
   4. GET  /account/github-app/status        -> connected installations + their repos
   5. DELETE /account/github-app/{id}        -> disconnect (mark revoked)
 
 All states are 32 random bytes, single use (GETDEL on the security Redis, which
-never evicts), valid 10 minutes, and stored only as a hash in the key. The user
+never evicts), valid 10 minutes, and stored only as a hash in the key. A start
+state is also bound to the browser that asked for it by an HttpOnly, SameSite=Lax
+cookie holding a nonce whose hash is stored with the state; a state that comes
+back without that cookie counts as no state. Bodies read from GitHub during a
+connect are capped at MAX_GH_BODY_BYTES. The user
 token is used for those GitHub calls and then revoked; it is never stored,
 logged or put in a URL, and neither is the ``code``. A raw installation id on
 /connect is refused with 403.
@@ -39,10 +46,11 @@ import re
 import secrets
 import time
 import uuid
+from typing import Annotated
 from urllib.parse import quote, urlencode
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Query, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -69,6 +77,13 @@ _GH_API = "https://api.github.com"
 _GH_TOKEN_URL = "https://github.com/login/oauth/access_token"
 _GH_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 CALLBACK_PATH = "/api/v1/account/github-app/setup"
+# The start state is also bound to the browser that asked for it: a random nonce in
+# an HttpOnly cookie, whose hash is stored with the state. A state that comes back
+# without the matching cookie is treated as no state at all.
+BROWSER_COOKIE = "ag_gh_app_start"
+_COOKIE_PATH = "/api/v1/account/github-app"
+# Bodies read from GitHub during a connect are capped; a larger one is a refusal.
+MAX_GH_BODY_BYTES = 1_000_000
 _TIMEOUT = 10.0
 RECONNECT_DETAIL = (
     "Reconnect through GitHub: start from My Tools so GitHub can confirm you can "
@@ -108,12 +123,23 @@ async def _put_state(prefix: str, state: str, data: dict) -> None:
 async def _take_state(prefix: str, state: str | None) -> dict | None:
     """The record stored under ``state``, consuming it (single use). None when the
     state is malformed, unknown, already used, expired, or Redis can't be read."""
+    return await _read_state(prefix, state, consume=True)
+
+
+async def _peek_state(prefix: str, state: str | None) -> dict | None:
+    """Like _take_state, but leaves the record in place."""
+    return await _read_state(prefix, state, consume=False)
+
+
+async def _read_state(prefix: str, state: str | None, *, consume: bool) -> dict | None:
     if not state or not _STATE_RE.match(state):
         return None
     from src.redis_client import get_security_redis
 
     try:
-        raw = await get_security_redis().getdel(_state_key(prefix, state))
+        r = get_security_redis()
+        key = _state_key(prefix, state)
+        raw = await (r.getdel(key) if consume else r.get(key))
     except Exception:
         logger.warning("GitHub App connect: could not read a state from Redis.")
         return None
@@ -141,8 +167,8 @@ def _gh_headers(token: str) -> dict:
 async def _exchange_code(client: httpx.AsyncClient, code: str) -> str | None:
     """Trade the install-time OAuth ``code`` for a user-to-server token. None on any
     failure. Only the status code is ever logged."""
-    resp = await client.post(
-        _GH_TOKEN_URL,
+    status, data = await _gh_call(
+        client, "POST", _GH_TOKEN_URL,
         data={
             "client_id": settings.github_app_client_id,
             "client_secret": settings.github_app_client_secret,
@@ -150,11 +176,10 @@ async def _exchange_code(client: httpx.AsyncClient, code: str) -> str | None:
         },
         headers={"Accept": "application/json"},
     )
-    if resp.status_code != 200:
-        logger.warning("GitHub App connect: code exchange answered %s", resp.status_code)
+    if status != 200:
+        logger.warning("GitHub App connect: code exchange answered %s", status)
         return None
-    data = _json(resp)
-    token = data.get("access_token") if isinstance(data, dict) else None
+    token =data.get("access_token") if isinstance(data, dict) else None
     if not token or not isinstance(token, str):
         logger.warning("GitHub App connect: code exchange returned no token")
         return None
@@ -178,17 +203,15 @@ async def _user_installations(client: httpx.AsyncClient, token: str) -> list[dic
     ConnectRefusedError("github") when GitHub doesn't answer as expected."""
     found: list[dict] = []
     for page in range(1, _MAX_INSTALLATION_PAGES + 1):
-        resp = await client.get(
-            f"{_GH_API}/user/installations",
+        status, data = await _gh_call(
+            client, "GET", f"{_GH_API}/user/installations",
             params={"per_page": 100, "page": page},
             headers=_gh_headers(token),
         )
-        if resp.status_code != 200:
-            logger.warning("GitHub App connect: /user/installations answered %s",
-                           resp.status_code)
+        if status != 200:
+            logger.warning("GitHub App connect: /user/installations answered %s", status)
             raise ConnectRefusedError("github")
-        data = _json(resp)
-        items = data.get("installations") if isinstance(data, dict) else None
+        items =data.get("installations") if isinstance(data, dict) else None
         if not isinstance(items, list):
             raise ConnectRefusedError("github")
         found.extend(i for i in items
@@ -199,28 +222,42 @@ async def _user_installations(client: httpx.AsyncClient, token: str) -> list[dic
     return found
 
 
-def _json(resp: httpx.Response):
-    """The response body as JSON, or None when it isn't JSON."""
+async def _gh_call(client: httpx.AsyncClient, method: str, url: str, **kwargs):
+    """(status, JSON body or None) for one GitHub call, reading at most
+    MAX_GH_BODY_BYTES of the body. A larger body raises ConnectRefusedError."""
+    async with client.stream(method, url, **kwargs) as resp:
+        declared = resp.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_GH_BODY_BYTES:
+            logger.warning("GitHub App connect: GitHub answer too large")
+            raise ConnectRefusedError("github")
+        body = bytearray()
+        async for chunk in resp.aiter_bytes():
+            body.extend(chunk)
+            if len(body) > MAX_GH_BODY_BYTES:
+                logger.warning("GitHub App connect: GitHub answer too large")
+                raise ConnectRefusedError("github")
+        status = resp.status_code
     try:
-        return resp.json()
+        return status, json.loads(bytes(body))
     except ValueError:
-        return None
+        return status, None
 
 
 async def _github_user(client: httpx.AsyncClient, token: str) -> dict:
-    resp = await client.get(f"{_GH_API}/user", headers=_gh_headers(token))
-    data = _json(resp) if resp.status_code == 200 else None
-    if not isinstance(data, dict):
+    status, data = await _gh_call(client, "GET", f"{_GH_API}/user",
+                                  headers=_gh_headers(token))
+    if status != 200 or not isinstance(data, dict):
         return {}
     return {"id": data.get("id"), "login": data.get("login")}
 
 
 async def _is_active_org_admin(client: httpx.AsyncClient, token: str, org: str) -> bool:
-    """True when the token's user is an active admin of ``org``."""
-    resp = await client.get(f"{_GH_API}/user/memberships/orgs/{quote(org, safe='')}",
-                            headers=_gh_headers(token))
-    data = _json(resp) if resp.status_code == 200 else None
-    if not isinstance(data, dict):
+    """True when the token's user is an active admin of ``org``. Any other answer
+    (403 without the Members permission, 404 for a non-member) is False."""
+    status, data = await _gh_call(
+        client, "GET", f"{_GH_API}/user/memberships/orgs/{quote(org, safe='')}",
+        headers=_gh_headers(token))
+    if status != 200 or not isinstance(data, dict):
         return False
     return data.get("state") == "active" and data.get("role") == "admin"
 
@@ -236,8 +273,8 @@ def _same_account(acct: dict, user: dict) -> bool:
 async def _revoke_token(client: httpx.AsyncClient, token: str) -> None:
     """Best effort: revoke the user token now that the check is done."""
     try:
-        await client.request(
-            "DELETE",
+        await _gh_call(
+            client, "DELETE",
             f"{_GH_API}/applications/{settings.github_app_client_id}/token",
             auth=(settings.github_app_client_id or "", settings.github_app_client_secret or ""),
             json={"access_token": token},
@@ -366,19 +403,40 @@ async def _installation_repos(installation_id: str) -> list[dict]:
     ]
 
 
-async def _new_start_state(entity: Entity, flow: str) -> str:
-    """A fresh single-use state bound to ``entity``. 503 when it can't be stored."""
+def _nonce_hash(nonce: str) -> str:
+    return hashlib.sha256(nonce.encode("utf-8")).hexdigest()
+
+
+async def _new_start_state(entity: Entity, flow: str, response: Response) -> str:
+    """A fresh single-use state bound to ``entity`` and, through an HttpOnly
+    cookie set on ``response``, to this browser. 503 when it can't be stored."""
     if not _oauth_configured():
         raise HTTPException(status_code=503, detail="GitHub App not configured yet")
     state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
     try:
-        await _put_state(_START_STATE_KEY, state,
-                         {"entity_id": str(entity.id), "flow": flow})
+        await _put_state(_START_STATE_KEY, state, {
+            "entity_id": str(entity.id), "flow": flow, "browser": _nonce_hash(nonce)})
     except Exception as exc:
         logger.warning("GitHub App connect: could not store the %s state (%s)",
                        flow, type(exc).__name__)
         raise HTTPException(status_code=503, detail="Try again in a moment") from exc
+    response.set_cookie(
+        BROWSER_COOKIE, nonce, max_age=STATE_TTL_SECONDS, path=_COOKIE_PATH,
+        # Secure wherever the site is https (prod enforces it); a plain-http
+        # staging or dev site couldn't set a Secure cookie at all.
+        secure=settings.base_url.lower().startswith("https://"),
+        httponly=True, samesite="lax",
+    )
     return state
+
+
+def _same_browser(started: dict, nonce: str | None) -> bool:
+    """The browser that comes back holds the cookie set with this state."""
+    expected = started.get("browser")
+    if not nonce or not isinstance(expected, str):
+        return False
+    return secrets.compare_digest(_nonce_hash(nonce), expected)
 
 
 def _callback_url() -> str:
@@ -387,14 +445,16 @@ def _callback_url() -> str:
 
 @router.get("/authorize-url")
 async def authorize_url(
+    response: Response,
     entity: Entity = Depends(get_current_entity),
     _: None = Depends(rate_limit_reads),
 ):
     """GitHub's sign-in (OAuth) URL for connecting the App. Carries a fresh
-    ``state`` bound to the signed-in account; GitHub sends it back to the callback
-    whether or not the App is already installed, and the callback refuses any
-    other. Quick when the person has authorized the App before."""
-    state = await _new_start_state(entity, "authorize")
+    ``state`` bound to the signed-in account (and, by cookie, to this browser);
+    GitHub sends it back to the callback whether or not the App is already
+    installed, and the callback refuses any other. Quick when the person has
+    authorized the App before."""
+    state = await _new_start_state(entity, "authorize", response)
     query = urlencode({
         "client_id": settings.github_app_client_id,
         "state": state,
@@ -405,13 +465,15 @@ async def authorize_url(
 
 @router.get("/install-url")
 async def install_url(
+    response: Response,
     entity: Entity = Depends(get_current_entity),
     _: None = Depends(rate_limit_reads),
 ):
     """The GitHub URL where the owner installs the App on their repos. Carries a
-    fresh ``state`` bound to the signed-in account; if GitHub sends it back, the
-    callback links the install at once, otherwise My Tools asks to Connect."""
-    state = await _new_start_state(entity, "install")
+    fresh ``state`` bound to the signed-in account and this browser; if GitHub
+    sends it back, the callback goes on to the connect step at once, otherwise My
+    Tools asks to Connect."""
+    state = await _new_start_state(entity, "install", response)
     query = urlencode({"state": state})
     return {"url": f"https://github.com/apps/{settings.github_app_slug}/installations/new?{query}"}
 
@@ -433,19 +495,34 @@ async def setup_callback(
     setup_action: str | None = Query(None, max_length=32),
     code: str | None = Query(None, max_length=256),
     state: str | None = Query(None, max_length=256),
+    browser: str | None = Cookie(None, alias=BROWSER_COOKIE, max_length=128),
 ):
     """The App's callback, for both GitHub's sign-in (from /authorize-url) and an
     install or configure (from /install-url or straight from GitHub).
 
-    With a valid ``state``: exchanges ``code``, finds every installation the GitHub
-    user controls, and sends the browser to My Tools with an opaque single-use
-    state for /connect (or ``gh_setup=install_needed`` when none qualifies).
-    Without one, nothing is linked: GitHub's install/configure return doesn't carry
-    the state, and a stateless ``code`` proves nothing about who started it. My
-    Tools then says the app is installed and Connect finishes through sign-in.
-    ``installation_id`` and ``setup_action`` are never trusted as proof."""
+    With a valid ``state``, coming back to the browser it was issued to (the
+    cookie): exchanges ``code``, finds every installation the GitHub user
+    controls, and sends the browser to My Tools with an opaque single-use state
+    for choosing which to connect (or ``gh_setup=install_needed`` when none
+    qualifies). Without one, nothing is linked: GitHub's install/configure return
+    doesn't carry the state, and a stateless ``code`` proves nothing about who
+    started it. My Tools then says the app is installed and Connect finishes
+    through sign-in. ``installation_id`` and ``setup_action`` are never trusted
+    as proof. The browser cookie is cleared whatever the outcome."""
     del installation_id  # never proof; GET /user/installations is the source
+    resp = await _setup(setup_action, code, state, browser)
+    resp.delete_cookie(BROWSER_COOKIE, path=_COOKIE_PATH,
+                       secure=settings.base_url.lower().startswith("https://"),
+                       httponly=True, samesite="lax")
+    return resp
+
+
+async def _setup(setup_action: str | None, code: str | None, state: str | None,
+                 browser: str | None) -> RedirectResponse:
     started = await _take_state(_START_STATE_KEY, state)
+    if started is not None and not _same_browser(started, browser):
+        # Someone else's state, or a link opened in another browser: no proof.
+        started = None
     if setup_action == "request":
         # An org member asked an owner to install; there is nothing to connect yet.
         return _to_tools(gh_setup="request")
@@ -473,9 +550,64 @@ async def setup_callback(
     return _to_tools(gh_connect=connect_state, gh_setup="connect")
 
 
+def _proven(proof: dict | None, entity: Entity) -> list[dict]:
+    """The installations a connect record proves, for ``entity`` only. 403
+    otherwise."""
+    if proof is None or proof.get("entity_id") != str(entity.id):
+        raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
+    proven = proof.get("installations")
+    if not isinstance(proven, list) or not proven:
+        raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
+    if any(not isinstance(p, dict) or not str(p.get("installation_id") or "").isdigit()
+           for p in proven):
+        raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
+    return proven
+
+
+class ConnectOptionsRequest(BaseModel):
+    # The opaque state the setup callback handed to My Tools.
+    state: str = Field(..., max_length=256)
+
+
+@router.post("/connect-options")
+async def connect_options(
+    body: ConnectOptionsRequest,
+    entity: Entity = Depends(get_current_entity),
+    db: AsyncSession = Depends(get_db),
+    _: None = Depends(rate_limit_reads),
+):
+    """The installations GitHub confirmed the signed-in owner controls, for My
+    Tools to list as a checklist. Doesn't use up the state; /connect does.
+    ``checked`` is the suggested default: every box starts ticked, since a row
+    this account disconnected can't be told apart from one the 12-14 reconnect
+    migration revoked; the owner's pick on /connect is what counts."""
+    proven = _proven(await _peek_state(_CONNECT_STATE_KEY, body.state.strip()), entity)
+    rows = {r.installation_id: r for r in (await db.execute(
+        select(GitHubAppInstallation).where(
+            GitHubAppInstallation.entity_id == entity.id,
+            GitHubAppInstallation.installation_id.in_(
+                [str(p["installation_id"]) for p in proven]),
+        )
+    )).scalars().all()}
+    out = []
+    for p in proven:
+        row = rows.get(str(p["installation_id"]))
+        out.append({
+            "installation_id": str(p["installation_id"]),
+            "account_login": p.get("account_login"),
+            "account_type": p.get("account_type"),
+            "connected": row is not None and row.revoked_at is None,
+            "checked": True,
+        })
+    return {"installations": out}
+
+
 class ConnectRequest(BaseModel):
     # The opaque state the setup callback handed to My Tools.
     state: str | None = Field(None, max_length=256)
+    # The installations the owner ticked; each must be one the state proves.
+    installation_ids: list[Annotated[str, Field(max_length=32)]] | None = Field(
+        None, max_length=100)
     # Accepted only to answer older clients with a clear 403: a bare installation
     # id is not proof that the caller can access it.
     installation_id: str | None = Field(None, max_length=32)
@@ -489,25 +621,25 @@ async def connect(
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ):
-    """Link the proven installations to the signed-in owner. Needs the state from
-    the setup callback, which records the installations GitHub confirmed the user
-    controls and which account started the connect; it works once, for that
-    account only."""
-    if not body.state:
+    """Link the installations the owner picked. Needs the state from the setup
+    callback, which records the installations GitHub confirmed the user controls
+    and which account started the connect; it works once, for that account only.
+    Every picked id must be in that proven set, or nothing is linked."""
+    if not body.state or body.installation_id is not None:
+        # No state, or an older client naming a bare installation id.
         raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
-    proof = await _take_state(_CONNECT_STATE_KEY, body.state.strip())
-    if proof is None or proof.get("entity_id") != str(entity.id):
-        raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
-    proven = proof.get("installations")
-    if not isinstance(proven, list) or not proven:
-        raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
-    if any(not isinstance(p, dict) or not str(p.get("installation_id") or "").isdigit()
-           for p in proven):
+    if not body.installation_ids:
+        raise HTTPException(status_code=400,
+                            detail="Choose which GitHub accounts to connect.")
+    proven = _proven(await _take_state(_CONNECT_STATE_KEY, body.state.strip()), entity)
+    by_id = {str(p["installation_id"]): p for p in proven}
+    picked = list(dict.fromkeys(i.strip() for i in body.installation_ids))
+    if any(i not in by_id for i in picked):
         raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
 
     linked: list[GitHubAppInstallation] = []
-    for p in proven:
-        inst_id = str(p["installation_id"])
+    for inst_id in picked:
+        p = by_id[inst_id]
         row = (await db.execute(
             select(GitHubAppInstallation).where(
                 GitHubAppInstallation.entity_id == entity.id,
@@ -517,7 +649,8 @@ async def connect(
         if row is None:
             row = GitHubAppInstallation(entity_id=entity.id, installation_id=inst_id)
             db.add(row)
-        # A proven connect is the only thing that brings back a revoked row.
+        # A proven connect the owner picked is the only thing that brings back a
+        # revoked row.
         row.revoked_at = None
         row.account_login = p.get("account_login")
         row.account_type = p.get("account_type")
