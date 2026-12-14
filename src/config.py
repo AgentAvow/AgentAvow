@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import ipaddress
 import logging
+import re
 import secrets
 from urllib.parse import urlsplit
 
@@ -459,6 +460,14 @@ class Settings(BaseSettings):
     tool_pages_sitemap_size: int = 150
     # A tool page scanned before this date (YYYY-MM-DD) gets noindex until re-checked.
     tool_pages_min_scanned_at: str = "2026-10-01"
+    # IndexNow (src/indexnow.py): when a tool page the sitemap would list is created or
+    # its answer, reason or trust score changes, queue its URL and send the queue to
+    # api.indexnow.org every few minutes (Bing, Yandex, Seznam, Naver). Active only with
+    # a key AND in production; off otherwise. 32 lowercase hex characters, served at
+    # https://agentavow.com/<key>.txt. Public by design, but kept out of the code.
+    indexnow_key: str | None = None
+    # How often the queue is sent (seconds).
+    indexnow_flush_interval_seconds: int = 300
 
     # --- Catalog growth: discovery + version refresh (src/catalog_growth) ----------
     # Runs OUTSIDE the web backend, as a one-off container of the backend image started
@@ -662,6 +671,17 @@ class Settings(BaseSettings):
     # floor is a fixed $5; this may be lowered but never raised above the hard $200.
     reddit_ads_max_daily_budget_usd: int = 200
 
+    # Weekly Google Search Console report on /admin-dashboard (src/gsc_report.py): how
+    # many sitemap pages Google has indexed, why the rest aren't, top searches. Off
+    # unless GSC_SERVICE_ACCOUNT_JSON is set: a Google service account's JSON key, raw
+    # or base64 (prod: .env.secrets). The service account must be a user (Restricted is
+    # enough) on the Search Console property. Never logged.
+    gsc_service_account_json: str | None = None
+    gsc_property: str = "sc-domain:agentavow.com"
+    # Most URLs one run inspects (URL Inspection allows 2,000 a day per property). With
+    # more sitemap URLs than this, a run inspects a sample, the same one all week.
+    gsc_inspect_budget: int = 1500
+
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30
     email_retry_max_attempts: int = 3
@@ -790,6 +810,18 @@ class Settings(BaseSettings):
             raise ValueError("must be one of local, staging, production")
         return _ENVIRONMENT_ALIASES[v]
 
+    @field_validator("indexnow_key")
+    @classmethod
+    def _check_indexnow_key(cls, v: str | None) -> str | None:
+        v = (v or "").strip().lower()
+        if not v:
+            return None
+        if not re.fullmatch(r"[0-9a-f]{32}", v):
+            # nginx routes only /<32 hex>.txt to the key file (nginx/nginx.conf).
+            raise ValueError("must be 32 hex characters (python3 -c "
+                             "'import secrets; print(secrets.token_hex(16))')")
+        return v
+
     @field_validator("log_format")
     @classmethod
     def _check_log_format(cls, v: str) -> str:
@@ -839,6 +871,14 @@ class Settings(BaseSettings):
         # src/api/reddit_ads_router.py.
         if not 5 <= v <= 200:
             raise ValueError("must be between 5 and 200 (US dollars per day)")
+        return v
+
+    @field_validator("gsc_inspect_budget")
+    @classmethod
+    def _check_gsc_inspect_budget(cls, v: int) -> int:
+        # URL Inspection allows 2,000 calls a day per property.
+        if not 1 <= v <= 2000:
+            raise ValueError("must be between 1 and 2000 (URL inspections per run)")
         return v
 
     @field_validator("digest_max_items")

@@ -1035,7 +1035,7 @@ async def private_scan(
         from src.api.public_scan_router import _scan_result_to_dict
         from src.scanner.scan import scan_repo
 
-        result = await scan_repo(full_name, token=body.token)
+        result = await scan_repo(full_name, token=body.token, allow_private=True)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Scan failed: {e}") from e
     if result.error:
