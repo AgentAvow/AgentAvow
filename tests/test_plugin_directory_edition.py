@@ -90,6 +90,22 @@ def test_no_banned_text(edition, pattern):
         assert m is None, f"{rel}: {m.group(0)!r} matches {pattern!r}"
 
 
+# Text about what a URL may carry, unreachable private targets or sandbox canaries reads
+# to the directory as credential handling, so the command and skill leave it out.
+BANNED_TARGET_TEXT = [
+    r"canary", r"query\s+string", r"\?", r"(?<!name)@", r"private\s+repo",
+    r"private[\s-]network",
+]
+
+
+@pytest.mark.parametrize("pattern", BANNED_TARGET_TEXT)
+def test_no_url_private_target_or_sandbox_detail(edition, pattern):
+    for rel in ("commands/scan.md", "skills/scan-before-connect/SKILL.md"):
+        text = (edition / rel).read_text()
+        m = re.search(pattern, text, flags=re.IGNORECASE)
+        assert m is None, f"{rel}: {m.group(0)!r} matches {pattern!r}"
+
+
 def test_only_the_declared_mcp_server(edition):
     mcp = json.loads((edition / ".mcp.json").read_text())
     assert mcp == {"mcpServers": {"agentavow": {"type": "http", "url": DECLARED_MCP}}}
