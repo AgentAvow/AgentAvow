@@ -39,6 +39,7 @@
   // page of long MCP URLs never gets a 414.
   var MAX_IDS = 50;
   var MAX_URL = 6000;
+  var MAX_ID_LEN = 512; // the lookup's own cap on one id
   var has = Object.prototype.hasOwnProperty;
 
   var PHRASE = {
@@ -215,15 +216,58 @@
   // id changes is drawn again; one already showing its id is left alone.
   var drawn = typeof WeakMap === 'function' ? new WeakMap() : null;
 
+  // After a failed request, wait before asking again: 5 s, then 30 s, then 2 min (and
+  // 2 min from then on). A success resets it.
+  var BACKOFF = [5000, 30000, 120000];
+  var failures = 0;
+  var retryAt = 0;
+  var retryTimer = null;
+
+  function failed() {
+    if (Date.now() < retryAt) return; // another request of the same pass already failed
+    var wait = BACKOFF[Math.min(failures, BACKOFF.length - 1)];
+    failures += 1;
+    retryAt = Date.now() + wait;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(function () { retryTimer = null; render(); }, wait);
+  }
+
+  // Empty an element's widget, so a lookup that fails never leaves another tool's
+  // answer showing.
+  function clear(n) {
+    var root = n.shadowRoot;
+    if (root) while (root.firstChild) root.removeChild(root.firstChild);
+  }
+
   function render(scope) {
     var nodes = (scope || document).querySelectorAll(SEL);
+    var waiting = Date.now() < retryAt;
     var pending = [];
     var ids = [];
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
       var id = idOf(n);
-      if (!id) continue;
-      if (drawn ? drawn.get(n) === id : n.shadowRoot) continue;
+      var was = drawn ? drawn.get(n) : undefined;
+      if (!id) {
+        // Emptied: drop the old answer.
+        if (drawn && was !== undefined) drawn.delete(n);
+        clear(n);
+        continue;
+      }
+      if (drawn ? was === id : n.shadowRoot) continue;
+      if (was !== undefined) clear(n);
+      if (id.length > MAX_ID_LEN) {
+        // The lookup refuses ids this long (and would refuse the whole batch with
+        // them), so never send one.
+        if (drawn) drawn.set(n, id);
+        draw(n, null);
+        continue;
+      }
+      if (waiting) {
+        // Backing off: the scheduled retry draws it.
+        if (drawn && was !== undefined) drawn.delete(n);
+        continue;
+      }
       if (drawn) drawn.set(n, id);
       pending.push(n);
       if (ids.indexOf(id) < 0) ids.push(id);
@@ -231,6 +275,8 @@
     chunks(ids).forEach(function (chunk) {
       var mine = pending.filter(function (n) { return chunk.indexOf(idOf(n)) >= 0; });
       lookup(chunk).then(function (byId) {
+        failures = 0;
+        retryAt = 0;
         mine.forEach(function (n) {
           var id = idOf(n);
           // Skip an element whose id changed while this request was out; the newer
@@ -239,8 +285,9 @@
           if (chunk.indexOf(id) >= 0) draw(n, byId[id]);
         });
       }).catch(function () {
-        // Leave the element as it is (the listing still works); a later pass retries.
+        // Leave the element empty (the listing still works) and retry after a wait.
         mine.forEach(function (n) { if (drawn && drawn.get(n) === idOf(n)) drawn.delete(n); });
+        failed();
       });
     });
   }
