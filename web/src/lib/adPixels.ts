@@ -69,7 +69,7 @@ const PIXEL_HOSTS = new Set(['agentavow.com'])
  * minus /preflight and /browse, whose queries carry what someone typed (?target= an MCP
  * endpoint, ?q= a search). tests/test_ad_pixels.py holds this list to exactly that. */
 export const AD_PIXEL_PATHS: ReadonlySet<string> = new Set([
-  '/', '/faq', '/state-of-agent-security-2026', '/state-of-agent-security-q3-2026',
+  '/', '/faq', '/state-of-agent-security-q3-2026',
   '/research', '/how-it-works', '/check', '/index', '/for-developers',
   '/certified', '/sandbox', '/claude-code', '/codex', '/chatgpt', '/get',
   '/teams', '/mcp-server-security', '/for-directories',

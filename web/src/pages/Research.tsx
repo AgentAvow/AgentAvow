@@ -28,7 +28,6 @@ const REPORTS: ReportEntry[] = [
     date: 'May 12, 2026',
     status: 'live',
     path: '/state-of-agent-security-2026',
-    pdf: '/state-of-agent-security-2026-v1.pdf',
     body:
       'Scan data across x402 Bazaar, OpenClaw, MCP Registry, npm/PyPI agent packages, and a sample of AI-generated Solidity from Microsoft-backed Dreamspace. Critical/high findings rates ranged from 31% (PyPI sample) to 82.6% (npm sample); 55.3% on the official MCP Registry; 1-in-3 OpenClaw skill repositories scoring an F. Includes the 8-implementation byte-match conformance set for the CTEF v0.3.1 wire format.',
     signals: [

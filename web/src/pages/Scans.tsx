@@ -273,11 +273,6 @@ export default function Scans() {
         <footer className="mt-12 text-text-muted text-xs">
           Catalog rebuilt from <code>data/launch-scans/*.json</code>. Each row links
           back to the per-repo timeline at <code>/check/owner/repo</code> where applicable.
-          See the{' '}
-          <Link to="/state-of-agent-security-2026" className="underline hover:text-text-secondary">
-            launch landing page
-          </Link>{' '}
-          for narrative context.
         </footer>
       </div>
     </div>
