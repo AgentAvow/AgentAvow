@@ -635,6 +635,9 @@ async def _fetch_repo_tree(
         if meta_out is not None:
             meta_out["description"] = _repo_json.get("description")
             meta_out["stars"] = _repo_json.get("stargazers_count")
+            # Whether GitHub says the repo is private. A server token (GitHub App
+            # installation or PAT) can read some private repos; public scans must not.
+            meta_out["private"] = bool(_repo_json.get("private"))
 
         tree_url = (
             f"https://api.github.com/repos/{owner}/{repo}/git/trees/{default_branch}"
@@ -11385,7 +11388,8 @@ async def scan_skill(owner: str, repo: str, skill: str | None = None) -> ScanRes
         token = await get_github_token()
         tree_meta: dict = {}
         tree, trunc, repo_ok, ref = await _fetch_repo_tree(owner, repo, token, tree_meta)
-        if not repo_ok:
+        if not repo_ok or tree_meta.get("private"):
+            # Skill checks are public; a private repo our own token can read is not found.
             result.error = "Repository not found or unreadable"
             return result
         blobs = [it["path"] for it in tree if it.get("type") == "blob"]
@@ -12049,6 +12053,7 @@ async def scan_repo(
     framework: str = "",
     token: str | None = None,
     artifact: tuple[str, str, str | None] | None = None,
+    allow_private: bool = False,
 ) -> ScanResult:
     """Scan a single GitHub repo for security issues.
 
@@ -12058,6 +12063,9 @@ async def scan_repo(
         description: repo description
         framework: detected framework
         token: GitHub API token (optional but recommended for rate limits)
+        allow_private: scan a repo GitHub marks private. Only for a token the user
+            supplied for their own repo; every public path leaves it False, so a
+            private repo our own token can read is reported as not found.
         artifact: optional explicit published-artifact coordinate
             ``(ecosystem, name, version)`` for the Phase-2 artifact scan (npm/pypi).
             When omitted and the artifact feature flag is on, a coordinate is
@@ -12088,8 +12096,9 @@ async def scan_repo(
         tree, tree_truncated, repo_ok, ref = await _fetch_repo_tree(
             owner, repo, token, meta_out=_repo_meta,
         )
-        if not repo_ok:
-            # Repo genuinely missing / private / unreachable — a real error.
+        if not repo_ok or (_repo_meta.get("private") and not allow_private):
+            # Repo genuinely missing / private / unreachable — a real error. A private
+            # repo that only our own token can read reads the same as a missing one.
             result.error = "Could not fetch repo tree (may be empty or private)"
             return result
         # Adopt the repo's own description (for the "what it does" line) + stars, unless

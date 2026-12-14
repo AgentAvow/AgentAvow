@@ -1483,6 +1483,26 @@ async def _capture_community_scan(
         page_snapshot=page_snapshot(data),
         scan_count=1,
     )
+    # IndexNow (src/indexnow.py): the row's answer before this write, so only a new
+    # row or a changed answer, reason or score is pinged. Read only while it is on.
+    from src import indexnow
+
+    _ix_on = indexnow.is_active()
+    _ix_before: tuple | None = None
+    if _ix_on:
+        try:
+            _ix_before = (await db.execute(
+                select(CommunityScan.trust_score, CommunityScan.decision,
+                       CommunityScan.decision_reason).where(
+                    CommunityScan.surface == surface,
+                    CommunityScan.owner == owner,
+                    CommunityScan.repo == repo,
+                ).limit(1)
+            )).first()
+        except Exception:  # noqa: BLE001 — unknown before: don't ping
+            logger.warning("indexnow: prior answer lookup failed for %s", _full,
+                           exc_info=True)
+            _ix_on = False
     stmt = pg_insert(CommunityScan).values(**values).on_conflict_do_update(
         constraint="uq_community_scan_target",
         set_=dict(
@@ -1506,6 +1526,11 @@ async def _capture_community_scan(
     # This worker's Browse / flagged-stat pick the row up from a background refill
     # (about a second); the next visitor is served the cached figures meanwhile.
     mark_community_rows_stale()
+
+    if _ix_on:
+        indexnow.notify_page_changed(
+            surface, owner, repo, tuple(_ix_before) if _ix_before is not None else None,
+            (values["trust_score"], values["decision"], values["decision_reason"]))
 
     # Append a score-history point (Redis list, capped) so the timeline grows
     # over time — each fresh scan / daily re-scan adds a datapoint.
