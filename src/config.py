@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import ipaddress
 import logging
+import re
 import secrets
 from urllib.parse import urlsplit
 
@@ -459,6 +460,14 @@ class Settings(BaseSettings):
     tool_pages_sitemap_size: int = 150
     # A tool page scanned before this date (YYYY-MM-DD) gets noindex until re-checked.
     tool_pages_min_scanned_at: str = "2026-10-01"
+    # IndexNow (src/indexnow.py): when a tool page the sitemap would list is created or
+    # its answer, reason or trust score changes, queue its URL and send the queue to
+    # api.indexnow.org every few minutes (Bing, Yandex, Seznam, Naver). Active only with
+    # a key AND in production; off otherwise. 32 lowercase hex characters, served at
+    # https://agentavow.com/<key>.txt. Public by design, but kept out of the code.
+    indexnow_key: str | None = None
+    # How often the queue is sent (seconds).
+    indexnow_flush_interval_seconds: int = 300
 
     # --- Catalog growth: discovery + version refresh (src/catalog_growth) ----------
     # Runs OUTSIDE the web backend, as a one-off container of the backend image started
@@ -789,6 +798,18 @@ class Settings(BaseSettings):
         if v not in _ENVIRONMENT_ALIASES:
             raise ValueError("must be one of local, staging, production")
         return _ENVIRONMENT_ALIASES[v]
+
+    @field_validator("indexnow_key")
+    @classmethod
+    def _check_indexnow_key(cls, v: str | None) -> str | None:
+        v = (v or "").strip().lower()
+        if not v:
+            return None
+        if not re.fullmatch(r"[0-9a-f]{32}", v):
+            # nginx routes only /<32 hex>.txt to the key file (nginx/nginx.conf).
+            raise ValueError("must be 32 hex characters (python3 -c "
+                             "'import secrets; print(secrets.token_hex(16))')")
+        return v
 
     @field_validator("log_format")
     @classmethod
