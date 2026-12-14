@@ -1436,6 +1436,9 @@ async def _capture_community_scan(
         if _score is not None else None
     )
     surface = (surface or "github").lower()
+    # Taken under the names the scan used, before any re-casing below (#689).
+    from src.scanner import dependency_index
+    _dep_keys = dependency_index.take(owner, repo) if surface == "github" else None
     # One stored row per PyPI project, whatever spelling the scan was asked with.
     repo = canonical_package_name(surface, repo)
     if surface in ("github", "openclaw"):
@@ -1501,6 +1504,8 @@ async def _capture_community_scan(
     )
     await db.execute(stmt)
     await db.commit()
+    if _dep_keys is not None:
+        await _record_scan_dependencies(_full, surface, _dep_keys, db)
     from src.api.scan_catalog_router import mark_community_rows_stale
 
     # This worker's Browse / flagged-stat pick the row up from a background refill
@@ -1539,6 +1544,33 @@ def _history_tool_digests(raw: object) -> dict[str, str] | None:
         return None
     out = {str(k)[:512]: str(v)[:128] for k, v in list(raw.items())[:_HISTORY_MAX_TOOLS]}
     return out or None
+
+
+async def _record_scan_dependencies(
+    full_name: str, surface: str, keys: list[str], db: AsyncSession,
+) -> None:
+    """Replace the stored dependency index of ``full_name`` (vulnerability watch, #689).
+
+    The latest scan's set is the truth: delete the old rows, insert the new ones, one
+    transaction. Fail-open: an error rolls back and leaves the previous index.
+    """
+    from sqlalchemy import delete as sa_delete
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from src.models import ScanDependency
+    from src.scanner import dependency_index
+
+    try:
+        await db.execute(sa_delete(ScanDependency).where(
+            ScanDependency.full_name == full_name))
+        new_rows = dependency_index.rows(full_name, surface, keys)
+        if new_rows:
+            await db.execute(pg_insert(ScanDependency).values(new_rows)
+                             .on_conflict_do_nothing(constraint="uq_scan_dependency"))
+        await db.commit()
+    except Exception:  # noqa: BLE001 — the index never fails a scan
+        await db.rollback()
+        logger.warning("dependency index write failed for %s", full_name, exc_info=True)
 
 
 async def _record_scan_history(

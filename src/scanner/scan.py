@@ -9662,6 +9662,11 @@ async def _run_supply_chain(
                 use_scorecard=getattr(settings, "scanner_use_scorecard", True),
             )
 
+            # The dependency set for the vulnerability watch's index (#689): handed
+            # to the scan's capture, never put in the signed supply_chain block.
+            from src.scanner import dependency_index
+            dependency_index.stash(owner, repo, getattr(sc, "dependencies", None) or [])
+
             # Dedupe identical vulns that repeat across multiple lockfiles — the
             # same CVE on the same package@version must count once, not per-file.
             # The finding ``name`` encodes "<kind>: <pkg>@<version> (<vuln_id>)",
