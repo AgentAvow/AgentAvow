@@ -89,6 +89,10 @@ class GscApiError(Exception):
     """Google answered with an error that stops the run (auth, quota, outage)."""
 
 
+class GscAccessError(GscApiError):
+    """Google refused the service account access to the property (401 / 403)."""
+
+
 @dataclass(frozen=True)
 class ServiceAccount:
     client_email: str
@@ -387,13 +391,27 @@ async def search_analytics(client: httpx.AsyncClient, token: str, prop: str,
     resp = await client.post(ANALYTICS_URL.format(site=quote(prop, safe="")),
                              headers={"Authorization": f"Bearer {token}"}, json=body)
     if resp.status_code in (401, 403):
-        raise GscApiError(f"Search Console refused access ({resp.status_code}: "
-                          f"{_google_error(resp)}). Add the service account as a user "
-                          f"on {prop}.")
+        raise GscAccessError(f"Search Console refused access ({resp.status_code}: "
+                             f"{_google_error(resp)}). Add the service account as a user "
+                             f"on {prop}.")
     if resp.status_code != 200:
         raise GscApiError(f"Search Analytics answered {resp.status_code}: "
                           f"{_google_error(resp)}")
     return parse_analytics(_json(resp))
+
+
+async def _top(client: httpx.AsyncClient, token: str, prop: str, dimension: str,
+               today: date) -> list[dict] | None:
+    """``search_analytics``, where an outage costs only this list (None), not the run.
+    A refused access still stops the run: inspection would be refused too."""
+    try:
+        return await search_analytics(client, token, prop, dimension, today)
+    except GscAccessError:
+        raise
+    except (GscApiError, httpx.HTTPError) as exc:
+        logger.warning("Search Console report: top %ss unavailable (%s)", dimension,
+                       str(exc)[:150] if isinstance(exc, GscApiError) else type(exc).__name__)
+        return None
 
 
 # --- runs ------------------------------------------------------------------------------
@@ -454,10 +472,8 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
             chosen, run.sampled = choose_urls(urls, settings.gsc_inspect_budget,
                                               week_seed(now))
             token = await access_token(client, account)
-            run.top_queries = await search_analytics(client, token, run.property, "query",
-                                                     now.date())
-            run.top_pages = await search_analytics(client, token, run.property, "page",
-                                                   now.date())
+            run.top_queries = await _top(client, token, run.property, "query", now.date())
+            run.top_pages = await _top(client, token, run.property, "page", now.date())
             await inspect_urls(client, token, run.property, chosen,
                                Throttle(sleep=sleep), out=rows)
         run.status = "ok"

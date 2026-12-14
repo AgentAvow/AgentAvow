@@ -397,6 +397,21 @@ async def test_api_errors_fail_the_run_without_raising(db, gsc_on, caplog, monke
 
 
 @pytest.mark.asyncio
+async def test_search_analytics_outage_keeps_the_run(db, gsc_on):
+    inner, calls = _google(set(TOOL_URLS))
+
+    async def handler(req):
+        if "searchAnalytics" in str(req.url):
+            return httpx.Response(503, json={"error": {"message": "unavailable"}})
+        return await inner.handle_async_request(req)
+
+    out = await g.run_report(db, transport=httpx.MockTransport(handler), sleep=_nosleep)
+    run = await db.get(GscRun, uuid.UUID(out["run_id"]))
+    assert run.status == "ok" and run.top_queries is None and calls["inspect"] == 6
+    assert (await g.report(db))["last_run"]["top_queries"] == []
+
+
+@pytest.mark.asyncio
 async def test_one_run_at_a_time_and_stale_runs_expire(db, gsc_on):
     first = await g.begin_run(db, trigger="manual")
     assert first is not None
