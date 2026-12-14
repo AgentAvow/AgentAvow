@@ -8809,6 +8809,16 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "tool_sitemap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GscToolSitemap"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -8887,6 +8897,86 @@
           "not_indexed"
         ],
         "title": "GscSitemapCounts",
+        "type": "object"
+      },
+      "GscToolSitemap": {
+        "description": "The tool sitemap's size (src/tool_sitemap_growth.py).",
+        "properties": {
+          "floor": {
+            "title": "Floor",
+            "type": "integer"
+          },
+          "index_build_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index Build Seconds"
+          },
+          "index_built_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index Built At"
+          },
+          "last_step_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Step At"
+          },
+          "listed": {
+            "title": "Listed",
+            "type": "integer"
+          },
+          "max": {
+            "title": "Max",
+            "type": "integer"
+          },
+          "next_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Size"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "required": [
+          "size",
+          "listed",
+          "floor",
+          "max",
+          "threshold"
+        ],
+        "title": "GscToolSitemap",
         "type": "object"
       },
       "HFDiscussionResponse": {
@@ -59072,7 +59162,7 @@
     },
     "/api/v1/public/scan-catalog/tool-pages": {
       "get": {
-        "description": "The checked tools whose result pages are listed for search engines (the same set\nas /sitemap-tools.xml), for Browse's plain links. Each has its page path, its name\nand its kind. No answers: this list is baked into the static /browse page.",
+        "description": "The checked tools whose result pages are listed for search engines (the first\n``tool_pages_browse_links`` of the /sitemap-tools.xml set), for Browse's plain\nlinks. Each has its page path, its name and its kind. No answers: this list is\nbaked into the static /browse page.",
         "operationId": "tool_page_links_api_v1_public_scan_catalog_tool_pages_get",
         "responses": {
           "200": {
