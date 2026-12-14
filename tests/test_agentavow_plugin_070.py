@@ -31,11 +31,12 @@ def home(monkeypatch):
     Not under tmp_path: with pytest-xdist that path holds the worker's name
     (`popen-gw2`), and `popen` in a command is a sign the guard rightly reads as "may
     run a program", so commands that spell out the home path would be judged as
-    before (see test_a_marker_word_in_a_folder_name_falls_through). A hex name holds
-    no such word."""
+    before (see test_a_marker_word_in_a_folder_name_falls_through). A decimal name
+    holds no letters, so no such word (a hex one could spell `b64`)."""
     # The real path: on macOS /var is a link to /private/var, a folder above this HOME,
     # which the guard rightly counts as a way there.
-    root = pathlib.Path(tempfile.gettempdir()).resolve() / f"pr070-{uuid.uuid4().hex}"
+    root = (pathlib.Path(tempfile.gettempdir()).resolve()
+            / f"pr070-{uuid.uuid4().int % 10**18}")
     h = root / "Users" / "kserver"
     (h / ".cache" / "agentavow").mkdir(parents=True)
     (h / ".cache" / "pip").mkdir()
@@ -252,6 +253,13 @@ ASK = [
     ("python3 - <<'EOF' & printf -v F %s%s%s ~/.c ac he; ls $F/agentavow/\nprint(1)\nEOF",
      "scratchpad"),
     ("python3 - <<'EOF' && ls ~/x/r/agentavow/\nprint(1)\nEOF", "scratchpad"),
+    # a line that is the word give or take blanks does not end a here-document
+    ("python3 <<'EOF'\n  EOF\npython3 <<'Z'\nEOF\nX=~/.ca\nrm -rf \"$X\"che/agentavow\nZ",
+     "scratchpad"),
+    ("python3 <<'EOF'\nEOF \npython3 <<'Z'\nEOF\nX=~/.ca\nrm -rf \"$X\"che/agentavow\nZ",
+     "scratchpad"),
+    ("python3 <<-'EOF'\n\t  EOF\npython3 <<'Z'\nEOF\nX=~/.ca\nrm -rf \"$X\"che/agentavow\nZ",
+     "scratchpad"),
 ]
 
 

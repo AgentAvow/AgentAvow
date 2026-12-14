@@ -2033,6 +2033,20 @@ def _heredoc_word_ends(command: str, m: re.Match) -> bool:
     return end >= len(command) or command[end] in " \t\n;&|<>)"
 
 
+def _heredoc_close_exact(command: str, m: re.Match) -> bool:
+    """Whether a here-document read by _HEREDOC_PARTS ends where the shell ends it: its
+    closing line is the word alone (with tabs before it only after `<<-`), no line
+    before it is the word give or take blanks (an indented `  EOF` or `EOF ` the shell
+    reads on past), and the body holds no other `<<`."""
+    word = m.group(3)
+    lines = command[m.end(1) + 1:m.end()].split("\n")
+    close = lines[-1]
+    if close != word and not (m.group(1).startswith("<<-") and close.lstrip("\t") == word):
+        return False
+    return not any(line.strip() == word for line in lines[:-1]) and not any(
+        "<<" in line for line in lines[:-1])
+
+
 def _code_bodies(command: str) -> list[re.Match]:
     """The quoted here-documents fed straight to python, node, ruby or perl (not a shell,
     not piped on, not written to a file and then run): program text."""
@@ -2047,8 +2061,8 @@ def _code_bodies(command: str) -> list[re.Match]:
         after = line[m.start() - start:]
         if not quoted or any(c in after for c in "|>;&"):
             continue
-        if not _heredoc_word_ends(command, m):
-            continue  # `<<'E'OF`: the shell's word is longer than the one read here
+        if not _heredoc_word_ends(command, m) or not _heredoc_close_exact(command, m):
+            continue  # `<<'E'OF`, `  EOF`: the shell reads it otherwise
         words = [w.rsplit("/", 1)[-1] for w in re.split(r"[\s;&|()]+", line) if w]
         if any(re.match(r"^(?:sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|eval|source|\.|"
                         r"exec|xargs)$", w) for w in words):
@@ -3253,8 +3267,14 @@ def _out_of_reach(command: str, cwd: object) -> bool:
     spans = _heredoc_spans(command)
     if spans is None or not _heredocs_live(command):
         return False
-    if not all(_heredoc_word_ends(command, m) for m in _HEREDOC_PARTS.finditer(command)):
-        return False  # a here-document word the shell reads longer: bodies unknown
+    # Here-documents must be read exactly as the shell reads them, or not trusted at all:
+    # one at most, its word whole, its closing line the word alone, no line before it
+    # that is the word give or take blanks, no `<<` inside it.
+    docs = list(_HEREDOC_PARTS.finditer(command))
+    if len(docs) > 1 or command.count("<<") > len(docs) + command.count("<<<") or not all(
+            _heredoc_word_ends(command, m) and _heredoc_close_exact(command, m)
+            for m in docs):
+        return False
     # The shell's own words: here-document bodies are judged below, as text that may be
     # run later or as program text, and so is what echo and printf print.
     no_body = _bodies_dropped(command)
@@ -3545,9 +3565,11 @@ _PRINT_CMD = re.compile(r"^\s*(?:builtin\s+|command\s+)?(?:echo|printf)\b")
 _REDIRECT_TARGET = re.compile(r"(?:&|\d*)(?:<>|>>?)[|&]?\s*(\S+)")
 
 
-# A here-document in parts: the `<<WORD` and the rest of its line, then the body.
+# A here-document in parts: the `<<WORD` and the rest of its line, then the body. It
+# ends at a line that is the word alone, as the shell reads it (tabs before it only
+# after `<<-`; that is checked where it matters, see _heredoc_close_exact).
 _HEREDOC_PARTS = re.compile(
-    r"(<<-?[ \t]*\\?(['\"]?)(\w+)\2[^\n]*)\n(?:.*?\n)??[ \t]*\3[ \t]*(?=\n|$)", re.S)
+    r"(<<-?[ \t]*\\?(['\"]?)(\w+)\2[^\n]*)\n(?:.*?\n)??\t*\3(?=\n|$)", re.S)
 # Shells and interpreters: a here-document fed to one is a script, not text.
 _INTERPRETER = re.compile(r"^(?:sh|bash|zsh|dash|ksh|mksh|fish|python[\d.]*|node|nodejs|"
                           r"perl|ruby)$")
