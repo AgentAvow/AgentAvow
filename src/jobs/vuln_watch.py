@@ -214,6 +214,31 @@ async def run_tick(db, redis, client: httpx.AsyncClient, *, max_pending: int = 5
     return found
 
 
+def select_approved(pending: list[dict], spec: str) -> tuple[list[dict], list[dict]]:
+    """(approved, still pending) for an approval spec: ``all``, ``now`` (every ``now``
+    entry), or 1-based positions ``1,3,5`` as the list prints them."""
+    spec = (spec or "").strip().lower()
+    if spec == "all":
+        return list(pending), []
+    if spec == "now":
+        return ([e for e in pending if e.get("priority") == "now"],
+                [e for e in pending if e.get("priority") != "now"])
+    picks: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if part.isdigit() and 1 <= int(part) <= len(pending):
+            picks.add(int(part) - 1)
+    return ([e for i, e in enumerate(pending) if i in picks],
+            [e for i, e in enumerate(pending) if i not in picks])
+
+
+_DECISION_RANK = {"safe": 0, "review": 1, "do_not_connect": 2}
+
+
+def got_worse(before: str | None, after: str | None) -> bool:
+    return _DECISION_RANK.get(after or "", -1) > _DECISION_RANK.get(before or "", 99)
+
+
 def digest_html(found: list[Candidate]) -> str:
     rows = "".join(
         f"<li><b>{c.priority}</b> {c.full_name}: {c.advisory} ({c.reason}) via "

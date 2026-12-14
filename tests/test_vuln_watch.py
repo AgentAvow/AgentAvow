@@ -96,3 +96,30 @@ async def test_tick_polls_matches_lists_and_never_rescans(monkeypatch):
     assert pending[0]["advisory"] == "GHSA-vite"
     assert redis.d[vw.CURSOR_KEY.format(eco="npm")] == "2026-12-14T15:00:03Z"
     assert "o/app" in vw.digest_html(found)
+
+
+def _pending():
+    return [{"full_name": "a", "priority": "now"}, {"full_name": "b", "priority": "daily"},
+            {"full_name": "c", "priority": "now"}]
+
+
+def test_select_approved_specs():
+    assert [e["full_name"] for e in vw.select_approved(_pending(), "now")[0]] == ["a", "c"]
+    ok, rest = vw.select_approved(_pending(), "2, 9, x")
+    assert [e["full_name"] for e in ok] == ["b"]
+    assert [e["full_name"] for e in rest] == ["a", "c"]
+    assert vw.select_approved(_pending(), "all")[1] == []
+
+
+def test_got_worse():
+    assert vw.got_worse("safe", "review") and vw.got_worse("review", "do_not_connect")
+    assert not vw.got_worse("review", "safe") and not vw.got_worse("safe", "safe")
+    assert not vw.got_worse(None, "review") and not vw.got_worse("safe", None)
+
+
+def test_approve_script_imports_and_prints_help():
+    import subprocess
+    import sys
+    r = subprocess.run([sys.executable, "scripts/vuln_watch_approve.py", "--help"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and "--approve" in r.stdout
