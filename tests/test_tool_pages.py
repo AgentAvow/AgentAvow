@@ -460,7 +460,7 @@ async def test_capture_stores_page_snapshot(db):
 def test_gate_rules_are_the_owner_rules():
     page = tp.ToolPage(coord=tp.Coord("github", "a", "b"), source="live", score=90,
                        answer=tp.Answer("safe", "ok", True),
-                       scanned_at=RECENT, findings_count=0)
+                       scanned_at=RECENT, findings_count=0, snapshot=_snapshot())
     assert tp.gate(page) == []
     page.scanned_at = None
     assert tp.gate(page) == ["no-scan-date"]
