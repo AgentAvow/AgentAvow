@@ -2025,6 +2025,14 @@ def _prose_names_hidden(command: str, cwd: object = None) -> str:
 _CODE_STOP = "()[]{},+="
 
 
+def _heredoc_word_ends(command: str, m: re.Match) -> bool:
+    """Whether the here-document word read by _HEREDOC_PARTS is the whole word the shell
+    reads: it ends at its closing quote (or last word character) and is followed by a
+    blank, `;&|<>)` or the end of the line. `<<'E'OF`, `<<E'OF'` or `<<E\\OF` are not."""
+    end = m.end(3) + len(m.group(2))
+    return end >= len(command) or command[end] in " \t\n;&|<>)"
+
+
 def _code_bodies(command: str) -> list[re.Match]:
     """The quoted here-documents fed straight to python, node, ruby or perl (not a shell,
     not piped on, not written to a file and then run): program text."""
@@ -2036,8 +2044,11 @@ def _code_bodies(command: str) -> list[re.Match]:
         start = command.rfind("\n", 0, m.start()) + 1
         line = command[start:m.end(1)]
         quoted = bool(m.group(2)) or "\\" in m.group(1).split(m.group(3))[0]
-        if not quoted or "|" in line[m.start() - start:] or ">" in line[m.start() - start:]:
+        after = line[m.start() - start:]
+        if not quoted or any(c in after for c in "|>;&"):
             continue
+        if not _heredoc_word_ends(command, m):
+            continue  # `<<'E'OF`: the shell's word is longer than the one read here
         words = [w.rsplit("/", 1)[-1] for w in re.split(r"[\s;&|()]+", line) if w]
         if any(re.match(r"^(?:sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|eval|source|\.|"
                         r"exec|xargs)$", w) for w in words):
@@ -3242,6 +3253,8 @@ def _out_of_reach(command: str, cwd: object) -> bool:
     spans = _heredoc_spans(command)
     if spans is None or not _heredocs_live(command):
         return False
+    if not all(_heredoc_word_ends(command, m) for m in _HEREDOC_PARTS.finditer(command)):
+        return False  # a here-document word the shell reads longer: bodies unknown
     # The shell's own words: here-document bodies are judged below, as text that may be
     # run later or as program text, and so is what echo and printf print.
     no_body = _bodies_dropped(command)
@@ -3262,7 +3275,8 @@ def _out_of_reach(command: str, cwd: object) -> bool:
             return False
     # ".cache" in pieces ('.c' + 'ache'), anywhere but a program fed straight to an
     # interpreter (where finding the home folder is checked instead, below).
-    code_bodies = {(m.start(), m.end()) for m in _code_bodies(command)}
+    # (only the body: the `<<WORD` line and the rest of it are the shell's)
+    code_bodies = {(m.end(1) + 1, m.end()) for m in _code_bodies(command)}
     rest = "".join(command[a:b] for a, b in _gaps(code_bodies, len(command)))
     if _REACH_TEXT.search(re.sub(r"[\"'`\\]", "", rest).lower()):
         return False
@@ -3331,7 +3345,7 @@ def _out_of_reach(command: str, cwd: object) -> bool:
             w = m.group(2)
         if w.startswith("-"):  # an option's value: --file=x, -o/x
             w = w.split("=", 1)[1] if "=" in w else re.sub(r"^-+[A-Za-z]+", "", w)
-            if "/" not in w:
+            if "/" not in w and "$" not in w and "~" not in w:
                 continue
         w = w.replace("\\", "")
         if not w.strip(";&|<>()"):

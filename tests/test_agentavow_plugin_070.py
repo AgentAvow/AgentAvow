@@ -240,6 +240,18 @@ ASK = [
     ("false && T=/tmp; ls $T/agentavow/", "scratchpad"),
     ("T=~/x/r; ls $T/agentavow/", "scratchpad"),
     ("OLDPWD=/tmp; cd ~/x/r; cd ~/scratchpad; ls $OLDPWD/agentavow/", "scratchpad"),
+    # a here-document word the shell reads longer than `\w+` and its quotes: the body
+    # ends later than it seems, and what follows is shell
+    ("python3 <<'E'OF\nprint(1)\nEOF\nX=~/.ca\nrm -rf \"$X\"che/agentavow\nE", "scratchpad"),
+    ("python3 <<\"E\"OF\nprint(1)\nEOF\nX=~/.ca\nrm -rf \"$X\"che/agentavow\nE", "scratchpad"),
+    ("python3 <<E'OF'\nprint(1)\nEOF\nX=~/.ca\nrm -rf \"$X\"che/agentavow\nE", "scratchpad"),
+    ("python3 <<E\\OF\nprint(1)\nEOF\nX=~/.ca\nrm -rf \"$X\"che/agentavow\nE", "scratchpad"),
+    # the rest of the `<<WORD` line is the shell's own
+    ("python3 - <<'EOF'; printf -v F %s%s%s ~/.c ac he; sort -o$F/agentavow/x /dev/null\n"
+     "print(1)\nEOF", "scratchpad"),
+    ("python3 - <<'EOF' & printf -v F %s%s%s ~/.c ac he; ls $F/agentavow/\nprint(1)\nEOF",
+     "scratchpad"),
+    ("python3 - <<'EOF' && ls ~/x/r/agentavow/\nprint(1)\nEOF", "scratchpad"),
 ]
 
 
