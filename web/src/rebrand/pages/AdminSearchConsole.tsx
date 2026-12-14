@@ -35,9 +35,12 @@ interface GscReport {
     size: number
     listed: number
     floor: number
+    max: number
     next_size: number | null
     threshold: number
     last_step_at: string | null
+    index_built_at: string | null
+    index_build_seconds: number | null
   }
 }
 
@@ -46,18 +49,23 @@ const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString(undefi
 const path = (url: string) => url.replace(/^https:\/\/agentavow\.com/, '') || '/'
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' })
 
-/** "Tool pages listed: N (next step: M when ≥70% indexed two weeks running)" and the
- * date of the last step (src/tool_sitemap_growth.py). */
+/** "Tool pages listed: N (next step: M when ≥70% indexed two weeks running)", the
+ * date of the last step (src/tool_sitemap_growth.py), and how long the last index build
+ * took, so the ceiling (TOOL_PAGES_SITEMAP_MAX) can be raised from data. */
 function ToolSitemapLine({ s }: { s: NonNullable<GscReport['tool_sitemap']> }) {
   const pct = Math.round(s.threshold * 100)
   const next = s.next_size
     ? `next step: ${fmt(s.next_size)} when ≥${pct}% indexed two weeks running`
-    : 'top of the ladder'
+    : `top: TOOL_PAGES_SITEMAP_MAX is ${fmt(s.max)}`
+  const build = s.index_build_seconds != null && s.index_built_at
+    ? `index built in ${s.index_build_seconds.toFixed(1)}s at ${when(s.index_built_at)}`
+    : null
   return (
     <p className="mt-3 text-[12.5px] text-text-muted">
       <span className="text-text">Tool pages listed: {fmt(s.listed)}</span>
       {s.listed < s.size ? ` of up to ${fmt(s.size)}` : ''} ({next})
       {' · '}{s.last_step_at ? `last step ${day(s.last_step_at)}` : `no step yet (floor ${fmt(s.floor)})`}
+      {build ? ` · ${build}` : ''}
     </p>
   )
 }

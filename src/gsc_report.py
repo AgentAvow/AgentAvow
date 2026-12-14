@@ -481,11 +481,12 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
     rows: list[dict] = []
     listed: dict[str, int] = {}
     # The tool sitemap size this run measures: the growth rule only counts runs taken
-    # at the size in use (src/tool_sitemap_growth.py). A step only happens at the end
-    # of a run, and resets this process's index cache, so the URLs read below are at
-    # this size.
-    tool_size = await tool_sitemap_growth.current_size(db)
+    # at the size in use (src/tool_sitemap_growth.py). The index is rebuilt here, so the
+    # URLs read below (tool_urls, from the same cache) are the ones built at this size.
+    tool_size: int | None = None
     try:
+        from src.api.tool_pages_router import index_build
+        tool_size = (await index_build(db, fresh=True)).size
         account = parse_service_account(settings.gsc_service_account_json)
         async with httpx.AsyncClient(timeout=_TIMEOUT, transport=transport,
                                      follow_redirects=False) as client:
@@ -656,13 +657,14 @@ async def report(db: AsyncSession) -> dict:
     newer run that was cut short is ``partial_run``, shown apart and never as current.
     ``tool_sitemap``: pages listed, the next step and the last step's date."""
     from src import tool_sitemap_growth
-    from src.api.tool_pages_router import indexed_pages
+    from src.api.tool_pages_router import index_stats, indexed_pages
 
     out: dict = {"enabled": enabled(), "property": settings.gsc_property,
                  "budget": settings.gsc_inspect_budget, "running": False,
                  "last_run": None, "partial_run": None, "last_failure": None}
-    out["tool_sitemap"] = {**await tool_sitemap_growth.summary(db),
-                           "listed": len(await indexed_pages(db))}
+    listed = len(await indexed_pages(db))
+    out["tool_sitemap"] = {**await tool_sitemap_growth.summary(db), "listed": listed,
+                           **index_stats()}
     runs = (await db.execute(select(GscRun).order_by(GscRun.started_at.desc())
                              .limit(20))).scalars().all()
     out["running"] = any(r.status == "running" and r.started_at

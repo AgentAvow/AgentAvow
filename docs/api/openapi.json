@@ -8906,6 +8906,29 @@
             "title": "Floor",
             "type": "integer"
           },
+          "index_build_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index Build Seconds"
+          },
+          "index_built_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index Built At"
+          },
           "last_step_at": {
             "anyOf": [
               {
@@ -8920,6 +8943,10 @@
           },
           "listed": {
             "title": "Listed",
+            "type": "integer"
+          },
+          "max": {
+            "title": "Max",
             "type": "integer"
           },
           "next_size": {
@@ -8946,6 +8973,7 @@
           "size",
           "listed",
           "floor",
+          "max",
           "threshold"
         ],
         "title": "GscToolSitemap",

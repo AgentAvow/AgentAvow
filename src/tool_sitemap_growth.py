@@ -5,18 +5,25 @@ N is the larger of ``settings.tool_pages_sitemap_size`` (the floor) and the size
 ``tool_sitemap_steps`` (the newest row). After each complete weekly Search Console run
 (src/gsc_report.py), ``maybe_step`` moves N one rung up ``LADDER`` when:
 
-* the last TWO complete runs each found at least ``THRESHOLD`` of the tool-sitemap URLs
+* the last TWO complete runs (status ``ok``; partial and failed runs are skipped), at
+  least ``MIN_RUN_GAP`` apart, each found at least ``THRESHOLD`` of the tool-sitemap URLs
   they inspected indexed (a sampled run counts by its sample: URL Inspection allows 2,000
   calls a day, so above ``gsc_inspect_budget`` a run inspects a sample, and its ratio is
   the estimate);
+* the newest run listed at least ``MIN_FILL`` of the size: when fewer pages pass the
+  quality gate than the sitemap may list, a bigger size would list nothing more;
 * both runs measured the size in use now (each run records it in
   ``counts["tool_sitemap_size"]``), so runs taken at an older size never count;
 * each inspected at least ``MIN_INSPECTED`` tool URLs (or every one listed), so a run cut
   short doesn't decide on a handful of URLs;
 * the last step is at least a week old (never more than one step a week);
-* N is not at the top of the ladder.
+* the next rung is within ``settings.tool_pages_sitemap_max`` (default 1,200: the top
+  until index build times at that size are measured; the admin tile shows the last
+  build's time).
 
-No review gate (owner decision 2026-12-14); every step is logged and stored.
+No review gate (owner decision 2026-12-14); every step is logged and stored. There is no
+step down: a falling indexed share stops growth, nothing more. To shrink the sitemap,
+delete rows from ``tool_sitemap_steps`` or lower ``TOOL_PAGES_SITEMAP_MAX``.
 """
 from __future__ import annotations
 
@@ -38,6 +45,8 @@ THRESHOLD = 0.70
 RUNS_NEEDED = 2
 MIN_INSPECTED = 30
 MIN_STEP_GAP = timedelta(days=7)
+MIN_RUN_GAP = timedelta(days=6)
+MIN_FILL = 0.90
 SIZE_KEY = "tool_sitemap_size"
 
 
@@ -45,14 +54,21 @@ def floor_size() -> int:
     return max(0, int(settings.tool_pages_sitemap_size))
 
 
+def max_size() -> int:
+    """The ceiling: ``settings.tool_pages_sitemap_max``, never past the ladder's top."""
+    return max(0, min(int(settings.tool_pages_sitemap_max), LADDER[-1]))
+
+
 def effective_size(stored: int | None) -> int:
-    """The size in use: the config floor or the stored step, whichever is larger."""
-    return max(floor_size(), int(stored or 0))
+    """The size in use: the config floor or the stored step, whichever is larger, never
+    above the ceiling."""
+    return min(max(floor_size(), int(stored or 0)), max_size())
 
 
 def next_step(size: int) -> int | None:
-    """The next rung above ``size``; None at (or past) the top of the ladder."""
-    return next((s for s in LADDER if s > size), None)
+    """The next rung above ``size``; None at the top (the ladder's or the ceiling's)."""
+    nxt = next((s for s in LADDER if s > size), None)
+    return nxt if nxt is not None and nxt <= max_size() else None
 
 
 @dataclass
@@ -70,11 +86,13 @@ async def state(db: AsyncSession) -> StepState:
     from src.models import ToolSitemapStep
 
     try:
-        row = (await db.execute(
-            select(ToolSitemapStep.size, ToolSitemapStep.stepped_at)
-            .order_by(ToolSitemapStep.stepped_at.desc()).limit(1))).first()
-    except Exception:  # noqa: BLE001 - the floor still holds
-        logger.warning("tool sitemap step read failed", exc_info=True)
+        # In a savepoint: a failed read rolls back only itself, not the caller's session.
+        async with db.begin_nested():
+            row = (await db.execute(
+                select(ToolSitemapStep.size, ToolSitemapStep.stepped_at)
+                .order_by(ToolSitemapStep.stepped_at.desc()).limit(1))).first()
+    except Exception as exc:  # noqa: BLE001 - the floor still holds
+        logger.warning("tool sitemap step read failed: %s", type(exc).__name__)
         return StepState(None, None)
     return StepState(row[0], row[1]) if row else StepState(None, None)
 
@@ -107,6 +125,11 @@ def decide_step(runs: list[Any], size: int, last_step_at: datetime | None,
     recent = runs[:RUNS_NEEDED]
     if len(recent) < RUNS_NEEDED:
         return None
+    if recent[0].started_at - recent[-1].started_at < MIN_RUN_GAP:
+        return None  # two weeks running, not two runs in one week
+    listed = int(((recent[0].counts or {}).get("tools") or {}).get("listed") or 0)
+    if listed < MIN_FILL * size:
+        return None  # fewer pages pass the gate than the sitemap may list already
     for run in recent:
         if _run_size(run) != size or not _inspected_enough(run):
             return None
@@ -147,8 +170,8 @@ async def maybe_step(db: AsyncSession, now: datetime | None = None) -> int | Non
                 "last two Search Console runs)", size, target,
                 ", ".join(f"{x:.0%}" for x in ratios))
     try:
-        from src.api.tool_pages_router import reset_index_cache
-        reset_index_cache()  # this process; the others within the cache's 10 minutes
+        from src.api.tool_pages_router import expire_index_cache
+        expire_index_cache()  # this process; the others within the cache's 10 minutes
     except Exception:  # noqa: BLE001
         pass
     return target
@@ -157,5 +180,6 @@ async def maybe_step(db: AsyncSession, now: datetime | None = None) -> int | Non
 async def summary(db: AsyncSession) -> dict:
     """What the admin tile shows: pages listed, the next rung, the last step's date."""
     st = await state(db)
-    return {"size": st.size, "floor": floor_size(), "next_size": next_step(st.size),
-            "threshold": THRESHOLD, "last_step_at": st.stepped_at}
+    return {"size": st.size, "floor": floor_size(), "max": max_size(),
+            "next_size": next_step(st.size), "threshold": THRESHOLD,
+            "last_step_at": st.stepped_at}

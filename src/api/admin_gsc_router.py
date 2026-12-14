@@ -91,9 +91,13 @@ class GscToolSitemap(BaseModel):
     size: int                       # pages it may list now (floor or stored step)
     listed: int                     # pages it lists now (those passing the gate)
     floor: int                      # settings.tool_pages_sitemap_size
+    max: int                        # settings.tool_pages_sitemap_max (the ceiling)
     next_size: int | None = None    # the next step; None at the top of the ladder
     threshold: float                # indexed share needed two runs running
     last_step_at: datetime | None = None
+    # The last index build in the serving process: when, and how long it took.
+    index_built_at: datetime | None = None
+    index_build_seconds: float | None = None
 
 
 class GscReport(BaseModel):

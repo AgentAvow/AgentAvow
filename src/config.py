@@ -459,6 +459,10 @@ class Settings(BaseSettings):
     # (src/tool_sitemap_growth.py: 150 -> 300 -> ... -> 10,000 while >= 70% of the listed
     # pages are indexed two runs in a row). 150 since 12-14.
     tool_pages_sitemap_size: int = 150
+    # The ceiling on that size, whatever the steps say: the ladder's top until index
+    # build times at bigger sizes are measured (the admin tile shows the last build's
+    # time). The ladder itself goes to 10,000.
+    tool_pages_sitemap_max: int = 1200
     # Most URLs one tool sitemap file holds. Past this, /sitemap-tools.xml becomes a
     # sitemap index over /sitemap-tools-1.xml, -2.xml, ... (the protocol allows 50,000).
     tool_pages_sitemap_file_cap: int = 10000

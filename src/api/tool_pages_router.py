@@ -85,7 +85,7 @@ PRIORITY_PAGES: tuple[str, ...] = (
     "/check/pkg/pypi/browser-use",
 )
 _INDEX_TTL_SECONDS = 600
-_index_cache: tuple[float, list[IndexedPage]] | None = None  # (expires, pages)
+_index_cache: IndexBuild | None = None
 
 
 # --- what a page is about -------------------------------------------------------
@@ -275,9 +275,11 @@ def gate(page: ToolPage) -> list[str]:
     if (page.findings_count or 0) > 0 and not items:
         out.append("findings-not-stored")
     elif not items and page.source == "live" and (page.findings_count or 0) == 0 \
-            and page.coord.surface != "mcp" and not _files_read(page):
-        # A thin page: no findings and no record of what was read, so all it could say
-        # is the answer itself. (An MCP endpoint check reads tool definitions, not files.)
+            and page.coord.surface != "mcp" and _read_nothing(page.snapshot):
+        # A thin page: the scan recorded that it read no files and found nothing, so all
+        # the page could say is the answer itself. Only an explicit 0 counts: a missing
+        # snapshot (rows scanned before t35) or a missing count is unknown, not thin, as
+        # in ``verdict.py``. (An MCP endpoint check reads tool definitions, not files.)
         out.append("nothing-read-on-record")
     if page.answer is not None and page.answer.decision == "do_not_connect" and not any(
         i.get("file_path") or i.get("capability") for i in items
@@ -288,6 +290,14 @@ def gate(page: ToolPage) -> list[str]:
             and page.sibling.source == "live"):
         out.append("repo-page-leads")
     return out
+
+
+def _read_nothing(snapshot: dict | None) -> bool:
+    """True only when a stored snapshot records ``files_scanned`` as exactly 0."""
+    if not isinstance(snapshot, dict):
+        return False
+    n = snapshot.get("files_scanned")
+    return isinstance(n, int) and not isinstance(n, bool) and n == 0
 
 
 # --- reading stored results ---------------------------------------------------------
@@ -699,7 +709,21 @@ def _coord_of(row: Any) -> Coord:
     return Coord(surface, row.owner, canonical_package_name(surface, row.repo))
 
 
+@dataclass
+class IndexBuild:
+    """One build of the indexed set: its pages, the size it was built at, when, and how
+    long it took (logged, and shown on the admin Search Console tile)."""
+
+    pages: list[IndexedPage]
+    size: int
+    built_at: datetime
+    seconds: float
+    expires: float  # time.monotonic() deadline; past it the list is served stale
+
+
 _index_lock: tuple[Any, asyncio.Lock] | None = None
+# The background rebuild in flight in this process, if any (one at a time).
+_rebuild_task: asyncio.Task | None = None
 
 
 def _lock() -> asyncio.Lock:
@@ -712,17 +736,71 @@ def _lock() -> asyncio.Lock:
 
 
 async def indexed_pages(db: AsyncSession, limit: int | None = None) -> list[IndexedPage]:
-    """``_indexed_pages`` at the size in use (``tool_sitemap_growth.current_size``)
-    behind the per-process cache; concurrent misses wait for one build instead of each
-    reading the table (stampede guard). ``limit`` builds afresh at that size."""
+    """The indexed set at the size in use, from the per-process cache. ``limit`` builds
+    afresh at that size, uncached."""
     if limit is not None:
         return await _indexed_pages(db, limit)
-    if _index_cache is not None and _index_cache[0] > time.monotonic():
-        return _index_cache[1]
+    return (await index_build(db)).pages
+
+
+async def index_build(db: AsyncSession, *, fresh: bool = False) -> IndexBuild:
+    """The cached build. Fresh: served. Expired: served as it is while one background
+    rebuild runs (stale-while-revalidate), so no request waits on a rebuild once a list
+    exists. None yet (or ``fresh``): built now, concurrent callers waiting for that one
+    build instead of each reading the table (stampede guard)."""
+    cached = _index_cache
+    if cached is not None and not fresh:
+        if cached.expires <= time.monotonic():
+            _spawn_rebuild()
+        return cached
     async with _lock():
-        if _index_cache is not None and _index_cache[0] > time.monotonic():
-            return _index_cache[1]
-        return await _indexed_pages(db, None)
+        if _index_cache is not None and not fresh:
+            return _index_cache
+        return await _build(db)
+
+
+async def _build(db: AsyncSession) -> IndexBuild:
+    global _index_cache
+    from src import tool_sitemap_growth
+
+    t0 = time.monotonic()
+    size = await tool_sitemap_growth.current_size(db)
+    pages = await _indexed_pages(db, size)
+    took = time.monotonic() - t0
+    build = IndexBuild(pages, size, datetime.now(timezone.utc), took,
+                       time.monotonic() + _INDEX_TTL_SECONDS)
+    _index_cache = build
+    logger.info("Tool page index built: %d pages listed (size %d) in %.2fs",
+                len(pages), size, took)
+    return build
+
+
+def _spawn_rebuild() -> None:
+    """Start the background rebuild unless one is already running in this process."""
+    global _rebuild_task
+    if _rebuild_task is not None and not _rebuild_task.done():
+        return
+    _rebuild_task = asyncio.get_running_loop().create_task(
+        _rebuild_in_background(), name="tool-page-index-rebuild")
+
+
+async def _rebuild_in_background() -> None:
+    from src.database import async_session
+
+    try:
+        async with _lock(), async_session() as db:
+            if _index_cache is None or _index_cache.expires <= time.monotonic():
+                await _build(db)
+    except Exception as exc:  # noqa: BLE001 - the stale list keeps serving
+        logger.warning("Tool page index rebuild failed: %s", type(exc).__name__)
+
+
+def index_stats() -> dict:
+    """The last build in this process, for the admin tile (empty before the first)."""
+    b = _index_cache
+    if b is None:
+        return {"index_built_at": None, "index_build_seconds": None}
+    return {"index_built_at": b.built_at, "index_build_seconds": round(b.seconds, 2)}
 
 
 # Rows read in one go when walking the ranking; only these carry page_snapshot.
@@ -766,18 +844,17 @@ async def _repo_rows_for(db: AsyncSession, coords: list[Coord]) -> set[tuple[str
 async def _indexed_pages(db: AsyncSession, limit: int | None = None) -> list[IndexedPage]:
     """The pages the sitemap lists: indexable (``gate``), priority pages first, then by
     adoption; one per tool (a repo's skill row yields to its repo row); a Do not connect
-    page only once a person confirmed its finding. Cached per process for 10 minutes.
+    page only once a person confirmed its finding. ``index_build`` caches it per process
+    for 10 minutes.
 
-    Cost stays bounded as the size grows (up to 10,000): the ranking reads light columns
-    only, for at most ``size * 4`` rows; full rows (with ``page_snapshot``) are read in
-    chunks of ``_INDEX_CHUNK`` only until ``size`` pages pass the gate."""
-    global _index_cache
-    from src import tool_sitemap_growth
+    Cost stays bounded as the size grows (at most ``settings.tool_pages_sitemap_max``):
+    the ranking reads light columns only, for at most ``size * 4`` rows; full rows (with
+    ``page_snapshot``) are read in chunks of ``_INDEX_CHUNK`` only until ``size`` pages
+    pass the gate. Each candidate still costs a few Redis reads (its cached scan), which
+    is why the size has a ceiling until build times are measured."""
     from src.models import CommunityScan
 
-    size = limit if limit is not None else await tool_sitemap_growth.current_size(db)
-    size = max(0, int(size))
-    now = time.monotonic()
+    size = max(0, int(limit or 0))
     try:
         ranked = (await db.execute(
             select(*_light_columns()).where(
@@ -849,14 +926,20 @@ async def _indexed_pages(db: AsyncSession, limit: int | None = None) -> list[Ind
             out.append(IndexedPage(page.coord.path, page.coord.short, page.coord.surface,
                                    page.answer.decision if page.answer else "",
                                    _aware(page.scanned_at) or min_scanned_at()))
-    if limit is None:
-        _index_cache = (now + _INDEX_TTL_SECONDS, out)
     return out[:size]
 
 
 def reset_index_cache() -> None:
+    """Drop this process's cached build (tests; the next read builds in the
+    foreground)."""
     global _index_cache
     _index_cache = None
+
+
+def expire_index_cache() -> None:
+    """Mark the cached build stale: the next read serves it and rebuilds behind it."""
+    if _index_cache is not None:
+        _index_cache.expires = 0.0
 
 
 def _coord_for_path(path: str) -> Coord | None:
@@ -1634,12 +1717,17 @@ def _file_cap() -> int:
     return min(50_000, max(1, int(settings.tool_pages_sitemap_file_cap)))
 
 
+def tool_sitemap_split(count: int) -> bool:
+    """More pages than one file holds (a file holding exactly the cap is one file)."""
+    return count > _file_cap()
+
+
 def tool_sitemap_files(count: int) -> list[str]:
     """The tool sitemap URLs a sitemap index lists: /sitemap-tools.xml while every page
     fits one file, else /sitemap-tools-1.xml ... -N.xml."""
-    cap = _file_cap()
-    if count <= cap:
+    if not tool_sitemap_split(count):
         return [f"{SITE}/sitemap-tools.xml"]
+    cap = _file_cap()
     return [f"{SITE}/sitemap-tools-{n}.xml" for n in range(1, -(-count // cap) + 1)]
 
 
@@ -1672,9 +1760,9 @@ async def tools_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
     ``tool_pages_sitemap_file_cap`` URLs it is a sitemap index over the numbered files
     (robots.txt lists it directly, so it is never nested under another index)."""
     pages = await indexed_pages(db)
-    if len(pages) <= _file_cap():
-        return _urlset(pages)
-    return _sitemapindex(tool_sitemap_files(len(pages)))
+    if tool_sitemap_split(len(pages)):
+        return _sitemapindex(tool_sitemap_files(len(pages)))
+    return _urlset(pages)
 
 
 @router.get("/sitemap-{part:int}.xml", include_in_schema=False)

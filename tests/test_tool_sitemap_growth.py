@@ -33,19 +33,29 @@ SNAP = {"tool_description": "A tool.", "items": [], "files_scanned": 40,
 
 
 def _run(ratio: float, size: int, *, inspected: int = 100, started: datetime = NOW,
-         status: str = "ok") -> GscRun:
+         status: str = "ok", listed: int | None = None) -> GscRun:
     indexed = round(ratio * inspected)
-    counts = {"tools": {"listed": size, "inspected": inspected, "indexed": indexed,
-                        "errors": 0},
+    counts = {"tools": {"listed": size if listed is None else listed,
+                        "inspected": inspected, "indexed": indexed, "errors": 0},
               "pages": {"listed": 10, "inspected": 10, "indexed": 10, "errors": 0},
               grow.SIZE_KEY: size}
     return GscRun(id=uuid.uuid4(), started_at=started, status=status, trigger="scheduled",
                   property="sc-domain:agentavow.com", counts=counts)
 
 
+WEEK_AGO = NOW - timedelta(days=7)
+
+
+def _pair(newer: GscRun, older: GscRun) -> list[GscRun]:
+    """Two weekly runs, newest first."""
+    older.started_at = newer.started_at - timedelta(days=7)
+    return [newer, older]
+
+
 @pytest.fixture(autouse=True)
 def _floor(monkeypatch):
     monkeypatch.setattr(settings, "tool_pages_sitemap_size", 150)
+    monkeypatch.setattr(settings, "tool_pages_sitemap_max", 1200)
     tp.reset_index_cache()
     yield
     tp.reset_index_cache()
@@ -54,65 +64,83 @@ def _floor(monkeypatch):
 # ── the step rule ────────────────────────────────────────────────────────────
 
 
-def test_ladder_and_next_step():
+def test_ladder_next_step_and_ceiling(monkeypatch):
     assert grow.LADDER == (150, 300, 600, 1200, 2500, 5000, 10000)
-    assert grow.next_step(150) == 300 and grow.next_step(5000) == 10000
+    assert grow.next_step(150) == 300 and grow.next_step(600) == 1200
     assert grow.next_step(200) == 300          # a floor between rungs steps to the next
+    assert grow.next_step(1200) is None        # TOOL_PAGES_SITEMAP_MAX (1,200) is the top
+    monkeypatch.setattr(settings, "tool_pages_sitemap_max", 10000)
+    assert grow.next_step(5000) == 10000
     assert grow.next_step(10000) is None and grow.next_step(20000) is None
+    monkeypatch.setattr(settings, "tool_pages_sitemap_max", 50000)
+    assert grow.max_size() == 10000            # never past the ladder's top
 
 
-def test_two_runs_at_threshold_and_same_size_step_up():
-    runs = [_run(0.70, 150), _run(0.9, 150, started=NOW - timedelta(days=7))]
+def test_two_runs_a_week_apart_at_threshold_and_same_size_step_up():
+    runs = _pair(_run(0.70, 150), _run(0.9, 150))
     assert grow.decide_step(runs, 150, None, NOW) == 300
 
 
 @pytest.mark.parametrize("runs", [
-    [_run(0.95, 150)],                                           # only one run
-    [_run(0.69, 150), _run(0.95, 150)],                          # newest below
-    [_run(0.95, 150), _run(0.60, 150)],                          # older below
-    [_run(0.95, 150), _run(0.95, 50)],                           # older run, older size
-    [_run(0.95, 300), _run(0.95, 300)],                          # runs at another size
-    [_run(0.95, 150, inspected=5), _run(0.95, 150)],             # too few inspected
-    [_run(0.95, 150, inspected=0), _run(0.95, 150)],             # nothing inspected
-    [_run(0.95, 150, status="partial"), _run(0.95, 150)],        # not complete
+    [_run(0.95, 150)],                                                # only one run
+    _pair(_run(0.69, 150), _run(0.95, 150)),                          # newest below
+    _pair(_run(0.95, 150), _run(0.60, 150)),                          # older below
+    _pair(_run(0.95, 150), _run(0.95, 50)),                           # older size
+    _pair(_run(0.95, 300), _run(0.95, 300)),                          # another size
+    _pair(_run(0.95, 150, inspected=5), _run(0.95, 150)),             # too few inspected
+    _pair(_run(0.95, 150, inspected=0), _run(0.95, 150)),             # nothing inspected
+    _pair(_run(0.95, 150, status="partial"), _run(0.95, 150)),        # not complete
+    _pair(_run(0.95, 150, listed=134), _run(0.95, 150)),              # < 90% of the size
+    [_run(0.95, 150), _run(0.95, 150, started=NOW - timedelta(days=5))],  # same week
 ])
 def test_no_step_unless_every_condition_holds(runs):
     assert grow.decide_step(runs, 150, None, NOW) is None
 
 
-def test_small_sitemap_counts_every_url_inspected():
-    runs = [_run(1.0, 150, inspected=4), _run(1.0, 150, inspected=4)]
-    for r in runs:
-        r.counts["tools"]["listed"] = 4
+def test_runs_six_days_apart_and_ninety_percent_full_are_enough():
+    runs = [_run(0.95, 150, listed=135),
+            _run(0.95, 150, started=NOW - timedelta(days=6))]
     assert grow.decide_step(runs, 150, None, NOW) == 300
 
 
-def test_one_step_a_week_and_top_of_ladder():
-    runs = [_run(0.95, 300), _run(0.95, 300)]
+def test_small_sitemap_counts_every_url_inspected(monkeypatch):
+    monkeypatch.setattr(settings, "tool_pages_sitemap_size", 4)
+    runs = _pair(_run(1.0, 4, inspected=4), _run(1.0, 4, inspected=4))
+    assert grow.decide_step(runs, 4, None, NOW) == 150
+
+
+def test_one_step_a_week_and_top_of_ladder(monkeypatch):
+    runs = _pair(_run(0.95, 300), _run(0.95, 300))
     assert grow.decide_step(runs, 300, NOW - timedelta(days=6), NOW) is None
     assert grow.decide_step(runs, 300, NOW - timedelta(days=7), NOW) == 600
-    top = [_run(1.0, 10000), _run(1.0, 10000)]
-    assert grow.decide_step(top, 10000, None, NOW) is None
+    assert grow.decide_step(_pair(_run(1.0, 1200), _run(1.0, 1200)), 1200, None, NOW) is None
+    monkeypatch.setattr(settings, "tool_pages_sitemap_max", 10000)
+    assert grow.decide_step(_pair(_run(1.0, 10000), _run(1.0, 10000)), 10000, None,
+                            NOW) is None
 
 
-def test_sampled_run_counts_by_its_sample():
+def test_sampled_run_counts_by_its_sample(monkeypatch):
     """Above the URL Inspection budget a run inspects a sample: its ratio decides."""
-    runs = [_run(0.8, 5000, inspected=1400), _run(0.75, 5000, inspected=1400)]
+    monkeypatch.setattr(settings, "tool_pages_sitemap_max", 10000)
+    runs = _pair(_run(0.8, 5000, inspected=1400), _run(0.75, 5000, inspected=1400))
     for r in runs:
         r.sampled = True
     assert grow.decide_step(runs, 5000, None, NOW) == 10000
 
 
-def test_floor_vs_stored(monkeypatch):
+def test_floor_vs_stored_vs_ceiling(monkeypatch):
     assert grow.effective_size(None) == 150
     assert grow.effective_size(600) == 600
     monkeypatch.setattr(settings, "tool_pages_sitemap_size", 1000)
     assert grow.effective_size(600) == 1000
+    assert grow.effective_size(2500) == 1200   # a stored step above the ceiling is capped
+    monkeypatch.setattr(settings, "tool_pages_sitemap_size", 5000)
+    assert grow.effective_size(None) == 1200
 
 
 @pytest.mark.asyncio
 async def test_maybe_step_stores_logs_and_waits_for_runs_at_the_new_size(db, caplog):
-    db.add_all([_run(0.80, 150, started=NOW - timedelta(days=7)), _run(0.75, 150)])
+    db.add_all(_pair(_run(0.75, 150), _run(0.80, 150)))
     await db.flush()
     with caplog.at_level("INFO", logger="src.tool_sitemap_growth"):
         assert await grow.maybe_step(db, NOW) == 300
@@ -137,10 +165,27 @@ async def test_floor_above_stored_wins(db, monkeypatch):
     db.add(ToolSitemapStep(id=uuid.uuid4(), stepped_at=NOW, previous_size=150, size=300))
     await db.flush()
     assert await grow.current_size(db) == 300
-    monkeypatch.setattr(settings, "tool_pages_sitemap_size", 2500)
-    assert await grow.current_size(db) == 2500
+    monkeypatch.setattr(settings, "tool_pages_sitemap_size", 600)
+    assert await grow.current_size(db) == 600
     s = await grow.summary(db)
-    assert s["size"] == 2500 and s["next_size"] == 5000 and s["last_step_at"] == NOW
+    assert s["size"] == 600 and s["next_size"] == 1200 and s["last_step_at"] == NOW
+    assert s["max"] == 1200
+
+
+@pytest.mark.asyncio
+async def test_state_read_error_leaves_the_session_usable(db, monkeypatch):
+    from sqlalchemy import literal_column
+
+    from src import models
+
+    class Broken:
+        size = models.ToolSitemapStep.size
+        stepped_at = literal_column("no_such_column")
+    monkeypatch.setattr(models, "ToolSitemapStep", Broken)
+    st = await grow.state(db)
+    assert st.stored is None and st.size == 150
+    # The failed read rolled back only its savepoint: the session still works.
+    assert (await db.execute(select(GscRun))).scalars().all() == []
 
 
 @pytest.mark.asyncio
@@ -148,20 +193,37 @@ async def test_weekly_run_records_its_size_and_steps(db, monkeypatch):
     from tests.test_gsc_report import B64, TOOL_URLS, _google, _nosleep
 
     monkeypatch.setattr(settings, "gsc_service_account_json", B64)
+    monkeypatch.setattr(settings, "tool_pages_sitemap_size", 4)
 
     async def fake_tool_urls(db):
         return list(TOOL_URLS)
     monkeypatch.setattr(g, "tool_urls", fake_tool_urls)
-    earlier = _run(1.0, 150, inspected=4, started=datetime.now(timezone.utc) - timedelta(days=7))
-    earlier.counts["tools"]["listed"] = 4
-    db.add(earlier)
+    db.add(_run(1.0, 4, inspected=4, started=datetime.now(timezone.utc) - timedelta(days=7)))
     await db.flush()
     transport, _ = _google(set(TOOL_URLS))
     out = await g.run_report(db, transport=transport, sleep=_nosleep)
     assert out["status"] == "ok"
     run = await db.get(GscRun, uuid.UUID(out["run_id"]))
+    assert run.counts[grow.SIZE_KEY] == 4
+    assert await grow.current_size(db) == 150
+
+
+@pytest.mark.asyncio
+async def test_run_records_the_size_its_url_list_was_built_at(db, monkeypatch):
+    """The run rebuilds the index first, so a stale cached list at another size never
+    gets recorded under the current size."""
+    from tests.test_gsc_report import B64, _google, _nosleep
+
+    monkeypatch.setattr(settings, "gsc_service_account_json", B64)
+    stale = tp.IndexBuild([], 999, NOW, 0.0, 10**12)
+    monkeypatch.setattr(tp, "_index_cache", stale)
+    db.add(_row("o1"))
+    await db.flush()
+    transport, _ = _google(set())
+    out = await g.run_report(db, transport=transport, sleep=_nosleep)
+    run = await db.get(GscRun, uuid.UUID(out["run_id"]))
     assert run.counts[grow.SIZE_KEY] == 150
-    assert await grow.current_size(db) == 300
+    assert run.counts["tools"]["listed"] == 1
 
 
 # ── the sitemap files, the index and Browse ────────────────────────────────────
@@ -262,22 +324,38 @@ async def test_browse_links_are_capped_apart_from_the_sitemap(client, db, monkey
 
 
 @pytest.mark.asyncio
-async def test_thin_pages_are_not_listed_and_carry_noindex(client, db):
+async def test_only_an_explicit_zero_files_read_is_thin(client, db):
+    """A clean page whose snapshot says it read 0 files is thin. A missing snapshot (rows
+    scanned before t35) or a missing count is unknown, not thin (as verdict.py reads
+    it), so those pages stay indexable and listed."""
+    no_count = {k: v for k, v in SNAP.items() if k != "files_scanned"}
     db.add_all([
         _row("full"),
-        _row("nosnap", snapshot=None),                                   # nothing stored
+        _row("nosnap", snapshot=None),                                   # NULL snapshot
+        _row("nofield", snapshot=no_count),                              # no files_scanned
         _row("noread", snapshot={**SNAP, "files_scanned": 0}),           # read nothing
         _row("mcp", surface="mcp", repo="https://mcp.example.com/mcp",
-             snapshot={**SNAP, "files_scanned": None}),                  # reads tools
+             snapshot={**SNAP, "files_scanned": 0}),                     # reads tools
     ])
     await db.flush()
     locs = _locs((await client.get("/api/v1/toolpages/sitemap.xml")).text)
-    assert "https://agentavow.com/check/full/tool" in locs
-    assert not [u for u in locs if "nosnap" in u or "noread" in u]
+    for owner in ("full", "nosnap", "nofield"):
+        assert f"https://agentavow.com/check/{owner}/tool" in locs
+    assert not [u for u in locs if "noread" in u]
     assert any("mcp.example.com" in u for u in locs)
-    r = await client.get("/api/v1/toolpages/repo/nosnap/tool")
+    r = await client.get("/api/v1/toolpages/repo/noread/tool")
     assert r.status_code == 200 and r.headers["x-robots-tag"] == "noindex"
     assert "nothing-read-on-record" in r.headers["x-tool-page-gate"]
+    for owner in ("nosnap", "nofield"):
+        r = await client.get(f"/api/v1/toolpages/repo/{owner}/tool")
+        assert "x-robots-tag" not in r.headers, owner
+
+
+def test_read_nothing_needs_an_explicit_zero():
+    assert tp._read_nothing({"files_scanned": 0})
+    for snap in (None, {}, {"files_scanned": None}, {"files_scanned": 3},
+                 {"files_scanned": False}, {"files_scanned": "0"}):
+        assert not tp._read_nothing(snap), snap
 
 
 @pytest.mark.asyncio
@@ -314,21 +392,81 @@ async def test_admin_report_carries_the_tool_sitemap(db):
     from src.api.admin_gsc_router import GscReport
     rep = GscReport.model_validate(await g.report(db))
     assert rep.tool_sitemap is not None
-    assert rep.tool_sitemap.model_dump() == {"size": 300, "listed": 1, "floor": 150,
-                                             "next_size": 600, "threshold": 0.7,
-                                             "last_step_at": NOW}
+    got = rep.tool_sitemap.model_dump()
+    built_at, took = got.pop("index_built_at"), got.pop("index_build_seconds")
+    assert got == {"size": 300, "listed": 1, "floor": 150, "max": 1200, "next_size": 600,
+                   "threshold": 0.7, "last_step_at": NOW}
+    assert built_at is not None and took is not None and took >= 0
+
+
+# ── the index cache: stale-while-revalidate, build stats ─────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_expired_list_is_served_while_one_rebuild_runs(db, monkeypatch, caplog):
+    await _seed(db, 2)
+    with caplog.at_level("INFO", logger="src.api.tool_pages_router"):
+        first = await tp.index_build(db)
+    assert len(first.pages) == 2 and first.size == 150
+    assert "Tool page index built: 2 pages listed (size 150)" in caplog.text
+    assert tp.index_stats()["index_build_seconds"] is not None
+    spawned: list[int] = []
+    monkeypatch.setattr(tp, "_spawn_rebuild", lambda: spawned.append(1))
+    tp.expire_index_cache()
+    db.add(_row("late", adoption=10**6))
+    await db.flush()
+    # Expired: the old list comes back at once and a rebuild is started behind it.
+    assert [p.path for p in await tp.indexed_pages(db)] == [p.path for p in first.pages]
+    assert spawned == [1]
+    # The rebuild (here run in place) replaces the list.
+    rebuilt = await tp._build(db)
+    assert len(rebuilt.pages) == 3 and (await tp.indexed_pages(db))[0].path == "/check/late/tool"
+
+
+@pytest.mark.asyncio
+async def test_one_background_rebuild_at_a_time(monkeypatch):
+    import asyncio
+
+    started: list[int] = []
+    gate = asyncio.Event()
+
+    async def slow():
+        started.append(1)
+        await gate.wait()
+    monkeypatch.setattr(tp, "_rebuild_in_background", slow)
+    monkeypatch.setattr(tp, "_rebuild_task", None)
+    tp._spawn_rebuild()
+    tp._spawn_rebuild()
+    await asyncio.sleep(0)
+    assert started == [1]
+    gate.set()
+    await tp._rebuild_task
+
+
+def test_split_only_past_the_file_cap(monkeypatch):
+    monkeypatch.setattr(settings, "tool_pages_sitemap_file_cap", 10000)
+    assert not tp.tool_sitemap_split(10000)
+    assert tp.tool_sitemap_files(10000) == ["https://agentavow.com/sitemap-tools.xml"]
+    assert tp.tool_sitemap_split(10001)
+    assert tp.tool_sitemap_files(10001)[-1] == "https://agentavow.com/sitemap-tools-2.xml"
 
 
 def test_tile_shows_listed_next_step_and_last_step():
     tsx = (ROOT / "web/src/rebrand/pages/AdminSearchConsole.tsx").read_text()
     assert "Tool pages listed: {fmt(s.listed)}" in tsx
     assert "indexed two weeks running" in tsx and "last step" in tsx
+    assert "index built in" in tsx and "TOOL_PAGES_SITEMAP_MAX" in tsx
 
 
 def test_nginx_serves_the_index_and_numbered_files_from_the_backend():
     conf = (ROOT / "nginx/nginx.conf").read_text()
     assert "proxy_pass $backend/api/v1/toolpages/sitemap-index.xml;" in conf
-    assert "error_page 500 502 503 504 = @sitemap_static;" in conf
+    block = conf[conf.index("location = /sitemap.xml {"):]
+    block = block[:block.index("}")]
+    # A backend that errors OR doesn't have the route (404, e.g. a rollback) falls back
+    # to the static index instead of sending Google a JSON error.
+    assert "proxy_intercept_errors on;" in block
+    assert "error_page 404 500 502 503 504 = @sitemap_static;" in block
     assert 'location ~ "^/sitemap-tools-(?<tools_part>[0-9]{1,4})\\.xml$"' in conf
     assert "proxy_pass $backend/api/v1/toolpages/sitemap-$tools_part.xml;" in conf
     assert "proxy_pass $backend/api/v1/toolpages/sitemap.xml;" in conf
