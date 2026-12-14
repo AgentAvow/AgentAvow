@@ -279,3 +279,52 @@ async def test_redecide_moves_listed_rows_including_removed_packages(monkeypatch
         await db.execute(delete(CommunityScan).where(mine))
         await db.commit()
     await engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_redecide_sets_answer_changed_at_only_on_rows_it_moves(monkeypatch):
+    """The sitemap's <lastmod> reads answer_changed_at: a moved row gets it, a row the
+    pass leaves keeps its own (here NULL)."""
+    from sqlalchemy import delete, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from scripts.redecide_known_malicious import community_moves
+    from src.config import settings
+    from src.models import CommunityScan
+
+    monkeypatch.setattr(km, "load_entries", lambda: ENTRIES)
+    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    session = async_sessionmaker(engine, expire_on_commit=False)
+    names = ["Conf.Ext", "lastmod-unlisted"]
+    mine = CommunityScan.repo.in_(names)
+    async with session() as db:
+        for name in names:
+            db.add(CommunityScan(surface="pypi", owner="pypi", repo=name,
+                                 full_name=f"pypi:{name}", trust_score=82, grade="A",
+                                 decision="review", decision_reason="old",
+                                 page_snapshot={"package_version": "0.7.2", "items": []}))
+        await db.commit()
+
+    async def cached_version(surface, name):
+        return None
+
+    async def gone(surface, name):
+        return False
+
+    try:
+        await community_moves(True, batch=1, cached_version=cached_version, gone=gone,
+                              session_factory=session)
+        async with session() as db:
+            got = {r.repo: r for r in (await db.execute(
+                select(CommunityScan).where(mine))).scalars()}
+        assert got["Conf.Ext"].decision == "do_not_connect"
+        assert got["Conf.Ext"].answer_changed_at is not None
+        assert got["lastmod-unlisted"].decision == "review"
+        assert got["lastmod-unlisted"].answer_changed_at is None
+    finally:
+        async with session() as db:
+            await db.execute(delete(CommunityScan).where(mine))
+            await db.commit()
+        await engine.dispose()

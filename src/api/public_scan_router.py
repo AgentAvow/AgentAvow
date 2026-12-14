@@ -770,7 +770,7 @@ async def refresh_stored_package_answer(surface: str, name: str) -> bool:
         applied = await _page_applied(data, (surface, name))
         d = _decide(applied)
         score, grade = _stored_score_and_grade(data, applied, data.get("grade"))
-        from sqlalchemy import update
+        from sqlalchemy import func, update
 
         from src.api.scan_catalog_router import _refill_sessionmaker, mark_community_rows_stale
         from src.models import CommunityScan
@@ -784,6 +784,8 @@ async def refresh_stored_package_answer(surface: str, name: str) -> bool:
                        | CommunityScan.decision.is_distinct_from(d.decision)
                        | CommunityScan.decision_reason.is_distinct_from(d.reason))
                 .values(trust_score=score, decision=d.decision, decision_reason=d.reason,
+                        # the answer changed (the WHERE says so): the sitemap's <lastmod>
+                        answer_changed_at=func.now(),
                         **({"grade": grade} if grade else {})))
             await db.commit()
         if res.rowcount:
@@ -1416,6 +1418,7 @@ async def _capture_community_scan(
     launch corpus. Upsert one row per (surface, owner, repo) — latest scan wins,
     scan_count++. `surface` defaults to github so existing repo callers are
     unchanged; npm/pypi/mcp/openclaw claims publish under their real surface."""
+    from sqlalchemy import and_, case, or_
     from sqlalchemy import func as safunc
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -1503,9 +1506,26 @@ async def _capture_community_scan(
             logger.warning("indexnow: prior answer lookup failed for %s", _full,
                            exc_info=True)
             _ix_on = False
-    stmt = pg_insert(CommunityScan).values(**values).on_conflict_do_update(
+    ins = pg_insert(CommunityScan).values(**values, answer_changed_at=safunc.now())
+    # The tool sitemap's <lastmod>: moves only when the answer, its reason or the score
+    # changes. A row from before t51 with the same answer keeps its previous scan time.
+    # A capture with no score (a failed scan) is never an answer change.
+    # (In ON CONFLICT ... SET, a CommunityScan column is the stored row's old value.)
+    _answer_changed = and_(
+        ins.excluded.trust_score.is_not(None),
+        or_(
+            CommunityScan.trust_score.is_distinct_from(ins.excluded.trust_score),
+            CommunityScan.decision.is_distinct_from(ins.excluded.decision),
+            CommunityScan.decision_reason.is_distinct_from(ins.excluded.decision_reason),
+        ),
+    )
+    stmt = ins.on_conflict_do_update(
         constraint="uq_community_scan_target",
         set_=dict(
+            answer_changed_at=case(
+                (_answer_changed, safunc.now()),
+                else_=safunc.coalesce(CommunityScan.answer_changed_at,
+                                      CommunityScan.last_scanned_at)),
             trust_score=values["trust_score"],
             grade=values["grade"],
             decision=values["decision"],
