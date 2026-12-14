@@ -326,6 +326,29 @@ async def test_app_claim_of_a_private_or_unknown_repo_adds_no_watch(db):
 
 
 @pytest.mark.asyncio
+async def test_app_rescan_verifying_a_pending_claim_without_visibility_adds_no_watch(db):
+    """A re-scan (is_private unknown) that turns a pending claim verified doesn't trust
+    the stored is_private, which may be stale: no watch. With the visibility known, it
+    does add one."""
+    from src.jobs.app_scan import _ensure_verified_claim
+
+    me = await _person(db)
+    stale = await _claim(db, me, "was-public", "pending", surface="github", owner="me")
+    assert stale.is_private is False  # stored value, possibly out of date
+    await _ensure_verified_claim(db, me.id, "me", "was-public", "me/was-public")
+    await db.refresh(stale)
+    assert stale.status == "verified"
+    assert (await db.execute(select(ToolWatch).where(
+        ToolWatch.watcher_id == me.id))).first() is None
+
+    await _claim(db, me, "known", "pending", surface="github", owner="me")
+    await _ensure_verified_claim(db, me.id, "me", "known", "me/known", is_private=False)
+    repos = {w.repo for w in (await db.execute(
+        select(ToolWatch).where(ToolWatch.watcher_id == me.id))).scalars()}
+    assert repos == {"known"}
+
+
+@pytest.mark.asyncio
 async def test_pending_claim_doesnt_bypass_the_limit(client, db, no_scan, monkeypatch):
     monkeypatch.setattr(settings, "free_watch_limit", 1)
     me = await _person(db)

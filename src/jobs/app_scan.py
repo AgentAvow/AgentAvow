@@ -253,9 +253,10 @@ async def _ensure_verified_claim(
             changed = True
         if changed:
             await db.flush()
-        if newly_verified:
+        # Only when this call knows the visibility: a stored is_private may be stale.
+        if newly_verified and is_private is not None:
             await _ensure_watch(db, entity_id, claim.surface or "github", owner, repo,
-                                bool(claim.is_private))
+                                bool(is_private))
         return
 
     db.add(
