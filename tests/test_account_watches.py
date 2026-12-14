@@ -14,12 +14,17 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from src.api.account_watches import attach_email_watches
+from src.api.account_watches import (
+    active_watch_count,
+    at_watch_limit,
+    attach_email_watches,
+    watch_for_account,
+)
 from src.api.auth_service import create_access_token, sign_in_now
 from src.config import settings
 from src.database import get_db
 from src.main import app
-from src.models import AuditLog, EmailWatch, Entity, EntityType, ToolWatch
+from src.models import AuditLog, EmailWatch, Entity, EntityType, RepoClaim, ToolWatch
 
 
 @pytest_asyncio.fixture
@@ -251,7 +256,7 @@ async def test_duplicate_email_watch_wakes_and_codes_the_account_watch(db):
 
 
 @pytest.mark.asyncio
-async def test_claim_auto_watch_respects_pause_and_limit(db, monkeypatch):
+async def test_claim_auto_watch_respects_pause_and_skips_the_limit(db, monkeypatch):
     from src.api.account_claims_router import _ensure_watch
 
     monkeypatch.setattr(settings, "free_watch_limit", 1)
@@ -264,10 +269,131 @@ async def test_claim_auto_watch_respects_pause_and_limit(db, monkeypatch):
     await db.refresh(paused)
     assert paused.active is False  # left as the owner set it
     await _ensure_watch(db, me.id, "github", "o", "first", False)
-    await _ensure_watch(db, me.id, "github", "o", "second", False)  # over the limit
+    # Past the free limit: a verified claim on your own tool still gets its watch.
+    await _ensure_watch(db, me.id, "github", "o", "second", False)
     repos = {w.repo for w in (await db.execute(
         select(ToolWatch).where(ToolWatch.watcher_id == me.id))).scalars()}
-    assert repos == {"paused", "first"}
+    assert repos == {"paused", "first", "second"}
+
+
+# ── a maker's own tools: outside the free limit ──────────────────────────────
+
+
+async def _claim(db, e, repo, status, surface="npm", owner="npm") -> RepoClaim:
+    c = RepoClaim(entity_id=e.id, surface=surface, owner=owner, repo=repo,
+                  full_name=f"{owner}/{repo}", status=status,
+                  verify_code=secrets.token_hex(8))
+    db.add(c)
+    await db.flush()
+    return c
+
+
+@pytest.mark.asyncio
+async def test_verified_claim_at_the_limit_still_gets_its_watch(db, monkeypatch):
+    """The App proof path (_ensure_verified_claim) at the free limit: the claim is
+    verified and its tool is watched, and that watch takes no place in the limit."""
+    from src.jobs.app_scan import _ensure_verified_claim
+
+    monkeypatch.setattr(settings, "free_watch_limit", 1)
+    me = await _person(db)
+    db.add(ToolWatch(watcher_id=me.id, surface="npm", owner="npm", repo="other"))
+    await db.flush()
+    assert await at_watch_limit(db, me.id)
+
+    await _ensure_verified_claim(db, me.id, "me", "mine", "me/mine", is_private=False)
+    w = (await db.execute(select(ToolWatch).where(
+        ToolWatch.watcher_id == me.id, ToolWatch.repo == "mine"))).scalar_one()
+    assert w.active and w.surface == "github" and w.owner == "me"
+    assert await active_watch_count(db, me.id) == 1  # only "other" counts
+
+    # A re-scan of the verified claim never re-adds a watch the owner stopped.
+    await db.delete(w)
+    await db.flush()
+    await _ensure_verified_claim(db, me.id, "me", "mine", "me/mine")
+    assert (await db.execute(select(ToolWatch).where(
+        ToolWatch.watcher_id == me.id, ToolWatch.repo == "mine"))).first() is None
+
+
+@pytest.mark.asyncio
+async def test_app_claim_of_a_private_or_unknown_repo_adds_no_watch(db):
+    from src.jobs.app_scan import _ensure_verified_claim
+
+    me = await _person(db)
+    await _ensure_verified_claim(db, me.id, "me", "secret", "me/secret", is_private=True)
+    await _ensure_verified_claim(db, me.id, "me", "unknown", "me/unknown")
+    assert (await db.execute(select(ToolWatch).where(
+        ToolWatch.watcher_id == me.id))).first() is None
+
+
+@pytest.mark.asyncio
+async def test_app_rescan_verifying_a_pending_claim_without_visibility_adds_no_watch(db):
+    """A re-scan (is_private unknown) that turns a pending claim verified doesn't trust
+    the stored is_private, which may be stale: no watch. With the visibility known, it
+    does add one."""
+    from src.jobs.app_scan import _ensure_verified_claim
+
+    me = await _person(db)
+    stale = await _claim(db, me, "was-public", "pending", surface="github", owner="me")
+    assert stale.is_private is False  # stored value, possibly out of date
+    await _ensure_verified_claim(db, me.id, "me", "was-public", "me/was-public")
+    await db.refresh(stale)
+    assert stale.status == "verified"
+    assert (await db.execute(select(ToolWatch).where(
+        ToolWatch.watcher_id == me.id))).first() is None
+
+    await _claim(db, me, "known", "pending", surface="github", owner="me")
+    await _ensure_verified_claim(db, me.id, "me", "known", "me/known", is_private=False)
+    repos = {w.repo for w in (await db.execute(
+        select(ToolWatch).where(ToolWatch.watcher_id == me.id))).scalars()}
+    assert repos == {"known"}
+
+
+@pytest.mark.asyncio
+async def test_pending_claim_doesnt_bypass_the_limit(client, db, no_scan, monkeypatch):
+    monkeypatch.setattr(settings, "free_watch_limit", 1)
+    me = await _person(db)
+    assert (await _watch(client, me, "a")).status_code == 201
+    await _claim(db, me, "pending-pkg", "pending")
+    assert (await _watch(client, me, "pending-pkg")).status_code == 409
+    w, outcome = await watch_for_account(db, me.id, "npm", "npm", "pending-pkg")
+    assert (w, outcome) == (None, "limit")
+    # Someone else's verified claim on the tool doesn't help either.
+    other = await _person(db)
+    await _claim(db, other, "theirs", "verified")
+    assert (await _watch(client, me, "theirs")).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_count_excludes_claimed_tools_until_the_claim_is_no_longer_verified(
+        client, db, no_scan, monkeypatch):
+    monkeypatch.setattr(settings, "free_watch_limit", 1)
+    me = await _person(db)
+    claim = await _claim(db, me, "mine", "verified")
+    # Your own tool can be watched (and resumed) at the limit, and isn't counted.
+    assert (await _watch(client, me, "a")).status_code == 201
+    mine = (await _watch(client, me, "mine")).json()
+    assert await active_watch_count(db, me.id) == 1
+    assert (await _watch(client, me, "b")).status_code == 409  # the limit still holds
+    r = await client.patch(f"/api/v1/watches/{mine['id']}", headers=_auth(me),
+                           json={"active": False})
+    assert r.status_code == 200
+    r = await client.patch(f"/api/v1/watches/{mine['id']}", headers=_auth(me),
+                           json={"active": True})
+    assert r.status_code == 200 and r.json()["active"] is True
+
+    # Reset to pending: the watch stays, and counts toward the limit again.
+    claim.status = "pending"
+    await db.flush()
+    assert await db.get(ToolWatch, uuid.UUID(mine["id"])) is not None
+    assert await active_watch_count(db, me.id) == 2
+    # Claim removed: same.
+    claim.status = "verified"
+    await db.flush()
+    assert await active_watch_count(db, me.id) == 1
+    await db.delete(claim)
+    await db.flush()
+    assert await active_watch_count(db, me.id) == 2
+    assert await db.get(ToolWatch, uuid.UUID(mine["id"])) is not None
 
 
 @pytest.mark.asyncio
