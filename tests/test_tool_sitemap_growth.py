@@ -424,6 +424,36 @@ async def test_expired_list_is_served_while_one_rebuild_runs(db, monkeypatch, ca
 
 
 @pytest.mark.asyncio
+async def test_failed_rebuild_keeps_the_good_list_and_retries(db, monkeypatch):
+    await _seed(db, 2)
+    good = await tp.index_build(db)
+    assert len(good.pages) == 2
+    tp.expire_index_cache()
+
+    async def broken(*a, **k):
+        raise RuntimeError("db blip")
+    real_execute = db.execute
+    monkeypatch.setattr(db, "execute", broken)
+    kept = await tp._build(db)                   # the rebuild's read fails
+    assert kept is good and tp._index_cache is good
+    assert len(kept.pages) == 2 and kept.expires <= 0  # still expired: next read retries
+    spawned: list[int] = []
+    monkeypatch.setattr(tp, "_spawn_rebuild", lambda: spawned.append(1))
+    assert len(await tp.indexed_pages(db)) == 2 and spawned == [1]
+    monkeypatch.setattr(db, "execute", real_execute)
+    assert len((await tp._build(db)).pages) == 2 and tp._index_cache is not good
+
+
+@pytest.mark.asyncio
+async def test_first_build_failure_is_empty_and_uncached(db, monkeypatch):
+    async def broken(*a, **k):
+        raise RuntimeError("db blip")
+    monkeypatch.setattr(db, "execute", broken)
+    assert (await tp.index_build(db)).pages == []
+    assert tp._index_cache is None
+
+
+@pytest.mark.asyncio
 async def test_one_background_rebuild_at_a_time(monkeypatch):
     import asyncio
 

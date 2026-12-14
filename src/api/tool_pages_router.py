@@ -765,7 +765,15 @@ async def _build(db: AsyncSession) -> IndexBuild:
 
     t0 = time.monotonic()
     size = await tool_sitemap_growth.current_size(db)
-    pages = await _indexed_pages(db, size)
+    try:
+        pages = await _indexed_pages(db, size, raise_on_read_error=True)
+    except IndexReadError:
+        # Never replace a good list with an empty one: keep the old build, expired, so
+        # it keeps serving and the next read retries. With none yet, an uncached [].
+        if _index_cache is not None:
+            _index_cache.expires = 0.0
+            return _index_cache
+        return IndexBuild([], size, datetime.now(timezone.utc), time.monotonic() - t0, 0.0)
     took = time.monotonic() - t0
     build = IndexBuild(pages, size, datetime.now(timezone.utc), took,
                        time.monotonic() + _INDEX_TTL_SECONDS)
@@ -841,7 +849,12 @@ async def _repo_rows_for(db: AsyncSession, coords: list[Coord]) -> set[tuple[str
     return {(o.lower(), r.lower()) for o, r in rows}
 
 
-async def _indexed_pages(db: AsyncSession, limit: int | None = None) -> list[IndexedPage]:
+class IndexReadError(Exception):
+    """The ranking query failed (a DB blip): no list could be built."""
+
+
+async def _indexed_pages(db: AsyncSession, limit: int | None = None, *,
+                         raise_on_read_error: bool = False) -> list[IndexedPage]:
     """The pages the sitemap lists: indexable (``gate``), priority pages first, then by
     adoption; one per tool (a repo's skill row yields to its repo row); a Do not connect
     page only once a person confirmed its finding. ``index_build`` caches it per process
@@ -867,6 +880,8 @@ async def _indexed_pages(db: AsyncSession, limit: int | None = None) -> list[Ind
         )).all()
     except Exception:  # noqa: BLE001
         logger.warning("tool page index read failed", exc_info=True)
+        if raise_on_read_error:
+            raise IndexReadError from None
         return []
     priority = {p.lower(): i for i, p in enumerate(PRIORITY_PAGES)}
     seeds: list[Any] = []
