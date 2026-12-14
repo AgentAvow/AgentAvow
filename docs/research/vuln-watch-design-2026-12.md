@@ -1,6 +1,6 @@
 # Vulnerability watch: from announcement to protection in minutes
 
-- **Status:** Draft design, asked for by the Admiral (2026-12-14). Tracking: see the issue linked in the PR.
+- **Status:** Draft design, asked for by the Admiral (2026-12-14). Tracking: #689.
 - **Goal:** when a new vulnerability or malware campaign is announced, AgentAvow users are protected within minutes for data-only changes, and a reviewed PR is open within hours for anything that needs new detection logic.
 
 ## What exists today
