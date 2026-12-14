@@ -13,7 +13,8 @@ endpoint that fails it is dropped and never scanned.
 A Do-not-connect answer is written to dnc-review.jsonl, marked not indexable and
 pending review. Nothing here writes a sitemap, pings IndexNow or marks a page for
 search: owner decision 2026-11-11 (B11), third-party Do-not-connect pages are
-human-reviewed before any indexing.
+human-reviewed before any indexing. (src/indexnow.py, called from the community_scans
+write, follows the sitemap rule: a Do not connect page only once a person confirmed it.)
 """
 from __future__ import annotations
 
