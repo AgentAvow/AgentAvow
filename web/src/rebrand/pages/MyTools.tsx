@@ -256,13 +256,15 @@ function GitHubAppConnection() {
     if (params.get('gh_setup') !== 'error' || params.get('gh_connect')) return null
     const reason = params.get('gh_reason')
     if (reason === 'start_over' || reason === 'authorize') return 'Reconnect through GitHub: select Connect GitHub App below to start again from here.'
+    if (reason === 'not_org_admin') return `Ask an admin of ${params.get('gh_org') || 'that organization'} on GitHub to connect it.`
+    if (reason === 'github') return "GitHub didn't answer as expected. Try connecting again in a moment."
     if (reason === 'no_access') return "GitHub didn't confirm that your GitHub account can access that installation. Sign in to GitHub as an owner of the account the app is installed on, then connect again."
     return "GitHub didn't finish installing the app. Try again, or check the app's access in your GitHub settings."
   })
   useEffect(() => {
     const setup = params.get('gh_setup')
     if ((setup === 'error' || setup === 'request') && !params.get('gh_connect')) {
-      params.delete('gh_setup'); params.delete('gh_reason')
+      params.delete('gh_setup'); params.delete('gh_reason'); params.delete('gh_org')
       setParams(params, { replace: true })
     }
   }, [params, setParams])

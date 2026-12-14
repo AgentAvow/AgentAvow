@@ -50,8 +50,14 @@ class FakeGitHub:
     """Answers like GitHub's OAuth token, /user, /user/installations and token
     revoke endpoints."""
 
-    def __init__(self, installation_ids=(INSTALL_ID,)):
-        self.installation_ids = list(installation_ids)
+    def __init__(self):
+        # Installations the user can see: id -> account. Default: an org install.
+        self.installations: dict[str, dict] = {
+            INSTALL_ID: {"login": "acme", "type": "Organization", "id": 9001}}
+        self.user = {"id": 4242, "login": "alice"}
+        # org -> (state, role) of the user's membership; missing org -> 404.
+        self.memberships: dict[str, tuple[str, str]] = {"acme": ("active", "admin")}
+        self.exchange: dict | None = None  # override the code-exchange body
         self.calls: list[httpx.Request] = []
 
     def paths(self) -> list[str]:
@@ -61,6 +67,8 @@ class FakeGitHub:
         self.calls.append(req)
         host, path = req.url.host, req.url.path
         if host == "github.com" and path == "/login/oauth/access_token":
+            if self.exchange is not None:
+                return httpx.Response(200, json=self.exchange)
             form = parse_qs(req.content.decode())
             if form.get("code") != [CODE] or form.get("client_secret") != [CLIENT_SECRET]:
                 return httpx.Response(200, json={"error": "bad_verification_code"})
@@ -70,12 +78,21 @@ class FakeGitHub:
             return httpx.Response(204)
         assert req.headers["Authorization"] == f"Bearer {USER_TOKEN}"
         if path == "/user/installations":
-            return httpx.Response(200, json={"total_count": len(self.installation_ids),
-                                             "installations": [
-                {"id": int(i), "account": {"login": "acme", "type": "Organization"}}
-                for i in self.installation_ids]})
+            items = [{"id": int(i), "account": a} for i, a in self.installations.items()]
+            per_page = int(req.url.params["per_page"])
+            page = int(req.url.params["page"])
+            chunk = items[(page - 1) * per_page: page * per_page]
+            return httpx.Response(200, json={"total_count": len(items),
+                                             "installations": chunk})
         if path == "/user":
-            return httpx.Response(200, json={"id": 4242, "login": "alice"})
+            return httpx.Response(200, json=self.user)
+        if path.startswith("/user/memberships/orgs/"):
+            org = path.rsplit("/", 1)[1]
+            if org not in self.memberships:
+                return httpx.Response(404, json={"message": "Not Found"})
+            state, role = self.memberships[org]
+            return httpx.Response(200, json={"state": state, "role": role,
+                                             "organization": {"login": org}})
         return httpx.Response(404, json={})
 
 
@@ -228,6 +245,91 @@ async def test_callback_refuses_an_installation_the_user_cannot_access(client, d
                         code=CODE, state=state)
     assert q == {"gh_setup": "error", "gh_reason": "no_access"}
     assert env.redis.data == {}  # nothing left to connect with
+
+
+async def _setup_for(client, who, installation_id=INSTALL_ID) -> dict:
+    state = await _install_state(client, who)
+    return await _callback(client, installation_id=installation_id,
+                           setup_action="install", code=CODE, state=state)
+
+
+@pytest.mark.asyncio
+async def test_org_admin_is_accepted(client, db, env):
+    me = await _person(db)
+    q = await _setup_for(client, me)
+    assert "gh_connect" in q
+    assert "GET api.github.com/user/memberships/orgs/acme" in env.paths()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("membership", [("active", "member"), ("pending", "admin"), None])
+async def test_org_member_who_is_not_an_active_admin_is_refused(client, db, env, membership):
+    me = await _person(db)
+    if membership is None:
+        env.memberships.clear()
+    else:
+        env.memberships["acme"] = membership
+    q = await _setup_for(client, me)
+    assert q == {"gh_setup": "error", "gh_reason": "not_org_admin", "gh_org": "acme"}
+    assert env.redis.data == {}
+    # The token is revoked whatever the outcome.
+    assert f"DELETE api.github.com/applications/{CLIENT_ID}/token" in env.paths()
+
+
+@pytest.mark.asyncio
+async def test_own_user_install_is_accepted(client, db, env):
+    me = await _person(db)
+    env.installations = {INSTALL_ID: {"login": "Alice", "type": "User", "id": 4242}}
+    q = await _setup_for(client, me)
+    st = q["gh_connect"]
+    r = await client.post(f"{BASE}/connect", headers=_auth(me), json={"state": st})
+    assert r.status_code == 201, r.text
+    assert r.json()["account_type"] == "User"
+    assert not any("/memberships/" in p for p in env.paths())
+
+
+@pytest.mark.asyncio
+async def test_another_users_install_is_refused(client, db, env):
+    me = await _person(db)
+    env.installations = {INSTALL_ID: {"login": "bob", "type": "User", "id": 7777}}
+    q = await _setup_for(client, me)
+    assert q == {"gh_setup": "error", "gh_reason": "no_access"}
+    assert env.redis.data == {}
+
+
+@pytest.mark.asyncio
+async def test_exchange_error_answer_is_a_clean_refusal(client, db, env):
+    me = await _person(db)
+    env.exchange = {"error": "bad_verification_code",
+                    "error_description": "The code passed is incorrect or expired."}
+    q = await _setup_for(client, me)
+    assert q == {"gh_setup": "error", "gh_reason": "github"}
+    assert env.paths() == ["POST github.com/login/oauth/access_token"]
+
+
+@pytest.mark.asyncio
+async def test_non_json_answers_are_a_clean_refusal(client, db, env, monkeypatch):
+    me = await _person(db)
+
+    def not_json(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html>oops</html>")
+
+    monkeypatch.setattr(gh, "HTTP_TRANSPORT", httpx.MockTransport(not_json))
+    q = await _setup_for(client, me)
+    assert q == {"gh_setup": "error", "gh_reason": "github"}
+
+
+@pytest.mark.asyncio
+async def test_installation_found_past_the_first_page(client, db, env):
+    me = await _person(db)
+    others = {str(100000 + n): {"login": f"org{n}", "type": "Organization", "id": n}
+              for n in range(150)}
+    env.installations = {**others,
+                         INSTALL_ID: {"login": "acme", "type": "Organization", "id": 9001}}
+    q = await _setup_for(client, me)
+    assert "gh_connect" in q
+    pages = [r.url.params["page"] for r in env.calls if r.url.path == "/user/installations"]
+    assert pages == ["1", "2"]
 
 
 @pytest.mark.asyncio

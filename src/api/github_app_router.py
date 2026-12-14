@@ -11,7 +11,9 @@ Flow:
      ``installation_id``, ``code`` and ``state``)
   3. GET  /account/github-app/setup         -> checks ``state``, exchanges ``code`` for
      a user token, and accepts the installation only if GET /user/installations
-     lists it for that GitHub user. Then 302 to the frontend with ?gh_connect=<opaque>
+     lists it AND it is on the user's own account, or on an organization the user
+     is an active admin of (GET /user/memberships/orgs/{org}). Then 302 to the
+     frontend with ?gh_connect=<opaque>
   4. POST /account/github-app/connect       -> {"state": <opaque>}: links the proven
      installation to the signed-in owner (who must be the one who started step 1)
   5. GET  /account/github-app/status        -> connected installations + their repos
@@ -32,7 +34,7 @@ import re
 import secrets
 import time
 import uuid
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -142,10 +144,8 @@ async def _exchange_code(client: httpx.AsyncClient, code: str) -> str | None:
     if resp.status_code != 200:
         logger.warning("GitHub App connect: code exchange answered %s", resp.status_code)
         return None
-    try:
-        token = resp.json().get("access_token")
-    except ValueError:
-        token = None
+    data = _json(resp)
+    token = data.get("access_token") if isinstance(data, dict) else None
     if not token or not isinstance(token, str):
         logger.warning("GitHub App connect: code exchange returned no token")
         return None
@@ -168,21 +168,50 @@ async def _user_installation(
             logger.warning("GitHub App connect: /user/installations answered %s",
                            resp.status_code)
             return None
-        items = (resp.json() or {}).get("installations") or []
+        data = _json(resp)
+        items = data.get("installations") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return None
         for item in items:
-            if str((item or {}).get("id")) == installation_id:
+            if isinstance(item, dict) and str(item.get("id")) == installation_id:
                 return item
         if len(items) < 100:
             return None
     return None
 
 
+def _json(resp: httpx.Response):
+    """The response body as JSON, or None when it isn't JSON."""
+    try:
+        return resp.json()
+    except ValueError:
+        return None
+
+
 async def _github_user(client: httpx.AsyncClient, token: str) -> dict:
     resp = await client.get(f"{_GH_API}/user", headers=_gh_headers(token))
-    if resp.status_code != 200:
+    data = _json(resp) if resp.status_code == 200 else None
+    if not isinstance(data, dict):
         return {}
-    data = resp.json() or {}
     return {"id": data.get("id"), "login": data.get("login")}
+
+
+async def _is_active_org_admin(client: httpx.AsyncClient, token: str, org: str) -> bool:
+    """True when the token's user is an active admin of ``org``."""
+    resp = await client.get(f"{_GH_API}/user/memberships/orgs/{quote(org, safe='')}",
+                            headers=_gh_headers(token))
+    data = _json(resp) if resp.status_code == 200 else None
+    if not isinstance(data, dict):
+        return False
+    return data.get("state") == "active" and data.get("role") == "admin"
+
+
+def _same_account(acct: dict, user: dict) -> bool:
+    """The installation's User account is the authenticated GitHub user."""
+    if acct.get("id") is not None and user.get("id") is not None:
+        return str(acct["id"]) == str(user["id"])
+    a, u = acct.get("login"), user.get("login")
+    return bool(a and u and str(a).lower() == str(u).lower())
 
 
 async def _revoke_token(client: httpx.AsyncClient, token: str) -> None:
@@ -200,29 +229,51 @@ async def _revoke_token(client: httpx.AsyncClient, token: str) -> None:
         logger.debug("GitHub App connect: user token revoke failed")
 
 
-async def prove_installation(code: str, installation_id: str) -> dict | None:
-    """Exchange ``code`` and check the GitHub user can access ``installation_id``.
-    Returns what /connect needs (account + GitHub user), never the token."""
+class ConnectRefusedError(Exception):
+    """The installation can't be linked; ``reason`` goes back to My Tools."""
+
+    def __init__(self, reason: str, org: str | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.org = org
+
+
+async def prove_installation(code: str, installation_id: str) -> dict:
+    """Exchange ``code`` and check the GitHub user controls ``installation_id``: it
+    is this App's installation on their own User account, or on an Organization
+    they are an active admin of. Returns what /connect needs (account + GitHub
+    user), never the token. Raises ConnectRefusedError otherwise."""
     try:
         async with _client() as client:
             token = await _exchange_code(client, code)
             if token is None:
-                return None
+                raise ConnectRefusedError("github")
             try:
                 inst = await _user_installation(client, token, installation_id)
                 if inst is None:
-                    return None
+                    raise ConnectRefusedError("no_access")
+                acct = inst.get("account") if isinstance(inst.get("account"), dict) else {}
                 user = await _github_user(client, token)
+                if not user.get("login"):
+                    raise ConnectRefusedError("github")
+                acct_type, acct_login = acct.get("type"), acct.get("login")
+                if acct_type == "User":
+                    if not _same_account(acct, user):
+                        raise ConnectRefusedError("no_access")
+                elif acct_type == "Organization" and acct_login:
+                    if not await _is_active_org_admin(client, token, str(acct_login)):
+                        raise ConnectRefusedError("not_org_admin", org=str(acct_login))
+                else:
+                    raise ConnectRefusedError("no_access")
             finally:
                 await _revoke_token(client, token)
     except httpx.HTTPError as exc:
         logger.warning("GitHub App connect: GitHub unreachable (%s)", type(exc).__name__)
-        return None
-    acct = inst.get("account") or {}
+        raise ConnectRefusedError("github") from None
     return {
         "installation_id": installation_id,
-        "account_login": acct.get("login"),
-        "account_type": acct.get("type"),
+        "account_login": acct_login,
+        "account_type": acct_type,
         "github_user_id": user.get("id"),
         "github_login": user.get("login"),
     }
@@ -336,9 +387,13 @@ async def setup_callback(
         return _to_tools(gh_setup="error")
     if not code or not _oauth_configured():
         return _to_tools(gh_setup="error", gh_reason="authorize")
-    proof = await prove_installation(code, inst_id)
-    if proof is None:
-        return _to_tools(gh_setup="error", gh_reason="no_access")
+    try:
+        proof = await prove_installation(code, inst_id)
+    except ConnectRefusedError as refused:
+        params = {"gh_setup": "error", "gh_reason": refused.reason}
+        if refused.org:
+            params["gh_org"] = refused.org
+        return _to_tools(**params)
     connect_state = secrets.token_urlsafe(32)
     try:
         await _put_state(_CONNECT_STATE_KEY, connect_state,
