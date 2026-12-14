@@ -8,8 +8,8 @@ User-Agent, install ID, session or account. Kept 13 months. No public route read
 
 Additive: a new table, nothing existing is touched.
 
-Revision ID: t47
-Revises: t46
+Revision ID: t48
+Revises: t47
 Create Date: 2026-12-14
 """
 from __future__ import annotations
@@ -18,8 +18,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
-revision = "t47"
-down_revision = "t46"
+revision = "t48"
+down_revision = "t47"
 branch_labels = None
 depends_on = None
 
