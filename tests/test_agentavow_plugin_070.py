@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import shutil
+import tempfile
+import uuid
 
 import pytest
 
@@ -20,11 +23,20 @@ SCRIPT = (pathlib.Path(__file__).resolve().parents[1] / "plugins" / "agentavow-t
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(monkeypatch):
     """A fake HOME: AgentAvow's folder, worktrees and notes folders named after
     AgentAvow, an iCloud-style AgentAvow folder, and three links to ~/.cache (x/r,
-    work/_ and deep/sub/dir/r2)."""
-    h = tmp_path / "Users" / "kserver"
+    work/_ and deep/sub/dir/r2).
+
+    Not under tmp_path: with pytest-xdist that path holds the worker's name
+    (`popen-gw2`), and `popen` in a command is a sign the guard rightly reads as "may
+    run a program", so commands that spell out the home path would be judged as
+    before (see test_a_marker_word_in_a_folder_name_falls_through). A hex name holds
+    no such word."""
+    # The real path: on macOS /var is a link to /private/var, a folder above this HOME,
+    # which the guard rightly counts as a way there.
+    root = pathlib.Path(tempfile.gettempdir()).resolve() / f"pr070-{uuid.uuid4().hex}"
+    h = root / "Users" / "kserver"
     (h / ".cache" / "agentavow").mkdir(parents=True)
     (h / ".cache" / "pip").mkdir()
     (h / "projects" / "AgentAvow-wt-foo" / "web" / "src" / "rebrand" / "pages").mkdir(
@@ -43,7 +55,8 @@ def home(tmp_path, monkeypatch):
     (h / "deep" / "sub" / "dir" / "r2").symlink_to(h / ".cache")
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-    return h
+    yield h
+    shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.fixture
@@ -130,6 +143,17 @@ def test_false_prompts_no_longer_ask(pi, home, cmd, at):
 ])
 def test_a_shell_variable_falls_through_to_the_old_readings(pi, home, cmd, at):
     assert pi._out_of_reach(cmd.replace("{h}", str(home)), str(home / at)) is False
+
+
+def test_a_marker_word_in_a_folder_name_falls_through(pi, home):
+    """The signs are read from the command's text, so a folder whose name holds one
+    (`popen-gw2`, as pytest-xdist names its workers) sends a command that spells the
+    folder out to the readings from before 0.1.70. Conservative on purpose."""
+    d = home / "popen-gw2"
+    d.mkdir()
+    cmd = f"cd {d} && " + _py("print('see r/AgentAvow')")
+    assert pi._out_of_reach(cmd, str(home / "projects")) is False
+    assert pi._out_of_reach(_py("print('see r/AgentAvow')"), str(d)) is True
 
 
 def test_false_prompts_are_also_quiet_through_the_hook(pi, home):
