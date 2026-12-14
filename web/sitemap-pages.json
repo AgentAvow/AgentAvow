@@ -202,12 +202,6 @@
       ]
     },
     {
-      "path": "/state-of-agent-security-2026",
-      "sources": [
-        "web/src/rebrand/pages/StateOfAgentSecurity2026.tsx"
-      ]
-    },
-    {
       "path": "/state-of-agent-security-q3-2026",
       "sources": [
         "web/src/rebrand/pages/StateOfAgentSecurityQ3.tsx"
@@ -231,12 +225,6 @@
       "path": "/ext/trust-verdict/v1",
       "sources": [
         "web/public/ext/trust-verdict/v1/index.html"
-      ]
-    },
-    {
-      "path": "/state-of-agent-security-2026-v1.pdf",
-      "sources": [
-        "web/public/state-of-agent-security-2026-v1.pdf"
       ]
     }
   ]
