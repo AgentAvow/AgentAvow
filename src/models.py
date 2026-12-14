@@ -1481,7 +1481,9 @@ class AdSpend(Base):
 class GscRun(Base):
     """One Search Console report run (src/gsc_report.py): when it ran, whether it
     inspected a sample, counts per sitemap, and the 28-day top queries and pages.
-    ``status`` is running | ok | failed."""
+    ``status`` is running | ok | partial | failed: partial = inspection stopped before
+    every chosen URL was tried (quota, repeated failures), with the reason in ``error``;
+    a partial run never counts as the week's run or feeds the indexed ratio."""
 
     __tablename__ = "gsc_runs"
 

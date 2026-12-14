@@ -4,7 +4,8 @@
     the rest aren't, top queries and pages (28 days), pages that dropped out of the
     index since the run before, and whether a run is in progress
   * POST /admin/search-console/refresh  -> start a run now, in the background (202).
-    409 while one is running, or while GSC_SERVICE_ACCOUNT_JSON is unset.
+    409 while one is running, after a complete run the same UTC day (the 2,000/day
+    URL Inspection quota), or while GSC_SERVICE_ACCOUNT_JSON is unset.
 """
 from __future__ import annotations
 
@@ -69,6 +70,15 @@ class GscLastRun(BaseModel):
     previous_run_at: datetime | None = None
 
 
+class GscPartialRun(BaseModel):
+    id: uuid.UUID
+    started_at: datetime
+    finished_at: datetime | None = None
+    reason: str | None = None
+    sampled: bool
+    sitemaps: dict[str, GscSitemapCounts]
+
+
 class GscFailure(BaseModel):
     at: datetime
     error: str | None = None
@@ -80,6 +90,8 @@ class GscReport(BaseModel):
     budget: int
     running: bool
     last_run: GscLastRun | None = None
+    # A newer run cut short (quota, repeated failures): shown apart, never as current.
+    partial_run: GscPartialRun | None = None
     last_failure: GscFailure | None = None
 
 
@@ -107,6 +119,10 @@ async def search_console_refresh(
     require_admin(current)
     if not gsc_report.enabled():
         raise HTTPException(409, "Search Console isn't set up: set GSC_SERVICE_ACCOUNT_JSON.")
+    if await gsc_report.complete_run_today(db):
+        raise HTTPException(409, "A complete Search Console run already finished today "
+                                 "(UTC). Google allows 2,000 URL inspections a day per "
+                                 "property: try again tomorrow.")
     run = await gsc_report.begin_run(db, trigger="manual")
     if run is None:
         raise HTTPException(409, "A Search Console run is already in progress.")

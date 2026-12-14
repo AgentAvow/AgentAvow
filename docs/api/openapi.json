@@ -8687,6 +8687,62 @@
         "title": "GscLastRun",
         "type": "object"
       },
+      "GscPartialRun": {
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "sampled": {
+            "title": "Sampled",
+            "type": "boolean"
+          },
+          "sitemaps": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GscSitemapCounts"
+            },
+            "title": "Sitemaps",
+            "type": "object"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "started_at",
+          "sampled",
+          "sitemaps"
+        ],
+        "title": "GscPartialRun",
+        "type": "object"
+      },
       "GscRefresh": {
         "properties": {
           "run_id": {
@@ -8730,6 +8786,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/GscLastRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "partial_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GscPartialRun"
               },
               {
                 "type": "null"

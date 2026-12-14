@@ -852,6 +852,14 @@ class Settings(BaseSettings):
             raise ValueError("must be between 5 and 200 (US dollars per day)")
         return v
 
+    @field_validator("gsc_inspect_budget")
+    @classmethod
+    def _check_gsc_inspect_budget(cls, v: int) -> int:
+        # URL Inspection allows 2,000 calls a day per property.
+        if not 1 <= v <= 2000:
+            raise ValueError("must be between 1 and 2000 (URL inspections per run)")
+        return v
+
     @field_validator("digest_max_items")
     @classmethod
     def _check_digest_max_items(cls, v: int) -> int:
