@@ -4031,14 +4031,30 @@
       "ConnectRequest": {
         "properties": {
           "installation_id": {
-            "maxLength": 32,
-            "title": "Installation Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installation Id"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
           }
         },
-        "required": [
-          "installation_id"
-        ],
         "title": "ConnectRequest",
         "type": "object"
       },
@@ -23415,7 +23431,7 @@
     },
     "/api/v1/account/github-app/connect": {
       "post": {
-        "description": "Associate a just-created installation with the signed-in owner. Verifies the\ninstallation is real + reachable by minting a token for it.",
+        "description": "Link an installation to the signed-in owner. Needs the state from the setup\ncallback, which records that GitHub confirmed the installer can access it and\nwhich account started the install; it works once, for that account only.",
         "operationId": "connect_api_v1_account_github_app_connect_post",
         "parameters": [
           {
@@ -23489,7 +23505,7 @@
     },
     "/api/v1/account/github-app/install-url": {
       "get": {
-        "description": "The GitHub URL where the owner installs the App on their repos.",
+        "description": "The GitHub URL where the owner installs the App on their repos. Carries a\nfresh ``state`` bound to the signed-in account; the callback refuses any other.",
         "operationId": "install_url_api_v1_account_github_app_install_url_get",
         "parameters": [
           {
@@ -23542,7 +23558,7 @@
     },
     "/api/v1/account/github-app/setup": {
       "get": {
-        "description": "GitHub redirects here after an install. Bounce to the frontend (which holds\nthe auth token) so it can POST /connect to associate the installation.",
+        "description": "GitHub's callback after an install (with user authorization during\ninstallation on). Checks the ``state`` from /install-url, then confirms the\nGitHub user who installed can access ``installation_id``. Only then does it\nsend the browser to My Tools, with an opaque single-use state for /connect.",
         "operationId": "setup_callback_api_v1_account_github_app_setup_get",
         "parameters": [
           {
@@ -23552,6 +23568,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 32,
                   "type": "string"
                 },
                 {
@@ -23568,6 +23585,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 32,
                   "type": "string"
                 },
                 {
@@ -23575,6 +23593,40 @@
                 }
               ],
               "title": "Setup Action"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
             }
           }
         ],

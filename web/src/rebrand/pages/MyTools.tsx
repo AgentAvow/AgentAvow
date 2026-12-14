@@ -230,35 +230,46 @@ function GitHubAppConnection() {
   const [params, setParams] = useSearchParams()
   const { data, isLoading } = useAppStatus()
   const connect = useMutation({
-    mutationFn: async (installation_id: string) => (await api.post('/account/github-app/connect', { installation_id })).data,
+    // `state` is the opaque, single-use value the server's GitHub callback passed
+    // back after GitHub confirmed you can access the installation.
+    mutationFn: async (state: string) => (await api.post('/account/github-app/connect', { state })).data,
     onSuccess: () => qc.refetchQueries({ queryKey: APP_KEY }),
   })
   const disconnect = useMutation({
     mutationFn: async (pk: string) => api.delete(`/account/github-app/${pk}`),
     onSuccess: () => { qc.refetchQueries({ queryKey: APP_KEY }); qc.refetchQueries({ queryKey: CLAIMS_KEY }) },
   })
-  // GitHub redirects back with ?gh_installation_id= after an install — associate it.
+  // The server's GitHub callback redirects back with ?gh_connect=<state> — link it.
   useEffect(() => {
-    const gid = params.get('gh_installation_id')
-    if (gid && !connect.isPending && !connect.isSuccess) {
-      connect.mutate(gid)
-      params.delete('gh_installation_id'); params.delete('gh_setup')
+    const st = params.get('gh_connect')
+    if (st && !connect.isPending && !connect.isSuccess) {
+      connect.mutate(st)
+      params.delete('gh_connect'); params.delete('gh_setup')
       setParams(params, { replace: true })
     }
   }, [params, connect, setParams])
 
   const [installing, setInstalling] = useState(false)
-  // GitHub sends ?gh_setup=error (no installation id) when the install didn't finish.
-  const [installErr, setInstallErr] = useState<string | null>(() =>
-    params.get('gh_setup') === 'error' && !params.get('gh_installation_id')
-      ? "GitHub didn't finish installing the app. Try again, or check the app's access in your GitHub settings."
-      : null)
+  // The callback sends ?gh_setup=error (with a gh_reason) when the connect didn't finish.
+  const [installErr, setInstallErr] = useState<string | null>(() => {
+    if (params.get('gh_setup') === 'request') return 'Your request went to the account owner. Once they approve the install in GitHub, connect again here.'
+    if (params.get('gh_setup') !== 'error' || params.get('gh_connect')) return null
+    const reason = params.get('gh_reason')
+    if (reason === 'start_over' || reason === 'authorize') return 'Reconnect through GitHub: select Connect GitHub App below to start again from here.'
+    if (reason === 'no_access') return "GitHub didn't confirm that your GitHub account can access that installation. Sign in to GitHub as an owner of the account the app is installed on, then connect again."
+    return "GitHub didn't finish installing the app. Try again, or check the app's access in your GitHub settings."
+  })
   useEffect(() => {
-    if (params.get('gh_setup') === 'error' && !params.get('gh_installation_id')) {
-      params.delete('gh_setup')
+    const setup = params.get('gh_setup')
+    if ((setup === 'error' || setup === 'request') && !params.get('gh_connect')) {
+      params.delete('gh_setup'); params.delete('gh_reason')
       setParams(params, { replace: true })
     }
   }, [params, setParams])
+  const connectErr = connect.isError
+    ? ((connect.error as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      || "Couldn't link the installation. Reconnect through GitHub.")
+    : null
   const startInstall = async () => {
     setInstalling(true); setInstallErr(null)
     try {
@@ -308,6 +319,7 @@ function GitHubAppConnection() {
         ))
       )}
       {installErr && <div className="text-[12.5px] text-danger">{installErr}</div>}
+      {connectErr && <div className="text-[12.5px] text-danger">{connectErr}</div>}
     </div>
   )
 }

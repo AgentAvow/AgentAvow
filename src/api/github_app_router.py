@@ -4,24 +4,38 @@ short-lived, auto-rotating installation tokens on demand, so no long-lived secre
 is stored and the owner can revoke in GitHub anytime.
 
 Flow:
-  1. GET  /account/github-app/install-url  -> the github.com/apps/<slug>/installations/new URL
-  2. (owner installs the App on GitHub, is redirected to the Setup URL)
-  3. GET  /account/github-app/setup         -> 302 to the frontend with ?gh_installation_id=
-  4. POST /account/github-app/connect       -> associate the installation with the signed-in owner
+  1. GET  /account/github-app/install-url  -> the github.com/apps/<slug>/installations/new
+     URL with a fresh OAuth ``state`` bound server-side to the signed-in account
+  2. (owner installs the App on GitHub; with "Request user authorization (OAuth)
+     during installation" on, GitHub sends the browser to the callback URL with
+     ``installation_id``, ``code`` and ``state``)
+  3. GET  /account/github-app/setup         -> checks ``state``, exchanges ``code`` for
+     a user token, and accepts the installation only if GET /user/installations
+     lists it for that GitHub user. Then 302 to the frontend with ?gh_connect=<opaque>
+  4. POST /account/github-app/connect       -> {"state": <opaque>}: links the proven
+     installation to the signed-in owner (who must be the one who started step 1)
   5. GET  /account/github-app/status        -> connected installations + their repos
   6. DELETE /account/github-app/{id}        -> disconnect (mark revoked)
 
-SECURITY NOTE (pre-enable follow-up): step 4 trusts the signed-in owner who just
-completed the install. Before this is enabled in prod, add identity matching
-(GitHub App user-authorization / OAuth) so a user can't associate an installation
-id that isn't theirs. Tracked in the action plan.
+Both states are 32 random bytes, single use (GETDEL on the security Redis, which
+never evicts), valid 10 minutes, and stored only as a hash in the key. The user
+token is used for those two GitHub calls and then revoked; it is never stored,
+logged or put in a URL, and neither is the ``code``. A raw installation id on
+/connect is refused with 403.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import re
+import secrets
+import time
 import uuid
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+import httpx
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -36,6 +50,182 @@ from src.models import Entity, GitHubAppInstallation
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/account/github-app", tags=["account"])
+
+STATE_TTL_SECONDS = 600
+_INSTALL_STATE_KEY = "ag:github_app:install_state"
+_CONNECT_STATE_KEY = "ag:github_app:connect_state"
+_STATE_RE = re.compile(r"^[A-Za-z0-9_-]{20,128}$")
+_MAX_INSTALLATION_PAGES = 10
+_GH_API = "https://api.github.com"
+_GH_TOKEN_URL = "https://github.com/login/oauth/access_token"
+_TIMEOUT = 10.0
+RECONNECT_DETAIL = (
+    "Reconnect through GitHub: start from My Tools so GitHub can confirm you can "
+    "access this installation."
+)
+# Tests swap this for an httpx.MockTransport; production uses the real network.
+HTTP_TRANSPORT: httpx.AsyncBaseTransport | None = None
+
+
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=_TIMEOUT, transport=HTTP_TRANSPORT,
+                             follow_redirects=False)
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _oauth_configured() -> bool:
+    return bool(settings.github_app_slug and settings.github_app_client_id
+                and settings.github_app_client_secret)
+
+
+def _state_key(prefix: str, state: str) -> str:
+    return f"{prefix}:{hashlib.sha256(state.encode('ascii')).hexdigest()[:40]}"
+
+
+async def _put_state(prefix: str, state: str, data: dict) -> None:
+    """Store ``data`` under ``state`` on the security Redis for STATE_TTL_SECONDS.
+    Raises when Redis can't be written (callers fail closed)."""
+    from src.redis_client import get_security_redis
+
+    value = json.dumps({**data, "exp": int(_now()) + STATE_TTL_SECONDS})
+    await get_security_redis().set(_state_key(prefix, state), value, ex=STATE_TTL_SECONDS)
+
+
+async def _take_state(prefix: str, state: str | None) -> dict | None:
+    """The record stored under ``state``, consuming it (single use). None when the
+    state is malformed, unknown, already used, expired, or Redis can't be read."""
+    if not state or not _STATE_RE.match(state):
+        return None
+    from src.redis_client import get_security_redis
+
+    try:
+        raw = await get_security_redis().getdel(_state_key(prefix, state))
+    except Exception:
+        logger.warning("GitHub App connect: could not read a state from Redis.")
+        return None
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    try:
+        data = json.loads(raw)
+        if int(data["exp"]) < int(_now()):
+            return None
+        return data
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _gh_headers(token: str) -> dict:
+    return {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+async def _exchange_code(client: httpx.AsyncClient, code: str) -> str | None:
+    """Trade the install-time OAuth ``code`` for a user-to-server token. None on any
+    failure. Only the status code is ever logged."""
+    resp = await client.post(
+        _GH_TOKEN_URL,
+        data={
+            "client_id": settings.github_app_client_id,
+            "client_secret": settings.github_app_client_secret,
+            "code": code,
+        },
+        headers={"Accept": "application/json"},
+    )
+    if resp.status_code != 200:
+        logger.warning("GitHub App connect: code exchange answered %s", resp.status_code)
+        return None
+    try:
+        token = resp.json().get("access_token")
+    except ValueError:
+        token = None
+    if not token or not isinstance(token, str):
+        logger.warning("GitHub App connect: code exchange returned no token")
+        return None
+    return token
+
+
+async def _user_installation(
+    client: httpx.AsyncClient, token: str, installation_id: str,
+) -> dict | None:
+    """The installation from GET /user/installations whose id is
+    ``installation_id``, i.e. one of this App's installations the GitHub user can
+    access. None when it isn't listed."""
+    for page in range(1, _MAX_INSTALLATION_PAGES + 1):
+        resp = await client.get(
+            f"{_GH_API}/user/installations",
+            params={"per_page": 100, "page": page},
+            headers=_gh_headers(token),
+        )
+        if resp.status_code != 200:
+            logger.warning("GitHub App connect: /user/installations answered %s",
+                           resp.status_code)
+            return None
+        items = (resp.json() or {}).get("installations") or []
+        for item in items:
+            if str((item or {}).get("id")) == installation_id:
+                return item
+        if len(items) < 100:
+            return None
+    return None
+
+
+async def _github_user(client: httpx.AsyncClient, token: str) -> dict:
+    resp = await client.get(f"{_GH_API}/user", headers=_gh_headers(token))
+    if resp.status_code != 200:
+        return {}
+    data = resp.json() or {}
+    return {"id": data.get("id"), "login": data.get("login")}
+
+
+async def _revoke_token(client: httpx.AsyncClient, token: str) -> None:
+    """Best effort: revoke the user token now that the check is done."""
+    try:
+        await client.request(
+            "DELETE",
+            f"{_GH_API}/applications/{settings.github_app_client_id}/token",
+            auth=(settings.github_app_client_id or "", settings.github_app_client_secret or ""),
+            json={"access_token": token},
+            headers={"Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28"},
+        )
+    except Exception:
+        logger.debug("GitHub App connect: user token revoke failed")
+
+
+async def prove_installation(code: str, installation_id: str) -> dict | None:
+    """Exchange ``code`` and check the GitHub user can access ``installation_id``.
+    Returns what /connect needs (account + GitHub user), never the token."""
+    try:
+        async with _client() as client:
+            token = await _exchange_code(client, code)
+            if token is None:
+                return None
+            try:
+                inst = await _user_installation(client, token, installation_id)
+                if inst is None:
+                    return None
+                user = await _github_user(client, token)
+            finally:
+                await _revoke_token(client, token)
+    except httpx.HTTPError as exc:
+        logger.warning("GitHub App connect: GitHub unreachable (%s)", type(exc).__name__)
+        return None
+    acct = inst.get("account") or {}
+    return {
+        "installation_id": installation_id,
+        "account_login": acct.get("login"),
+        "account_type": acct.get("type"),
+        "github_user_id": user.get("id"),
+        "github_login": user.get("login"),
+    }
 
 
 async def _scan_installation_bg(installation_pk: uuid.UUID) -> None:
@@ -97,32 +287,75 @@ async def install_url(
     entity: Entity = Depends(get_current_entity),
     _: None = Depends(rate_limit_reads),
 ):
-    """The GitHub URL where the owner installs the App on their repos."""
-    slug = getattr(settings, "github_app_slug", None)
-    if not slug:
+    """The GitHub URL where the owner installs the App on their repos. Carries a
+    fresh ``state`` bound to the signed-in account; the callback refuses any other."""
+    if not _oauth_configured():
         raise HTTPException(status_code=503, detail="GitHub App not configured yet")
-    return {"url": f"https://github.com/apps/{slug}/installations/new"}
+    state = secrets.token_urlsafe(32)
+    try:
+        await _put_state(_INSTALL_STATE_KEY, state, {"entity_id": str(entity.id)})
+    except Exception as exc:
+        logger.warning("GitHub App connect: could not store the install state (%s)",
+                       type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Try again in a moment") from exc
+    query = urlencode({"state": state})
+    return {"url": f"https://github.com/apps/{settings.github_app_slug}/installations/new?{query}"}
 
 
-@router.get("/setup")
-async def setup_callback(installation_id: str | None = None, setup_action: str | None = None):
-    """GitHub redirects here after an install. Bounce to the frontend (which holds
-    the auth token) so it can POST /connect to associate the installation."""
+def _to_tools(**params: str) -> RedirectResponse:
     # The live (cutover) site serves the rebrand at root, so the My Tools page is
     # /tools — NOT /rebrand/tools (which falls through to the homepage catch-all,
-    # where the connect handler isn't mounted → the install id is dropped).
+    # where the connect handler isn't mounted → the connect state is dropped).
     base = settings.base_url.rstrip("/")
-    if not installation_id:
-        return RedirectResponse(url=f"{base}/tools?gh_setup=error", status_code=302)
-    _action = setup_action or "install"
     return RedirectResponse(
-        url=f"{base}/tools?gh_installation_id={installation_id}&gh_setup={_action}",
-        status_code=302,
+        url=f"{base}/tools?{urlencode(params)}", status_code=302,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 
 
+@router.get("/setup")
+async def setup_callback(
+    installation_id: str | None = Query(None, max_length=32),
+    setup_action: str | None = Query(None, max_length=32),
+    code: str | None = Query(None, max_length=256),
+    state: str | None = Query(None, max_length=256),
+):
+    """GitHub's callback after an install (with user authorization during
+    installation on). Checks the ``state`` from /install-url, then confirms the
+    GitHub user who installed can access ``installation_id``. Only then does it
+    send the browser to My Tools, with an opaque single-use state for /connect."""
+    if setup_action == "request":
+        # An org member asked an owner to install; there is nothing to connect yet.
+        await _take_state(_INSTALL_STATE_KEY, state)
+        return _to_tools(gh_setup="request")
+    started = await _take_state(_INSTALL_STATE_KEY, state)
+    if started is None:
+        return _to_tools(gh_setup="error", gh_reason="start_over")
+    inst_id = (installation_id or "").strip()
+    if not inst_id.isdigit():
+        return _to_tools(gh_setup="error")
+    if not code or not _oauth_configured():
+        return _to_tools(gh_setup="error", gh_reason="authorize")
+    proof = await prove_installation(code, inst_id)
+    if proof is None:
+        return _to_tools(gh_setup="error", gh_reason="no_access")
+    connect_state = secrets.token_urlsafe(32)
+    try:
+        await _put_state(_CONNECT_STATE_KEY, connect_state,
+                         {**proof, "entity_id": started["entity_id"]})
+    except Exception:
+        logger.warning("GitHub App connect: could not store the connect state")
+        return _to_tools(gh_setup="error", gh_reason="start_over")
+    action = setup_action if setup_action in ("install", "update") else "install"
+    return _to_tools(gh_connect=connect_state, gh_setup=action)
+
+
 class ConnectRequest(BaseModel):
-    installation_id: str = Field(..., max_length=32)
+    # The opaque state the setup callback handed to My Tools.
+    state: str | None = Field(None, max_length=256)
+    # Accepted only to answer older clients with a clear 403: a bare installation
+    # id is not proof that the caller can access it.
+    installation_id: str | None = Field(None, max_length=32)
 
 
 @router.post("/connect", status_code=201)
@@ -133,33 +366,18 @@ async def connect(
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ):
-    """Associate a just-created installation with the signed-in owner. Verifies the
-    installation is real + reachable by minting a token for it."""
-    inst_id = body.installation_id.strip()
+    """Link an installation to the signed-in owner. Needs the state from the setup
+    callback, which records that GitHub confirmed the installer can access it and
+    which account started the install; it works once, for that account only."""
+    if not body.state:
+        raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
+    proof = await _take_state(_CONNECT_STATE_KEY, body.state.strip())
+    if proof is None or proof.get("entity_id") != str(entity.id):
+        raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
+    inst_id = str(proof.get("installation_id") or "")
     if not inst_id.isdigit():
-        raise HTTPException(status_code=400, detail="Invalid installation id")
-
-    # Prove the App can actually use this installation (and grab its account).
-    try:
-        import httpx
-
-        from src.github_auth import _mint_app_jwt
-
-        app_jwt = _mint_app_jwt()
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(
-                f"https://api.github.com/app/installations/{inst_id}",
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "Authorization": f"Bearer {app_jwt}",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
-            )
-    except Exception as e:  # pragma: no cover - network
-        raise HTTPException(status_code=502, detail=f"Could not verify installation: {e}") from e
-    if resp.status_code != 200:
-        raise HTTPException(status_code=404, detail="Installation not found")
-    acct = resp.json().get("account") or {}
+        raise HTTPException(status_code=403, detail=RECONNECT_DETAIL)
+    acct = {"login": proof.get("account_login"), "type": proof.get("account_type")}
 
     existing = (await db.execute(
         select(GitHubAppInstallation).where(
