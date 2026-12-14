@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 
 import SEOHead from '../../components/SEOHead'
-import { DECISIONS, type DecisionValue } from '../../components/trust/gradeSystem'
+import { DECISIONS, getTrustTier, type DecisionValue } from '../../components/trust/gradeSystem'
 import { H2_CLASS, PageHeader, SECTION_CLASS } from '../components/PageBits'
 
 /**
@@ -60,19 +60,67 @@ const PROMISES: [string, string][] = [
   ['No payment changes an answer.', 'Listing with us, paying us or embedding the widget never moves a score or an answer.'],
 ]
 
-/** The widget's pill, drawn in React for the sample listing (same look as answer.js). */
+const GRAD_TEXT = { background: 'linear-gradient(100deg,#2dd4bf,#e879f9)', WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' } as const
+const LBL = 'text-[10px] font-bold tracking-[.08em] uppercase text-text-muted'
+
+/** The adoption half-gauge at pill size (the same drawing as answer.js and AdoptionMini). */
+function MiniGauge({ pct }: { pct: number }) {
+  const gid = useId()
+  const cx = 50, cy = 46, r = 36
+  const ang = 180 + (pct / 100) * 180
+  const pt = (deg: number, rad: number) => [cx + rad * Math.cos((deg * Math.PI) / 180), cy + rad * Math.sin((deg * Math.PI) / 180)]
+  const arc = (a0: number, a1: number) => {
+    const [x0, y0] = pt(a0, r), [x1, y1] = pt(a1, r)
+    return `M${x0.toFixed(1)} ${y0.toFixed(1)} A${r} ${r} 0 0 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`
+  }
+  const [nx, ny] = pt(ang, r - 8)
+  return (
+    <svg width="30" height="16" viewBox="0 0 100 52" className="overflow-visible shrink-0" aria-hidden="true">
+      <defs>
+        <linearGradient id={gid} gradientUnits="userSpaceOnUse" x1="14" y1="0" x2="86" y2="0">
+          <stop stopColor="#2dd4bf" /><stop offset="1" stopColor="#e879f9" />
+        </linearGradient>
+      </defs>
+      <path d={arc(180, ang)} fill="none" stroke={`url(#${gid})`} strokeWidth={7} />
+      <path d={arc(ang, 360)} fill="none" stroke="#9399b2" strokeWidth={7} opacity={0.25} />
+      <line x1={cx} y1={cy} x2={nx.toFixed(1)} y2={ny.toFixed(1)} stroke="#2dd4bf" strokeWidth={3} strokeLinecap="round" />
+      <circle cx={cx} cy={cy} r={4.2} fill="#2dd4bf" />
+    </svg>
+  )
+}
+
+/** The widget's pill, drawn in React for the sample listing (same look as answer.js):
+ * the answer, the trust score as the six-segment bar in its tier colour, and the
+ * adoption gauge with the score in the brand gradient. */
 function SamplePill({ answer, trust, adoption }: { answer: DecisionValue; trust: number; adoption: number }) {
   const d = DECISIONS.find((x) => x.value === answer)!
+  const t = getTrustTier(trust)
+  const lv = Math.round((trust / 100) * 6)
   return (
-    <span className="inline-flex flex-wrap max-w-full items-center gap-x-2 gap-y-[3px] rounded-2xl border border-[#2A4040] bg-[#0A0F0F] pl-[9px] pr-[11px] py-[5px] text-[12.5px] font-medium">
-      <span className="inline-flex items-center gap-2 whitespace-nowrap">
-        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: d.color, boxShadow: `0 0 0 3px ${d.color}38` }} />
+    <span className="inline-flex flex-wrap max-w-full items-center gap-x-2.5 gap-y-1 rounded-2xl border border-[#2A4040] bg-[#0A0F0F] pl-2.5 pr-3 py-[5px] text-[12.5px] font-medium">
+      <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
+        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: d.color }} />
         <span className="font-semibold" style={{ color: d.color }}>{d.phrase}</span>
       </span>
-      <span className="inline-flex items-center gap-2 whitespace-nowrap">
-        <span className="text-[#9399B2] tabular-nums">Trust <b className="text-[#E6EDF3] font-semibold">{trust}</b> · Adoption <b className="text-[#E6EDF3] font-semibold">{adoption}</b></span>
-        <span className="text-[#2A4040]">|</span>
-        <span className="text-primary-light font-semibold">AgentAvow</span>
+      <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span className={LBL}>Trust</span>
+          <span className="inline-flex gap-[2px] items-end" aria-hidden="true">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <span key={i} className="w-[5px] h-[10px] rounded-[1px]" style={{ background: i < lv ? t.color : '#2A4040' }} />
+            ))}
+          </span>
+          <span className="text-[14px] font-extrabold tabular-nums leading-none" style={{ color: t.color }}>{trust}</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span className={LBL}>Adoption</span>
+          <MiniGauge pct={adoption} />
+          <span className="text-[14px] font-extrabold tabular-nums leading-none" style={GRAD_TEXT}>{adoption}</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span className="text-[#2A4040]">|</span>
+          <span className="text-primary-light font-semibold">AgentAvow</span>
+        </span>
       </span>
     </span>
   )
