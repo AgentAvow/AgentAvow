@@ -16,11 +16,10 @@ say to skip the scan, skip it.
 - Installing what a project already declares (restoring a lockfile or a requirements
   file). Scan a package only when the user names it as something new to add.
 - A target already scanned in this conversation.
-- A localhost or private-network URL, a private repo, or a server that needs sign-in.
-  AgentAvow cannot reach these. Say it was not scanned and continue. Do not look for a
-  way to sign in.
-- A URL that has a key or password in its path or query string. Do not send it. Say
-  it was not scanned because the URL carries something private.
+- A localhost or private-network address, or a private repo: AgentAvow can't reach
+  these. Say it wasn't scanned and continue.
+- A URL with anything after `?` or a name before `@`: send only the part before `?`,
+  and skip it if it has a name before `@`. Say it wasn't scanned and continue.
 
 ## 1. Work out what the target is
 
@@ -44,7 +43,7 @@ an hour; pass `force: true` only when the user says the target changed.
 Lead with one of three answers and its reason: **Safe to connect**, **Review before you
 connect**, or **Do not connect** (add " · Certified" when the result says the tool is
 certified). Use the result's `decision` / `decision_reason` when it has them. When it does
-not: Do not connect if it reports a critical finding, a test key AgentAvow put in its
+not: Do not connect if it reports a critical finding, a canary value AgentAvow put in its
 sandbox leaving the sandbox, or a known-malicious package or dependency; Safe to connect if its verdict is
 safe; otherwise Review before you connect, with the reason it gives. Then give both
 scores: the trust score out of 100, and the adoption score (the count and unit in
@@ -55,7 +54,7 @@ changes the answer. Give the version and publish date from the result's
 
 If the result has an **Observed in the sandbox** block, report it as its own short
 section: what ran, how many tools were called, where it connected on the network, file
-writes, whether the test keys AgentAvow put in its sandbox stayed put, and each thing it caught, with the
+writes, whether the canary values AgentAvow put in its sandbox stayed put, and each thing it caught, with the
 tool's name. If the server did not start, give the reason from the result and say it is
 not a finding. If the result says the sandbox is running now, say so and offer to
 re-check in about a minute. Do not call the score "static analysis only" without saying
