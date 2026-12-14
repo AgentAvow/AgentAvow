@@ -2983,5 +2983,33 @@ class DncReview(Base):
     )
 
 
+class ToolCheckDaily(Base):
+    """Checks of one tool on one UTC day from one app (``src.tool_checks.CLIENTS``),
+    copied nightly from Redis by ``src/jobs/tool_check_daily``. Counts only: no IP,
+    User-Agent, install ID, session or account. ``approx_uniques`` is a HyperLogLog
+    estimate of distinct callers that day (daily-salted IP + User-Agent hash, so a week
+    sums daily distincts). ``surface`` / ``owner`` / ``repo`` are the coordinates
+    community_scans, repo_claims and tool_watches use. Kept with no end date. Not read
+    by any public route: per-tool numbers this small can identify who checked."""
+
+    __tablename__ = "tool_check_daily"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    day = Column(Date, nullable=False)
+    page_key = Column(String(1024), nullable=False)
+    client = Column(String(16), nullable=False)
+    surface = Column(String(16), nullable=False)
+    owner = Column(String(255), nullable=False)
+    repo = Column(String(1024), nullable=False)
+    checks = Column(Integer, nullable=False, default=0)
+    approx_uniques = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("day", "client", "page_key", name="uq_tool_check_daily_day_client_key"),
+        Index("ix_tool_check_daily_tool", "surface", "owner", "repo", "day"),
+    )
+
+
 # Import marketing models so Alembic can discover them
 from src.marketing.models import MarketingCampaign, MarketingPost  # noqa: E402, F401
