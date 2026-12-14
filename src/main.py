@@ -48,6 +48,7 @@ from src.api.developer_hub_router import router as developer_hub_router
 from src.api.did_router import router as did_router
 from src.api.digest_router import admin_router as digest_admin_router
 from src.api.digest_router import router as digest_router
+from src.api.directory_lookup_router import router as directory_lookup_router
 from src.api.disputes_router import router as disputes_router
 from src.api.dm_router import router as dm_router
 from src.api.docs_content_router import router as docs_ssr_router
@@ -818,6 +819,8 @@ app.include_router(sandbox_stats_router, prefix=settings.api_v1_prefix)
 # Before public_scan_router: /public/scan/erc8004/{chain}/{id} must not reach the
 # generic /public/scan/{owner}/{repo}/... routes.
 app.include_router(erc8004_router, prefix=settings.api_v1_prefix)
+# Bulk answer lookup for stores and directories (cache-only).
+app.include_router(directory_lookup_router, prefix=settings.api_v1_prefix)
 app.include_router(public_scan_router, prefix=settings.api_v1_prefix)
 app.include_router(send_setup_router, prefix=settings.api_v1_prefix)
 app.include_router(watch_email_router, prefix=settings.api_v1_prefix)

@@ -120,6 +120,7 @@ const RebrandAdminEmailsRedirect = lazyWithReload(() => import('./rebrand/pages/
 const RebrandNotifications = lazyWithReload(() => import('./rebrand/pages/Notifications'))
 const RebrandBadge = lazyWithReload(() => import('./rebrand/pages/Badge'))
 const RebrandForDevelopers = lazyWithReload(() => import('./rebrand/pages/ForDevelopers'))
+const RebrandForDirectories = lazyWithReload(() => import('./rebrand/pages/ForDirectories'))
 const RebrandPreflight = lazyWithReload(() => import('./rebrand/pages/Preflight'))
 const RebrandCertified = lazyWithReload(() => import('./rebrand/pages/Certified'))
 const RebrandDocs = lazyWithReload(() => import('./rebrand/pages/Docs'))
@@ -284,6 +285,7 @@ function AppRoutes() {
           <Route path="submit" element={<RebrandSubmit />} />
           <Route path="badge" element={<RebrandBadge />} />
           <Route path="for-developers" element={<RebrandForDevelopers />} />
+          <Route path="for-directories" element={<RebrandForDirectories />} />
           <Route path="preflight" element={<RebrandPreflight />} />
           <Route path="certified" element={<RebrandCertified />} />
           <Route path="docs" element={<RebrandDocs />} />

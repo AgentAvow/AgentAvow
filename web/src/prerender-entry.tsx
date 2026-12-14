@@ -20,6 +20,7 @@ import ChatGpt from './rebrand/pages/ChatGpt'
 import Codex from './rebrand/pages/Codex'
 import FAQ from './rebrand/pages/FAQ'
 import ForDevelopers from './rebrand/pages/ForDevelopers'
+import ForDirectories from './rebrand/pages/ForDirectories'
 import Get from './rebrand/pages/Get'
 import Home from './rebrand/pages/Home'
 import HowItWorks from './rebrand/pages/HowItWorks'
@@ -48,6 +49,7 @@ const PAGES: Record<string, ReactNode> = {
   '/browse': <Browse />,
   '/index': <TrustIndex />,
   '/for-developers': <ForDevelopers />,
+  '/for-directories': <ForDirectories />,
   '/certified': <Certified />,
   '/preflight': <Preflight />,
   '/sandbox': <Sandbox />,
