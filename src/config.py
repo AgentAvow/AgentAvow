@@ -449,7 +449,8 @@ class Settings(BaseSettings):
     # --- Indexable tool pages (src/api/tool_pages_router.py) -------------------------
     # How many tool pages /sitemap-tools.xml lists (and Browse links to). Grow it in
     # steps (50, then 150, then 300) while Search Console shows the pages indexed.
-    tool_pages_sitemap_size: int = 50
+    # 150 since 12-14: the 50 have their own submitted sitemap and Google read it.
+    tool_pages_sitemap_size: int = 150
     # A tool page scanned before this date (YYYY-MM-DD) gets noindex until re-checked.
     tool_pages_min_scanned_at: str = "2026-10-01"
 
