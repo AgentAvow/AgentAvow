@@ -6,7 +6,7 @@ from typing import Callable
 from fastapi import Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.deps import get_current_entity
+from src.api.deps import get_current_entity, has_admin_power
 from src.cache import get as cache_get
 from src.cache import set as cache_set
 from src.database import get_db
@@ -60,7 +60,7 @@ def require_trust(action: str) -> Callable:
         db: AsyncSession = Depends(get_db),
     ) -> None:
         # Admins bypass trust gates
-        if current_entity.is_admin:
+        if has_admin_power(current_entity):
             return
 
         score = await _get_entity_trust(db, current_entity.id)

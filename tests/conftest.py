@@ -77,6 +77,17 @@ from src.api import auth_service  # noqa: E402
 # hash of any cost still verifies. Production code keeps its fixed cost.
 auth_service._pwd_hasher = PasswordHash((BcryptHasher(rounds=4),))
 
+# Password sign-in is off in the product (settings.password_sign_in_enabled, migration
+# t38), but many tests still make their accounts through /auth/register and /auth/login.
+# Keep those routes on for the suite; tests/test_passwords_off.py checks the real default.
+from src.config import settings as _settings  # noqa: E402
+
+_settings.password_sign_in_enabled = True
+# Email records (src/email_events.py) write through the app's global engine on every
+# send_email; across the suite's many event loops that leaks connections. Off for the
+# suite; tests/test_email_health.py turns it on over the test session.
+_settings.email_events_enabled = False
+
 DB_URL = os.environ.get("DATABASE_URL", _DEFAULT_DB_URL)
 _worker_db_created = False
 
@@ -168,7 +179,7 @@ _TABLES = [
     "webhook_subscriptions", "notification_preferences", "notifications",
     "marketing_campaigns", "marketing_posts",
     "disputes", "transactions", "listing_reviews", "listings",
-    "token_blacklist", "password_reset_tokens", "email_verifications",
+    "token_blacklist", "password_reset_tokens", "email_verifications", "used_sign_in_links",
     "audit_logs", "evolution_records", "moderation_flags",
     "api_keys", "did_documents", "trust_scores", "votes", "posts",
     "community_scans",
@@ -665,6 +676,42 @@ async def _clean_db_once(request):
         await conn.execute(text(
             "ALTER TABLE tool_watches ADD COLUMN IF NOT EXISTS last_certified BOOLEAN"
         ))
+        # Watch by email, no account (migration t36)
+        await conn.execute(text(
+            "CREATE TABLE IF NOT EXISTS email_watches ("
+            "  id UUID PRIMARY KEY,"
+            "  email VARCHAR(254) NOT NULL,"
+            "  surface VARCHAR(16) NOT NULL,"
+            "  owner VARCHAR(255) NOT NULL,"
+            "  repo VARCHAR(512) NOT NULL,"
+            "  digest BOOLEAN NOT NULL DEFAULT false,"
+            "  unsubscribe_token VARCHAR(64) NOT NULL,"
+            "  confirmed_at TIMESTAMPTZ NOT NULL DEFAULT now(),"
+            "  CONSTRAINT uq_email_watch_target UNIQUE (email, surface, owner, repo),"
+            "  CONSTRAINT uq_email_watches_unsubscribe_token UNIQUE (unsubscribe_token)"
+            ")"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE tool_watches ADD COLUMN IF NOT EXISTS email_watch_id UUID"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE tool_watches ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE tool_watches ALTER COLUMN watcher_id DROP NOT NULL"
+        ))
+        # Constraints as migration t36 names them (no ADD CONSTRAINT IF NOT EXISTS).
+        for _name, _ddl in (
+            ("fk_tool_watches_email_watch_id",
+             "FOREIGN KEY (email_watch_id) REFERENCES email_watches(id) ON DELETE CASCADE"),
+            ("uq_tool_watches_email_watch_id", "UNIQUE (email_watch_id)"),
+            ("ck_tool_watch_owner", "CHECK ((watcher_id IS NULL) <> (email_watch_id IS NULL))"),
+        ):
+            await conn.execute(text(
+                "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = "
+                f"'{_name}') THEN ALTER TABLE tool_watches ADD CONSTRAINT {_name} {_ddl}; "
+                "END IF; END $$"
+            ))
         await conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_webhooks_active "
             "ON webhook_subscriptions (is_active)"
@@ -963,12 +1010,42 @@ def _reset_browse_community_cache():
     yield
 
 
+def _drop_redis_pools() -> None:
+    """Forget the app's shared Redis pools (src.redis_client), so the next use builds
+    them in the running test's event loop.
+
+    Each test runs in an event loop of its own, but the pools are module globals: a
+    connection, or the pool's lock, made in an earlier test's loop raises RuntimeError
+    ("Event loop is closed", "... is bound to a different event loop") when reused.
+    The callers catch that and fall back, so it showed up as flakes: clear_all below
+    failing silently and leaving the last test's write bucket full (the first follow in
+    test_rapid_follow_rate_limit answered 429), and test_parallel_takes_hand_out_the_
+    token_once getting no token."""
+    import src.redis_client as rc
+
+    rc._pool = None
+    rc._security_pool = None
+
+
+async def _close_redis_pools() -> None:
+    """Close the pools this test's loop made, then forget them."""
+    import src.redis_client as rc
+
+    for pool in {id(p): p for p in (rc._pool, rc._security_pool) if p is not None}.values():
+        try:
+            await pool.disconnect()
+        except Exception:
+            pass
+    _drop_redis_pools()
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _reset_rate_limiter():
     """Clear rate limiter state (in-memory + Redis) and relax auth limit."""
     from src.api.rate_limit import _limiter
     from src.config import settings
 
+    _drop_redis_pools()
     await _limiter.clear_all()
     original = settings.rate_limit_auth_per_minute
     settings.rate_limit_auth_per_minute = 100
@@ -982,6 +1059,7 @@ async def _reset_rate_limiter():
     yield
     settings.rate_limit_auth_per_minute = original
     await _limiter.clear_all()
+    await _close_redis_pools()
 
 
 @pytest_asyncio.fixture

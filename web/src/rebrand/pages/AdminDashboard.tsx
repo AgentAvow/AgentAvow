@@ -21,6 +21,7 @@ import SummaryStrip from './AdminSummaryStrip'
 import { GlossarySection, Info } from './AdminGlossary'
 import CampaignPanel from './AdminCampaignPanel'
 import DncReviewPanel from './AdminDncReview'
+import AdminEmailsTab, { EmailHealthTile } from './AdminEmails'
 import PostStudioTab from './AdminPostStudio'
 import { AdminAccessPanel, useAdminAccess, ViewOnlyNotice } from './adminAccess'
 import { BarList, Section, Stat, TrendChart, WindowBar } from './adminMetricsKit'
@@ -48,7 +49,7 @@ interface Metrics {
   watch_alerts?: Record<string, { public?: number; private?: number }>
   funnel?: { scanned?: number; watched?: number; claimed?: number; installs?: number }
   installs_by_client?: Record<string, number>
-  mcp?: { calls_window?: number; callers_window?: number; ok_window?: number; errors_window?: number; errors_by_reason?: Record<string, number>; safe_window?: number; needs_review_window?: number; answers_window?: Record<string, number>; checks_window?: number; by_tool?: Record<string, number>; by_surface?: Record<string, { calls?: number; callers?: number; errors?: number; safe?: number; needs_review?: number; checks?: number; answer_safe?: number; answer_review?: number; answer_do_not_connect?: number }> }
+  mcp?: { calls_window?: number; callers_window?: number; ok_window?: number; errors_window?: number; errors_by_reason?: Record<string, number>; failures_window?: number; errors_by_tool?: Record<string, Record<string, number>>; upstream_status?: Record<string, number>; safe_window?: number; needs_review_window?: number; answers_window?: Record<string, number>; checks_window?: number; by_tool?: Record<string, number>; by_surface?: Record<string, { calls?: number; callers?: number; errors?: number; failures?: number; safe?: number; needs_review?: number; checks?: number; answer_safe?: number; answer_review?: number; answer_do_not_connect?: number }> }
   hook?: { scans_window?: number; machines_window?: number }
   private_repos?: { app_scans?: number; published_to_search?: number; app_installs_active?: number; onetime_scans_window?: number }
   alert_webhooks?: { active?: number }
@@ -828,6 +829,7 @@ function MetricsBody() {
       <LandingTrendPanel />
       {/* full admins only: confirming a Do not connect puts it in front of the public */}
       {isAdmin && <DncReviewPanel />}
+      {isAdmin && <EmailHealthTile />}
       <Section title="Product & adoption" scope={scope.label} note="Everything the product counts: the full set, not a slice. Tiles marked 'right now' or 'all time' are not limited to the window.">
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
           <Stat label="Repos scanned" value={fmt(h.repos_scanned)} sub={`${fmt(h.new_repos)} scanned for the first time${tsf('repos_scanned')}`} series={s.repos_scanned} />
@@ -870,17 +872,18 @@ function MetricsBody() {
         // so, and list it last so the real surfaces read first.
         const surfaceLabels: Record<string, string> = {
           claude: 'Claude Directory', chatgpt: 'ChatGPT', 'claude-code': 'Claude Code',
-          cursor: 'Cursor', vscode: 'VS Code', codex: 'Codex', other: 'Crawlers / unknown',
+          cursor: 'Cursor', vscode: 'VS Code', codex: 'Codex', grok: 'Grok Build',
+          gemini: 'Gemini CLI', other: 'Crawlers / unknown',
         }
         const rowsBySurface = Object.entries(bySurface)
           .map(([k, d]) => ({ s: k, label: surfaceLabels[k] || k, ...d, calls: d.calls ?? 0 }))
           .sort((a, b) => (a.s === 'other' ? 1 : b.s === 'other' ? -1 : b.calls - a.calls))
         const anySurface = rowsBySurface.some((r) => r.calls > 0)
         return (
-          <Section title="MCP connector — usage by surface" scope={scope.label} note={`Use of the remote MCP server at agentavow.com/mcp from every place it's installed (Claude Directory, ChatGPT, the Claude Code plugin, Cursor, VS Code, Codex). The surface comes from the request's User-Agent and the rows add up to the total. Every surface is listed, so a zero means that channel has sent nothing yet. 'Crawlers / unknown' is MCP directory crawlers and uptime monitors, not users. The three answers are counted from ${COUNTED_FROM.answers}.`}>
+          <Section title="MCP connector — usage by surface" scope={scope.label} note={`Use of the remote MCP server at agentavow.com/mcp from every place it's installed (Claude Directory, ChatGPT, the Claude Code plugin, Cursor, VS Code, Codex, Grok Build, Gemini CLI). The surface comes from the request's User-Agent and the rows add up to the total. Every surface is listed, so a zero means that channel has sent nothing yet. 'Crawlers / unknown' is MCP directory crawlers and uptime monitors, not users. The three answers are counted from ${COUNTED_FROM.answers}.`}>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <Stat label="Total calls" value={fmt(calls)} sub={`${fmt(ok)} ok · ${pctOf(err, calls)} errors`} />
-              <Stat label="Errors" value={fmt(err)} />
+              <Stat label="Errors" value={fmt(err)} sub={`${fmt(mcp.failures_window ?? 0)} failures, the rest "can't answer that"`} />
               {DECISIONS.map((d) => {
                 const n = answers[d.value] ?? 0
                 return <Stat key={d.value} label={d.phrase} value={fmt(n)} sub={answered ? `${pctOf(n, answered)} of answers` : undefined} />
@@ -888,19 +891,23 @@ function MetricsBody() {
               <Stat label={<>Hand-run checks<Info k="hand_run" /></>} value={fmt(mcp.checks_window)} sub="calls minus about_agentavow overviews and owner machines" />
             </div>
             {(() => {
-              // Why calls errored. The first four are normal "can't answer that" replies;
-              // timeouts, other API errors and crashes are failures. Counted from 2026-12
+              // Why calls errored. The first five are normal "can't answer that" replies;
+              // the rest are failures (src/bridges/mcp_streamable FAILURE_REASONS, summed
+              // in failures_window). Counted from 2026-12
               // on, so older errors have no reason and the rows can sum to less than Errors.
               const reasonLabels: [string, string][] = [
                 ['not_found', 'Not found (no such repo, package or id)'],
                 ['not_gradable', "Can't grade (most often needs sign-in)"],
                 ['signin_no_source', 'Needs sign-in, vendor publishes no source'],
                 ['still_scanning', 'Still scanning (large target)'],
+                ['bad_input', 'Unusable input (invalid name or URL)'],
                 ['source_failed', "Sign-in server: vendor source didn't load"],
                 ['timeout', 'Timed out'],
+                ['rate_limited', 'Rate limited by our API'],
                 ['upstream_error', 'Other API error'],
                 ['crashed', 'Crashed (sampled in the logs)'],
               ]
+              const statuses = Object.entries(mcp.upstream_status || {}).filter(([, n]) => n > 0)
               const byReason = mcp.errors_by_reason || {}
               const counted = reasonLabels.reduce((a, [k]) => a + (byReason[k] ?? 0), 0)
               return (
@@ -914,6 +921,9 @@ function MetricsBody() {
                           <span className="tabular-nums text-text-muted/70 ml-3">{fmt(byReason[k] ?? 0)}{err ? ` · ${pctOf(byReason[k] ?? 0, err)}` : ''}</span>
                         </div>
                       ))}
+                      {statuses.length > 0 && (
+                        <p className="text-[11.5px] text-text-muted/60 pt-1">API errors and rate limits by status: {statuses.map(([k, n]) => `${k} × ${fmt(n)}`).join(' · ')}</p>
+                      )}
                       {counted < err && (
                         <p className="text-[11.5px] text-text-muted/60 pt-1">{fmt(err - counted)} older errors have no reason (counted from {COUNTED_FROM.mcpErrorReasons} on).</p>
                       )}
@@ -945,7 +955,7 @@ function MetricsBody() {
                 <div className="space-y-1">
                   <div className="flex justify-between text-[11px] font-mono uppercase tracking-wide text-text-muted/60 pb-1">
                     <span>Surface</span>
-                    <span className="flex gap-4"><span className="w-16 text-right">Calls</span><span className="w-20 text-right" title="Distinct callers per day, added up over the window">Callers (days of use)<Info k="days_of_use" /></span><span className="w-16 text-right">Errors</span><span className="w-28 text-right">Safe/Review/No</span></span>
+                    <span className="flex gap-4"><span className="w-16 text-right">Calls</span><span className="w-20 text-right" title="Distinct callers per day, added up over the window">Callers (days of use)<Info k="days_of_use" /></span><span className="w-20 text-right" title="Errors, with the failures among them in brackets">Errors (fail)</span><span className="w-28 text-right">Safe/Review/No</span></span>
                   </div>
                   {rowsBySurface.map((r) => (
                     <div key={r.s} className={`flex justify-between text-[12.5px] py-0.5${r.calls === 0 ? ' opacity-50' : ''}`}>
@@ -953,7 +963,7 @@ function MetricsBody() {
                       <span className="flex gap-4 tabular-nums text-text-muted/70">
                         <span className="w-16 text-right">{fmt(r.calls)}</span>
                         <span className="w-20 text-right">{fmt(r.callers ?? 0)}</span>
-                        <span className="w-16 text-right">{fmt(r.errors ?? 0)}</span>
+                        <span className="w-20 text-right">{fmt(r.errors ?? 0)}{r.failures ? ` (${fmt(r.failures)})` : ''}</span>
                         <span className="w-28 text-right">{fmt(r.answer_safe ?? 0)}/{fmt(r.answer_review ?? 0)}/{fmt(r.answer_do_not_connect ?? 0)}</span>
                       </span>
                     </div>
@@ -1631,15 +1641,19 @@ function RadarTab() {
   )
 }
 
+const ALL_TABS = ['metrics', 'marketing', 'posts', 'radar', 'email'] as const
+type Tab = typeof ALL_TABS[number]
+const TAB_LABELS: Partial<Record<Tab, string>> = { radar: 'Dev radar', email: 'Email' }
+
 export default function AdminDashboard() {
   const { isLoading, isAdmin, canView } = useAdminAccess()
   // Tab lives in the URL so browser back/forward restores it.
   const [sp, setSp] = useSearchParams()
   const _t = sp.get('tab')
-  const tab: 'metrics' | 'marketing' | 'posts' | 'radar' = _t === 'marketing' ? 'marketing' : _t === 'posts' ? 'posts' : _t === 'radar' ? 'radar' : 'metrics'
-  const setTab = (t: 'metrics' | 'marketing' | 'posts' | 'radar') => setSp(t === 'metrics' ? {} : { tab: t })
+  const tab: Tab = (ALL_TABS as readonly string[]).includes(_t ?? '') ? (_t as Tab) : 'metrics'
+  const setTab = (t: Tab) => setSp(t === 'metrics' ? {} : { tab: t })
   // A read-only viewer gets the Metrics tab only (the server 403s everything else).
-  const tabs = isAdmin ? (['metrics', 'marketing', 'posts', 'radar'] as const) : (['metrics'] as const)
+  const tabs: readonly Tab[] = isAdmin ? ALL_TABS : ['metrics']
 
   if (isLoading) return <div className="max-w-[1080px] mx-auto px-6 py-24 text-center text-text-muted">Loading…</div>
   if (!canView) return (
@@ -1658,16 +1672,16 @@ export default function AdminDashboard() {
             <h1 className="mt-2 text-3xl md:text-4xl font-extrabold tracking-tight">Admin dashboard</h1>
           </div>
           {isAdmin
-            ? <a href="/admin" className="text-[12.5px] text-text-muted hover:text-text font-semibold">Legacy admin ↗</a>
+            ? <a href="/admin-legacy" className="text-[12.5px] text-text-muted hover:text-text font-semibold">Legacy admin ↗</a>
             : <span className="text-[12.5px] font-mono px-2.5 py-1 rounded-lg border border-border/60 text-text-muted">View-only access</span>}
         </div>
         <div className="mt-6 flex gap-1 border-b border-border/60">
           {tabs.map((t) => (
-            <button key={t} onClick={() => setTab(t)} className={`px-4 py-2 text-[14px] font-semibold capitalize border-b-2 -mb-px transition-colors ${tab === t ? 'border-primary text-text' : 'border-transparent text-text-muted hover:text-text'}`}>{t === 'radar' ? 'Dev radar' : t}</button>
+            <button key={t} onClick={() => setTab(t)} className={`px-4 py-2 text-[14px] font-semibold capitalize border-b-2 -mb-px transition-colors ${tab === t ? 'border-primary text-text' : 'border-transparent text-text-muted hover:text-text'}`}>{TAB_LABELS[t] ?? t}</button>
           ))}
         </div>
       </Reveal>
-      {tab === 'metrics' ? <MetricsTab /> : !isAdmin ? <ViewOnlyNotice /> : tab === 'marketing' ? <MarketingTab /> : tab === 'posts' ? <PostStudioTab /> : <RadarTab />}
+      {tab === 'metrics' ? <MetricsTab /> : !isAdmin ? <ViewOnlyNotice /> : tab === 'marketing' ? <MarketingTab /> : tab === 'posts' ? <PostStudioTab /> : tab === 'email' ? <div className="mt-8"><AdminEmailsTab /></div> : <RadarTab />}
     </div>
   )
 }

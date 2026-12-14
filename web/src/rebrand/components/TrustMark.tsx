@@ -169,9 +169,11 @@ export type CertifiedBadgeSize = keyof typeof BADGE_SIZE
  * never with a second "Certified" tag beside it. A 3-digit score (100) gets a smaller
  * numeral so it fits.
  */
-export function CertifiedBadge({ score, size = 'md', className = '' }: { score: number; size?: CertifiedBadgeSize; className?: string }) {
+export function CertifiedBadge({ score, size = 'md', className = '', px }: { score: number; size?: CertifiedBadgeSize; className?: string; px?: number }) {
   const gid = useId()
-  const [w, h] = BADGE_SIZE[size]
+  // `px` draws the small badge larger (the landing pages' phone card, where it sits in
+  // the trust ring's place).
+  const [w, h] = size === 'sm' && px ? [px, px] : BADGE_SIZE[size]
   const long = String(score).length > 2
   const body = (
     <>
@@ -209,6 +211,52 @@ export function CertifiedBadge({ score, size = 'md', className = '' }: { score: 
  * draws the rosette badge. `scale` < 1 picks the medium badge. */
 export function CertifiedMark({ score = 98, scale = 1, size }: { score?: number; scale?: number; size?: 'lg' | 'md' }) {
   return <CertifiedBadge score={score} size={size ?? (scale >= 1.2 ? 'lg' : 'md')} />
+}
+
+// ── RINGS (the landing pages' compact phone card) ─────────────────────────────
+
+/** A 50px ring with the number inside. `color` is a CSS colour or a gradient id. */
+function Ring({ pct, children, stroke, gradient }: { pct: number; children: ReactNode; stroke?: string; gradient?: boolean }) {
+  const gid = useId()
+  const r = 21.5
+  const c = 2 * Math.PI * r
+  const fill = Math.max(0, Math.min(100, pct))
+  return (
+    <span className="relative inline-grid place-items-center w-[50px] h-[50px] shrink-0">
+      <svg viewBox="0 0 50 50" width="50" height="50" className="absolute inset-0 -rotate-90" aria-hidden="true">
+        {gradient && (
+          <defs>
+            <linearGradient id={gid} x1="0" y1="0" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+              <stop stopColor="#2dd4bf" /><stop offset="1" stopColor="#e879f9" />
+            </linearGradient>
+          </defs>
+        )}
+        <circle cx="25" cy="25" r={r} fill="none" stroke="var(--color-border)" strokeWidth="4.5" />
+        {fill > 0 && (
+          <circle cx="25" cy="25" r={r} fill="none" stroke={gradient ? `url(#${gid})` : stroke} strokeWidth="4.5"
+            strokeLinecap="round" strokeDasharray={`${(c * fill) / 100} ${c}`} />
+        )}
+      </svg>
+      <span className="relative text-[17px] font-extrabold tabular-nums leading-none">{children}</span>
+    </span>
+  )
+}
+
+/** Trust as a ring, tier-coloured, with the score inside. */
+export function TrustRing({ score }: { score: number }) {
+  const t = getTrustTier(score)
+  return <Ring pct={score} stroke={t.color}><span style={{ color: t.color }}>{score}</span></Ring>
+}
+
+/** Adoption as a ring in the brand teal→magenta (never a safety colour), with the 0–100
+ * adoption score inside; "New" with no signal yet. */
+export function AdoptionRing({ scorePct }: { scorePct?: number | null }) {
+  const has = scorePct != null && scorePct > 0
+  return (
+    <Ring pct={has ? scorePct : 0} gradient>
+      {has ? <span className="text-text">{scorePct}</span> : <span className="text-[12px] text-text-muted">New</span>}
+    </Ring>
+  )
 }
 
 // ── LIST SCALE ────────────────────────────────────────────────────────────────

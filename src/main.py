@@ -14,9 +14,12 @@ from src.api.a2a_router import router as a2a_router
 from src.api.account_claims_router import router as account_claims_router
 from src.api.account_keys_router import router as account_keys_router
 from src.api.account_router import router as account_router
+from src.api.account_settings_router import router as account_settings_router
 from src.api.account_webhook_router import router as account_webhook_router
 from src.api.activity_router import router as activity_router
+from src.api.ad_platform_router import router as ad_platform_router
 from src.api.ad_spend_router import router as ad_spend_router
+from src.api.admin_email_router import router as admin_email_router
 from src.api.admin_jobs_router import router as admin_jobs_router
 from src.api.admin_router import router as admin_router
 from src.api.agent_router import router as agent_router
@@ -43,10 +46,14 @@ from src.api.crosslink_router import router as crosslink_router
 from src.api.data_products_router import router as data_products_router
 from src.api.developer_hub_router import router as developer_hub_router
 from src.api.did_router import router as did_router
+from src.api.digest_router import admin_router as digest_admin_router
+from src.api.digest_router import router as digest_router
 from src.api.disputes_router import router as disputes_router
 from src.api.dm_router import router as dm_router
 from src.api.docs_content_router import router as docs_ssr_router
 from src.api.docs_router import router as docs_content_router
+from src.api.email_change_router import router as email_change_router
+from src.api.email_link_router import router as email_link_router
 from src.api.endorsement_router import router as endorsement_router
 from src.api.enhanced_profile_router import router as enhanced_profile_router
 from src.api.erc8004_router import router as erc8004_router
@@ -78,7 +85,11 @@ from src.api.profile_router import router as profile_router
 from src.api.public_scan_router import router as public_scan_router
 from src.api.ratelimit_router import router as ratelimit_router
 from src.api.recruitment_router import router as recruitment_router
+from src.api.reddit_ads_create_router import media_router as reddit_ad_media_router
+from src.api.reddit_ads_create_router import router as reddit_ads_create_router
+from src.api.reddit_ads_router import router as reddit_ads_router
 from src.api.reply_guy_router import router as reply_guy_router
+from src.api.resend_webhook_router import router as resend_webhook_router
 from src.api.safety_hardening_router import router as safety_hardening_router
 from src.api.safety_router import router as safety_router
 from src.api.sandbox_router import router as sandbox_router
@@ -101,6 +112,7 @@ from src.api.trust_gateway_router import router as trust_gateway_router
 from src.api.trust_index_router import admin_router as trust_index_admin_router
 from src.api.trust_index_router import public_router as trust_index_public_router
 from src.api.trust_router import router as trust_router
+from src.api.watch_email_router import router as watch_email_router
 from src.api.watch_router import router as watch_router
 from src.api.webhook_router import router as webhook_router
 from src.api.ws_router import router as ws_router
@@ -234,6 +246,17 @@ def _start_bluesky_subscriber_in_web() -> asyncio.Task[None] | None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Application lifespan — startup/shutdown hooks."""
+    # The scanner build every scan from this process signs (ADR 0010). Logged once so
+    # an operator can match it against the commit deployed (a stray file under
+    # src/scanner on the host would show up here as an unexpected digest).
+    try:
+        from src.scanner.version import scanner_version, scoring_rules_version
+
+        logging.getLogger(__name__).info(
+            "Scanner version %s, scoring rules %s", scanner_version(), scoring_rules_version()
+        )
+    except Exception:  # noqa: BLE001 — never block startup on a log line
+        logging.getLogger(__name__).warning("Scanner version unavailable", exc_info=True)
     # Startup: register bot event handlers
     from src.bots.engine import ensure_bots_exist, register_event_handlers, seed_initial_posts
 
@@ -693,10 +716,20 @@ install_problem_handlers(app)
 
 
 app.include_router(account_router, prefix=settings.api_v1_prefix)
+app.include_router(account_settings_router, prefix=settings.api_v1_prefix)
+app.include_router(admin_email_router, prefix=settings.api_v1_prefix)
+app.include_router(digest_router, prefix=settings.api_v1_prefix)
+app.include_router(digest_admin_router, prefix=settings.api_v1_prefix)
+app.include_router(resend_webhook_router, prefix=settings.api_v1_prefix)
 app.include_router(activity_router, prefix=settings.api_v1_prefix)
 app.include_router(aggregation_router, prefix=settings.api_v1_prefix)
 app.include_router(admin_router, prefix=settings.api_v1_prefix)
 app.include_router(metrics_dashboard_router, prefix=settings.api_v1_prefix)
+# Before ad_spend_router: its DELETE /admin/ad-spend/{row_id} would catch /reddit.
+app.include_router(ad_platform_router, prefix=settings.api_v1_prefix)
+app.include_router(reddit_ads_router, prefix=settings.api_v1_prefix)
+app.include_router(reddit_ads_create_router, prefix=settings.api_v1_prefix)
+app.include_router(reddit_ad_media_router, prefix=settings.api_v1_prefix)
 app.include_router(ad_spend_router, prefix=settings.api_v1_prefix)
 app.include_router(attestation_provider_router, prefix=settings.api_v1_prefix)
 app.include_router(attestation_router, prefix=settings.api_v1_prefix)
@@ -713,6 +746,8 @@ app.include_router(docs_content_router, prefix=settings.api_v1_prefix)
 app.include_router(docs_ssr_router, prefix=settings.api_v1_prefix)
 app.include_router(legal_router, prefix=settings.api_v1_prefix)
 app.include_router(auth_router, prefix=settings.api_v1_prefix)
+app.include_router(email_link_router, prefix=settings.api_v1_prefix)
+app.include_router(email_change_router, prefix=settings.api_v1_prefix)
 app.include_router(badge_embed_router, prefix=settings.api_v1_prefix)
 app.include_router(badge_router, prefix=settings.api_v1_prefix)
 app.include_router(badges_router, prefix=settings.api_v1_prefix)
@@ -785,6 +820,7 @@ app.include_router(sandbox_stats_router, prefix=settings.api_v1_prefix)
 app.include_router(erc8004_router, prefix=settings.api_v1_prefix)
 app.include_router(public_scan_router, prefix=settings.api_v1_prefix)
 app.include_router(send_setup_router, prefix=settings.api_v1_prefix)
+app.include_router(watch_email_router, prefix=settings.api_v1_prefix)
 # The Claude Code plugin's once-a-day active request (counts protected machines).
 app.include_router(plugin_active_router, prefix=settings.api_v1_prefix)
 app.include_router(preflight_router, prefix=settings.api_v1_prefix)

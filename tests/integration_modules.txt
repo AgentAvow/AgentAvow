@@ -10,3 +10,13 @@ tests/test_idempotency_key.py
 tests/test_admin_viewer.py::test_set_admin_viewer_script
 # The stats route queries the app's database session directly.
 tests/test_developer_hub.py::test_developer_hub_stats
+# Stores and takes a sign-in code straight in Redis.
+tests/test_email_link_signin.py::test_parallel_takes_hand_out_the_token_once
+# Commits accounts through the app's own sessions (refresh race, WebSocket auth).
+tests/test_token_version.py
+# Increments a counter straight in Redis.
+tests/test_security_redis.py::test_incr_with_ttl_sets_ttl_once_atomically
+# Concurrent calls straight on the app's Redis pools, one test after another.
+tests/test_redis_pool_per_test.py
+# Commits through its own engine on DATABASE_URL (a ban racing a fleet enable).
+tests/test_cascade_deactivate_race.py

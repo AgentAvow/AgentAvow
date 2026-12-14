@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ANSWER_STYLE } from '../lib/answerStyle'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { rp } from '../basePath'
 import { publicApi } from '../../lib/scanApi'
@@ -8,6 +8,7 @@ import { coverageGapNotes, decisionOf, decisionPhrase, isCertified, type Decisio
 import { TrustBar, AdoptionNeedle, CertifiedBadge } from './TrustMark'
 import { AgentAvowChooser } from './AgentAvowChooser'
 import { InstallOffer } from './InstallOffer'
+import { EmailWatchNotice } from './EmailWatch'
 import { Reveal } from './motion'
 import { useIsDesktop } from '../lib/hooks'
 import {
@@ -206,7 +207,18 @@ function Percentile({ score }: { score: number }) {
   return <> · higher than <b className="text-text tabular-nums">{data.percentile}%</b> of {data.population ? `${data.population.toLocaleString('en-US')} ` : ''}tools</>
 }
 
-function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['scan']; kind: ResultKind; adoption: ResultAdoption | null; share: boolean }) {
+/** The answer card. The landing pages (components/LandingTop) reuse it with their own
+ * reason line, a note under the reason, and their own footer links. */
+export function AnswerCard({ scan, kind, adoption, share, reason: reasonOverride, note, footer, className = 'mt-6' }: {
+  scan: ResultPageProps['scan']; kind: ResultKind; adoption: ResultAdoption | null; share: boolean
+  /** replaces the API's reason (a fixed finding about one release) */
+  reason?: ReactNode
+  /** a line under the reason */
+  note?: ReactNode
+  /** replaces the footer row (Signed, Share, Verify) */
+  footer?: ReactNode
+  className?: string
+}) {
   const d = decisionOf(scan)
   const p = decisionPhrase(d.decision)
   const st = ANSWER_STYLE[d.decision]
@@ -216,7 +228,7 @@ function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['sc
   const desktop = useIsDesktop()
   const big = desktop ? 1.35 : 1
   const crit = Number(asObj(scan.findings).critical ?? 0)
-  const reason = d.reason ? cap(d.reason) + '.' : ''
+  const reason = reasonOverride ?? (d.reason ? cap(d.reason) + '.' : '')
   const signed = typeof scan.jws === 'string' && !!scan.jws
   const scoreSub = kind === 'mcp'
     ? 'Signed · scored on the tools it serves, not its server code'
@@ -226,7 +238,7 @@ function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['sc
   const openVerify = () => { const el = document.getElementById('verify'); if (el) el.setAttribute('open', '') }
   return (
     <Reveal>
-      <div className={`mt-6 glass rounded-2xl border ${st.border} overflow-hidden`} data-decision={d.decision} data-certified={certified ? 'earned' : pending ? 'pending' : 'no'} data-testid="answer-card">
+      <div className={`${className} glass rounded-2xl border ${st.border} overflow-hidden`} data-decision={d.decision} data-certified={certified ? 'earned' : pending ? 'pending' : 'no'} data-testid="answer-card">
         <div className="px-6 pt-6 pb-5">
           <div className={`flex items-center gap-2.5 flex-wrap text-[22px] sm:text-[26px] font-extrabold tracking-tight leading-tight ${st.fg}`}>
             <span aria-hidden="true">{st.icon}</span>
@@ -237,6 +249,7 @@ function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['sc
             {reason}
             {!d.final && (asObj(scan.behavioral).state === 'queued' ? ' This answer can still change when the sandbox runs it.' : ' The sandbox is running this version now, so this answer can still change. Usually under a minute.')}
           </p>
+          {note}
         </div>
         <div className="grid grid-cols-2 border-t border-border/60">
           <div className="px-3 py-5 sm:p-6 text-center flex flex-col items-center min-w-0">
@@ -262,11 +275,13 @@ function AnswerCard({ scan, kind, adoption, share }: { scan: ResultPageProps['sc
             <div className="mt-0.5 text-[11.5px] text-text-muted">{adoption?.sub || 'No usage data'}</div>
           </div>
         </div>
-        <div className="px-6 py-3 border-t border-border/60 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px]">
-          {signed && <span className="text-success font-mono text-[11.5px]">✓ Signed · Ed25519 / JWS</span>}
-          {share && <a href="#share" className="font-semibold text-primary-light hover:text-primary">Share this result</a>}
-          <a href="#verify" onClick={openVerify} className="font-semibold text-primary-light hover:text-primary">Verify it yourself ↓</a>
-        </div>
+        {footer ?? (
+          <div className="px-6 py-3 border-t border-border/60 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px]">
+            {signed && <span className="text-success font-mono text-[11.5px]">✓ Signed · Ed25519 / JWS</span>}
+            {share && <a href="#share" className="font-semibold text-primary-light hover:text-primary">Share this result</a>}
+            <a href="#verify" onClick={openVerify} className="font-semibold text-primary-light hover:text-primary">Verify it yourself ↓</a>
+          </div>
+        )}
       </div>
     </Reveal>
   )
@@ -521,8 +536,24 @@ export function ResultPage(props: ResultPageProps) {
   const dnc = d.decision === 'do_not_connect'
   const kw = props.keepWatching ?? {}
   const canShare = !!props.sharePanel || !!props.shareAnchor
+  // ?watch=1 (the hosted connector's "Watch it" link) opens the page at the Watch step,
+  // with the email box focused when signed out.
+  const { search } = useLocation()
+  const openWatch = !oneTime && !!props.watch && new URLSearchParams(search).get('watch') === '1'
+  useEffect(() => {
+    if (!openWatch) return
+    const id = requestAnimationFrame(() => {
+      const step = document.getElementById('watch-it')
+      if (!step) return
+      step.scrollIntoView({ block: 'center' })
+      step.querySelector<HTMLInputElement>('input[type="email"]')?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(id)
+  }, [openWatch])
   return (
     <div className="max-w-[860px] mx-auto px-6 py-14" data-result-kind={kind}>
+      {/* where a watch-by-email confirm or unsubscribe link lands (?watch=…) */}
+      {!oneTime && props.watch && <EmailWatchNotice />}
       <ResultTitle banner={props.banner} eyebrow={props.eyebrow} version={props.version} checked={checkedAgo(scan.scanned_at)}
         recheck={props.recheck} name={props.name} chips={props.chips} intro={props.intro} />
 

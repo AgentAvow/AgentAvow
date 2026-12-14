@@ -21,7 +21,7 @@ router = APIRouter(prefix="/legal", tags=["legal"])
 
 _PRIVACY_CLAUSES: list[tuple[str, str]] = [
     ('1. Overview',
-     'Effective November 16, 2026. AgentAvow checks whether a software tool is '
+     'Effective December 11, 2026. AgentAvow checks whether a software tool is '
      'safe for an AI agent to connect to: a GitHub repository, a published '
      'package, a live MCP server, an agent skill, or an A2A agent card. This policy explains what we receive when '
      'you use agentavow.com, our public API, or our connector for AI '
@@ -57,7 +57,12 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      'sign in with Google, the basic profile Google shares, or, if you sign in '
      'with GitHub, your GitHub user ID, username, name, avatar and verified '
      'email address (read-only access; the GitHub sign-in token is not '
-     'stored). If you watch a '
+     'stored). If you sign in with an emailed link ("Email me a link"), we'
+     ' send one email whose link works once, for one hour. Until it is used'
+     ' we store nothing: the address travels, encrypted, inside the link.'
+     ' The first time, using it creates your account with that address,'
+     ' confirmed. We keep a one-way hash of each used link until it would'
+     ' have expired, so it can\'t be used twice. If you watch a '
      'tool: the tools you watch and any webhook URL you configure (its signing '
      'secret is stored encrypted). If you scan a private repository with a '
      'GitHub token, the token is used for that scan only and is not stored.'
@@ -67,7 +72,60 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      'database or our logs, and we do not add it to any list. To stop '
      'the button being used for spam, we keep a keyed one-way hash of '
      'the address for one day, which only lets us limit how often the '
-     'same address gets the email.'),
+     'same address gets the email.'
+     ' If you ask to watch a tool by email (the "Get'
+     ' told if this changes or turns bad" form on a check page), we send'
+     ' one email asking you to confirm. Until you open its link and press'
+     ' the button there, we store nothing: the request travels, encrypted,'
+     ' inside that link, which stops working after 48 hours. Pressing the'
+     ' button creates a free account for that address (or adds the watch'
+     ' to your existing account) and signs you in; we then store the'
+     ' address, the tool, and a random code for unsubscribing from that'
+     ' watch. Watches made by email before accounts existed move into your'
+     ' account the first time you sign in with that address. Every alert'
+     ' email has an unsubscribe link (no sign-in) that stops that watch'
+     ' straight away. After an unsubscribe we keep a keyed one-way hash of'
+     ' the address and the tool for about two days, only so an older'
+     ' confirm link can\'t turn the watch back on. Accounts get a monthly'
+     ' Trust Index email (new unsafe tools, the most relied-upon tools and'
+     ' newly Certified ones), on unless you turn'
+     ' it off in Settings or with the link in that email.'
+     " Without an account, you can sign up for the same monthly email with"
+     " the box at the bottom of the site (shown when you're signed out). We"
+     " send one email asking you to confirm; until you press the button its"
+     " link leads to, we store nothing (the address travels, encrypted,"
+     " inside the link, which works once, for 48 hours). If the address"
+     " already has an account, confirming turns that account's monthly email"
+     " on; otherwise we store the address and when you confirmed. Every"
+     " monthly email has a Turn off link that needs no sign-in, and mail"
+     " apps' own Unsubscribe button works too: turning it off deletes a"
+     " sign-up made without an account, or switches the email off for an"
+     " account. For each monthly email we keep a record that it was sent"
+     " that month, with a keyed one-way hash of the address (never the"
+     " address) and a one-way hash of that email's Turn off code, so nobody"
+     " gets it twice and the link keeps working. Settings also has"
+     ' Delete account: it removes your watches, the digest setting and your'
+     ' ways to sign in, and we send one email to confirm it. Settings also'
+     " lets you change your account's email: we email a link to the new"
+     ' address that works once, for one hour, and your email changes only'
+     ' when you use it while signed in. Until then the new address travels,'
+     ' encrypted, inside the link. We keep only a record that you asked and,'
+     ' for one day, a keyed one-way hash of the new address to limit repeat'
+     ' emails. After the change, if your old address was confirmed, we send'
+     ' it one notice with a link that moves your email back within three'
+     " days (unless an earlier change's link is still open); using it sends"
+     ' one notice to the address the account was moved away from. A linked'
+     ' Google or GitHub sign-in keeps opening the account.'
+     ' For each email'
+     ' we send we keep its type and what happened to it (sent, delivered,'
+     ' bounced, marked as spam, failed) with a keyed one-way hash of the'
+     ' address and its domain, never the address or the email itself; for'
+     ' sign-in links, watch confirms, the setup email, email-change emails'
+     ' and the account-deleted email we keep only the count. After repeated'
+     ' bounces or a spam complaint we stop sending alerts and the digest'
+     ' to that address until you turn them back on. Watching by'
+     ' email is separate from "Email'
+     ' me the setup": that address is still never stored.'),
     ('5. Logs, metrics and analytics',
      '<ul><li><strong>Server logs</strong> (IP address, User-Agent, the '
      'requested path including the tool checked, time, status) are kept to '
@@ -152,25 +210,57 @@ _PRIVACY_CLAUSES: list[tuple[str, str]] = [
      'content blocker; or turn off activity from ad partners in your Meta <a '
      'href="https://www.facebook.com/adpreferences/">ad preferences</a>. '
      'Clearing your cookies for agentavow.com removes '
-     '<code>_fbp</code>.</li><li><strong>Error reports</strong> are sent to our '
+     '<code>_fbp</code>.</li><li><strong>Reddit and Google ad tags, on public pages:</strong> our '
+     'public pages (such as the home page, /check, '
+     '/claude-code, /codex, /chatgpt, the FAQ and the research pages) load '
+     'the Reddit Pixel (from Reddit, Inc.) and the Google Ads tag (from '
+     'Google), so we can measure our ads on Reddit and Google and show our '
+     'ads again to people who visited. They record the public pages you visit '
+     'and three actions: running a check, copying an install command and '
+     'clicking Add to ChatGPT. Reddit receives the page address with its '
+     'campaign tags and ad click ids. Google receives it without the query '
+     'string, except its own click ids, and also receives the title of that '
+     'public page. Both also receive the page you came '
+     'from (Google without its query string), your IP address and browser '
+     'details, and their own cookies, and may set cookies on agentavow.com '
+     '(such as <code>_rdt_uuid</code> and <code>_gcl_au</code>). We never send '
+     'them your email address, your account, what you type into a check or the '
+     "answer it gives. The tags don't load on check result pages, on the "
+     'sign-in, account, settings or admin pages, or when the address holds '
+     'anything other than campaign tags and ad click ids. If you move to one of '
+     'those pages they stop until you reload. We send them no contact details '
+     '(no advanced matching or enhanced conversions), and nothing from our '
+     'servers. Reddit and Google use this data under their own '
+     'privacy policies (<a '
+     'href="https://www.reddit.com/policies/privacy-policy">Reddit</a>, <a '
+     'href="https://policies.google.com/privacy">Google</a>). <strong>To opt '
+     'out:</strong> turn on Global Privacy Control or Do Not Track in your '
+     'browser and neither tag is loaded; or block redditstatic.com and '
+     'googletagmanager.com; or change your ad settings at Reddit and '
+     'Google.</li>'
+     '<li><strong>Error reports</strong> are sent to our '
      'error-tracking provider (Sentry) to fix bugs.</li></ul>'),
     ('6. How we use data',
      'To run the checks and features you request, send the alerts you subscribe '
      'to, secure the service against abuse, and understand aggregate usage, '
      'including which pages and campaigns bring people to the site. We do not '
      'sell personal data or use it to train AI models. We do not use it for '
-     'advertising, except that the Meta Pixel on /claude-code (section 5) tells '
-     'Meta about visits to that page so we can measure our ads.'),
+     'advertising, except that the Meta Pixel on /claude-code and the Reddit and '
+     'Google ad tags on our public pages (section 5) tell those companies about '
+     'visits and the actions listed there, so we can measure our ads and show them '
+     'again to visitors.'),
     ('7. Sharing',
      'We share data only with service providers that run parts of the service '
      'for us (Amazon Web Services for hosting, Resend for email '
      'delivery, Sentry for error tracking, Cloudflare for website analytics, '
-     'Meta Platforms for measuring our ads on /claude-code only (section 5), '
+     'Meta Platforms for measuring our ads on /claude-code only, Reddit and Google '
+     'for measuring our ads on our public pages (section 5), '
      'and Google or GitHub only if you choose to sign in with them), and when the law requires '
      "it. When we check a tool, we contact that tool's public source (GitHub, a "
      'package registry, or the MCP server you named).'),
     ('8. Retention and your rights',
      'Account data is kept while your account is active and deleted on request. '
+     'A watch by email is kept until you unsubscribe. '
      'Logs, metrics and analytics records are kept as described in section 5. '
      'You may ask for access to, correction of, or deletion of your personal '
      'data at <a href="mailto:privacy@agentavow.com">privacy@agentavow.com</a>.'),

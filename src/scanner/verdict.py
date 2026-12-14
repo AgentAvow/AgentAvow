@@ -208,7 +208,9 @@ def verdict_reason(data: dict, safe: bool | None = None) -> str:
                               a read-only tool that wrote, a leaked canary credential).
     - ``known_vulnerability`` — a published advisory (GHSA/CVE) affects this version.
     - ``deprecated``        — no risk found; the maintainer retired the package.
-    - ``thin_coverage``     — no risk found, but too little code to inspect (0-7 files).
+    - ``thin_coverage``     — no risk found, but too little code to inspect (0-7 files),
+                              or a package whose code ships as a few large
+                              bundled files not read in full (``bundled_reason``).
     - ``low_signals``       — no risk found, held down by non-finding signals
                               (maintainer/provenance/adoption), not detected risk.
 
@@ -324,6 +326,14 @@ REVIEW_KIND_THIN = "thin_coverage"
 # Thin coverage at zero files: the package was read and held no code to scan (a
 # metapackage whose code ships in a dependency, an image read only to its config).
 THIN_REASON_NO_CODE = "too little code to check: no files read"
+# The same Review for a published package read from its artifact (``coverage.scan_depth``
+# "artifact"; not a GitHub repo) when fewer than 8 files were read
+# and the scan also met files over 500 KB (``coverage_gaps.oversized_files``: source read
+# only at its head and tail, or skipped at unpack): the code ships as a few large bundled
+# files (npm/mcp-remote's dist/ chunks), not as too little code. Same decision and
+# ``review_kind``; only the words differ. A repo's big blobs are often specs or docs, so
+# a repo keeps the plain thin reason.
+BUNDLED_REASON_PREFIX = "code ships as a few large bundled files"
 # A container image whose layers gave no app files to read: only its config was read.
 THIN_REASON_IMAGE_CONFIG = "too little code to check: only the image config was read"
 # A live MCP server scan reads the served tool definitions only (files = tools).
@@ -363,6 +373,25 @@ def thin_reason(files: int) -> str:
     if files <= 0:
         return THIN_REASON_NO_CODE
     return f"{THIN_REASON_PREFIX}: {files:,} file{'' if files == 1 else 's'} read"
+
+
+def bundled_reason(files: int, oversized: int) -> str:
+    """``code ships as a few large bundled files: 6 files read, 2 over 500 KB not fully
+    read``."""
+    return (f"{BUNDLED_REASON_PREFIX}: {files:,} file{'' if files == 1 else 's'} read, "
+            f"{oversized:,} over 500 KB not fully read")
+
+
+def _read_from_package(data: dict) -> bool:
+    """The scan read a published package's artifact (``coverage.scan_depth`` "artifact"),
+    not a GitHub repo, a live server or a listing."""
+    cov = data.get("coverage")
+    return isinstance(cov, dict) and cov.get("scan_depth") == "artifact"
+
+
+def is_thin_reason(reason: str) -> bool:
+    """True for either wording of the thin-coverage Review reason."""
+    return reason.startswith(THIN_REASON_PREFIX) or reason.startswith(BUNDLED_REASON_PREFIX)
 
 
 # A known vulnerability in a runtime dependency the tool ships reads Review (Kenne,
@@ -649,7 +678,9 @@ def single_skill_repo_read_in_full(data: dict) -> bool:
     digests = data.get("tool_digests")
     if not isinstance(digests, dict) or md not in digests:
         return False
-    if any(isinstance(k, str) and k != md and k.lower().endswith("skill.md") for k in digests):
+    # Another file named SKILL.md (any case) was read: a collection, not one skill.
+    if any(isinstance(k, str) and k != md and k.rsplit("/", 1)[-1].lower() == "skill.md"
+           for k in digests):
         return False
     meta = data.get("metadata")
     if not isinstance(meta, dict):
@@ -871,6 +902,9 @@ def coverage_gap_notes(data: dict) -> list[str]:
     n = _int(g.get("bytecode_unread"))
     if n > 0:
         notes.append(f"{_files_phrase(n, 'Python bytecode file')} {_was(n)} not read")
+    n = _int(g.get("native_binary_unread")) + _int(g.get("native_binary_unread_other"))
+    if n > 0:
+        notes.append(f"{_files_phrase(n, 'compiled program file')} {_was(n)} not read")
     n = _int(g.get("oversized_files"))
     if n > 0:
         notes.append(f"{_files_phrase(n)} over 500 KB {_was(n)} not fully read")
@@ -1207,11 +1241,17 @@ def decide(data: dict, review_high_deps: bool | None = None) -> Decision:
     # listing are not code scans, and a skill is read in full, so their file counts are
     # not thin coverage. So is a GitHub repo that is one skill, read in full, with
     # nothing found at medium or above. An image with no app files says only its config
-    # was read.
+    # was read. A package (not a repo) whose scan also met files over 500 KB not read in
+    # full (``oversized_files``) ships its code as a few large bundled files: same Review
+    # and kind, but the reason says so instead of "too little code".
     if (files_known and 0 <= files < THIN_COVERAGE_FILES
             and not (a2a or x402 or remote_mcp or skill or skill_repo)):
         if files == 0 and _surface_is(data, "docker"):
             return done(DECISION_REVIEW, THIN_REASON_IMAGE_CONFIG, kind=REVIEW_KIND_THIN)
+        oversized = _int(gap.get("oversized_files"))
+        if files > 0 and oversized > 0 and _read_from_package(data):
+            return done(DECISION_REVIEW, bundled_reason(files, oversized),
+                        kind=REVIEW_KIND_THIN)
         return done(DECISION_REVIEW, thin_reason(files), kind=REVIEW_KIND_THIN)
 
     # ── safe ──────────────────────────────────────────────────────────────────────
@@ -1322,6 +1362,10 @@ def cheap_coverage_gap(data: dict) -> bool:
         return True
     # Shipped bytecode is code nobody read, and it costs an attacker nothing to add.
     if _int(g.get("bytecode_unread")) > 0:
+        return True
+    # So is a compiled program a skill or plugin ships (.exe, .dll, ELF, Mach-O): never
+    # read. One in an ordinary repo or package (``native_binary_unread_other``) is not.
+    if _int(g.get("native_binary_unread")) > 0:
         return True
     if _int(g.get("skills_ungraded")) > 0:
         return True

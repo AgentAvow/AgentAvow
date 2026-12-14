@@ -135,6 +135,12 @@ _HIGH_VALUE_TOKENS = frozenset({
     "twilio", "sendgrid", "mailgun", "shopify", "vault", "kube", "k8s", "digitalocean",
     "heroku", "netlify", "sentry", "datadog", "okta", "auth0", "smtp", "email", "mail",
     "bank", "plaid", "coinbase", "binance", "metamask", "eth", "solana", "sol", "btc",
+    # Short infrastructure / credential / money words (2026-12-11): never a vendor's own
+    # 3-character name (``_short_own_name``).
+    "git", "ghp", "gho", "ghs", "ghu", "rsa", "dsa", "pem", "kms", "sql", "vpn", "nas",
+    "cdp", "okx", "zai", "sms", "nft", "ssl", "tls", "iam", "sso", "otp", "mfa", "ftp",
+    "rds", "gcs", "hsm", "jwk", "kyc", "atm", "pay", "usd", "bnb", "xmr", "ltc", "dex",
+    "cex", "dns", "cdn", "ldap", "smb", "rdp", "vnc", "aws", "gcp", "npm", "pip",
 })
 # Messaging APIs double as exfil channels (a bot that posts to the author's chat).
 _MESSAGING_DOMAINS = frozenset({"telegram.org", "discord.com", "discordapp.com",
@@ -463,7 +469,7 @@ def host_matches_key(host: str, env_name: str) -> bool:
     return False
 
 
-def host_is_own_vendor(host: str, env_name: str) -> bool:
+def host_is_own_vendor(host: str, env_name: str, *, allow_short: bool = True) -> bool:
     """Strict form of ``host_matches_key`` for excusing a credential FILE's key
     (``credential_flow``, 2026-10-26): ``host``'s registrable domain is the key's
     vendor on the reviewed list (``VENDOR_KEYS`` / ``_TOKEN_DOMAINS``), or a key-name
@@ -483,7 +489,22 @@ def host_is_own_vendor(host: str, env_name: str) -> bool:
                 return True
         elif len(tok) >= 4 and tok == label:
             return True
-    return False
+    return allow_short and _short_own_name(env_name, label)
+
+
+def _short_own_name(env_name: str, label: str) -> bool:
+    """A 3-character vendor name (YIR_API_KEY -> yir.ai, 2026-12-11). Stricter than
+    the 4+ rule: the key's FIRST word is the whole registrable label, every other word
+    is generic (``API``, ``KEY``, ``TOKEN`` …), and the name says nothing else
+    (``_key_class`` "specific": no known vendor, no infrastructure or money word).
+    A credential-file send excused only by this form is still reported high (Review)
+    by ``credential_flow`` / ``scan``, never lower."""
+    words = [w for w in env_name.lower().split("_") if w]
+    if len(words) < 2 or len(words[0]) != 3 or not words[0].isalnum():
+        return False
+    if words[0] != label or not all(w in _GENERIC_TOKENS for w in words[1:]):
+        return False
+    return _key_class(env_name) == "specific"
 
 
 _KNOWN_API_DOMAINS = frozenset(

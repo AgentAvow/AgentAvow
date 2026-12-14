@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -211,7 +213,17 @@ async def generate_weekly_digest() -> dict:
 
     # Write digest
     DIGEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    DIGEST_PATH.write_text(json.dumps(digest, indent=2))
+    # Temp file + os.replace: a reader never sees a half-written digest.
+    fd, tmp = tempfile.mkstemp(dir=DIGEST_PATH.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(digest, indent=2))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, DIGEST_PATH)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     logger.info("Weekly marketing digest generated: %s", DIGEST_PATH)
 
     return digest

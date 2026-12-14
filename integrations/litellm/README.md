@@ -12,7 +12,11 @@ Tested with `litellm[proxy]` 1.105.0.
 
 ## Set up
 
-The guardrail lives in the AgentAvow repository (`src/bridges/litellm`), next to the LangChain, Google ADK, Claude Agent SDK and OpenAI Agents SDK gates, and shares their decision code. It needs only `httpx`, which LiteLLM already installs.
+The guardrail ships in the MIT package `agentavow-gates` (`sdk/python-gates/` in this repository), with the LangChain, Google ADK, Claude Agent SDK and OpenAI Agents SDK gates, and shares their decision code. It needs only `httpx`, which LiteLLM already installs.
+
+**With the package** (`pip install "agentavow-gates[litellm]"`, or `pip install ./sdk/python-gates` from a checkout): put a file `agentavow_guardrail.py` next to your proxy's `config.yaml` holding one line, `from agentavow_gates.litellm import AgentAvowGuardrail`, add the guardrail to `config.yaml` as in step 3 below, and start the proxy with `litellm --config config.yaml`.
+
+**From a checkout of the repository** (the file in this folder):
 
 1. Clone the repository somewhere the proxy can read it, and set `AGENTAVOW_REPO` to that path.
 2. Put `agentavow_guardrail.py` next to your proxy's `config.yaml`. LiteLLM loads guardrails by file name relative to the config.

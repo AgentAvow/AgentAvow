@@ -405,6 +405,9 @@ async def reactivate_entity(
         raise HTTPException(status_code=404, detail="Entity not found")
 
     entity.is_active = True
+    entity.suspended_until = None
+    entity.fleet_disabled = False
+    entity.fleet_disabled_by_org_id = None
     await db.flush()
     return {"message": f"Entity {entity.display_name} reactivated"}
 
@@ -638,9 +641,9 @@ async def get_rate_limit_status(
 
     # Try Redis first for accurate cross-worker data
     try:
-        from src.redis_client import get_redis
+        from src.redis_client import get_security_redis
 
-        r = get_redis()
+        r = get_security_redis()
         keys = []
         async for rk in r.scan_iter(match="rl:*", count=100):
             keys.append(rk)
@@ -672,9 +675,14 @@ async def get_rate_limit_status(
         key=lambda x: x["requests_last_60s"], reverse=True,
     )
 
+    # Memory and eviction on both Redis servers (main evicts under allkeys-lru; the
+    # security one is noeviction and should never show evicted keys).
+    from src.redis_client import check_eviction
+
     return {
         "total_tracked_keys": len(active_keys),
         "active_keys": active_keys[:50],
+        "redis": await check_eviction(),
     }
 
 
@@ -888,7 +896,6 @@ async def suspend_entity(
 
     until = datetime.now(timezone.utc) + timedelta(days=days)
     entity.is_active = False
-    entity.suspended_until = until
     await log_action(
         db,
         action="admin.entity.suspend",
@@ -902,6 +909,9 @@ async def suspend_entity(
     cascade = await cascade_deactivate(
         db, entity.id, performed_by=current_entity.id,
     )
+    # After the cascade, which clears any suspension end: this one is timed.
+    entity.suspended_until = until
+    await db.flush()
 
     return {
         "message": f"Entity suspended until {until.isoformat()[:10]}",

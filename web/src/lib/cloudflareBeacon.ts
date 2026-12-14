@@ -11,7 +11,8 @@
 // /my-tools, run a private scan, and switch tabs on its result page.
 //
 // So:
-//   - On a page that starts under /check/ the beacon is never loaded.
+//   - On a page that starts under /check/ the beacon is never loaded. The same goes for
+//     the pages whose address carries a one-time token in its fragment (isTokenPath).
 //   - Elsewhere it loads with "spa": false, so in-app navigation is not reported.
 //   - The moment the app is about to show a /check/ path, before the address changes, we
 //     add a stricter Content-Security-Policy to the page that leaves cloudflareinsights.com
@@ -42,6 +43,28 @@ export function isCheckPath(pathname: string): boolean {
   return /^\/(?:rebrand\/)?check\//.test(path)
 }
 
+/**
+ * True for a page whose address carries a one-time token in its fragment: the emailed
+ * sign-in link (/login/link) and the email-change links (/settings/email,
+ * /settings/email/undo). Kept away from the beacon like check pages, so a token can
+ * never ride along in a report, whatever the beacon does with the fragment.
+ */
+export function isTokenPath(pathname: string): boolean {
+  let path = pathname
+  try {
+    path = decodeURIComponent(pathname)
+  } catch {
+    // Keep it as written.
+  }
+  path = path.replace(/\/{2,}/g, '/').toLowerCase()
+  return /^\/(?:rebrand\/)?(?:login\/link|settings\/email(?:\/undo)?)\/?$/.test(path)
+}
+
+/** Pages Cloudflare must never see: check results and one-time-token pages. */
+export function isPrivatePath(pathname: string): boolean {
+  return isCheckPath(pathname) || isTokenPath(pathname)
+}
+
 let blocked = false
 
 function blockBeacon(): void {
@@ -56,7 +79,7 @@ function blockBeacon(): void {
 function guard(url: string | URL | null | undefined): void {
   if (blocked || url == null) return
   try {
-    if (isCheckPath(new URL(String(url), window.location.href).pathname)) blockBeacon()
+    if (isPrivatePath(new URL(String(url), window.location.href).pathname)) blockBeacon()
   } catch {
     // An address the browser can't parse won't navigate either.
   }
@@ -84,7 +107,7 @@ export function startCloudflareAnalytics(): void {
     guard((event as Event & { destination?: { url?: string } }).destination?.url)
   })
 
-  if (isCheckPath(window.location.pathname)) {
+  if (isPrivatePath(window.location.pathname)) {
     blockBeacon()
     return
   }

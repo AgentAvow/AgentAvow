@@ -6,7 +6,7 @@
  * to /get belongs here too.
  */
 import { CHATGPT_LISTING, CLAUDE_LISTING } from './listings'
-import { CODEX_PLUGIN_COMMANDS, codexCmd, cursorInstall, vscodeInstall } from './installLinks'
+import { CODEX_PLUGIN_COMMANDS, GROK_PLUGIN_COMMANDS, GROK_README, codexCmd, cursorInstall, vscodeInstall } from './installLinks'
 
 export const AGENTAVOW_MCP = { name: 'agentavow', url: 'https://agentavow.com/mcp' }
 
@@ -63,6 +63,12 @@ export const AGENTAVOW_PATHS: AgentAvowPath[] = [
     snippet: CODEX_PLUGIN_COMMANDS.join('\n'),
   },
   {
+    key: 'grok', label: 'Grok Build', tag: 'Checks by itself',
+    text: "xAI's coding agent runs the Claude Code plugin as it is. It checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that's already connected.",
+    snippet: GROK_PLUGIN_COMMANDS.join('\n'),
+    links: [{ label: 'Details ↗', href: GROK_README }],
+  },
+  {
     key: 'cursor', label: 'Cursor', tag: 'Checks when you ask',
     text: 'One-click install of the connector.',
     links: [{ label: 'Add to Cursor ↗', href: cursorInstall(AGENTAVOW_MCP), style: 'primary' }],
@@ -73,8 +79,8 @@ export const AGENTAVOW_PATHS: AgentAvowPath[] = [
     links: [{ label: 'Install in VS Code', href: vscodeInstall(AGENTAVOW_MCP), style: 'primary' }],
   },
   {
-    key: 'gemini', label: 'Gemini CLI', tag: 'Checks when you ask',
-    text: 'Install the extension.',
+    key: 'gemini', label: 'Gemini CLI', tag: 'Checks by itself',
+    text: "The extension checks your MCP servers when a session starts, and new servers and packages before they install. On Do not connect, it asks before you install it, and stops calls to a server that's already connected.",
     snippet: 'gemini extensions install https://github.com/AgentAvow/agentavow-gemini',
     links: [{ label: 'Open ↗', href: 'https://github.com/AgentAvow/agentavow-gemini' }],
   },
@@ -92,7 +98,7 @@ export const AGENTAVOW_PATHS: AgentAvowPath[] = [
   },
   {
     key: 'pypi', label: 'PyPI', tag: 'Checks when you ask',
-    text: 'The AgentAvow MCP server for Python setups. The LangChain and Google ADK gates are in the repo.',
+    text: 'The AgentAvow MCP server for Python setups. The Python gates (LangChain, Google ADK, Claude Agent SDK, OpenAI Agents SDK, LiteLLM) are a separate MIT package, agentavow-gates.',
     snippet: 'pip install agentavow-trust',
     links: [{ label: 'PyPI ↗', href: 'https://pypi.org/project/agentavow-trust/' }],
   },

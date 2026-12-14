@@ -22,7 +22,7 @@ export const GLOSSARY = {
   },
   active_installs: {
     term: 'Machines protected (active installs)',
-    def: 'Plugin installs that sent the once-a-day active signal: the plugin (0.1.41 and later) sends its anonymous install ID, version and app type on the first session start of each UTC day, even when it has nothing new to check. Counted by install ID, not internet address, so a laptop that moves networks counts once. Counting starts the day the first signal arrived; installs that have not updated to 0.1.41 are not in it yet, so it grows as people update. Owner machines are left out. An Anthropic cloud session starts on a fresh machine, so each one can count as its own install.',
+    def: 'Plugin installs that sent the once-a-day active signal: the plugin (0.1.41 and later) sends its anonymous install ID, version and app type on the first session start of each UTC day, even when it has nothing new to check. Counted by install ID, not internet address, so a laptop that moves networks counts once. Counting starts the day the first signal arrived; installs that have not updated to 0.1.41 are not in it yet, so it grows as people update. Most machines today run 0.1.34, the copy Anthropic\'s plugin directory still serves, which never sends the signal, so this reads far below "Machines protected". Owner machines are left out. An Anthropic cloud session starts on a fresh machine, so each one can count as its own install.',
   },
   connecting: {
     term: 'Machines connecting',
@@ -52,6 +52,10 @@ export const GLOSSARY = {
     term: 'Copied the install command',
     def: 'A visit that clicked "copy" on the /plugin install command. The closest thing to an install the website can see: the install itself happens in Claude Code.',
   },
+  site_install: {
+    term: 'Install (from the website)',
+    def: 'A visit that copied a plugin install command (the Claude Code /plugin command or the Codex one), or clicked "Add to Claude" or "Add to ChatGPT". A visit that did two of these counts once. On "Landing visits → installs" only visits that also landed that day count, so it is a share of the landed visits. The closest thing to an install the website can see: the install itself happens in Claude Code, Codex, claude.ai or ChatGPT.',
+  },
   install_click: {
     term: 'One-click install click',
     def: 'A click on a one-click install button (Cursor, VS Code, Goose) on a tool\'s page. Not the same as the plugin install command.',
@@ -67,6 +71,10 @@ export const GLOSSARY = {
   cost_per_copy: {
     term: 'Ad cost per copy',
     def: 'Ad spend divided by visits from ads that copied the install command, over the same days. Lower is better.',
+  },
+  cost_per_install: {
+    term: 'Ad cost per install',
+    def: 'Ad spend divided by installs from ads, over the same whole UTC days as the other numbers. An install is a copied plugin install command (Claude Code or Codex), or an Add to Claude or Add to ChatGPT click; each visit once. From ads = the visit first arrived on an ad link (utm_medium paid-social, paid-search, cpc and the like) from a channel with spend; an unpaid post tagged reddit does not count. The lines under it split it by channel (Google, Reddit). Spend is loaded once a night, so the newest day may have no spend yet and the cost can read low until it does. Google and Reddit report their own conversions from the ad pixels, which fire on a copy and on Add to ChatGPT but not on Add to Claude, so their counts can differ from ours. Lower is better.',
   },
   crawler: {
     term: 'Crawlers and monitors',
