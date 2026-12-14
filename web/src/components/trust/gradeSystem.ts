@@ -446,7 +446,8 @@ export function singleSkillRepoReadInFull(input: unknown): boolean {
   if (SKILL_REPO_ZERO_KEYS.some((k) => !(isInt(lay[k]) && lay[k] === 0))) return false
   const digests = data.tool_digests
   if (!isObj(digests) || !Object.prototype.hasOwnProperty.call(digests, md)) return false
-  if (Object.keys(digests).some((k) => k !== md && k.toLowerCase().endsWith('skill.md'))) return false
+  // Another file named SKILL.md (any case) was read: a collection, not one skill.
+  if (Object.keys(digests).some((k) => k !== md && (k.split('/').pop() || '').toLowerCase() === 'skill.md')) return false
   const meta = data.metadata
   if (!isObj(meta)) return false
   const files = meta.files_scanned

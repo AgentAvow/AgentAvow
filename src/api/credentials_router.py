@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.deps import get_current_entity, get_optional_entity
+from src.api.deps import get_current_entity, get_optional_entity, has_admin_power
 from src.api.rate_limit import rate_limit_reads
 from src.database import get_db
 from src.models import (
@@ -328,7 +328,7 @@ async def export_credentials(
     # Auth: only self or operator
     is_self = current_entity.id == entity_id
     is_operator = getattr(entity, "operator_id", None) == current_entity.id
-    if not is_self and not is_operator and not getattr(current_entity, "is_admin", False):
+    if not is_self and not is_operator and not has_admin_power(current_entity):
         raise HTTPException(
             status_code=403,
             detail="Only the entity itself, its operator, or an admin can export credentials",

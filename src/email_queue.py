@@ -14,7 +14,7 @@ import time
 from typing import NamedTuple
 
 from src.config import settings
-from src.redis_client import get_redis
+from src.redis_client import get_security_redis, incr_with_ttl
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +29,20 @@ class _QueuedEmail(NamedTuple):
     html_body: str
     attempts: int
     private: bool = False
+    headers: dict[str, str] | None = None
+    kind: str = "other"
 
 
 def recipient_for_log(to: str, private: bool) -> str:
     """What a log line says about the recipient. A private send (an address we promised
     not to keep, such as "Email me the setup") never writes the address to the logs."""
     return "<private recipient>" if private else to
+
+
+def subject_for_log(subject: str, private: bool) -> str:
+    """What a log line says about the subject. Private sends (sign-in, confirms) can carry
+    a one-time code in the subject, so it never reaches the logs."""
+    return "<private subject>" if private else subject
 
 
 _queue: collections.deque[_QueuedEmail] = collections.deque(maxlen=500)
@@ -54,12 +62,10 @@ async def _check_rate_limit_redis() -> bool:
     Uses a Redis key ``ag:email:rate:{minute}`` with a 120s TTL.
     """
     try:
-        r = get_redis()
+        r = get_security_redis()
         now_minute = int(time.time() // 60)
         key = f"ag:email:rate:{now_minute}"
-        count = await r.incr(key)
-        if count == 1:
-            await r.expire(key, 120)
+        count = await incr_with_ttl(r, key, 120)
         if count > settings.email_rate_limit_per_minute:
             # Undo the increment so future checks are accurate
             await r.decr(key)
@@ -86,20 +92,52 @@ def _check_rate_limit_memory() -> bool:
     return True
 
 
+async def wait_for_send_capacity(max_wait: float = 90.0) -> None:
+    """Wait (up to ``max_wait`` seconds) until this minute's send count is under the
+    limit, without counting a send. For batch senders (the monthly digest) so a batch
+    stays inside the rate limit instead of overflowing the in-memory queue. Returns at
+    once when Redis can't be read (the send itself still checks the limit)."""
+    waited = 0.0
+    while waited < max_wait:
+        try:
+            r = get_security_redis()
+            raw = await r.get(f"ag:email:rate:{int(time.time() // 60)}")
+            used = int(raw or 0)
+        except Exception:
+            return
+        if used < settings.email_rate_limit_per_minute:
+            return
+        step = max(1.0, 60 - (time.time() % 60))
+        await asyncio.sleep(step)
+        waited += step
+
+
 # ---------------------------------------------------------------------------
 # Core send-with-retry
 # ---------------------------------------------------------------------------
 
 
-async def _raw_send(to: str, subject: str, html_body: str, *, private: bool = False) -> bool:
-    """Import and call the actual send function (avoids circular import)."""
+def _headers_kw(headers: dict[str, str] | None) -> dict:
+    """``headers=`` only when there are some, so callers and test doubles that predate
+    extra headers keep their exact call shape."""
+    return {"headers": headers} if headers else {}
+
+
+async def _raw_send(
+    to: str, subject: str, html_body: str, *, private: bool = False,
+    headers: dict[str, str] | None = None,
+) -> bool:
+    """Import and call the actual send function (avoids circular import).
+    ``headers``: extra message headers (e.g. List-Unsubscribe)."""
     from src.email import _send_via_resend, _send_via_smtp
 
     if settings.resend_api_key:
-        return await _send_via_resend(to, subject, html_body, private=private)
+        return await _send_via_resend(
+            to, subject, html_body, private=private, **_headers_kw(headers))
 
     if settings.smtp_host:
-        return await _send_via_smtp(to, subject, html_body, private=private)
+        return await _send_via_smtp(
+            to, subject, html_body, private=private, **_headers_kw(headers))
 
     logger.info(
         "Email (dev mode, no provider):\n  To: %s\n  Subject: %s",
@@ -116,14 +154,23 @@ async def _send_with_retry(
     max_attempts: int | None = None,
     *,
     private: bool = False,
+    headers: dict[str, str] | None = None,
+    kind: str = "other",
 ) -> bool:
-    """Try sending up to *max_attempts* times with exponential backoff."""
+    """Try sending up to *max_attempts* times with exponential backoff. The outcome is
+    recorded for the email dashboard (src/email_events.py), with the provider's id."""
+    from src.email import _LAST_ERROR, _LAST_PROVIDER_ID
+    from src.email_events import record_send
+
     attempts = max_attempts or settings.email_retry_max_attempts
     delay = settings.email_retry_base_delay
 
     for attempt in range(1, attempts + 1):
-        ok = await _raw_send(to, subject, html_body, private=private)
+        _LAST_PROVIDER_ID.set(None)
+        _LAST_ERROR.set(None)
+        ok = await _raw_send(to, subject, html_body, private=private, **_headers_kw(headers))
         if ok:
+            await record_send(kind, to, "sent", provider_id=_LAST_PROVIDER_ID.get())
             return True
         if attempt < attempts:
             logger.warning(
@@ -132,7 +179,7 @@ async def _send_with_retry(
                 attempts,
                 delay,
                 recipient_for_log(to, private),
-                subject,
+                subject_for_log(subject, private),
             )
             await asyncio.sleep(delay)
             delay *= 2  # exponential backoff
@@ -141,8 +188,9 @@ async def _send_with_retry(
                 "Email send failed after %d attempts — to=%s subject=%s",
                 attempts,
                 recipient_for_log(to, private),
-                subject,
+                subject_for_log(subject, private),
             )
+    await record_send(kind, to, "failed", error=_LAST_ERROR.get() or "send failed")
     return False
 
 
@@ -153,6 +201,7 @@ async def _send_with_retry(
 
 async def send_email_rated(
     to: str, subject: str, html_body: str, *, private: bool = False,
+    headers: dict[str, str] | None = None, kind: str = "other",
 ) -> bool:
     """Send an email with rate limiting and retry.
 
@@ -166,12 +215,13 @@ async def send_email_rated(
             "Email rate limit reached (%d/min), queuing email to=%s subject=%s",
             settings.email_rate_limit_per_minute,
             recipient_for_log(to, private),
-            subject,
+            subject_for_log(subject, private),
         )
-        _queue.append(_QueuedEmail(to, subject, html_body, 0, private))
-        return True  # queued, will be sent later
+        _queue.append(_QueuedEmail(to, subject, html_body, 0, private, headers, kind))
+        return True  # queued, will be sent (and recorded) later
 
-    return await _send_with_retry(to, subject, html_body, private=private)
+    return await _send_with_retry(
+        to, subject, html_body, private=private, kind=kind, **_headers_kw(headers))
 
 
 async def flush_email_queue() -> int:
@@ -192,6 +242,7 @@ async def flush_email_queue() -> int:
         item = _queue.popleft()
         ok = await _send_with_retry(
             item.to, item.subject, item.html_body, private=item.private,
+            kind=item.kind, **_headers_kw(item.headers),
         )
         if ok:
             sent += 1

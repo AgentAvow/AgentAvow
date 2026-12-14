@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AtmosphericBackground } from '../components/AtmosphericBackground'
 import { useAuth } from '../hooks/useAuth'
 import api from '../lib/api'
+import { adPixelsOnRoute } from '../lib/adPixels'
 import { currentPath, trackEvent, trackLandingView } from '../lib/analytics'
 import { BellRow, type Notif } from './components/NotificationBits'
 import { RELEVANT_KIND_PARAM } from './lib/notifKinds'
@@ -15,6 +16,8 @@ import { here, loginHref } from './lib/returnTo'
 import { accountTabFor } from './lib/accountRoutes'
 import { dropSnapshot, inSnapshot } from './lib/snapshot'
 import { AppsLine } from './components/AppsStrip'
+import { DigestSignup } from './components/DigestSignup'
+import { showDigestSignup } from './lib/digestSignup'
 
 /**
  * Signed-in account controls: a notifications bell (unread count from the real
@@ -299,6 +302,8 @@ function FooterAnchor({ label, to }: { label: string; to: string }) {
 }
 
 function SiteFooter() {
+  // The monthly-email box is for signed-out visitors only: accounts already get it.
+  const { user, isLoading } = useAuth()
   return (
     <footer className="relative z-10 bg-background border-t border-border/60 mt-8">
       <div className="max-w-[1080px] mx-auto px-6 py-10 grid gap-8 grid-cols-2 md:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,1fr))]">
@@ -315,6 +320,7 @@ function SiteFooter() {
             ))}
           </div>
           <AppsLine className="mt-4" />
+          {showDigestSignup({ user, isLoading }) && <DigestSignup className="mt-5" />}
         </div>
         {/* Phones: two link columns side by side, then the last group full width in
             two columns, so nothing stacks unevenly. Desktop: three columns. */}
@@ -362,6 +368,8 @@ export default function RebrandLayout() {
   useEffect(() => {
     trackLandingView()
     trackEvent('guest_page_view', currentPath())
+    // Reddit and Google ad tags: public pages only, never under GPC or DNT (lib/adPixels.ts).
+    adPixelsOnRoute(pathname)
   }, [pathname])
 
   // Rebrand-only favicon swap — restored on unmount so the live site (which shares

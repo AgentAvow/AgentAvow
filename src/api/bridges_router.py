@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.deps import get_current_entity
+from src.api.deps import get_current_entity, has_admin_power
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.database import get_db
 from src.models import Entity
@@ -323,7 +323,7 @@ async def rescan_entity(
         raise HTTPException(status_code=404, detail="Entity not found")
 
     # Authorization: must be operator or admin
-    if entity.operator_id != current_entity.id and not current_entity.is_admin:
+    if entity.operator_id != current_entity.id and not has_admin_power(current_entity):
         raise HTTPException(status_code=403, detail="Not authorized to rescan this entity")
 
     manifest = {"skills": body.skills}
@@ -496,7 +496,7 @@ async def rescan_langchain_entity(
         raise HTTPException(status_code=404, detail="Entity not found")
 
     # Authorization: must be operator or admin
-    if entity.operator_id != current_entity.id and not current_entity.is_admin:
+    if entity.operator_id != current_entity.id and not has_admin_power(current_entity):
         raise HTTPException(status_code=403, detail="Not authorized to rescan this entity")
 
     manifest = {"tools": body.tools, "code": body.code}
@@ -610,7 +610,7 @@ async def rescan_crewai_entity(
         raise HTTPException(status_code=404, detail="Entity not found")
 
     # Authorization: must be operator or admin
-    if entity.operator_id != current_entity.id and not current_entity.is_admin:
+    if entity.operator_id != current_entity.id and not has_admin_power(current_entity):
         raise HTTPException(status_code=403, detail="Not authorized to rescan this entity")
 
     manifest = {"agents": body.agents, "tasks": body.tasks, "code": body.code}
@@ -750,7 +750,7 @@ async def rescan_autogen_entity(
         raise HTTPException(status_code=404, detail="Entity not found")
 
     # Authorization: must be operator or admin
-    if entity.operator_id != current_entity.id and not current_entity.is_admin:
+    if entity.operator_id != current_entity.id and not has_admin_power(current_entity):
         raise HTTPException(status_code=403, detail="Not authorized to rescan this entity")
 
     manifest = {
@@ -868,7 +868,7 @@ async def rescan_sk_entity(
         raise HTTPException(status_code=404, detail="Entity not found")
 
     # Authorization: must be operator or admin
-    if entity.operator_id != current_entity.id and not current_entity.is_admin:
+    if entity.operator_id != current_entity.id and not has_admin_power(current_entity):
         raise HTTPException(status_code=403, detail="Not authorized to rescan this entity")
 
     manifest = {
@@ -986,7 +986,7 @@ async def rescan_pydantic_ai_entity(
         raise HTTPException(status_code=404, detail="Entity not found")
 
     # Authorization: must be operator or admin
-    if entity.operator_id != current_entity.id and not current_entity.is_admin:
+    if entity.operator_id != current_entity.id and not has_admin_power(current_entity):
         raise HTTPException(status_code=403, detail="Not authorized to rescan this entity")
 
     manifest = {

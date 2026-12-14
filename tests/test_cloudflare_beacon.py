@@ -20,6 +20,14 @@ BEACON_HOST = "https://cloudflareinsights.com"
 # list may drop it too: that page has no in-app link to a check page, and if one were
 # followed, cutting the pixel off there is what we'd want.
 META_EVENTS_HOST = "https://www.facebook.com"
+# Allowed on the public pages, for the Reddit and Google ad tags (tests/test_ad_pixels.py).
+# The block list drops them too: the tags send nothing from a check page anyway.
+AD_CONNECT_HOSTS = {
+    "https://alb.reddit.com", "https://www.googletagmanager.com",
+    "https://www.googleadservices.com", "https://www.google.com",
+    "https://googleads.g.doubleclick.net", "https://ad.doubleclick.net",
+    "https://pagead2.googlesyndication.com",
+}
 
 
 def _csp_headers() -> list[str]:
@@ -64,7 +72,7 @@ def test_block_list_drops_only_cloudflare():
     for csp in headers:
         allowed = _directive(csp, "connect-src")
         assert BEACON_HOST in allowed
-        extra = allowed - {BEACON_HOST, META_EVENTS_HOST} - blocking
+        extra = allowed - {BEACON_HOST, META_EVENTS_HOST} - AD_CONNECT_HOSTS - blocking
         assert not extra, extra
 
 
@@ -73,3 +81,19 @@ def test_csp_still_allows_the_beacon_script_without_inline_code():
         scripts = _directive(csp, "script-src")
         assert "https://static.cloudflareinsights.com" in scripts
         assert "'unsafe-inline'" not in scripts
+
+
+def test_token_pages_never_load_the_beacon():
+    """The pages whose address carries a one-time token in its fragment (sign-in link,
+    email change and its undo) are kept away from the beacon like check pages: never
+    loaded there, and blocked on the way in."""
+    m = re.search(r"export function isTokenPath[\s\S]*?return (/.*/)\.test\(path\)", LOADER)
+    assert m
+    rx = re.compile(m.group(1)[1:-1].replace("\\/", "/"))
+    for path in ("/login/link", "/settings/email", "/settings/email/undo",
+                 "/rebrand/settings/email/", "/login/link/"):
+        assert rx.match(path), path
+    for path in ("/login", "/settings", "/settings/emails", "/check"):
+        assert not rx.match(path), path
+    assert LOADER.count("isPrivatePath(") == 3  # definition + both guards
+    assert "isCheckPath(window.location.pathname)" not in LOADER

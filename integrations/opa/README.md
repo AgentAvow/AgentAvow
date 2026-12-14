@@ -29,7 +29,7 @@ No account or key is needed. The answer is the API's `decision` (`safe`, `review
 }
 ```
 
-`tool` and `tool_digest` are optional. Pass them to get the drift check: `tool_digest` is the digest of the definition the server served you, computed exactly as AgentAvow signs it (`sha256` over the JCS canonical form of `{"profile": "agentavow.mcp-tool-definition.v1", "tool": <name, title, description, inputSchema, outputSchema, annotations>}`). Every AgentAvow SDK exports that function (`toolDigest` in `agentavow-trust` on npm, `tool_digest` in `src/bridges/tool_gate.py`). Rego can't canonicalize JSON the way JCS requires, so the policy compares the digest you send rather than computing it.
+`tool` and `tool_digest` are optional. Pass them to get the drift check: `tool_digest` is the digest of the definition the server served you, computed exactly as AgentAvow signs it (`sha256` over the JCS canonical form of `{"profile": "agentavow.mcp-tool-definition.v1", "tool": <name, title, description, inputSchema, outputSchema, annotations>}`). Every AgentAvow SDK exports that function (`toolDigest` in `agentavow-trust` on npm, `tool_digest` in `agentavow_gates.core` on PyPI, package `agentavow-gates`). Rego can't canonicalize JSON the way JCS requires, so the policy compares the digest you send rather than computing it.
 
 ## Output
 

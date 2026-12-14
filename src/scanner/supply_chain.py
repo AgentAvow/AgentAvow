@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
@@ -41,6 +42,12 @@ logger = logging.getLogger(__name__)
 
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 OSV_VULN_URL = "https://api.osv.dev/v1/vulns/{vuln_id}"
+# CISA Known Exploited Vulnerabilities catalog (public JSON, no auth).
+KEV_URL = (
+    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+)
+_KEV_TTL_S = 6 * 3600
+_kev_cache: tuple[float, frozenset[str]] | None = None
 DEPSDEV_VERSION_URL = (
     "https://api.deps.dev/v3/systems/{system}/packages/{name}/versions/{version}"
 )
@@ -82,6 +89,9 @@ class SupplyChainResult:
     scorecard: dict | None = None
     depsdev: dict | None = None
     github_depth: dict = field(default_factory=dict)
+    # Dev-only deps with an advisory on CISA's Known Exploited Vulnerabilities list
+    # (ADR 0011): shown, never graded. Scanner-Finding dicts, severity "info".
+    dev_toolchain_kev: list[dict] = field(default_factory=list)
     error: str | None = None
 
     @property
@@ -377,6 +387,86 @@ def summarize_osv(
                 "reachability": "direct" if getattr(dep, "direct", True) else "transitive",
             })
     return findings, counts, malicious
+
+
+def _cve_ids(detail: dict) -> set[str]:
+    """Every CVE id an OSV record goes by: its own id and its aliases."""
+    ids = {str(detail.get("id", ""))}
+    ids.update(str(a) for a in (detail.get("aliases") or []) if a)
+    return {i.upper() for i in ids if i.upper().startswith("CVE-")}
+
+
+def dev_toolchain_kev_findings(
+    dev_deps: list[Dep],
+    batch_results: list[dict],
+    vuln_details: dict[str, dict],
+    kev_ids: frozenset[str] | set[str],
+    *,
+    lockfile_path: str = "lockfile",
+) -> list[dict]:
+    """Dev-only deps carrying a CVE on CISA's KEV list, as never-graded findings.
+
+    A dev dependency never reaches consumers of the published package, so it must not
+    move the trust grade (see ``analyze_supply_chain``). But anyone who clones the repo
+    and runs its dev tooling installs it, and a KEV entry means the bug is being
+    exploited now (e.g. Vite CVE-2026-140097 against exposed dev servers). So it is
+    shown: severity ``info`` and ``installed=False``, which the scorer and the verdict
+    both ignore (ADR 0011). Pure and deterministic, like ``summarize_osv``.
+    """
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for idx, res in enumerate(batch_results):
+        if idx >= len(dev_deps) or not isinstance(res, dict):
+            continue
+        dep = dev_deps[idx]
+        for v in res.get("vulns") or []:
+            vid = str(v.get("id", "")) if isinstance(v, dict) else str(v)
+            if not vid:
+                continue
+            detail = vuln_details.get(vid, {"id": vid})
+            hits = sorted(_cve_ids(detail) & set(kev_ids))
+            if not hits or pinned_version_is_fixed(detail, dep):
+                continue
+            key = (f"{dep.ecosystem}:{dep.name}@{dep.version}", hits[0])
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "category": "dependency",
+                "name": (f"Known-exploited vulnerability in the dev toolchain: "
+                         f"{dep.name}@{dep.version} ({hits[0]})"),
+                "severity": "info",
+                "file_path": lockfile_path,
+                "line_number": 1,
+                "snippet": str(detail.get("summary") or detail.get("details") or "")[:160],
+                "remediation": (
+                    f"Upgrade {dep.name} before running this repo's dev tooling: "
+                    f"{hits[0]} is on CISA's Known Exploited Vulnerabilities list. "
+                    "Not part of the published package, so the trust score is unchanged."
+                ),
+                "installed": False,
+            })
+    return out
+
+
+async def fetch_kev_ids(client: httpx.AsyncClient) -> frozenset[str] | None:
+    """CVE ids on CISA's KEV catalog, cached for a few hours. None when unreachable."""
+    global _kev_cache
+    now = time.monotonic()
+    if _kev_cache and now - _kev_cache[0] < _KEV_TTL_S:
+        return _kev_cache[1]
+    try:
+        resp = await client.get(KEV_URL, timeout=_HTTP_TIMEOUT)
+        resp.raise_for_status()
+        ids = frozenset(
+            str(v.get("cveID", "")).upper()
+            for v in (resp.json().get("vulnerabilities") or [])
+            if isinstance(v, dict) and v.get("cveID")
+        )
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return _kev_cache[1] if _kev_cache else None
+    _kev_cache = (now, ids)
+    return ids
 
 
 def known_list_findings(deps: list[Dep]) -> tuple[list[dict], dict[str, int], list[str]]:
@@ -742,6 +832,29 @@ async def analyze_supply_chain(
         result.malicious = malicious
         result.ok = True
         result.db_snapshots["osv"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+        # Dev-only deps: never graded, but a KEV-listed CVE is shown (ADR 0011).
+        # Fail-open: any error here leaves the graded result untouched.
+        dev_deps = [d for d in all_deps if d.dev][:_MAX_BATCH]
+        if dev_deps:
+            try:
+                kev = await fetch_kev_ids(client)
+                if kev:
+                    dev_batch = await _osv_querybatch(dev_deps, client)
+                    dev_ids = sorted({
+                        str(v.get("id", "")) if isinstance(v, dict) else str(v)
+                        for r in dev_batch if isinstance(r, dict)
+                        for v in (r.get("vulns") or [])
+                    } - {""})
+                    dev_details = await _osv_hydrate(dev_ids, client) if dev_ids else {}
+                    result.dev_toolchain_kev = dev_toolchain_kev_findings(
+                        dev_deps, dev_batch, dev_details, kev,
+                    )
+                    result.db_snapshots["kev"] = datetime.now(
+                        timezone.utc,
+                    ).strftime("%Y-%m-%d")
+            except Exception:  # noqa: BLE001 — never let the shown-only pass fail the scan
+                logger.debug("dev-toolchain KEV pass failed", exc_info=True)
 
         # Optional enrichment — never gates ok/failure.
         if use_scorecard and owner and repo:

@@ -176,8 +176,17 @@ async def test_suspended_user_auto_reactivated_after_expiry(client: AsyncClient,
     entity.suspended_until = datetime.now(timezone.utc) - timedelta(hours=1)
     await db.flush()
 
-    # Now the user should be auto-reactivated on next auth check
+    # The suspension ended every session: the old token stays dead.
     resp = await client.get("/api/v1/auth/me", headers=_auth(user_token))
+    assert resp.status_code == 401
+
+    # Signing in again lifts the expired suspension and works.
+    resp = await client.post(
+        LOGIN_URL, json={"email": SUSPENDED["email"], "password": SUSPENDED["password"]},
+    )
+    assert resp.status_code == 200, resp.text
+    resp = await client.get("/api/v1/auth/me",
+                            headers=_auth(resp.json()["access_token"]))
     assert resp.status_code == 200
     assert resp.json()["display_name"] == "SuspendedUser"
 

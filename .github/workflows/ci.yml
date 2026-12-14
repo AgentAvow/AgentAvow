@@ -50,6 +50,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Some tests run the site's TypeScript with node type stripping (Node 22.6+),
+      # e.g. tests/test_pending_email_change.py; in CI they fail rather than skip.
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Install dependencies
         run: pip install -e ".[prod,dev]"
 
@@ -100,6 +107,13 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      # Some tests run the site's TypeScript with node type stripping (Node 22.6+),
+      # e.g. tests/test_pending_email_change.py; in CI they fail rather than skip.
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install dependencies
         run: pip install -e ".[prod,dev]"
@@ -227,6 +241,80 @@ jobs:
           DEBUG: "true"
           PYTHON: python
         run: npm ci --omit=optional && npm test
+
+  mcp-server-package:
+    name: Stdio MCP server package (sdk/mcp-server, MIT)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The package says >=3.9, but ubuntu-latest has no 3.9 build any more.
+        python-version: ["3.10", "3.12"]
+    defaults:
+      run:
+        working-directory: sdk/mcp-server
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the package (no server code)
+        run: pip install -e ".[dev]" build
+
+      - name: Tests (mock HTTP, no network)
+        run: pytest -q -p no:cacheprovider tests
+
+      - name: Build the wheel and check it runs
+        run: |
+          python -m build
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          "$RUNNER_TEMP/wheel-venv/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+            | "$RUNNER_TEMP/wheel-venv/bin/agentavow-trust" | grep -q '"scan_mcp_server"'
+
+  python-gates:
+    name: Python gates package (sdk/python-gates, MIT)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    defaults:
+      run:
+        working-directory: sdk/python-gates
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the package (no server code), with LangChain and the Claude Agent SDK
+        run: pip install -c ci-constraints.txt -e ".[test,langchain,claude-agent-sdk]" ruff build
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Tests (mock HTTP, no network)
+        run: pytest -q
+
+      - name: Build the wheel and sdist
+        run: python -m build
+
+      - name: Tests against the built wheel, in a fresh venv
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          WHEEL=$(ls dist/*.whl)
+          "$RUNNER_TEMP/wheel-venv/bin/pip" install -c ci-constraints.txt "${WHEEL}[test,langchain,claude-agent-sdk]"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -c "import agentavow_gates as g, sys; assert 'site-packages' in g.__file__, g.__file__; print(g.__file__)"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pytest -q -p no:cacheprovider tests
 
   opa-policy:
     name: OPA policy tests

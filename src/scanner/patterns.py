@@ -407,13 +407,16 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         #   /dev/fd/0 or /proc/self/fd/0;
         # * PowerShell: a web request (iwr / irm / Invoke-WebRequest /
         #   Invoke-RestMethod / curl / wget aliases) piped to iex / Invoke-Expression,
-        #   iex or `[scriptblock]::Create` wrapping one (`iex (iwr …)`,
-        #   `iex (New-Object Net.WebClient).DownloadString(…)`), or one saved to a
+        #   iex or `[scriptblock]::Create` wrapping one (`iex (iwr …)`, `iex $(irm …)`,
+        #   `iex "$(irm …)"`, `iex (New-Object Net.WebClient).DownloadString(…)`), or
+        #   one downloaded to a file and then run (pipe_shell.download_runs), or one saved to a
         #   variable that iex or `[scriptblock]::Create` runs later on the line (`$c =
         #   …DownloadString(…); iex $c`), or iex / `[scriptblock]::Create` of a
         #   WebClient variable's download (`iex $w.DownloadString(…)`).
         re.compile(
             r"""(?:curl|wget)\s+[^\n|]*(?:\|\s*tee\b[^\n|]*)*\|\s*"""
+            # VAR=value words before the command (`| POETRY_HOME=/x python3 -`)
+            r"""(?:[A-Za-z_]\w*=[^\s|;&]*\s+)*"""
             # launch wrappers, each with its flags (and one flag value that is not a
             # number or an assignment), numbers and VAR=value words
             r"""(?:(?:[\w.-]*/)*(?:sudo|doas|env|busybox|toybox|nice|nohup|ionice|stdbuf"""
@@ -425,7 +428,9 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
             r"""|sudo(?=[^\n|;&]*\s(?:-[A-Za-z]*[is][A-Za-z]*|--login|--shell)\b)"""
             r"""(?:\s+(?:-[A-Za-z]*[ugCDhpRT]\s+[^\s|;&-]\S*|-\S+))*"""
             r"""(?=\s*(?:$|[\n;&|)`'"\\]))|(?:python[23]?(?:\.\d+)?|node|perl)(?:\s+-[uBIsSOq]+)*"""
-            r"""(?:\s+-)?(?=\s*(?:$|[\n;&|)`'"\\]))"""
+            # `-` reads the script from stdin; arguments after it go to the script
+            # (`| python3 - --version 1.8.3`)
+            r"""(?:\s+-(?:\s+[^\s;&|)`'"\\]+)*)?(?=\s*(?:$|[\n;&|)`'"\\]))"""
             r"""|xargs(?:\s+-[IEdLnPs]\s*\S+|\s+-\S+)*\s+(?:[\w.-]*/)*(?:(?:ba|z|da|k)?sh|fish)"""
             r"""(?:\s+-[A-Za-bd-z]+)*\s+-[A-Za-z]*c\b)"""
             r"""|(?:(?:\bsource|(?<![\w.])\.)\s+(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0)"""
@@ -439,8 +444,10 @@ DYNAMIC_REMOTE_LOAD_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
             r"""|\beval\s+(?:\\?["'])?\s*(?:\$\(|`)\s*(?:curl|wget)\b[^)`\n]*[)`]"""
             r"""|(?i:\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|curl|wget)\b"""
             r"""[^\n|]*\|\s*(?:iex|Invoke-Expression)\b"""
-            r"""|(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(+\s*"""
-            r"""(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod"""
+            # `iex (irm …)`, and a subexpression, bare or in a string: `iex $(irm …)`,
+            # `iex "$(irm …)"`, `Invoke-Expression $((irm …))`
+            r"""|(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*(?:\\?["'])?\s*"""
+            r"""\$?\(+\s*(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod"""
             r"""|New-Object\s+(?:System\.)?Net\.WebClient\s*\)\s*\.\s*DownloadString)\b[^)\n]*\)"""
             r"""|(?:\b(?:iex|Invoke-Expression)|\[scriptblock\]::Create)\s*\(*\s*\$\w+\s*\.\s*"""
             r"""DownloadString\s*\([^)\n]*\)"""
@@ -684,11 +691,17 @@ MANIFEST_EXEC_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
 # `< ${D}/udp/HOST/PORT`) is the same socket with the `/dev` prefix hidden in a variable
 # (#424); a variable path whose segment only starts with tcp/udp (`$OUT/tcp-report.txt`)
 # or that has no host/port after it is an ordinary file.
+# A network socket path: ``/dev/tcp/`` / ``/dev/udp/``, or a redirect (``>``, ``<``,
+# ``>&``, ``<>``) to a variable followed by ``/tcp/`` or ``/udp/``, a host and a port (the
+# ``/dev`` prefix held in a variable, #424). Shared with the skill-script reverse-shell
+# check (``script_danger``). Compile with ``re.IGNORECASE``.
+DEV_SOCKET_PATH_PATTERN = (
+    r"""/dev/(?:tcp|udp)/|"""
+    r"""[<>]&?\|?\s*["']?\$\{?\w+\}?/(?:tcp|udp)/[^\s/"']+/\w""")
 INSTALL_SCRIPT_DANGER_RE = re.compile(
     r"""(?:curl|wget)\b|\|\s*(?:ba)?sh\b|\bnode\s+(?:-e|--eval|-p|--print|-pe|-ep)\b|"""
     r"""\bpython3?\s+-c\b|base64\s+(?:-d|--decode|-D)\b|\beval\b|"""
-    r"""https?://|\bchmod\s+\+x\b|/dev/(?:tcp|udp)/|"""
-    r"""[<>]\|?\s*["']?\$\{?\w+\}?/(?:tcp|udp)/[^\s/"']+/\w|"""
+    r"""https?://|\bchmod\s+\+x\b|""" + DEV_SOCKET_PATH_PATTERN + "|"
     r"""\b(?:nc|ncat|socat|telnet)\b|"""
     r"""(?:~|\$\{?(?:HOME|USERPROFILE)\}?|/root|/home/[^/\s]+|/Users/[^/\s]+)/"""
     r"""\.(?:ssh|aws|npmrc)\b|"""

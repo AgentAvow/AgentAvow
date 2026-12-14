@@ -96,6 +96,13 @@ def test_versions_agree():
     assert _load(PLUGIN_DIR / "scripts" / "agentavow_pre_install.py").__version__ == plugin["version"]
     codex = json.loads((PLUGIN_DIR / ".codex-plugin" / "plugin.json").read_text())
     assert codex["version"] == plugin["version"]
+    # The server names the newest release to older installs (src/install_activity).
+    import ast
+
+    tree = ast.parse((ROOT / "src" / "install_activity.py").read_text())
+    server = next(n.value.value for n in tree.body if isinstance(n, ast.Assign)
+                  and any(getattr(t, "id", "") == "PLUGIN_LATEST_VERSION" for t in n.targets))
+    assert server == plugin["version"]
 
 
 def test_plugin_registers_both_hooks_with_short_timeouts():
@@ -613,8 +620,8 @@ def test_verdict_line_carries_the_sandbox_clause(hook, monkeypatch, capsys):
                 "tool_digests": {}, "tool_manifest_digest": None,
                 "sandbox": "sandbox: called 9 tools, network only api.x.com"}
     out = _run(hook, monkeypatch, capsys, [_mcp("a", "https://mcp.example.com/mcp")], scan)
-    assert ("Safe to connect — nothing found · AgentAvow 92/100; sandbox: called 9 tools, network only "
-            "api.x.com.") in out
+    assert ("Safe to connect — nothing found · AgentAvow 92/100 · adoption n/a (hosted server); "
+            "sandbox: called 9 tools, network only api.x.com.") in out
 
 
 def test_verdict_line_flags_a_deprecated_package(hook, monkeypatch, capsys):

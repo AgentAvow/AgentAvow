@@ -678,7 +678,9 @@ def single_skill_repo_read_in_full(data: dict) -> bool:
     digests = data.get("tool_digests")
     if not isinstance(digests, dict) or md not in digests:
         return False
-    if any(isinstance(k, str) and k != md and k.lower().endswith("skill.md") for k in digests):
+    # Another file named SKILL.md (any case) was read: a collection, not one skill.
+    if any(isinstance(k, str) and k != md and k.rsplit("/", 1)[-1].lower() == "skill.md"
+           for k in digests):
         return False
     meta = data.get("metadata")
     if not isinstance(meta, dict):

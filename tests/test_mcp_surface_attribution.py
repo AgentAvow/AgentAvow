@@ -56,6 +56,28 @@ def test_surface_from_real_ua(ua: str, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "ua,expected",
+    [
+        # The strings from each client's source (see _SURFACE_MATCHERS for where).
+        ("Visual Studio Code/1.107.1", "vscode"),
+        ("Visual Studio Code - Insiders/1.108.0-insider", "vscode"),
+        ("Cursor/2.4.28 (darwin arm64)", "cursor"),
+        ("grok-cli/1.0.9", "grok"),
+        ("grok-cli", "grok"),  # Grok Build's bare token for Figma servers
+        ("gemini-cli/0.20.0", "gemini"),
+        # Gemini CLI's own MCP requests carry Node's default and stay unknown.
+        ("node", "other"),
+        # Not Grok Build: xAI's web fetcher and API SDK are not the MCP client.
+        ("Mozilla/5.0 (compatible; grok-agent/1.0; +https://x.ai)", "other"),
+        # A Grok or Gemini name inside a Claude Code string is still Claude Code.
+        ("claude-code/2.1.300 (cli; grok-cli)", "claude-code"),
+    ],
+)
+def test_surface_from_client_source_ua(ua: str, expected: str) -> None:
+    assert _surface_from_ua(ua) == expected
+
+
+@pytest.mark.parametrize(
     "ua",
     [
         # Index crawlers that carry a vendor name must not count as that surface.
