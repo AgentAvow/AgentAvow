@@ -49,6 +49,10 @@ def test_nothing_links_to_the_old_pdf_or_the_paused_page() -> None:
         and "state-of-agent-security-2026" in p.read_text()
     ]
     assert not rebrand_links
+    # Legacy pages still routed at cutover (/scans) must not link it either.
+    link_forms = re.compile(r"""(?:to|href)=["'{]+(?:rp\(')?(?:/rebrand)?/state-of-agent-security-2026['"]""")
+    assert not [p.name for p in (ROOT / "web/src").rglob("*.tsx")
+                if link_forms.search(p.read_text())]
     research = (ROOT / "web/src/rebrand/pages/Research.tsx").read_text()
     assert TITLE not in research
     llms = (ROOT / "web/public/llms.txt").read_text()
