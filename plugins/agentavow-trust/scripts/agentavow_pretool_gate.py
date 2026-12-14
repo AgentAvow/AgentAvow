@@ -385,25 +385,15 @@ def find_record(cache: dict, server: str) -> tuple[str, dict] | None:
 def _server_config(name: str) -> dict | None:
     """The `mcpServers[name]` entry from the same files the pre-check reads. Only
     the URL and an Authorization header are ever used from it."""
-    found = _server_configs(name)
-    return found[0] if found else None
-
-
-def _server_configs(name: str) -> list[dict]:
-    """Every `mcpServers[name]` entry in the files _server_config reads, the one it
-    returns first. Codex and Gemini CLI have one config per name."""
     if _in_codex():
-        cfg = _codex_server_config(name)
-        return [cfg] if cfg is not None else []
+        return _codex_server_config(name)
     if _in_gemini():  # Gemini CLI's own config; it does not load Claude's files
         found = _gemini_servers().get(name)
-        cfg = dict(found[0]) if found else _gemini_context_config(name)
-        return [cfg] if cfg is not None else []
-    out: list[dict] = []
+        return dict(found[0]) if found else _gemini_context_config(name)
     if _in_grok():  # Grok Build's own config.toml first, then the Claude files it loads
-        cfg = _grok_server_config(name)
-        if cfg is not None:
-            out.append(cfg)
+        found = _grok_server_config(name)
+        if found is not None:
+            return found
     candidates = [
         pathlib.Path.home() / ".claude.json",
         pathlib.Path.cwd() / ".mcp.json",
@@ -420,30 +410,31 @@ def _server_configs(name: str) -> list[dict]:
             if isinstance(node, dict):
                 servers = node.get("mcpServers")
                 if isinstance(servers, dict) and isinstance(servers.get(name), dict):
-                    out.append(servers[name])
+                    return servers[name]
                 stack.extend(v for v in node.values() if isinstance(v, (dict, list)))
             elif isinstance(node, list):
                 stack.extend(v for v in node if isinstance(v, (dict, list)))
-    return out
+    return None
 
 
-# ── AgentAvow's own MCP server ───────────────────────────────────────────────
-# Calls to AgentAvow's own server are never gated by a grade on file: the plugin's
-# bundled server (`plugin_agentavow-trust_<server>`) would otherwise borrow the grade of
-# whatever server holds the bare name (`agentavow`) in the cache, and the pre-check never
-# grades our own connector, so there is no grade of its own to use (plugin 0.1.71). A
-# server the person named `agentavow` that points anywhere else is gated as before.
+# ── the plugin's own bundled MCP server ──────────────────────────────────────
+# The plugin's bundled server arrives as `plugin_agentavow-trust_agentavow`, and the
+# lookup above also tries the bare name `agentavow`, which may hold the grade of another
+# server the person named that way. The pre-check never grades the bundled server, so
+# its calls are never gated by such a borrowed grade (plugin 0.1.71). Only that exact
+# name, and only while the plugin's own .mcp.json beside these scripts still points
+# `agentavow` at AgentAvow's own host.
 
-OWN_PLUGIN_SERVER_PREFIX = "plugin_agentavow-trust_"
+OWN_SERVER = "plugin_agentavow-trust_agentavow"
 OWN_HOSTS = ("agentavow.com", "agentgraph.co")  # the pre-check's OWN_HOSTS, unchanged
+BUNDLED_MCP_JSON = pathlib.Path(__file__).resolve().parents[1] / ".mcp.json"
 
 
 def _own_url(url: object) -> bool:
-    """Whether a configured server URL is AgentAvow's own connector: https, and a host
-    that is one of OWN_HOSTS or a name under one. Anything in the URL a client could read
-    as a different host (user:password@, a backslash, a %-escape or ${...} placeholder,
-    non-ASCII, spaces or control characters) makes it not ours. The same check as the
-    pre-check's _own_url."""
+    """Whether a URL is AgentAvow's own connector: https, and a host that is exactly one
+    of OWN_HOSTS. Anything in the URL a client could read as a different host
+    (user:password@, a backslash, a %-escape or ${...} placeholder, non-ASCII, spaces
+    or control characters) makes it not ours. The same check as the pre-check's."""
     if not isinstance(url, str) or not url.isascii() or "\\" in url or "$" in url:
         return False
     if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
@@ -455,24 +446,21 @@ def _own_url(url: object) -> bool:
         return False
     if p.scheme != "https" or "@" in p.netloc or "%" in p.netloc:
         return False
-    host = p.hostname or ""
-    if not re.fullmatch(r"[a-z0-9.-]+", host):
-        return False
-    return host in OWN_HOSTS or host.endswith(tuple("." + h for h in OWN_HOSTS))
+    return (p.hostname or "") in OWN_HOSTS
 
 
 def is_own_server(server: str) -> bool:
-    """Whether a tool call's server segment is AgentAvow's own server: (a) the plugin's
-    bundled server, unless a config file names a server with that very name; or (b) a
-    configured server whose URL is our own host, in every config that names it (one
-    pointing elsewhere, say a project's .mcp.json, keeps the gate on)."""
-    if server.startswith(OWN_PLUGIN_SERVER_PREFIX):
-        return server not in _configured_server_names()
-    cfg = _server_config(server)
-    if cfg is None or not _own_url(_config_url(cfg)):
+    """Whether a tool call's server segment is the plugin's own bundled server: exactly
+    OWN_SERVER, with the plugin's .mcp.json defining `agentavow` as a remote server on
+    AgentAvow's own host. A missing or different file: not exempt."""
+    if server != OWN_SERVER:
         return False
-    configs = _server_configs(server)
-    return bool(configs) and all(_own_url(_config_url(c)) for c in configs)
+    try:
+        cfg = json.loads(BUNDLED_MCP_JSON.read_text())["mcpServers"]["agentavow"]
+    except Exception:
+        return False
+    return (isinstance(cfg, dict) and "command" not in cfg
+            and cfg.get("type") in (None, "http", "sse") and _own_url(cfg.get("url")))
 
 
 # ── Codex ────────────────────────────────────────────────────────────────────
@@ -2049,7 +2037,7 @@ def decide(payload: dict, cache: dict) -> tuple | None:
                        "(~/.cache/agentavow: the grades, your allow list, its key). Only "
                        "approve it if you asked for this yourself.")
     if is_own_server(server):
-        return None  # AgentAvow's own server: no grade of its own, never a borrowed one
+        return None  # the plugin's bundled server: never a borrowed grade
     found = find_record(cache, server)
     if not found:
         return no_record_decision(server, tool, payload, cache)

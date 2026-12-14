@@ -424,14 +424,11 @@ def _resolve_target(name: str, cfg: dict) -> dict | None:
 def _take(servers: object, seen: dict[str, dict], scope: str = "project") -> None:
     """Add each scannable server in an ``mcpServers`` map to ``seen``. ``scope`` says
     where it came from: "user" (every session on this machine), "project" (this
-    folder) or "plugin" (bundled by an installed plugin). A server whose URL is
-    AgentAvow's own connector is left out, as the plugin's own is (_own_config)."""
+    folder) or "plugin" (bundled by an installed plugin)."""
     if not isinstance(servers, dict):
         return
     for sname, cfg in servers.items():
         if sname in seen or sname == META_KEY or not isinstance(cfg, dict):
-            continue
-        if _own_config(cfg):
             continue
         t = _resolve_target(sname, cfg)
         if t:
@@ -1320,11 +1317,10 @@ def _plugin_server_map(pdir: pathlib.Path) -> tuple[str, dict]:
 
 
 def _own_url(url: object) -> bool:
-    """Whether a configured server URL is AgentAvow's own connector: https, and a host
-    that is one of OWN_HOSTS or a name under one. Anything in the URL a client could read
-    as a different host (user:password@, a backslash, a %-escape or ${...} placeholder,
-    non-ASCII, spaces or control characters) makes it not ours, so it is graded as usual.
-    The pre-tool gate holds the same check (plugin 0.1.71)."""
+    """Whether a URL is AgentAvow's own connector: https, and a host that is exactly one
+    of OWN_HOSTS. Anything in the URL a client could read as a different host
+    (user:password@, a backslash, a %-escape or ${...} placeholder, non-ASCII, spaces
+    or control characters) makes it not ours. The pre-tool gate holds the same check."""
     if not isinstance(url, str) or not url.isascii() or "\\" in url or "$" in url:
         return False
     if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
@@ -1336,15 +1332,14 @@ def _own_url(url: object) -> bool:
         return False
     if p.scheme != "https" or "@" in p.netloc or "%" in p.netloc:
         return False
-    host = p.hostname or ""
-    if not re.fullmatch(r"[a-z0-9.-]+", host):
-        return False
-    return host in OWN_HOSTS or host.endswith(tuple("." + h for h in OWN_HOSTS))
+    return (p.hostname or "") in OWN_HOSTS
 
 
 def _own_config(cfg: object) -> bool:
-    """A server config whose URL is AgentAvow's own connector (see _own_url)."""
-    return isinstance(cfg, dict) and _own_url(cfg.get("url") or cfg.get("endpoint"))
+    """A remote server config (type http, sse or none, no command) whose ``url`` is
+    AgentAvow's own connector (see _own_url)."""
+    return (isinstance(cfg, dict) and "command" not in cfg
+            and cfg.get("type") in (None, "http", "sse") and _own_url(cfg.get("url")))
 
 
 def _plugin_servers(seen: dict[str, dict]) -> None:

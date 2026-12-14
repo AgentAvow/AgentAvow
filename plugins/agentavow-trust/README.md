@@ -89,10 +89,8 @@ that server and:
 
 Since 0.1.71 the gate never asks about the plugin's own AgentAvow tools
 (`mcp__plugin_agentavow-trust_agentavow__...`) because of another server's grade, such
-as a server you named `agentavow` whose grade could not be verified. A server you
-configured on AgentAvow's own host (`agentavow.com` or `agentgraph.co`, over https) is
-not gated or graded either. A server named `agentavow` anywhere else, or on a look-alike
-host, is gated as before.
+as a server you named `agentavow` whose grade could not be verified. Any server you
+configured yourself, whatever its name or host, is gated as before.
 
 Since 0.1.49 each stored grade keeps the scan service's signed attestation (EdDSA,
 the key published at `https://agentgraph.co/.well-known/jwks.json`), and the hooks

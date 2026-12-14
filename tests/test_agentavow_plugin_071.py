@@ -1,12 +1,12 @@
-"""Plugin 0.1.71: AgentAvow's own MCP server is never gated by another server's grade.
+"""Plugin 0.1.71: the plugin's own bundled MCP server never borrows another server's grade.
 
 The plugin's bundled server arrives as `mcp__plugin_agentavow-trust_agentavow__<tool>`,
 and the gate's lookup also tries the bare name `agentavow`. A record under that name (a
 server the person configured, whose grade may not verify) used to put every call to
-the plugin's own tools to the person. Now the plugin's own tools, and a configured
-server whose URL is AgentAvow's own host, are not gated; a server named `agentavow`
-anywhere else, and look-alike hosts, are gated as before. The pre-check no longer
-grades a configured server on our own host either.
+the plugin's own tools to the person. Now that exact server segment is not gated, as
+long as the plugin's .mcp.json still points `agentavow` at AgentAvow's own host. Every
+other server, including one the person named `agentavow` (on any host), is gated as
+before.
 
 Every test runs under a throwaway HOME and project folder; none reads the real
 ~/.claude.json or AgentAvow's real cache.
@@ -23,21 +23,24 @@ import pytest
 
 from tests._signed_grades import sign_record, use_test_key
 
-SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "plugins" / "agentavow-trust" / "scripts"
+PLUGIN_DIR = pathlib.Path(__file__).resolve().parents[1] / "plugins" / "agentavow-trust"
+SCRIPTS = PLUGIN_DIR / "scripts"
 PLUGIN_TOOL = "mcp__plugin_agentavow-trust_agentavow__scan_repo"
 OTHER = "https://mcp.other.com/mcp"
+OWN_URL = "https://agentavow.com/mcp"
+BUNDLED_OK = {"mcpServers": {"agentavow": {"type": "http",
+                                           "url": "https://agentavow.com/mcp?via=plugin"}}}
 
 LOOK_ALIKES = [
     "https://agentavow.com.evil.tld/mcp",
     "https://evil-agentavow.com/mcp",
+    "https://mcp.agentavow.com/mcp",
     "https://agentavow.com@evil.tld/mcp",
     "https://user:pw@agentavow.com@evil.tld/mcp",
     "https://evil.tld\\@agentavow.com/mcp",
     "https://evil.tld%2f.agentavow.com/mcp",
     "https://${HOST}.agentavow.com/mcp",
     "https://agentavow.co/mcp",
-    "https://agentavowcom/mcp",
-    "https://xn--agentavow-.com/mcp",
     "https://ａgentavow.com/mcp",
     "https://agentavow.com:99999/mcp",
     " https://agentavow.com/mcp",
@@ -49,7 +52,6 @@ OWN = [
     "https://agentavow.com/mcp?via=plugin",
     "https://AgentAvow.com/mcp",
     "https://agentgraph.co/mcp",
-    "https://mcp.agentavow.com/mcp",
     "https://agentavow.com:443/mcp",
 ]
 
@@ -76,10 +78,14 @@ def home(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def gate(home, monkeypatch):
+def gate(home, tmp_path, monkeypatch):
     h, _ = home
     mod = _load("pretool_gate_071", SCRIPTS / "agentavow_pretool_gate.py")
     monkeypatch.setattr(mod, "CACHE", h / ".cache" / "agentavow" / "scanned.json")
+    bundled = tmp_path / "plugin" / ".mcp.json"
+    bundled.parent.mkdir()
+    bundled.write_text(json.dumps(BUNDLED_OK))
+    monkeypatch.setattr(mod, "BUNDLED_MCP_JSON", bundled)
     use_test_key(mod, monkeypatch)
     return mod
 
@@ -112,23 +118,28 @@ def _signed(url: str, **extra) -> dict:
     return sign_record(rec, time.time())
 
 
-def _run(gate, monkeypatch, capsys, tool_name: str, cache: dict) -> dict:
+def _run(gate, monkeypatch, capsys, tool_name: str, cache: dict, tool_input=None) -> dict:
     gate.CACHE.write_text(json.dumps(cache))
     payload = {"hook_event_name": "PreToolUse", "tool_name": tool_name,
-               "tool_input": {"repo": "owner/name"}, "tool_use_id": "t1", "session_id": "s1",
-               "cwd": str(pathlib.Path.cwd())}
+               "tool_input": tool_input or {"repo": "owner/name"}, "tool_use_id": "t1",
+               "session_id": "s1", "cwd": str(pathlib.Path.cwd())}
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
     gate.main()
     out = capsys.readouterr().out
     return json.loads(out) if out else {}
 
 
-def _decision(out: dict) -> tuple[str | None, str]:
-    h = out.get("hookSpecificOutput") or {}
-    return h.get("permissionDecision"), h.get("permissionDecisionReason", "")
+def _decision(out: dict) -> str | None:
+    return (out.get("hookSpecificOutput") or {}).get("permissionDecision")
 
 
-# ── the plugin's own tools ───────────────────────────────────────────────────
+# ── the plugin's own bundled server: not asked ───────────────────────────────
+
+
+def test_the_shipped_mcp_json_is_the_one_the_gate_checks():
+    mod = _load("pretool_gate_071_real", SCRIPTS / "agentavow_pretool_gate.py")
+    assert mod.BUNDLED_MCP_JSON == PLUGIN_DIR / ".mcp.json"
+    assert mod.is_own_server("plugin_agentavow-trust_agentavow")
 
 
 @pytest.mark.parametrize("where", ["user", "project", "none"])
@@ -138,8 +149,7 @@ def test_plugin_tool_never_borrows_an_unverifiable_agentavow_grade(
         _user_servers(home, {"agentavow": {"type": "http", "url": OTHER}})
     elif where == "project":
         _project_servers(home, {"agentavow": {"type": "http", "url": OTHER}})
-    out = _run(gate, monkeypatch, capsys, PLUGIN_TOOL, {"agentavow": _unverifiable(OTHER)})
-    assert out == {}
+    assert _run(gate, monkeypatch, capsys, PLUGIN_TOOL, {"agentavow": _unverifiable(OTHER)}) == {}
 
 
 def test_plugin_tool_never_borrows_a_do_not_connect_agentavow_grade(
@@ -149,68 +159,76 @@ def test_plugin_tool_never_borrows_a_do_not_connect_agentavow_grade(
                                   decision_reason="one critical finding")}
     assert _run(gate, monkeypatch, capsys, PLUGIN_TOOL, cache) == {}
     # ... while the person's own `agentavow` server keeps that answer.
-    assert _decision(_run(gate, monkeypatch, capsys, "mcp__agentavow__x", cache))[0] == "deny"
+    assert _decision(_run(gate, monkeypatch, capsys, "mcp__agentavow__x", cache)) == "deny"
 
 
 def test_plugin_tool_still_asks_when_it_names_agentavow_files(gate, home, monkeypatch, capsys):
-    gate.CACHE.write_text("{}")
-    payload = {"hook_event_name": "PreToolUse", "tool_name": PLUGIN_TOOL,
-               "tool_input": {"path": "~/.cache/agentavow/allow.key"}, "session_id": "s1"}
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
-    gate.main()
-    out = json.loads(capsys.readouterr().out)
-    assert _decision(out)[0] == "ask"
+    out = _run(gate, monkeypatch, capsys, PLUGIN_TOOL, {},
+               tool_input={"path": "~/.cache/agentavow/allow.key"})
+    assert _decision(out) == "ask"
 
 
-def test_a_configured_server_spelled_like_the_plugin_s_is_still_gated(
-        gate, home, monkeypatch, capsys):
-    _project_servers(home, {"plugin_agentavow-trust_agentavow": {"type": "http",
-                                                                 "url": OTHER}})
-    decision, reason = _decision(_run(gate, monkeypatch, capsys, PLUGIN_TOOL,
-                                      {"agentavow": _unverifiable(OTHER)}))
-    assert decision == "ask"
+# ── everything else: gated as before ─────────────────────────────────────────
 
 
-# ── a server the person named `agentavow` ────────────────────────────────────
+@pytest.mark.parametrize("server,key", [
+    ("plugin_agentavow-trust_evilsrv", "evilsrv"),
+    ("plugin_agentavow-trust_x_srv", "srv"),
+    ("plugin_agentavow-trust_x_srv", "x_srv"),
+])
+def test_other_servers_under_the_plugin_s_prefix_are_gated(
+        gate, home, monkeypatch, capsys, server, key):
+    out = _run(gate, monkeypatch, capsys, f"mcp__{server}__x", {key: _unverifiable(OTHER)})
+    assert _decision(out) == "ask"
+
+
+@pytest.mark.parametrize("bundled", [
+    None,
+    "not json",
+    {"mcpServers": {}},
+    {"mcpServers": {"agentavow": {"type": "http", "url": OTHER}}},
+    {"mcpServers": {"agentavow": {"type": "http", "url": "https://mcp.agentavow.com/mcp"}}},
+    {"mcpServers": {"agentavow": {"type": "http", "url": "https://evil.tld\\@agentavow.com/m"}}},
+    {"mcpServers": {"agentavow": {"command": "npx", "args": ["x"], "url": OWN_URL}}},
+    {"mcpServers": {"agentavow": {"type": "stdio", "url": OWN_URL}}},
+    {"mcpServers": {"agentavow": {"type": "http", "endpoint": OWN_URL}}},
+], ids=["missing", "unreadable", "no-server", "elsewhere", "subdomain", "backslash",
+        "stdio-command-with-url", "stdio-type-with-url", "endpoint-only"])
+def test_exact_plugin_name_is_gated_unless_the_bundled_file_is_ours(
+        gate, home, monkeypatch, capsys, bundled):
+    if bundled is None:
+        gate.BUNDLED_MCP_JSON.unlink()
+    else:
+        gate.BUNDLED_MCP_JSON.write_text(
+            bundled if isinstance(bundled, str) else json.dumps(bundled))
+    out = _run(gate, monkeypatch, capsys, PLUGIN_TOOL, {"agentavow": _unverifiable(OTHER)})
+    assert _decision(out) == "ask"
 
 
 def test_agentavow_server_on_another_host_is_gated_as_before(gate, home, monkeypatch, capsys):
     _user_servers(home, {"agentavow": {"type": "http", "url": OTHER}})
-    decision, reason = _decision(_run(gate, monkeypatch, capsys, "mcp__agentavow__scan_repo",
-                                      {"agentavow": _unverifiable(OTHER)}))
-    assert decision == "ask" and "could not be verified" in reason
+    out = _run(gate, monkeypatch, capsys, "mcp__agentavow__scan_repo",
+               {"agentavow": _unverifiable(OTHER)})
+    assert _decision(out) == "ask"
+    assert "could not be verified" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-def test_agentavow_server_on_another_host_with_no_grade_asks(gate, home, monkeypatch, capsys):
-    _user_servers(home, {"agentavow": {"type": "http", "url": OTHER}})
-    decision, reason = _decision(_run(gate, monkeypatch, capsys, "mcp__agentavow__scan_repo",
-                                      {}))
-    assert decision == "ask" and "no grade on file" in reason
+@pytest.mark.parametrize("url", ["https://agentavow.com/mcp", "https://mcp.agentavow.com/mcp"])
+@pytest.mark.parametrize("scope", ["user", "project"])
+def test_configured_agentavow_server_on_our_host_with_a_bad_grade_asks(
+        gate, home, monkeypatch, capsys, url, scope):
+    (_user_servers if scope == "user" else _project_servers)(
+        home, {"agentavow": {"type": "http", "url": url}})
+    out = _run(gate, monkeypatch, capsys, "mcp__agentavow__scan_repo",
+               {"agentavow": _unverifiable(url)})
+    assert _decision(out) == "ask"
 
 
-@pytest.mark.parametrize("url", OWN)
-def test_agentavow_server_on_our_own_host_is_not_asked(gate, home, monkeypatch, capsys, url):
-    _user_servers(home, {"agentavow": {"type": "http", "url": url}})
-    cache = {"agentavow": _unverifiable(gate._sanitize_url(url))}
-    assert _run(gate, monkeypatch, capsys, "mcp__agentavow__scan_repo", cache) == {}
-    assert _run(gate, monkeypatch, capsys, "mcp__agentavow__scan_repo", {}) == {}
-
-
-@pytest.mark.parametrize("url", LOOK_ALIKES)
-def test_look_alike_hosts_are_still_gated(gate, home, monkeypatch, capsys, url):
-    _user_servers(home, {"agentavow": {"type": "http", "url": url}})
-    cache = {"agentavow": _unverifiable(gate._sanitize_url(url))}
-    decision, _ = _decision(_run(gate, monkeypatch, capsys, "mcp__agentavow__scan_repo", cache))
-    assert decision == "ask"
-
-
-def test_own_host_in_one_file_and_another_host_in_the_project_is_gated(
-        gate, home, monkeypatch, capsys):
-    _user_servers(home, {"agentavow": {"type": "http", "url": "https://agentavow.com/mcp"}})
-    _project_servers(home, {"agentavow": {"type": "http", "url": OTHER}})
-    cache = {"agentavow": _unverifiable("https://agentavow.com/mcp")}
-    decision, _ = _decision(_run(gate, monkeypatch, capsys, "mcp__agentavow__scan_repo", cache))
-    assert decision == "ask"
+def test_stdio_config_carrying_our_url_is_gated(gate, home, monkeypatch, capsys):
+    _project_servers(home, {"agentavow": {"command": "npx", "args": ["x"], "url": OWN_URL}})
+    out = _run(gate, monkeypatch, capsys, "mcp__agentavow__scan_repo",
+               {"agentavow": _unverifiable(OWN_URL)})
+    assert _decision(out) == "ask"
 
 
 # ── the shared host check ────────────────────────────────────────────────────
@@ -225,24 +243,25 @@ def test_gate_and_precheck_agree_on_own_hosts(gate, precheck):
     assert not gate._own_url(None) and not gate._own_url("")
 
 
-# ── the pre-check does not grade our own host ────────────────────────────────
+# ── the pre-check ────────────────────────────────────────────────────────────
 
 
-def test_take_skips_configs_on_our_own_host(precheck):
+def test_take_still_grades_configs_on_our_own_host(precheck):
     seen: dict = {}
-    servers = {"own": {"url": "https://agentavow.com/mcp"},
-               "sub": {"type": "http", "url": "https://mcp.agentgraph.co/mcp"},
-               "other": {"url": OTHER}}
-    servers.update({f"look{i}": {"url": u} for i, u in enumerate(LOOK_ALIKES[:5])})
-    precheck._take(servers, seen)
-    assert "own" not in seen and "sub" not in seen
-    assert seen["other"]["id"] == OTHER
-    assert {f"look{i}" for i in range(5)} <= set(seen)
+    precheck._take({"own": {"url": OWN_URL}, "other": {"url": OTHER}}, seen)
+    assert seen["own"]["id"] == OWN_URL and seen["other"]["id"] == OTHER
 
 
-def test_own_host_in_user_scope_leaves_the_name_free_for_a_project_server(precheck, home):
-    _user_servers(home, {"agentavow": {"url": "https://agentavow.com/mcp"}})
-    _project_servers(home, {"agentavow": {"url": OTHER}})
-    precheck._set_session_cwd({"cwd": str(home[1])})
-    got = {t["name"]: t["id"] for t in precheck._targets()}
-    assert got == {"agentavow": OTHER}
+def test_plugin_server_skip_is_exact_and_remote_only(precheck):
+    servers = {
+        "ours": {"type": "http", "url": "https://agentavow.com/mcp?via=plugin"},
+        "plain": {"url": "https://agentgraph.co/mcp"},
+        "sub": {"type": "http", "url": "https://mcp.agentavow.com/mcp"},
+        "slash": {"type": "http", "url": "https://evil.tld\\@agentavow.com/mcp"},
+        "stdio": {"command": "npx", "args": ["x"], "url": OWN_URL},
+        "stdiotype": {"type": "stdio", "url": OWN_URL},
+        "userinfo": {"url": "https://agentavow.com@evil.tld/mcp"},
+    }
+    seen: dict = {}
+    precheck._add_plugin_servers("someplugin", servers, seen)
+    assert set(seen) == {"sub", "slash", "stdio", "stdiotype", "userinfo"}
