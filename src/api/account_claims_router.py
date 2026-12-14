@@ -206,7 +206,10 @@ async def _ensure_watch(
     """A verified owner of a PUBLIC tool auto-watches it — rug-pull early warning on
     their own tool, delivered by the existing per-surface re-scan loop (which already
     dispatches via scan_watch_target). Private GitHub repos already get continuous
-    App re-scans, so skip them. Best-effort: never fails the claim."""
+    App re-scans, so skip them. Called only once a claim is VERIFIED (every proof
+    path), never for a pending one. The free watch limit doesn't apply: a maker's own
+    tools are always watched and don't count toward it. Best-effort: never fails the
+    claim."""
     if is_private:
         return
     from src.api.watch_router import WATCH_SURFACES
@@ -233,10 +236,8 @@ async def _ensure_watch(
         from src.api.account_watches import watch_for_account
 
         # A new watch has no baseline: the first re-scan sets it and can't false-alert.
-        # Past the free limit nothing is added.
-        _, outcome = await watch_for_account(db, entity_id, surface, owner, repo)
-        if outcome == "limit":
-            logger.info("auto-watch skipped: free watch limit reached")
+        # own_tool: the claim may not be written yet, and the free limit doesn't apply.
+        await watch_for_account(db, entity_id, surface, owner, repo, own_tool=True)
     except Exception:
         logger.debug("auto-watch on claim failed for %s %s/%s", surface, owner, repo, exc_info=True)
 

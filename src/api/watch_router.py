@@ -272,7 +272,8 @@ async def add_watch(
 
     if existing is not None and existing.active:
         return _serialize(existing)
-    if await at_watch_limit(db, watcher_id):
+    # The account's own tools (a verified claim) are outside the free limit.
+    if await at_watch_limit(db, watcher_id, surface, owner, repo):
         from src.api.account_watches import watch_limit_message
 
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
@@ -355,7 +356,7 @@ async def update_watch(
     if body.active and not watch.active:
         from src.api.account_watches import at_watch_limit, watch_limit_message
 
-        if await at_watch_limit(db, current.id):
+        if await at_watch_limit(db, current.id, watch.surface, watch.owner, watch.repo):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                 detail=watch_limit_message())
     watch.active = body.active
