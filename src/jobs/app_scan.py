@@ -236,18 +236,27 @@ async def _ensure_verified_claim(
         )
     ).scalar_one_or_none()
 
+    # A claim that becomes verified here auto-watches its tool (public only, outside the
+    # free watch limit), as every other proof path does. Only on the change to verified:
+    # re-scans of an already-verified claim never re-add a watch the owner removed.
+    from src.api.account_claims_router import _ensure_watch
+
     if claim is not None:
-        changed = False
+        changed = newly_verified = False
         if claim.status != "verified":
             claim.status = "verified"
             claim.verified_at = safunc.now()
             claim.proof_method = "app"
-            changed = True
+            changed = newly_verified = True
         if is_private is not None and bool(claim.is_private) != bool(is_private):
             claim.is_private = bool(is_private)
             changed = True
         if changed:
             await db.flush()
+        # Only when this call knows the visibility: a stored is_private may be stale.
+        if newly_verified and is_private is not None:
+            await _ensure_watch(db, entity_id, claim.surface or "github", owner, repo,
+                                bool(is_private))
         return
 
     db.add(
@@ -264,6 +273,9 @@ async def _ensure_verified_claim(
         )
     )
     await db.flush()
+    # Only when the visibility is known: a repo that might be private is never watched.
+    if is_private is not None:
+        await _ensure_watch(db, entity_id, "github", owner, repo, bool(is_private))
 
 
 async def _maybe_notify(

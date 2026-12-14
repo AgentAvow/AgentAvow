@@ -2,6 +2,8 @@
 
 * ``watch_for_account``: add (or turn back on) a watch for an account, within the free
   limit (``settings.free_watch_limit`` watches that are on; paused ones don't count).
+  A maker's own tools (a VERIFIED claim, never a pending one) are outside the limit:
+  they are always watched and don't count toward it.
 * ``attach_email_watches``: the watches someone made by email before accounts existed
   (``email_watches``, #619) move into their account the first time that address signs
   in. Each keeps its unsubscribe code, so links in emails already sent keep working.
@@ -14,11 +16,11 @@ import logging
 import secrets
 import uuid
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
-from src.models import EmailWatch, Entity, ToolWatch
+from src.models import EmailWatch, Entity, RepoClaim, ToolWatch
 
 logger = logging.getLogger(__name__)
 
@@ -28,13 +30,44 @@ def watch_limit_message() -> str:
     return f"You're watching {n} tools. Stop one, or ask us about teams."
 
 
+def _verified_claim_on_watch(entity_id: uuid.UUID):
+    """True for a watch on a tool this account has a VERIFIED claim on (same
+    surface/owner/repo coordinates, the convention claims and watches share)."""
+    return exists().where(
+        RepoClaim.entity_id == entity_id, RepoClaim.status == "verified",
+        RepoClaim.surface == ToolWatch.surface, RepoClaim.owner == ToolWatch.owner,
+        RepoClaim.repo == ToolWatch.repo)
+
+
 async def active_watch_count(db: AsyncSession, entity_id: uuid.UUID) -> int:
+    """Watches that count toward the free limit: those that are on, minus watches on
+    the account's own tools (a verified claim). A pending claim never takes a watch
+    out of the count, and a claim that is removed or no longer verified puts its
+    watch back in (the watch itself is never deleted)."""
     return int(await db.scalar(
         select(func.count()).select_from(ToolWatch).where(
-            ToolWatch.watcher_id == entity_id, ToolWatch.active.is_(True))) or 0)
+            ToolWatch.watcher_id == entity_id, ToolWatch.active.is_(True),
+            ~_verified_claim_on_watch(entity_id))) or 0)
 
 
-async def at_watch_limit(db: AsyncSession, entity_id: uuid.UUID) -> bool:
+async def has_verified_claim(
+    db: AsyncSession, entity_id: uuid.UUID, surface: str, owner: str, repo: str,
+) -> bool:
+    return (await db.scalar(select(RepoClaim.id).where(
+        RepoClaim.entity_id == entity_id, RepoClaim.status == "verified",
+        RepoClaim.surface == surface, RepoClaim.owner == owner,
+        RepoClaim.repo == repo).limit(1))) is not None
+
+
+async def at_watch_limit(
+    db: AsyncSession, entity_id: uuid.UUID,
+    surface: str | None = None, owner: str | None = None, repo: str | None = None,
+) -> bool:
+    """Whether the account is at the free limit. Given a tool, a tool the account has
+    a verified claim on is never held back: a maker's own tools are always watched."""
+    if surface is not None and owner is not None and repo is not None \
+            and await has_verified_claim(db, entity_id, surface, owner, repo):
+        return False
     return await active_watch_count(db, entity_id) >= settings.free_watch_limit
 
 
@@ -52,18 +85,22 @@ async def ensure_unsubscribe_token(db: AsyncSession, w: ToolWatch) -> str:
 
 async def watch_for_account(
     db: AsyncSession, entity_id: uuid.UUID, surface: str, owner: str, repo: str,
+    *, own_tool: bool = False,
 ) -> tuple[ToolWatch | None, str]:
     """Watch a tool for an account. Returns ``(watch, status)``: "exists" (already on),
     "resumed" (was paused, now on), "created", or "limit" (``(None, "limit")``: the
     account already has the free limit of watches on). A new watch has no baseline:
-    the re-scan loop's first pass sets it without alerting."""
+    the re-scan loop's first pass sets it without alerting.
+
+    A tool the account has a verified claim on skips the limit. ``own_tool`` says so
+    for a claim being verified right now, which may not be written yet."""
     w = (await db.execute(select(ToolWatch).where(
         ToolWatch.watcher_id == entity_id, ToolWatch.surface == surface,
         ToolWatch.owner == owner, ToolWatch.repo == repo,
     ))).scalar_one_or_none()
     if w is not None and w.active:
         return w, "exists"
-    if await at_watch_limit(db, entity_id):
+    if not own_tool and await at_watch_limit(db, entity_id, surface, owner, repo):
         return None, "limit"
     if w is not None:
         w.active = True
