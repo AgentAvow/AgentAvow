@@ -174,8 +174,9 @@ export type CtaPlacement = 'answer_offer' | 'next_steps' | 'claude_code_hero' | 
 
 export function trackCta(destination: CtaDestination, placement?: CtaPlacement): void {
   trackEvent('cta_click', currentPath(), destination, placement ? { placement } : undefined)
-  // The same two actions count as ad conversions (lib/adPixels.ts; public pages only).
+  // The same three actions count as ad conversions (lib/adPixels.ts; public pages only).
   if (destination === 'copy_plugin_cmd') trackAdConversion('install_copy')
+  else if (destination === 'add_claude') trackAdConversion('add_claude')
   else if (destination === 'add_chatgpt') trackAdConversion('add_chatgpt')
 }
 
