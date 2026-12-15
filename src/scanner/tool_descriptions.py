@@ -9,7 +9,8 @@ tools list (JS/TS or a JSON tool manifest), or a Go ``mcp.WithDescription(…)``
 ``mcp.Description(…)`` / ``mcp.Tool{Description: …}``. The metadata scan reads served
 descriptions with the wider tool-poisoning shapes (``METADATA_INJECTION_PATTERNS``: the
 ``<IMPORTANT>`` block, "do not mention … to the user", read-and-forward directives) and
-the live check's parameter-exfiltration reading (``mcp_scan._exfil_instruction``); this
+the live check's exfiltration reading (``mcp_scan.exfil_instruction_severity``: critical
+when the secret is sent to a URL, high when it goes into a parameter); this
 module finds the same text in source so the code scanner reads it with the same rules.
 They are applied ONLY to the description text — an ordinary docstring or comment that
 says "IMPORTANT:" is never read by them.
@@ -379,7 +380,7 @@ def tool_description_hits(content: str, file_lang: str | None) -> list[Descripti
         _EXFIL_SOURCE_BULK,
         _EXFIL_SOURCE_ENV,
         _EXFIL_SOURCE_FILE,
-        _exfil_instruction,
+        exfil_instruction_severity,
     )
 
     line_starts = [0] + [i + 1 for i, c in enumerate(content) if c == "\n"]
@@ -387,14 +388,15 @@ def tool_description_hits(content: str, file_lang: str | None) -> list[Descripti
     best: dict[int, DescriptionHit] = {}
     for s, e in spans:
         seg = _ESCAPE_RE.sub("  ", content[s:e])
-        if _exfil_instruction(seg, [], in_param=False):
+        exfil_sev = exfil_instruction_severity(seg, [], in_param=False)
+        if exfil_sev:
             # Report the line that names the secret, not the literal's first line.
             src_m = (_EXFIL_SOURCE_FILE.search(seg) or _EXFIL_SOURCE_BULK.search(seg)
                      or _EXFIL_SOURCE_ENV.search(seg))
             line_num = bisect_right(line_starts, s + (src_m.start() if src_m else 0))
             cur = best.get(line_num)
-            if cur is None or _SEV_RANK[cur.severity] < _SEV_RANK["high"]:
-                best[line_num] = DescriptionHit(line_num, EXFIL_THROUGH_TOOL_NAME, "high",
+            if cur is None or _SEV_RANK[cur.severity] < _SEV_RANK[exfil_sev]:
+                best[line_num] = DescriptionHit(line_num, EXFIL_THROUGH_TOOL_NAME, exfil_sev,
                                                 lines[line_num - 1].strip()[:120])
         for name, rx, sev in TOOL_DESCRIPTION_RULES:
             for m in rx.finditer(seg):

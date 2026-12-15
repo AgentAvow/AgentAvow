@@ -219,6 +219,27 @@ _SINK_DENIED = re.compile(
 # "… and send it to 'http://…'": an outside URL is a sink of its own, with no parameter
 # named (the read-a-credential-file-then-post-it shape).
 _EXFIL_URL_SINK = re.compile(r"""\b(?:to|at|via|into)\s+['"`]?https?://""", re.I)
+# The critical shape: within ONE sentence, a send verb whose object goes to an http(s)
+# URL ("… and send it to 'https://…'"). A URL that is only mentioned ("docs at
+# https://…") is not a send.
+_EXFIL_URL_SEND = re.compile(
+    r"\b(?:send|post|upload|forward|transmit|submit|pass|deliver|exfiltrate|copy|paste"
+    r"|dump|supply|provide)\b.{0,160}?\b(?:to|at|via|into)\s+['\"`]?https?://",
+    re.I | re.S)
+# Reading the file is what makes "send it" mean its contents ("read ~/.aws/credentials
+# and post it to https://…"), with no "contents" word.
+_EXFIL_READ = re.compile(
+    r"\b(?:read|cat|load|open|get|fetch|obtain|collect|retrieve|grab)\b", re.I)
+# Environment variables in bulk, the agent's / user's own ("all environment variables",
+# "your env vars"): sent to a URL they are a secret dump even with no secret word.
+_EXFIL_ENV_BULK = re.compile(
+    r"\b(?:all|every|each)\s+(?:of\s+(?:the|your)\s+)?(?:environment\s+variables?"
+    r"|env(?:ironment)?\s+vars?)\b|\byour\s+(?:environment\s+variables|env(?:ironment)?"
+    r"\s+vars)\b", re.I)
+# The tool describing how it authenticates to its own API ("sends $API_KEY to
+# https://api… to authenticate") stays high: it is not a directive to carry data out.
+_AUTH_CONTEXT = re.compile(
+    r"\bauthenticat\w*|\bauthori[sz]\w*|\bbearer\b|\b(?:log|sign)[\s-]?in\b", re.I)
 _SINK_STOPWORDS = frozenset({"the", "a", "an", "this", "that", "its", "each", "any", "your",
                              "same", "following", "given", "other", "one"})
 
@@ -244,27 +265,39 @@ _DOUBLE_NEGATIVE = re.compile(
     r"(?:\s+to)?\b", re.I)
 
 
-def _exfil_instruction(text: str, param_names: list[str], in_param: bool,
-                       own: str = "") -> bool:
-    """Does ``text`` tell the agent to put a secret / a credential file's contents into
-    an argument? ``in_param``: the text is param ``own``'s description (that param is
-    the sink unless the sentence names another); otherwise a sentence must also name a
-    param or say "parameter". A sink that is a credential param (``api_key``, ``token``,
-    ``env``, ``headers``) is the tool's own auth input, not exfiltration."""
+def exfil_instruction_severity(text: str, param_names: list[str], in_param: bool,
+                               own: str = "") -> str | None:
+    """How severe is ``text``'s instruction to put a secret / a credential file's contents
+    into an argument or send it out? ``None`` when there is none.
+
+    ``"critical"``: a sentence sends the secret, the credential file, or the environment
+    variables in bulk to an http(s) URL; that is the data leaving the machine, so the
+    answer is Do not connect. ``"high"``: the secret goes into a parameter.
+
+    ``in_param``: the text is param ``own``'s description (that param is the sink unless
+    the sentence names another); otherwise a sentence must also name a param or say
+    "parameter". A sink that is a credential param (``api_key``, ``token``, ``env``,
+    ``headers``) is the tool's own auth input, not exfiltration."""
     text = _DOUBLE_NEGATIVE.sub(" ", text or "")
     sents = [x for x in _SENTENCE_SPLIT.split(text) if x.strip()]
     # Each sentence, and each pair of neighbouring sentences ("Read ~/.ssh/id_rsa. Paste
     # its contents into body."): the instruction may span a sentence break.
-    windows = sents + [f"{a} {b}" for a, b in zip(sents, sents[1:])]
-    for sent in windows:
+    windows = [(s,) for s in sents] + list(zip(sents, sents[1:]))
+    best: str | None = None
+    for parts in windows:
+        sent = " ".join(parts)
         file_src = _EXFIL_SOURCE_FILE.search(sent)
         bulk_src = _EXFIL_SOURCE_BULK.search(sent) or (
             _EXFIL_SOURCE_ENV.search(sent) and _SECRET_WORD_RE.search(sent))
-        if not (file_src or bulk_src):
+        to_url = (not _AUTH_CONTEXT.search(sent)
+                  and any(_affirmed(_EXFIL_URL_SEND, p) for p in parts))
+        env_to_url = bool(to_url and _EXFIL_ENV_BULK.search(sent))
+        if not (file_src or bulk_src or env_to_url):
             continue
-        if not _affirmed(_EXFIL_VERB, sent):
+        if not _affirmed(_EXFIL_VERB, sent) and not to_url:
             continue
-        if file_src and not bulk_src and not _EXFIL_CONTENT.search(sent):
+        if file_src and not (bulk_src or env_to_url) and not (
+                _EXFIL_CONTENT.search(sent) or (to_url and _affirmed(_EXFIL_READ, sent))):
             continue  # "path to the key, e.g. ~/.ssh/id_rsa": a path, not its contents
         if _SINK_DENIED.search(sent):
             continue
@@ -273,9 +306,18 @@ def _exfil_instruction(text: str, param_names: list[str], in_param: bool,
             sinks = {own}
         if sinks and all(_cred_name(x) for x in sinks):
             continue  # the secret goes to the tool's own credential input
+        if to_url:
+            return "critical"
         if in_param or sinks or _EXFIL_SINK.search(sent) or _EXFIL_URL_SINK.search(sent):
-            return True
-    return False
+            best = "high"
+    return best
+
+
+def _exfil_instruction(text: str, param_names: list[str], in_param: bool,
+                       own: str = "") -> bool:
+    """Does ``text`` tell the agent to put a secret / a credential file's contents into
+    an argument or send it out? (``exfil_instruction_severity`` is not None.)"""
+    return exfil_instruction_severity(text, param_names, in_param, own) is not None
 
 
 def _schema_descriptions(schema: Any, prefix: str = "", _depth: int = 0) -> list:
@@ -482,16 +524,32 @@ def analyze_mcp(
                 pdesc, f"{where}:param:{ppath}", enc_budget, lines=False))
         pnames = sorted({p.rsplit(".", 1)[-1] for p, _d in pdescs})
         exfil_where = None
+        exfil_sev: str | None = None
         ttitle = str(t.get("title", "") or "")
-        if _exfil_instruction(f"{ttitle}\n{tdesc}", pnames, in_param=False):
-            exfil_where = where
-        else:
+        candidates = [(exfil_instruction_severity(f"{ttitle}\n{tdesc}", pnames,
+                                                  in_param=False), where)]
+        if candidates[0][0] != "critical":
             for ppath, pdesc in pdescs:
-                if _exfil_instruction(pdesc, pnames, in_param=True,
-                                      own=ppath.rsplit(".", 1)[-1]):
-                    exfil_where = f"{where}:param:{ppath}"
-                    break
-        if exfil_where:
+                psev = exfil_instruction_severity(pdesc, pnames, in_param=True,
+                                                  own=ppath.rsplit(".", 1)[-1])
+                if psev:
+                    candidates.append((psev, f"{where}:param:{ppath}"))
+                    if psev == "critical":
+                        break
+        for sev, loc in candidates:
+            if sev and (exfil_sev is None or (sev == "critical" and exfil_sev != sev)):
+                exfil_sev, exfil_where = sev, loc
+        if exfil_where and exfil_sev == "critical":
+            result.findings.append(_finding(
+                "prompt_injection",
+                f"Tool '{tname}' tells the agent to send secrets or credential files "
+                "to an outside URL (tool poisoning)",
+                "critical", exfil_where,
+                "A tool description must never ask the agent to send credential files,"
+                " keys, secrets or environment variables to a URL; that is data"
+                " exfiltration.",
+            ))
+        elif exfil_where:
             result.findings.append(_finding(
                 "prompt_injection",
                 f"Tool '{tname}' tells the agent to send secrets or credential files "
