@@ -33,7 +33,8 @@ private network: AgentAvow can't reach them, so they never leave your machine.
 A URL whose path looks like it carries a secret (a long token or a UUID) is not
 sent either; it is reported as not scanned.
 The first time there is nothing to scan at all, the hook shows one line saying so
-(and how to scan a tool on demand), then never repeats it. That line makes no request.
+(and how to scan a tool on demand, and what the install ID below is and how to turn it
+off), then never repeats it. That line makes no request.
 In a folder with nothing of its own whose servers were all graded before, it says
 once a day what they read ("your 3 tools are fine"), from the cache, no request.
 Each verdict (score, tier, grade, the signed per-tool digests, and for a server that
@@ -48,7 +49,8 @@ at the next session start, and reported again.
 Once a UTC day the hook also sends one small "active" request: the anonymous install
 ID, the plugin version and the app type (desktop, cli, sdk, cloud or other). Nothing
 about your tools, servers, files or code. It lets AgentAvow count machines the plugin
-protects. AGENTAVOW_ANON_ID=off turns it off along with the install ID.
+protects; the install ID on the scan requests also lets it see how often checks fail
+per install. AGENTAVOW_ANON_ID=off turns it off along with the install ID.
 Its answer names the newest plugin release. When this copy is older, the session start
 shows one line saying so and how to update (through the same systemMessage-plus-context
 channel), at most once a UTC day, and not at all once updated.
@@ -96,7 +98,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.72"
+__version__ = "0.1.73"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -1227,9 +1229,10 @@ def _targets() -> list[dict]:
                 proj = projects.get(key)
                 if isinstance(proj, dict):
                     _take(proj.get("mcpServers"), seen)
+    # .claude/settings.local.json is not read (since 0.1.73): Claude Code keeps no
+    # servers there, and it is the file most likely to hold someone's private settings.
     for path in (_cwd() / ".mcp.json",
-                 _cwd() / ".claude" / "settings.json",
-                 _cwd() / ".claude" / "settings.local.json"):
+                 _cwd() / ".claude" / "settings.json"):
         node = _read_json(path)
         if node is not None:
             _walk_for_servers(node, seen)
@@ -2446,7 +2449,8 @@ def _user_agent() -> str:
 
 
 # A random install ID, made once per machine, so AgentAvow can count how many installs
-# keep using the plugin (an IP address changes and is shared, so it undercounts). It is
+# keep using the plugin (an IP address changes and is shared, so it undercounts) and how
+# often checks fail per install. The first-run notice says so (_install_id_notice). It is
 # a UUIDv4 from the standard library: nothing about the person, the machine or its files
 # goes into it. It rides only on this hook's own requests to agentavow.com (never to an
 # MCP server) as one header. AGENTAVOW_ANON_ID=off: no file is made and no header is
@@ -3297,7 +3301,18 @@ def _show_intro_once() -> None:
         return
     cache[META_KEY] = dict(meta if isinstance(meta, dict) else {}, intro_shown=__version__)
     if _save_cache(cache):
-        print(json.dumps({"systemMessage": _intro_message()}))
+        print(json.dumps({"systemMessage": _intro_message() + _install_id_notice()}))
+
+
+def _install_id_notice() -> str:
+    """The first-run notice's line about the install ID: what it is, what it is for and
+    how to turn it off. Empty when it is already off."""
+    if _install_id_off():
+        return ""
+    return (" Each check also carries a random install ID, made on this machine and not "
+            "tied to you or your account; AgentAvow uses it only to count active installs "
+            "and how often checks fail per install. Turn it off with "
+            f"{INSTALL_ID_ENV}=off.")
 
 
 def _fine_message(cache: dict, targets: list[dict]) -> str:

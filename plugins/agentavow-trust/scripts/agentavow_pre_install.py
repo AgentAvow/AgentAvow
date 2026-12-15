@@ -67,7 +67,6 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import functools
-import importlib.util
 import json
 import os
 import pathlib
@@ -77,7 +76,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.72"
+__version__ = "0.1.73"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -97,12 +96,15 @@ STATS_KEY = "install_checks"  # counter in the cache's meta entry, read at sessi
 
 def _precheck():
     """The session-start hook's module (same directory), loaded by path so this works
-    both as a plugin (scripts/) and as the manual copy (~/.claude/hooks/)."""
-    spec = importlib.util.spec_from_file_location(
-        "agentavow_precheck", _HERE / "agentavow_precheck.py")
-    mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(mod)
+    both as a plugin (scripts/) and as the manual copy (~/.claude/hooks/). A plain
+    import of the sibling file, fresh on each call as before."""
+    here = str(_HERE)
+    if here in sys.path:
+        sys.path.remove(here)
+    sys.path.insert(0, here)  # this folder first: the copy beside this file is used
+    sys.modules.pop("agentavow_precheck", None)
+    import agentavow_precheck as mod
+
     mod.TIMEOUT = TIMEOUT
     return mod
 

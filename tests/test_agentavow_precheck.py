@@ -683,7 +683,7 @@ def test_codex_manifest_loads_the_same_plugin():
         assert ui[key].startswith("./") and icon.is_file()
         assert icon.stat().st_size <= 50 * 1024
     assert codex["repository"].startswith("https://github.com/")
-    assert (PLUGIN_DIR / "SECURITY.md").is_file() and (PLUGIN_DIR / "LICENSE").is_file()
+    assert (PLUGIN_DIR / "SECURITY.md").is_file() and (PLUGIN_DIR / "LICENSE.md").is_file()
 
 
 def test_verdict_records_what_the_scan_could_not_read():

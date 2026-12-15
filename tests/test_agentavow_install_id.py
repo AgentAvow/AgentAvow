@@ -269,6 +269,47 @@ def test_gate_leaves_no_install_id_behind(tmp_path, monkeypatch):
     assert not (tmp_path / "install_id").exists()
 
 
+# --- disclosure (0.1.73): the first-run notice and the README say what it is ----------
+
+def _first_run(tmp_path, monkeypatch, capsys, anon: str | None) -> str:
+    mod = _load("agentavow_precheck")
+    monkeypatch.setattr(mod, "CACHE", tmp_path / "scanned.json")
+    monkeypatch.setattr(mod, "_start_active", lambda: None)
+    if anon is None:
+        monkeypatch.delenv("AGENTAVOW_ANON_ID", raising=False)
+    else:
+        monkeypatch.setenv("AGENTAVOW_ANON_ID", anon)
+    monkeypatch.setattr(mod, "_targets", lambda: [])
+    monkeypatch.setattr(mod, "_dependency_targets", lambda: [])
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    capsys.readouterr()
+    mod.main()
+    return json.loads(capsys.readouterr().out)["systemMessage"]
+
+
+def test_first_run_notice_discloses_the_install_id_and_its_opt_out(tmp_path, monkeypatch, capsys):
+    msg = _first_run(tmp_path, monkeypatch, capsys, None)
+    assert "nothing to grade here yet" in msg
+    assert "random install ID" in msg and "not tied to you" in msg
+    assert "count active installs" in msg and "checks fail per install" in msg
+    assert "AGENTAVOW_ANON_ID=off" in msg
+
+
+def test_first_run_notice_skips_the_install_id_line_when_it_is_off(tmp_path, monkeypatch, capsys):
+    msg = _first_run(tmp_path, monkeypatch, capsys, "off")
+    assert "nothing to grade here yet" in msg and "install ID" not in msg
+
+
+def test_readme_privacy_section_discloses_the_install_id():
+    readme = (SCRIPTS.parent / "README.md").read_text()
+    privacy = readme.split("## Privacy and support", 1)[1].split("\n## ", 1)[0]
+    assert "Install ID" in privacy and "not tied to you" in privacy
+    assert "count" in privacy and "active installs" in privacy
+    assert "checks fail per install" in privacy and "AGENTAVOW_ANON_ID=off" in privacy
+    leaves = readme.split("## What the hook reads and what leaves your machine", 1)[1]
+    assert "checks fail per install" in leaves and "AGENTAVOW_ANON_ID=off" in leaves
+
+
 def test_tamper_guard_message_is_unchanged():
     """The own-folder guard still covers the folder; its message does not mention the ID."""
     text = (SCRIPTS / "agentavow_pre_install.py").read_text()
