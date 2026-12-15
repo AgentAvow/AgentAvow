@@ -12,8 +12,9 @@ source = src
 branch = True
 
 [report]
-# Measured 2026-12-15 on main (0164a3e8+): 63.97% (92,324 statements, 32,100 branches).
-fail_under = 63.9
+# Measured 2026-12-15 on main: 63.97% locally, 63.91% in CI (CI skips a few more tests).
+# Floor = CI's level less 0.1 for that skip variance.
+fail_under = 63.8
 precision = 2
 exclude_lines =
     # The standard opt-out marker, for lines a test cannot reach by design.
