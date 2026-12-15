@@ -77,7 +77,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.71"
+__version__ = "0.1.72"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -4247,6 +4247,236 @@ def codex_deny_reason(body: str, targets: list[dict], pkg_lines: list[str],
             "it another way from here.")
 
 
+# --- An exposed Vite dev server of an exploited version (#687 part C) ---------------
+# Before Claude starts a Vite dev / preview server reachable from the network (`vite
+# --host`, a dev script that passes it, or `server.host` in vite.config), the installed
+# vite's stored grade is read (the package-grade request this hook already makes;
+# nothing new leaves the machine) and a one-line warning is shown when it carries an
+# advisory CISA lists as exploited. Warn-only and fail-open: it never asks or denies.
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+_DEV_SCRIPTS = frozenset({"dev", "start", "serve", "preview"})
+_VITE_NO_SERVER = frozenset({"build", "optimize"})  # vite subcommands that start no server
+_VITE_CONFIGS = ("vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts",
+                 "vite.config.cjs", "vite.config.cts")
+_VITE_WRAPPERS = frozenset({"sudo", "env", "cross-env", "cross-env-shell", "nohup", "time",
+                       "dotenv", "nice", "exec"})
+# Runner options that take a value (`pnpm --filter web dev`, `npm --prefix web run dev`).
+_RUNNER_OPTS = frozenset({"--filter", "-F", "-C", "--dir", "--prefix", "--cwd",
+                          "--workspace", "-w"})
+VITE_FETCH_TIMEOUT = 4.0  # seconds for the one stored-grade read; no adoption lookup
+
+
+def _words(seg: str) -> list[str]:
+    try:
+        return shlex.split(seg)
+    except ValueError:
+        return seg.split()
+
+
+def _host_flag(words: list[str]) -> bool | None:
+    """True: --host beyond loopback; False: --host loopback; None: no --host flag."""
+    for k, w in enumerate(words):
+        if w == "--host":
+            nxt = words[k + 1] if k + 1 < len(words) else ""
+            return not nxt or nxt.startswith("-") or nxt.lower() not in _LOOPBACK
+        if w.startswith("--host="):
+            return w.split("=", 1)[1].lower() not in _LOOPBACK
+    return None
+
+
+def _vite_argv(words: list[str]) -> list[str] | None:
+    """The words after ``vite`` when this segment's command runs vite (directly or via
+    npx / pnpm exec|dlx / yarn / bunx, ``vite@5`` included), else None."""
+    k = 0
+    while k < len(words):
+        w = words[k]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or (k and w.startswith("-")
+                                                       and words[k - 1] in _VITE_WRAPPERS):
+            k += 1  # FOO=bar env assignments, a wrapper's own flags
+        elif w.rsplit("/", 1)[-1] in _VITE_WRAPPERS:
+            k += 1  # sudo, env, cross-env, nohup … then the real command
+        else:
+            break
+    if k < len(words) and words[k] in ("npx", "bunx", "yarn", "pnpm"):
+        k += 1
+        if k < len(words) and words[k - 1] == "pnpm" and words[k] in ("exec", "dlx"):
+            k += 1
+        while k < len(words) and words[k].startswith("-"):
+            k += 1  # npx -y
+    if k >= len(words):
+        return None
+    head = words[k].rsplit("/", 1)[-1]
+    if head == "vite" or head.startswith("vite@"):
+        return words[k + 1:]
+    return None
+
+
+def _vite_serves_exposed(argv: list[str], project: pathlib.Path) -> bool:
+    if argv and argv[0] in _VITE_NO_SERVER:
+        return False  # vite build / optimize: no server
+    flag = _host_flag(argv)
+    if flag is not None:
+        return flag
+    preview = bool(argv) and argv[0] == "preview"
+    return _config_exposes(project, ("preview", "server") if preview else ("server",))
+
+
+def _block(text: str, key: str) -> str | None:
+    """The body of the first ``key: { … }`` object in ``text``, braces balanced."""
+    m = re.search(r"\b" + key + r"\s*:\s*\{", text)
+    if not m:
+        return None
+    depth, start = 0, m.end() - 1
+    for k in range(start, min(len(text), start + 50_000)):
+        c = text[k]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:k]
+    return None
+
+
+def _top_level_host(body: str) -> str | None:
+    """The ``host`` value at the block's own level ('true' or the string), else None."""
+    depth = 0
+    for m in re.finditer(r"[{}]|\bhost\s*:\s*(true|false|(['\"`])([^'\"`]*)\2)", body):
+        tok = m.group(0)
+        if tok == "{":
+            depth += 1
+        elif tok == "}":
+            depth -= 1
+        elif depth == 0:
+            return m.group(3) if m.group(2) else m.group(1)
+    return None
+
+
+def _config_exposes(project: pathlib.Path, keys: tuple[str, ...] = ("server",)) -> bool:
+    for name in _VITE_CONFIGS:
+        try:
+            text = (project / name).read_text(encoding="utf-8", errors="replace")[:200_000]
+        except OSError:
+            continue
+        for key in keys:  # `vite preview` reads preview.host, then server.host
+            body = _block(text, key)
+            host = _top_level_host(body) if body is not None else None
+            if host is not None:
+                return host == "true" or (host != "false" and host.lower() not in _LOOPBACK)
+        return False
+    return False
+
+
+def _package_scripts(project: pathlib.Path) -> dict:
+    try:
+        data = json.loads((project / "package.json").read_text(encoding="utf-8"))
+        scripts = data.get("scripts") if isinstance(data, dict) else None
+        return scripts if isinstance(scripts, dict) else {}
+    except Exception:
+        return {}
+
+
+def _exposed_vite(command: str, cwd: object) -> pathlib.Path | None:
+    """The project folder of a step in ``command`` that starts a Vite server reachable
+    beyond loopback, else None. Follows ``cd`` between steps."""
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    here = pathlib.Path(os.path.expanduser(cwd))
+    for seg in re.split(r"&&|\|\||;|\||\n", command or ""):
+        words = _words(seg)
+        if not words:
+            continue
+        if words[0] == "cd":
+            if len(words) > 1:
+                here = here / os.path.expanduser(words[1])
+            continue
+        argv = _vite_argv(words)
+        if argv is not None:
+            if _vite_serves_exposed(argv, here):
+                return here
+            continue
+        if words[0] in ("npm", "pnpm", "yarn", "bun"):
+            rest, where, k = [], here, 1
+            while k < len(words):
+                w = words[k]
+                if w in _RUNNER_OPTS and k + 1 < len(words) and not rest:
+                    where = _workspace_dir(here, words[k + 1]) or where
+                    k += 2
+                    continue
+                if w.startswith("-") and not rest:
+                    k += 1
+                    continue
+                if w != "run" or rest:
+                    rest.append(w)
+                k += 1
+            script = rest[0] if rest else ""
+            if script not in _DEV_SCRIPTS:
+                continue
+            here_for_script = where
+            extra = rest[1:]
+            if extra[:1] == ["--"]:
+                extra = extra[1:]
+            body = str(_package_scripts(here_for_script).get(script) or "")
+            for part in re.split(r"&&|\|\||;", body):
+                inner = _vite_argv(_words(part))
+                if inner is not None and _vite_serves_exposed(inner + extra, here_for_script):
+                    return here_for_script
+    return None
+
+
+def _workspace_dir(here: pathlib.Path, name: str) -> pathlib.Path | None:
+    """A workspace member named by a runner's --filter / --prefix / -C: that path, or a
+    folder of that name (scope dropped) here or under apps/ or packages/, with a
+    package.json."""
+    name = name.strip("'\"")
+    short = name.rsplit("/", 1)[-1]
+    for cand in (here / name, here / short, here / "apps" / short, here / "packages" / short):
+        try:
+            if (cand / "package.json").is_file():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def _installed_vite(project: pathlib.Path) -> str | None:
+    try:
+        data = json.loads((project / "node_modules" / "vite" / "package.json")
+                          .read_text(encoding="utf-8"))
+        ver = data.get("version") if isinstance(data, dict) else None
+        return ver if isinstance(ver, str) and re.match(r"^\d+\.\d+\.\d+", ver) else None
+    except Exception:
+        return None
+
+
+def _vite_host_lines(command: str, cwd: object, pc) -> list[str]:
+    """The warning line for an exposed dev server of an exploited vite, else []."""
+    try:
+        if not _install_checks_enabled():
+            return []
+        project = _exposed_vite(command, cwd)
+        ver = _installed_vite(project) if project is not None else None
+        if not ver:
+            return []
+        saved = getattr(pc, "TIMEOUT", None)
+        try:
+            pc.TIMEOUT = VITE_FETCH_TIMEOUT
+            # A deadline inside the adoption floor: the adoption lookup is skipped.
+            with _budget_ends(pc, time.monotonic() + VITE_FETCH_TIMEOUT):
+                r = pc._scan(pc._dep("npm", "vite", ver), stored=True)
+        finally:
+            if saved is not None:
+                pc.TIMEOUT = saved
+        kev = [k for k in (r or {}).get("kev") or [] if k]
+    except Exception:
+        return []
+    if not kev:
+        return []
+    return [f"⚠️ This starts Vite's dev server open to the network on vite@{ver}, which has "
+            f"{kev[0]}: CISA lists it as actively exploited, and attackers are using it "
+            "now. Upgrade vite first, or run the dev server on localhost only."]
+
+
 def main() -> None:
     try:
         payload = json.load(sys.stdin)
@@ -4292,8 +4522,9 @@ def main() -> None:
     if payload.get("tool_name") == "Bash" and isinstance(payload.get("tool_input"), dict):
         command = (_command_text(payload["tool_input"]) if codex
                    else str(payload["tool_input"].get("command") or ""))
-    if not targets and not unread_add and not (command and _install_checks_enabled()
-                                               and _package_installs(command, pc)):
+    vite_lines = _vite_host_lines(command, payload.get("cwd"), pc) if command else []
+    if not targets and not unread_add and not vite_lines and not (
+            command and _install_checks_enabled() and _package_installs(command, pc)):
         return
 
     cache = pc._load_cache()
@@ -4340,12 +4571,14 @@ def main() -> None:
                     sum(1 for ln in pkg_lines if not ln.startswith(("ℹ️", "❔"))), now)
         if checked:
             pc._save_cache(cache)
-    if not lines and not pkg_lines:
+    if not lines and not pkg_lines and not vite_lines:
         return  # Safe packages and nothing else: silent by design
-    lines += pkg_lines
+    only_vite = bool(vite_lines) and not lines and not pkg_lines
+    lines += pkg_lines + vite_lines
     pc._save_cache(cache)
 
-    head = ("AgentAvow checked this before it is added:" if not pkg_lines else
+    head = ("AgentAvow checked this before it runs:" if only_vite else
+            "AgentAvow checked this before it is added:" if not pkg_lines else
             "AgentAvow checked this before it is installed:")
     body = head + "\n" + "\n".join(lines)
     try:
