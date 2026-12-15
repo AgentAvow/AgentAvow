@@ -752,6 +752,10 @@ async def _claim_installation_repos(
         )
     )).all():
         held.setdefault(f"{owner}/{repo}".lower(), set()).add((surface, status))
+    # Repos whose claim the owner removed: never claimed again by themselves.
+    from src.api.account_claims_router import opted_out
+
+    removed = await opted_out(db, entity_id)
 
     # lower-cased full name -> (GitHub's spelling, private, installation id, new claim ok)
     reachable: dict[str, tuple[str, bool, str, bool]] = {}
@@ -775,10 +779,11 @@ async def _claim_installation_repos(
             continue
         if ("github", "pending") in mine:
             bucket = out.reverified
-        elif not mine and may_create:
+        elif not mine and may_create and key not in removed:
             bucket = out.claimed
         else:
-            # Only a skill claim on these coordinates, or past the cap.
+            # Only a skill claim on these coordinates, past the cap, or a repo whose
+            # claim the owner removed.
             continue
         # From here on the claim uses GitHub's spelling, which is the name its scan
         # result is stored under and the one My Tools matches it by.
@@ -870,6 +875,11 @@ async def claim_repo(
 
     full_name = str(hit["full_name"])
     owner, repo = full_name.split("/", 1)
+    # Claimed by hand: a removal the owner made before no longer holds, so the App's
+    # automatic claiming covers this repo again.
+    from src.api.account_claims_router import clear_optout
+
+    await clear_optout(db, entity.id, full_name)
     claim_id = await _ensure_verified_claim(db, entity.id, owner, repo, full_name,
                                             is_private=is_private, from_github=True)
     # Commit NOW so the repo_claims row lock releases immediately. Otherwise the

@@ -770,6 +770,50 @@ async def test_connect_claims_every_covered_repo_and_lists_only_public_ones(
 
 
 @pytest.mark.asyncio
+async def test_a_removed_claim_stays_removed_until_claimed_by_hand(client, db, env,
+                                                                   monkeypatch):
+    import src.github_auth as ga
+    import src.scanner.scan as scan_mod
+    from src.jobs.app_scan import scan_installation
+
+    me = await _person(db)
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(return_value=[
+        {"full_name": "acme/secret-sauce", "private": True}]))
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", AsyncMock(return_value=None))
+    monkeypatch.setattr(gh, "_auto_list_bg", AsyncMock(return_value=None))
+    r = await _connect(client, me)
+    assert r.status_code == 201 and r.json()["claimed"] == ["acme/secret-sauce"], r.text
+
+    async def _mine():
+        return (await db.execute(select(RepoClaim).where(
+            RepoClaim.entity_id == me.id))).scalars().all()
+
+    (claim,) = await _mine()
+    r = await client.delete(f"/api/v1/account/claims/{claim.id}", headers=_auth(me))
+    assert r.status_code == 204, r.text
+    assert await _mine() == []
+
+    # Neither a reconnect nor the daily pass claims it again.
+    r = await _connect(client, me)
+    assert r.status_code == 201 and r.json()["claimed"] == [], r.text
+    monkeypatch.setattr(ga, "mint_installation_token", AsyncMock(return_value="inst-tok"))
+    monkeypatch.setattr(scan_mod, "scan_repo", AsyncMock(side_effect=AssertionError("no scan")))
+    (inst,) = await _rows(db, me)
+    summary = await scan_installation(db, inst)
+    assert summary["claimed"] == [] and summary["scanned"] == 0
+    assert await _mine() == []
+
+    # Claiming it by hand works, and clears the marker.
+    r = await client.post(f"{BASE}/claim-repo", headers=_auth(me),
+                          json={"owner": "acme", "repo": "secret-sauce"})
+    assert r.status_code == 201, r.text
+    (claim,) = await _mine()
+    assert claim.status == "verified" and claim.proof_method == "app"
+    from src.api.account_claims_router import opted_out
+    assert await opted_out(db, me.id) == set()
+
+
+@pytest.mark.asyncio
 async def test_connect_claims_at_most_the_cap_per_installation(client, db, env, monkeypatch):
     from src.jobs.app_scan import _MAX_REPOS_PER_INSTALL
 

@@ -94,7 +94,12 @@ async def scan_installation(db, installation) -> dict:
     from sqlalchemy import func as safunc
     from sqlalchemy import select
 
+    from src.api.account_claims_router import opted_out
     from src.models import RepoClaim
+
+    # Repos whose claim the owner removed: not claimed (or scanned) again until the
+    # owner claims them by hand.
+    removed = await opted_out(db, entity_id)
 
     for r in repos[:_MAX_REPOS_PER_INSTALL]:
         full_name = (r or {}).get("full_name")
@@ -114,6 +119,8 @@ async def scan_installation(db, installation) -> dict:
             ).limit(1)
         )).first()
         if claimed is None:
+            if full_name.lower() in removed:
+                continue
             try:
                 # A savepoint per claim: one that fails rolls back alone.
                 async with db.begin_nested():

@@ -280,6 +280,43 @@ async def _ensure_watch(
         logger.debug("auto-watch on claim failed for %s %s/%s", surface, owner, repo, exc_info=True)
 
 
+async def record_optout(db: AsyncSession, entity_id, full_name: str) -> None:
+    """Remember that the owner removed their claim on GitHub repo ``full_name``, so
+    the App's automatic claiming (connect, daily re-scan) leaves it alone."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from src.models import RepoClaimOptOut
+
+    await db.execute(
+        pg_insert(RepoClaimOptOut)
+        .values(id=uuid.uuid4(), entity_id=entity_id, full_name_lc=full_name.lower())
+        .on_conflict_do_nothing(constraint="uq_repo_claim_optout")
+    )
+
+
+async def clear_optout(db: AsyncSession, entity_id, full_name: str) -> None:
+    """The owner claimed GitHub repo ``full_name`` again by hand: automatic claiming
+    may cover it again."""
+    from sqlalchemy import delete as sa_delete
+
+    from src.models import RepoClaimOptOut
+
+    await db.execute(sa_delete(RepoClaimOptOut).where(
+        RepoClaimOptOut.entity_id == entity_id,
+        RepoClaimOptOut.full_name_lc == full_name.lower(),
+    ))
+
+
+async def opted_out(db: AsyncSession, entity_id) -> set[str]:
+    """Lower-cased owner/repo names whose claim ``entity_id`` removed (see
+    ``record_optout``): the App's automatic claiming skips them."""
+    from src.models import RepoClaimOptOut
+
+    return set((await db.execute(
+        select(RepoClaimOptOut.full_name_lc).where(RepoClaimOptOut.entity_id == entity_id)
+    )).scalars().all())
+
+
 async def _audit_listing(
     db: AsyncSession, action: str, entity_id, resource_type: str, resource_id,
     surface: str, full_name: str, reason: str,
@@ -776,6 +813,8 @@ async def create_claim(
         # Make a claimed GitHub repo discoverable (skills aren't in the catalog yet).
         if surface == "github":
             background.add_task(_scan_into_catalog, owner, repo)
+            # Claimed by hand: a removal the owner made before no longer holds.
+            await clear_optout(db, entity.id, full_name)
         verified = bool(token) and await _token_can_write_repo(owner, repo, token)
         proof_method = "token" if verified else None
     # --- npm / PyPI: try to auto-grant by linking to a repo you own. ---
@@ -1062,6 +1101,10 @@ async def delete_claim(
             ))
         await db.execute(sa_delete(PrivateScanResult).where(
             *_private_result_where(entity.id, claim.owner, claim.repo)))
+    if surface == "github":
+        # The removal sticks: the GitHub App's automatic claiming (connect, daily
+        # re-scan) won't claim this repo again until the owner claims it by hand.
+        await record_optout(db, entity.id, claim.full_name)
     await db.delete(claim)
     await db.flush()
 

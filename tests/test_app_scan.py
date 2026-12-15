@@ -310,6 +310,37 @@ async def test_scan_installation_claims_covered_repos_and_never_publishes_privat
     assert again["claimed"] == [] and again["to_list"] == []
 
 
+@pytest.mark.asyncio
+async def test_a_removed_claim_is_not_reclaimed_until_claimed_by_hand(
+        db: AsyncSession, monkeypatch):
+    """Remove → the daily pass leaves the repo alone; claim it by hand → the daily
+    pass covers it again."""
+    from src.api.account_claims_router import clear_optout, opted_out, record_optout
+    from src.jobs.app_scan import scan_installation
+
+    ent = await _make_entity(db)
+    inst = GitHubAppInstallation(id=uuid.uuid4(), entity_id=ent.id, installation_id="99004",
+                                 account_login="me", account_type="User")
+    db.add(inst)
+    await db.flush()
+    _patch_gh(monkeypatch, repos=[{"full_name": "me/Removed", "private": True}],
+              scan_result=_fake_scan_result(trust_score=88))
+
+    # The owner removed it (DELETE /claims records this; any case matches).
+    await record_optout(db, ent.id, "me/removed")
+    await record_optout(db, ent.id, "me/removed")  # idempotent
+    assert await opted_out(db, ent.id) == {"me/removed"}
+    summary = await scan_installation(db, inst)
+    assert summary["claimed"] == [] and summary["scanned"] == 0
+    assert (await db.execute(select(func.count()).select_from(RepoClaim).where(
+        RepoClaim.entity_id == ent.id))).scalar_one() == 0
+
+    # Claimed again by hand (/claim-repo clears the marker): covered again.
+    await clear_optout(db, ent.id, "me/removed")
+    summary = await scan_installation(db, inst)
+    assert summary["claimed"] == ["me/Removed"] and summary["scanned"] == 1
+
+
 # ── answer / Certified alerts (same rules as the watch re-scan loop) ──────────
 
 

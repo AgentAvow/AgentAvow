@@ -2835,6 +2835,30 @@ class RepoClaim(Base):
     )
 
 
+class RepoClaimOptOut(Base):
+    """A GitHub repo whose claim its owner removed: connecting the GitHub App and the
+    daily App re-scan don't claim it again by themselves (they claim every repo an
+    installation covers otherwise). Cleared when the owner claims it again by hand
+    (/claim-repo, or POST /claims). ``full_name_lc`` is the lower-cased owner/repo,
+    since GitHub names are case-insensitive."""
+
+    __tablename__ = "repo_claim_optouts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    entity_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("entities.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    full_name_lc = Column(String(512), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("entity_id", "full_name_lc", name="uq_repo_claim_optout"),
+    )
+
+
 class GitHubAppInstallation(Base):
     """An owner's installation of the AgentAvow GitHub App, granting scoped
     read-only access to their (public or PRIVATE) repos for scheduled re-scans.
