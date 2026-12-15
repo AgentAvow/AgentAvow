@@ -770,7 +770,7 @@ async def refresh_stored_package_answer(surface: str, name: str) -> bool:
         applied = await _page_applied(data, (surface, name))
         d = _decide(applied)
         score, grade = _stored_score_and_grade(data, applied, data.get("grade"))
-        from sqlalchemy import update
+        from sqlalchemy import func, update
 
         from src.api.scan_catalog_router import _refill_sessionmaker, mark_community_rows_stale
         from src.models import CommunityScan
@@ -784,6 +784,8 @@ async def refresh_stored_package_answer(surface: str, name: str) -> bool:
                        | CommunityScan.decision.is_distinct_from(d.decision)
                        | CommunityScan.decision_reason.is_distinct_from(d.reason))
                 .values(trust_score=score, decision=d.decision, decision_reason=d.reason,
+                        # the answer changed (the WHERE says so): the sitemap's <lastmod>
+                        answer_changed_at=func.now(),
                         **({"grade": grade} if grade else {})))
             await db.commit()
         if res.rowcount:
@@ -1374,13 +1376,16 @@ def page_snapshot(data: dict) -> dict | None:
                     item[k] = item[k][:300]
             items.append(item)
         meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        # A package scan records "is an MCP server" on its artifact scan, not metadata.
+        art = data.get("artifact_scan") or data.get("surface_detail")
+        art = art if isinstance(art, dict) else {}
         files = meta.get("files_scanned")
         snap: dict = {
             "tool_description": str(data.get("tool_description") or "")[:300],
             "items": items,
             "files_scanned": files if isinstance(files, int) and not isinstance(files, bool)
             else None,
-            "is_mcp_server": bool(meta.get("is_mcp_server")),
+            "is_mcp_server": bool(meta.get("is_mcp_server") or art.get("is_mcp_server")),
             # The scanned release, so a version added to the known-malicious list later
             # is matched against the stored row (Browse, the tool page).
             "package_version": str(data["package_version"])[:100]
@@ -1416,10 +1421,12 @@ async def _capture_community_scan(
     launch corpus. Upsert one row per (surface, owner, repo) — latest scan wins,
     scan_count++. `surface` defaults to github so existing repo callers are
     unchanged; npm/pypi/mcp/openclaw claims publish under their real surface."""
+    from sqlalchemy import and_, case, or_
     from sqlalchemy import func as safunc
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     from src.models import CommunityScan
+    from src.tool_sitemap_selection import tool_kind_of_scan
 
     findings = data.get("findings") or {}
     meta = data.get("metadata") or {}
@@ -1484,16 +1491,56 @@ async def _capture_community_scan(
         decision=_dec,
         decision_reason=_dec_reason,
         page_snapshot=page_snapshot(data),
+        # What kind of agent tool it is, for the tool sitemap's ranking (t52).
+        tool_kind=tool_kind_of_scan(surface, repo, data),
         scan_count=1,
     )
-    stmt = pg_insert(CommunityScan).values(**values).on_conflict_do_update(
+    # IndexNow (src/indexnow.py): the row's answer before this write, so only a new
+    # row or a changed answer, reason or score is pinged. Read only while it is on.
+    from src import indexnow
+
+    _ix_on = indexnow.is_active()
+    _ix_before: tuple | None = None
+    if _ix_on:
+        try:
+            _ix_before = (await db.execute(
+                select(CommunityScan.trust_score, CommunityScan.decision,
+                       CommunityScan.decision_reason).where(
+                    CommunityScan.surface == surface,
+                    CommunityScan.owner == owner,
+                    CommunityScan.repo == repo,
+                ).limit(1)
+            )).first()
+        except Exception:  # noqa: BLE001 — unknown before: don't ping
+            logger.warning("indexnow: prior answer lookup failed for %s", _full,
+                           exc_info=True)
+            _ix_on = False
+    ins = pg_insert(CommunityScan).values(**values, answer_changed_at=safunc.now())
+    # The tool sitemap's <lastmod>: moves only when the answer, its reason or the score
+    # changes. A row from before t51 with the same answer keeps its previous scan time.
+    # A capture with no score (a failed scan) is never an answer change.
+    # (In ON CONFLICT ... SET, a CommunityScan column is the stored row's old value.)
+    _answer_changed = and_(
+        ins.excluded.trust_score.is_not(None),
+        or_(
+            CommunityScan.trust_score.is_distinct_from(ins.excluded.trust_score),
+            CommunityScan.decision.is_distinct_from(ins.excluded.decision),
+            CommunityScan.decision_reason.is_distinct_from(ins.excluded.decision_reason),
+        ),
+    )
+    stmt = ins.on_conflict_do_update(
         constraint="uq_community_scan_target",
         set_=dict(
+            answer_changed_at=case(
+                (_answer_changed, safunc.now()),
+                else_=safunc.coalesce(CommunityScan.answer_changed_at,
+                                      CommunityScan.last_scanned_at)),
             trust_score=values["trust_score"],
             grade=values["grade"],
             decision=values["decision"],
             decision_reason=values["decision_reason"],
             page_snapshot=values["page_snapshot"],
+            tool_kind=values["tool_kind"],
             critical=values["critical"],
             high=values["high"],
             findings_count=values["findings_count"],
@@ -1511,6 +1558,11 @@ async def _capture_community_scan(
     # This worker's Browse / flagged-stat pick the row up from a background refill
     # (about a second); the next visitor is served the cached figures meanwhile.
     mark_community_rows_stale()
+
+    if _ix_on:
+        indexnow.notify_page_changed(
+            surface, owner, repo, tuple(_ix_before) if _ix_before is not None else None,
+            (values["trust_score"], values["decision"], values["decision_reason"]))
 
     # Append a score-history point (Redis list, capped) so the timeline grows
     # over time — each fresh scan / daily re-scan adds a datapoint.

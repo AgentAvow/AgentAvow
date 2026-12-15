@@ -1478,12 +1478,83 @@ class AdSpend(Base):
     )
 
 
+class GscRun(Base):
+    """One Search Console report run (src/gsc_report.py): when it ran, whether it
+    inspected a sample, counts per sitemap, and the 28-day top queries and pages.
+    ``status`` is running | ok | partial | failed: partial = inspection stopped before
+    every chosen URL was tried (quota, repeated failures), with the reason in ``error``;
+    a partial run never counts as the week's run or feeds the indexed ratio."""
+
+    __tablename__ = "gsc_runs"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    started_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    status = Column(String(16), nullable=False, default="running", server_default="running")
+    trigger = Column(String(16), nullable=False, default="scheduled",
+                     server_default="scheduled")  # scheduled | manual
+    property = Column(String(200), nullable=False)
+    sampled = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    # Per sitemap ("tools", "pages"): {"listed": n, "inspected": n, "indexed": n,
+    # "errors": n}.
+    counts = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    # Search Analytics, last 28 days: [{key, clicks, impressions, ctr, position}].
+    top_queries = Column(JSONB, nullable=True)
+    top_pages = Column(JSONB, nullable=True)
+    error = Column(String(300), nullable=True)
+
+    __table_args__ = (Index("ix_gsc_runs_started", "started_at"),)
+
+
+class GscUrlResult(Base):
+    """What URL Inspection said about one sitemap URL in one run. ``verdict`` PASS
+    means the URL is on Google; ``error`` holds a short reason when the call failed."""
+
+    __tablename__ = "gsc_url_results"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id = Column(UUID(as_uuid=True), ForeignKey("gsc_runs.id", ondelete="CASCADE"),
+                    nullable=False)
+    url = Column(String(2048), nullable=False)
+    sitemap = Column(String(16), nullable=False)  # tools | pages
+    verdict = Column(String(32), nullable=True)
+    coverage_state = Column(String(200), nullable=True)
+    indexing_state = Column(String(64), nullable=True)
+    robots_txt_state = Column(String(64), nullable=True)
+    page_fetch_state = Column(String(64), nullable=True)
+    last_crawl_time = Column(DateTime(timezone=True), nullable=True)
+    error = Column(String(200), nullable=True)
+
+    __table_args__ = (Index("ix_gsc_url_results_run", "run_id", "sitemap"),)
+
+
+class ToolSitemapStep(Base):
+    """One step up of the tool sitemap's size (src/tool_sitemap_growth.py). The newest
+    row's ``size`` is the stored size; the size in use is the larger of it and
+    ``settings.tool_pages_sitemap_size``. ``run_ids`` / ``ratios`` are the two Search
+    Console runs (newest first) whose indexed share allowed the step."""
+
+    __tablename__ = "tool_sitemap_steps"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    stepped_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    previous_size = Column(Integer, nullable=False)
+    size = Column(Integer, nullable=False)
+    run_ids = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
+    ratios = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
+
+    __table_args__ = (Index("ix_tool_sitemap_steps_at", "stepped_at"),)
+
+
 class AdPlatformConnection(Base):
-    """An ad platform API connection made from the admin dashboard (today only
-    ``reddit``): the app id and secret the admin pasted, the refresh token from the
-    OAuth consent and the chosen ad account. Every credential column holds Fernet
-    ciphertext (src/encryption.py, WEBHOOK_ENCRYPTION_KEY), never plaintext, and none
-    is ever sent back to the browser. One row per platform."""
+    """An API connection made from the admin dashboard: ``reddit`` (the app id and
+    secret the admin pasted, the refresh token from the OAuth consent and the chosen ad
+    account) or ``google_search_console`` (the read-only refresh token from the admin's
+    Google consent; the client is GSC_OAUTH_CLIENT_ID / _SECRET from settings, so
+    ``client_secret_enc`` seals an empty string and ``account_name`` holds the Google
+    email when Google tells us). Every credential column holds Fernet ciphertext
+    (src/encryption.py, WEBHOOK_ENCRYPTION_KEY), never plaintext, and none is ever sent
+    back to the browser. One row per platform."""
 
     __tablename__ = "ad_platform_connections"
 
@@ -2861,11 +2932,25 @@ class CommunityScan(Base):
     page_snapshot = deferred(Column(JSONB(none_as_null=True), nullable=True))
     first_scanned_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_scanned_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # When the page's answer last changed: set on a new row and whenever a scan or a
+    # re-decide writes a different trust score, decision or decision reason; a re-scan
+    # with the same answer leaves it alone. The tool sitemap's <lastmod>
+    # (src/api/tool_pages_router.py). Null on rows not re-scanned since t51: read
+    # last_scanned_at instead.
+    answer_changed_at = Column(DateTime(timezone=True), nullable=True)
+    # What kind of agent tool the row is, so the tool sitemap can rank agent tools
+    # first from light columns (src/tool_sitemap_selection.py, t52): "mcp" (an
+    # endpoint, or a repo or package the scan read as an MCP server, or a package
+    # named for MCP), "skill" (an OpenClaw skill or a GitHub repo holding skills),
+    # "framework" (an agent framework, by name), else NULL. Set by every capture;
+    # rows before t52 were backfilled from page_snapshot and the name.
+    tool_kind = Column(String(16), nullable=True)
 
     __table_args__ = (
         # surface in the key so a github repo and an openclaw skill sharing
         # owner/repo don't collide (same lesson as t16/t17).
         UniqueConstraint("surface", "owner", "repo", name="uq_community_scan_target"),
+        Index("ix_community_scans_surface_tool_kind", "surface", "tool_kind"),
     )
 
 
@@ -3009,6 +3094,35 @@ class DncReview(Base):
     __table_args__ = (
         CheckConstraint("verdict IN ('confirmed', 'not_confirmed')",
                         name="ck_dnc_reviews_verdict"),
+    )
+
+
+class ToolCheckDaily(Base):
+    """Checks of one tool on one UTC day from one app (``src.tool_checks.CLIENTS``),
+    copied nightly from Redis by ``src/jobs/tool_check_daily``. Counts only: no IP,
+    User-Agent, install ID, session or account. ``approx_uniques`` is a HyperLogLog
+    estimate of distinct callers that day (daily-salted IP + User-Agent hash, so a week
+    sums daily distincts); NULL when under 5, since a tiny count joined with watches or
+    claims can point to one person. ``surface`` / ``owner`` / ``repo`` are the
+    coordinates community_scans, repo_claims and tool_watches use. Kept 13 months (the
+    copy job prunes older rows). Not read by any public route."""
+
+    __tablename__ = "tool_check_daily"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    day = Column(Date, nullable=False)
+    page_key = Column(String(1024), nullable=False)
+    client = Column(String(16), nullable=False)
+    surface = Column(String(16), nullable=False)
+    owner = Column(String(255), nullable=False)
+    repo = Column(String(1024), nullable=False)
+    checks = Column(Integer, nullable=False, default=0)
+    approx_uniques = Column(Integer, nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("day", "client", "page_key", name="uq_tool_check_daily_day_client_key"),
+        Index("ix_tool_check_daily_tool", "surface", "owner", "repo", "day"),
     )
 
 

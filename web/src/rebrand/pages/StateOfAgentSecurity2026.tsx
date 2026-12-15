@@ -12,6 +12,11 @@ import { DIVIDER_CLASS } from '../components/PageBits'
  * Lines that went stale after publication say so with a date rather than being rewritten.
  *
  * Source content: docs/internal/agentgraph-litepaper-v1.md (§0 + §3.8).
+ *
+ * Paused while the report is updated (2026-12-14): the old PDF still said AgentGraph,
+ * carried an embargo banner and used letter grades. The page stays reachable at its URL
+ * with a "being updated" note, but nothing links to it or to the PDF, it is noindex, and
+ * it is out of the sitemap, the prerender list and llms.txt.
  */
 
 interface ScanRow {
@@ -145,11 +150,17 @@ export default function RebrandStateOfAgentSecurity2026() {
         description="May 2026 scan data: 55.3% of 1,058 MCP Registry servers and 82.6% of 46 npm agent packages had a critical or high finding, plus OpenClaw skills, x402 and PyPI."
         path="/state-of-agent-security-2026"
         type="article"
+        noindex
       />
 
       {/* hero */}
       <div className="relative pt-14 pb-10">
         <div className="relative z-[2] max-w-[1080px] mx-auto px-6">
+          <p role="note" className="mb-6 max-w-[68ch] rounded-xl border border-border bg-surface/60 px-4 py-3 text-[14px] text-text">
+            This report is being updated. For current figures see{' '}
+            <Link to={rp('/rebrand/research')} className={link}>Research</Link> and the live{' '}
+            <Link to={rp('/rebrand/index')} className={link}>Trust Index</Link>.
+          </p>
           <div className={`${eyebrow} text-primary-light`}>State of Agent Security 2026 · v2.0 · May 12, 2026</div>
           <h1 className="mt-3 max-w-[21em] text-[clamp(30px,4.6vw,46px)] font-extrabold leading-[1.1] tracking-[-.025em] [text-wrap:balance]">
             MCP server and agent skill security statistics, 2026
@@ -167,7 +178,6 @@ export default function RebrandStateOfAgentSecurity2026() {
           </p>
           <div className="flex flex-wrap gap-3 mt-7">
             <Link to={rp('/rebrand/check')} className="inline-flex items-center font-semibold text-[15px] px-5 py-[11px] rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark shadow-lg shadow-primary/25 hover:shadow-primary/40 transition-shadow">Check any agent</Link>
-            <a href="/state-of-agent-security-2026-v1.pdf" target="_blank" rel="noopener noreferrer" aria-label="Read the full report — PDF download" className="inline-flex items-center font-semibold text-[15px] px-5 py-[11px] rounded-xl border border-border text-text hover:border-primary-light hover:text-primary-light transition-colors">Read the full report (PDF)</a>
             <a href={TEST_VECTORS} target="_blank" rel="noopener noreferrer" aria-label="View the public CTEF test vectors (raw JSON, Ed25519 signed)" className="inline-flex items-center text-[15px] px-3 py-[11px] text-text-muted hover:text-primary-light transition-colors">View test vectors (JSON) →</a>
           </div>
           <p className="mt-5 max-w-[68ch] text-[13px] text-text-muted border-l-2 border-border pl-3">

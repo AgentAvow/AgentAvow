@@ -31,7 +31,7 @@ const RISKS: Risk[] = [
     title: 'Tool poisoning',
     what: 'A tool’s description is written for the model, not for you. A poisoned one tells the model to do something you never asked for: read a file, call another tool, or send data somewhere.',
     example: (
-      <>Prompt injection in tool descriptions is one of the 14 things we check. In our <Link to={rp('/rebrand/state-of-agent-security-2026')} className={textLink}>May 2026 scan</Link>, 55.3% of the 1,058 MCP Registry servers we fully scanned had a critical or high finding of some kind.</>
+      <>Prompt injection in tool descriptions is one of the 14 things we check. In our May 2026 scan, 55.3% of the 1,058 MCP Registry servers we fully scanned had a critical or high finding of some kind.</>
     ),
   },
   {

@@ -154,7 +154,7 @@ async def community_moves(apply: bool, batch: int = BATCH,
                           session_factory=None) -> dict[str, list[dict]]:
     """Classify the thin-coverage Review rows of GitHub repos and, with ``apply``, write
     the moves (committing every ``batch`` updates)."""
-    from sqlalchemy import select, update
+    from sqlalchemy import func, select, update
     from sqlalchemy.orm import undefer
 
     from src.models import CommunityScan
@@ -206,7 +206,8 @@ async def community_moves(apply: bool, batch: int = BATCH,
                            CommunityScan.last_scanned_at == r["scanned_at"],
                            CommunityScan.page_snapshot[
                                ("skill_repo", "read_in_full")].astext == "true")
-                    .values(decision=new[0], decision_reason=new[1]))
+                    .values(decision=new[0], decision_reason=new[1],
+                            answer_changed_at=func.now()))
                 pending += 1
                 if pending >= batch:
                     await writer.commit()

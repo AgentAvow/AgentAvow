@@ -64,6 +64,11 @@ pytest tests/ -v              # env: DATABASE_URL, REDIS_URL, DEBUG=true
   listed in `tests/integration_modules.txt`. When a test fails in the unit run only
   because it reaches the database or Redis another way, add its module or node id to
   that file. Don't move it out of its file. `REDIS_URL`, if set, must still name Redis db 15.
+- **Coverage floor** (`.coveragerc`, #413): `make test-unit` measures line and branch
+  coverage of `src/` and fails below `fail_under`. The floor only rises: when coverage
+  goes up, raise it (rounded down to one decimal) in the same PR; never lower it. Code
+  that should not count is excluded by a pattern in `.coveragerc` with its reason, not by
+  lowering the floor.
 - The Makefile wraps these with a `.venv` (`make setup`, `make lint`, `make test`,
   `make migrate`); pass `VENV=.venv312` (or any other venv) to use a different one.
   Its `db-start` target uses Homebrew services, so it is macOS-only.
