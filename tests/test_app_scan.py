@@ -696,3 +696,29 @@ async def test_list_claims_carries_private_published_flags(
     assert by_name["me/fresh"]["scanned"] is False
     assert by_name["me/fresh"]["published"] is False
     assert by_name["me/pubrepo"]["private"] is False
+
+
+@pytest.mark.asyncio
+async def test_app_scan_reads_a_repo_github_marks_private(db: AsyncSession, monkeypatch):
+    """The real scanner, not a stub: since #699 a scan refuses a private repo unless
+    the caller allows it. The App path scans the owner's own private repos with
+    their own installation token, so it must, or no private result is ever stored."""
+    import src.github_auth as ga
+    import src.scanner.scan as scan_mod
+    from src.jobs.app_scan import scan_one_repo
+
+    ent = await _make_entity(db)
+
+    async def private_tree(owner, repo, token, meta_out=None):
+        if meta_out is not None:
+            meta_out.update(private=True, description="d", stars=0)
+        return [{"path": "README.md", "type": "blob", "size": 10}], False, True, "main"
+
+    monkeypatch.setattr(ga, "mint_installation_token", AsyncMock(return_value="inst-tok"))
+    monkeypatch.setattr(scan_mod, "_fetch_repo_tree", private_tree)
+    monkeypatch.setattr(scan_mod, "_fetch_file_content", AsyncMock(return_value="# hi\n"))
+    await scan_one_repo(db, "99201", ent.id, "me", "SkyDeck")
+    row = (await db.execute(
+        select(PrivateScanResult).where(PrivateScanResult.entity_id == ent.id)
+    )).scalar_one()
+    assert row.full_name == "me/SkyDeck" and row.trust_score is not None

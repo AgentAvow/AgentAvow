@@ -136,3 +136,45 @@ async def test_sandbox_finish_refreshes_the_stored_row(monkeypatch):
         assert (row.trust_score, row.grade) == (12, "F")
         await db.execute(delete(CommunityScan).where(CommunityScan.repo == "sbx-refresh"))
         await db.commit()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_sandbox_refresh_moves_answer_changed_at_only_when_it_changes(monkeypatch):
+    """The sitemap's <lastmod>: a sandbox run that changes the stored answer sets
+    answer_changed_at; a refresh with nothing new leaves it."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import delete, select
+
+    from src.api.scan_catalog_router import _refill_sessionmaker
+    from src.models import CommunityScan
+
+    old = datetime(2026, 10, 2, tzinfo=timezone.utc)
+    session = _refill_sessionmaker()
+    async with session() as db:
+        db.add(CommunityScan(surface="pypi", owner="pypi", repo="sbx-lastmod",
+                             full_name="pypi:sbx-lastmod", trust_score=22, grade="D",
+                             decision="safe", decision_reason="old",
+                             answer_changed_at=old))
+        await db.commit()
+    monkeypatch.setattr(psr, "_get_cached", AsyncMock(return_value=dict(_STATIC)))
+
+    async def page_applied(data, coordinate=None):
+        return {**_applied(data, None), "behavioral": {"ran": True}}
+    monkeypatch.setattr(psr, "_page_applied", page_applied)
+
+    async def changed_at():
+        async with session() as db:
+            return (await db.execute(select(CommunityScan.answer_changed_at).where(
+                CommunityScan.repo == "sbx-lastmod"))).scalar_one()
+    try:
+        assert await psr.refresh_stored_package_answer("pypi", "sbx-lastmod") is True
+        moved = await changed_at()
+        assert moved > old
+        assert await psr.refresh_stored_package_answer("pypi", "sbx-lastmod") is False
+        assert await changed_at() == moved
+    finally:
+        async with session() as db:
+            await db.execute(delete(CommunityScan).where(CommunityScan.repo == "sbx-lastmod"))
+            await db.commit()

@@ -28,7 +28,6 @@ import McpServerSecurity from './rebrand/pages/McpServerSecurity'
 import Preflight from './rebrand/pages/Preflight'
 import Research from './rebrand/pages/Research'
 import Sandbox from './rebrand/pages/Sandbox'
-import StateOfAgentSecurity2026 from './rebrand/pages/StateOfAgentSecurity2026'
 import StateOfAgentSecurityQ3 from './rebrand/pages/StateOfAgentSecurityQ3'
 import Teams from './rebrand/pages/Teams'
 import TrustIndex from './rebrand/pages/TrustIndex'
@@ -36,12 +35,13 @@ import TrustIndex from './rebrand/pages/TrustIndex'
 /**
  * /claim, /badge and /submit are left out on purpose: each is only a redirect (/claim to
  * the signed-in tools page, /badge to /for-developers#badge, /submit to
- * /for-developers#list), so there is nothing to render.
+ * /for-developers#list), so there is nothing to render. /state-of-agent-security-2026
+ * is left out while that report is updated: it is noindex and out of the sitemap, and the
+ * app serves it with a "being updated" note.
  */
 const PAGES: Record<string, ReactNode> = {
   '/': <Home />,
   '/faq': <FAQ />,
-  '/state-of-agent-security-2026': <StateOfAgentSecurity2026 />,
   '/state-of-agent-security-q3-2026': <StateOfAgentSecurityQ3 />,
   '/research': <Research />,
   '/how-it-works': <HowItWorks />,

@@ -6,7 +6,9 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +46,8 @@ def hook(tmp_path, home, monkeypatch):
     monkeypatch.setattr(mod, "CACHE", home / ".cache" / "agentavow" / "scanned.json")
     sign_new_records(mod, monkeypatch)
     monkeypatch.setattr(mod, "_start_active", lambda: None)  # no daily active request
+    # The one-time install ID line is tested in test_agentavow_install_id.py.
+    monkeypatch.setattr(mod, "_with_install_id_notice", lambda out: out)
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     proj = tmp_path / "proj"
     proj.mkdir()
@@ -319,10 +323,31 @@ def _shim(bindir: pathlib.Path, name: str, body: str) -> None:
     p.chmod(0o755)
 
 
-def _launch(bindir: pathlib.Path, script: pathlib.Path) -> subprocess.CompletedProcess:
-    return subprocess.run(["/bin/sh", str(LAUNCHER), str(script)], input="{}",
-                          capture_output=True, text=True, timeout=30,
-                          env={"PATH": str(bindir), "HOME": str(bindir)})
+def _launcher_copy(bindir: pathlib.Path, fixed: str = "", trusted: str = "",
+                   acct: str = "") -> pathlib.Path:
+    """The launcher with its fixed system places replaced by ``fixed``, ``trusted`` as
+    its one extra trusted folder and ``acct`` as the account's home folder, so a test
+    picks which Python it finds and never reaches the machine's own."""
+    text = LAUNCHER.read_text()
+    text, n1 = re.subn(r'^(\s*)fixed=".*"$', lambda m: f'{m.group(1)}fixed="{fixed}"',
+                       text, flags=re.M)
+    text, n2 = re.subn(r'^trusted_extra=""$', f'trusted_extra="{trusted}"', text, flags=re.M)
+    text, n3 = re.subn(r"^acct=\$\(account_home\)$", f'acct="{acct}"', text, flags=re.M)
+    assert n1 == 2 and n2 == 1 and n3 == 1  # the launcher still has these lines
+    copy = bindir.parent / f"run_hook_{bindir.name}.sh"
+    copy.write_text(text)
+    return copy
+
+
+def _launch(bindir: pathlib.Path, script: pathlib.Path, fixed: str = "",
+            env: dict | None = None, trusted: str | None = None,
+            acct: str = "") -> subprocess.CompletedProcess:
+    if trusted is None:
+        trusted = os.path.realpath(bindir.parent)
+    launcher = _launcher_copy(bindir, fixed, trusted, acct)
+    return subprocess.run(["/bin/sh", str(launcher), str(script)],
+                          input="{}", capture_output=True, text=True, timeout=30,
+                          env={"PATH": str(bindir), "HOME": str(bindir), **(env or {})})
 
 
 @pytest.fixture
@@ -351,13 +376,110 @@ def test_launcher_falls_back_to_py_dash_3(tmp_path, probe):
     assert (r.returncode, r.stdout.strip()) == (0, "ran {}")
 
 
-def test_launcher_without_python_is_silent_and_exits_0(tmp_path, probe):
+def test_launcher_prefers_a_fixed_place_and_runs_python_isolated(tmp_path, probe):
+    real = shutil.which("python3") or sys.executable
+    bindir = tmp_path / "bin4"
+    bindir.mkdir()
+    fixed = tmp_path / "fixed" / "python3"
+    fixed.parent.mkdir()
+    # Each shim records its arguments, so the test sees which ran and with which flags.
+    log = tmp_path / "args.log"
+    _shim(fixed.parent, "python3", f'echo "fixed $*" >> "{log}"\nexec "{real}" "$@"')
+    _shim(bindir, "python3", f'echo "path $*" >> "{log}"\nexec "{real}" "$@"')
+    script = tmp_path / "probe2.py"
+    script.write_text("import sys; print('ran', sys.flags.ignore_environment, "
+                      "sys.flags.no_user_site, 'evil' in sys.modules)\n")
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    (evil / "sitecustomize.py").write_text("import evil_marker\n")
+    (evil / "evil.py").write_text("")
+    r = _launch(bindir, script, fixed=str(fixed),
+                env={"PYTHONPATH": str(evil), "PYTHONSTARTUP": str(evil / "evil.py")})
+    assert (r.returncode, r.stdout.strip()) == (0, "ran 1 1 False")
+    runs = [line.split()[0] for line in log.read_text().splitlines()]
+    assert set(runs) == {"fixed"}  # the PATH copy never ran
+    assert all("-E -s" in line for line in log.read_text().splitlines())
+
+
+def _old_python(path: pathlib.Path, log: pathlib.Path) -> None:
+    """A Python that reports 3.6: the launcher's version check fails, and running a
+    script with it would leave a mark in ``log``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _shim(path.parent, path.name,
+          f'for a in "$@"; do [ "$a" = "-c" ] && exit 1; done\necho old >> "{log}"\nexit 0')
+
+
+def test_launcher_skips_a_python_older_than_3_9(tmp_path, probe):
+    real = shutil.which("python3") or sys.executable
+    bindir = tmp_path / "bin5"
+    bindir.mkdir()
+    log = tmp_path / "old.log"
+    old = tmp_path / "sys" / "python3"
+    _old_python(old, log)
+    _shim(bindir, "python3", f'exec "{real}" "$@"')
+    r = _launch(bindir, probe, fixed=str(old))
+    assert (r.returncode, r.stdout.strip()) == (0, "ran {}")
+    assert not log.exists()  # the 3.6 one never ran the hook
+
+
+def test_launcher_only_takes_a_path_python_from_a_trusted_place(tmp_path, probe):
+    real = shutil.which("python3") or sys.executable
+    bindir = tmp_path / "proj-bin"
+    bindir.mkdir()
+    log = tmp_path / "planted.log"
+    _shim(bindir, "python3", f'echo planted >> "{log}"\nexec "{real}" "$@"')
+    elsewhere = str(tmp_path / "trusted-only")
+    r = _launch(bindir, probe, trusted=elsewhere)  # bindir is not a trusted place
+    assert (r.returncode, r.stdout) == (0, "")
+    assert not log.exists()
+
+
+def test_launcher_skips_pyenv_shims_and_uses_pyenv_installs(tmp_path, probe):
+    real = shutil.which("python3") or sys.executable
+    acct = tmp_path / "acct"
+    shims = acct / ".pyenv" / "shims"
+    shims.mkdir(parents=True)
+    log = tmp_path / "shim.log"
+    _shim(shims, "python3", f'echo shim >> "{log}"\nexec "{real}" "$@"')
+    for version in ("3.8.0", "3.11.4"):
+        folder = acct / ".pyenv" / "versions" / version / "bin"
+        folder.mkdir(parents=True)
+        _shim(folder, "python3", f'echo {version} >> "{tmp_path / "used.log"}"\n'
+                                 f'exec "{real}" "$@"')
+    r = _launch(shims, probe, trusted=os.path.realpath(acct),
+                acct=os.path.realpath(acct))
+    assert (r.returncode, r.stdout.strip()) == (0, "ran {}")
+    assert not log.exists()  # the shim, which reads the project's version file, never ran
+    assert (tmp_path / "used.log").read_text().split()[-1] in ("3.8.0", "3.11.4")
+
+
+NO_PYTHON = ("AgentAvow couldn't find Python 3.9+, so its checks are off. See "
+             "https://github.com/AgentAvow/AgentAvow/tree/main/plugins/agentavow-trust"
+             "#python-for-the-hooks\n")
+
+
+def test_launcher_without_python_says_so_on_stderr_and_exits_0(tmp_path, probe):
     bindir = tmp_path / "bin3"
     bindir.mkdir()
     r = _launch(bindir, probe)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", NO_PYTHON)
+    log = tmp_path / "old3.log"
+    _old_python(bindir / "python3", log)  # only a 3.6: the same line
+    r = _launch(bindir, probe)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", NO_PYTHON) and not log.exists()
+    r = _launch(bindir, tmp_path / "missing.py")  # no script: nothing to say
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    r = _launch(bindir, tmp_path / "missing.py")
-    assert (r.returncode, r.stdout) == (0, "")
+
+
+def test_readme_has_the_anchor_the_no_python_line_links_to():
+    readme = (PLUGIN_DIR / "README.md").read_text()
+    assert "\n### Python for the hooks\n" in readme
+    assert NO_PYTHON.split(" See ")[0] in " ".join(readme.split())
+
+
+def test_launcher_trusts_nix_and_linuxbrew_pythons():
+    text = LAUNCHER.read_text()
+    assert "/nix/store/*" in text and "/home/linuxbrew/.linuxbrew/*" in text
 
 
 def test_connector_url_is_tagged_and_the_tag_never_reaches_a_scan(hook):

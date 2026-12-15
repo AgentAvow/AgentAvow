@@ -159,7 +159,16 @@ async def test_do_not_connect_page_shows_located_findings_and_recheck_link(clien
     assert "<code>src/server.ts:42</code>" in t
     assert "As of November 20, 2026" in t
     assert "Request a re-check" in t
-    assert "noindex" not in t
+    # Indexable only once a person confirmed this answer (review of 12-14).
+    assert '<meta name="robots" content="noindex">' in t
+    assert "do-not-connect-unconfirmed" in r.headers["x-tool-page-gate"]
+    db.add(DncReview(page_key="/check/acme/tool", page_path="/check/acme/tool",
+                     surface="github", name="acme/tool", decision_at_review="do_not_connect",
+                     reason_at_review="a critical finding in code the tool ships",
+                     verdict="confirmed"))
+    await db.flush()
+    r = await client.get("/api/v1/toolpages/repo/acme/tool")
+    assert "noindex" not in r.text and "x-robots-tag" not in r.headers
 
 
 @pytest.mark.asyncio
@@ -419,12 +428,251 @@ async def test_browse_link_list_matches_sitemap(client, db):
 
 
 @pytest.mark.asyncio
-async def test_indexable_page_links_other_checked_tools(client, db):
+async def test_indexable_page_links_similar_tools(client, db):
     await _add(db, _row(owner="good", repo="one", snapshot=_snapshot(), adoption=10),
-               _row(owner="good", repo="two", snapshot=_snapshot(), adoption=5))
+               _row(owner="good", repo="two", snapshot=_snapshot(), adoption=5),
+               _row(owner="good", repo="three", score=70, decision="review", reason="r",
+                    snapshot=_snapshot(), adoption=4))
     t = (await client.get("/api/v1/toolpages/repo/good/one")).text
-    assert '<a href="/check/good/two">Is good/two safe?</a>' in t
+    assert "<h2>Similar tools</h2>" in t
+    assert ('<li><a href="/check/good/two">good/two</a> · '
+            '<span class="safe">Safe to connect</span></li>') in t
+    assert ('<a href="/check/good/three">good/three</a> · '
+            '<span class="review">Review before you connect</span>') in t
     assert '<a href="/check/good/one">' not in t
+
+
+@pytest.mark.asyncio
+async def test_noindex_page_links_only_listed_pages(client, db):
+    await _add(db, _row(owner="good", repo="one", snapshot=_snapshot(), adoption=10),
+               _row(owner="old", repo="stale", when=OLD, snapshot=_snapshot(), adoption=99))
+    r = await client.get("/api/v1/toolpages/repo/old/stale")
+    assert r.headers["x-robots-tag"] == "noindex"
+    assert '<a href="/check/good/one">good/one</a>' in r.text
+    assert '<a href="/check/old/stale">' not in r.text
+
+
+# ── similar tools selection ─────────────────────────────────────────────────────
+
+def _ip(path, surface, kind="", decision="safe"):
+    return tp.IndexedPage(path, path.rsplit("/", 1)[-1], surface, decision, RECENT,
+                          kind=kind)
+
+
+def _similar_fixture():
+    return [
+        _ip("/check/pkg/npm/n1", "npm"), _ip("/check/a/r1", "github", "mcp"),
+        _ip("/check/pkg/pypi/p1", "pypi"), _ip("/check/pkg/npm/n2", "npm"),
+        _ip("/check/a/r2", "github"), _ip("/check/mcp?endpoint=https%3A//x.dev/mcp", "mcp",
+                                          "mcp"),
+        _ip("/check/pkg/npm/n3", "npm"), _ip("/check/skill/a/s1", "openclaw"),
+        _ip("/check/a/r3", "github", "mcp"), _ip("/check/pkg/pypi/p2", "pypi"),
+        _ip("/check/pkg/npm/n4", "npm"), _ip("/check/a/r4", "github"),
+    ]
+
+
+def test_similar_same_surface_first_excludes_self_and_caps_at_five():
+    idx = tp.SimilarIndex(_similar_fixture())
+    picks = [p.path for p in idx.pick("/check/pkg/npm/n2", "npm")]
+    assert len(picks) == 5
+    assert "/check/pkg/npm/n2" not in picks
+    assert picks[:3] == ["/check/pkg/npm/n1", "/check/pkg/npm/n3", "/check/pkg/npm/n4"]
+    assert len(set(picks)) == 5
+
+
+def test_similar_mcp_server_links_mcp_servers_on_any_surface_then_group():
+    idx = tp.SimilarIndex(_similar_fixture())
+    picks = [p.path for p in idx.pick("/check/a/r1", "github", "mcp")]
+    # MCP servers first, nearest in rank, whatever their surface: the endpoint, then r3.
+    assert picks[:2] == ["/check/mcp?endpoint=https%3A//x.dev/mcp", "/check/a/r3"]
+    assert set(picks[2:5]) == {"/check/a/r2", "/check/skill/a/s1", "/check/a/r4"}
+
+
+def test_similar_mcp_package_links_mcp_repos_and_endpoints():
+    pages = [*_similar_fixture(), _ip("/check/pkg/npm/m1", "npm", "mcp")]
+    idx = tp.SimilarIndex(pages)
+    picks = [p.path for p in idx.pick("/check/pkg/npm/m1", "npm", "mcp")]
+    mcp = {"/check/a/r1", "/check/a/r3", "/check/mcp?endpoint=https%3A//x.dev/mcp"}
+    assert set(picks[:3]) == mcp
+    # Then npm packages (its own group), never itself.
+    assert set(picks[3:5]) <= {"/check/pkg/npm/n1", "/check/pkg/npm/n2",
+                               "/check/pkg/npm/n3", "/check/pkg/npm/n4"}
+    assert "/check/pkg/npm/m1" not in picks
+    # A page that isn't an MCP server keeps its own group and kind first.
+    plain = [p.path for p in idx.pick("/check/pkg/npm/n2", "npm")]
+    assert all(p.startswith("/check/pkg/npm/") for p in plain[:4])
+
+
+def test_similar_only_listed_pages_and_deterministic():
+    pages = _similar_fixture()
+    listed = {p.path for p in pages}
+    idx = tp.SimilarIndex(pages)
+    a = idx.pick("/check/unlisted/tool", "github")
+    b = tp.SimilarIndex(_similar_fixture()).pick("/check/unlisted/tool", "github")
+    assert [p.path for p in a] == [p.path for p in b]
+    assert a and all(p.path in listed for p in a)
+    assert [p.path for p in a][:4] and all(
+        tp.similar_group(p.surface) == "repo" for p in a[:4])
+
+
+def test_similar_excludes_twin_and_handles_empty_and_small_lists():
+    assert tp.SimilarIndex([]).pick("/check/a/b", "github") == []
+    one = tp.SimilarIndex([_ip("/check/a/r1", "github")])
+    assert one.pick("/check/a/r1", "github") == []
+    idx = tp.SimilarIndex(_similar_fixture())
+    picks = [p.path for p in idx.pick("/check/a/s1", "github",
+                                      exclude=("/check/skill/a/s1",))]
+    assert "/check/skill/a/s1" not in picks
+    assert tp.IndexBuild([], 1, RECENT, 0.0, 0.0).similar.pick("/x", "npm") == []
+
+
+def test_similar_html_names_and_phrases():
+    page = tp.ToolPage(coord=tp.Coord("npm", "npm", "n2"), source="live", score=90,
+                       answer=None, scanned_at=RECENT)
+    html_out = tp._similar_html(page, [_ip("/check/pkg/npm/n2", "npm"),
+                                       _ip("/check/pkg/npm/n9", "npm", decision="do_not_connect")])
+    assert '<a href="/check/pkg/npm/n2">' not in html_out
+    assert ('<a href="/check/pkg/npm/n9">n9</a> · '
+            '<span class="do_not_connect">Do not connect</span>') in html_out
+    assert tp._similar_html(page, []) == ""
+
+
+# ── sitemap lastmod ─────────────────────────────────────────────────────────────
+
+async def _capture(db, data):
+    from src.api.public_scan_router import _capture_community_scan
+    await _capture_community_scan("lm", "tool", data, db)
+
+
+async def _lm_row(db):
+    return (await db.execute(select(CommunityScan).where(CommunityScan.owner == "lm"))
+            ).scalar_one()
+
+
+def _lm_data(score=92, critical=0):
+    return {"trust_score": score,
+            "findings": {"critical": critical, "high": 0, "total": critical,
+                         "items": [CRIT] if critical else []},
+            "metadata": {"files_scanned": 3}}
+
+
+async def _age_row(db, changed, scanned):
+    from sqlalchemy import update
+    await db.execute(update(CommunityScan).where(CommunityScan.owner == "lm")
+                     .values(answer_changed_at=changed, last_scanned_at=scanned))
+    await db.flush()
+    db.expire_all()
+
+
+@pytest.mark.asyncio
+async def test_capture_sets_answer_changed_at_on_a_new_row(db):
+    await _capture(db, _lm_data())
+    row = await _lm_row(db)
+    assert row.answer_changed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_rescan_with_the_same_answer_keeps_answer_changed_at(db):
+    await _capture(db, _lm_data())
+    await _age_row(db, OLD, RECENT)
+    await _capture(db, _lm_data())
+    row = await _lm_row(db)
+    assert row.answer_changed_at == OLD
+    assert row.scan_count == 2
+
+
+@pytest.mark.asyncio
+async def test_rescan_with_a_new_score_or_answer_moves_answer_changed_at(db):
+    await _capture(db, _lm_data())
+    await _age_row(db, OLD, OLD)
+    await _capture(db, _lm_data(score=20, critical=1))
+    row = await _lm_row(db)
+    assert row.answer_changed_at != OLD and row.answer_changed_at > OLD
+
+
+@pytest.mark.asyncio
+async def test_rescan_with_a_new_reason_only_moves_answer_changed_at(db):
+    await _capture(db, _lm_data())
+    from sqlalchemy import update
+    await db.execute(update(CommunityScan).where(CommunityScan.owner == "lm")
+                     .values(decision_reason="an older wording", answer_changed_at=OLD,
+                             last_scanned_at=OLD))
+    await db.flush()
+    db.expire_all()
+    await _capture(db, _lm_data())
+    assert (await _lm_row(db)).answer_changed_at > OLD
+
+
+@pytest.mark.asyncio
+async def test_pre_migration_row_keeps_its_previous_scan_time_when_unchanged(db):
+    await _capture(db, _lm_data())
+    await _age_row(db, None, OLD)
+    await _capture(db, _lm_data())
+    assert (await _lm_row(db)).answer_changed_at == OLD
+
+
+@pytest.mark.asyncio
+async def test_sitemap_lastmod_reads_answer_changed_at(client, db):
+    row = _row(owner="lm", repo="one", snapshot=_snapshot(), adoption=10)
+    row.answer_changed_at = datetime(2026, 11, 2, tzinfo=timezone.utc)
+    await _add(db, row)
+    t = (await client.get("/api/v1/toolpages/sitemap.xml")).text
+    assert "<loc>https://agentavow.com/check/lm/one</loc><lastmod>2026-11-02</lastmod>" in t
+
+
+@pytest.mark.asyncio
+async def test_sitemap_lastmod_falls_back_to_scan_date_and_shows_a_redecide(client, db):
+    null_row = _row(owner="lm", repo="null", snapshot=_snapshot(), adoption=10)
+    # A re-decide script moved the answer after the last scan: lastmod shows it.
+    redecided = _row(owner="lm", repo="redecided", snapshot=_snapshot(), adoption=9)
+    redecided.answer_changed_at = RECENT + timedelta(days=5)
+    await _add(db, null_row, redecided)
+    t = (await client.get("/api/v1/toolpages/sitemap.xml")).text
+    assert "<loc>https://agentavow.com/check/lm/null</loc><lastmod>2026-11-20</lastmod>" in t
+    assert ("<loc>https://agentavow.com/check/lm/redecided</loc>"
+            "<lastmod>2026-11-25</lastmod>") in t
+
+
+def test_lastmod_helper():
+    now = RECENT + timedelta(days=10)
+    assert tp._lastmod(None, RECENT, now) == RECENT
+    assert tp._lastmod(OLD, RECENT, now) == OLD
+    later = RECENT + timedelta(days=2)
+    assert tp._lastmod(later, RECENT, now) == later            # a re-decide after the scan
+    assert tp._lastmod(now + timedelta(days=1), RECENT, now) == now  # never in the future
+    assert tp._lastmod(OLD.replace(tzinfo=None), RECENT, now) == OLD
+    assert tp._lastmod(datetime(2999, 1, 1, tzinfo=timezone.utc), RECENT) <= \
+        datetime.now(timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_failed_rescan_with_no_score_keeps_answer_changed_at(db):
+    await _capture(db, _lm_data())
+    await _age_row(db, OLD, RECENT)
+    await _capture(db, {"trust_score": None, "findings": {}, "metadata": {}})
+    row = await _lm_row(db)
+    assert row.trust_score is None
+    assert row.answer_changed_at == OLD
+
+
+def test_migration_t51_adds_and_drops_the_column(monkeypatch):
+    import importlib.util
+    path = (Path(__file__).resolve().parent.parent / "migrations" / "versions"
+            / "t51_answer_changed_at.py")
+    spec = importlib.util.spec_from_file_location("t51_answer_changed_at", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.revision == "t51"
+    calls = []
+    monkeypatch.setattr(mod.op, "add_column",
+                        lambda table, col: calls.append(("add", table, col.name,
+                                                         col.nullable)), raising=False)
+    monkeypatch.setattr(mod.op, "drop_column",
+                        lambda table, col: calls.append(("drop", table, col)), raising=False)
+    mod.upgrade()
+    mod.downgrade()
+    assert calls == [("add", "community_scans", "answer_changed_at", True),
+                     ("drop", "community_scans", "answer_changed_at")]
 
 
 # ── stored snapshot ──────────────────────────────────────────────────────────────
@@ -460,7 +708,7 @@ async def test_capture_stores_page_snapshot(db):
 def test_gate_rules_are_the_owner_rules():
     page = tp.ToolPage(coord=tp.Coord("github", "a", "b"), source="live", score=90,
                        answer=tp.Answer("safe", "ok", True),
-                       scanned_at=RECENT, findings_count=0)
+                       scanned_at=RECENT, findings_count=0, snapshot=_snapshot())
     assert tp.gate(page) == []
     page.scanned_at = None
     assert tp.gate(page) == ["no-scan-date"]

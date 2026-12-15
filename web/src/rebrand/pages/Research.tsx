@@ -10,7 +10,6 @@ import { fetchFlaggedStat } from '../catalog'
  */
 
 const REPORTS: { title: string; sub: string; date: string; status: 'live' | 'upcoming'; href?: string }[] = [
-  { title: 'MCP server and agent skill security statistics 2026 (May report)', sub: '55.3% of 1,058 MCP Registry servers and 82.6% of 46 npm agent packages had a critical or high finding. Plus OpenClaw skills, x402 and PyPI. 35k+ tools and endpoints indexed, reproducible.', date: 'May 2026', status: 'live', href: '/state-of-agent-security-2026' },
   { title: 'State of Agent Security — Q3 2026', sub: 'Of {scanned} agent tools scanned, {pct} carry a high or critical finding. The tool-safety blind spot, sized (live figure).', date: 'Aug 2026', status: 'live', href: '/state-of-agent-security-q3-2026' },
 ]
 
@@ -45,7 +44,7 @@ export default function RebrandResearch() {
           <Eyebrow>Research</Eyebrow>
           <h1 className="mt-3 text-3xl md:text-4xl font-extrabold tracking-tight">What we're learning about agent-tool safety.</h1>
           <p className="mt-3 text-text-muted text-[15.5px] leading-relaxed">Quarterly reports and open specifications — every number backed by signed, reproducible scan evidence you can recompute yourself. We publish the methodology, not just the conclusions.</p>
-          <p className="mt-3 text-text-muted text-[15.5px] leading-relaxed">Our reports count findings in real agent tools, such as MCP servers, npm and PyPI packages, and agent skills. Every figure comes from the same public scan engine as the check page, and every scan is a signed result that anyone can recompute and verify offline against our public keys. The May 2026 report is a dated snapshot. The Q3 2026 report reads its headline figure live, so it moves as the catalog grows. The specifications below are the formats behind those results, published so you can check your own implementation against ours.</p>
+          <p className="mt-3 text-text-muted text-[15.5px] leading-relaxed">Our reports count findings in real agent tools, such as MCP servers, npm and PyPI packages, and agent skills. Every figure comes from the same public scan engine as the check page, and every scan is a signed result that anyone can recompute and verify offline against our public keys. The Q3 2026 report reads its headline figure live, so it moves as the catalog grows. The specifications below are the formats behind those results, published so you can check your own implementation against ours.</p>
         </div>
       </Reveal>
 

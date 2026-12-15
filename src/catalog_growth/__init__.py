@@ -16,6 +16,7 @@ Both run as a one-off container of the backend image (``python -m src.catalog_gr
 see scripts/catalog_growth.sh), never inside a web worker. Scans go through the same
 path as the catalog re-scan loop (``scheduler._rescan_catalog_row``) into
 community_scans, which Browse already reads. Nothing here touches the sitemap or
-IndexNow: a Do-not-connect answer from these jobs is written to a human review list and
-is never pushed to search (owner decision 2026-11-11, B11).
+IndexNow directly: a Do-not-connect answer from these jobs is written to a human review
+list and is never pushed to search until a person confirms it (owner decision
+2026-11-11, B11; src/indexnow.py pings only pages the sitemap would list).
 """

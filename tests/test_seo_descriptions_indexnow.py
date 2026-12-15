@@ -45,7 +45,7 @@ ROUTES = _route_components()
 
 
 def test_every_prerendered_route_is_covered():
-    assert len(ROUTES) == 20  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04), /chatgpt (12-10), /for-directories (12-14)
+    assert len(ROUTES) == 19  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04), /chatgpt (12-10), /for-directories (12-14); May 2026 report paused (12-14)
     assert all(p.exists() for p in ROUTES.values())
 
 
@@ -104,10 +104,16 @@ def test_key_file_is_served_from_public_and_holds_its_key():
 
 
 def test_key_file_is_not_intercepted_by_an_nginx_location():
-    # Served by `location /` from the build (mime.types gives text/plain); nothing
-    # may catch *.txt at the root and send it elsewhere.
+    # Served from the build (mime.types gives text/plain). The one location that
+    # matches /<32 hex>.txt (src/indexnow.py's key file) must try the build's file
+    # first; nothing else may catch *.txt at the root and send it elsewhere.
     nginx = (ROOT / "nginx/nginx.conf").read_text()
-    assert r"\.txt" not in nginx
+    txt = [line.strip() for line in nginx.splitlines() if r"\.txt" in line]
+    assert txt == ['location ~ "^/[0-9a-f]{32}\\.txt$" {']
+    block = nginx[nginx.index(txt[0]):]
+    block = block[:block.index("\n        }")]
+    assert "root /usr/share/nginx/html;" in block
+    assert "try_files $uri @indexnow_key;" in block
     assert "include /etc/nginx/mime.types;" in nginx
 
 

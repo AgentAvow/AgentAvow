@@ -185,7 +185,7 @@ async def community_moves(apply: bool, batch: int = BATCH,
     moves on another, committing every ``batch`` updates, so a long pass never holds
     one transaction or every row in memory. ``session_factory`` defaults to the app's
     ``async_session`` (a test passes its own, bound to its event loop)."""
-    from sqlalchemy import select, update
+    from sqlalchemy import func, select, update
     from sqlalchemy.orm import undefer
 
     from src.models import CommunityScan
@@ -223,7 +223,8 @@ async def community_moves(apply: bool, batch: int = BATCH,
                     .where(CommunityScan.id == r.id,
                            CommunityScan.decision == DECISION_SAFE,
                            CommunityScan.decision_reason == r.decision_reason)
-                    .values(decision=new[0], decision_reason=new[1], grade=grade))
+                    .values(decision=new[0], decision_reason=new[1], grade=grade,
+                            answer_changed_at=func.now()))
                 pending += 1
                 if pending >= batch:
                     await writer.commit()

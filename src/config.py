@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import ipaddress
 import logging
+import re
 import secrets
 from urllib.parse import urlsplit
 
@@ -458,12 +459,31 @@ class Settings(BaseSettings):
     catalog_rescan_spacing_seconds: float = 1.5      # sleep between scans to smooth bursts
 
     # --- Indexable tool pages (src/api/tool_pages_router.py) -------------------------
-    # How many tool pages /sitemap-tools.xml lists (and Browse links to). Grow it in
-    # steps (50, then 150, then 300) while Search Console shows the pages indexed.
-    # 150 since 12-14: the 50 have their own submitted sitemap and Google read it.
+    # The floor for how many tool pages /sitemap-tools.xml lists. The size in use is the
+    # larger of this and the size the weekly Search Console run stepped up to
+    # (src/tool_sitemap_growth.py: 150 -> 300 -> ... -> 10,000 while >= 70% of the listed
+    # pages are indexed two runs in a row). 150 since 12-14.
     tool_pages_sitemap_size: int = 150
+    # The ceiling on that size, whatever the steps say: the ladder's top until index
+    # build times at bigger sizes are measured (the admin tile shows the last build's
+    # time). The ladder itself goes to 10,000.
+    tool_pages_sitemap_max: int = 1200
+    # Most URLs one tool sitemap file holds. Past this, /sitemap-tools.xml becomes a
+    # sitemap index over /sitemap-tools-1.xml, -2.xml, ... (the protocol allows 50,000).
+    tool_pages_sitemap_file_cap: int = 10000
+    # How many tool pages Browse links to (GET /public/scan-catalog/tool-pages, baked
+    # into the static /browse page). Capped apart from the sitemap so it stays small.
+    tool_pages_browse_links: int = 300
     # A tool page scanned before this date (YYYY-MM-DD) gets noindex until re-checked.
     tool_pages_min_scanned_at: str = "2026-10-01"
+    # IndexNow (src/indexnow.py): when a tool page the sitemap would list is created or
+    # its answer, reason or trust score changes, queue its URL and send the queue to
+    # api.indexnow.org every few minutes (Bing, Yandex, Seznam, Naver). Active only with
+    # a key AND in production; off otherwise. 32 lowercase hex characters, served at
+    # https://agentavow.com/<key>.txt. Public by design, but kept out of the code.
+    indexnow_key: str | None = None
+    # How often the queue is sent (seconds).
+    indexnow_flush_interval_seconds: int = 300
 
     # --- Catalog growth: discovery + version refresh (src/catalog_growth) ----------
     # Runs OUTSIDE the web backend, as a one-off container of the backend image started
@@ -667,6 +687,35 @@ class Settings(BaseSettings):
     # floor is a fixed $5; this may be lowered but never raised above the hard $200.
     reddit_ads_max_daily_budget_usd: int = 200
 
+    # Weekly Google Search Console report on /admin-dashboard (src/gsc_report.py): how
+    # many sitemap pages Google has indexed, why the rest aren't, top searches. Off
+    # until an admin connects their Google account on the tile (read-only OAuth with
+    # its own client, GSC_OAUTH_CLIENT_ID / GSC_OAUTH_CLIENT_SECRET), or the fallback
+    # GSC_SERVICE_ACCOUNT_JSON is set: a Google service account's JSON key, raw or
+    # base64 (prod: .env.secrets). The service account must be a user (Restricted is
+    # enough) on the Search Console property. Never logged.
+    gsc_service_account_json: str | None = None
+    # The OAuth client for Connect Google Search Console. Its own client, never the
+    # Google sign-in one: every sign-in mints a refresh token on that client, and
+    # Google keeps only about 100 per account per client, so sign-ins would push the
+    # stored Search Console token out. The secret goes in .env.secrets.
+    gsc_oauth_client_id: str | None = None
+    gsc_oauth_client_secret: str | None = None
+    # Where Google sends the admin back after Allow on the Search Console consent. Must
+    # be an authorized redirect URI on that client. Unset:
+    # {BASE_URL}/api/v1/admin/search-console/google/callback.
+    gsc_oauth_redirect_uri: str | None = None
+    gsc_property: str = "sc-domain:agentavow.com"
+    # Most URLs one run inspects (URL Inspection allows 2,000 a day per property). With
+    # more sitemap URLs than this, a run inspects a sample, the same one all week.
+    gsc_inspect_budget: int = 1500
+    # Longest one run may take, in seconds. 0 (default): derived from the budget,
+    # max(1800, GSC_INSPECT_BUDGET * 3 + 600), so a full run fits. Else 60 to 21600, an
+    # override. Past it the run ends failed ("timed out during <stage>"), or partial
+    # with the URLs inspected so far. A "running" row older than the deadline plus 30
+    # minutes counts as dead and stops blocking.
+    gsc_run_timeout_seconds: int = 0
+
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30
     email_retry_max_attempts: int = 3
@@ -795,6 +844,18 @@ class Settings(BaseSettings):
             raise ValueError("must be one of local, staging, production")
         return _ENVIRONMENT_ALIASES[v]
 
+    @field_validator("indexnow_key")
+    @classmethod
+    def _check_indexnow_key(cls, v: str | None) -> str | None:
+        v = (v or "").strip().lower()
+        if not v:
+            return None
+        if not re.fullmatch(r"[0-9a-f]{32}", v):
+            # nginx routes only /<32 hex>.txt to the key file (nginx/nginx.conf).
+            raise ValueError("must be 32 hex characters (python3 -c "
+                             "'import secrets; print(secrets.token_hex(16))')")
+        return v
+
     @field_validator("log_format")
     @classmethod
     def _check_log_format(cls, v: str) -> str:
@@ -844,6 +905,22 @@ class Settings(BaseSettings):
         # src/api/reddit_ads_router.py.
         if not 5 <= v <= 200:
             raise ValueError("must be between 5 and 200 (US dollars per day)")
+        return v
+
+    @field_validator("gsc_inspect_budget")
+    @classmethod
+    def _check_gsc_inspect_budget(cls, v: int) -> int:
+        # URL Inspection allows 2,000 calls a day per property.
+        if not 1 <= v <= 2000:
+            raise ValueError("must be between 1 and 2000 (URL inspections per run)")
+        return v
+
+    @field_validator("gsc_run_timeout_seconds")
+    @classmethod
+    def _check_gsc_run_timeout(cls, v: int) -> int:
+        if v != 0 and not 60 <= v <= 21600:
+            raise ValueError("must be 0 (derived from the budget) or between 60 and 21600 "
+                             "(seconds one run may take)")
         return v
 
     @field_validator("digest_max_items")

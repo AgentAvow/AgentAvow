@@ -19,9 +19,12 @@ ROOT = Path(__file__).resolve().parents[1]
     ("initialize", wire.initialize_params()),
     ("tools/list", {}),
 ])
-async def test_tagged_connector_url_is_answered_like_the_plain_one(method, params):
+# via=directory is the directory edition's tag (plugins/agentavow-trust-directory-overrides):
+# an unknown value is answered like no tag at all.
+@pytest.mark.parametrize("via", ["plugin", "directory"])
+async def test_tagged_connector_url_is_answered_like_the_plain_one(method, params, via):
     plain = await wire.post(method, params, ua=wire.UA_CLAUDE_CODE, path="/mcp")
-    tagged = await wire.post(method, params, ua=wire.UA_CLAUDE_CODE, path="/mcp?via=plugin")
+    tagged = await wire.post(method, params, ua=wire.UA_CLAUDE_CODE, path=f"/mcp?via={via}")
     assert tagged.status_code == plain.status_code == 200
 
     def result(resp):
@@ -61,6 +64,7 @@ def _snap(tmp_path, monkeypatch):
     ("POST /mcp?x=1&via=plugin HTTP/1.1", True),
     ("POST /mcp HTTP/1.1", False),
     ("POST /mcp?via=plugins HTTP/1.1", False),
+    ("POST /mcp?via=directory HTTP/1.1", False),  # the directory edition, no hooks
     ("GET /mcp?via=plugin HTTP/1.1", False),
     ("POST /api/v1/mcp?via=plugin HTTP/1.1", False),
     ("", False),

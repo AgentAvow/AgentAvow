@@ -4,8 +4,8 @@ The vulnerability watch (#689) matches each new OSV / GHSA / KEV advisory agains
 answers already stored. Package rows match by their own name; a repo's dependencies
 need this index. Replaced per ``full_name`` each time a scan is stored.
 
-Revision ID: t48
-Revises: t47
+Revision ID: t53
+Revises: t52
 Create Date: 2026-12-14
 """
 from __future__ import annotations
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "t48"
-down_revision = "t47"
+revision = "t53"
+down_revision = "t52"
 branch_labels = None
 depends_on = None
 

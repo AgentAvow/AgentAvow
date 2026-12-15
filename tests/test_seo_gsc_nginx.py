@@ -194,12 +194,16 @@ def test_sitemap_spa_urls_render_a_real_page() -> None:
     assert not missing
 
 
-def test_sitemap_lists_both_reports_and_not_claim() -> None:
+def test_sitemap_lists_the_q3_report_and_not_claim() -> None:
+    # The May 2026 report and its old PDF are paused while that report is updated
+    # (2026-12-14): out of the sitemap and the prerender list.
     paths = _sitemap_paths()
-    assert "/state-of-agent-security-2026" in paths
     assert "/state-of-agent-security-q3-2026" in paths
+    assert "/state-of-agent-security-2026" not in paths
+    assert "/state-of-agent-security-2026-v1.pdf" not in paths
     assert "/claim" not in paths
-    assert {"/state-of-agent-security-2026", "/state-of-agent-security-q3-2026"} <= _prerendered()
+    assert "/state-of-agent-security-q3-2026" in _prerendered()
+    assert "/state-of-agent-security-2026" not in _prerendered()
 
 
 def test_sitemap_has_no_duplicate_urls() -> None:

@@ -27,6 +27,7 @@ import pathlib
 import re
 import time
 
+from tests._user_scope import own_settings
 from tests.test_agentavow_claude_pins import (
     ALLOW_KEY,
     FIXTURE,
@@ -128,7 +129,7 @@ def _shell(s: _Session, cmd: str) -> dict:
 
 # --- host detection and the payload ---------------------------------------------------
 
-def test_grok_payloads_are_recognised_and_others_are_not(tmp_path):
+def test_grok_payloads_are_recognised_and_others_are_not(tmp_path, monkeypatch):
     s = _grok_session(tmp_path)
     with _env(s.home):  # no GROK_HOOK_EVENT: the payload alone decides
         pc = _load("grok_pc", SCRIPTS / "agentavow_precheck.py")
@@ -142,8 +143,13 @@ def test_grok_payloads_are_recognised_and_others_are_not(tmp_path):
     with _env(s.home, {"GROK_HOOK_EVENT": "session_start"}):  # env alone is not Grok
         assert pc.detect_host({}) == "claude"
         assert pc.detect_host({"hook_event_name": "PreToolUse"}) == "claude"
+    # A forced app counts only from the person's own settings.
+    own_settings(monkeypatch, tmp_path / "user", config={"AGENTAVOW_HOST": "grok"},
+                 also_set=False)
     with _env(s.home, {"AGENTAVOW_HOST": "grok"}):
         assert pc.detect_host({"hook_event_name": "SessionStart"}) == "grok"
+    own_settings(monkeypatch, tmp_path / "user", config={"AGENTAVOW_HOST": "claude"},
+                 also_set=False)
     with _env(s.home, {"AGENTAVOW_HOST": "claude"}):
         assert pc.detect_host(_start(s)) == "claude"
 

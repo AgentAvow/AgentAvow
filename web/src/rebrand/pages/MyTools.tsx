@@ -49,7 +49,20 @@ interface Claim extends RowArt {
   id: string; surface?: string; owner: string; repo: string; full_name: string; status: string; topic: string
   proof?: ClaimProof; proof_method?: string | null
   private?: boolean; scanned?: boolean; published?: boolean; grade?: string | null; score?: number | null
+  /** Verified private repos only: 'failed' once no result came 10 minutes after verifying (or a retry). */
+  scan_state?: 'scanned' | 'scanning' | 'failed' | null
 }
+
+/** A verified private repo whose App scan never produced a result: offer Retry, not "scanning…". */
+const scanFailed = (c: Claim) => c.status === 'verified' && !!c.private && !c.scanned && c.scan_state === 'failed'
+
+/** The line under a failed claim/Retry: a scan-limit 429 asks for a minute's wait. */
+function claimErrorText(err: unknown): string {
+  const status = (err as { response?: { status?: number } })?.response?.status
+  return status === 429 ? 'Too many scans just now. Try again in a minute.' : "That didn't work. Try again."
+}
+/** An installation GitHub confirmed you control, offered on the connect checklist. */
+interface ConnectOption { installation_id: string; account_login: string | null; account_type: string | null; connected: boolean; checked: boolean }
 interface Installation { id: string; installation_id: string; account_login: string | null; revoked: boolean; repos?: { full_name: string; private: boolean }[] }
 
 /** Parse a free-form coordinate the way the Check page does →
@@ -88,7 +101,8 @@ function useClaims(enabled: boolean) {
     // no manual refresh needed.
     refetchInterval: (query) => {
       const cs = (query.state.data as { claims: Claim[] } | undefined)?.claims ?? []
-      return cs.some((c) => c.status === 'verified' && !c.scanned) ? 5000 : false
+      // A scan reported as failed waits for Retry rather than being polled.
+      return cs.some((c) => c.status === 'verified' && !c.scanned && !scanFailed(c)) ? 5000 : false
     },
   })
 }
@@ -175,7 +189,8 @@ function AddToolForm({ onClaimed }: { onClaimed: (c: Claim) => void }) {
 }
 
 /** The full roster of repos the connected GitHub App can scan — claim any to
- * track it. Each row reflects live state (Claim → scanning… → claimed ✓) so the
+ * track it. Each row reflects live state (Claim or Verify → scanning… → claimed ✓,
+ * where claimed ✓ means a verified claim) so the
  * App list mirrors the same transitions as "Your tools" below. */
 function AppRepoPicker({ repos, claimByName }: { repos: { full_name: string; private: boolean }[]; claimByName: Map<string, Claim> }) {
   const qc = useQueryClient()
@@ -207,7 +222,14 @@ function AppRepoPicker({ repos, claimByName }: { repos: { full_name: string; pri
               <span className="font-mono text-[12.5px] break-all min-w-0">{r.full_name} {r.private && <span className="text-text-muted">· private</span>}</span>
               {!c ? (
                 <button onClick={() => claim.mutate(r.full_name)} disabled={busy} className="shrink-0 text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">{busy ? 'Claiming…' : 'Claim'}</button>
-              ) : c.status === 'verified' && c.private && !c.scanned ? (
+              ) : c.status !== 'verified' ? (
+                // A pending claim (e.g. reset by the App reconnect): the install proves
+                // ownership, so claim-repo verifies it in one step.
+                <button onClick={() => claim.mutate(r.full_name)} disabled={busy} className="shrink-0 text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">{busy ? 'Verifying…' : 'Verify'}</button>
+              ) : scanFailed(c) ? (
+                // claim-repo on a verified claim proves access again and rescans just this repo.
+                <span className="shrink-0 inline-flex items-center gap-2 text-[12px] text-warning">scan didn&apos;t finish · <button type="button" onClick={() => claim.mutate(r.full_name)} disabled={busy} className="text-primary-light hover:text-primary font-semibold disabled:opacity-60">{busy ? 'Retrying…' : 'Retry'}</button></span>
+              ) : c.private && !c.scanned ? (
                 <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-wide px-2 py-0.5 rounded bg-primary/15 text-primary-light">scanning…</span>
               ) : (
                 <span className="shrink-0 inline-flex items-center gap-2 text-[12px] text-success">claimed ✓ <Link to={rp(`/rebrand/check/${c.owner}/${c.repo}`)} className="text-primary-light hover:text-primary font-semibold">Report →</Link></span>
@@ -216,6 +238,7 @@ function AppRepoPicker({ repos, claimByName }: { repos: { full_name: string; pri
           )
         })}
       </div>
+      {claim.error && !claim.isPending && <div className="mt-2 text-[12.5px] text-danger" role="alert">{claimErrorText(claim.error)}</div>}
     </div>
   )
 }
@@ -229,27 +252,60 @@ function GitHubAppConnection() {
   const qc = useQueryClient()
   const [params, setParams] = useSearchParams()
   const { data, isLoading } = useAppStatus()
+  // The server's GitHub callback redirects back with ?gh_connect=<state>, the
+  // opaque single-use value recording the accounts GitHub confirmed you control.
+  // List them so you pick which to connect; nothing is linked until you do.
+  const [pickState] = useState(() => params.get('gh_connect'))
+  const [picked, setPicked] = useState<Record<string, boolean>>({})
+  const options = useQuery({
+    queryKey: ['github-app-connect-options', pickState],
+    enabled: !!pickState,
+    retry: false,
+    staleTime: Infinity,
+    queryFn: async () => {
+      const res = (await api.post<{ installations: ConnectOption[] }>('/account/github-app/connect-options', { state: pickState })).data
+      setPicked(Object.fromEntries(res.installations.map((i) => [i.installation_id, i.checked])))
+      return res
+    },
+  })
   const connect = useMutation({
-    // `state` is the opaque, single-use value the server's GitHub callback passed
-    // back after GitHub confirmed you can access the installation.
-    mutationFn: async (state: string) => (await api.post('/account/github-app/connect', { state })).data,
-    onSuccess: () => qc.refetchQueries({ queryKey: APP_KEY }),
+    mutationFn: async (ids: string[]) => (await api.post('/account/github-app/connect', { state: pickState, installation_ids: ids })).data,
+    // Connecting re-verifies pending claims on reachable repos, so refresh both.
+    onSuccess: () => { qc.refetchQueries({ queryKey: APP_KEY }); qc.refetchQueries({ queryKey: CLAIMS_KEY }) },
   })
   const disconnect = useMutation({
     mutationFn: async (pk: string) => api.delete(`/account/github-app/${pk}`),
     onSuccess: () => { qc.refetchQueries({ queryKey: APP_KEY }); qc.refetchQueries({ queryKey: CLAIMS_KEY }) },
   })
-  // The server's GitHub callback redirects back with ?gh_connect=<state> — link it.
+  // Keep the state out of the address bar and history once it's read.
   useEffect(() => {
-    const st = params.get('gh_connect')
-    if (st && !connect.isPending && !connect.isSuccess) {
-      connect.mutate(st)
+    if (params.get('gh_connect')) {
       params.delete('gh_connect'); params.delete('gh_setup')
       setParams(params, { replace: true })
     }
-  }, [params, connect, setParams])
+  }, [params, setParams])
+  const pickedIds = Object.keys(picked).filter((id) => picked[id])
+  const showPicker = !!pickState && !!options.data && !connect.isSuccess
 
   const [installing, setInstalling] = useState(false)
+  // After GitHub, the callback may ask for one more step: Connect (the app is
+  // installed but GitHub didn't say who installed it) or Install (nothing of
+  // yours to connect yet).
+  const [nextStep] = useState<{ text: string; action: 'connect' | 'install' } | null>(() => {
+    if (params.get('gh_connect')) return null
+    const setup = params.get('gh_setup')
+    if (setup === 'installed') return { text: 'The app is installed. Select Connect to finish.', action: 'connect' }
+    if (setup === 'install_needed') {
+      const org = params.get('gh_org')
+      return {
+        text: org
+          ? `Only an admin of ${org} on GitHub can connect it. To connect your own repos, install the app on your GitHub account.`
+          : 'Install the app on your GitHub account to connect your repos.',
+        action: 'install',
+      }
+    }
+    return null
+  })
   // The callback sends ?gh_setup=error (with a gh_reason) when the connect didn't finish.
   const [installErr, setInstallErr] = useState<string | null>(() => {
     if (params.get('gh_setup') === 'request') return 'Your request went to the account owner. Once they approve the install in GitHub, connect again here.'
@@ -263,25 +319,30 @@ function GitHubAppConnection() {
   })
   useEffect(() => {
     const setup = params.get('gh_setup')
-    if ((setup === 'error' || setup === 'request') && !params.get('gh_connect')) {
+    if (setup && ['error', 'request', 'installed', 'install_needed'].includes(setup) && !params.get('gh_connect')) {
       params.delete('gh_setup'); params.delete('gh_reason'); params.delete('gh_org')
       setParams(params, { replace: true })
     }
   }, [params, setParams])
-  const connectErr = connect.isError
-    ? ((connect.error as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+  const connectErr = connect.isError || options.isError
+    ? (((connect.error ?? options.error) as { response?: { data?: { detail?: string } } })?.response?.data?.detail
       || "Couldn't link the installation. Reconnect through GitHub.")
     : null
-  const startInstall = async () => {
+  // Connect signs in through GitHub, which reports every installation you can
+  // connect, also when the app is already installed. Install opens GitHub's page
+  // for putting the app on an account.
+  const goToGitHub = async (action: 'connect' | 'install') => {
     setInstalling(true); setInstallErr(null)
     try {
-      const { url } = (await api.get<{ url: string }>('/account/github-app/install-url')).data
+      const path = action === 'connect' ? '/account/github-app/authorize-url' : '/account/github-app/install-url'
+      const { url } = (await api.get<{ url: string }>(path)).data
       window.location.href = url  // navigates away to GitHub
     } catch {
       setInstalling(false)
-      setInstallErr("Couldn't open the GitHub install page. Try again in a moment.")
+      setInstallErr("Couldn't open GitHub. Try again in a moment.")
     }
   }
+  const startInstall = () => goToGitHub('connect')
 
   const configured = data?.app_configured
   const installs = (data?.installations ?? []).filter((i) => !i.revoked)
@@ -294,7 +355,24 @@ function GitHubAppConnection() {
   }
   return (
     <div className="flex flex-col gap-2">
-      {connect.isPending && <div className="text-[12.5px] text-text-muted">Linking your installation…</div>}
+      {options.isLoading && <div className="text-[12.5px] text-text-muted">Checking with GitHub…</div>}
+      {showPicker && (
+        <div className="glass rounded-xl p-4 flex flex-col gap-2.5">
+          <div className="text-[13.5px] font-semibold">Connect these GitHub accounts</div>
+          {options.data!.installations.map((i) => (
+            <label key={i.installation_id} className="flex items-center gap-2 text-[13px] cursor-pointer">
+              <input type="checkbox" checked={!!picked[i.installation_id]}
+                onChange={(e) => setPicked((p) => ({ ...p, [i.installation_id]: e.target.checked }))} />
+              <span className="font-mono">@{i.account_login || i.installation_id}</span>
+              <span className="text-text-muted text-[12px]">{i.account_type === 'Organization' ? 'organization' : 'your account'}{i.connected ? ' · connected' : ''}</span>
+            </label>
+          ))}
+          <button onClick={() => connect.mutate(pickedIds)} disabled={connect.isPending || pickedIds.length === 0}
+            className="self-start text-[13px] font-semibold px-4 py-2 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">
+            {connect.isPending ? 'Connecting…' : 'Connect'}
+          </button>
+        </div>
+      )}
       {installs.length === 0 ? (
         <div className="glass rounded-xl p-4 flex items-center justify-between gap-3 flex-wrap">
           <div className="min-w-0">
@@ -319,6 +397,14 @@ function GitHubAppConnection() {
             </span>
           </div>
         ))
+      )}
+      {nextStep && (
+        <div className="glass rounded-xl p-4 flex items-center justify-between gap-3 flex-wrap">
+          <div className="min-w-0 text-[12.5px] text-text-muted">{nextStep.text}</div>
+          <button onClick={() => goToGitHub(nextStep.action)} disabled={installing} className="shrink-0 text-[13px] font-semibold px-4 py-2 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">
+            {installing ? 'Opening…' : nextStep.action === 'connect' ? 'Connect' : 'Install on GitHub'}
+          </button>
+        </div>
       )}
       {installErr && <div className="text-[12.5px] text-danger">{installErr}</div>}
       {connectErr && <div className="text-[12.5px] text-danger">{connectErr}</div>}
@@ -484,13 +570,20 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
     mutationFn: async () => (await api.post(unpublishUrl)).data,
     onSuccess: refetchAll,
   })
+  // Retry a private repo's scan that didn't finish: claim-repo on a verified claim
+  // proves access through the App again and rescans just this repo.
+  const retryScan = useMutation({
+    mutationFn: async () => (await api.post('/account/github-app/claim-repo', { owner: c.owner, repo: c.repo })).data,
+    onSuccess: refetchAll,
+  })
 
   const verified = c.status === 'verified' || celebrating
   // Who can list to Browse: GitHub private (after its App scan) + every non-GitHub
   // surface (publish scans on demand). GitHub PUBLIC repos are auto-listed on claim.
   const canPublish = verified && !c.published && (surface === 'github' ? (!!c.private && !!c.scanned) : true)
   const canUnlist = verified && !!c.published && (surface !== 'github' || !!c.private)
-  const scanning = verified && !!c.private && !c.scanned
+  const stuck = !celebrating && scanFailed(c)
+  const scanning = verified && !!c.private && !c.scanned && !stuck
 
   // One small line under the name: the answer (once checked), ownership, listing.
   const bits: React.ReactNode[] = []
@@ -506,6 +599,7 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
   if (!verified) {
     actions.push(<button key="v" type="button" onClick={() => setShowVerify((v) => !v)} aria-expanded={showVerify} className={rowAct}>Verify {showVerify ? '▾' : '▸'}</button>)
   } else {
+    if (stuck) actions.push(<button key="retry" type="button" onClick={() => retryScan.mutate()} disabled={retryScan.isPending} className={rowAct}>{retryScan.isPending ? 'Retrying…' : 'Retry'}</button>)
     if (canPublish) actions.push(<button key="pub" type="button" onClick={() => publish.mutate()} disabled={publish.isPending} className={rowAct}>{publish.isPending ? 'Publishing…' : 'Publish to search'}</button>)
     if (canUnlist) actions.push(<button key="unpub" type="button" onClick={() => unpublish.mutate()} disabled={unpublish.isPending} className={rowAct}>{unpublish.isPending ? 'Unlisting…' : 'Unlist'}</button>)
     // Repo claims gate Report on a completed catalog scan; surface claims scan the
@@ -517,8 +611,10 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
 
   const status = scanning
     ? <span className="font-mono text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-primary/15 text-primary-light">scanning…</span>
-    : undefined
-  const failed = publish.error ?? unpublish.error ?? remove.error
+    : stuck
+      ? <span className="font-mono text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning">scan didn&apos;t finish</span>
+      : undefined
+  const failed = publish.error ?? unpublish.error ?? remove.error ?? retryScan.error
 
   return (
     <div className={`relative overflow-hidden transition-shadow duration-500 ${ring ? 'ring-2 ring-inset ring-primary-light' : ''}`}>
@@ -562,7 +658,7 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
         {celebrating && (
           <motion.div className="mt-2 text-[12.5px] font-semibold text-success" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}>✓ Verified. You own this.</motion.div>
         )}
-        {failed && <div className="mt-2 text-[12.5px] text-danger" role="alert">That didn&apos;t work. Try again.</div>}
+        {failed && <div className="mt-2 text-[12.5px] text-danger" role="alert">{claimErrorText(failed)}</div>}
       </AccRow>
     </div>
   )
