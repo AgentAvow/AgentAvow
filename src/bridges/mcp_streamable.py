@@ -113,7 +113,7 @@ _INSTRUCTIONS = (
     "AgentAvow grades the safety of anything an AI agent connects to — a GitHub repo, an MCP "
     "server, an npm/PyPI/crates/Docker/Hugging Face package, or a wallet-linked identity — and "
     "returns one of three answers with its reason (Safe to connect, Review before you connect, "
-    "or Do not connect), a signed 0-100 trust score that anyone can recompute offline, and an "
+    "or Do not connect), a signed 0-100 trust score that anyone can verify offline, and an "
     "adoption score.\n\n"
     "When to use which tool:\n"
     "• scan_repo — a GitHub repo, passed as 'owner/name'.\n"
@@ -139,7 +139,7 @@ _ABOUT = (
     "WHAT IT CHECKS: point it at a GitHub repo, an npm/PyPI/crates/Docker/Hugging Face "
     "package, a live MCP server, or an agent identity. You get one of three answers with "
     "its reason, a signed 0-100 trust score, the findings behind it, and an adoption "
-    "score (downloads or stars). Every result is Ed25519/JWS-signed and recomputable offline. "
+    "score (downloads or stars). Every result is Ed25519/JWS-signed and verifiable offline. "
     "Read-only, no account.\n\n"
     "TOOLS:\n"
     "• scan_repo — a GitHub repo ('owner/name')\n"
@@ -1527,7 +1527,7 @@ def _scan_block(
     if _when:
         card.append(f"  scanned   {_when} UTC")
     if bool(data.get("jws")):
-        card.append("  signed ✔ Ed25519 · recompute offline")
+        card.append("  signed ✔ Ed25519 · verify offline")
     card += ["─────────────────────────────────────────", "```"]
     lines += card
     _ver = _version_line(data)
@@ -1845,7 +1845,7 @@ def _live_probe_section(b: dict) -> list[str]:
                      + (f" — {_clip(ev, 120)}" if ev else ""))
     if len(fs) > 4:
         lines[-1] += f" (+{len(fs) - 4} more in the report)"
-    lines.append("- Not scored: a live answer cannot be recomputed by a verifier, so this "
+    lines.append("- Not scored: a live answer can't be checked again later by a verifier, so this "
                  "never changes the trust score or the verdict.")
     return lines[:6]
 
@@ -2938,7 +2938,7 @@ _GET_STARTED = (
     "or an agent identity); how to read a result (each scan leads with one of three "
     "answers and its reason — Safe to connect, Review before you connect, or Do not "
     "connect, marked Certified where earned — with a 0-100 trust score and an adoption "
-    "score underneath, and every result is signed and can be recomputed offline); and "
+    "score underneath, and every result is signed and can be verified offline); and "
     "give me two or three "
     "concrete example things I could ask you to scan right now. If I'm using Claude Code, "
     "also mention that I can OPT IN to scanning new tools automatically before I install "
