@@ -8566,6 +8566,100 @@
         "title": "GrowthTrendsResponse",
         "type": "object"
       },
+      "GscConnectStart": {
+        "properties": {
+          "authorize_url": {
+            "title": "Authorize Url",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "authorize_url",
+          "expires_in"
+        ],
+        "title": "GscConnectStart",
+        "type": "object"
+      },
+      "GscConnection": {
+        "description": "The connected Google account (never a token).",
+        "properties": {
+          "account_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Email"
+          },
+          "can_connect": {
+            "title": "Can Connect",
+            "type": "boolean"
+          },
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "service_account": {
+            "title": "Service Account",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "connected",
+          "service_account",
+          "can_connect"
+        ],
+        "title": "GscConnection",
+        "type": "object"
+      },
+      "GscDisconnect": {
+        "properties": {
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "revoked"
+        ],
+        "title": "GscDisconnect",
+        "type": "object"
+      },
       "GscDropped": {
         "properties": {
           "coverage_state": {
@@ -8797,6 +8891,16 @@
           "budget": {
             "title": "Budget",
             "type": "integer"
+          },
+          "connection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GscConnection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "enabled": {
             "title": "Enabled",
@@ -34215,6 +34319,199 @@
           }
         ],
         "summary": "Search Console Report",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/search-console/google": {
+      "delete": {
+        "description": "Disconnect the Google account: ask Google to revoke the refresh token (best\neffort) and delete it here. Runs already stored stay. With GSC_SERVICE_ACCOUNT_JSON\nset, the report goes back to the service account.",
+        "operationId": "search_console_disconnect_api_v1_admin_search_console_google_delete",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GscDisconnect"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Search Console Disconnect",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/search-console/google/callback": {
+      "get": {
+        "description": "Google sends the browser here after Allow (or Cancel). Not behind a bearer token:\n``state`` (single use, 10 minutes, bound to the admin who started the connect) is\nthe guard. Always answers a redirect to /admin-dashboard.",
+        "operationId": "search_console_callback_api_v1_admin_search_console_google_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 256,
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Console Callback",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/search-console/google/connect": {
+      "post": {
+        "description": "The Google consent URL the browser opens to connect the admin's Google account\nto the Search Console report (read-only). Connecting again replaces the stored\naccount once Google sends the browser back.",
+        "operationId": "search_console_connect_api_v1_admin_search_console_google_connect_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GscConnectStart"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Search Console Connect",
         "tags": [
           "admin"
         ]

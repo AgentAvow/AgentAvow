@@ -684,10 +684,17 @@ class Settings(BaseSettings):
 
     # Weekly Google Search Console report on /admin-dashboard (src/gsc_report.py): how
     # many sitemap pages Google has indexed, why the rest aren't, top searches. Off
-    # unless GSC_SERVICE_ACCOUNT_JSON is set: a Google service account's JSON key, raw
-    # or base64 (prod: .env.secrets). The service account must be a user (Restricted is
+    # until an admin connects their Google account on the tile (read-only OAuth with the
+    # Google sign-in client, GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET), or the fallback
+    # GSC_SERVICE_ACCOUNT_JSON is set: a Google service account's JSON key, raw or
+    # base64 (prod: .env.secrets). The service account must be a user (Restricted is
     # enough) on the Search Console property. Never logged.
     gsc_service_account_json: str | None = None
+    # Where Google sends the admin back after Allow on the Search Console consent. Must
+    # be an authorized redirect URI on the Google sign-in OAuth client.
+    gsc_oauth_redirect_uri: str = (
+        "https://agentavow.com/api/v1/admin/search-console/google/callback"
+    )
     gsc_property: str = "sc-domain:agentavow.com"
     # Most URLs one run inspects (URL Inspection allows 2,000 a day per property). With
     # more sitemap URLs than this, a run inspects a sample, the same one all week.
