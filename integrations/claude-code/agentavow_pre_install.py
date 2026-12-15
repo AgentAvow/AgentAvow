@@ -4258,7 +4258,7 @@ _DEV_SCRIPTS = frozenset({"dev", "start", "serve", "preview"})
 _VITE_NO_SERVER = frozenset({"build", "optimize"})  # vite subcommands that start no server
 _VITE_CONFIGS = ("vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts",
                  "vite.config.cjs", "vite.config.cts")
-_WRAPPERS = frozenset({"sudo", "env", "cross-env", "cross-env-shell", "nohup", "time",
+_VITE_WRAPPERS = frozenset({"sudo", "env", "cross-env", "cross-env-shell", "nohup", "time",
                        "dotenv", "nice", "exec"})
 # Runner options that take a value (`pnpm --filter web dev`, `npm --prefix web run dev`).
 _RUNNER_OPTS = frozenset({"--filter", "-F", "-C", "--dir", "--prefix", "--cwd",
@@ -4291,9 +4291,9 @@ def _vite_argv(words: list[str]) -> list[str] | None:
     while k < len(words):
         w = words[k]
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or (k and w.startswith("-")
-                                                       and words[k - 1] in _WRAPPERS):
+                                                       and words[k - 1] in _VITE_WRAPPERS):
             k += 1  # FOO=bar env assignments, a wrapper's own flags
-        elif w.rsplit("/", 1)[-1] in _WRAPPERS:
+        elif w.rsplit("/", 1)[-1] in _VITE_WRAPPERS:
             k += 1  # sudo, env, cross-env, nohup … then the real command
         else:
             break
