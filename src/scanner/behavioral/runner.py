@@ -169,14 +169,18 @@ _SKILL_CMD = (
     + "git clone --depth 1 https://github.com/{repo} /work/skill && cd /work/skill && "
     "sh /work/skill_exercise.sh {exerciser_args}"
 )
+# npm plans run on Node 22 (LTS): Node 20 reached end of life in April 2026, and servers
+# that need Node 22+ (e.g. @sentry/mcp-server, engines >=22.15) crashed on start under
+# node:20-alpine, so nothing was observed.
+_NODE_IMAGE = "node:22-alpine"
 _SURFACE_PLAN: dict[str, tuple[str, str, str]] = {
-    "npm": ("node:20-alpine", _NPM_CMD, "exec"),
+    "npm": (_NODE_IMAGE, _NPM_CMD, "exec"),
     "pypi": ("python:3.12-alpine", _PIP_CMD, "exec"),
-    "npm-mcp": ("node:20-alpine", _NPM_MCP_CMD, "mcp"),
+    "npm-mcp": (_NODE_IMAGE, _NPM_MCP_CMD, "mcp"),
     "pypi-mcp": ("python:3.12-alpine", _PIP_MCP_CMD, "mcp"),
-    "npm-git": ("node:20-alpine", _NPM_GIT_CMD, "exec"),
+    "npm-git": (_NODE_IMAGE, _NPM_GIT_CMD, "exec"),
     "pypi-git": ("python:3.12-alpine", _PIP_GIT_CMD, "exec"),
-    "npm-git-mcp": ("node:20-alpine", _NPM_GIT_MCP_CMD, "mcp"),
+    "npm-git-mcp": (_NODE_IMAGE, _NPM_GIT_MCP_CMD, "mcp"),
     "pypi-git-mcp": ("python:3.12-alpine", _PIP_GIT_MCP_CMD, "mcp"),
     "docker": ("{name}", "", "image"),
     "skill": ("python:3.12-alpine", _SKILL_CMD, "exec"),
