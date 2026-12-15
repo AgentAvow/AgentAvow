@@ -2827,6 +2827,14 @@ class RepoClaim(Base):
     is_private = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     verified_at = Column(DateTime(timezone=True), nullable=True)
+    # GitHub's numeric repo id, when a GitHub App path saw it. It survives a rename,
+    # so a removed claim's opt-out (RepoClaimOptOut) follows the repo, not its name.
+    github_repo_id = Column(BigInteger, nullable=True)
+    # Listing a PUBLIC tool in the catalog by itself, once, on its FIRST verification
+    # (src/api/account_claims_router.py auto_list_claim): NULL = never queued ·
+    # pending · listing · listed · not_listed. Never reset, so a tool its owner
+    # unlisted is not listed again when the claim is verified again.
+    auto_list = Column(String(16), nullable=True)
 
     __table_args__ = (
         # surface is part of the key: a github repo and an openclaw skill can share
@@ -2839,8 +2847,9 @@ class RepoClaimOptOut(Base):
     """A GitHub repo whose claim its owner removed: connecting the GitHub App and the
     daily App re-scan don't claim it again by themselves (they claim every repo an
     installation covers otherwise). Cleared when the owner claims it again by hand
-    (/claim-repo, or POST /claims). ``full_name_lc`` is the lower-cased owner/repo,
-    since GitHub names are case-insensitive."""
+    (/claim-repo, or POST /claims). Matched by GitHub's numeric repo id when it is
+    known (it survives a rename), else by ``full_name_lc``, the lower-cased
+    owner/repo (GitHub names are case-insensitive), which is also kept for display."""
 
     __tablename__ = "repo_claim_optouts"
 
@@ -2851,6 +2860,7 @@ class RepoClaimOptOut(Base):
         nullable=False,
         index=True,
     )
+    github_repo_id = Column(BigInteger, nullable=True)
     full_name_lc = Column(String(512), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

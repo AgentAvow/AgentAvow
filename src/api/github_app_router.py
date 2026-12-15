@@ -352,27 +352,6 @@ async def prove_installations(code: str) -> dict:
     }
 
 
-async def _scan_installation_bg(installation_pk: uuid.UUID) -> None:
-    """Best-effort: scan a freshly-connected installation in its own session so
-    connecting immediately scans + verified-claims the owner's repos. Fire-and-
-    forget — any failure is swallowed (a connect must never fail because the scan
-    did). Runs after the response, so the installation row is already committed."""
-    try:
-        from src.database import async_session
-        from src.jobs.app_scan import list_claimed, scan_installation
-
-        async with async_session() as db:
-            inst = await db.get(GitHubAppInstallation, installation_pk)
-            if inst is None or inst.revoked_at is not None:
-                return
-            summary = await scan_installation(db, inst)
-            await db.commit()
-        await list_claimed(summary)
-    except Exception as exc:
-        logger.warning("connect auto-scan failed for %s (%s)", installation_pk,
-                       type(exc).__name__)
-
-
 def _serialize(i: GitHubAppInstallation) -> dict:
     return {
         "id": str(i.id),
@@ -414,7 +393,8 @@ async def _installation_repos(installation_id: str) -> list[dict]:
             body = resp.json()
             batch = body.get("repositories", []) or []
             out.extend(
-                {"full_name": r["full_name"], "private": r.get("private", False)}
+                {"full_name": r["full_name"], "private": r.get("private", False),
+                 "id": r.get("id")}
                 for r in batch
             )
             total = body.get("total_count")
@@ -700,7 +680,11 @@ async def connect(
         await db.commit()
         for inst_id, owner, repo in result.to_scan:
             background.add_task(_scan_one_repo_bg, inst_id, entity.id, owner, repo)
-        for claim_id in result.to_list:
+        # Each listing is a public scan: this request runs a few, and the rest stay
+        # queued for the scheduler's drain_auto_list.
+        from src.api.account_claims_router import AUTO_LIST_INLINE
+
+        for claim_id in result.to_list[:AUTO_LIST_INLINE]:
             background.add_task(_auto_list_bg, claim_id)
     return out
 
@@ -722,7 +706,8 @@ class _ClaimedRepos:
         # (installation id, owner, repo) per newly verified PRIVATE repo with no
         # stored result yet, to scan now rather than wait for the daily re-scan.
         self.to_scan: list[tuple[str, str, str]] = []
-        # Claim ids of newly verified PUBLIC repos, to list in the catalog.
+        # Claim ids of PUBLIC repos queued for their one catalog listing (first
+        # verification only).
         self.to_list: list[uuid.UUID] = []
 
 
@@ -757,8 +742,9 @@ async def _claim_installation_repos(
 
     removed = await opted_out(db, entity_id)
 
-    # lower-cased full name -> (GitHub's spelling, private, installation id, new claim ok)
-    reachable: dict[str, tuple[str, bool, str, bool]] = {}
+    # lower-cased full name -> (GitHub's spelling, private, installation id, new claim
+    # ok, GitHub's numeric repo id)
+    reachable: dict[str, tuple[str, bool, str, bool, int | None]] = {}
     for inst in installations:
         try:
             repos = await _installation_repos(inst.installation_id)
@@ -769,17 +755,19 @@ async def _claim_installation_repos(
             canonical = str((r or {}).get("full_name") or "")
             name = canonical.lower()
             if "/" in name and name not in reachable:
+                rid = r.get("id")
                 reachable[name] = (canonical, bool(r.get("private", False)),
-                                   inst.installation_id, i < _MAX_REPOS_PER_INSTALL)
+                                   inst.installation_id, i < _MAX_REPOS_PER_INSTALL,
+                                   rid if isinstance(rid, int) else None)
 
     private_done: list[tuple[str, str, str]] = []
-    for key, (full_name, is_private, inst_id, may_create) in reachable.items():
+    for key, (full_name, is_private, inst_id, may_create, repo_id) in reachable.items():
         mine = held.get(key, set())
         if ("github", "verified") in mine:
             continue
         if ("github", "pending") in mine:
             bucket = out.reverified
-        elif not mine and may_create and key not in removed:
+        elif not mine and may_create and not removed.covers(full_name, repo_id):
             bucket = out.claimed
         else:
             # Only a skill claim on these coordinates, past the cap, or a repo whose
@@ -793,7 +781,7 @@ async def _claim_installation_repos(
             async with db.begin_nested():
                 claim_id = await _ensure_verified_claim(
                     db, entity_id, owner, repo, full_name, is_private=is_private,
-                    from_github=True)
+                    from_github=True, github_repo_id=repo_id)
         except Exception:
             logger.warning("connect auto-claim: a claim could not be verified; left as is",
                            exc_info=True)
@@ -879,17 +867,19 @@ async def claim_repo(
     # automatic claiming covers this repo again.
     from src.api.account_claims_router import clear_optout
 
-    await clear_optout(db, entity.id, full_name)
+    repo_id = hit.get("id") if isinstance(hit.get("id"), int) else None
+    await clear_optout(db, entity.id, full_name, repo_id)
     claim_id = await _ensure_verified_claim(db, entity.id, owner, repo, full_name,
-                                            is_private=is_private, from_github=True)
+                                            is_private=is_private, from_github=True,
+                                            github_repo_id=repo_id)
     # Commit NOW so the repo_claims row lock releases immediately. Otherwise the
     # request transaction stays open (idle-in-transaction) for the whole slow
     # background scan, blocking every other claim write (they pile up on the lock).
     await db.commit()
     # Scan ONLY this repo in the background — never the whole installation.
     background.add_task(_scan_one_repo_bg, match.installation_id, entity.id, owner, repo)
-    if claim_id is not None and not is_private:
-        # A public repo that just became claimed is listed in the catalog.
+    if claim_id is not None:
+        # A public repo claimed for the first time is listed in the catalog, once.
         background.add_task(_auto_list_bg, claim_id)
     return {"claimed": True, "full_name": full_name}
 

@@ -1801,6 +1801,23 @@ async def _run_app_rescan(limit: int = 100) -> None:
                 )
 
 
+# Automatic catalog listings of just-claimed public tools that a request didn't run
+# itself (a connect runs only the first few): a few per tick.
+AUTO_LIST_INTERVAL = 10 * 60
+
+
+async def _auto_list_loop(interval: int = AUTO_LIST_INTERVAL) -> None:
+    from src.api.account_claims_router import drain_auto_list
+
+    logger.info("Auto-list loop started (interval=%ds)", interval)
+    while True:
+        try:
+            await drain_auto_list()
+        except Exception:
+            logger.exception("Auto-list loop iteration failed")
+        await asyncio.sleep(interval)
+
+
 async def _app_rescan_loop(interval: int = APP_RESCAN_INTERVAL) -> None:
     logger.info("App re-scan loop started (interval=%ds)", interval)
     while True:
@@ -2406,6 +2423,11 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
     asyncio.create_task(
         _app_rescan_loop(),
         name="app-rescan",
+    )
+    # The queued automatic catalog listings of just-claimed public tools
+    asyncio.create_task(
+        _auto_list_loop(),
+        name="auto-list",
     )
 
     # Catalog re-scan + growth (keep community_scans fresh + backfill the launch-corpus)

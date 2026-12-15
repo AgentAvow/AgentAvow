@@ -1,7 +1,9 @@
-"""A verified claim of a PUBLIC tool lists itself in the public catalog
-(``auto_list_claim`` in src/api/account_claims_router.py); a PRIVATE repo's report
-is never listed by itself, only by its owner's "Make this report public". Listing
-changes are audited, ``auto`` or ``owner``. No network: scans are stubbed."""
+"""A claim of a PUBLIC tool lists itself in the public catalog once, on its first
+verification (``mark_for_auto_list`` / ``auto_list_claim`` in
+src/api/account_claims_router.py); a PRIVATE repo's report is never listed by
+itself, only by its owner's "Make this report public". Listing changes are
+audited, ``auto`` (only when something was listed) or ``owner``. No network:
+scans are stubbed."""
 from __future__ import annotations
 
 import uuid
@@ -42,7 +44,7 @@ async def client(db):
 
 @pytest.fixture
 def same_session(db, monkeypatch):
-    """auto_list_claim opens a session of its own; in tests it gets the test's."""
+    """auto_list_claim opens sessions of its own; in tests they are the test's."""
 
     @asynccontextmanager
     async def _session():
@@ -51,16 +53,36 @@ def same_session(db, monkeypatch):
     monkeypatch.setattr(src.database, "async_session", _session)
 
 
+async def _catalog_row(db, surface: str, owner: str, repo: str) -> None:
+    full = f"{owner}/{repo}" if surface in ("github", "openclaw") else (
+        repo if surface == "mcp" else f"{surface}:{repo}")
+    db.add(CommunityScan(surface=surface, owner=owner, repo=repo, full_name=full,
+                         trust_score=90))
+    await db.flush()
+
+
 @pytest.fixture
-def scans(monkeypatch):
-    """Stub every scan a listing could run, recording the calls."""
-    surface_scan = AsyncMock(return_value={"trust_score": 90, "findings": {}})
-    capture = AsyncMock(return_value=None)
-    repo_scan = AsyncMock(return_value={"trust_score": 90})
-    monkeypatch.setattr(cr, "_scan_surface_for_publish", surface_scan)
-    monkeypatch.setattr(psr, "_capture_community_scan", capture)
-    monkeypatch.setattr(psr, "public_scan", repo_scan)
-    return {"surface": surface_scan, "capture": capture, "repo": repo_scan}
+def scans(db, monkeypatch):
+    """Stub every scan a listing could run. Each stub writes the catalog row, as the
+    real capture does, and records its calls."""
+
+    async def _surface(surface, owner, repo):
+        return {"trust_score": 90, "findings": {}}
+
+    async def _capture(owner, repo, data, db_, surface="github"):
+        await _catalog_row(db, surface, owner, repo)
+
+    async def _public(owner, repo, **kw):
+        await _catalog_row(db, "github", owner, repo)
+        return {"trust_score": 90}
+
+    stubs = {"surface": AsyncMock(side_effect=_surface),
+             "capture": AsyncMock(side_effect=_capture),
+             "repo": AsyncMock(side_effect=_public)}
+    monkeypatch.setattr(cr, "_scan_surface_for_publish", stubs["surface"])
+    monkeypatch.setattr(psr, "_capture_community_scan", stubs["capture"])
+    monkeypatch.setattr(psr, "public_scan", stubs["repo"])
+    return stubs
 
 
 async def _person(db) -> Entity:
@@ -79,13 +101,15 @@ def _auth(e: Entity) -> dict:
 
 async def _claim(db, who: Entity, surface: str, owner: str, repo: str, *,
                  status: str = "verified", private: bool = False,
-                 proof: str | None = "app") -> RepoClaim:
+                 proof: str | None = "app", auto_list: str | None = "pending",
+                 verified_before: bool | None = None) -> RepoClaim:
     full = f"{owner}/{repo}" if surface in ("github", "openclaw") else (
         repo if surface == "mcp" else f"{surface}:{repo}")
+    was_verified = status == "verified" if verified_before is None else verified_before
     c = RepoClaim(entity_id=who.id, surface=surface, owner=owner, repo=repo,
                   full_name=full, status=status, verify_code="v" * 16,
-                  proof_method=proof, is_private=private,
-                  verified_at=func.now() if status == "verified" else None)
+                  proof_method=proof, is_private=private, auto_list=auto_list,
+                  verified_at=func.now() if was_verified else None)
     db.add(c)
     await db.flush()
     return c
@@ -96,12 +120,18 @@ async def _audits(db, action: str) -> list[AuditLog]:
         select(AuditLog).where(AuditLog.action == action))).scalars().all())
 
 
+async def _state(db, c: RepoClaim) -> str | None:
+    await db.refresh(c)
+    return c.auto_list
+
+
 # --- the rule ------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_a_private_claim_is_never_listed_by_itself(db, same_session, scans):
     me = await _person(db)
+    # Even if one were somehow queued, the listing re-checks and refuses it.
     c = await _claim(db, me, "github", "acme", "secret-sauce", private=True)
     db.add(PrivateScanResult(entity_id=me.id, owner="acme", repo="secret-sauce",
                              full_name="acme/secret-sauce", trust_score=80,
@@ -109,9 +139,12 @@ async def test_a_private_claim_is_never_listed_by_itself(db, same_session, scans
     await db.flush()
 
     assert cr.auto_listable(c) is False
+    fresh = RepoClaim(surface="github", status="verified", is_private=True, proof_method="app")
+    assert cr.mark_for_auto_list(fresh, True) is False and fresh.auto_list is None
     assert await cr.auto_list_claim(c.id) is False
     for stub in scans.values():
         stub.assert_not_awaited()
+    assert await _state(db, c) == "not_listed"
     row = (await db.execute(select(PrivateScanResult).where(
         PrivateScanResult.entity_id == me.id))).scalar_one()
     assert row.published is False
@@ -129,10 +162,12 @@ async def test_a_github_claim_proven_by_a_token_is_not_listed(db, same_session, 
 
 
 @pytest.mark.asyncio
-async def test_a_pending_claim_is_not_listed(db, same_session, scans):
+async def test_only_a_queued_claim_is_listed(db, same_session, scans):
     me = await _person(db)
-    c = await _claim(db, me, "npm", "npm", "left-pad", status="pending", proof=None)
-    assert await cr.auto_list_claim(c.id) is False
+    never = await _claim(db, me, "npm", "npm", "left-pad", auto_list=None)
+    done = await _claim(db, me, "npm", "npm", "is-odd", auto_list="listed")
+    for c in (never, done):
+        assert await cr.auto_list_claim(c.id) is False
     scans["surface"].assert_not_awaited()
 
 
@@ -142,11 +177,13 @@ async def test_a_public_package_claim_lists_itself_and_is_audited(db, same_sessi
     c = await _claim(db, me, "npm", "npm", "left-pad", proof="keyword")
     assert await cr.auto_list_claim(c.id) is True
     scans["surface"].assert_awaited_once_with("npm", "npm", "left-pad")
-    scans["capture"].assert_awaited_once()
-    assert scans["capture"].await_args.kwargs["surface"] == "npm"
+    assert await _state(db, c) == "listed"
     (entry,) = await _audits(db, "claim.publish")
     assert entry.entity_id == me.id and entry.resource_id == c.id
     assert entry.details == {"surface": "npm", "full_name": "npm:left-pad", "reason": "auto"}
+    # Once only: a second run finds nothing queued.
+    assert await cr.auto_list_claim(c.id) is False
+    scans["surface"].assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -154,7 +191,6 @@ async def test_a_public_github_claim_lists_through_the_public_scan(db, same_sess
     me = await _person(db)
     c = await _claim(db, me, "github", "acme", "open-tool")
     assert await cr.auto_list_claim(c.id) is True
-    scans["repo"].assert_awaited_once()
     assert scans["repo"].await_args.kwargs["owner"] == "acme"
     assert scans["repo"].await_args.kwargs["behavioral"] is False
     (entry,) = await _audits(db, "claim.publish")
@@ -162,38 +198,86 @@ async def test_a_public_github_claim_lists_through_the_public_scan(db, same_sess
 
 
 @pytest.mark.asyncio
-async def test_a_failed_listing_scan_is_swallowed_and_not_audited(db, same_session, scans):
+async def test_no_audit_when_nothing_was_listed(db, same_session, scans):
     me = await _person(db)
-    c = await _claim(db, me, "pypi", "pypi", "requests", proof="keyword")
+    # Already in the catalog (e.g. a cache hit): in the catalog, but nothing new listed.
+    await _catalog_row(db, "github", "acme", "already")
+    there = await _claim(db, me, "github", "acme", "already")
+    assert await cr.auto_list_claim(there.id) is True
+    assert await _state(db, there) == "listed"
+    # Still checking (a 202): no row yet.
+    scans["repo"].side_effect = None
+    scans["repo"].return_value = {"state": "checking"}
+    checking = await _claim(db, me, "github", "acme", "slow")
+    assert await cr.auto_list_claim(checking.id) is False
+    assert await _state(db, checking) == "not_listed"
+    # A scan that fails.
     scans["surface"].side_effect = RuntimeError("registry down")
-    assert await cr.auto_list_claim(c.id) is False
+    failed = await _claim(db, me, "pypi", "pypi", "requests", proof="keyword")
+    assert await cr.auto_list_claim(failed.id) is False
+    assert await _state(db, failed) == "not_listed"
     assert await _audits(db, "claim.publish") == []
+
+
+@pytest.mark.asyncio
+async def test_drain_lists_queued_claims_a_few_at_a_time(db, same_session, scans):
+    me = await _person(db)
+    queued = [await _claim(db, me, "npm", "npm", f"pkg-{i}") for i in range(3)]
+    assert await cr.drain_auto_list(limit=2) == 2
+    assert await cr.drain_auto_list(limit=2) == 1
+    assert [await _state(db, c) for c in queued] == ["listed"] * 3
+    assert await cr.drain_auto_list(limit=2) == 0
+
+
+@pytest.mark.asyncio
+async def test_withdraw_drops_the_public_row_unless_the_owner_published(db):
+    me = await _person(db)
+    await _catalog_row(db, "github", "acme", "went-private")
+    assert await cr.withdraw_public_listing(db, me.id, "Acme", "went-private") == 1
+    await _catalog_row(db, "github", "acme", "on-purpose")
+    db.add(PrivateScanResult(entity_id=me.id, owner="acme", repo="on-purpose",
+                             full_name="acme/on-purpose", trust_score=80,
+                             result_json={}, source="app", published=True))
+    await db.flush()
+    assert await cr.withdraw_public_listing(db, me.id, "acme", "on-purpose") == 0
 
 
 # --- the routes ----------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_verifying_a_public_claim_queues_its_listing_once(client, db, monkeypatch):
+async def test_first_verification_queues_one_listing_and_reverifying_never_does(
+        client, db, monkeypatch):
     me = await _person(db)
-    c = await _claim(db, me, "npm", "npm", "left-pad", status="pending", proof=None)
+    c = await _claim(db, me, "npm", "npm", "left-pad", status="pending", proof=None,
+                     auto_list=None)
     listed = AsyncMock(return_value=True)
     monkeypatch.setattr(cr, "auto_list_claim", listed)
     monkeypatch.setattr(cr, "_package_grant", AsyncMock(return_value=(True, "provenance")))
     r = await client.post(f"/api/v1/account/claims/{c.id}/verify", headers=_auth(me), json={})
     assert r.status_code == 200 and r.json()["verified"] is True, r.text
     listed.assert_awaited_once_with(c.id)
-    # Verifying again (already verified) doesn't list it again: an owner who
-    # unlisted it keeps it unlisted.
+    assert await _state(db, c) == "pending"  # the stub didn't run the listing
+    # Verified again: no new listing.
     r = await client.post(f"/api/v1/account/claims/{c.id}/verify", headers=_auth(me), json={})
+    assert r.status_code == 200, r.text
+    listed.assert_awaited_once()
+
+    # A claim verified once before (then pending again), e.g. after its owner
+    # unlisted it: verifying it again doesn't list it again.
+    old = await _claim(db, me, "npm", "npm", "was-mine", status="pending", proof=None,
+                       auto_list=None, verified_before=True)
+    r = await client.post(f"/api/v1/account/claims/{old.id}/verify", headers=_auth(me),
+                          json={})
     assert r.status_code == 200 and r.json()["verified"] is True, r.text
     listed.assert_awaited_once()
+    assert await _state(db, old) is None
 
 
 @pytest.mark.asyncio
 async def test_owner_unlist_and_relist_are_audited(client, db, scans):
     me = await _person(db)
-    c = await _claim(db, me, "npm", "npm", "left-pad", proof="keyword")
+    c = await _claim(db, me, "npm", "npm", "left-pad", proof="keyword", auto_list="listed")
     r = await client.post(f"/api/v1/account/claims/{c.id}/unpublish", headers=_auth(me))
     assert r.status_code == 200, r.text
     r = await client.post(f"/api/v1/account/claims/{c.id}/publish", headers=_auth(me))
@@ -207,7 +291,7 @@ async def test_owner_unlist_and_relist_are_audited(client, db, scans):
 async def test_making_a_private_report_public_is_the_owners_choice_and_audited(
         client, db, scans):
     me = await _person(db)
-    await _claim(db, me, "github", "acme", "secret-sauce", private=True)
+    await _claim(db, me, "github", "acme", "secret-sauce", private=True, auto_list=None)
     db.add(PrivateScanResult(entity_id=me.id, owner="acme", repo="secret-sauce",
                              full_name="acme/secret-sauce", trust_score=80,
                              result_json={"trust_score": 80}, source="app"))

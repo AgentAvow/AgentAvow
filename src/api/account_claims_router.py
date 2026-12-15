@@ -280,41 +280,90 @@ async def _ensure_watch(
         logger.debug("auto-watch on claim failed for %s %s/%s", surface, owner, repo, exc_info=True)
 
 
-async def record_optout(db: AsyncSession, entity_id, full_name: str) -> None:
+async def record_optout(db: AsyncSession, entity_id, full_name: str,
+                        github_repo_id: int | None = None) -> None:
     """Remember that the owner removed their claim on GitHub repo ``full_name``, so
-    the App's automatic claiming (connect, daily re-scan) leaves it alone."""
+    the App's automatic claiming (connect, daily re-scan) leaves it alone. Keyed by
+    GitHub's numeric repo id when known (a rename keeps it); the name is kept too."""
+    from sqlalchemy import func as safunc
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     from src.models import RepoClaimOptOut
 
-    await db.execute(
-        pg_insert(RepoClaimOptOut)
-        .values(id=uuid.uuid4(), entity_id=entity_id, full_name_lc=full_name.lower())
-        .on_conflict_do_nothing(constraint="uq_repo_claim_optout")
+    stmt = pg_insert(RepoClaimOptOut).values(
+        id=uuid.uuid4(), entity_id=entity_id, full_name_lc=full_name.lower(),
+        github_repo_id=github_repo_id,
     )
-
-
-async def clear_optout(db: AsyncSession, entity_id, full_name: str) -> None:
-    """The owner claimed GitHub repo ``full_name`` again by hand: automatic claiming
-    may cover it again."""
-    from sqlalchemy import delete as sa_delete
-
-    from src.models import RepoClaimOptOut
-
-    await db.execute(sa_delete(RepoClaimOptOut).where(
-        RepoClaimOptOut.entity_id == entity_id,
-        RepoClaimOptOut.full_name_lc == full_name.lower(),
+    await db.execute(stmt.on_conflict_do_update(
+        constraint="uq_repo_claim_optout",
+        set_={"github_repo_id": safunc.coalesce(stmt.excluded.github_repo_id,
+                                                RepoClaimOptOut.github_repo_id)},
     ))
 
 
-async def opted_out(db: AsyncSession, entity_id) -> set[str]:
-    """Lower-cased owner/repo names whose claim ``entity_id`` removed (see
-    ``record_optout``): the App's automatic claiming skips them."""
+async def clear_optout(db: AsyncSession, entity_id, full_name: str,
+                       github_repo_id: int | None = None) -> None:
+    """The owner claimed GitHub repo ``full_name`` again by hand: automatic claiming
+    may cover it again (under this name, or its repo id after a rename)."""
+    from sqlalchemy import delete as sa_delete
+    from sqlalchemy import or_
+
     from src.models import RepoClaimOptOut
 
-    return set((await db.execute(
-        select(RepoClaimOptOut.full_name_lc).where(RepoClaimOptOut.entity_id == entity_id)
-    )).scalars().all())
+    match = RepoClaimOptOut.full_name_lc == full_name.lower()
+    if github_repo_id is not None:
+        match = or_(match, RepoClaimOptOut.github_repo_id == github_repo_id)
+    await db.execute(sa_delete(RepoClaimOptOut).where(
+        RepoClaimOptOut.entity_id == entity_id, match))
+
+
+class OptOuts:
+    """The repos whose claim an account removed: by GitHub repo id, and by name."""
+
+    def __init__(self, ids: set[int], names: set[str]) -> None:
+        self.ids, self.names = ids, names
+
+    def covers(self, full_name: str, github_repo_id: int | None = None) -> bool:
+        if github_repo_id is not None and github_repo_id in self.ids:
+            return True
+        return full_name.lower() in self.names
+
+
+async def opted_out(db: AsyncSession, entity_id) -> OptOuts:
+    """The repos whose claim ``entity_id`` removed (see ``record_optout``): the App's
+    automatic claiming skips them."""
+    from src.models import RepoClaimOptOut
+
+    rows = (await db.execute(
+        select(RepoClaimOptOut.github_repo_id, RepoClaimOptOut.full_name_lc)
+        .where(RepoClaimOptOut.entity_id == entity_id)
+    )).all()
+    return OptOuts({i for i, _ in rows if i is not None}, {n for _, n in rows})
+
+
+async def withdraw_public_listing(db: AsyncSession, entity_id, owner: str, repo: str) -> int:
+    """A claimed repo GitHub now reports PRIVATE: drop its public catalog row (an
+    earlier automatic or public listing), unless its owner published the private
+    report on purpose ("Make this report public"). Returns the rows removed."""
+    from sqlalchemy import delete as sa_delete
+    from sqlalchemy import func as safunc
+
+    from src.models import CommunityScan
+
+    published = (await db.execute(
+        select(PrivateScanResult.id).where(
+            *_private_result_where(entity_id, owner, repo),
+            PrivateScanResult.published.is_(True),
+        ).limit(1)
+    )).first()
+    if published is not None:
+        return 0
+    res = await db.execute(sa_delete(CommunityScan).where(
+        CommunityScan.surface == "github",
+        safunc.lower(CommunityScan.owner) == owner.lower(),
+        safunc.lower(CommunityScan.repo) == repo.lower(),
+    ))
+    return res.rowcount or 0
 
 
 async def _audit_listing(
@@ -351,47 +400,129 @@ def auto_listable(claim: RepoClaim | None) -> bool:
     return True
 
 
+def mark_for_auto_list(claim: RepoClaim, first_verification: bool) -> bool:
+    """Queue a claim's one automatic catalog listing (``auto_list = 'pending'``):
+    only on the claim's FIRST verification, only once (the state is never reset, so a
+    tool its owner unlisted isn't listed again when the claim is verified again), and
+    only for a public tool (``auto_listable``). Returns whether it was queued; the
+    caller runs ``auto_list_claim`` after committing, or leaves it for
+    ``drain_auto_list``."""
+    if not first_verification or claim.auto_list is not None or not auto_listable(claim):
+        return False
+    claim.auto_list = "pending"
+    return True
+
+
+async def _catalog_row_exists(db: AsyncSession, surface: str, owner: str, repo: str) -> bool:
+    from sqlalchemy import func as safunc
+
+    from src.models import CommunityScan
+
+    if surface in ("github", "openclaw"):
+        where = (safunc.lower(CommunityScan.owner) == owner.lower(),
+                 safunc.lower(CommunityScan.repo) == repo.lower())
+    else:
+        where = (CommunityScan.owner == owner, CommunityScan.repo == repo)
+    return (await db.execute(
+        select(CommunityScan.id).where(CommunityScan.surface == surface, *where).limit(1)
+    )).first() is not None
+
+
+async def _list_in_catalog(db: AsyncSession, surface: str, owner: str, repo: str) -> None:
+    """Run the public scan that puts a public tool in the catalog."""
+    if surface == "github":
+        # The public scanner reads the repo without any token, as anyone can: it
+        # enters the catalog only if GitHub serves it publicly.
+        from src.api.public_scan_router import public_scan
+
+        # Every query parameter given: called directly, a default would be FastAPI's
+        # Query marker, not its value.
+        await public_scan(owner=owner, repo=repo, request=None, force=False,
+                          behavioral=False, wait=None, db=db)
+    else:
+        from src.api.public_scan_router import _capture_community_scan
+
+        data = await _scan_surface_for_publish(surface, owner, repo)
+        await _capture_community_scan(owner, repo, data, db, surface=surface)
+
+
 async def auto_list_claim(claim_id: uuid.UUID) -> bool:
-    """List a just-verified claim of a PUBLIC tool in the public catalog, so its owner
-    doesn't have to press a button. Runs after the response (or after the App scan's
-    commit) in its own session, and re-reads the claim there, so a claim that is
-    private, unverified or gone by then is left alone. Called only when a claim
-    BECOMES verified, so a tool its owner unlisted stays unlisted. Audited with
-    reason ``auto``. Best-effort: never raises. Returns whether it listed."""
+    """Run a queued (``auto_list = 'pending'``) claim's one automatic catalog listing,
+    so the owner of a public tool doesn't have to press a button. Runs in its own
+    session after the claim is committed; takes the claim atomically (pending →
+    listing), so a request's background task and ``drain_auto_list`` never both run
+    it, then re-checks ``auto_listable`` there, so a claim that turned private,
+    unverified or gone is left alone. Ends ``listed`` or ``not_listed``. The
+    ``claim.publish`` audit entry (reason ``auto``) is written only when the tool
+    wasn't in the catalog before and is now. Best-effort: never raises. Returns
+    whether the tool is in the catalog afterwards."""
+    from sqlalchemy import update
+
     try:
         from src.database import async_session
 
         async with async_session() as db:
-            claim = await db.get(RepoClaim, claim_id)
-            if not auto_listable(claim):
+            taken = (await db.execute(
+                update(RepoClaim)
+                .where(RepoClaim.id == claim_id, RepoClaim.auto_list == "pending")
+                .values(auto_list="listing")
+                .returning(RepoClaim.id)
+            )).first()
+            await db.commit()
+            if taken is None:
                 return False
+            claim = await db.get(RepoClaim, claim_id)
+            await db.refresh(claim)
             surface = (claim.surface or "github").lower()
             owner, repo = claim.owner, claim.repo
-            if surface == "github":
-                # The public scanner reads the repo without any token, as anyone can:
-                # it enters the catalog only if GitHub serves it publicly.
-                from fastapi.responses import JSONResponse
-
-                from src.api.public_scan_router import public_scan
-
-                # Every query parameter given: called directly, a default would be
-                # FastAPI's Query marker, not its value.
-                resp = await public_scan(owner=owner, repo=repo, request=None, force=False,
-                                         behavioral=False, wait=None, db=db)
-                if isinstance(resp, JSONResponse) and resp.status_code >= 400:
-                    return False
-            else:
-                from src.api.public_scan_router import _capture_community_scan
-
-                data = await _scan_surface_for_publish(surface, owner, repo)
-                await _capture_community_scan(owner, repo, data, db, surface=surface)
-            await _audit_listing(db, "claim.publish", claim.entity_id, "repo_claim",
-                                 claim.id, surface, claim.full_name, "auto")
+            entity_id, full_name = claim.entity_id, claim.full_name
+            listable = auto_listable(claim)
+            existed = listable and await _catalog_row_exists(db, surface, owner, repo)
+            if listable:
+                try:
+                    await _list_in_catalog(db, surface, owner, repo)
+                except Exception:
+                    logger.debug("auto-list scan of claim %s failed", claim_id, exc_info=True)
+        # The outcome in a fresh session: a failed scan may have spoiled the first.
+        async with async_session() as db:
+            now_listed = listable and await _catalog_row_exists(db, surface, owner, repo)
+            await db.execute(update(RepoClaim).where(RepoClaim.id == claim_id).values(
+                auto_list="listed" if now_listed else "not_listed"))
+            if now_listed and not existed:
+                await _audit_listing(db, "claim.publish", entity_id, "repo_claim",
+                                     claim_id, surface, full_name, "auto")
             await db.commit()
-            return True
+            return now_listed
     except Exception:
         logger.debug("auto-list of claim %s failed", claim_id, exc_info=True)
         return False
+
+
+# Automatic listings run a public scan (up to a minute or more each): a request runs
+# at most this many itself, and ``drain_auto_list`` (the scheduler) does the rest a
+# few at a time.
+AUTO_LIST_INLINE = 5
+
+
+async def drain_auto_list(limit: int = AUTO_LIST_INLINE) -> int:
+    """List up to ``limit`` queued claims, oldest verified first. Returns how many
+    ended up in the catalog. Best-effort."""
+    from src.database import async_session
+
+    try:
+        async with async_session() as db:
+            ids = (await db.execute(
+                select(RepoClaim.id).where(RepoClaim.auto_list == "pending")
+                .order_by(RepoClaim.verified_at.asc().nulls_last()).limit(limit)
+            )).scalars().all()
+    except Exception:
+        logger.debug("auto-list drain: could not read the queue", exc_info=True)
+        return 0
+    listed = 0
+    for claim_id in ids:
+        if await auto_list_claim(claim_id):
+            listed += 1
+    return listed
 
 
 async def _package_grant(
@@ -833,18 +964,23 @@ async def create_claim(
         )
     )).scalar_one_or_none()
     if existing is not None:
+        queued = False
         if verified and existing.status != "verified":
             from sqlalchemy import func as safunc
+            first = existing.verified_at is None
             existing.status = "verified"
             existing.verified_at = safunc.now()
             existing.proof_method = proof_method
+            # A public tool's claim lists itself on its first verification (never a
+            # private one).
+            queued = mark_for_auto_list(existing, first)
             await _ensure_watch(db, entity.id, surface, owner, repo, existing.is_private)
             await db.flush()
             await db.refresh(existing)
-            # A public tool's claim lists itself once verified (never a private one).
-            background.add_task(auto_list_claim, existing.id)
         payload = _serialize(existing)
         await db.commit()
+        if queued:
+            background.add_task(auto_list_claim, existing.id)
         return payload
     claim = RepoClaim(
         entity_id=entity.id,
@@ -856,17 +992,20 @@ async def create_claim(
         verify_code=secrets.token_hex(8),
         proof_method=proof_method,
     )
+    queued = False
     if verified:
         from sqlalchemy import func as safunc
         claim.verified_at = safunc.now()
+        # A public tool's claim lists itself on its first verification (never a
+        # private one).
+        queued = mark_for_auto_list(claim, True)
         await _ensure_watch(db, entity.id, surface, owner, repo, claim.is_private)
     db.add(claim)
     await db.flush()
     await db.refresh(claim)
     payload = _serialize(claim)
     await db.commit()  # release the lock before the background catalog scan
-    if verified:
-        # A public tool's claim lists itself once verified (never a private one).
+    if queued:
         background.add_task(auto_list_claim, claim.id)
     return payload
 
@@ -896,19 +1035,24 @@ async def verify_claim(
 
     async def _mark_verified(proof_method: str) -> dict:
         from sqlalchemy import func as safunc
-        newly_verified = claim.status != "verified"
+        first = claim.status != "verified" and claim.verified_at is None
         claim.status = "verified"
         claim.verified_at = safunc.now()
         claim.proof_method = proof_method
+        # A public tool's claim lists itself on its first verification (never a
+        # private one, never again after that).
+        queued = mark_for_auto_list(claim, first)
         # Owning a public tool auto-watches it (rug-pull alerts on your own tool).
         await _ensure_watch(db, entity.id, surface, claim.owner, claim.repo, claim.is_private)
         await db.flush()
         await db.refresh(claim)
         payload = {"verified": True, **_serialize(claim)}
-        if newly_verified and background is not None:
-            # Committed first, so the listing (its own session) sees the claim.
+        if queued:
+            # Committed first, so the listing (its own session) sees the claim. A
+            # direct caller with no background tasks leaves it to drain_auto_list.
             await db.commit()
-            background.add_task(auto_list_claim, claim.id)
+            if background is not None:
+                background.add_task(auto_list_claim, claim.id)
         return payload
 
     # --- npm / PyPI: re-check the repo-link auto-grant, then the keyword challenge.
@@ -1104,7 +1248,7 @@ async def delete_claim(
     if surface == "github":
         # The removal sticks: the GitHub App's automatic claiming (connect, daily
         # re-scan) won't claim this repo again until the owner claims it by hand.
-        await record_optout(db, entity.id, claim.full_name)
+        await record_optout(db, entity.id, claim.full_name, claim.github_repo_id)
     await db.delete(claim)
     await db.flush()
 
