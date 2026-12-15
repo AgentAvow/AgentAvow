@@ -40,6 +40,18 @@ def take(owner: str, repo: str) -> list[str] | None:
         return _pending.pop(_key(owner, repo), None)
 
 
+def index_name(ecosystem: str, name: str) -> str:
+    """The spelling stored and matched on: PyPI names in PEP 503 form (lowercase, runs of
+    ``-_.`` as ``-``), so a lockfile's ``Zope_Interface`` meets OSV's ``zope.interface``;
+    npm names lowercased; others as given."""
+    if ecosystem == "PyPI":
+        from src.package_names import canonical_package_name
+        return canonical_package_name("pypi", name)
+    if ecosystem == "npm":
+        return name.lower()
+    return name
+
+
 def rows(full_name: str, surface: str, keys: list[str]) -> list[dict]:
     """``scan_dependencies`` insert rows for one stored scan."""
     out: list[dict] = []
@@ -49,5 +61,6 @@ def rows(full_name: str, surface: str, keys: list[str]) -> list[dict]:
             continue
         eco, name, version, dev = parts
         out.append({"full_name": full_name, "surface": surface, "ecosystem": eco[:32],
-                    "name": name[:255], "version": version[:128], "dev": dev == "1"})
+                    "name": index_name(eco, name)[:255], "version": version[:128],
+                    "dev": dev == "1"})
     return out
