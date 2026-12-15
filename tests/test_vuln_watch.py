@@ -123,3 +123,28 @@ def test_approve_script_imports_and_prints_help():
     r = subprocess.run([sys.executable, "scripts/vuln_watch_approve.py", "--help"],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "--approve" in r.stdout
+
+ZOPE = {"id": "PYSEC-z", "database_specific": {"severity": "HIGH"},
+        "affected": [{"package": {"ecosystem": "PyPI", "name": "zope.interface"},
+                      "versions": ["5.0.0"]}]}
+GO = {"id": "GO-1", "database_specific": {"severity": "HIGH"},
+      "affected": [{"package": {"ecosystem": "Go", "name": "github.com/x/y"}}]}
+
+
+@pytest.mark.asyncio
+async def test_match_normalizes_pypi_names_and_holds_back_daily_go(db):
+    from src.models import CommunityScan, ScanDependency
+    from src.scanner import dependency_index as di
+
+    for r in di.rows("o/py", "github", ["PyPI|Zope_Interface|5.0.0|0"]) + \
+            di.rows("o/go", "github", ["Go|github.com/x/y|v1.0.0|0"]):
+        db.add(ScanDependency(**r))
+    db.add(CommunityScan(surface="pypi", owner="pypi", repo="zope-interface",
+                         full_name="pypi:zope-interface"))
+    await db.commit()
+
+    found = await vw.match_record(db, ZOPE, "PyPI", set())
+    assert {c.full_name for c in found} == {"o/py", "pypi:zope-interface"}
+    assert await vw.match_record(db, GO, "Go", set()) == []          # daily: held back
+    crit = {**GO, "database_specific": {"severity": "CRITICAL"}}
+    assert [c.full_name for c in await vw.match_record(db, crit, "Go", set())] == ["o/go"]

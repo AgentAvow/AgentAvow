@@ -160,11 +160,21 @@ async def match_record(db, record: dict, eco: str, kev_ids) -> list[Candidate]:
     names = affected_packages(record, eco)
     if not vid or not names:
         return []
+    from src.package_names import canonical_package_name
+    from src.scanner.dependency_index import index_name
+    from src.scanner.supply_chain import _RANGE_READABLE_ECOSYSTEMS
+
     out: list[Candidate] = []
-    deps = (await db.execute(select(
+    # A version this ecosystem's ranges can't be read for (Go) always "matches"; list
+    # those only when they're urgent, so they don't push readable hits off the list.
+    if eco not in _RANGE_READABLE_ECOSYSTEMS and priority != "now":
+        dep_names: list[str] = []
+    else:
+        dep_names = sorted({index_name(eco, n) for n in names})
+    deps = [] if not dep_names else (await db.execute(select(
         ScanDependency.full_name, ScanDependency.surface, ScanDependency.name,
         ScanDependency.version, ScanDependency.dev,
-    ).where(ScanDependency.ecosystem == eco, ScanDependency.name.in_(names)))).all()
+    ).where(ScanDependency.ecosystem == eco, ScanDependency.name.in_(dep_names)))).all()
     for full_name, surface, name, version, dev in deps:
         # A dev-only dep is never graded; it can only change what a scan shows when
         # the CVE is known-exploited (ADR 0011). Anything else would be a no-op re-scan.
@@ -177,7 +187,8 @@ async def match_record(db, record: dict, eco: str, kev_ids) -> list[Candidate]:
     if surface:
         rows = (await db.execute(select(CommunityScan.full_name).where(
             CommunityScan.surface == surface,
-            func.lower(CommunityScan.repo).in_([n.lower() for n in names]),
+            func.lower(CommunityScan.repo).in_(
+                sorted({canonical_package_name(surface, n).lower() for n in names})),
         ))).all()
         for (full_name,) in rows:
             out.append(Candidate(full_name, surface, vid, f"{eco}:{full_name}",

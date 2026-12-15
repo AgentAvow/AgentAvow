@@ -32,6 +32,13 @@ def test_stash_is_bounded():
     assert di.take("o", "r0") is None  # oldest evicted
 
 
+def test_index_names_are_normalized():
+    assert di.index_name("PyPI", "Zope_Interface") == "zope-interface"
+    assert di.index_name("PyPI", "zope.interface") == "zope-interface"
+    assert di.index_name("npm", "React") == "react"
+    assert di.index_name("Go", "github.com/A/b") == "github.com/A/b"
+
+
 def test_rows_skip_malformed():
     rows = di.rows("o/r", "github", ["npm|vite|7.3.1|1", "bad", "npm||1|0"])
     assert rows == [{"full_name": "o/r", "surface": "github", "ecosystem": "npm",
