@@ -1027,6 +1027,129 @@ async def test_background_scan_logs_start_finish_and_failure(monkeypatch, caplog
     assert "ghs_" not in caplog.text  # the exception text (could hold a token) isn't logged
 
 
+async def _private_rows(db, who: Entity) -> list:
+    from src.models import PrivateScanResult
+
+    return (await db.execute(select(PrivateScanResult).where(
+        PrivateScanResult.entity_id == who.id))).scalars().all()
+
+
+@pytest.mark.asyncio
+async def test_removing_a_claim_drops_its_result_in_any_case(client, db, env):
+    me, other = await _person(db), await _person(db)
+    c = await _verified_private(db, me, "kenneives/news-digest", minutes_ago=60)
+    await _private_result(db, me, "KenneIves/news-digest")
+    await _private_result(db, other, "KenneIves/news-digest")  # someone else's: kept
+    r = await client.delete(f"/api/v1/account/claims/{c.id}", headers=_auth(me))
+    assert r.status_code == 204, r.text
+    assert await _private_rows(db, me) == []
+    assert len(await _private_rows(db, other)) == 1
+
+
+@pytest.mark.asyncio
+async def test_report_publish_and_unpublish_find_the_result_in_any_case(client, db, env,
+                                                                       monkeypatch):
+    import src.api.public_scan_router as psr
+    from src.models import CommunityScan
+
+    me = await _person(db)
+    await _verified_private(db, me, "kenneives/news-digest", minutes_ago=60)
+    await _private_result(db, me, "KenneIves/news-digest", score=71)
+    captured: list[tuple[str, str]] = []
+
+    async def capture(owner, repo, data, db_, surface="github"):
+        captured.append((owner, repo))
+        db_.add(CommunityScan(owner=owner, repo=repo, full_name=f"{owner}/{repo}",
+                              trust_score=71))
+        await db_.flush()
+
+    monkeypatch.setattr(psr, "_capture_community_scan", capture)
+    base = "/api/v1/account/private-report/kenneives/news-digest"
+    r = await client.get(base, headers=_auth(me))
+    assert r.status_code == 200 and r.json()["repo"] == "KenneIves/news-digest"
+    r = await client.post(f"{base}/publish", headers=_auth(me))
+    assert r.status_code == 200 and r.json()["published"] is True
+    assert captured == [("KenneIves", "news-digest")]  # listed under GitHub's spelling
+    r = await client.post(f"{base}/unpublish", headers=_auth(me))
+    assert r.status_code == 200 and r.json()["published"] is False
+    left = (await db.execute(select(func.count()).select_from(CommunityScan).where(
+        func.lower(CommunityScan.full_name) == "kenneives/news-digest"))).scalar_one()
+    assert left == 0
+    assert (await _private_rows(db, me))[0].published is False
+
+
+@pytest.mark.asyncio
+async def test_disconnect_drops_claims_and_results_in_any_case(client, db, env,
+                                                               monkeypatch):
+    me, other = await _person(db), await _person(db)
+    assert (await _connect(client, me)).status_code == 201
+    await _verified_private(db, me, "kenneives/news-digest", minutes_ago=60)
+    await _private_result(db, me, "KenneIves/news-digest")
+    await _verified_private(db, other, "kenneives/news-digest", minutes_ago=60)
+    await _private_result(db, other, "KenneIves/news-digest")
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(
+        return_value=[{"full_name": "KenneIves/news-digest", "private": True}]))
+    inst = (await _rows(db, me))[0]
+    r = await client.delete(f"{BASE}/{inst.id}", headers=_auth(me))
+    assert r.status_code == 204, r.text
+    assert await _private_rows(db, me) == []
+    mine = (await db.execute(select(func.count()).select_from(RepoClaim).where(
+        RepoClaim.entity_id == me.id))).scalar_one()
+    assert mine == 0
+    assert len(await _private_rows(db, other)) == 1
+
+
+@pytest.mark.asyncio
+async def test_claim_repo_and_retry_are_under_the_scan_limit(client, db, env, monkeypatch):
+    from fastapi import HTTPException
+
+    from src.api.rate_limit import rate_limit_scans
+
+    me = await _person(db)
+    assert (await _connect(client, me)).status_code == 201
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(
+        return_value=[{"full_name": "acme/secret-sauce", "private": True}]))
+    scan = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", scan)
+
+    async def over_limit():
+        raise HTTPException(status_code=429, detail="Scan rate limit exceeded")
+
+    app.dependency_overrides[rate_limit_scans] = over_limit
+    try:
+        r = await client.post(f"{BASE}/claim-repo", headers=_auth(me),
+                              json={"owner": "acme", "repo": "secret-sauce"})
+    finally:
+        app.dependency_overrides.pop(rate_limit_scans, None)
+    assert r.status_code == 429
+    scan.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_fails_part_way_leaves_nothing_behind(db, monkeypatch):
+    from types import SimpleNamespace
+
+    import src.api.public_scan_router as psr
+    import src.github_auth as ga
+    import src.jobs.app_scan as app_scan
+    import src.scanner.scan as scan_mod
+
+    me = await _person(db)
+    monkeypatch.setattr(ga, "mint_installation_token", AsyncMock(return_value="inst-tok"))
+    monkeypatch.setattr(scan_mod, "scan_repo", AsyncMock(
+        return_value=SimpleNamespace(error=None)))
+    monkeypatch.setattr(psr, "_scan_result_to_dict", lambda _r: {"trust_score": 80})
+    # Fails after the result row was flushed.
+    monkeypatch.setattr(app_scan, "_maybe_notify", AsyncMock(side_effect=RuntimeError("x")))
+    assert await app_scan.scan_one_repo(db, INSTALL_ID, me.id, "acme", "half") == 0
+    assert await _private_rows(db, me) == []
+    claims = (await db.execute(select(func.count()).select_from(RepoClaim).where(
+        RepoClaim.entity_id == me.id))).scalar_one()
+    assert claims == 0
+    # The session is still usable for the caller's commit.
+    await db.flush()
+
+
 @pytest.mark.asyncio
 async def test_a_background_scan_that_stalls_is_cut_off_and_logged(monkeypatch, caplog):
     import asyncio

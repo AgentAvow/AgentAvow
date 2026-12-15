@@ -55,6 +55,12 @@ interface Claim extends RowArt {
 
 /** A verified private repo whose App scan never produced a result: offer Retry, not "scanning…". */
 const scanFailed = (c: Claim) => c.status === 'verified' && !!c.private && !c.scanned && c.scan_state === 'failed'
+
+/** The line under a failed claim/Retry: a scan-limit 429 asks for a minute's wait. */
+function claimErrorText(err: unknown): string {
+  const status = (err as { response?: { status?: number } })?.response?.status
+  return status === 429 ? 'Too many scans just now. Try again in a minute.' : "That didn't work. Try again."
+}
 /** An installation GitHub confirmed you control, offered on the connect checklist. */
 interface ConnectOption { installation_id: string; account_login: string | null; account_type: string | null; connected: boolean; checked: boolean }
 interface Installation { id: string; installation_id: string; account_login: string | null; revoked: boolean; repos?: { full_name: string; private: boolean }[] }
@@ -232,6 +238,7 @@ function AppRepoPicker({ repos, claimByName }: { repos: { full_name: string; pri
           )
         })}
       </div>
+      {claim.error && !claim.isPending && <div className="mt-2 text-[12.5px] text-danger" role="alert">{claimErrorText(claim.error)}</div>}
     </div>
   )
 }
@@ -651,7 +658,7 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
         {celebrating && (
           <motion.div className="mt-2 text-[12.5px] font-semibold text-success" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}>✓ Verified. You own this.</motion.div>
         )}
-        {failed && <div className="mt-2 text-[12.5px] text-danger" role="alert">That didn&apos;t work. Try again.</div>}
+        {failed && <div className="mt-2 text-[12.5px] text-danger" role="alert">{claimErrorText(failed)}</div>}
       </AccRow>
     </div>
   )

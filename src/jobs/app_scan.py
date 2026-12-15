@@ -131,6 +131,8 @@ async def scan_one_repo(db, installation_id: str, entity_id, owner: str, repo: s
         logger.warning("scan_one_repo: token mint failed for %s", installation_id)
         return 0
     try:
+        # _scan_and_store writes inside a savepoint: a store that fails rolls back
+        # whole, so the caller's commit can never keep a half-written result.
         return await _scan_and_store(db, entity_id, owner, repo, f"{owner}/{repo}", token)
     except Exception:
         logger.warning("scan_one_repo failed for %s/%s", owner, repo, exc_info=True)
@@ -143,11 +145,7 @@ async def _scan_and_store(db, entity_id, owner: str, repo: str, full_name: str, 
 
     Any DB writes are flushed (not committed) — the caller owns the transaction.
     """
-    from sqlalchemy import func as safunc
-    from sqlalchemy import select
-
     from src.api.public_scan_router import _grade_from_score, _scan_result_to_dict
-    from src.models import PrivateScanResult
     from src.scanner.scan import scan_repo
 
     # Scan with the installation token (private-repo capable). The token is the
@@ -161,6 +159,22 @@ async def _scan_and_store(db, entity_id, owner: str, repo: str, full_name: str, 
     data = _scan_result_to_dict(result)
     new_score = data.get("trust_score")
     grade = _grade_from_score(new_score) if new_score is not None else None
+
+    # Every write in one savepoint, opened only after the (slow) scan: a store that
+    # fails part-way rolls back whole, so the caller's commit can't keep a
+    # half-written result, and no transaction is held open while the scan runs.
+    async with db.begin_nested():
+        return await _store_scan(db, entity_id, owner, repo, full_name, data, new_score,
+                                 grade)
+
+
+async def _store_scan(db, entity_id, owner: str, repo: str, full_name: str, data: dict,
+                      new_score, grade) -> int:
+    """The write half of :func:`_scan_and_store`; runs inside its savepoint."""
+    from sqlalchemy import func as safunc
+    from sqlalchemy import select
+
+    from src.models import PrivateScanResult
 
     # --- Upsert the owner-scoped PrivateScanResult ---------------------------
     # GitHub names are case-insensitive: a result stored under another spelling is

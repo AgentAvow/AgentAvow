@@ -58,7 +58,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import get_current_entity
-from src.api.rate_limit import rate_limit_reads, rate_limit_writes
+from src.api.rate_limit import rate_limit_reads, rate_limit_scans, rate_limit_writes
 from src.config import settings
 from src.database import get_db
 from src.models import Entity, GitHubAppInstallation, RepoClaim
@@ -788,6 +788,9 @@ async def claim_repo(
     entity: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
+    # Every call (a claim or a Retry) starts a scan of up to 5 minutes: the scan
+    # limit applies too.
+    __: None = Depends(rate_limit_scans),
 ):
     """Claim ONE repo the owner reaches through a connected App installation. The
     install proves ownership, so we verify-claim it immediately (fast → shows in
@@ -909,6 +912,7 @@ async def disconnect(
     from sqlalchemy import delete as sa_delete
     from sqlalchemy import func as safunc
 
+    from src.api.account_claims_router import _private_result_where
     from src.models import PrivateScanResult, RepoClaim
 
     inst = await db.get(GitHubAppInstallation, installation_pk)
@@ -925,15 +929,13 @@ async def disconnect(
             if not fn or "/" not in fn:
                 continue
             owner, repo = fn.split("/", 1)
+            # In any case: a claim or result may be spelled differently from GitHub.
             await db.execute(sa_delete(PrivateScanResult).where(
-                PrivateScanResult.entity_id == entity.id,
-                PrivateScanResult.owner == owner,
-                PrivateScanResult.repo == repo,
-            ))
+                *_private_result_where(entity.id, owner, repo)))
             await db.execute(sa_delete(RepoClaim).where(
                 RepoClaim.entity_id == entity.id,
-                RepoClaim.owner == owner,
-                RepoClaim.repo == repo,
+                safunc.lower(RepoClaim.owner) == owner.lower(),
+                safunc.lower(RepoClaim.repo) == repo.lower(),
             ))
     except Exception:
         logger.debug(
