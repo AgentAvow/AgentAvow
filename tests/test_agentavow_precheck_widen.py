@@ -332,7 +332,7 @@ def _launcher_copy(bindir: pathlib.Path, fixed: str = "", trusted: str = "",
     text, n1 = re.subn(r'^(\s*)fixed=".*"$', lambda m: f'{m.group(1)}fixed="{fixed}"',
                        text, flags=re.M)
     text, n2 = re.subn(r'^trusted_extra=""$', f'trusted_extra="{trusted}"', text, flags=re.M)
-    text, n3 = re.subn(r"acct=\$\(eval .*\) ;;$", f'acct="{acct}" ;;', text, flags=re.M)
+    text, n3 = re.subn(r"^acct=\$\(account_home\)$", f'acct="{acct}"', text, flags=re.M)
     assert n1 == 2 and n2 == 1 and n3 == 1  # the launcher still has these lines
     copy = bindir.parent / f"run_hook_{bindir.name}.sh"
     copy.write_text(text)
@@ -453,13 +453,33 @@ def test_launcher_skips_pyenv_shims_and_uses_pyenv_installs(tmp_path, probe):
     assert (tmp_path / "used.log").read_text().split()[-1] in ("3.8.0", "3.11.4")
 
 
-def test_launcher_without_python_is_silent_and_exits_0(tmp_path, probe):
+NO_PYTHON = ("AgentAvow couldn't find Python 3.9+, so its checks are off. See "
+             "https://github.com/AgentAvow/AgentAvow/tree/main/plugins/agentavow-trust"
+             "#python-for-the-hooks\n")
+
+
+def test_launcher_without_python_says_so_on_stderr_and_exits_0(tmp_path, probe):
     bindir = tmp_path / "bin3"
     bindir.mkdir()
     r = _launch(bindir, probe)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", NO_PYTHON)
+    log = tmp_path / "old3.log"
+    _old_python(bindir / "python3", log)  # only a 3.6: the same line
+    r = _launch(bindir, probe)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", NO_PYTHON) and not log.exists()
+    r = _launch(bindir, tmp_path / "missing.py")  # no script: nothing to say
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    r = _launch(bindir, tmp_path / "missing.py")
-    assert (r.returncode, r.stdout) == (0, "")
+
+
+def test_readme_has_the_anchor_the_no_python_line_links_to():
+    readme = (PLUGIN_DIR / "README.md").read_text()
+    assert "\n### Python for the hooks\n" in readme
+    assert NO_PYTHON.split(" See ")[0] in " ".join(readme.split())
+
+
+def test_launcher_trusts_nix_and_linuxbrew_pythons():
+    text = LAUNCHER.read_text()
+    assert "/nix/store/*" in text and "/home/linuxbrew/.linuxbrew/*" in text
 
 
 def test_connector_url_is_tagged_and_the_tag_never_reaches_a_scan(hook):

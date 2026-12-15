@@ -61,15 +61,20 @@ answer is "Do not connect" (a critical finding, a planted credential leaving the
 a known-malicious package) or that is graded in the blocked tier (0 to 10 out of 100). A
 changed definition asks; it never denies.
 
+### Python for the hooks
+
 The hooks start through a small `sh` launcher (`scripts/run_hook.sh`) that uses the first
 working Python 3.9 or newer it finds: first in fixed system places (such as
 `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`), then `python3`, `python` and
 `py -3` (Windows) on your `PATH`, always run by full path. Since 0.1.73 a Python found on
 `PATH` is used only when its real path is under your home folder, `/opt/homebrew`,
-`/usr/local` or `/usr` (on Windows also the Windows and Program Files folders); pyenv
-shims are skipped and pyenv's own installs in `~/.pyenv/versions` are tried instead.
-Python runs with `-E -s`, so `PYTHON*` variables and your user site-packages are not
-loaded into the hooks. If none works, the hook does nothing and the session carries on.
+`/usr/local`, `/usr`, `/nix/store` or `/home/linuxbrew/.linuxbrew` (on Windows also the
+Windows and Program Files folders); pyenv shims are skipped and pyenv's own installs in
+`~/.pyenv/versions` are tried instead. Python runs with `-E -s`, so `PYTHON*` variables
+and your user site-packages are not loaded into the hooks. If none works, the hook prints
+one line to its error output ("AgentAvow couldn't find Python 3.9+, so its checks are
+off.", shown where the app shows hook errors) and the session carries on. Install Python
+3.9 or newer (for example from python.org or your package manager) to turn the checks on.
 
 ## Per-call gate
 
