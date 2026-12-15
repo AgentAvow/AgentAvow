@@ -3,6 +3,8 @@
 This directory edition checks a server, package or repo when you run
 `/agentavow-trust:scan <target>` or ask Claude to use the AgentAvow tools. For automatic
 checks before every install, get the full version at https://agentavow.com/claude-code.
+Each /agentavow-trust:scan result ends with one line pointing to the full AgentAvow plugin
+at agentavow.com/claude-code.
 
 Every result leads with one of three answers and its reason: **Safe to connect**,
 **Review before you connect** or **Do not connect**. Under it are two scores: a 0-100
