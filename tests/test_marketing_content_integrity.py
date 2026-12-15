@@ -13,7 +13,7 @@ from src.marketing.content.engine import content_quality_issue
 LEAKS = [
     "Short thread (2-3 skeets). Open with the HN question. Pivot: identity tells you "
     "WHO the agent is. Close with agentavow.com/check link.",
-    "Show a redacted screenshot of a mcp-security-scan finding: env-var leakage. "
+    "Show a redacted screenshot of a scanner finding: env-var leakage. "
     "Label '🤖 AgentAvow bot post'.",
     "Short take on the Aug 4 CNN piece about AI agents. Tag as [bot post by AgentAvow].",
     "Quote-react to the HN 'LLM-as-judge' piece. Argument: audit trails beat "
@@ -54,3 +54,18 @@ def test_gate_still_catches_empty_and_placeholder():
     assert content_quality_issue("   ") == "empty"
     assert content_quality_issue("Scanned it and found {count} issues")  # {var}
     assert content_quality_issue("Grade dropped to XX after the scan")   # XX
+
+
+def test_bot_never_names_the_retired_scanner_package():
+    """The bot once promoted a separate scanner CLI under a name that now belongs to
+    someone else's npm package. No topic angle or prompt may name it again."""
+    from src.marketing import campaign_planner
+    from src.marketing.content import engine
+    from src.marketing.content.topics import TOPICS
+
+    texts = [campaign_planner._SYSTEM_PROMPT, engine._GLOBAL_KNOWLEDGE]
+    for topic in TOPICS:
+        texts.append(topic.name)
+        texts.extend(topic.angles.values())
+    for text in texts:
+        assert "mcp-security-scan" not in text.lower(), text[:80]

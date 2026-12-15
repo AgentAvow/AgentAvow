@@ -678,6 +678,25 @@ def _retry_memory_mb(resource: list[str]) -> int:
     return retry if retry > current else 0
 
 
+def _start_mode_note(transcript: ExerciseTranscript | None) -> str | None:
+    """Which start mode got the server talking, when it was not the plain command.
+
+    mcp_launch.sh retries a server that never answered ``initialize`` (it started an HTTP
+    listener instead) as ``<cmd> --stdio`` / ``<cmd> --transport stdio``, then as
+    ``env MCP_TRANSPORT=stdio TRANSPORT=stdio <cmd>``. The command that initialized is the
+    transcript's launch.command; discovered candidates never carry these, so seeing one
+    means the retry is what worked."""
+    if transcript is None or not transcript.launch_ok:
+        return None
+    cmd = list(transcript.launch_command)
+    if cmd[:1] == ["env"] and "MCP_TRANSPORT=stdio" in cmd:
+        return "started_with_stdio_env"
+    if "--stdio" in cmd or any(a == "--transport" and b == "stdio"
+                               for a, b in zip(cmd, cmd[1:])):
+        return "started_with_stdio_flag"
+    return None
+
+
 def _with_memory(resource: list[str], mem_mb: int) -> list[str]:
     out = list(resource)
     if "--memory-mb" in out:
@@ -847,6 +866,9 @@ async def run_behavioral(
     unexpected = [h for h in _classify_egress(hosts, allow) if h not in vendor]
     exercise = data.get("exercise")
     transcript = parse_transcript(exercise) if isinstance(exercise, (dict, str)) else None
+    start_note = _start_mode_note(transcript)
+    if start_note:
+        notes.append(start_note)
     canary_exfil = [
         {"via": str(h.get("via") or ""), "host": str(h.get("host") or "")}
         for h in (data.get("canary_exfil") or []) if isinstance(h, dict)

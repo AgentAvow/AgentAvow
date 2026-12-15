@@ -22,6 +22,19 @@
 # The canary value comes from `--canary-value V` (placed BEFORE `--`; runner.py passes the
 # same value the exerciser gets after `--`). Without it, a fixed placeholder is used so
 # the server still starts (no exfil attribution for that value in that case).
+#
+# HTTP-mode servers. Some servers start an HTTP / StreamableHTTP / SSE listener by default
+# and only speak stdio when asked (figma-developer-mcp: "HTTP server listening on port
+# 3333", needs `--stdio`). The bare candidate then never answers `initialize`. When the
+# FIRST candidate fails with initialize_timeout, or its error mentions a listener
+# (listening / StreamableHTTP / HTTP server / localhost:N / port N), the launcher retries
+# that candidate BEFORE the credential retries:
+#   1. once as `<candidate> --stdio` (`--transport stdio` when the error names --transport);
+#   2. once as `env MCP_TRANSPORT=stdio TRANSPORT=stdio <candidate>`.
+# The command that worked is the transcript's launch.command, so runner.py can record
+# `started_with_stdio_flag` / `started_with_stdio_env`. These retries spend the SAME
+# budget: each gets `--timeout <what is left of the exerciser's --timeout>` (the exerciser
+# takes the last occurrence of a flag), and they are skipped below 20 s left.
 # Hard cap: 4 exerciser launches per run, whatever the mix of candidates and retries.
 #
 # Decision (documented): candidate iteration + credential retries live HERE, not in the
@@ -45,6 +58,8 @@ done
 [ -n "$CANARY" ] || CANARY="agentavow-canary-launcher0"
 WORK="${MCP_LAUNCH_WORK:-/work}"
 MAX_LAUNCHES=4
+START_TS="$(date +%s)"
+STDIO_MIN_BUDGET=20  # seconds: below this a stdio retry could not exercise anything
 
 CANDS="$WORK/.candidates"
 : > "$CANDS"
@@ -127,11 +142,20 @@ ok_transcript() {  # $1 = file; exit 0 when it holds a transcript with launch.ok
 # The exerciser's own --canary-env list (so a retry can EXTEND it rather than replace it:
 # the exerciser takes the last occurrence of a flag).
 EXISTING_ENV=""
+EX_TIMEOUT=""
 prev=""
 for a in "$@"; do
   [ "$prev" = "--canary-env" ] && EXISTING_ENV="$a"
+  [ "$prev" = "--timeout" ] && EX_TIMEOUT="${a%%.*}"
   prev="$a"
 done
+
+# Seconds left of the exerciser's own --timeout since the launcher started; empty when
+# the exerciser was given none (then a retry keeps the exerciser's default).
+remaining_budget() {
+  case "$EX_TIMEOUT" in ''|*[!0-9]*) return 0 ;; esac
+  echo $((EX_TIMEOUT - ($(date +%s) - START_TS)))
+}
 
 N=0
 FIRST=""
@@ -150,8 +174,35 @@ while IFS= read -r CAND; do
   fi
 
   if [ "$N" -eq 1 ]; then
-    # ── credential retries on the bare candidate ──────────────────────────────
     ERR="$(transcript_field "$OUT" error)"
+    # ── HTTP-mode servers: the bare candidate again, asked for stdio ──────────
+    if printf '%s' "$ERR" | grep -qE '^initialize_timeout' \
+       || printf '%s' "$ERR" | grep -qiE 'listening|streamable|http server|localhost:[0-9]|port [0-9]'; then
+      STDIO_FLAG="--stdio"
+      printf '%s' "$ERR" | grep -qE -- '--transport' && STDIO_FLAG="--transport stdio"
+      for HOW in flag env; do
+        [ "$N" -lt "$MAX_LAUNCHES" ] || break
+        LEFT="$(remaining_budget)"
+        TFLAG=""
+        if [ -n "$LEFT" ]; then
+          [ "$LEFT" -ge "$STDIO_MIN_BUDGET" ] || break
+          TFLAG="--timeout $LEFT"
+        fi
+        N=$((N + 1))
+        OUT="$WORK/.exercise.$N"
+        # shellcheck disable=SC2086 — TFLAG / STDIO_FLAG / CAND are split on purpose
+        if [ "$HOW" = flag ]; then
+          "$@" $TFLAG -- $CAND $STDIO_FLAG > "$OUT" 2>/dev/null || true
+        else
+          "$@" $TFLAG -- env MCP_TRANSPORT=stdio TRANSPORT=stdio $CAND > "$OUT" 2>/dev/null || true
+        fi
+        if ok_transcript "$OUT"; then
+          cat "$OUT"
+          exit 0
+        fi
+      done
+    fi
+    # ── credential retries on the bare candidate ──────────────────────────────
     if printf '%s' "$ERR" | grep -qiE 'api[ _-]?key|token|secret|credential|password|access[-_ ]token|env(ironment)? variable' \
        || printf '%s' "$ERR" | grep -qE '(^|[^A-Za-z])PAT([^A-Za-z]|$)'; then
       NAMES="$(printf '%s' "$ERR" | grep -oE '[A-Z][A-Z0-9_]{3,}' \

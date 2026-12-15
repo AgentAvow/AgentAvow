@@ -1,4 +1,4 @@
-"""Which tool pages /sitemap-tools.xml lists, and in what order (selection version 2).
+"""Which tool pages /sitemap-tools.xml lists, and in what order (selection version 3).
 
 Version 1 ranked every surface together by ``adoption_count``. Download counts are far
 bigger than star counts, so Rust crates filled the list (79 of the first 150 on
@@ -10,9 +10,16 @@ MCP servers and agent tools. Version 2 reads candidates per tier and per surface
   MCP server, or a package named for MCP), ``skill`` (a GitHub repo holding agent skills,
   which is how Claude plugins with skills show up) or ``framework`` (an agent framework,
   by name: ``FRAMEWORK_WORDS``).
-* **Tier 2:** the other npm and PyPI packages.
-* **Tier 3:** the other GitHub repos, Docker images and Hugging Face.
-* **Tier 4:** crates, at most ``CRATES_PERCENT`` percent of the list.
+* **Tier 2, frameworks and repos with an MCP server inside (version 3):** people search
+  "is <server> safe", so the tools that ARE MCP servers or skills lead. Agent framework
+  packages (kind ``framework``: 25 LangChain-family packages filled tier-1 slots that
+  official MCP servers missed) come after them, and so do GitHub repos that only
+  contain an MCP server: a repo's scan reads it as one when an MCP file or manifest sits
+  anywhere in its tree, so React, VS Code and Open WebUI count. A repo whose name (owner
+  or repo) says MCP or skill stays in tier 1.
+* **Tier 3:** the other npm and PyPI packages.
+* **Tier 4:** the other GitHub repos, Docker images and Hugging Face.
+* **Tier 5:** crates, at most ``CRATES_PERCENT`` percent of the list.
 
 Adoption isn't comparable across surfaces (stars against weekly downloads), so there is
 no global sort: inside a tier each surface is read in adoption order and the surfaces
@@ -22,7 +29,7 @@ A tier is only read when the tiers above it didn't fill the list.
 Cost stays bounded: each surface query reads light columns only (never the snapshot),
 at most ``size * READ_FACTOR`` rows; full rows are read in chunks of ``CHUNK`` only
 until ``size`` pages pass, and one build gates at most ``gate_budget(size)``
-candidates over all tiers together (so if tiers 1-3 run dry the list can end below
+candidates over all tiers together (so if tiers 1-4 run dry the list can end below
 ``size``; the growth rule then waits, ``MIN_FILL``). Passing means the quality gate
 (``tool_pages_router.gate``), which is unchanged, as are one page per tool and the Do
 not connect confirmation rule.
@@ -45,7 +52,7 @@ from sqlalchemy import and_, false, func, not_, or_, select
 
 logger = logging.getLogger(__name__)
 
-SELECTION_VERSION = 2
+SELECTION_VERSION = 3
 # Crates are listed only up to this share (percent) of the list size.
 CRATES_PERCENT = 10
 # Rows read in one go when walking a tier; only these carry page_snapshot.
@@ -79,9 +86,14 @@ FRAMEWORK_EXACT: tuple[str, ...] = (
 FRAMEWORK_SURFACES: tuple[str, ...] = ("github", "npm", "pypi")
 # Surfaces whose every row is an agent tool.
 AGENT_SURFACES: tuple[str, ...] = ("mcp", "openclaw")
+# A GitHub repo read as an MCP server whose owner/repo holds none of these words (nor an
+# agent framework name) only contains one somewhere in its tree: tier 2.
+REPO_IS_TOOL_WORDS: tuple[str, ...] = MCP_NAME_WORDS + ("skill",)
 
-TIER_NAMES = {0: "priority", 1: "agent tools", 2: "npm and PyPI", 3: "repos and images",
-              4: "crates"}
+CRATES_TIER = 5
+TIER_NAMES = {0: "priority", 1: "MCP servers and skills",
+              2: "frameworks and repos with an MCP server inside",
+              3: "npm and PyPI", 4: "repos and images", CRATES_TIER: "crates"}
 
 
 # --- what kind of tool a row is ------------------------------------------------------
@@ -116,6 +128,23 @@ def tool_kind(surface: str | None, name: str | None, *, is_mcp: bool = False,
     if s in FRAMEWORK_SURFACES and is_framework_name(name):
         return "framework"
     return None
+
+
+def repo_contains_mcp_only(surface: str | None, owner: str | None, name: str | None,
+                           kind: str | None) -> bool:
+    """A GitHub repo of kind ``mcp`` whose name doesn't say it is a tool: the scan found
+    an MCP server somewhere inside it. The SQL twin is ``_contains_only_sql``."""
+    if (surface or "").lower() != "github" or kind != "mcp":
+        return False
+    full = _norm(f"{owner or ''}/{name or ''}")
+    return not any(w in full for w in REPO_IS_TOOL_WORDS)
+
+
+def tier_two(surface: str | None, owner: str | None, name: str | None,
+             kind: str | None) -> bool:
+    """An agent tool listed after the MCP servers and skills: a framework, or a repo that
+    only contains an MCP server. The SQL twin is ``_tier_two_sql``."""
+    return kind == "framework" or repo_contains_mcp_only(surface, owner, name, kind)
 
 
 def _d(v: Any) -> dict:
@@ -169,18 +198,56 @@ def agent_tool_sql(cs: Any) -> Any:
     ), false())
 
 
+def _contains_only_sql(cs: Any) -> Any:
+    """SQL twin of ``repo_contains_mcp_only``. Never NULL, so ``NOT`` of it is exact."""
+    col = getattr(cs, "tool_kind", None)
+    if col is not None:
+        is_mcp = func.coalesce(col == "mcp", false())
+    else:  # before t52: kind mcp on a GitHub repo means the scan's flag, not the name
+        is_mcp = func.coalesce(and_(
+            cs.page_snapshot["is_mcp_server"].astext == "true",
+            func.jsonb_typeof(cs.page_snapshot["skill_repo"]).is_distinct_from("object"),
+        ), false())
+    full = func.replace(func.lower(func.concat(cs.owner, "/", cs.repo)), "_", "-")
+    return and_(cs.surface == "github", is_mcp,
+                not_(or_(*[full.like(f"%{w}%") for w in REPO_IS_TOOL_WORDS])))
+
+
+def _framework_kind_sql(cs: Any) -> Any:
+    """SQL: the row's kind is ``framework``. Never NULL."""
+    col = getattr(cs, "tool_kind", None)
+    if col is not None:
+        return func.coalesce(col == "framework", false())
+    # Before t52: the framework rule, after the mcp and skill rules tool_kind applies first.
+    snap = cs.page_snapshot
+    return func.coalesce(and_(
+        cs.surface.in_(FRAMEWORK_SURFACES), _framework_sql(cs),
+        snap["is_mcp_server"].astext.is_distinct_from("true"),
+        not_(and_(cs.surface.in_(MCP_NAME_SURFACES), _name_has(cs, MCP_NAME_WORDS))),
+        not_(and_(cs.surface == "github", func.coalesce(
+            func.jsonb_typeof(snap["skill_repo"]) == "object", false()))),
+    ), false())
+
+
+def _tier_two_sql(cs: Any) -> Any:
+    """SQL twin of ``tier_two``. Never NULL, so ``NOT`` of it is exact."""
+    return or_(_framework_kind_sql(cs), _contains_only_sql(cs))
+
+
 def tiers(cs: Any) -> list[tuple[int, list[tuple[str, Any]]]]:
     """(tier, [(surface, condition), ...]) in listing order; the surfaces of a tier take
     turns in this order."""
     agent = agent_tool_sql(cs)
+    later = _tier_two_sql(cs)
     return [
-        (1, [(s, and_(cs.surface == s, agent))
+        (1, [(s, and_(cs.surface == s, agent, not_(later)))
              for s in ("github", "npm", "pypi", "mcp", "openclaw", "docker")]),
-        (2, [(s, and_(cs.surface == s, not_(agent))) for s in ("npm", "pypi")]),
-        (3, [("github", and_(cs.surface == "github", not_(agent))),
+        (2, [(s, and_(cs.surface == s, agent, later)) for s in ("github", "npm", "pypi")]),
+        (3, [(s, and_(cs.surface == s, not_(agent))) for s in ("npm", "pypi")]),
+        (4, [("github", and_(cs.surface == "github", not_(agent))),
              ("docker", and_(cs.surface == "docker", not_(agent))),
              ("huggingface", cs.surface == "huggingface")]),
-        (4, [("crates", cs.surface == "crates")]),
+        (CRATES_TIER, [("crates", cs.surface == "crates")]),
     ]
 
 
@@ -380,7 +447,8 @@ async def select_pages(db: Any, size: int | None) -> list[Selected]:
     for tier, buckets in tiers(cs):
         if walk.full:
             break
-        cap = crates_cap(size) if tier == 4 else size
+        crates = tier == CRATES_TIER
+        cap = crates_cap(size) if crates else size
         if cap <= 0:
             continue
         lists: list[list[Any]] = []
@@ -390,7 +458,7 @@ async def select_pages(db: Any, size: int | None) -> list[Selected]:
                     select(*light_columns(cs)).where(*base, cond)
                     .order_by(cs.adoption_count.desc().nulls_last(),
                               cs.last_scanned_at.desc())
-                    .limit(min(limit, max(cap * READ_FACTOR, 100)) if tier == 4 else limit)
+                    .limit(min(limit, max(cap * READ_FACTOR, 100)) if crates else limit)
                 )).all()
             except Exception:  # noqa: BLE001
                 logger.warning("tool page index read failed (tier %d)", tier, exc_info=True)
