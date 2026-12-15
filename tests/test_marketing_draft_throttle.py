@@ -10,7 +10,7 @@ from src.marketing import orchestrator
 
 def _content():
     return SimpleNamespace(
-        error=None, text="draft body", topic="security_scanner",
+        error=None, text="draft body", topic="security",
         content_hash="hash1", llm_model="haiku", llm_tokens_in=1, llm_tokens_out=1,
         llm_cost_usd=0.0, utm_params={}, image_path=None,
     )
@@ -46,6 +46,6 @@ async def test_draft_platform_records_cadence(monkeypatch):
     result = await orchestrator.run_proactive_cycle(MagicMock())
 
     # A draft was queued AND cadence was recorded (so the next tick throttles).
-    assert {"platform": "linkedin", "topic": "security_scanner"} in result["drafts"]
+    assert {"platform": "linkedin", "topic": "security"} in result["drafts"]
     rec_post.assert_awaited_once_with("linkedin")
-    rec_topic.assert_awaited_once_with("linkedin", "security_scanner")
+    rec_topic.assert_awaited_once_with("linkedin", "security")
