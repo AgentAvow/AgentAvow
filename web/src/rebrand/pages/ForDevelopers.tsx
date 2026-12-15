@@ -39,7 +39,7 @@ const REGISTRY_SNIPPET = `"_meta": {
       "certified": false,
       "subject": "github:you/your-repo",
       "issuer": "did:web:agentgraph.co",
-      "attestation": "<signed JWS — recompute & verify offline>",
+      "attestation": "<signed JWS — verify offline>",
       "jwks": "https://agentgraph.co/.well-known/jwks.json"
     }
   }
@@ -203,7 +203,7 @@ export default function RebrandForDevelopers() {
             Ship a tool your users can trust — and <span className="gradient-text-bio">prove it</span>.
           </h1>
           <p className="mt-[18px] max-w-[58ch] text-[18px] font-light text-text-muted">
-            A <b className="font-medium text-text">signed, offline-recomputable</b> safety score for the MCP server, package, or agent tool you publish. Free, no account. Claim it, put its badge on your README, or check a private repo first.
+            A <b className="font-medium text-text">signed, offline-verifiable</b> safety score for the MCP server, package, or agent tool you publish. Free, no account. Claim it, put its badge on your README, or check a private repo first.
           </p>
         </div>
       </div>
@@ -357,7 +357,7 @@ export default function RebrandForDevelopers() {
             {[
               ['Signed, not "trust us"', 'Every score is signed (Ed25519), so anyone can prove who issued it, when, and that nobody changed the number in your README. They verify it offline against our public keys.'],
               ['Stand out in a crowded space', 'MCP servers and agent tools are multiplying. A signed high score is a trust signal to your users for a new project nobody has vetted yet.'],
-              ['One score, everywhere your code lives', 'MCP server, npm, PyPI, GitHub repo, or skill: one recomputable score across all of them, that travels with the artifact.'],
+              ['One score, everywhere your code lives', 'MCP server, npm, PyPI, GitHub repo, or skill: one signed, verifiable score across all of them, that travels with the artifact.'],
               ['Actionable, not a black box', 'Score poorly and the report points at the exact file and line, with the fix. Score well and you get the badge.'],
             ].map(([h, p]) => (
               <div key={h} className="glass rounded-2xl border border-border/60 p-5 min-w-0">
@@ -405,7 +405,7 @@ export default function RebrandForDevelopers() {
         <div className={wrap}>
           <h2 className={h2}>Carry the score into the MCP Registry.</h2>
           <p className="mt-3 max-w-[64ch] text-[15px] text-text-muted">
-            The signed block rides the publisher-provided <code className={codeCls}>_meta</code> slot into your registry record. It is offline-recomputable, so a reviewer checks it without trusting us. Live block: <code className={codeCls}>/api/v1/public/registry-snippet/you/your-repo</code>
+            The signed block rides the publisher-provided <code className={codeCls}>_meta</code> slot into your registry record. Anyone can verify it offline against our public keys, so a reviewer checks it without trusting us. Live block: <code className={codeCls}>/api/v1/public/registry-snippet/you/your-repo</code>
           </p>
           <div className="relative mt-[22px] max-w-[760px]">
             <pre className="font-mono text-[11.5px] bg-surface border border-border rounded-xl px-4 py-3.5 pr-16 text-text overflow-x-auto">{REGISTRY_SNIPPET}</pre>

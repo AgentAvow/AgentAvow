@@ -465,7 +465,7 @@ export default function RebrandBrowse() {
     <div>
       <SEOHead
         title="Find tools your agent can trust"
-        description="The public catalog of scanned repos, packages, MCP servers, and skills — each with a signed trust score and adoption score you can recompute yourself."
+        description="The public catalog of scanned repos, packages, MCP servers, and skills — each with a signed trust score you can verify offline, and an adoption score."
         path="/browse"
       />
       <PageHeader eyebrow="Browse" title="Find tools your agent can trust." lede="Every tool we've checked, with its answer, trust score and adoption score." />

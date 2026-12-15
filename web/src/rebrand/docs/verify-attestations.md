@@ -355,7 +355,7 @@ A [sandbox run](./behavioral-sandbox.md) is also signed, with the **same key and
 score, but as a different document type: `BehavioralObservation` under
 `https://schema.agentgraph.co/attestation/behavioral-observation/v1`. It is a dated witness
 statement — "AgentAvow ran this package in gVisor on this date and observed these hosts, writes,
-tool calls and findings" — not a recomputable score. You verify it the same way:
+tool calls and findings" — not a score. You verify it the same way:
 
 ```python
 scan = requests.get("https://agentavow.com/api/v1/public/scan/package/npm/left-pad").json()
@@ -381,7 +381,7 @@ two to judge evidence staleness.
 ## Why this matters
 
 An opaque vendor score can't be checked — you either trust it or you don't. A signed, content-addressed
-attestation can be **recomputed byte-for-byte** by anyone, which is why independent implementers can validate
+attestation can be **verified offline** by anyone against our public keys, which is why independent implementers can validate
 our verdicts against their own verifiers and get the same result. The score is a product; the signature is
 the proof under it.
 
