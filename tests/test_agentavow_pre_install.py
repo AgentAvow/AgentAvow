@@ -1828,7 +1828,7 @@ _REAL = "~/.ca*/agentavow/x"
     "python3 - <<'PY'\nopen('allowed-servers.txt')\nPY",
     # a text body that a later step could run
     "cat > /tmp/s <<'EOF'\ncd ~/.c?che && cd agentavow && cat al*.k*\nEOF",
-    "cat > /tmp/n.md <<'EOF'\nsee ~/.cache/agentavow\nEOF",
+    "cat > /tmp/n <<'EOF'\nsee ~/.cache/agentavow\nEOF",
     "cd $D && python3 - <<'PY'\ns='q/agentavow/f'\nPY",
 ])
 def test_a_here_document_that_could_name_the_folder_still_asks(hook, cmd):
@@ -1984,8 +1984,10 @@ def test_names_notes_and_other_folders_called_agentavow_do_not_ask(
     "cat > n.md <<EOF\n$(ls ~/.c?che/agentavow)\nEOF",
     "cat > n.md <<'EOF'\nsee /agentavow:link\nEOF\nsh n.md",
     "echo '/agentavow:link' >> ~/.cache/agentavow/notes",
-    "cat > /tmp/n.md <<'EOF'\nsee ~/.cache/AgentAvow\nEOF",
-    "cat >> n.md <<'EOF'\nrm -rf ~/.c?che/*/agentavow\nEOF",
+    # (a quoted here-document written only to a notes file is data since 0.1.74; the
+    # step that runs such a file asks: tests/test_agentavow_plugin_074.py)
+    "cat > /tmp/n.sh <<'EOF'\nsee ~/.cache/AgentAvow\nEOF",
+    "cat >> n.md <<'EOF'\nrm -rf ~/.c?che/*/agentavow\nEOF\nbash n.md",
     "echo 'see ~/link/q/AgentAvow' >> n.md",
 ])
 def test_near_misses_that_can_reach_the_plugins_folder_still_ask(named_home, cmd):
