@@ -4458,6 +4458,7 @@ def _vite_host_lines(command: str, cwd: object, pc) -> list[str]:
         ver = _installed_vite(project) if project is not None else None
         if not ver:
             return []
+        had = hasattr(pc, "TIMEOUT")
         saved = getattr(pc, "TIMEOUT", None)
         try:
             pc.TIMEOUT = VITE_FETCH_TIMEOUT
@@ -4465,8 +4466,11 @@ def _vite_host_lines(command: str, cwd: object, pc) -> list[str]:
             with _budget_ends(pc, time.monotonic() + VITE_FETCH_TIMEOUT):
                 r = pc._scan(pc._dep("npm", "vite", ver), stored=True)
         finally:
-            if saved is not None:
+            # Put back exactly what was there: the old value, or no attribute at all.
+            if had:
                 pc.TIMEOUT = saved
+            else:
+                del pc.TIMEOUT
         kev = [k for k in (r or {}).get("kev") or [] if k]
     except Exception:
         return []

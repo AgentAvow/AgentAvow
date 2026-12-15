@@ -144,6 +144,39 @@ def test_grade_read_skips_adoption_and_is_time_bounded(hook, monkeypatch, capsys
     assert seen["deadline"] and seen["deadline"][-1] - _t.monotonic() < pc.ADOPTION_MIN_LEFT
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_grade_read_leaves_no_timeout_behind_when_there_was_none(
+        hook, monkeypatch, tmp_path, fails):  # noqa: F811
+    mod, pc = hook
+    monkeypatch.delattr(pc, "TIMEOUT")
+    seen = {}
+
+    def scan(t, force=False, stored=False):
+        seen["timeout"] = pc.TIMEOUT
+        if fails:
+            raise RuntimeError("down")
+        return {"kev": ["GHSA-p4f5-76q4-ffq7"]}
+    monkeypatch.setattr(pc, "_scan", scan)
+    lines = mod._vite_host_lines("vite --host", str(_project(tmp_path)), pc)
+    assert seen["timeout"] == mod.VITE_FETCH_TIMEOUT
+    assert not hasattr(pc, "TIMEOUT")  # deleted again, not left at the temporary 4s
+    assert bool(lines) is not fails
+
+
+def test_grade_read_restores_timeout_after_a_failed_read(hook, monkeypatch, tmp_path):  # noqa: F811
+    mod, pc = hook
+    monkeypatch.setattr(pc, "TIMEOUT", 9)
+    seen = {}
+
+    def scan(t, force=False, stored=False):
+        seen["timeout"] = pc.TIMEOUT
+        raise RuntimeError("down")
+    monkeypatch.setattr(pc, "_scan", scan)
+    assert mod._vite_host_lines("vite --host", str(_project(tmp_path)), pc) == []
+    assert seen["timeout"] == mod.VITE_FETCH_TIMEOUT
+    assert pc.TIMEOUT == 9
+
+
 @pytest.mark.parametrize("cmd", ["sudo vite --host", "cross-env A=1 vite --host",
                                  "env NODE_ENV=dev vite --host 0.0.0.0"])
 def test_wrapped_vite_warns(hook, monkeypatch, capsys, tmp_path, cmd):  # noqa: F811
