@@ -1079,10 +1079,12 @@ async def db():
 @pytest.fixture(autouse=True)
 def _no_live_kev_lookup(monkeypatch):
     """Package scans mark CISA KEV advisories through a live catalog fetch
-    (``incident_history.mark_kev``). Off in tests, so none reaches cisa.gov; the
-    KEV tests turn it back on with a mock transport."""
-    from src.scanner import incident_history
+    (``incident_history.kev_catalog``). Off in tests, so none reaches cisa.gov; the
+    KEV tests turn it back on with a mock transport. A failed fetch remembered by one
+    test (``supply_chain._kev_failed_at``) never carries into the next."""
+    from src.scanner import incident_history, supply_chain
     monkeypatch.setattr(incident_history, "KEV_LOOKUP", False)
+    monkeypatch.setattr(supply_chain, "_kev_failed_at", None)
 
 
 @pytest.fixture(autouse=True)
