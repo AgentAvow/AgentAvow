@@ -33,6 +33,7 @@ from src.scanner.patterns import (
     INVISIBLE_UNICODE_PATTERNS,
     METADATA_INJECTION_PATTERNS,
     PROMPT_INJECTION_PATTERNS,
+    TOOL_DESCRIPTION_PATTERNS,
     ZERO_WIDTH_RUN_NAME,
     ZERO_WIDTH_RUN_RE,
 )
@@ -347,7 +348,8 @@ def tool_description_spans(content: str, file_lang: str | None) -> list[tuple[in
 _ESCAPE_RE = re.compile(r"\\[nrt]")
 # The rules read in a tool description: the line-engine prompt-injection rules plus the
 # metadata-only widenings (same rule names, so a finding reads the same either way).
-TOOL_DESCRIPTION_RULES = PROMPT_INJECTION_PATTERNS + METADATA_INJECTION_PATTERNS
+TOOL_DESCRIPTION_RULES = (PROMPT_INJECTION_PATTERNS + METADATA_INJECTION_PATTERNS
+                          + TOOL_DESCRIPTION_PATTERNS)
 _SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
 # The live check names the tool ("Tool 'x' tells the agent …"); in source the line says
 # which tool.
@@ -401,6 +403,17 @@ def tool_description_hits(content: str, file_lang: str | None) -> list[Descripti
                 if cur is None or _SEV_RANK[sev] > _SEV_RANK[cur.severity]:
                     best[line_num] = DescriptionHit(
                         line_num, name, sev, lines[line_num - 1].strip()[:120])
+    # A server that declares tools hands the model more text than its descriptions: a
+    # tool result, a resource, a prompt. The tool-description-only shapes (a directive
+    # to run a payload command) read every non-comment line of such a file.
+    for idx, line in enumerate(lines):
+        if idx + 1 in best or line.lstrip().startswith(("#", "//", "/*", "*")):
+            continue
+        text = _ESCAPE_RE.sub("  ", line)
+        for name, rx, sev in TOOL_DESCRIPTION_PATTERNS:
+            if rx.search(text):
+                best[idx + 1] = DescriptionHit(idx + 1, name, sev, line.strip()[:120])
+                break
     return [best[k] for k in sorted(best)]
 
 

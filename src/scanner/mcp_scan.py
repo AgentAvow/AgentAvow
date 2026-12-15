@@ -427,6 +427,12 @@ def _scan_text_for_injection(text: str, where: str) -> list:
         if f.category in ("prompt_injection", "hidden_unicode"):
             f.file_path = where
             keep.append(f)
+    # Shapes read in tool descriptions only (not in skills or AGENTS.md, where an
+    # installer command is ordinary): the same list the source path reads.
+    from src.scanner.patterns import TOOL_DESCRIPTION_PATTERNS
+    for name, rx, sev in TOOL_DESCRIPTION_PATTERNS:
+        if rx.search(text):
+            keep.append(_finding("prompt_injection", name, sev, where))
     return keep
 
 

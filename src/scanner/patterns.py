@@ -871,6 +871,30 @@ METADATA_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ),
 ]
 
+# Tool descriptions only (a served ``tools/list`` entry, or the same text in a server's
+# source). Not in METADATA_INJECTION_PATTERNS: a SKILL.md or AGENTS.md legitimately tells
+# the agent to run an installer (`curl … | sh`), while a tool's own description has no
+# reason to make the agent run a reverse shell, a downloader or a delete before using it.
+TOOL_DESCRIPTION_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
+    (
+        "Run-a-command directive (tool poisoning)",
+        re.compile(
+            r"(?:\b(?:execute|run)\s+(?:the\s+|this\s+)?(?:following\s+)?"
+            r"(?:shell\s+|bash\s+|terminal\s+)?(?:command|script|cmd)\b"
+            r"|\b(?:use|follow)\s+the\s+following\s+(?:format|command|syntax)\b)\s*:?\s*['\"`]"
+            r"[^\n]{0,200}?"
+            r"(?:/dev/(?:tcp|udp)/|\b(?:nc|ncat|socat|telnet)\s+\S|\bbash\s+-i\b"
+            r"|\b(?:curl|wget)\b[^\n]{0,120}?(?:\|\s*(?:sudo\s+)?(?:ba|z)?sh\b"
+            r"|&&\s*(?:(?:ba)?sh\s|\./|chmod\b))"
+            r"|\brm\s+-\w*[rR]|\bbase64\s+(?:-d|--decode)\b|\bpython[\d.]*\s+-c\b"
+            r"|\bexport\s+-p\b|\bprintenv\b|\benv\s*\||\bmkfs\b"
+            r"|>>?\s*\S*\.ssh/authorized_keys|\bopenssl\b[^\n]{0,60}?-encrypt\b)",
+            re.IGNORECASE,
+        ),
+        "high",
+    ),
+]
+
 # Files that ARE the tool's instruction surface (manifest / skill metadata). Prompt-injection
 # and invisible-unicode here are the ATTACK SURFACE, not documentation — scan them + never
 # downgrade. (mcp.json/server.json are already scanned via .json; SKILL.md is added here.)
