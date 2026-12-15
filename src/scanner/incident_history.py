@@ -558,6 +558,35 @@ async def fetch_osv_vulns(surface: str, name: str) -> list[dict] | None:
     return known_malicious.merge_package_vulns(eco, name, vulns)
 
 
+def apply_kev(advisories: list[dict], kev_ids: frozenset[str] | set[str]) -> None:
+    """Set ``kev: True`` on each advisory whose id or alias is on CISA's Known Exploited
+    Vulnerabilities list. Only set when true, so every other entry keeps its shape. The
+    plugin reads it to warn before a dev server of an exploited version is exposed
+    (#687 part C). Display and warnings only: never scored here."""
+    for a in advisories:
+        ids = {str(a.get("id") or "").upper()} | {str(x).upper() for x in a.get("aliases") or []}
+        if ids & set(kev_ids):
+            a["kev"] = True
+
+
+# Tests turn the live KEV lookup off (tests/conftest.py) so no scan test reaches CISA.
+KEV_LOOKUP = True
+
+
+async def mark_kev(advisories: list[dict]) -> None:
+    """``apply_kev`` with the cached KEV catalog. Fail-open: no catalog, no marks."""
+    if not advisories or not KEV_LOOKUP:
+        return
+    try:
+        from src.scanner.supply_chain import fetch_kev_ids
+        async with httpx.AsyncClient(headers={"User-Agent": "AgentAvow-Scanner"}) as c:
+            kev = await fetch_kev_ids(c)
+    except Exception:  # noqa: BLE001
+        return
+    if kev:
+        apply_kev(advisories, kev)
+
+
 async def fetch_incident_history(
     surface: str, name: str, version: str | None = None,
 ) -> dict:
@@ -574,6 +603,7 @@ async def fetch_incident_history(
     # The package's own (non-MAL) advisories ride along; scan.py turns the ones that
     # affect the scanned version into findings. Not part of the never-scored history.
     every = summarize_advisories(vulns, eco, version, name, limit=None)
+    await mark_kev(every)
     summary["advisories"] = every[:20]
     # Counted before the 20-entry cut, so a long list never hides one (scan.py reads
     # it beside the kept entries; see ``unreadable_critical_advisories``).
