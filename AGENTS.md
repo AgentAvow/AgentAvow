@@ -19,6 +19,7 @@ them in passing.
 - `sdk/` SDKs and packages: `js/` (npm gate, tested in CI), `python-gates/` (the MIT `agentavow-gates` PyPI package: LangChain, Google ADK, Claude Agent SDK, OpenAI Agents and LiteLLM gates, tested in CI; a standalone copy of `src/bridges/tool_gate.py` and the gate adapters, so a gate fix belongs in both), `python/`, `mcp-server/`, `bridges/`, and others. See `sdk/PUBLISHING.md`.
 - `docs/standards/` open specs and conformance vectors (Apache-2.0 / CC BY 4.0; see `CONTRIBUTING.md`). Each vector folder has `generate.mjs` and `verify.mjs`.
 - `docs/adr/` architecture decision records: decisions already made. Read the index before proposing to change a core layer.
+- `docs/refactor-candidates.md` lists every code file over 1,500 lines with a suggested split. Before adding to one of them, check whether its split is due.
 - `docs/` user and operator docs (quickstart, onboarding, moderation playbook, `security-scan-false-positives.md`).
 - `github-action/` the PR trust-scan Action (`trust-scan.yml` runs it on PRs). `local-scan-action/` is the local-scan Action (`agentavow-selfscan.yml`).
 - `gitlab/`, `bitbucket/`, `azure-devops/` CI templates around the slim scanner image (`docker/scanner.Dockerfile`).
