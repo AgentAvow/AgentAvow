@@ -267,6 +267,30 @@ def test_exercise_is_parsed_into_a_transcript(executed, v2_on, exerciser_files):
     assert pub["canary_exfil"] == r.canary_exfil and pub["plan"] == "npm-mcp"
 
 
+@pytest.mark.parametrize("command,note", [
+    (["node", "/work/node_modules/figma-developer-mcp/dist/bin.js", "--stdio"],
+     "started_with_stdio_flag"),
+    (["demo-mcp", "--transport", "stdio"], "started_with_stdio_flag"),
+    (["env", "MCP_TRANSPORT=stdio", "TRANSPORT=stdio", "node", "/work/bin.js"],
+     "started_with_stdio_env"),
+    (["node", "/work/node_modules/demo/bin.js"], None),
+])
+def test_stdio_start_mode_is_noted(executed, v2_on, exerciser_files, command, note):
+    executed.state["out"] = _v2_output(
+        exercise={**TRANSCRIPT, "launch": {**TRANSCRIPT["launch"], "command": command}})
+    r = _run("npm", "figma-developer-mcp", plan="npm-mcp")
+    stdio_notes = [n for n in r.notes if n.startswith("started_with_stdio")]
+    assert stdio_notes == ([note] if note else [])
+    assert r.to_public_dict()["notes"] == r.notes
+
+
+def test_a_failed_stdio_retry_is_not_noted():
+    tr = runner.parse_transcript({**TRANSCRIPT, "launch": {
+        "command": ["node", "x", "--stdio"], "ok": False, "error": "initialize_timeout"}})
+    assert runner._start_mode_note(tr) is None
+    assert runner._start_mode_note(None) is None
+
+
 def test_exercise_as_string_or_null(executed, v2_on, exerciser_files):
     executed.state["out"] = _v2_output(exercise=json.dumps(TRANSCRIPT))
     assert _run("npm", "d", plan="npm-mcp").transcript.launch_ok is True
