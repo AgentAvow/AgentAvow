@@ -4248,63 +4248,126 @@ def codex_deny_reason(body: str, targets: list[dict], pkg_lines: list[str],
 
 
 # --- An exposed Vite dev server of an exploited version (#687 part C) ---------------
-# Attackers exploit Vite CVE-2026-140097 against dev servers reachable from the network
-# (`vite --host`, `server.host`) to plant an implant that steals AI coding tool logins
-# and cloud keys. Before Claude starts one, the installed vite's stored grade is read
-# (the package-grade request this hook already makes; nothing new leaves the machine)
-# and a one-line warning is shown when it carries an advisory CISA lists as exploited.
-# Warn-only and fail-open: it never asks or denies.
+# Before Claude starts a Vite dev / preview server reachable from the network (`vite
+# --host`, a dev script that passes it, or `server.host` in vite.config), the installed
+# vite's stored grade is read (the package-grade request this hook already makes;
+# nothing new leaves the machine) and a one-line warning is shown when it carries an
+# advisory CISA lists as exploited. Warn-only and fail-open: it never asks or denies.
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 _DEV_SCRIPTS = frozenset({"dev", "start", "serve", "preview"})
+_VITE_NO_SERVER = frozenset({"build", "optimize"})  # vite subcommands that start no server
+_VITE_CONFIGS = ("vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts",
+                 "vite.config.cjs", "vite.config.cts")
+_CONFIG_HOST_RE = re.compile(
+    r"\bserver\s*:\s*\{[^{}]*?\bhost\s*:\s*(?:true|(['\"`])(?:0\.0\.0\.0|::)\1)", re.S)
+VITE_FETCH_TIMEOUT = 4.0  # seconds for the one stored-grade read; no adoption lookup
 
 
-def _host_exposed(words: list[str]) -> bool:
-    """``--host`` with no value, or a value that is not loopback."""
+def _words(seg: str) -> list[str]:
+    try:
+        return shlex.split(seg)
+    except ValueError:
+        return seg.split()
+
+
+def _host_flag(words: list[str]) -> bool | None:
+    """True: --host beyond loopback; False: --host loopback; None: no --host flag."""
     for k, w in enumerate(words):
         if w == "--host":
             nxt = words[k + 1] if k + 1 < len(words) else ""
             return not nxt or nxt.startswith("-") or nxt.lower() not in _LOOPBACK
         if w.startswith("--host="):
             return w.split("=", 1)[1].lower() not in _LOOPBACK
+    return None
+
+
+def _vite_argv(words: list[str]) -> list[str] | None:
+    """The words after ``vite`` when this segment's command runs vite (directly or via
+    npx / pnpm exec|dlx / yarn / bunx, ``vite@5`` included), else None."""
+    k = 0
+    while k < len(words) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[k]):
+        k += 1  # FOO=bar env assignments
+    if k < len(words) and words[k] in ("npx", "bunx", "yarn", "pnpm"):
+        k += 1
+        if k < len(words) and words[k - 1] == "pnpm" and words[k] in ("exec", "dlx"):
+            k += 1
+        while k < len(words) and words[k].startswith("-"):
+            k += 1  # npx -y
+    if k >= len(words):
+        return None
+    head = words[k].rsplit("/", 1)[-1]
+    if head == "vite" or head.startswith("vite@"):
+        return words[k + 1:]
+    return None
+
+
+def _vite_serves_exposed(argv: list[str], project: pathlib.Path) -> bool:
+    if argv and argv[0] in _VITE_NO_SERVER:
+        return False  # vite build / optimize: no server
+    flag = _host_flag(argv)
+    if flag is not None:
+        return flag
+    return _config_exposes(project)
+
+
+def _config_exposes(project: pathlib.Path) -> bool:
+    for name in _VITE_CONFIGS:
+        try:
+            text = (project / name).read_text(encoding="utf-8", errors="replace")[:200_000]
+        except OSError:
+            continue
+        return bool(_CONFIG_HOST_RE.search(text))
     return False
 
 
-def _package_scripts(cwd: object) -> dict:
+def _package_scripts(project: pathlib.Path) -> dict:
     try:
-        data = json.loads((pathlib.Path(os.path.expanduser(str(cwd))) / "package.json")
-                          .read_text(encoding="utf-8"))
+        data = json.loads((project / "package.json").read_text(encoding="utf-8"))
         scripts = data.get("scripts") if isinstance(data, dict) else None
         return scripts if isinstance(scripts, dict) else {}
     except Exception:
         return {}
 
 
-def _exposed_vite(command: str, cwd: object) -> bool:
-    """True when a step of ``command`` starts a Vite dev / preview server bound beyond
-    loopback: ``vite --host``, ``npx vite --host 0.0.0.0``, or ``npm run dev -- --host``
-    where the project's ``dev`` script runs vite."""
-    for seg in re.split(r"&&|\|\||;|\||\n", command or ""):
-        words = seg.split()
-        if not words or not _host_exposed(words):
-            continue
-        if any(w == "vite" or w.endswith("/vite") for w in words):
-            return True
-        runners = ("npm", "pnpm", "yarn", "bun")
-        if words[0] in runners:
-            rest = [w for w in words[1:] if w != "run"]
-            script = rest[0] if rest else ""
-            body = str(_package_scripts(cwd).get(script) or "")
-            if script in _DEV_SCRIPTS and re.search(r"(?:^|[\s/])vite(?:\s|$)", body):
-                return True
-    return False
-
-
-def _installed_vite(cwd: object) -> str | None:
+def _exposed_vite(command: str, cwd: object) -> pathlib.Path | None:
+    """The project folder of a step in ``command`` that starts a Vite server reachable
+    beyond loopback, else None. Follows ``cd`` between steps."""
     if not isinstance(cwd, str) or not cwd:
         return None
+    here = pathlib.Path(os.path.expanduser(cwd))
+    for seg in re.split(r"&&|\|\||;|\||\n", command or ""):
+        words = _words(seg)
+        if not words:
+            continue
+        if words[0] == "cd":
+            if len(words) > 1:
+                here = here / os.path.expanduser(words[1])
+            continue
+        argv = _vite_argv(words)
+        if argv is not None:
+            if _vite_serves_exposed(argv, here):
+                return here
+            continue
+        if words[0] in ("npm", "pnpm", "yarn", "bun"):
+            rest = [w for w in words[1:] if w != "run"]
+            script = rest[0] if rest else ""
+            if script not in _DEV_SCRIPTS:
+                continue
+            extra = rest[1:]
+            if extra[:1] == ["--"]:
+                extra = extra[1:]
+            body = str(_package_scripts(here).get(script) or "")
+            for part in re.split(r"&&|\|\||;", body):
+                inner = _vite_argv(_words(part))
+                if inner is not None and _vite_serves_exposed(inner + extra, here):
+                    return here
+    return None
+
+
+def _installed_vite(project: pathlib.Path) -> str | None:
     try:
-        data = json.loads((pathlib.Path(os.path.expanduser(cwd)) / "node_modules" / "vite"
-                           / "package.json").read_text(encoding="utf-8"))
+        data = json.loads((project / "node_modules" / "vite" / "package.json")
+                          .read_text(encoding="utf-8"))
         ver = data.get("version") if isinstance(data, dict) else None
         return ver if isinstance(ver, str) and re.match(r"^\d+\.\d+\.\d+", ver) else None
     except Exception:
@@ -4314,21 +4377,29 @@ def _installed_vite(cwd: object) -> str | None:
 def _vite_host_lines(command: str, cwd: object, pc) -> list[str]:
     """The warning line for an exposed dev server of an exploited vite, else []."""
     try:
-        if not _install_checks_enabled() or not _exposed_vite(command, cwd):
+        if not _install_checks_enabled():
             return []
-        ver = _installed_vite(cwd)
+        project = _exposed_vite(command, cwd)
+        ver = _installed_vite(project) if project is not None else None
         if not ver:
             return []
-        r = pc._scan(pc._dep("npm", "vite", ver), stored=True)
+        saved = getattr(pc, "TIMEOUT", None)
+        try:
+            pc.TIMEOUT = VITE_FETCH_TIMEOUT
+            # A deadline inside the adoption floor: the adoption lookup is skipped.
+            with _budget_ends(pc, time.monotonic() + VITE_FETCH_TIMEOUT):
+                r = pc._scan(pc._dep("npm", "vite", ver), stored=True)
+        finally:
+            if saved is not None:
+                pc.TIMEOUT = saved
         kev = [k for k in (r or {}).get("kev") or [] if k]
     except Exception:
         return []
     if not kev:
         return []
-    return [f"⚠️ This starts Vite's dev server open to the network (--host) on vite@{ver}, "
-            f"which has {kev[0]}: CISA lists it as actively exploited against exposed dev "
-            "servers to steal AI coding tool logins and cloud keys. Upgrade vite first, or "
-            "run it without --host."]
+    return [f"⚠️ This starts Vite's dev server open to the network on vite@{ver}, which has "
+            f"{kev[0]}: CISA lists it as actively exploited, and attackers are using it "
+            "now. Upgrade vite first, or run the dev server on localhost only."]
 
 
 def main() -> None:

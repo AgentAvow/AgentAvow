@@ -421,7 +421,7 @@ def _server_config(name: str) -> dict | None:
 # The plugin's bundled server arrives as `plugin_agentavow-trust_agentavow`, and the
 # lookup above also tries the bare name `agentavow`, which may hold the grade of another
 # server the person named that way. The pre-check never grades the bundled server, so
-# its calls are never gated by such a borrowed grade (plugin 0.1.72). Only that exact
+# its calls are never gated by such a borrowed grade (plugin 0.1.71). Only that exact
 # name, and only while the plugin's own .mcp.json beside these scripts still points
 # `agentavow` at AgentAvow's own host.
 
