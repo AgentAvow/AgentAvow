@@ -601,10 +601,19 @@ async def _top(client: httpx.AsyncClient, token: str, prop: str, dimension: str,
 
 # --- runs ------------------------------------------------------------------------------
 
+def run_timeout_seconds() -> float:
+    """A run's deadline: ``settings.gsc_run_timeout_seconds`` when set, else derived
+    from the budget so a full run fits (about 0.2 s throttle plus Google's answer per
+    URL): max(1800, budget * 3 + 600). 5,100 s at the default budget of 1,500."""
+    if settings.gsc_run_timeout_seconds:
+        return float(settings.gsc_run_timeout_seconds)
+    return float(max(1800, settings.gsc_inspect_budget * 3 + 600))
+
+
 def stale_after() -> timedelta:
     """A ``running`` row older than this is dead: no live run can be, since every run
-    ends by its deadline. One hour at the default 30-minute deadline."""
-    return timedelta(seconds=settings.gsc_run_timeout_seconds) + STALE_MARGIN
+    ends by its deadline. The deadline plus ``STALE_MARGIN``."""
+    return timedelta(seconds=run_timeout_seconds()) + STALE_MARGIN
 
 
 async def begin_run(db: AsyncSession, *, trigger: str,
@@ -626,6 +635,11 @@ async def begin_run(db: AsyncSession, *, trigger: str,
     db.add(run)
     await db.flush()
     return run
+
+
+# Stages that talk to the database (before the commit that ends URL collection): a
+# deadline there may interrupt a query, so the session is rolled back before saving.
+_DB_STAGES = frozenset({"start", "index build", "credential", "URL collection"})
 
 
 def _n(rows: list | None) -> str:
@@ -661,13 +675,14 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
     (``tool_sitemap_growth.maybe_step``).
 
     Everything before saving runs under one deadline (``timeout``, default
-    ``settings.gsc_run_timeout_seconds``). Past it the run ends ``failed`` ("timed out
-    during <stage>"), or ``partial`` with the URLs inspected so far. Each stage is
-    logged at INFO with counts only, so a slow run shows where it is."""
+    ``run_timeout_seconds()``). Past it the run ends ``failed`` ("timed out during
+    <stage>"), or ``partial`` with the URLs inspected so far. Each stage is logged at
+    INFO with counts only, so a slow run shows where it is."""
     from src import tool_sitemap_growth
 
     now = now or datetime.now(timezone.utc)
-    limit = float(timeout if timeout is not None else settings.gsc_run_timeout_seconds)
+    limit = float(timeout if timeout is not None else run_timeout_seconds())
+    run_id = run.id
     rows: list[dict] = []
     listed: dict[str, int] = {}
     chosen: list[tuple[str, str]] = []
@@ -740,15 +755,21 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
             run.status = "ok"
     except TimeoutError:
         if not deadline.expired():  # not the run's deadline: as any unexpected error
-            run.status, run.error = "failed", "unexpected: TimeoutError"
+            status, error = "failed", "unexpected: TimeoutError"
         # Past URL collection with URLs inspected: keep them, as a quota stop does.
         elif rows:
-            run.status = "partial"
-            run.error = f"timed out during {stage} after {len(rows)} of {len(chosen)} URLs"
+            status = "partial"
+            error = f"timed out during {stage} after {len(rows)} of {len(chosen)} URLs"
         else:
-            run.status, run.error = "failed", f"timed out during {stage}"
-        logger.warning("Search Console report %s: %s (deadline %.0fs)", run.status,
-                       run.error, limit)
+            status, error = "failed", f"timed out during {stage}"
+        if stage in _DB_STAGES:
+            # The deadline may have cut a query short: the transaction can't be trusted.
+            # Nothing of the run's own was written yet; reload it as committed.
+            await db.rollback()
+            await db.refresh(run)
+        run.status, run.error = status, error
+        logger.warning("Search Console report %s %s: %s (deadline %.0fs)", run_id, status,
+                       error, limit)
     except GscReconnectError as exc:
         run.status, run.error = "failed", str(exc)[:300]
         logger.warning("Search Console report failed: Google refused the connected "
@@ -798,6 +819,7 @@ async def run_report(db: AsyncSession, *, trigger: str = "scheduled", **kw: Any)
     run = await begin_run(db, trigger=trigger)
     if run is None:
         return {"status": "busy"}
+    run_id = run.id  # for the handlers below: no attribute reads on an expired object
     await db.commit()
     try:
         await execute_run(db, run, **kw)
@@ -805,28 +827,34 @@ async def run_report(db: AsyncSession, *, trigger: str = "scheduled", **kw: Any)
     except asyncio.CancelledError:
         # Cancelled (shutdown, or the task was killed): end the row instead of leaving
         # it "running" with no trace, then let the cancellation go on.
-        logger.warning("Search Console report %s: interrupted (cancelled)", run.id)
-        await _end_in_session(db, run, "interrupted")
+        logger.warning("Search Console report %s: interrupted (cancelled)", run_id)
+        await _end_in_session(db, run, run_id, "interrupted")
         raise
     except Exception as exc:  # noqa: BLE001 - type name only, as in execute_run
-        logger.warning("Search Console report %s failed while saving: %s", run.id,
+        logger.warning("Search Console report %s failed while saving: %s", run_id,
                        type(exc).__name__)
-        await _end_in_session(db, run, f"unexpected: {type(exc).__name__}")
+        await _end_in_session(db, run, run_id, f"unexpected: {type(exc).__name__}")
         raise
-    return {"status": run.status, "run_id": str(run.id), "error": run.error}
+    return {"status": run.status, "run_id": str(run_id), "error": run.error}
 
 
-async def _end_in_session(db: AsyncSession, run: GscRun, reason: str) -> None:
-    """Best effort: mark ``run`` failed in this session unless it already ended. Never
-    raises; a row this can't write is cleared by ``stale_after`` on the next start."""
+async def _end_in_session(db: AsyncSession, run: GscRun, run_id: uuid.UUID,
+                          reason: str) -> None:
+    """Best effort: mark the run failed unless it already ended. Rolls the session back
+    first (a cancel or error may have cut a query short), then writes in this session;
+    failing that, in a fresh one (``end_run``). Never raises; a row neither can write
+    is cleared by ``stale_after`` on the next start."""
     try:
+        await db.rollback()
+        await db.refresh(run)
         if run.status == "running":
             run.status, run.error = "failed", reason[:300]
-        run.finished_at = run.finished_at or datetime.now(timezone.utc)
+            run.finished_at = datetime.now(timezone.utc)
         await db.commit()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Search Console report %s: could not mark it ended (%s)", run.id,
-                       type(exc).__name__)
+        logger.warning("Search Console report %s: could not mark it ended in its session "
+                       "(%s); trying a fresh one", run_id, type(exc).__name__)
+        await end_run(run_id, reason)
 
 
 async def end_run(run_id: uuid.UUID, reason: str) -> bool:
@@ -904,6 +932,13 @@ async def weekly_loop(tick: int = LOOP_TICK_SECONDS,
             async with async_session() as db:
                 if await is_enabled(db) and await is_due(db, datetime.now(timezone.utc)):
                     await run_report(db, trigger="scheduled")
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is None or task.cancelling():
+                raise  # the loop itself is being cancelled (shutdown)
+            # A stray CancelledError from inside a run, not a cancel of this loop: an
+            # ordinary failed tick (the run already marked its row).
+            logger.warning("Search Console report tick failed: CancelledError")
         except Exception as exc:  # noqa: BLE001 - type name only, as in execute_run
             logger.warning("Search Console report tick failed: %s", type(exc).__name__)
         await asyncio.sleep(tick)

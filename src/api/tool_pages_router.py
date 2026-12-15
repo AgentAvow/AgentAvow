@@ -867,8 +867,7 @@ async def index_build(db: AsyncSession, *, fresh: bool = False,
     lock = _lock()
     if lock_timeout is not None:
         try:
-            async with asyncio.timeout(lock_timeout):
-                await lock.acquire()
+            await asyncio.wait_for(lock.acquire(), lock_timeout)
         except TimeoutError:
             logger.warning("Tool page index lock busy for %.0fs; building without it",
                            lock_timeout)
