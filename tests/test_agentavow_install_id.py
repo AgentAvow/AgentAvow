@@ -313,8 +313,8 @@ def test_first_run_discloses_the_install_id_once_even_when_a_scan_happens(
     msg = first["systemMessage"]
     assert "MCP" in msg or "AgentAvow" in msg  # the scan summary is still there
     assert _says_install_id(first)
-    assert "not tied to you" in msg and "count active" in msg
-    assert "checks fail per install" in msg and "AGENTAVOW_ANON_ID=off" in msg
+    for phrase in DISCLOSED:
+        assert phrase in msg, phrase
     assert "random install ID" in first["hookSpecificOutput"]["additionalContext"]
     assert json.loads(mod.CACHE.read_text())[mod.META_KEY][mod.INSTALL_ID_NOTICE_KEY]
     # Second run, with another scan: not again.
@@ -346,14 +346,33 @@ def test_install_id_line_is_not_shown_when_its_marker_cannot_be_written(
     assert mod._with_install_id_notice("") == ""  # never shown, so it can never repeat
 
 
-def test_readme_privacy_section_discloses_the_install_id():
+# What is sent, said the same way in the notice, the README and both manifests: which
+# hooks send the ID (not the gate), the daily ping and what it carries, what it's for,
+# and the opt-out.
+DISCLOSED = ("session-start and install checks", "random install ID", "not tied to you",
+             "one daily ping with the plugin version and app type",
+             "count active installs and how often checks fail per install",
+             "the per-call gate never sends it", "AGENTAVOW_ANON_ID=off")
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_readme_and_manifests_disclose_exactly_what_is_sent():
     readme = (SCRIPTS.parent / "README.md").read_text()
     privacy = readme.split("## Privacy and support", 1)[1].split("\n## ", 1)[0]
-    assert "Install ID" in privacy and "not tied to you" in privacy
-    assert "count" in privacy and "active installs" in privacy
-    assert "checks fail per install" in privacy and "AGENTAVOW_ANON_ID=off" in privacy
     leaves = readme.split("## What the hook reads and what leaves your machine", 1)[1]
-    assert "checks fail per install" in leaves and "AGENTAVOW_ANON_ID=off" in leaves
+    leaves = leaves.split("\n## ", 1)[0]
+    places = {"privacy": _flat(privacy), "what leaves": _flat(leaves)}
+    for manifest in (".claude-plugin", ".codex-plugin"):
+        data = json.loads((SCRIPTS.parent / manifest / "plugin.json").read_text())
+        places[manifest] = data["description"]
+    for where, text in places.items():
+        low = text.lower()
+        for phrase in DISCLOSED:
+            assert phrase.lower() in low, (where, phrase)
+        assert "each check carries" not in low, where
 
 
 def test_tamper_guard_message_is_unchanged():

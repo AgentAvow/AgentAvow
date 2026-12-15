@@ -2719,10 +2719,11 @@ INSTALL_ID_NOTICE_KEY = "install_id_noticed"  # meta: the version that showed th
 
 
 def _install_id_notice() -> str:
-    return ("AgentAvow: each check carries a random install ID, made on this machine and "
-            "not tied to you or your account. AgentAvow uses it only to count active "
-            "installs and how often checks fail per install. Turn it off with "
-            f"{INSTALL_ID_ENV}=off.")
+    return ("AgentAvow: the session-start and install checks send a random install ID "
+            "(made on this machine, not tied to you) with their requests to AgentAvow, plus "
+            "one daily ping with the plugin version and app type. It is used only to count "
+            "active installs and how often checks fail per install; the per-call gate never "
+            f"sends it. Turn it off with {INSTALL_ID_ENV}=off.")
 
 
 def _install_id_context(line: str) -> str:

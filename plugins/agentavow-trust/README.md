@@ -405,13 +405,12 @@ observation (tools called, network, file writes, credentials) as its own section
 
 ## What the hook reads and what leaves your machine
 
-What leaves your machine: the server URL or package name being checked, and a random
-install ID, a code made up once on your machine that isn't tied to you, your account or
-your files. AgentAvow uses the install ID for two things only: counting how many
-installs are active, and seeing how often checks fail per install. Once a
-day the session-start hook also sends that install ID with the plugin version and the
-app type (desktop, CLI, SDK or cloud), and nothing about your tools or code. To turn
-both off, set `AGENTAVOW_ANON_ID=off` in the environment Claude Code runs in (for
+What leaves your machine: the server URL or package name being checked. The
+session-start and install checks also send a random install ID (made on this machine,
+not tied to you, your account or your files) with their requests to AgentAvow, plus one
+daily ping with the plugin version and app type (desktop, CLI, SDK or cloud) and nothing
+about your tools or code. It is used only to count active installs and how often checks
+fail per install. The per-call gate never sends it. To turn both off, set `AGENTAVOW_ANON_ID=off` in the environment Claude Code runs in (for
 example `export AGENTAVOW_ANON_ID=off` in your shell profile): the ID file is not made,
 the header is not sent and the daily request is skipped. The checks work the same
 without it. The first session start after you install the plugin shows one line saying
@@ -533,9 +532,11 @@ or your machine. Scan results for public tools are public.
 ## Privacy and support
 
 - Privacy policy: https://agentavow.com/legal/privacy
-- Install ID: a random code made on your machine, not tied to you; used only to count
-  active installs and how often checks fail per install. Off with
-  `AGENTAVOW_ANON_ID=off` (details in "What the hook reads and what leaves your machine").
+- Install ID: the session-start and install checks send a random install ID (made on
+  your machine, not tied to you), plus one daily ping with the plugin version and app
+  type. It is used only to count active installs and how often checks fail per install;
+  the per-call gate never sends it. Off with `AGENTAVOW_ANON_ID=off` (details in "What
+  the hook reads and what leaves your machine").
 - The gate sends no sign-in header from your MCP config unless you set
   `AGENTAVOW_GATE_SIGNIN=on`.
 - How scoring works: https://agentavow.com/docs/how-grading-works
