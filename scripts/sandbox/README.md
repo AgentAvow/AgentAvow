@@ -23,7 +23,7 @@ docker run --rm --runtime=runsc hello-world   # smoke test the isolation layer
 ## Run a behavioral scan (prototype)
 ```bash
 # scan the observable behavior of a command in an image, behind an egress-logging proxy
-./behavioral_run.sh node:20-alpine 'npm install left-pad && node -e "require(\"left-pad\")"'
+./behavioral_run.sh node:22-alpine 'npm install left-pad && node -e "require(\"left-pad\")"'
 # → prints the JSON BehavioralResult: {egress_hosts, exit_code, timed_out, ...}
 ```
 
@@ -45,7 +45,7 @@ docker run --rm --runtime=runsc hello-world   # smoke test the isolation layer
 This runner is written for a gVisor host and hasn't been executed on prod (by design).
 Before wiring it into the pipeline, on the dedicated instance:
 ```bash
-sudo ./behavioral_run.sh node:20-alpine 'npm install left-pad && node -e "require(\"left-pad\")"'
+sudo ./behavioral_run.sh node:22-alpine 'npm install left-pad && node -e "require(\"left-pad\")"'
 # expect: egress_hosts ⊇ ["registry.npmjs.org"], no unexpected hosts, fs writes under node_modules/
 ```
 Needs `tcpdump` + root (for `nsenter`). Note gVisor uses a user-space netstack; confirm the
@@ -77,7 +77,7 @@ What ships into the container per run (from `scripts/sandbox/` on the app host):
 Deploy v2:
 1. Copy `behavioral_run_v2.sh` to the sandbox box (new path, e.g.
    `/home/ec2-user/behavioral_run_v2.sh`), `chmod +x`.
-2. Smoke as root: `./behavioral_run_v2.sh node:20-alpine 'npm install left-pad && node -e "require(\"left-pad\")"'`
+2. Smoke as root: `./behavioral_run_v2.sh node:22-alpine 'npm install left-pad && node -e "require(\"left-pad\")"'`
    (expect `schema: behavioral-v2` and the same hosts as v1), then
    `./behavioral_run_v2.sh --mode image hello-world ''` (expect `image_pulled: true`, image gone after).
 3. Set `SCANNER_BEHAVIORAL_SANDBOX_RUNNER_V2=/home/ec2-user/behavioral_run_v2.sh` on the app
