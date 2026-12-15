@@ -4258,8 +4258,11 @@ _DEV_SCRIPTS = frozenset({"dev", "start", "serve", "preview"})
 _VITE_NO_SERVER = frozenset({"build", "optimize"})  # vite subcommands that start no server
 _VITE_CONFIGS = ("vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts",
                  "vite.config.cjs", "vite.config.cts")
-_CONFIG_HOST_RE = re.compile(
-    r"\bserver\s*:\s*\{[^{}]*?\bhost\s*:\s*(?:true|(['\"`])(?:0\.0\.0\.0|::)\1)", re.S)
+_WRAPPERS = frozenset({"sudo", "env", "cross-env", "cross-env-shell", "nohup", "time",
+                       "dotenv", "nice", "exec"})
+# Runner options that take a value (`pnpm --filter web dev`, `npm --prefix web run dev`).
+_RUNNER_OPTS = frozenset({"--filter", "-F", "-C", "--dir", "--prefix", "--cwd",
+                          "--workspace", "-w"})
 VITE_FETCH_TIMEOUT = 4.0  # seconds for the one stored-grade read; no adoption lookup
 
 
@@ -4285,8 +4288,15 @@ def _vite_argv(words: list[str]) -> list[str] | None:
     """The words after ``vite`` when this segment's command runs vite (directly or via
     npx / pnpm exec|dlx / yarn / bunx, ``vite@5`` included), else None."""
     k = 0
-    while k < len(words) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[k]):
-        k += 1  # FOO=bar env assignments
+    while k < len(words):
+        w = words[k]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or (k and w.startswith("-")
+                                                       and words[k - 1] in _WRAPPERS):
+            k += 1  # FOO=bar env assignments, a wrapper's own flags
+        elif w.rsplit("/", 1)[-1] in _WRAPPERS:
+            k += 1  # sudo, env, cross-env, nohup … then the real command
+        else:
+            break
     if k < len(words) and words[k] in ("npx", "bunx", "yarn", "pnpm"):
         k += 1
         if k < len(words) and words[k - 1] == "pnpm" and words[k] in ("exec", "dlx"):
@@ -4307,16 +4317,53 @@ def _vite_serves_exposed(argv: list[str], project: pathlib.Path) -> bool:
     flag = _host_flag(argv)
     if flag is not None:
         return flag
-    return _config_exposes(project)
+    preview = bool(argv) and argv[0] == "preview"
+    return _config_exposes(project, ("preview", "server") if preview else ("server",))
 
 
-def _config_exposes(project: pathlib.Path) -> bool:
+def _block(text: str, key: str) -> str | None:
+    """The body of the first ``key: { … }`` object in ``text``, braces balanced."""
+    m = re.search(r"\b" + key + r"\s*:\s*\{", text)
+    if not m:
+        return None
+    depth, start = 0, m.end() - 1
+    for k in range(start, min(len(text), start + 50_000)):
+        c = text[k]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:k]
+    return None
+
+
+def _top_level_host(body: str) -> str | None:
+    """The ``host`` value at the block's own level ('true' or the string), else None."""
+    depth = 0
+    for m in re.finditer(r"[{}]|\bhost\s*:\s*(true|false|(['\"`])([^'\"`]*)\2)", body):
+        tok = m.group(0)
+        if tok == "{":
+            depth += 1
+        elif tok == "}":
+            depth -= 1
+        elif depth == 0:
+            return m.group(3) if m.group(2) else m.group(1)
+    return None
+
+
+def _config_exposes(project: pathlib.Path, keys: tuple[str, ...] = ("server",)) -> bool:
     for name in _VITE_CONFIGS:
         try:
             text = (project / name).read_text(encoding="utf-8", errors="replace")[:200_000]
         except OSError:
             continue
-        return bool(_CONFIG_HOST_RE.search(text))
+        for key in keys:  # `vite preview` reads preview.host, then server.host
+            body = _block(text, key)
+            host = _top_level_host(body) if body is not None else None
+            if host is not None:
+                return host == "true" or (host != "false" and host.lower() not in _LOOPBACK)
+        return False
     return False
 
 
@@ -4349,18 +4396,46 @@ def _exposed_vite(command: str, cwd: object) -> pathlib.Path | None:
                 return here
             continue
         if words[0] in ("npm", "pnpm", "yarn", "bun"):
-            rest = [w for w in words[1:] if w != "run"]
+            rest, where, k = [], here, 1
+            while k < len(words):
+                w = words[k]
+                if w in _RUNNER_OPTS and k + 1 < len(words) and not rest:
+                    where = _workspace_dir(here, words[k + 1]) or where
+                    k += 2
+                    continue
+                if w.startswith("-") and not rest:
+                    k += 1
+                    continue
+                if w != "run" or rest:
+                    rest.append(w)
+                k += 1
             script = rest[0] if rest else ""
             if script not in _DEV_SCRIPTS:
                 continue
+            here_for_script = where
             extra = rest[1:]
             if extra[:1] == ["--"]:
                 extra = extra[1:]
-            body = str(_package_scripts(here).get(script) or "")
+            body = str(_package_scripts(here_for_script).get(script) or "")
             for part in re.split(r"&&|\|\||;", body):
                 inner = _vite_argv(_words(part))
-                if inner is not None and _vite_serves_exposed(inner + extra, here):
-                    return here
+                if inner is not None and _vite_serves_exposed(inner + extra, here_for_script):
+                    return here_for_script
+    return None
+
+
+def _workspace_dir(here: pathlib.Path, name: str) -> pathlib.Path | None:
+    """A workspace member named by a runner's --filter / --prefix / -C: that path, or a
+    folder of that name (scope dropped) here or under apps/ or packages/, with a
+    package.json."""
+    name = name.strip("'\"")
+    short = name.rsplit("/", 1)[-1]
+    for cand in (here / name, here / short, here / "apps" / short, here / "packages" / short):
+        try:
+            if (cand / "package.json").is_file():
+                return cand
+        except OSError:
+            continue
     return None
 
 

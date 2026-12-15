@@ -142,3 +142,45 @@ def test_grade_read_skips_adoption_and_is_time_bounded(hook, monkeypatch, capsys
     assert seen["timeout"] == mod.VITE_FETCH_TIMEOUT and pc.TIMEOUT == before
     import time as _t
     assert seen["deadline"] and seen["deadline"][-1] - _t.monotonic() < pc.ADOPTION_MIN_LEFT
+
+
+@pytest.mark.parametrize("cmd", ["sudo vite --host", "cross-env A=1 vite --host",
+                                 "env NODE_ENV=dev vite --host 0.0.0.0"])
+def test_wrapped_vite_warns(hook, monkeypatch, capsys, tmp_path, cmd):  # noqa: F811
+    mod, pc = hook
+    out, _ = _go(mod, pc, monkeypatch, capsys, cmd, _project(tmp_path))
+    assert "vite@7.3.1" in out.get("systemMessage", "")
+
+
+def test_dev_script_wrapping_vite_warns(hook, monkeypatch, capsys, tmp_path):  # noqa: F811
+    mod, pc = hook
+    out, _ = _go(mod, pc, monkeypatch, capsys, "npm run dev",
+                 _project(tmp_path, dev="cross-env A=1 vite --host"))
+    assert "vite@7.3.1" in out.get("systemMessage", "")
+
+
+@pytest.mark.parametrize("cmd", ["pnpm --filter web dev --host", "npm --prefix web run dev -- --host",
+                                 "pnpm -C web dev --host"])
+def test_workspace_runner_reads_member(hook, monkeypatch, capsys, tmp_path, cmd):  # noqa: F811
+    mod, pc = hook
+    _project(tmp_path / "web", vite="7.2.0")
+    (tmp_path / "package.json").write_text("{}")
+    out, calls = _go(mod, pc, monkeypatch, capsys, cmd, tmp_path)
+    assert calls == [("vite", "7.2.0", True)]
+
+
+@pytest.mark.parametrize("config,cmd,warns", [
+    ("export default { server: { proxy: { '/api': { target: 'x' } }, host: true } }",
+     "npm run dev", True),
+    ("export default { server: { host: '192.168.1.20' } }", "npm run dev", True),
+    ("export default { server: { proxy: { '/a': { host: '0.0.0.0' } } } }", "npm run dev", False),
+    ("export default { preview: { host: true } }", "vite preview", True),
+    ("export default { preview: { host: true } }", "npm run dev", False),
+    ("export default { server: { host: false } }", "npm run dev", False),
+])
+def test_config_blocks(hook, monkeypatch, capsys, tmp_path, config, cmd, warns):  # noqa: F811
+    mod, pc = hook
+    proj = _project(tmp_path)
+    (proj / "vite.config.js").write_text(config)
+    out, _ = _go(mod, pc, monkeypatch, capsys, cmd, proj)
+    assert bool(out) is warns
