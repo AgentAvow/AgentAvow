@@ -11,6 +11,7 @@ import logging
 import re
 import secrets
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -206,6 +207,35 @@ async def _user_owns_repo(db: AsyncSession, entity_id, full_name: str) -> bool:
         ).limit(1)
     )).first()
     return row is not None
+
+
+def _private_result_where(entity_id, owner: str, repo: str) -> tuple:
+    """WHERE clauses for ``entity_id``'s stored private results on ``owner/repo``,
+    in any case (GitHub names are case-insensitive; a claim and the result its App
+    scan stored may be spelled differently). Always scoped to the one account."""
+    from sqlalchemy import func as safunc
+
+    return (
+        PrivateScanResult.entity_id == entity_id,
+        safunc.lower(PrivateScanResult.owner) == owner.lower(),
+        safunc.lower(PrivateScanResult.repo) == repo.lower(),
+    )
+
+
+async def _private_results(db: AsyncSession, entity_id, owner: str,
+                           repo: str) -> list[PrivateScanResult]:
+    """Every stored private result of ``entity_id`` on ``owner/repo`` in any case,
+    the exact spelling first."""
+    rows = (await db.execute(
+        select(PrivateScanResult).where(*_private_result_where(entity_id, owner, repo))
+    )).scalars().all()
+    return sorted(rows, key=lambda p: (p.owner, p.repo) != (owner, repo))
+
+
+async def _private_result(db: AsyncSession, entity_id, owner: str,
+                          repo: str) -> PrivateScanResult | None:
+    rows = await _private_results(db, entity_id, owner, repo)
+    return rows[0] if rows else None
 
 
 async def _ensure_watch(
@@ -442,12 +472,35 @@ class VerifyRequest(BaseModel):
     token: str | None = Field(None, max_length=255)
 
 
-def _serialize(c: RepoClaim, meta: dict | None = None) -> dict:
+# A verified private repo with no stored result this long after it was verified (or
+# last retried) is reported as a scan that didn't finish, so My Tools offers Retry
+# instead of "scanning…" forever.
+SCAN_STUCK_AFTER = timedelta(minutes=10)
+
+
+def _scan_state(c: RepoClaim, scanned: bool, now: datetime) -> str | None:
+    """``scanned`` / ``scanning`` / ``failed`` for a verified private claim (whose
+    result only the owner's App scan can produce); None for any other claim."""
+    if c.status != "verified" or not c.is_private:
+        return None
+    if scanned:
+        return "scanned"
+    verified_at = c.verified_at
+    if verified_at is not None and verified_at.tzinfo is None:
+        verified_at = verified_at.replace(tzinfo=timezone.utc)
+    if verified_at is not None and now - verified_at < SCAN_STUCK_AFTER:
+        return "scanning"
+    return "failed"
+
+
+def _serialize(c: RepoClaim, meta: dict | None = None,
+               now: datetime | None = None) -> dict:
     # `private` is AUTHORITATIVE on the claim (set at claim time): public
     # topic-proof claims are False; GitHub-App claims of private repos are True.
-    # `meta` maps full_name -> {scanned, published, grade, score} so the unified
-    # "Your tools" list can show a grade + state without a per-row fetch.
-    m = (meta or {}).get(c.full_name) or {}
+    # `meta` maps the LOWER-CASED full_name -> {scanned, published, grade, score} so
+    # the unified "Your tools" list can show a grade + state without a per-row fetch
+    # (GitHub names are case-insensitive; a claim and its result may differ in case).
+    m = (meta or {}).get((c.full_name or "").lower()) or {}
     surface = getattr(c, "surface", "github") or "github"
     code = c.verify_code
     verify_token = f"agentavow-verify-{code}"
@@ -474,6 +527,8 @@ def _serialize(c: RepoClaim, meta: dict | None = None) -> dict:
         "verified_at": c.verified_at.isoformat() if c.verified_at else None,
         "private": bool(c.is_private),
         "scanned": bool(m.get("scanned", False)),
+        "scan_state": _scan_state(c, bool(m.get("scanned", False)),
+                                  now or datetime.now(timezone.utc)),
         "published": bool(m.get("published", False)),
         "grade": m.get("grade"),
         "score": m.get("score"),
@@ -519,13 +574,15 @@ async def list_claims(
     private_summary: dict[str, dict] = {}
     # A stored private result shows only beside a VERIFIED claim: a claim set back
     # to pending (e.g. an App connection that has to reconnect) hides it until the
-    # owner proves access again.
-    verified_names = {c.full_name for c in claims if c.status == "verified"}
+    # owner proves access again. Names match without case (GitHub's are
+    # case-insensitive, and a claim typed by hand may differ from the stored name).
+    verified_names = {c.full_name.lower() for c in claims if c.status == "verified"}
     for fn, pub, grade, score, crit, high in priv_rows:
-        if fn not in verified_names:
+        key = (fn or "").lower()
+        if key not in verified_names or key in meta:
             continue
-        meta[fn] = {"scanned": True, "published": bool(pub), "grade": grade, "score": score}
-        private_summary[fn] = summary_from_score(score, crit, high)
+        meta[key] = {"scanned": True, "published": bool(pub), "grade": grade, "score": score}
+        private_summary[key] = summary_from_score(score, crit, high)
 
     pub_names = [c.full_name for c in claims if not c.is_private]
     if pub_names:
@@ -534,9 +591,9 @@ async def list_claims(
             .where(CommunityScan.full_name.in_(pub_names))
         )).all()
         for fn, score in cs_rows:
-            if fn in meta:
+            if fn.lower() in meta:
                 continue
-            meta[fn] = {
+            meta[fn.lower()] = {
                 "scanned": True,
                 "published": True,  # public repos are inherently listed
                 "grade": _grade_from_score(score) if score is not None else None,
@@ -548,10 +605,11 @@ async def list_claims(
     keys = {c.id: coord_key(c.surface, c.owner, c.repo) for c in claims}
     summaries = await tool_summaries(db, [keys[c.id] for c in claims if not c.is_private])
     out = []
+    now = datetime.now(timezone.utc)
     for c in claims:
-        row = _serialize(c, meta)
+        row = _serialize(c, meta, now)
         if c.is_private:
-            row.update(private_summary.get(c.full_name) or empty_summary())
+            row.update(private_summary.get(c.full_name.lower()) or empty_summary())
         else:
             row.update(summaries.get(keys[c.id]) or empty_summary())
         out.append(row)
@@ -894,14 +952,17 @@ async def delete_claim(
     # unclaimed private repo would linger in Browse/search. Public repos stay in
     # the catalog (they're public regardless of who claims them).
     if claim.is_private:
-        await db.execute(sa_delete(CommunityScan).where(
-            CommunityScan.owner == claim.owner, CommunityScan.repo == claim.repo,
-        ))
+        # The stored result may be spelled differently from the claim: withdraw the
+        # listing under every spelling this account holds, then drop the results.
+        names = {(claim.owner, claim.repo)} | {
+            (p.owner, p.repo)
+            for p in await _private_results(db, entity.id, claim.owner, claim.repo)}
+        for o, r in names:
+            await db.execute(sa_delete(CommunityScan).where(
+                CommunityScan.owner == o, CommunityScan.repo == r,
+            ))
         await db.execute(sa_delete(PrivateScanResult).where(
-            PrivateScanResult.entity_id == entity.id,
-            PrivateScanResult.owner == claim.owner,
-            PrivateScanResult.repo == claim.repo,
-        ))
+            *_private_result_where(entity.id, claim.owner, claim.repo)))
     await db.delete(claim)
     await db.flush()
 
@@ -923,15 +984,7 @@ async def private_report(
     caller's claim on it is not verified."""
     if not await _user_owns_repo(db, entity.id, f"{owner}/{repo}"):
         raise HTTPException(status_code=404, detail="No private report for this repo")
-    row = (
-        await db.execute(
-            select(PrivateScanResult).where(
-                PrivateScanResult.entity_id == entity.id,
-                PrivateScanResult.owner == owner,
-                PrivateScanResult.repo == repo,
-            )
-        )
-    ).scalar_one_or_none()
+    row = await _private_result(db, entity.id, owner, repo)
     if row is None:
         raise HTTPException(status_code=404, detail="No private report for this repo")
     return {
@@ -961,20 +1014,13 @@ async def publish_private_report(
     Needs a verified claim on the repo."""
     if not await _user_owns_repo(db, entity.id, f"{owner}/{repo}"):
         raise HTTPException(status_code=404, detail="No private report to publish")
-    row = (
-        await db.execute(
-            select(PrivateScanResult).where(
-                PrivateScanResult.entity_id == entity.id,
-                PrivateScanResult.owner == owner,
-                PrivateScanResult.repo == repo,
-            )
-        )
-    ).scalar_one_or_none()
+    row = await _private_result(db, entity.id, owner, repo)
     if row is None:
         raise HTTPException(status_code=404, detail="No private report to publish")
     try:
         from src.api.public_scan_router import _capture_community_scan
-        await _capture_community_scan(owner, repo, row.result_json or {}, db)
+        # Listed under the stored result's spelling (GitHub's, from the App scan).
+        await _capture_community_scan(row.owner, row.repo, row.result_json or {}, db)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Publish failed: {e}") from e
     row.published = True
@@ -1003,24 +1049,18 @@ async def unpublish_private_report(
 
     from src.models import CommunityScan
 
-    row = (
-        await db.execute(
-            select(PrivateScanResult).where(
-                PrivateScanResult.entity_id == entity.id,
-                PrivateScanResult.owner == owner,
-                PrivateScanResult.repo == repo,
-            )
-        )
-    ).scalar_one_or_none()
-    if row is None:
+    rows = await _private_results(db, entity.id, owner, repo)
+    if not rows:
         raise HTTPException(status_code=404, detail="No private report for this repo")
-    # Drop it from the public catalog (Browse/search/badge all read CommunityScan).
-    await db.execute(
-        sa_delete(CommunityScan).where(
-            CommunityScan.owner == owner, CommunityScan.repo == repo
+    row = rows[0]
+    # Drop it from the public catalog (Browse/search/badge all read CommunityScan),
+    # under the asked spelling and every stored one.
+    for o, r in {(owner, repo)} | {(p.owner, p.repo) for p in rows}:
+        await db.execute(
+            sa_delete(CommunityScan).where(CommunityScan.owner == o, CommunityScan.repo == r)
         )
-    )
-    row.published = False
+    for p in rows:
+        p.published = False
     await db.flush()
     return {"published": False, "full_name": row.full_name}
 

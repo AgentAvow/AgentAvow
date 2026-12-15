@@ -849,17 +849,34 @@ async def indexed_pages(db: AsyncSession, limit: int | None = None) -> list[Inde
     return (await index_build(db)).pages
 
 
-async def index_build(db: AsyncSession, *, fresh: bool = False) -> IndexBuild:
+async def index_build(db: AsyncSession, *, fresh: bool = False,
+                      lock_timeout: float | None = None) -> IndexBuild:
     """The cached build. Fresh: served. Expired: served as it is while one background
     rebuild runs (stale-while-revalidate), so no request waits on a rebuild once a list
     exists. None yet (or ``fresh``): built now, concurrent callers waiting for that one
-    build instead of each reading the table (stampede guard)."""
+    build instead of each reading the table (stampede guard).
+
+    ``lock_timeout``: wait at most this many seconds for another build holding the lock
+    (a rebuild stuck on a read would otherwise hold it for good), then build without it.
+    The Search Console report passes one; it must never wait forever."""
     cached = _index_cache
     if cached is not None and not fresh:
         if cached.expires <= time.monotonic():
             _spawn_rebuild()
         return cached
-    async with _lock():
+    lock = _lock()
+    if lock_timeout is not None:
+        try:
+            await asyncio.wait_for(lock.acquire(), lock_timeout)
+        except TimeoutError:
+            logger.warning("Tool page index lock busy for %.0fs; building without it",
+                           lock_timeout)
+            return await _build(db)
+        try:
+            return await _build(db) if fresh or _index_cache is None else _index_cache
+        finally:
+            lock.release()
+    async with lock:
         if _index_cache is not None and not fresh:
             return _index_cache
         return await _build(db)

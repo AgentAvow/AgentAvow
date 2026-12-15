@@ -19,6 +19,9 @@ from src.models import AdPlatformConnection
 logger = logging.getLogger(__name__)
 
 REDDIT = "reddit"
+# The admin's own Google account, read-only Search Console (src/gsc_report.py,
+# src/api/admin_gsc_router.py). Not an ad platform, but the same sealed storage.
+GOOGLE_SEARCH_CONSOLE = "google_search_console"
 _PREFIX = "enc:"
 
 
