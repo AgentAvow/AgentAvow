@@ -132,8 +132,9 @@ def test_version_suffix_and_main_untouched(edition):
     assert main_mcp["mcpServers"]["agentavow"]["url"].endswith("?via=plugin")
 
 
-def test_license_renamed(edition):
-    assert (edition / "LICENSE.md").read_bytes() == (MAIN_PLUGIN / "LICENSE").read_bytes()
+def test_license_copied(edition):
+    assert (edition / "LICENSE.md").read_bytes() == (MAIN_PLUGIN / "LICENSE.md").read_bytes()
+    assert not (MAIN_PLUGIN / "LICENSE").exists()  # main ships LICENSE.md since 0.1.73
 
 
 def test_user_messaging_points_to_the_full_version(edition):
@@ -205,7 +206,7 @@ def test_refuses_to_build_from_an_edition(tmp_path, edition):
 
 def test_drift_in_mains_text_stops_the_build(tmp_path):
     src = tmp_path / "src"
-    for rel in (".claude-plugin/plugin.json", "LICENSE", "commands/scan.md"):
+    for rel in (".claude-plugin/plugin.json", "LICENSE.md", "commands/scan.md"):
         (src / rel).parent.mkdir(parents=True, exist_ok=True)
         (src / rel).write_bytes((MAIN_PLUGIN / rel).read_bytes())
     with (src / "commands" / "scan.md").open("a") as fh:

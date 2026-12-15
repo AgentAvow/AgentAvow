@@ -1,5 +1,5 @@
 {
-  "about": "Inputs for scripts/plugin/build_directory_edition.py. The Markdown-and-JSON edition of plugins/agentavow-trust that Anthropic's plugin directory reads from the `directory` branch. Files under edition/ are copied as they are; plugin.json is main's with the changes below; LICENSE becomes LICENSE.md. The edition has no skills/ (connector and /scan only).",
+  "about": "Inputs for scripts/plugin/build_directory_edition.py. The Markdown-and-JSON edition of plugins/agentavow-trust that Anthropic's plugin directory reads from the `directory` branch. Files under edition/ are copied as they are; plugin.json is main's with the changes below; main's LICENSE.md is copied as it is. The edition has no skills/ (connector and /scan only).",
   "version_suffix": "-directory",
   "plugin_json": {
     "drop": ["icon"],
