@@ -112,7 +112,7 @@ def test_v1_command_line_is_unchanged_when_v2_setting_is_empty(executed, v2_off)
     call = executed[0]
     assert call["v2"] is False
     assert call["args"] == [
-        "node:20-alpine",
+        "node:22-alpine",
         runner._SANDBOX_ENV
         + "npm install --no-audit --no-fund left-pad && node -e 'require(\"left-pad\")'",
         "45",
@@ -158,6 +158,15 @@ def test_surface_default_plans_and_unsupported_surface(executed, v2_on, exercise
     assert r.ran is False and r.error == "unsupported_surface"
 
 
+def test_every_npm_plan_runs_on_node_22():
+    # Node 20 is end of life (April 2026) and Node-22-only servers (e.g. @sentry/mcp-server,
+    # engines >=22.15) crashed on start under node:20-alpine, so nothing was observed.
+    npm_plans = [p for p in runner._SURFACE_PLAN if p.startswith("npm")]
+    assert sorted(npm_plans) == ["npm", "npm-git", "npm-git-mcp", "npm-mcp"]
+    for plan in npm_plans:
+        assert runner._SURFACE_PLAN[plan][0] == "node:22-alpine", plan
+
+
 # ── v2 command line ────────────────────────────────────────────────────────────
 
 def test_v2_npm_mcp_command_line(executed, v2_on, exerciser_files, monkeypatch):
@@ -173,7 +182,7 @@ def test_v2_npm_mcp_command_line(executed, v2_on, exerciser_files, monkeypatch):
     assert o["--mode"] == "mcp"
     assert o["--canary"].startswith("agentavow-canary-") and len(o["--canary"]) == 29
     image, cmd, timeout = o["pos"]
-    assert image == "node:20-alpine"
+    assert image == "node:22-alpine"
     assert int(timeout) >= 60 + 45 and call["timeout"] == int(timeout)
     assert cmd.startswith(runner._SANDBOX_ENV + "npm install --no-audit --no-fund @acme/demo-mcp@1.2.3 && ")
     # the launcher gets the SAME canary before its `--` (for credential retries)
