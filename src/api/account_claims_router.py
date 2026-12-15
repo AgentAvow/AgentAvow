@@ -627,20 +627,39 @@ async def claim_status(
     """PUBLIC: has this tool been claimed by a verified owner? Powers the
     'maintainer-claimed' trust badge on the public report. Returns only a boolean —
     never who claimed it. Coordinates match the claim/watch convention per surface."""
+    # Only claims on public tools count: the claim must be marked public AND the tool
+    # must have a public catalog listing (a community_scans row or a launch-catalog
+    # row). Anything else answers exactly as an unclaimed tool does.
+    from sqlalchemy import exists, func
+
+    from src.api.tool_summary import _static_index, coord_key
+    from src.models import CommunityScan
+
     s = (surface or "github").strip().lower()
     coord = _claim_coord(s, owner, repo)
     if coord is None:
         return {"claimed": False, "surface": s}
     o, r, _fn = coord
+    listed = exists().where(
+        CommunityScan.surface == s,
+        func.lower(CommunityScan.owner) == o.lower(),
+        func.lower(CommunityScan.repo) == r.lower(),
+    )
     row = (await db.execute(
-        select(RepoClaim.id).where(
+        select(RepoClaim.id, listed.label("listed")).where(
             RepoClaim.surface == s,
             RepoClaim.owner == o,
             RepoClaim.repo == r,
             RepoClaim.status == "verified",
+            RepoClaim.is_private.is_(False),
         ).limit(1)
     )).first()
-    return {"claimed": row is not None, "surface": s}
+    try:
+        in_launch_catalog = coord_key(s, o, r) in _static_index()
+    except Exception:  # noqa: BLE001 — the launch catalog is optional here
+        in_launch_catalog = False
+    claimed = row is not None and (bool(row.listed) or in_launch_catalog)
+    return {"claimed": claimed, "surface": s}
 
 
 @router.post("/claims", status_code=201)
