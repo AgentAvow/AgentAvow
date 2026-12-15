@@ -704,6 +704,12 @@ class Settings(BaseSettings):
     # Most URLs one run inspects (URL Inspection allows 2,000 a day per property). With
     # more sitemap URLs than this, a run inspects a sample, the same one all week.
     gsc_inspect_budget: int = 1500
+    # Longest one run may take, in seconds. 0 (default): derived from the budget,
+    # max(1800, GSC_INSPECT_BUDGET * 3 + 600), so a full run fits. Else 60 to 21600, an
+    # override. Past it the run ends failed ("timed out during <stage>"), or partial
+    # with the URLs inspected so far. A "running" row older than the deadline plus 30
+    # minutes counts as dead and stops blocking.
+    gsc_run_timeout_seconds: int = 0
 
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30
@@ -902,6 +908,14 @@ class Settings(BaseSettings):
         # URL Inspection allows 2,000 calls a day per property.
         if not 1 <= v <= 2000:
             raise ValueError("must be between 1 and 2000 (URL inspections per run)")
+        return v
+
+    @field_validator("gsc_run_timeout_seconds")
+    @classmethod
+    def _check_gsc_run_timeout(cls, v: int) -> int:
+        if v != 0 and not 60 <= v <= 21600:
+            raise ValueError("must be 0 (derived from the budget) or between 60 and 21600 "
+                             "(seconds one run may take)")
         return v
 
     @field_validator("digest_max_items")

@@ -4,6 +4,7 @@ inspections are throttled and sampled within the budget, Google's answers are pa
 and stored, and only admins can read the report or start a run."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -17,7 +18,7 @@ import pytest_asyncio
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from src import gsc_report as g
 from src.api.auth_service import create_access_token
@@ -645,3 +646,282 @@ def test_inspect_budget_bounds(value):
 def test_inspect_budget_in_bounds():
     assert load_settings(_env_file=None, gsc_inspect_budget=1).gsc_inspect_budget == 1
     assert load_settings(_env_file=None, gsc_inspect_budget=2000).gsc_inspect_budget == 2000
+
+
+# ── a run can't hang silently ────────────────────────────────────────────────
+
+SECRET_TOKEN = "ya29.SECRET-ACCESS-TOKEN-never-logged"
+
+
+def _hanging(at: str, after: int = 0, reached: asyncio.Event | None = None):
+    """``_google``, except the ``at`` call ("token" or "inspect") never answers once
+    ``after`` of them were answered, as a Google call stuck past every timeout would."""
+    inner, calls = _google(set(TOOL_URLS[:2]))
+
+    async def handler(req):
+        u = str(req.url)
+        if u == g.TOKEN_URL:
+            if at == "token":
+                if reached is not None:
+                    reached.set()
+                await asyncio.Event().wait()
+            return httpx.Response(200, json={"access_token": SECRET_TOKEN})
+        if u == g.INSPECT_URL and at == "inspect" and calls["inspect"] >= after:
+            if reached is not None:
+                reached.set()
+            await asyncio.Event().wait()
+        return await inner.handle_async_request(req)
+
+    return httpx.MockTransport(handler), calls
+
+
+def test_run_timeout_setting_bounds_and_derived_default(monkeypatch):
+    assert load_settings(_env_file=None).gsc_run_timeout_seconds == 0
+    assert load_settings(_env_file=None, gsc_run_timeout_seconds=60).gsc_run_timeout_seconds \
+        == 60
+    monkeypatch.setattr(settings, "gsc_run_timeout_seconds", 0)
+    monkeypatch.setattr(settings, "gsc_inspect_budget", 1500)
+    assert g.run_timeout_seconds() == 5100  # a full run of the default budget fits
+    monkeypatch.setattr(settings, "gsc_inspect_budget", 100)
+    assert g.run_timeout_seconds() == 1800  # never under 30 minutes
+    monkeypatch.setattr(settings, "gsc_run_timeout_seconds", 900)
+    assert g.run_timeout_seconds() == 900  # an explicit setting overrides
+    for bad in (-1, 59, 21601):
+        with pytest.raises(ConfigError) as exc:
+            load_settings(_env_file=None, gsc_run_timeout_seconds=bad)
+        assert "GSC_RUN_TIMEOUT_SECONDS" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_deadline_in_inspection_keeps_the_rows_as_partial(db, gsc_on):
+    transport, _ = _hanging("inspect", after=2)
+    out = await g.run_report(db, transport=transport, sleep=_nosleep, timeout=0.5)
+    assert out["status"] == "partial"
+    assert out["error"] == "timed out during inspection after 2 of 6 URLs"
+    run = await db.get(GscRun, uuid.UUID(out["run_id"]))
+    assert run.finished_at is not None and run.counts["tools"]["inspected"] == 2
+    rows = (await db.execute(select(GscUrlResult).where(GscUrlResult.run_id == run.id))
+            ).scalars().all()
+    assert len(rows) == 2
+    assert g.tool_indexed_ratio(run) is None  # a partial run never feeds growth
+
+
+@pytest.mark.asyncio
+async def test_deadline_before_inspection_fails_the_run(db, gsc_on):
+    transport, _ = _hanging("token")
+    out = await g.run_report(db, transport=transport, sleep=_nosleep, timeout=0.5)
+    assert out == {"status": "failed", "run_id": out["run_id"],
+                   "error": "timed out during token"}
+    run = await db.get(GscRun, uuid.UUID(out["run_id"]))
+    assert run.finished_at is not None
+    assert (await g.report(db))["last_failure"]["error"] == "timed out during token"
+
+
+@pytest.mark.asyncio
+async def test_stuck_index_rebuild_never_blocks_the_report(db, gsc_on, monkeypatch):
+    """The hang class this guards: a tool-page index rebuild that holds the lock (stuck
+    on a read) made ``index_build(fresh=True)`` wait with no limit."""
+    from src.api import tool_pages_router as tp
+
+    lock = tp._lock()
+    await lock.acquire()  # a rebuild in this worker, stuck while holding the lock
+    try:
+        with pytest.raises(TimeoutError):  # the old call: waits for as long as it's held
+            async with asyncio.timeout(0.3):
+                await tp.index_build(db, fresh=True)
+        # Now the report waits a bounded time, then builds without the lock.
+        monkeypatch.setattr(g, "INDEX_LOCK_TIMEOUT", 0.1)
+        transport, _ = _google(set(TOOL_URLS))
+        out = await g.run_report(db, transport=transport, sleep=_nosleep)
+        assert out["status"] == "ok", out
+    finally:
+        lock.release()
+
+
+# These cases roll the session back, which in the ``db`` fixture would undo the whole
+# test transaction: they run on a session that really commits, and clean up after.
+
+@pytest_asyncio.fixture
+async def committed_db():
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    engine = create_async_engine(settings.database_url)
+    session = AsyncSession(engine, expire_on_commit=False)
+    try:
+        yield session
+    finally:
+        await session.rollback()
+        await session.execute(delete(GscUrlResult))
+        await session.execute(delete(GscRun))
+        await session.commit()
+        await session.close()
+        await engine.dispose()
+
+
+async def _stored(db, run_id: str) -> GscRun:
+    """The row as committed (read past the session's identity map)."""
+    return (await db.execute(select(GscRun).where(GscRun.id == uuid.UUID(run_id))
+                             .execution_options(populate_existing=True))).scalars().one()
+
+
+@pytest.mark.asyncio
+async def test_deadline_inside_a_db_call_rolls_back_and_fails_the_run(committed_db,
+                                                                      gsc_on, monkeypatch):
+    db = committed_db
+
+    async def slow_credential(db_):
+        await db_.execute(text("SELECT pg_sleep(30)"))  # a query that never comes back
+
+    monkeypatch.setattr(g, "load_credential", slow_credential)
+    transport, _ = _google(set(TOOL_URLS))
+    out = await g.run_report(db, transport=transport, sleep=_nosleep, timeout=0.5)
+    assert out["status"] == "failed" and out["error"] == "timed out during credential"
+    run = await _stored(db, out["run_id"])
+    assert run.status == "failed" and run.error == "timed out during credential"
+    assert run.finished_at is not None
+
+
+@pytest.mark.asyncio
+async def test_lock_wait_past_the_deadline_fails_the_run(committed_db, gsc_on,
+                                                         monkeypatch):
+    from src.api import tool_pages_router as tp
+
+    monkeypatch.setattr(g, "INDEX_LOCK_TIMEOUT", 60.0)
+    lock = tp._lock()
+    await lock.acquire()
+    try:
+        transport, _ = _google(set(TOOL_URLS))
+        out = await g.run_report(committed_db, transport=transport, sleep=_nosleep,
+                                 timeout=0.3)
+    finally:
+        lock.release()
+    assert out["status"] == "failed" and out["error"] == "timed out during index build"
+    run = await _stored(committed_db, out["run_id"])
+    assert run.status == "failed" and run.finished_at is not None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_run_report_marks_the_row_interrupted(committed_db, gsc_on):
+    db = committed_db
+    reached = asyncio.Event()
+    transport, _ = _hanging("inspect", after=1, reached=reached)
+    task = asyncio.create_task(g.run_report(db, transport=transport, sleep=_nosleep))
+    await asyncio.wait_for(reached.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    run = (await db.execute(select(GscRun).execution_options(populate_existing=True))
+           ).scalars().one()
+    assert run.status == "failed" and run.error == "interrupted"
+    assert run.finished_at is not None
+    # It no longer blocks the next start.
+    assert await g.begin_run(db, trigger="manual") is not None
+
+
+class _SharedSession:
+    """``async_session()`` stand-in that hands out the test's session without closing it."""
+
+    def __init__(self, db):
+        self.db = db
+
+    async def __aenter__(self):
+        return self.db
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_cancelled_refresh_task_marks_the_row_interrupted(db, gsc_on, monkeypatch,
+                                                                 caplog):
+    from src import database
+
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(database, "async_session", lambda: _SharedSession(db))
+    reached = asyncio.Event()
+    transport, _ = _hanging("inspect", after=0, reached=reached)
+    real = g.execute_run
+
+    async def execute(db_, run_, **kw):
+        return await real(db_, run_, transport=transport, sleep=_nosleep)
+
+    monkeypatch.setattr(g, "execute_run", execute)
+    run = await g.begin_run(db, trigger="manual")
+    await db.commit()
+    task = asyncio.create_task(g.finish_in_background(run.id))
+    await asyncio.wait_for(reached.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await db.refresh(run)
+    assert run.status == "failed" and run.error == "interrupted"
+    assert "interrupted" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_refresh_task_error_never_leaves_the_row_running(db, gsc_on, monkeypatch):
+    from src import database
+
+    monkeypatch.setattr(database, "async_session", lambda: _SharedSession(db))
+
+    async def broken(db_, run_, **kw):
+        raise RuntimeError("saving failed")
+
+    monkeypatch.setattr(g, "execute_run", broken)
+    run = await g.begin_run(db, trigger="manual")
+    await db.commit()
+    await g.finish_in_background(run.id)
+    await db.refresh(run)
+    assert run.status == "failed" and run.error == "unexpected: RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_stale_threshold_is_the_deadline_plus_a_margin(db, gsc_on, monkeypatch):
+    assert g.stale_after() == timedelta(seconds=5100 + 1800)  # budget 1500, derived
+    monkeypatch.setattr(settings, "gsc_inspect_budget", 100)  # a 30-minute deadline
+    assert g.stale_after() == timedelta(hours=1)
+    now = datetime.now(timezone.utc)
+    recent = GscRun(started_at=now - timedelta(minutes=50), status="running",
+                    trigger="manual", property="p", counts={})
+    db.add(recent)
+    await db.flush()
+    assert await g.begin_run(db, trigger="manual") is None  # 50 minutes: still live
+    assert (await g.report(db))["running"] is True
+    recent.started_at = now - timedelta(minutes=61)  # the stuck 04:08 run, an hour on
+    await db.flush()
+    assert (await g.report(db))["running"] is False
+    assert await g.begin_run(db, trigger="manual") is not None
+    await db.refresh(recent)
+    assert recent.status == "failed" and recent.error == "interrupted"
+    monkeypatch.setattr(settings, "gsc_run_timeout_seconds", 7200)
+    assert g.stale_after() == timedelta(hours=2, minutes=30)
+
+
+@pytest.mark.asyncio
+async def test_each_stage_logs_counts_and_no_secrets(db, gsc_on, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(g, "PROGRESS_EVERY", 2)
+    inner, _ = _google(set(TOOL_URLS))
+
+    async def handler(req):
+        if str(req.url) == g.TOKEN_URL:
+            return httpx.Response(200, json={"access_token": SECRET_TOKEN})
+        return await inner.handle_async_request(req)
+
+    out = await g.run_report(db, transport=httpx.MockTransport(handler), sleep=_nosleep)
+    assert out["status"] == "ok", out
+    mine = [r.getMessage() for r in caplog.records if r.name == "src.gsc_report"]
+    text_ = "\n".join(mine)
+    for expected in ("started (scheduled, deadline 5100s)",
+                     "index built (tool sitemap size",
+                     "URLs collected 6 (tools 4, pages 2); inspecting 6",
+                     "token ok (service account)",
+                     "top queries done (1 queries, 1 pages)",
+                     "inspected 2 of 6 URLs (0 errors)",
+                     "inspected 6 of 6 URLs (0 errors)",
+                     "saving (ok, 6 URL results)"):
+        assert expected in text_, (expected, mine)
+    assert SECRET_TOKEN not in caplog.text and "Bearer" not in caplog.text
+    assert PEM_BODY not in caplog.text and B64[:60] not in caplog.text
+    assert "https://" not in text_  # counts only, never a URL
