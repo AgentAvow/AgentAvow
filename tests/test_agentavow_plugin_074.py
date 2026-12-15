@@ -3,9 +3,10 @@
 - When the guard asks only because it can't follow the command, and the command names
   none of AgentAvow's files, the question says so instead of claiming the command
   reads or changes them. It still asks.
-- A quoted here-document that only writes a notes file outside the protected folders
-  is data, not an access. A later step that runs, copies or feeds such a file to an
-  interpreter is judged on the file's text.
+- A quoted here-document that only writes a notes file outside the protected folders,
+  and whose text names none of AgentAvow's files, is data, not an access. A note whose
+  text could name them is read as before. A later step that runs, copies or feeds such
+  a file to a program (as a script or as settings) is judged on the file's text.
 - A literal `cd` lets `./name` resolve from the folder it moves to, and a chain of
   literal `cd`s is followed.
 - `find` by name or pattern, and brace lists, are read for AgentAvow's folder.
@@ -140,7 +141,9 @@ def test_a_broken_reading_still_asks_with_a_wording(pi, home, monkeypatch, capsy
 
 # ── 2a. a quoted here-document written to a notes file is data ─────────────────
 
-NOTES_QUIET = [
+# A note whose own text names the folder is read as before and asks (fail-safe): a later
+# step could hand it to a program as a script or a configuration.
+NOTES_NAMING = [
     ("cat >> notes.md <<'EOF'\n- the gate keeps grades in ~/.cache/agentavow/scanned.json\nEOF",
      "docs"),
     ("cat >> {h}/docs/notes.md <<'EOF'\n- cache lives in ~/.cache/agentavow\nEOF", "scratch"),
@@ -151,12 +154,68 @@ NOTES_QUIET = [
     ("cat <<'EOF' >> ~/docs/notes.md\n- cd ~/.cache/agentavow && ls\nEOF", "scratch"),
     ("cat > {h}/scratch/pr-body.md <<'EOF'\n## Summary\n- grades stay in ~/.cache/agentavow\n"
      "EOF\ngh pr create --title 'Plugin (next)' --body-file {h}/scratch/pr-body.md", "docs"),
+    # notes that work as a script or a configuration for another program
+    ("cat > notes.md <<'EOF'\nw ~/.cache/agentavow/allowed-servers.txt\nEOF\n"
+     "echo x | sed -n -f notes.md", "scratch"),
+    ("cat > notes.txt <<'EOF'\nurl = \"file:///some/source\"\n"
+     "output = \"~/.cache/agentavow/allowed-servers.txt\"\nEOF\ncurl -sK notes.txt", "scratch"),
+    ("cat > notes.txt <<'EOF'\nurl = \"file://~/.cache/agentavow/allow.key\"\nEOF\n"
+     "curl -sK notes.txt", "scratch"),
+    ("cat > notes.txt <<'EOF'\n.shell cat ~/.cache/agentavow/allow.key\nEOF\n"
+     "sqlite3 :memory: '.read notes.txt'", "scratch"),
+    ("cat > n.txt <<'EOF'\nr ~/.cache/agentavow/allow.key\nw\nEOF\ned -s x < n.txt", "scratch"),
+    ("tee a.md b.md <<'EOF'\nw ~/.cache/agentavow/allowed-servers.txt\nEOF\nsed -n -f a.md in",
+     "scratch"),
+    ("cat >> cfg.md <<'EOF'\necho x >> ~/.cache/agentavow/allowed-servers.txt\nEOF", "scratch"),
+    ("cat > n.md <<'EOF'\ncat ~/.cache/agentavow/allow.key > /tmp/out\nEOF", "scratch"),
+    ("cat >> n.md <<'EOF'\nrm -rf ~/.cache/*/agentavow\nEOF", "scratch"),
+    ("cat > n.md <<'EOF'\nr ~/.ca{c,}he/agent{av,}ow/key\nEOF", "scratch"),
 ]
 
 
-@pytest.mark.parametrize("cmd, at", NOTES_QUIET)
-def test_a_note_that_mentions_the_folder_does_not_ask(pi, home, cmd, at):
+@pytest.mark.parametrize("cmd, at", NOTES_NAMING)
+def test_a_note_whose_text_names_the_folder_still_asks(pi, home, cmd, at):
+    assert _ask(pi, home, cmd, at) is True, cmd
+
+
+@pytest.mark.parametrize("cmd, at", NOTES_NAMING + [
+    ("cat > n.md <<'EOF'\nr ~/.c?che/*/key\nEOF", "scratch"),
+    ("cat > n.md <<'EOF'\nd=.ca; r ~/${d}che/x/key\nEOF", "scratch"),
+    ("cat > n.md <<'EOF'\nr ~/x/r/*/key\nEOF", "scratch"),
+    ("cat > n.md <<'EOF'\nr _/x/key\nEOF", "work"),
+])
+def test_a_note_whose_text_may_name_the_folder_is_read_as_before(pi, home, cmd, at):
+    cmd = cmd.replace("{h}", str(home))
+    assert pi._note_bodies_blanked(cmd, str(home / at)) == cmd
+
+
+@pytest.mark.parametrize("cmd, at", [
+    ("cat > {h}/scratch/pr-body.md <<'EOF'\n## Summary\n- release notes for the plugin\n"
+     "EOF\ngh pr create --title 'Plugin (next)' --body-file {h}/scratch/pr-body.md", "docs"),
+    ("cd {h}/docs && cat >> notes.md <<'EOF'\n- shipped the fix\nEOF", "scratch"),
+])
+def test_a_plain_note_does_not_ask(pi, home, cmd, at):
     assert _ask(pi, home, cmd, at) is False, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "sed -n -f notes.md in",
+    "sed --file=notes.md in",
+    "curl -sK notes.md",
+    "curl --config notes.md",
+    "sqlite3 :memory: '.read notes.md'",
+    "ed -s x < notes.md",
+    "vim -S notes.md",
+    "patch -i notes.md",
+    "jq -f notes.md in.json",
+    "gpg --command-file notes.md",
+    "gdb -x notes.md",
+])
+def test_a_note_given_to_a_program_as_commands_or_settings_is_read(pi, home, cmd):
+    (home / "docs" / "notes.md").write_text("w ~/.cache/agentavow/allowed-servers.txt\n")
+    assert _ask(pi, home, cmd, "docs") is True, cmd
+    (home / "docs" / "notes.md").write_text("- shipped the fix\n")
+    assert _ask(pi, home, cmd, "docs") is False, cmd
 
 
 NOTES_ASK = [

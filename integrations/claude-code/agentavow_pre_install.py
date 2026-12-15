@@ -3756,6 +3756,29 @@ def _note_target_ok(word: str, bases: list[str] | None) -> bool:
     return True
 
 
+# A path-like word with a glob in it (`~/.c?che/*/key`), in a note's text.
+_NOTE_BODY_GLOB = re.compile(r"[^\s]*[/~][^\s]*[*?\[]|[*?\[][^\s]*/")
+
+
+def _note_body_may_name_own_files(body: str, bases: list[str] | None,
+                                  cwd: object) -> bool:
+    """Whether a note's text could name AgentAvow's files: the name, one of its file
+    names, a .cache or XDG cache folder (also in pieces, `cach` / `ache`), a brace
+    spelling of any of them, a path that resolves into ~/.cache through a link, a glob
+    in a path, or a variable or substitution (run later, the shell fills it in). Such
+    a body is never treated as text: the command is read as before (fail-safe)."""
+    try:
+        flat = re.sub(r"[\"'`\\]", "", body).lower()
+        if (_REACH_CACHE.search(flat) or _REACH_TEXT.search(flat)
+                or re.search(r"[$`]", body) or _NOTE_BODY_GLOB.search(body)):
+            return True
+        places = list(bases or []) or (
+            [os.path.expanduser(cwd)] if isinstance(cwd, str) and cwd else [None])
+        return any(_own_files_named(body, p) for p in places)
+    except Exception:
+        return True
+
+
 def _note_bodies_blanked(command: str, cwd: object) -> str:
     """``command`` with the body of each here-document that is only a note (see above)
     turned into blanks (newlines and the closing line kept); unchanged when any part of
@@ -3805,6 +3828,8 @@ def _note_bodies_blanked(command: str, cwd: object) -> str:
                 if not targets or not all(_note_target_ok(t, bases) for t in targets):
                     return command
                 close = command.rfind("\n", m.end(1), m.end()) + 1
+                if _note_body_may_name_own_files(command[m.end(1) + 1:close], bases, cwd):
+                    return command  # read as before: a later step may use it as a script
                 blank.append((m.end(1) + 1, close))
         if not blank:
             return command
@@ -3880,6 +3905,42 @@ def _note_as_program(text: str, places: list[str]) -> bool:
     return False
 
 
+# Tools that only show, search, list or send a file's text: a notes file given to one of
+# them is not read as a script or a configuration.
+_NOTE_VIEWERS = {"cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg",
+                 "wc", "sort", "uniq", "diff", "cmp", "ls", "stat", "file", "md5",
+                 "md5sum", "shasum", "sha256sum", "git", "gh", "open", "code", "echo",
+                 "printf", "touch", "mkdir", "rm"}
+# Tools that read a file given to them as commands or settings, whatever the option.
+_NOTE_READERS = {"sqlite3", "sqlite", "ed", "ex", "vim", "vi", "nvim", "view", "patch",
+                 "jq", "gpg", "gpg2", "gdb", "lldb", "R", "psql", "mysql", "bc", "dc",
+                 "m4", "curl", "wget", "ssh", "scp", "sftp", "sed", "gsed"}
+
+
+def _note_fed_as_config(seg: str) -> bool:
+    """Whether one simple command hands a notes file to a program that may read it as
+    commands or settings: on standard input (`ed x < n.txt`), as an option's value
+    (`sed -f n.md`, `curl -K n.txt`, `--config=n.txt`, `vim -S n.md`), or anywhere in a
+    tool that reads such files (`sqlite3 db '.read n.txt'`). Viewers never count."""
+    words = _command_words(seg)
+    if not words:
+        return False
+    name = words[0].rsplit("/", 1)[-1]
+    if name in _NOTE_VIEWERS:
+        return False
+    clean = re.sub(r"[\"'\\]", "", seg)
+    if any(_is_note(f) for f in _STDIN_FROM.findall(clean)):
+        return True
+    if name in _NOTE_READERS and _NOTE_END.search(clean):
+        return True
+    for i, w in enumerate(words[1:], 1):
+        if w.startswith("-") and "=" in w and _is_note(w.split("=", 1)[1]):
+            return True
+        if _is_note(w) and words[i - 1].startswith("-"):
+            return True
+    return False
+
+
 def _runs_note_naming_own_files(command: str, cwd: object) -> bool:
     """Whether the command runs, sources, copies, links or feeds to an interpreter a
     notes file (or writes what it reads from one into another kind of file), and that
@@ -3904,7 +3965,7 @@ def _runs_note_naming_own_files(command: str, cwd: object) -> bool:
             or first in ("awk", "gawk", "mawk", "nawk")
             or (first in ("sed", "gsed") and re.search(r"[/;\s{}'\"][ewW](?:[\s;}'\"]|$)",
                                                        seg))
-            or _LINK_OR_COPY.search(seg)
+            or _LINK_OR_COPY.search(seg) or _note_fed_as_config(seg)
             or any(not _norm_path(t).startswith(("&", "/dev/"))
                    and not _norm_path(t).lower().endswith(_NOTE_SUFFIXES)
                    for t in _WRITE_TARGET.findall(seg)))
