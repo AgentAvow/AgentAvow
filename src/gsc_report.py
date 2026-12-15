@@ -9,11 +9,12 @@ reads them through ``src/api/admin_gsc_router.py``.
 Credentials, in this order:
 
 1. The admin's own Google account, connected once on the tile (read-only OAuth consent
-   with the Google sign-in client, src/api/admin_gsc_router.py). The refresh token is
+   with its own OAuth client, src/api/admin_gsc_router.py). The refresh token is
    sealed in ``ad_platform_connections`` (platform ``google_search_console``); access
    tokens are minted from it and kept in memory until shortly before they expire. When
-   Google answers ``invalid_grant`` (revoked, expired) the run fails with a message
-   telling the admin to connect again.
+   Google answers ``invalid_grant`` (revoked, expired) the connection is marked for the
+   admin to connect again, and the run goes on with the service account when its key
+   is set, else fails with that message.
 2. ``GSC_SERVICE_ACCOUNT_JSON``: a Google service account's JSON key (raw or base64).
    The service account signs a short JWT (RS256, PyJWT) that Google trades for an
    access token.
@@ -150,8 +151,15 @@ def enabled() -> bool:
 
 
 def oauth_client_ready() -> bool:
-    """The Google sign-in client the Connect flow uses is configured."""
-    return bool(settings.google_client_id and settings.google_client_secret)
+    """The Search Console OAuth client (GSC_OAUTH_CLIENT_ID / _SECRET) is configured.
+    Never the Google sign-in client: sign-ins mint refresh tokens on that client and
+    Google keeps only about 100 per account, which would push ours out."""
+    return bool(settings.gsc_oauth_client_id and settings.gsc_oauth_client_secret)
+
+
+def oauth_redirect_uri() -> str:
+    return settings.gsc_oauth_redirect_uri or (
+        f"{settings.base_url.rstrip('/')}/api/v1/admin/search-console/google/callback")
 
 
 async def connection(db: AsyncSession):
@@ -179,8 +187,8 @@ async def load_credential(db: AsyncSession) -> Credential:
     if _usable(conn):
         problem = None
         if not oauth_client_ready():
-            problem = ("A Google account is connected, but GOOGLE_CLIENT_ID / "
-                       "GOOGLE_CLIENT_SECRET are not set on the server.")
+            problem = ("A Google account is connected, but the Search Console OAuth client "
+                       "(GSC_OAUTH_CLIENT_ID / GSC_OAUTH_CLIENT_SECRET) is not set.")
         else:
             try:
                 refresh = unseal(conn.refresh_token_enc)
@@ -215,8 +223,8 @@ def forget_tokens() -> None:
 def _refresh_form(account: GoogleAccount) -> dict[str, str]:
     """The refresh grant form, built here so no running caller frame holds it."""
     return {"grant_type": "refresh_token", "refresh_token": account.refresh_token,
-            "client_id": settings.google_client_id or "",
-            "client_secret": settings.google_client_secret or ""}
+            "client_id": settings.gsc_oauth_client_id or "",
+            "client_secret": settings.gsc_oauth_client_secret or ""}
 
 
 async def oauth_access_token(client: httpx.AsyncClient, account: GoogleAccount,
@@ -641,6 +649,7 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
     # at the size in use (src/tool_sitemap_growth.py). The index is rebuilt here, so the
     # URLs read below (tool_urls, from the same cache) are the ones built at this size.
     tool_size: int | None = None
+    reconnect_needed = False
     try:
         from src.api.tool_pages_router import index_build
         tool_size = (await index_build(db, fresh=True)).size
@@ -654,7 +663,20 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
                 listed[m] = listed.get(m, 0) + 1
             chosen, run.sampled = choose_urls(urls, settings.gsc_inspect_budget,
                                               week_seed(now))
-            token = await token_for(client, cred)
+            try:
+                token = await token_for(client, cred)
+            except GscReconnectError:
+                # The connected account was revoked or expired: note it for the tile
+                # and, when the service account key is set, run on that instead.
+                reconnect_needed = True
+                if not enabled():
+                    raise
+                logger.warning("Search Console report: Google refused the connected "
+                               "account's token (invalid_grant); using the service "
+                               "account for this run.")
+                cred = parse_service_account(settings.gsc_service_account_json)
+                hint = cred.access_hint(run.property)
+                token = await token_for(client, cred)
             run.top_queries = await _top(client, token, run.property, "query", now.date(),
                                          hint)
             run.top_pages = await _top(client, token, run.property, "page", now.date(),
@@ -671,7 +693,6 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
         run.status, run.error = "failed", str(exc)[:300]
         logger.warning("Search Console report failed: Google refused the connected "
                        "account's token (invalid_grant)")
-        await _note_reconnect_needed(db)
     except (GscConfigError, GscApiError) as exc:
         run.status, run.error = "failed", str(exc)[:300]
         logger.warning("Search Console report failed: %s", run.error)
@@ -682,6 +703,8 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
         # Type name only: a traceback's locals could hold the token or the assertion.
         run.status, run.error = "failed", f"unexpected: {type(exc).__name__}"
         logger.warning("Search Console report failed: %s", run.error)
+    if reconnect_needed:
+        await _note_reconnect_needed(db)
     for r in rows:
         db.add(GscUrlResult(run_id=run.id, url=r["url"][:2048], sitemap=r["sitemap"],
                             verdict=r.get("verdict"), coverage_state=r.get("coverage_state"),
@@ -829,7 +852,8 @@ async def connection_status(db: AsyncSession) -> dict:
         "connected_at": conn.connected_at if connected else None,
         "last_error": conn.last_error if conn is not None else None,
         "service_account": enabled(),
-        # Connect works only with the Google sign-in client and the encryption key.
+        "oauth_client_configured": oauth_client_ready(),
+        # Connect works only with the Search Console OAuth client and the encryption key.
         "can_connect": oauth_client_ready() and encryption_ready(),
     }
 

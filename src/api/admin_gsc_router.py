@@ -22,11 +22,15 @@ Connect Reddit Ads (src/api/ad_platform_router.py):
   * DELETE /admin/search-console/google          -> disconnect: revoke at Google (best
     effort) and delete the row
 
-The client is the Google sign-in client (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET); the
-redirect URI is GSC_OAUTH_REDIRECT_URI. The callback carries no bearer token (a
-top-level browser navigation), so the guard is ``state``: 32 random bytes, single use
-(GETDEL on the security Redis), valid 10 minutes, bound to the admin who started the
-connect, who must still be an active full admin when the browser comes back.
+The client is its own OAuth client (GSC_OAUTH_CLIENT_ID / GSC_OAUTH_CLIENT_SECRET), never
+the Google sign-in one: every sign-in mints a refresh token on that client and Google
+keeps only about 100 per account per client. The redirect URI is GSC_OAUTH_REDIRECT_URI
+(default {BASE_URL}/api/v1/admin/search-console/google/callback). The callback carries
+no bearer token (a top-level browser navigation), so the guard is ``state``: 32 random
+bytes, single use (GETDEL on the security Redis), valid 10 minutes, bound to the admin
+who started the connect, who must still be an active full admin when the browser comes
+back, and bound to that browser by an HttpOnly, Secure, SameSite=Lax cookie holding a
+hash of the state (path: the callback only), cleared on the way back.
 
 Nothing here logs or answers the code, the refresh token or an access token.
 """
@@ -34,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -44,7 +49,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,6 +80,10 @@ _tasks: set[asyncio.Task] = set()
 STATE_KEY = "ag:gsc:google:oauth_state"
 STATE_TTL_SECONDS = 600
 DASHBOARD_PATH = "/admin-dashboard"
+# The browser that started the connect gets a cookie holding a hash of the state; the
+# callback requires it, so a consent link opened in another browser can't finish it.
+STATE_COOKIE = "ag_gsc_oauth"
+CALLBACK_PATH = f"{settings.api_v1_prefix}/admin/search-console/google/callback"
 _STATE_RE = re.compile(r"^[A-Za-z0-9_-]{20,128}$")
 _TIMEOUT = 20.0
 # Tests swap this for an httpx.MockTransport; production uses the real network.
@@ -155,7 +164,8 @@ class GscConnection(BaseModel):
     connected_at: datetime | None = None
     last_error: str | None = None
     service_account: bool               # GSC_SERVICE_ACCOUNT_JSON is set (the fallback)
-    can_connect: bool                   # Google sign-in client and encryption key set
+    oauth_client_configured: bool       # GSC_OAUTH_CLIENT_ID / _SECRET are set
+    can_connect: bool                   # that client and the encryption key are set
 
 
 class GscReport(BaseModel):
@@ -273,17 +283,32 @@ def _back(result: str, reason: str | None = None) -> RedirectResponse:
     if reason:
         q["reason"] = reason
     # 303 to our own page by a relative path, so it stays on this origin.
-    return RedirectResponse(f"{DASHBOARD_PATH}?{urlencode(q)}", status_code=303,
+    resp = RedirectResponse(f"{DASHBOARD_PATH}?{urlencode(q)}", status_code=303,
                             headers={"Cache-Control": "no-store",
                                      "Referrer-Policy": "no-referrer"})
+    # The browser binding is single use too, whatever the outcome.
+    resp.delete_cookie(STATE_COOKIE, path=CALLBACK_PATH, secure=True, httponly=True,
+                       samesite="lax")
+    return resp
+
+
+def _state_hash(state: str) -> str:
+    return hashlib.sha256(state.encode("ascii")).hexdigest()
+
+
+def _same_browser(request: Request, state: str) -> bool:
+    """The callback came to the browser that started the connect (its cookie holds a
+    hash of this state)."""
+    cookie = request.cookies.get(STATE_COOKIE) or ""
+    return bool(cookie) and hmac.compare_digest(cookie, _state_hash(state))
 
 
 def _code_form(code: str) -> dict[str, str]:
     """The authorization-code grant form, built here so no running frame holds it."""
     return {"grant_type": "authorization_code", "code": code,
-            "client_id": settings.google_client_id or "",
-            "client_secret": settings.google_client_secret or "",
-            "redirect_uri": settings.gsc_oauth_redirect_uri}
+            "client_id": settings.gsc_oauth_client_id or "",
+            "client_secret": settings.gsc_oauth_client_secret or "",
+            "redirect_uri": gsc_report.oauth_redirect_uri()}
 
 
 async def _exchange_code(code: str) -> dict | None:
@@ -330,16 +355,18 @@ async def _revoke(token: str) -> bool:
 @router.post("/search-console/google/connect", response_model=GscConnectStart,
              dependencies=[Depends(rate_limit_writes)])
 async def search_console_connect(
+    response: Response,
     current: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ) -> GscConnectStart:
     """The Google consent URL the browser opens to connect the admin's Google account
     to the Search Console report (read-only). Connecting again replaces the stored
-    account once Google sends the browser back."""
+    account once Google sends the browser back. Sets a 10-minute cookie, sent only to
+    the callback, that binds the consent to this browser."""
     require_admin(current)
     if not gsc_report.oauth_client_ready():
-        raise HTTPException(503, "The Google sign-in client isn't set on the server "
-                                 "(GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).")
+        raise HTTPException(503, "Search Console OAuth client not configured "
+                                 "(GSC_OAUTH_CLIENT_ID / GSC_OAUTH_CLIENT_SECRET).")
     if not encryption_ready():
         raise HTTPException(503, "The server has no encryption key "
                                  "(WEBHOOK_ENCRYPTION_KEY), so it will not store a token.")
@@ -354,27 +381,34 @@ async def search_console_connect(
                      details={"platform": GOOGLE_SEARCH_CONSOLE})
     await db.flush()
     url = gsc_report.AUTHORIZE_URL + "?" + urlencode({
-        "client_id": settings.google_client_id, "response_type": "code",
-        "redirect_uri": settings.gsc_oauth_redirect_uri, "scope": gsc_report.SCOPE,
+        "client_id": settings.gsc_oauth_client_id, "response_type": "code",
+        "redirect_uri": gsc_report.oauth_redirect_uri(), "scope": gsc_report.SCOPE,
         "access_type": "offline", "prompt": "consent",
         "include_granted_scopes": "false", "state": state,
     })
+    # Lax: the callback is a top-level GET navigation coming back from Google.
+    response.set_cookie(STATE_COOKIE, _state_hash(state), max_age=STATE_TTL_SECONDS,
+                        path=CALLBACK_PATH, secure=True, httponly=True, samesite="lax")
     return GscConnectStart(authorize_url=url, expires_in=STATE_TTL_SECONDS)
 
 
 @router.get("/search-console/google/callback", response_class=RedirectResponse,
             status_code=303, dependencies=[Depends(rate_limit_reads)])
 async def search_console_callback(
+    request: Request,
     state: str = Query("", max_length=256),
     code: str | None = Query(None, max_length=2048),
     error: str | None = Query(None, max_length=200),
     db: AsyncSession = Depends(get_db),
 ) -> RedirectResponse:
     """Google sends the browser here after Allow (or Cancel). Not behind a bearer token:
-    ``state`` (single use, 10 minutes, bound to the admin who started the connect) is
-    the guard. Always answers a redirect to /admin-dashboard."""
+    ``state`` (single use, 10 minutes, bound to the admin who started the connect and,
+    by a cookie, to the browser that started it) is the guard. Always answers a
+    redirect to /admin-dashboard."""
     if not _STATE_RE.match(state or ""):
         return _back("error", "state")
+    if not _same_browser(request, state):
+        return _back("error", "browser")
     admin_id = await _take_state(state)
     if admin_id is None:
         return _back("error", "state")
@@ -413,7 +447,7 @@ async def search_console_callback(
     email = await _google_email(access) if isinstance(access, str) and access else None
     try:
         refresh_enc = seal(refresh)
-        client_id_enc = seal(settings.google_client_id or "")
+        client_id_enc = seal(settings.gsc_oauth_client_id or "")
         # The client secret stays in settings; the column is NOT NULL, so seal nothing.
         secret_enc = seal("")
     except ConnectionCryptoError:

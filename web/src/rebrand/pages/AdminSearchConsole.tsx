@@ -54,6 +54,7 @@ interface GscReport {
     connected_at: string | null
     last_error: string | null
     service_account: boolean
+    oauth_client_configured: boolean
     can_connect: boolean
   }
 }
@@ -63,7 +64,8 @@ const CONNECT_ERRORS: Record<string, string> = {
   not_admin: 'The account that started the connect is no longer an admin.',
   denied: 'Google says access was not allowed.',
   no_code: 'Google sent no code back. Select Connect again.',
-  not_configured: 'The Google sign-in client isn’t set on the server.',
+  browser: 'Finish the connect in the same browser you started it in. Select Connect again.',
+  not_configured: 'The Search Console OAuth client isn’t set on the server.',
   crypto: 'The server has no encryption key, so it stored nothing.',
   token_exchange: 'Google refused the code. Check that the redirect URI is on the Google OAuth client, then connect again.',
   scope: 'Search Console access wasn’t allowed. Connect again and tick the Search Console box.',
@@ -236,11 +238,16 @@ export function SearchConsoleTile() {
       {refreshError && <p className="mt-2 text-[12.5px] text-danger">{refreshError}</p>}
       {connectError && <p className="mt-2 text-[12.5px] text-danger">{connectError}</p>}
       {disconnect.isError && <p className="mt-2 text-[12.5px] text-danger">Could not disconnect.</p>}
-      {data && !data.enabled && (
+      {conn && !conn.oauth_client_configured && !conn.connected && (
+        <p className="mt-2 text-[12.5px] text-text-muted">
+          Search Console OAuth client not configured: set <span className="font-mono">GSC_OAUTH_CLIENT_ID</span> and <span className="font-mono">GSC_OAUTH_CLIENT_SECRET</span> on the server to connect a Google account.
+        </p>
+      )}
+      {data && !data.enabled && conn?.oauth_client_configured && (
         <div className="glass rounded-2xl p-5 mt-4 text-[13px] text-text-muted">
-          {conn?.can_connect
+          {conn.can_connect
             ? <>Not connected. Select Connect Google Search Console and allow read-only access with a Google account that can see {data.property}.</>
-            : <>Not set up. The server needs <span className="font-mono">GOOGLE_CLIENT_ID</span>, <span className="font-mono">GOOGLE_CLIENT_SECRET</span> and <span className="font-mono">WEBHOOK_ENCRYPTION_KEY</span> before you can connect a Google account.</>}
+            : <>The server needs <span className="font-mono">WEBHOOK_ENCRYPTION_KEY</span> before it can store a Google connection.</>}
         </div>
       )}
       {data?.tool_sitemap && <ToolSitemapLine s={data.tool_sitemap} />}

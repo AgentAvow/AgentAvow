@@ -8629,6 +8629,10 @@
             ],
             "title": "Last Error"
           },
+          "oauth_client_configured": {
+            "title": "Oauth Client Configured",
+            "type": "boolean"
+          },
           "service_account": {
             "title": "Service Account",
             "type": "boolean"
@@ -8637,6 +8641,7 @@
         "required": [
           "connected",
           "service_account",
+          "oauth_client_configured",
           "can_connect"
         ],
         "title": "GscConnection",
@@ -34381,7 +34386,7 @@
     },
     "/api/v1/admin/search-console/google/callback": {
       "get": {
-        "description": "Google sends the browser here after Allow (or Cancel). Not behind a bearer token:\n``state`` (single use, 10 minutes, bound to the admin who started the connect) is\nthe guard. Always answers a redirect to /admin-dashboard.",
+        "description": "Google sends the browser here after Allow (or Cancel). Not behind a bearer token:\n``state`` (single use, 10 minutes, bound to the admin who started the connect and,\nby a cookie, to the browser that started it) is the guard. Always answers a\nredirect to /admin-dashboard.",
         "operationId": "search_console_callback_api_v1_admin_search_console_google_callback_get",
         "parameters": [
           {
@@ -34453,7 +34458,7 @@
     },
     "/api/v1/admin/search-console/google/connect": {
       "post": {
-        "description": "The Google consent URL the browser opens to connect the admin's Google account\nto the Search Console report (read-only). Connecting again replaces the stored\naccount once Google sends the browser back.",
+        "description": "The Google consent URL the browser opens to connect the admin's Google account\nto the Search Console report (read-only). Connecting again replaces the stored\naccount once Google sends the browser back. Sets a 10-minute cookie, sent only to\nthe callback, that binds the consent to this browser.",
         "operationId": "search_console_connect_api_v1_admin_search_console_google_connect_post",
         "parameters": [
           {

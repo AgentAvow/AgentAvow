@@ -7,6 +7,7 @@ httpx.MockTransport."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import time
@@ -38,6 +39,10 @@ CODE = "4/0consentcode_" + "c" * 20
 REFRESH = "1//0gscrefresh-" + "r" * 30
 ACCESS = "ya29.gscaccess-" + "a" * 30
 EMAIL = "owner@example.com"
+SIGNIN_ID = "9999-signin.apps.googleusercontent.com"
+SIGNIN_SECRET = "GOCSPX-signin-" + "x" * 16
+# state -> the cookie value the connect answer set (what the browser would send back).
+COOKIES: dict[str, str] = {}
 NEVER_SHOWN = (CLIENT_SECRET, CODE, REFRESH, ACCESS)
 BASE = "/api/v1/admin/search-console/google"
 REPORT = "/api/v1/admin/search-console"
@@ -134,9 +139,15 @@ def env(monkeypatch):
     """Encryption key on, Google client set, Redis and Google faked, no service account."""
     monkeypatch.setattr(settings, "webhook_encryption_key", Fernet.generate_key().decode())
     monkeypatch.setattr(encryption, "_fernet", None)
-    monkeypatch.setattr(settings, "google_client_id", CLIENT_ID)
-    monkeypatch.setattr(settings, "google_client_secret", CLIENT_SECRET)
+    monkeypatch.setattr(settings, "gsc_oauth_client_id", CLIENT_ID)
+    monkeypatch.setattr(settings, "gsc_oauth_client_secret", CLIENT_SECRET)
+    # The sign-in client is a different one and must never be used here.
+    monkeypatch.setattr(settings, "google_client_id", SIGNIN_ID)
+    monkeypatch.setattr(settings, "google_client_secret", SIGNIN_SECRET)
+    monkeypatch.setattr(settings, "gsc_oauth_redirect_uri", None)
+    monkeypatch.setattr(settings, "base_url", "https://agentavow.com")
     monkeypatch.setattr(settings, "gsc_service_account_json", None)
+    COOKIES.clear()
     import src.redis_client
 
     security, main = FakeRedis(), FakeRedis()
@@ -182,15 +193,32 @@ def _auth(e: Entity) -> dict:
     return {"Authorization": f"Bearer {create_access_token(e.id, 'human')}"}
 
 
+def _set_cookie(r: httpx.Response) -> tuple[str, str]:
+    """(value, attributes lowercased) of the state cookie the answer sets."""
+    [header] = [h for h in r.headers.get_list("set-cookie")
+                if h.startswith(router_mod.STATE_COOKIE + "=")]
+    first, _, attrs = header.partition(";")
+    return first.split("=", 1)[1].strip('"'), attrs.lower()
+
+
 async def _start(client, admin) -> tuple[str, dict]:
     r = await client.post(f"{BASE}/connect", headers=_auth(admin))
     assert r.status_code == 200, r.text
     q = {k: v[0] for k, v in parse_qs(urlsplit(r.json()["authorize_url"]).query).items()}
+    COOKIES[q["state"]] = _set_cookie(r)[0]
     return q["state"], q
 
 
-async def _callback(client, **params) -> httpx.Response:
-    return await client.get(f"{BASE}/callback", params=params)
+_SAME = object()
+
+
+async def _callback(client, cookie=_SAME, **params) -> httpx.Response:
+    """The callback as the browser that started the connect sends it (its cookie),
+    unless ``cookie`` says otherwise (None: no cookie)."""
+    if cookie is _SAME:
+        cookie = COOKIES.get(params.get("state", ""))
+    headers = {"Cookie": f"{router_mod.STATE_COOKIE}={cookie}"} if cookie else {}
+    return await client.get(f"{BASE}/callback", params=params, headers=headers)
 
 
 def _redirect(r: httpx.Response) -> dict:
@@ -262,6 +290,50 @@ async def test_consent_url_asks_for_read_only_search_console(client, db, env):
         "https://agentavow.com/api/v1/admin/search-console/google/callback"
     assert len(q["state"]) >= 40
     assert r.json()["expires_in"] == router_mod.STATE_TTL_SECONDS
+    assert SIGNIN_ID not in r.text
+
+
+@pytest.mark.asyncio
+async def test_redirect_uri_setting_overrides_base_url(client, db, env, monkeypatch):
+    monkeypatch.setattr(settings, "base_url", "http://localhost:5173")
+    admin = await _person(db, admin=True)
+    _, q = await _start(client, admin)
+    assert q["redirect_uri"] == \
+        "http://localhost:5173/api/v1/admin/search-console/google/callback"
+    monkeypatch.setattr(settings, "gsc_oauth_redirect_uri", "https://x.example/cb")
+    _, q = await _start(client, admin)
+    assert q["redirect_uri"] == "https://x.example/cb"
+
+
+@pytest.mark.asyncio
+async def test_connect_sets_a_browser_bound_cookie(client, db, env):
+    admin = await _person(db, admin=True)
+    r = await client.post(f"{BASE}/connect", headers=_auth(admin))
+    state = parse_qs(urlsplit(r.json()["authorize_url"]).query)["state"][0]
+    value, attrs = _set_cookie(r)
+    assert value == hashlib.sha256(state.encode()).hexdigest() and state not in value
+    assert "httponly" in attrs and "secure" in attrs and "samesite=lax" in attrs
+    assert "max-age=600" in attrs
+    assert "path=/api/v1/admin/search-console/google/callback" in attrs
+
+
+@pytest.mark.asyncio
+async def test_callback_without_or_with_another_browsers_cookie(client, db, env):
+    admin = await _person(db, admin=True)
+    state, _ = await _start(client, admin)
+    other, _ = await _start(client, admin)
+    for cookie in (None, "", COOKIES[other], "0" * 64):
+        r = await _callback(client, cookie=cookie, state=state, code=CODE)
+        assert _redirect(r) == {"gsc": "error", "reason": "browser"}
+    assert env.calls == []
+    # The state was not used up by the refused tries: the right browser still finishes.
+    r = await _callback(client, state=state, code=CODE)
+    assert _redirect(r) == {"gsc": "connected"}
+    # And the cookie is cleared on the way back.
+    [cleared] = [h for h in r.headers.get_list("set-cookie")
+                 if h.startswith(router_mod.STATE_COOKIE + "=")]
+    assert "max-age=0" in cleared.lower()
+    assert "path=/api/v1/admin/search-console/google/callback" in cleared.lower()
 
 
 @pytest.mark.asyncio
@@ -274,10 +346,14 @@ async def test_connect_refuses_without_encryption_key_or_client(client, db, env,
     assert r.status_code == 503 and "WEBHOOK_ENCRYPTION_KEY" in r.json()["detail"]
     monkeypatch.setattr(settings, "webhook_encryption_key", Fernet.generate_key().decode())
     monkeypatch.setattr(encryption, "_fernet", None)
-    monkeypatch.setattr(settings, "google_client_secret", None)
+    # No Search Console client: the sign-in client is set, but is never a fallback.
+    monkeypatch.setattr(settings, "gsc_oauth_client_secret", None)
     r = await client.post(f"{BASE}/connect", headers=_auth(admin))
-    assert r.status_code == 503 and "GOOGLE_CLIENT_ID" in r.json()["detail"]
+    assert r.status_code == 503
+    assert "Search Console OAuth client not configured" in r.json()["detail"]
     assert env.security_redis.data == {}
+    c = (await client.get(REPORT, headers=_auth(admin))).json()["connection"]
+    assert c["oauth_client_configured"] is False and c["can_connect"] is False
 
 
 @pytest.mark.asyncio
@@ -287,7 +363,8 @@ async def test_full_flow_stores_only_ciphertext(client, db, env, caplog):
     [form] = env.grants("authorization_code")
     assert form["code"] == CODE and form["client_id"] == CLIENT_ID
     assert form["client_secret"] == CLIENT_SECRET
-    assert form["redirect_uri"] == settings.gsc_oauth_redirect_uri
+    assert form["redirect_uri"] == \
+        "https://agentavow.com/api/v1/admin/search-console/google/callback"
     # tokeninfo is posted, so the access token stays out of every URL.
     assert all(ACCESS not in str(c.url) for c in env.calls)
     raw = await _raw_row(db)
@@ -297,6 +374,9 @@ async def test_full_flow_stores_only_ciphertext(client, db, env, caplog):
     conn = await get_connection(db, GOOGLE_SEARCH_CONSOLE)
     assert conn.status == "connected" and unseal(conn.refresh_token_enc) == REFRESH
     assert unseal(conn.client_secret_enc) == ""
+    assert unseal(conn.client_id_enc) == CLIENT_ID
+    assert not any(SIGNIN_ID in c.content.decode() or SIGNIN_SECRET in c.content.decode()
+                   for c in env.calls)
     assert conn.connected_by == admin.id and conn.granted_scope == g.SCOPE
     r = await client.get(REPORT, headers=_auth(admin))
     body = r.json()
@@ -343,7 +423,10 @@ async def test_unknown_missing_or_expired_state_never_reaches_google(client, db,
     state, _ = await _start(client, admin)
     for params in ({"code": CODE}, {"state": "x" * 43, "code": CODE},
                    {"state": "bad state!", "code": CODE}):
-        assert _redirect(await _callback(client, **params))["reason"] == "state"
+        # Even with a cookie that matches it, an unknown state goes nowhere.
+        cookie = hashlib.sha256(params.get("state", "").encode()).hexdigest()
+        r = await _callback(client, cookie=cookie, **params)
+        assert _redirect(r)["reason"] == "state"
     later = time.time() + router_mod.STATE_TTL_SECONDS + 5
     monkeypatch.setattr(router_mod.time, "time", lambda: later)
     assert _redirect(await _callback(client, state=state, code=CODE))["reason"] == "state"
@@ -509,6 +592,21 @@ async def test_invalid_grant_fails_the_run_and_asks_for_reconnect(client, db, en
     assert "invalid_grant" in body["connection"]["last_error"]
     for value in NEVER_SHOWN:
         assert value not in caplog.text and value not in json.dumps(body)
+
+
+@pytest.mark.asyncio
+async def test_invalid_grant_falls_back_to_the_service_account(db, env, monkeypatch):
+    await _stored(db)
+    monkeypatch.setattr(settings, "gsc_service_account_json", SA_KEY)
+    env.refresh_error = "invalid_grant"
+    out = await g.run_report(db, transport=httpx.MockTransport(env), sleep=_nosleep)
+    assert out["status"] == "ok" and out["error"] is None
+    assert len(env.grants("refresh_token")) == 1
+    assert len(env.grants("urn:ietf:params:oauth:grant-type:jwt-bearer")) == 1
+    auth = {c.headers.get("Authorization") for c in env.calls if str(c.url) == g.INSPECT_URL}
+    assert auth == {"Bearer sa-token"}
+    # The connection still says to connect again.
+    assert "invalid_grant" in (await get_connection(db, GOOGLE_SEARCH_CONSOLE)).last_error
 
 
 @pytest.mark.asyncio
