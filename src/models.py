@@ -1547,11 +1547,14 @@ class ToolSitemapStep(Base):
 
 
 class AdPlatformConnection(Base):
-    """An ad platform API connection made from the admin dashboard (today only
-    ``reddit``): the app id and secret the admin pasted, the refresh token from the
-    OAuth consent and the chosen ad account. Every credential column holds Fernet
-    ciphertext (src/encryption.py, WEBHOOK_ENCRYPTION_KEY), never plaintext, and none
-    is ever sent back to the browser. One row per platform."""
+    """An API connection made from the admin dashboard: ``reddit`` (the app id and
+    secret the admin pasted, the refresh token from the OAuth consent and the chosen ad
+    account) or ``google_search_console`` (the read-only refresh token from the admin's
+    Google consent; the client is GSC_OAUTH_CLIENT_ID / _SECRET from settings, so
+    ``client_secret_enc`` seals an empty string and ``account_name`` holds the Google
+    email when Google tells us). Every credential column holds Fernet ciphertext
+    (src/encryption.py, WEBHOOK_ENCRYPTION_KEY), never plaintext, and none is ever sent
+    back to the browser. One row per platform."""
 
     __tablename__ = "ad_platform_connections"
 
