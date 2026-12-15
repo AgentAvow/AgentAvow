@@ -24,6 +24,7 @@ from tests._signed_grades import (
     sign_record,
     use_test_key,
 )
+from tests._user_scope import own_settings
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
@@ -184,8 +185,8 @@ def test_blocked_tier_without_decision_is_denied_like_the_tool_gate(gate, monkey
     assert _decision(_run(gate, monkeypatch, capsys, _skill_call("docs:pdf")))[0] == "deny"
 
 
-def test_gate_deny_below_off_never_denies_on_answer(gate, monkeypatch, capsys):
-    monkeypatch.setenv("AGENTAVOW_GATE_DENY_BELOW", "off")
+def test_gate_deny_below_off_never_denies_on_answer(gate, monkeypatch, capsys, tmp_path):
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE_DENY_BELOW": "off"})
     _cache(gate, {"docs": _dnc(**_skills())})
     assert _run(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == {}
 
@@ -323,8 +324,8 @@ def test_corrupt_cache_fails_open(gate, monkeypatch, capsys):
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
 
 
-def test_gate_off_is_silent(gate, monkeypatch, capsys):
-    monkeypatch.setenv("AGENTAVOW_GATE", "off")
+def test_gate_off_is_silent(gate, monkeypatch, capsys, tmp_path):
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE": "off"})
     _cache(gate, {"docs": _dnc()})
     assert _run_raw(gate, monkeypatch, capsys, _skill_call("docs:pdf")) == ""
 

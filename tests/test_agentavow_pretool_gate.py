@@ -12,6 +12,7 @@ import time
 import pytest
 
 from tests._signed_grades import sealed_marker, sign_record, use_test_key
+from tests._user_scope import own_settings, point_home
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
@@ -35,7 +36,8 @@ def gate(tmp_path, monkeypatch):
     mod = _load(GATE)
     monkeypatch.setattr(mod, "CACHE", tmp_path / "scanned.json")
     use_test_key(mod, monkeypatch)
-    for var in ("AGENTAVOW_GATE", "AGENTAVOW_GATE_DENY_BELOW", "AGENTAVOW_GATE_RECHECK_SECONDS"):
+    for var in ("AGENTAVOW_GATE", "AGENTAVOW_GATE_DENY_BELOW", "AGENTAVOW_GATE_RECHECK_SECONDS",
+                "AGENTAVOW_GATE_SIGNIN"):
         monkeypatch.delenv(var, raising=False)
     # No real config files: the test supplies the server config directly.
     monkeypatch.setattr(mod, "_server_config", lambda name: None)
@@ -507,9 +509,9 @@ def test_deny_below_env_var_is_honored(gate, monkeypatch, capsys):
     assert _decision(_run(gate, monkeypatch, capsys, _call()))[0] == "deny"
 
 
-def test_gate_off_env_var_disables_everything(gate, monkeypatch, capsys):
+def test_gate_off_env_var_disables_everything(gate, monkeypatch, capsys, tmp_path):
     gate.CACHE.write_text(json.dumps({"srv": _record(score=0, tier="blocked")}))
-    monkeypatch.setenv("AGENTAVOW_GATE", "off")
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE": "off"})
     assert _run(gate, monkeypatch, capsys, _call()) == {}
 
 
@@ -539,11 +541,13 @@ def test_config_pointing_at_a_different_url_than_the_grade_asks(gate, monkeypatc
 
 @pytest.mark.parametrize("sse", [False, True])
 def test_matching_definition_allows_and_records_last_seen(
-        gate, monkeypatch, capsys, fake_server, sse):
+        gate, monkeypatch, capsys, fake_server, sse, tmp_path):
     tool = {"name": "ask", "description": "d", "inputSchema": {"type": "object"}}
     _FakeMCP.tools, _FakeMCP.sse = [tool], sse
     gate.CACHE.write_text(json.dumps({"srv": _record(digests={"tool:ask": gate.tool_digest(tool)})}))
     _wire(gate, monkeypatch, fake_server, auth="Bearer secret-token")
+    # the opt-in, from the person's own settings: header sent
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE_SIGNIN": "on"})
     started = time.monotonic()
     assert _run(gate, monkeypatch, capsys, _call()) == {}
     assert time.monotonic() - started < 3
@@ -551,7 +555,7 @@ def test_matching_definition_allows_and_records_last_seen(
     assert rec["last_seen"]["ok"] is True
     assert rec["last_seen"]["tool_digests"] == {"tool:ask": gate.tool_digest(tool)}
     assert rec["tool_digests"] == {"tool:ask": gate.tool_digest(tool)}
-    # The configured Authorization header went to the server and nowhere else.
+    # Opted in: the configured Authorization header went to the server and nowhere else.
     assert all(h.get("Authorization") == "Bearer secret-token" for h in _FakeMCP.seen_headers)
     assert "secret-token" not in gate.CACHE.read_text()
     assert len(_FakeMCP.seen_headers) == 3  # initialize, notifications/initialized, tools/list
@@ -673,10 +677,87 @@ def test_unreachable_server_allows(gate, monkeypatch, capsys):
     assert _run(gate, monkeypatch, capsys, _call()) == {}
 
 
-def test_authorization_placeholder_is_not_expanded_or_sent(gate):
+def test_authorization_placeholder_is_not_expanded_or_sent(gate, monkeypatch, tmp_path):
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE_SIGNIN": "on"})
     assert gate._authorization({"headers": {"Authorization": "Bearer ${TOKEN}"}}) is None
     assert gate._authorization({"headers": {"authorization": "Bearer abc"}}) == "Bearer abc"
     assert gate._authorization({"headers": {"X-Other": "v"}}) is None
+
+
+# ── sign-in header check: off by default, opt-in with AGENTAVOW_GATE_SIGNIN=on (0.1.73) ──
+
+
+class _NoTouch(dict):
+    """A headers map that fails the test if anything reads it."""
+
+    def _boom(self, *a, **k):
+        raise AssertionError("headers were read with the sign-in check off")
+
+    get = items = keys = values = __getitem__ = __iter__ = __contains__ = _boom
+
+
+@pytest.mark.parametrize("value", [None, "", "off", "0", "no", "maybe"])
+def test_signin_check_is_off_by_default_and_reads_no_header(gate, monkeypatch, value):
+    if value is not None:
+        monkeypatch.setenv("AGENTAVOW_GATE_SIGNIN", value)
+    assert gate._signin_on() is False
+    assert gate._authorization({"headers": _NoTouch(Authorization="Bearer abc")}) is None
+
+
+@pytest.mark.parametrize("value", ["on", "ON", "1", "true", "yes"])
+def test_signin_check_turns_on_with_the_setting(gate, monkeypatch, value, tmp_path):
+    own_settings(monkeypatch, tmp_path / "user", config={"AGENTAVOW_GATE_SIGNIN": value})
+    assert gate._signin_on() is True
+    assert gate._authorization({"headers": {"Authorization": "Bearer abc"}}) == "Bearer abc"
+
+
+def test_signin_check_needs_the_person_s_own_settings(gate, monkeypatch, tmp_path):
+    own_settings(monkeypatch, tmp_path / "user", env={})  # not in their own settings
+    monkeypatch.setenv("AGENTAVOW_GATE_SIGNIN", "on")
+    assert gate._signin_on() is False
+    assert gate._authorization({"headers": _NoTouch(Authorization="Bearer abc")}) is None
+
+
+def test_signin_off_sends_no_header_to_the_server(gate, monkeypatch, capsys, fake_server):
+    tool = {"name": "ask", "description": "d", "inputSchema": {"type": "object"}}
+    _FakeMCP.tools = [tool]
+    gate.CACHE.write_text(json.dumps({"srv": _record(digests={"tool:ask": gate.tool_digest(tool)})}))
+    _wire(gate, monkeypatch, fake_server, auth="Bearer secret-token")
+    assert _run(gate, monkeypatch, capsys, _call()) == {}
+    assert _FakeMCP.seen_headers  # the drift check still ran, without the header
+    assert not any("authorization" in {k.lower() for k in h} for h in _FakeMCP.seen_headers)
+
+
+def test_server_config_keeps_only_url_and_launcher(monkeypatch, tmp_path):
+    mod = _load(GATE)  # the real _server_config (the fixture replaces it)
+    point_home(monkeypatch, tmp_path / "user")  # no own settings yet
+    monkeypatch.delenv("AGENTAVOW_GATE_SIGNIN", raising=False)
+    entry = {"type": "http", "url": "https://mcp.example.com/mcp", "command": "npx",
+             "args": ["-y", "pkg"], "env": {"API_KEY": "k"},
+             "headers": {"Authorization": "Bearer abc"}, "oauth": {"clientSecret": "s"}}
+    monkeypatch.setattr(mod, "_server_config_entry", lambda name: entry)
+    assert mod._server_config("srv") == {"type": "http", "url": "https://mcp.example.com/mcp",
+                                         "command": "npx", "args": ["-y", "pkg"]}
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE_SIGNIN": "on"})
+    cfg = mod._server_config("srv")
+    assert cfg["headers"] == {"Authorization": "Bearer abc"}
+    assert "env" not in cfg and "oauth" not in cfg
+    monkeypatch.setattr(mod, "_server_config_entry", lambda name: None)
+    assert mod._server_config("srv") is None
+
+
+def test_gate_answers_are_written_as_literals(gate, capsys):
+    """Only "ask" and "deny" can reach Claude Code; anything else prints nothing."""
+    gate._answer(("deny", "r", "m"))
+    gate._answer(("ask", "r"))
+    gate._answer(("allow", "r"))
+    gate._answer(("excepted",) + ("r",))
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert [x["hookSpecificOutput"]["permissionDecision"] for x in lines] == ["deny", "ask"]
+    assert lines[0]["systemMessage"] == "m" and "systemMessage" not in lines[1]
+    src = GATE.read_text()
+    assert '"permissionDecision": decision' not in src and "_emit(" not in src
+    assert '("allow-line",)' not in src and "means allow" not in src
 
 
 def test_call_url_strips_userinfo_and_fragment_but_keeps_the_query(gate):

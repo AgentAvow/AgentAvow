@@ -121,6 +121,22 @@
       "reason": "XML sitemap of the indexable tool pages, served at /sitemap-tools.xml, not a JSON API."
     },
     {
+      "path": "/api/v1/toolpages/sitemap-{part:int}.xml",
+      "reason": "One numbered file of the tool sitemap once it is split, served at /sitemap-tools-<n>.xml, not a JSON API."
+    },
+    {
+      "path": "/api/v1/toolpages/sitemap-index.xml",
+      "reason": "The site's XML sitemap index, served at /sitemap.xml, not a JSON API."
+    },
+    {
+      "path": "/api/v1/public/scan-catalog/tool-pages/{surface}",
+      "reason": "Server-rendered HTML tool directory (noindex, follow): plain links to every checked tool on a surface so pages outside the tool sitemap stay crawlable, not a JSON API."
+    },
+    {
+      "path": "/api/v1/indexnow/{name}",
+      "reason": "IndexNow key file (plain text), served at /<key>.txt for search engines to confirm the key, not a JSON API."
+    },
+    {
       "path": "/api/v1/legal/privacy",
       "reason": "Server-rendered HTML legal page, not a JSON API."
     },

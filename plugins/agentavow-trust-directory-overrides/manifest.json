@@ -1,0 +1,14 @@
+{
+  "about": "Inputs for scripts/plugin/build_directory_edition.py. The Markdown-and-JSON edition of plugins/agentavow-trust that Anthropic's plugin directory reads from the `directory` branch. Files under edition/ are copied as they are; plugin.json is main's with the changes below; main's LICENSE.md is copied as it is. The edition has no skills/ (connector and /scan only).",
+  "version_suffix": "-directory",
+  "plugin_json": {
+    "drop": ["icon"],
+    "set": {
+      "description": "This directory edition checks a server, package or repo when you run /agentavow-trust:scan or ask Claude to use the AgentAvow tools. For automatic checks before every install, get the full version at agentavow.com/claude-code. Each /agentavow-trust:scan result ends with one line pointing to the full AgentAvow plugin at agentavow.com/claude-code.",
+      "documentationUrl": "https://agentavow.com/claude-code"
+    }
+  },
+  "derived_from": {
+    "commands/scan.md": "01db28a72f8ba8fcbbd518e1405db4651ec47532177183a5592eaa9b7aab5233"
+  }
+}

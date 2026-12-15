@@ -101,7 +101,9 @@ def test_scan_package_tool_with_a_pinned_version_passes_version_to_the_api(monke
     seen = {}
 
     async def fake_get(path, params=None):
-        seen["path"], seen["params"] = path, params
+        # (the ?wait= budget is tested in test_mcp_expected_outcomes)
+        seen["path"] = path
+        seen["params"] = {k: v for k, v in (params or {}).items() if k != "wait"}
         return {"trust_score": 69, "findings": {"items": [], "total": 0}, "trust_tier": "standard",
                 "package_version": "2025.7.1", "metadata": {"files_scanned": 3}}
 

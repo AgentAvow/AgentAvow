@@ -28,9 +28,10 @@ dev:
 test:
 	$(VENV)/bin/pytest tests/ -v
 
-# Unit tests only: no Postgres or Redis needed (tests/conftest.py marks the rest `integration`)
+# Unit tests only: no Postgres or Redis needed (tests/conftest.py marks the rest `integration`).
+# Fails below the coverage floor in .coveragerc (#413): line + branch coverage of src/.
 test-unit:
-	$(VENV)/bin/pytest tests/ -m "not integration" -n auto -q
+	$(VENV)/bin/pytest tests/ -m "not integration" -n auto -q --cov --cov-report=
 
 # Static known-good corpus gate (top 200 PyPI + npm, pinned). Downloads archives into
 # ~/.cache/agentavow-static-corpus (override: AGENTAVOW_CORPUS_CACHE); never executes them.

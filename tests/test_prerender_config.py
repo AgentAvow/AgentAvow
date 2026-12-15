@@ -70,7 +70,7 @@ def test_prerendered_routes_are_real_routes_in_the_sitemap():
     known = [g.to_regex(p) for p in g.route_paths(g.APP.read_text())]
     sitemap = pages_sitemap_text()
     routes = _prerendered_routes()
-    assert len(routes) == 20  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04), /chatgpt (12-10), /for-directories (12-14)
+    assert len(routes) == 19  # /badge, /submit became redirects (11-11); /codex (11-18), /mcp-server-security (12-04), /chatgpt (12-10), /for-directories (12-14); May 2026 report paused (12-14)
     for route in routes:
         assert any(re.match(p, route) for p in known), route
         assert f"<loc>https://agentavow.com{route if route != '/' else ''}" in sitemap, route
@@ -162,4 +162,13 @@ def test_every_public_page_is_in_the_sitemap():
         assert f"<loc>https://agentavow.com{url}</loc>" in sitemap, url
         assert f'rel="canonical" href="https://agentavow.com{url}"' in page.read_text(), url
     for pdf in public.glob("*.pdf"):
+        if pdf.name in PAUSED_PDFS:
+            assert pdf.name not in sitemap, pdf.name
+            continue
         assert f"<loc>https://agentavow.com/{pdf.name}</loc>" in sitemap, pdf.name
+
+
+# The old May 2026 report PDF still says AgentGraph, carries an embargo banner and uses
+# letter grades. It stays on disk (old links keep working) but is out of the sitemap
+# while the report is updated (2026-12-14).
+PAUSED_PDFS = {"state-of-agent-security-2026-v1.pdf"}

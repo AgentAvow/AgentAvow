@@ -162,6 +162,8 @@ def _session_start(tmp_path, monkeypatch, capsys, anon: str | None) -> tuple[str
     mod = _load("agentavow_precheck")
     monkeypatch.setattr(mod, "CACHE", tmp_path / "scanned.json")
     monkeypatch.setattr(mod, "_start_active", lambda: None)  # no daily active request
+    # Not the first run: the one-time disclosure line (tested below) was shown already.
+    mod.CACHE.write_text(json.dumps({mod.META_KEY: {mod.INSTALL_ID_NOTICE_KEY: "0.1.72"}}))
     if anon is None:
         monkeypatch.delenv("AGENTAVOW_ANON_ID", raising=False)
     else:
@@ -267,6 +269,110 @@ def test_gate_leaves_no_install_id_behind(tmp_path, monkeypatch):
 
     gate.fetch_tools("https://mcp.example.com/mcp", None, time.monotonic() + 1)
     assert not (tmp_path / "install_id").exists()
+
+
+# --- disclosure (0.1.73): the first-run notice and the README say what it is ----------
+
+def _start(mod, monkeypatch, capsys, targets: list) -> dict:
+    sent: list = []
+    monkeypatch.setattr(mod.urllib.request, "urlopen",
+                        lambda req, timeout=None: sent.append(req) or _Resp(SCAN))
+    monkeypatch.setattr(mod, "_targets", lambda: targets)
+    monkeypatch.setattr(mod, "_dependency_targets", lambda: [])
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    capsys.readouterr()
+    mod.main()
+    out = capsys.readouterr().out
+    mod._sent_now = sent
+    return json.loads(out) if out.strip() else {}
+
+
+def _fresh(tmp_path, monkeypatch, anon: str | None):
+    mod = _load("agentavow_precheck")
+    monkeypatch.setattr(mod, "CACHE", tmp_path / "scanned.json")  # a temp dir, never ~/.cache
+    monkeypatch.setattr(mod, "_start_active", lambda: None)
+    if anon is None:
+        monkeypatch.delenv("AGENTAVOW_ANON_ID", raising=False)
+    else:
+        monkeypatch.setenv("AGENTAVOW_ANON_ID", anon)
+    return mod
+
+
+def _says_install_id(out: dict) -> bool:
+    msg = out.get("systemMessage") or ""
+    return "random install ID" in msg
+
+
+def test_first_run_discloses_the_install_id_once_even_when_a_scan_happens(
+        tmp_path, monkeypatch, capsys):
+    mod = _fresh(tmp_path, monkeypatch, None)
+    url = "https://mcp.example.com/mcp"
+    target = [{"name": "a", "kind": "mcp", "id": url, "url": url}]
+    first = _start(mod, monkeypatch, capsys, target)
+    assert mod._sent_now  # a scan really happened on this run
+    msg = first["systemMessage"]
+    assert "MCP" in msg or "AgentAvow" in msg  # the scan summary is still there
+    assert _says_install_id(first)
+    for phrase in DISCLOSED:
+        assert phrase in msg, phrase
+    assert "random install ID" in first["hookSpecificOutput"]["additionalContext"]
+    assert json.loads(mod.CACHE.read_text())[mod.META_KEY][mod.INSTALL_ID_NOTICE_KEY]
+    # Second run, with another scan: not again.
+    url2 = "https://mcp.other.example/mcp"
+    second = _start(mod, monkeypatch, capsys, [{"name": "b", "kind": "mcp", "id": url2,
+                                                "url": url2}])
+    assert mod._sent_now and second and not _says_install_id(second)
+
+
+def test_first_run_discloses_the_install_id_when_there_is_nothing_to_scan(
+        tmp_path, monkeypatch, capsys):
+    mod = _fresh(tmp_path, monkeypatch, None)
+    first = _start(mod, monkeypatch, capsys, [])
+    assert "nothing to grade here yet" in first["systemMessage"] and _says_install_id(first)
+    assert _start(mod, monkeypatch, capsys, []) == {}  # the intro and the line: once each
+
+
+def test_no_install_id_line_when_it_is_off(tmp_path, monkeypatch, capsys):
+    mod = _fresh(tmp_path, monkeypatch, "off")
+    first = _start(mod, monkeypatch, capsys, [])
+    assert "nothing to grade here yet" in first["systemMessage"]
+    assert not _says_install_id(first)
+
+
+def test_install_id_line_is_not_shown_when_its_marker_cannot_be_written(
+        tmp_path, monkeypatch, capsys):
+    mod = _fresh(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(mod, "_save_cache", lambda cache: False)
+    assert mod._with_install_id_notice("") == ""  # never shown, so it can never repeat
+
+
+# What is sent, said the same way in the notice, the README and both manifests: which
+# hooks send the ID (not the gate), the daily ping and what it carries, what it's for,
+# and the opt-out.
+DISCLOSED = ("session-start and install checks", "random install ID", "not tied to you",
+             "one daily ping with the plugin version and app type",
+             "count active installs and how often checks fail per install",
+             "the per-call gate never sends it", "AGENTAVOW_ANON_ID=off")
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_readme_and_manifests_disclose_exactly_what_is_sent():
+    readme = (SCRIPTS.parent / "README.md").read_text()
+    privacy = readme.split("## Privacy and support", 1)[1].split("\n## ", 1)[0]
+    leaves = readme.split("## What the hook reads and what leaves your machine", 1)[1]
+    leaves = leaves.split("\n## ", 1)[0]
+    places = {"privacy": _flat(privacy), "what leaves": _flat(leaves)}
+    for manifest in (".claude-plugin", ".codex-plugin"):
+        data = json.loads((SCRIPTS.parent / manifest / "plugin.json").read_text())
+        places[manifest] = data["description"]
+    for where, text in places.items():
+        low = text.lower()
+        for phrase in DISCLOSED:
+            assert phrase.lower() in low, (where, phrase)
+        assert "each check carries" not in low, where
 
 
 def test_tamper_guard_message_is_unchanged():
