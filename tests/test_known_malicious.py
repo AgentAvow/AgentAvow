@@ -34,8 +34,9 @@ def _osv_mal(name="evilpkg", versions=("1.0.0",), vid="MAL-2026-1"):
 # ── the data file ──
 
 def test_shipped_list_loads_and_validates():
+    # The list may be empty: entries leave once OSV covers them (daily housekeeping,
+    # scripts/known_malicious_osv_check.py --write, #689 lane 2).
     entries = km.load_entries()
-    assert entries, "the list ships with entries"
     km.validate(json.loads(km.LIST_PATH.read_text()))
     assert len({e["id"] for e in entries}) == len(entries)
 
