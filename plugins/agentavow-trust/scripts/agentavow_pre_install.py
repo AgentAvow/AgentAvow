@@ -77,7 +77,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.71"
+__version__ = "0.1.72"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -4247,6 +4247,90 @@ def codex_deny_reason(body: str, targets: list[dict], pkg_lines: list[str],
             "it another way from here.")
 
 
+# --- An exposed Vite dev server of an exploited version (#687 part C) ---------------
+# Attackers exploit Vite CVE-2026-140097 against dev servers reachable from the network
+# (`vite --host`, `server.host`) to plant an implant that steals AI coding tool logins
+# and cloud keys. Before Claude starts one, the installed vite's stored grade is read
+# (the package-grade request this hook already makes; nothing new leaves the machine)
+# and a one-line warning is shown when it carries an advisory CISA lists as exploited.
+# Warn-only and fail-open: it never asks or denies.
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+_DEV_SCRIPTS = frozenset({"dev", "start", "serve", "preview"})
+
+
+def _host_exposed(words: list[str]) -> bool:
+    """``--host`` with no value, or a value that is not loopback."""
+    for k, w in enumerate(words):
+        if w == "--host":
+            nxt = words[k + 1] if k + 1 < len(words) else ""
+            return not nxt or nxt.startswith("-") or nxt.lower() not in _LOOPBACK
+        if w.startswith("--host="):
+            return w.split("=", 1)[1].lower() not in _LOOPBACK
+    return False
+
+
+def _package_scripts(cwd: object) -> dict:
+    try:
+        data = json.loads((pathlib.Path(os.path.expanduser(str(cwd))) / "package.json")
+                          .read_text(encoding="utf-8"))
+        scripts = data.get("scripts") if isinstance(data, dict) else None
+        return scripts if isinstance(scripts, dict) else {}
+    except Exception:
+        return {}
+
+
+def _exposed_vite(command: str, cwd: object) -> bool:
+    """True when a step of ``command`` starts a Vite dev / preview server bound beyond
+    loopback: ``vite --host``, ``npx vite --host 0.0.0.0``, or ``npm run dev -- --host``
+    where the project's ``dev`` script runs vite."""
+    for seg in re.split(r"&&|\|\||;|\||\n", command or ""):
+        words = seg.split()
+        if not words or not _host_exposed(words):
+            continue
+        if any(w == "vite" or w.endswith("/vite") for w in words):
+            return True
+        runners = ("npm", "pnpm", "yarn", "bun")
+        if words[0] in runners:
+            rest = [w for w in words[1:] if w != "run"]
+            script = rest[0] if rest else ""
+            body = str(_package_scripts(cwd).get(script) or "")
+            if script in _DEV_SCRIPTS and re.search(r"(?:^|[\s/])vite(?:\s|$)", body):
+                return True
+    return False
+
+
+def _installed_vite(cwd: object) -> str | None:
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    try:
+        data = json.loads((pathlib.Path(os.path.expanduser(cwd)) / "node_modules" / "vite"
+                           / "package.json").read_text(encoding="utf-8"))
+        ver = data.get("version") if isinstance(data, dict) else None
+        return ver if isinstance(ver, str) and re.match(r"^\d+\.\d+\.\d+", ver) else None
+    except Exception:
+        return None
+
+
+def _vite_host_lines(command: str, cwd: object, pc) -> list[str]:
+    """The warning line for an exposed dev server of an exploited vite, else []."""
+    try:
+        if not _install_checks_enabled() or not _exposed_vite(command, cwd):
+            return []
+        ver = _installed_vite(cwd)
+        if not ver:
+            return []
+        r = pc._scan(pc._dep("npm", "vite", ver), stored=True)
+        kev = [k for k in (r or {}).get("kev") or [] if k]
+    except Exception:
+        return []
+    if not kev:
+        return []
+    return [f"⚠️ This starts Vite's dev server open to the network (--host) on vite@{ver}, "
+            f"which has {kev[0]}: CISA lists it as actively exploited against exposed dev "
+            "servers to steal AI coding tool logins and cloud keys. Upgrade vite first, or "
+            "run it without --host."]
+
+
 def main() -> None:
     try:
         payload = json.load(sys.stdin)
@@ -4292,8 +4376,9 @@ def main() -> None:
     if payload.get("tool_name") == "Bash" and isinstance(payload.get("tool_input"), dict):
         command = (_command_text(payload["tool_input"]) if codex
                    else str(payload["tool_input"].get("command") or ""))
-    if not targets and not unread_add and not (command and _install_checks_enabled()
-                                               and _package_installs(command, pc)):
+    vite_lines = _vite_host_lines(command, payload.get("cwd"), pc) if command else []
+    if not targets and not unread_add and not vite_lines and not (
+            command and _install_checks_enabled() and _package_installs(command, pc)):
         return
 
     cache = pc._load_cache()
@@ -4340,12 +4425,14 @@ def main() -> None:
                     sum(1 for ln in pkg_lines if not ln.startswith(("ℹ️", "❔"))), now)
         if checked:
             pc._save_cache(cache)
-    if not lines and not pkg_lines:
+    if not lines and not pkg_lines and not vite_lines:
         return  # Safe packages and nothing else: silent by design
-    lines += pkg_lines
+    only_vite = bool(vite_lines) and not lines and not pkg_lines
+    lines += pkg_lines + vite_lines
     pc._save_cache(cache)
 
-    head = ("AgentAvow checked this before it is added:" if not pkg_lines else
+    head = ("AgentAvow checked this before it runs:" if only_vite else
+            "AgentAvow checked this before it is added:" if not pkg_lines else
             "AgentAvow checked this before it is installed:")
     body = head + "\n" + "\n".join(lines)
     try:
