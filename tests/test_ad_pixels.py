@@ -165,7 +165,7 @@ def test_nothing_loads_without_ids():
     # IDs come only from the build environment, validated, and nothing is hard-coded.
     assert "idOrEmpty(env.VITE_REDDIT_PIXEL_ID" in code
     assert "idOrEmpty(env.VITE_GOOGLE_ADS_ID, /^AW-\\d{6,15}$/)" in code
-    for name in ("CHECK_RUN", "INSTALL_COPY", "ADD_CHATGPT"):
+    for name in ("CHECK_RUN", "INSTALL_COPY", "ADD_CLAUDE", "ADD_CHATGPT"):
         assert f"env.VITE_GOOGLE_ADS_LABEL_{name}" in code
     assert not re.search(r"AW-\d", code.replace("/^AW-\\d{6,15}$/", ""))
     assert not re.search(r"\b[at]2_[a-z0-9]{4,}", code)
@@ -196,7 +196,7 @@ def test_gpc_dnt_production_and_host_gates():
 def test_query_allowlist():
     code = _code(LOADER)
     assert ("SAFE_QUERY_KEYS: ReadonlySet<string> = new Set(['gclid', 'gbraid', 'wbraid', "
-            "'rdt_cid', 'fbclid'])") in code
+            "'gad_source', 'gad_campaignid', 'rdt_cid', 'fbclid'])") in code
     assert "LEAD_VALUES: ReadonlySet<string> = new Set(['safe', 'dnc'])" in code
     body = code[code.index("export function queryIsSafe"):]
     body = body[:body.index("\n}\n")]
@@ -204,6 +204,49 @@ def test_query_allowlist():
     assert "key === 'lead' && LEAD_VALUES.has(value)" in body
     # Anything else (?q=, ?target=, ?endpoint=) fails, and so does a query that won't parse.
     assert body.count("return false") == 2
+
+
+def _safe_keys() -> set[str]:
+    code = _code(LOADER)
+    line = code[code.index("SAFE_QUERY_KEYS: ReadonlySet<string> = new Set(["):]
+    return set(re.findall(r"'([a-z_]+)'", line[:line.index("])")]))
+
+
+def _query_is_safe(query: str) -> bool:
+    """queryIsSafe's rule over the key list in adPixels.ts (test_query_allowlist pins the
+    function body to exactly this rule)."""
+    from urllib.parse import parse_qsl
+    keys = _safe_keys()
+    for key, value in parse_qsl(query, keep_blank_values=True):
+        if key.startswith("utm_") or key in keys:
+            continue
+        if key == "lead" and value in ("safe", "dnc"):
+            continue
+        return False
+    return True
+
+
+def test_a_real_google_ad_click_loads_the_tags():
+    """12-08 to 12-14: Google recorded 0 conversions against 12 installs, because auto-
+    tagging adds gad_source and gad_campaignid next to gclid, and those keys failed
+    queryIsSafe, so the tags never loaded on a Google ad visit."""
+    google = ("utm_source=google&utm_medium=cpc&utm_campaign=2026-12&utm_content=d1-automatic"
+              "&gad_source=1&gad_campaignid=23012345678"
+              "&gclid=Cj0KCQiA_example-AbC123_BwE")
+    assert _query_is_safe(google)
+    assert _query_is_safe("gad_source=1&gbraid=0AAAAAo-example&gad_campaignid=1")
+    assert _query_is_safe("")                      # a plain visit (Google's tag check)
+    assert _query_is_safe("rdt_cid=123&utm_source=reddit")
+    assert _query_is_safe("lead=dnc&gclid=x")
+    # Still refused: anything a visitor could have typed.
+    for typed in ("q=my-repo", "target=https://x.dev/mcp", "endpoint=https://x.dev/mcp",
+                  "gclid=x&q=secret", "lead=other", "gad_source=1&token=abc"):
+        assert not _query_is_safe(typed), typed
+
+
+def test_google_gets_only_its_click_ids_never_the_gad_parameters():
+    """gad_* only let the tags load; page_location keeps just gclid, gbraid and wbraid."""
+    assert "const CLICK_IDS = ['gclid', 'gbraid', 'wbraid'] as const" in _code(LOADER)
 
 
 def test_referrer_from_our_own_site_must_pass_the_same_checks():
@@ -302,7 +345,12 @@ def test_the_three_actions_reuse_the_admin_panel_events():
     cta = ANALYTICS[ANALYTICS.index("export function trackCta"):]
     cta = cta[:cta.index("\n}\n")]
     assert "if (destination === 'copy_plugin_cmd') trackAdConversion('install_copy')" in cta
+    assert "else if (destination === 'add_claude') trackAdConversion('add_claude')" in cta
     assert "else if (destination === 'add_chatgpt') trackAdConversion('add_chatgpt')" in cta
+    # Both "add the app" actions are the same step for a Reddit campaign.
+    events = _code(LOADER)[_code(LOADER).index("const REDDIT_EVENTS"):]
+    events = events[:events.index("}")]
+    assert "add_claude: 'SignUp'" in events and "add_chatgpt: 'SignUp'" in events
 
 
 def test_only_the_layout_starts_the_tags_and_only_analytics_sends_conversions():
@@ -332,7 +380,8 @@ def test_tags_are_not_in_the_html_shell():
 def test_privacy_policy_discloses_the_ad_tags():
     text = " ".join(b for _, b in _PRIVACY_CLAUSES)
     for phrase in ("Reddit Pixel", "Google Ads tag", "running a check",
-                   "copying an install command", "clicking Add to ChatGPT",
+                   "copying an install command", "clicking Add to Claude or Add to ChatGPT",
+                   "the ad parameters Google adds to its own ad links",
                    "Reddit receives the page address with its campaign tags and ad click ids",
                    "Google receives it without the query string, except its own click ids",
                    "also receives the title of that public page",
