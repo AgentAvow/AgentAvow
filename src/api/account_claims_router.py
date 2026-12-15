@@ -971,12 +971,14 @@ async def create_claim(
             existing.status = "verified"
             existing.verified_at = safunc.now()
             existing.proof_method = proof_method
-            # A public tool's claim lists itself on its first verification (never a
-            # private one).
-            queued = mark_for_auto_list(existing, first)
             await _ensure_watch(db, entity.id, surface, owner, repo, existing.is_private)
             await db.flush()
             await db.refresh(existing)
+            # A public tool's claim lists itself on its first verification (never a
+            # private one).
+            queued = mark_for_auto_list(existing, first)
+            if queued:
+                await db.flush()
         payload = _serialize(existing)
         await db.commit()
         if queued:
@@ -1039,13 +1041,15 @@ async def verify_claim(
         claim.status = "verified"
         claim.verified_at = safunc.now()
         claim.proof_method = proof_method
-        # A public tool's claim lists itself on its first verification (never a
-        # private one, never again after that).
-        queued = mark_for_auto_list(claim, first)
         # Owning a public tool auto-watches it (rug-pull alerts on your own tool).
         await _ensure_watch(db, entity.id, surface, claim.owner, claim.repo, claim.is_private)
         await db.flush()
         await db.refresh(claim)
+        # A public tool's claim lists itself on its first verification (never a
+        # private one, never again after that).
+        queued = mark_for_auto_list(claim, first)
+        if queued:
+            await db.flush()
         payload = {"verified": True, **_serialize(claim)}
         if queued:
             # Committed first, so the listing (its own session) sees the claim. A

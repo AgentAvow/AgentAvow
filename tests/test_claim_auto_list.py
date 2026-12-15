@@ -54,8 +54,13 @@ def same_session(db, monkeypatch):
 
 
 async def _catalog_row(db, surface: str, owner: str, repo: str) -> None:
+    """One catalog row per tool, as the real capture's upsert keeps it."""
     full = f"{owner}/{repo}" if surface in ("github", "openclaw") else (
         repo if surface == "mcp" else f"{surface}:{repo}")
+    if (await db.execute(select(CommunityScan.id).where(
+            CommunityScan.surface == surface, CommunityScan.owner == owner,
+            CommunityScan.repo == repo))).first() is not None:
+        return
     db.add(CommunityScan(surface=surface, owner=owner, repo=repo, full_name=full,
                          trust_score=90))
     await db.flush()
@@ -112,6 +117,7 @@ async def _claim(db, who: Entity, surface: str, owner: str, repo: str, *,
                   verified_at=func.now() if was_verified else None)
     db.add(c)
     await db.flush()
+    await db.refresh(c)  # load the server-set verified_at, as a request's db.get would
     return c
 
 

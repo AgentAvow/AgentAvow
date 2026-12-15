@@ -810,7 +810,28 @@ async def test_a_removed_claim_stays_removed_until_claimed_by_hand(client, db, e
     (claim,) = await _mine()
     assert claim.status == "verified" and claim.proof_method == "app"
     from src.api.account_claims_router import opted_out
-    assert await opted_out(db, me.id) == set()
+    left = await opted_out(db, me.id)
+    assert left.names == set() and left.ids == set()
+
+
+@pytest.mark.asyncio
+async def test_connect_runs_only_a_few_listings_itself(client, db, env, monkeypatch):
+    from src.api.account_claims_router import AUTO_LIST_INLINE
+
+    me = await _person(db)
+    n = AUTO_LIST_INLINE + 2
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(return_value=[
+        {"full_name": f"acme/pub{i}", "private": False, "id": 100 + i} for i in range(n)]))
+    listed = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_auto_list_bg", listed)
+    r = await _connect(client, me)
+    assert r.status_code == 201 and len(r.json()["claimed"]) == n, r.text
+    assert listed.await_count == AUTO_LIST_INLINE
+    # The rest stay queued for the scheduler's drain.
+    states = (await db.execute(select(RepoClaim.auto_list, RepoClaim.github_repo_id).where(
+        RepoClaim.entity_id == me.id))).all()
+    assert sorted(s for s, _ in states) == ["pending"] * n
+    assert sorted(i for _, i in states) == [100 + i for i in range(n)]
 
 
 @pytest.mark.asyncio
@@ -990,7 +1011,9 @@ async def test_installation_repos_follows_pages_past_100(monkeypatch):
     monkeypatch.setattr(gh, "HTTP_TRANSPORT", httpx.MockTransport(_repo_pages(250, seen)))
     repos = await gh._installation_repos(INSTALL_ID)
     assert seen == [1, 2, 3]
-    assert len(repos) == 250 and repos[-1] == {"full_name": "acme/r249", "private": False}
+    # GitHub's numeric repo id rides along (None when the answer has none).
+    assert len(repos) == 250 and repos[-1] == {"full_name": "acme/r249", "private": False,
+                                               "id": None}
 
 
 @pytest.mark.asyncio

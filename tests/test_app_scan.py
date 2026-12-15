@@ -329,7 +329,7 @@ async def test_a_removed_claim_is_not_reclaimed_until_claimed_by_hand(
     # The owner removed it (DELETE /claims records this; any case matches).
     await record_optout(db, ent.id, "me/removed")
     await record_optout(db, ent.id, "me/removed")  # idempotent
-    assert await opted_out(db, ent.id) == {"me/removed"}
+    assert (await opted_out(db, ent.id)).names == {"me/removed"}
     summary = await scan_installation(db, inst)
     assert summary["claimed"] == [] and summary["scanned"] == 0
     assert (await db.execute(select(func.count()).select_from(RepoClaim).where(
@@ -339,6 +339,117 @@ async def test_a_removed_claim_is_not_reclaimed_until_claimed_by_hand(
     await clear_optout(db, ent.id, "me/removed")
     summary = await scan_installation(db, inst)
     assert summary["claimed"] == ["me/Removed"] and summary["scanned"] == 1
+
+
+async def _install(db, ent, account_type: str = "User") -> GitHubAppInstallation:
+    inst = GitHubAppInstallation(id=uuid.uuid4(), entity_id=ent.id,
+                                 installation_id=str(uuid.uuid4().int)[:9],
+                                 account_login="acme", account_type=account_type)
+    db.add(inst)
+    await db.flush()
+    return inst
+
+
+@pytest.mark.asyncio
+async def test_the_daily_pass_claims_new_repos_only_on_a_personal_installation(
+        db: AsyncSession, monkeypatch):
+    """An organization's repos are claimed at connect (fresh admin proof) or by hand,
+    never by the daily pass: an admin's rights can change after connect."""
+    from src.jobs.app_scan import scan_installation
+
+    ent = await _make_entity(db)
+    org = await _install(db, ent, "Organization")
+    _patch_gh(monkeypatch, repos=[{"full_name": "acme/new-repo", "private": True, "id": 7}],
+              scan_result=_fake_scan_result(trust_score=88))
+    pending = RepoClaim(entity_id=ent.id, owner="acme", repo="new-repo",
+                        full_name="acme/new-repo", status="pending", verify_code="v")
+    summary = await scan_installation(db, org)
+    assert summary["claimed"] == [] and summary["scanned"] == 0
+    assert (await db.execute(select(func.count()).select_from(RepoClaim).where(
+        RepoClaim.entity_id == ent.id))).scalar_one() == 0
+    # Not even a pending claim of the account's is verified there.
+    db.add(pending)
+    await db.flush()
+    summary = await scan_installation(db, org)
+    assert summary["claimed"] == []
+    await db.refresh(pending)
+    assert pending.status == "pending"
+
+    # The same repo on the owner's own installation is claimed.
+    user = await _install(db, ent, "User")
+    summary = await scan_installation(db, user)
+    assert summary["claimed"] == ["acme/new-repo"]
+    await db.refresh(pending)
+    assert pending.status == "verified" and pending.github_repo_id == 7
+
+
+@pytest.mark.asyncio
+async def test_the_daily_pass_never_verifies_a_pending_skill_claim(db: AsyncSession,
+                                                                   monkeypatch):
+    from src.jobs.app_scan import scan_installation
+
+    ent = await _make_entity(db)
+    inst = await _install(db, ent)
+    skill = RepoClaim(entity_id=ent.id, surface="openclaw", owner="acme", repo="skill",
+                      full_name="acme/skill", status="pending", verify_code="v")
+    db.add(skill)
+    await db.flush()
+    _patch_gh(monkeypatch, repos=[{"full_name": "acme/skill", "private": False}],
+              scan_result=_fake_scan_result(trust_score=88))
+    summary = await scan_installation(db, inst)
+    assert summary["claimed"] == [] and summary["scanned"] == 0
+    await db.refresh(skill)
+    assert skill.status == "pending" and skill.proof_method is None
+
+
+@pytest.mark.asyncio
+async def test_a_repo_made_private_loses_its_automatic_public_listing(
+        db: AsyncSession, monkeypatch):
+    from src.jobs.app_scan import scan_installation
+    from src.models import CommunityScan
+
+    ent = await _make_entity(db)
+    inst = await _install(db, ent)
+    for name in ("went-private", "published"):
+        db.add(RepoClaim(entity_id=ent.id, owner="acme", repo=name,
+                         full_name=f"acme/{name}", status="verified", verify_code="v",
+                         proof_method="app", is_private=False, auto_list="listed",
+                         verified_at=func.now()))
+        db.add(CommunityScan(surface="github", owner="acme", repo=name,
+                             full_name=f"acme/{name}", trust_score=90))
+    # The owner made this one's private report public on purpose: it stays listed.
+    db.add(PrivateScanResult(entity_id=ent.id, owner="acme", repo="published",
+                             full_name="acme/published", trust_score=90,
+                             result_json={"trust_score": 90}, source="app", published=True))
+    await db.flush()
+    _patch_gh(monkeypatch, repos=[{"full_name": "acme/went-private", "private": True},
+                                  {"full_name": "acme/published", "private": True}],
+              scan_result=_fake_scan_result(trust_score=88))
+    summary = await scan_installation(db, inst)
+    assert summary["scanned"] == 2
+    claims = {c.repo: c for c in (await db.execute(
+        select(RepoClaim).where(RepoClaim.entity_id == ent.id))).scalars().all()}
+    assert claims["went-private"].is_private and claims["published"].is_private
+    rows = set((await db.execute(select(CommunityScan.repo).where(
+        CommunityScan.owner == "acme"))).scalars().all())
+    assert rows == {"published"}
+
+
+@pytest.mark.asyncio
+async def test_a_removed_repo_stays_removed_after_a_rename(db: AsyncSession, monkeypatch):
+    """The opt-out follows GitHub's repo id, so renaming the repo doesn't bring the
+    claim back."""
+    from src.api.account_claims_router import record_optout
+    from src.jobs.app_scan import scan_installation
+
+    ent = await _make_entity(db)
+    inst = await _install(db, ent)
+    await record_optout(db, ent.id, "me/old-name", 4242)
+    _patch_gh(monkeypatch, repos=[{"full_name": "me/new-name", "private": True, "id": 4242},
+                                  {"full_name": "me/other", "private": True, "id": 5}],
+              scan_result=_fake_scan_result(trust_score=88))
+    summary = await scan_installation(db, inst)
+    assert summary["claimed"] == ["me/other"]
 
 
 # ── answer / Certified alerts (same rules as the watch re-scan loop) ──────────
