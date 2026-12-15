@@ -183,10 +183,13 @@ def interleave_sources(items) -> list[dict]:
     Sorting by adoption alone put every npm package (which has download counts) ahead of
     every MCP Registry server (which mostly has none): the first live run (11-13) scanned
     492 npm packages and 0 MCP servers. Taking turns gives each source a fair share of
-    every run, and of the PENDING_MAX slots when the queue is trimmed."""
+    every run, and of the PENDING_MAX slots when the queue is trimmed.
+
+    An item's ``lane`` (the store lane sets ``store:<id>``, src/stores.py) takes the
+    place of its source here, so stores take turns with each other too."""
     by_prio: dict[int, dict[str, list[dict]]] = {}
     for it in items:
-        src = it.get("source") or it.get("surface") or ""
+        src = it.get("lane") or it.get("source") or it.get("surface") or ""
         by_prio.setdefault(it.get("priority", 9), {}).setdefault(src, []).append(it)
     out: list[dict] = []
     for prio in sorted(by_prio):

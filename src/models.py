@@ -3097,5 +3097,71 @@ class ToolCheckDaily(Base):
     )
 
 
+class Store(Base):
+    """A directory, registry or AI app store that sends us its catalog
+    (``src/api/store_router.py``). Owned by one signed-in account. The store key is
+    shown once and only its SHA-256 is kept; it is not an ``APIKey`` row, so it can only
+    sync this store's catalog and read its coverage, never act as the account."""
+
+    __tablename__ = "stores"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_entity_id = Column(
+        UUID(as_uuid=True), ForeignKey("entities.id", ondelete="CASCADE"), nullable=False,
+    )
+    name = Column(String(100), nullable=False)
+    website = Column(String(512), nullable=False)
+    key_hash = Column(String(64), unique=True, nullable=False)  # SHA-256 hex
+    feed_url = Column(String(2048), nullable=True)
+    last_sync_at = Column(DateTime(timezone=True), nullable=True)
+    last_feed_at = Column(DateTime(timezone=True), nullable=True)
+    last_feed_error = Column(String(200), nullable=True)
+    # The daily queue budget (src/stores.py promote): entries queued on queue_day (UTC).
+    queue_day = Column(Date, nullable=True)
+    queue_day_count = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_stores_owner", "owner_entity_id"),
+    )
+
+
+class StoreCatalogEntry(Base):
+    """One tool in a store's catalog, keyed per store by the lookup's own match key
+    (``directory_lookup_router.parse_tool_id``), so ``Owner/Repo`` and
+    ``https://github.com/owner/repo`` are one entry. ``queued_at`` is set when the entry
+    joins the low-priority store lane of the catalog-growth scan queue (at most
+    ``store_catalog_queue_per_day`` per store per UTC day); ``checked_at`` once the
+    tool has an answer. ``kind`` is NULL for an id we could not read (unsupported)."""
+
+    __tablename__ = "store_catalog_entries"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    store_id = Column(
+        UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False,
+    )
+    match_key = Column(String(1100), nullable=False)
+    seq = Column(BigInteger, nullable=False, default=0, server_default="0")  # first-sent order
+    raw_id = Column(String(512), nullable=False)
+    kind = Column(String(16), nullable=True)
+    coordinate = Column(String(1100), nullable=True)
+    # The catalog-growth work item (scan_catalog_router.page_key / _rescan_target).
+    page_key = Column(String(1100), nullable=True)
+    scan_surface = Column(String(16), nullable=True)
+    scan_owner = Column(String(255), nullable=True)
+    scan_repo = Column(String(1024), nullable=True)
+    queued_at = Column(DateTime(timezone=True), nullable=True)
+    checked_at = Column(DateTime(timezone=True), nullable=True)
+    lane_at = Column(DateTime(timezone=True), nullable=True)  # last handed to the queue
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("store_id", "match_key", name="uq_store_catalog_store_key"),
+        Index("ix_store_catalog_queued", "store_id", "queued_at"),
+        Index("ix_store_catalog_seq", "store_id", "seq"),
+    )
+
+
 # Import marketing models so Alembic can discover them
 from src.marketing.models import MarketingCampaign, MarketingPost  # noqa: E402, F401

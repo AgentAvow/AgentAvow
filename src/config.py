@@ -497,6 +497,19 @@ class Settings(BaseSettings):
     catalog_growth_smithery_detail_max: int = 300    # Smithery detail lookups per run
     catalog_growth_retry_failed_days: int = 30       # a failed new tool is retried after
 
+    # --- Stores: catalog sync (src/stores.py, src/api/store_router.py) -------------
+    # A store sends its whole catalog; unchecked tools join a low-priority lane of the
+    # catalog-growth queue above (so they are scanned only when CATALOG_DISCOVERY or
+    # CATALOG_REFRESH is on), at most store_catalog_queue_per_day per store per UTC day.
+    store_catalog_max_items: int = 10_000          # entries one store's catalog may hold
+    store_catalog_queue_per_day: int = 200         # entries one store may queue per day
+    store_lane_max_items_per_run: int = 50         # store entries one catalog run takes
+    store_max_per_account: int = 5                 # stores one account may create
+    store_feed_max_bytes: int = 2_000_000          # a feed_url answer larger is refused
+    store_feed_timeout_seconds: float = 10.0       # one feed fetch, whole request
+    store_feed_concurrency: int = 2                # feed fetches at once, per process
+    store_feed_sync_enabled: bool = False          # daily re-read of every store's feed_url
+
     # --- Real-time GitHub rate-limit protection for the PUBLIC scan path -------
     # The daily re-scan job (Job 19) only probes GitHub's budget once/24h. Under
     # live user traffic the public scan API can drain or 429 the 5000/hr GitHub
