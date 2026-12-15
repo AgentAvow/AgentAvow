@@ -627,10 +627,12 @@ async def claim_status(
     """PUBLIC: has this tool been claimed by a verified owner? Powers the
     'maintainer-claimed' trust badge on the public report. Returns only a boolean —
     never who claimed it. Coordinates match the claim/watch convention per surface."""
-    # Only claims on public tools count: the claim must be marked public AND the tool
-    # must have a public catalog listing (a community_scans row or a launch-catalog
-    # row). Anything else answers exactly as an unclaimed tool does.
-    from sqlalchemy import exists, func
+    # Only claims on public tools count. A claim marked public needs a public catalog
+    # listing (a community_scans row or a launch-catalog row). A private claim counts
+    # only when its owner published the report (PrivateScanResult.published) AND a
+    # community_scans row lists it. Anything else answers exactly as an unclaimed
+    # tool does.
+    from sqlalchemy import exists, func, or_
 
     from src.api.tool_summary import _static_index, coord_key
     from src.models import CommunityScan
@@ -645,20 +647,30 @@ async def claim_status(
         func.lower(CommunityScan.owner) == o.lower(),
         func.lower(CommunityScan.repo) == r.lower(),
     )
+    owner_published = exists().where(
+        PrivateScanResult.entity_id == RepoClaim.entity_id,
+        func.lower(PrivateScanResult.owner) == o.lower(),
+        func.lower(PrivateScanResult.repo) == r.lower(),
+        PrivateScanResult.published.is_(True),
+    )
     row = (await db.execute(
-        select(RepoClaim.id, listed.label("listed")).where(
+        select(RepoClaim.is_private, listed.label("listed")).where(
             RepoClaim.surface == s,
             RepoClaim.owner == o,
             RepoClaim.repo == r,
             RepoClaim.status == "verified",
-            RepoClaim.is_private.is_(False),
-        ).limit(1)
+            or_(RepoClaim.is_private.is_(False), owner_published),
+        )
+        # A public claim first, when there is more than one.
+        .order_by(RepoClaim.is_private.asc())
+        .limit(1)
     )).first()
     try:
         in_launch_catalog = coord_key(s, o, r) in _static_index()
     except Exception:  # noqa: BLE001 — the launch catalog is optional here
         in_launch_catalog = False
-    claimed = row is not None and (bool(row.listed) or in_launch_catalog)
+    claimed = row is not None and (
+        bool(row.listed) or (not row.is_private and in_launch_catalog))
     return {"claimed": claimed, "surface": s}
 
 
