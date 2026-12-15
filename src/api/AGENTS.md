@@ -24,7 +24,7 @@ site, the plugin, the MCP server and CI actions call.
 - `Idempotency-Key` stays optional (ADR 0007); a route that returns a plaintext secret
   goes in `SECRET_ROUTES` in `src/idempotency.py`.
 - Don't put large data in the public scan response or its signed payload; hand it to
-  storage another way (see `src/scanner/dependency_index.py`).
+  storage another way (e.g. an in-process hand-off to the capture step).
 - Several routers are over 1,500 lines (`docs/refactor-candidates.md`). Prefer adding a
   new router module to growing one of them.
 
