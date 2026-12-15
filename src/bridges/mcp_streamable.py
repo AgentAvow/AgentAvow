@@ -271,6 +271,45 @@ class ScanStillChecking(httpx.TimeoutException):  # noqa: N818 (a timeout, by de
     body: dict | None = None  # the 202 body (it may carry ``skill_collection``)
 
 
+# How long a scan tool lets a FIRST scan run before it answers "still checking". The scan
+# API waits 20 s by default (?wait=, 0-60); a pre-install scan of an uncached target often
+# needs longer, and every 202 used to come back as a tool error. The tool asks the API to
+# wait up to _SCAN_WAIT_MAX_S, counted from the start of the tool call, so the whole call
+# (plus the <= 6 s adoption lookup) stays near 50 s: under the 60 s request timeout of the
+# MCP TypeScript SDK and ChatGPT (the tightest clients we know of; Claude.ai allows 300 s,
+# Claude Code's is configurable), and far under nginx's 120 s /mcp read timeout. A cached
+# result returns at once; the wait only matters while a first scan runs.
+_SCAN_WAIT_MAX_S = 45
+
+
+def _scan_wait(started: float) -> dict:
+    """The ?wait= param for a scan call: what is left of _SCAN_WAIT_MAX_S since
+    ``started`` (time.monotonic()), never below 0."""
+    left = _SCAN_WAIT_MAX_S - (time.monotonic() - started)
+    return {"wait": max(0, min(_SCAN_WAIT_MAX_S, round(left)))}
+
+
+# A GitHub URL or clone address passed as scan_repo's repo ("https://github.com/o/r",
+# "github.com/o/r/tree/main", "git@github.com:o/r.git"): models often paste the link.
+_GITHUB_REF_RE = re.compile(
+    r"^(?:(?:https?://)?(?:www\.)?github\.com/|git@github\.com:)([^/\s?#]+)/([^/\s?#]+)",
+    re.IGNORECASE,
+)
+
+
+def _github_repo_ref(value: str) -> str:
+    """'owner/name' for a github.com URL or clone address; anything else unchanged
+    (stripped)."""
+    v = (value or "").strip()
+    m = _GITHUB_REF_RE.match(v)
+    if not m:
+        return v
+    owner, repo = m.group(1), m.group(2)
+    if repo.lower().endswith(".git"):
+        repo = repo[:-4]
+    return f"{owner}/{repo}" if repo else v
+
+
 async def _get(path: str, params: dict | None = None) -> dict:
     # Above the API's ~90s scan budget (so we receive its graceful 503 rather than
     # timing out first), below nginx's 120s /mcp read timeout.
@@ -529,13 +568,15 @@ async def _answer_from_source(
     path = f"/public/scan/{owner}/{repo}"
     budget = max(_SIGNIN_SOURCE_MIN_S, _SIGNIN_SOURCE_BUDGET_S - (time.monotonic() - started))
     try:
-        data = await asyncio.wait_for(_get(path), timeout=budget)
+        data = await asyncio.wait_for(_get(path, params=_scan_wait(started)), timeout=budget)
     except (TimeoutError, httpx.TimeoutException):
         await _bump_s("signin:source_pending")
+        _ERROR_REASON.set("source_pending")  # its own counter; named for the via split
         return _text(_source_pending_help(src, host))
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 503:
             await _bump_s("signin:source_pending")
+            _ERROR_REASON.set("source_pending")
             return _text(_source_pending_help(src, host))
         await _bump_error("source_failed", e.response.status_code)
         return _text(_source_failed_help(src, host))
@@ -612,6 +653,29 @@ def _is_via_plugin(query_string: bytes | str | None) -> bool:
         query_string = query_string.decode("latin-1", "replace")
     return "plugin" in parse_qs(query_string).get("via", [])
 
+
+# Which install a request came from, by its ?via= tag: "plugin" (our marketplace plugin,
+# 0.1.37+), "directory" (the directory edition, plugins/agentavow-trust-directory-
+# overrides), else "none" (no tag or one we do not know: manual connectors, ChatGPT, the
+# directory's older 0.1.34 copy). Only these three values reach a counter name.
+VIA_VALUES = ("plugin", "directory", "none")
+_VIA: contextvars.ContextVar[str] = contextvars.ContextVar("agentavow_mcp_via", default="none")
+
+
+def _via_of(query_string: bytes | str | None) -> str:
+    """The ?via= tag of a request's query string, as one of VIA_VALUES."""
+    from urllib.parse import parse_qs
+
+    if not query_string:
+        return "none"
+    if isinstance(query_string, bytes):
+        query_string = query_string.decode("latin-1", "replace")
+    vals = parse_qs(query_string).get("via", [])
+    for v in ("plugin", "directory"):
+        if v in vals:
+            return v
+    return "none"
+
 # Order matters: "claude-code" must be tested before "claude" (it contains it), and
 # "codex" before "chatgpt" (a Codex client may also name OpenAI). The Codex needle is
 # unconfirmed against prod logs (2026-11-11): if Codex sends no "codex" in its
@@ -687,11 +751,20 @@ ERROR_REASONS = (
     "crashed",           # an unexpected exception inside the tool handler
     "bad_input",         # 400, or a 422 request-validation error: the input was unusable
     "rate_limited",      # 429: a rate limit of the scan API refused the call
+    # Answered before the scan API was asked (these were tool errors on the wire that no
+    # counter saw until 2026-12-14):
+    "input_invalid",     # the arguments failed the tool's inputSchema
+    "needs_input",       # scan_repo / scan_package help: no owner/name, no registry, a
+                         # package sent to scan_repo
+    "signin_connector",  # scan_mcp_server: a sign-in vendor connector name, no endpoint
+    "name_not_matched",  # scan_mcp_server: a name that matched no single catalog row
+    "tool_exception",    # an exception outside the tool handler, or output validation
 )
 # The reasons that are a failure on our side (or upstream of it), as opposed to a normal
 # "can't answer that" (not found, not gradable, still scanning, no source, bad input).
 # The dashboard's ``failures`` figure is the sum of these.
-FAILURE_REASONS = ("source_failed", "timeout", "upstream_error", "crashed", "rate_limited")
+FAILURE_REASONS = ("source_failed", "timeout", "upstream_error", "crashed", "rate_limited",
+                   "tool_exception")
 # HTTP statuses the per-status counter (``result:upstream_status:<label>``) names for an
 # upstream_error or rate_limited answer; any other status is counted as "other".
 # "429_global" is the global fresh-scan cap (every caller shares it), "429" a per-caller
@@ -704,6 +777,11 @@ _FAILURE_LOG_EVERY_S = 60.0
 _last_failure_log = 0.0
 # The tool being served, for the per-tool error split (set in _run_tool).
 _TOOL: contextvars.ContextVar[str] = contextvars.ContextVar("agentavow_mcp_tool", default="")
+# The reason _bump_error last counted in this tool call, for the per-via outcome counters
+# (_count_via_outcome). Reset at the start of every tools/call.
+_ERROR_REASON: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "agentavow_mcp_error_reason", default=""
+)
 
 
 def _tool_label(name: str) -> str:
@@ -726,6 +804,7 @@ async def _bump_error(reason: str, status: int | None = None, detail: str = "") 
     Best-effort, like every counter here."""
     if reason not in ERROR_REASONS:
         reason = "upstream_error"
+    _ERROR_REASON.set(reason)
     await _bump_s("result:error")
     await _bump_s(f"result:error_reason:{reason}")
     tool = _tool_label(_TOOL.get())
@@ -2972,15 +3051,50 @@ async def _on_call_tool(
     arguments validated against the tool's inputSchema (the maxLength bounds included),
     the (content, structuredContent) pair validated against its outputSchema, and an
     unexpected exception returned as a tool error (2.x would answer a JSON-RPC error).
-    Error texts match 1.x's."""
+    Error texts match 1.x's. Every call to a tool we serve is counted by ?via= and, when
+    it goes back with isError, by reason (_count_via_outcome)."""
     name = params.name
-    arguments = params.arguments or {}
     tool = _TOOLS_BY_NAME.get(name)
+    _ERROR_REASON.set("")
+    if tool is not None:
+        _TOOL.set(name)
+    result = await _serve_tool_call(name, params.arguments or {}, tool)
+    if tool is not None:
+        await _count_via_outcome(result)
+    return result
+
+
+async def _count_via_outcome(result: types.CallToolResult) -> None:
+    """Count one served tools/call by the install it came from (VIA_VALUES): every call
+    (``via:<via>:calls``), the ones that went back with isError (``via:<via>:tool_error``)
+    and why (``via:<via>:tool_error_reason:<reason>``, "unclassified" when no reason was
+    noted). Each also per surface. This is the rate a directory monitor sees, which
+    ``result:error`` is not (it also counts errors that go back as normal text on the
+    non-scan tools). Best-effort, like every counter here."""
+    try:
+        via = _VIA.get()
+        if via not in VIA_VALUES:
+            via = "none"
+        await _bump_s(f"via:{via}:calls")
+        if result.is_error:
+            reason = _ERROR_REASON.get() or "unclassified"
+            if reason not in ERROR_REASONS and reason != "source_pending":
+                reason = "unclassified"
+            await _bump_s(f"via:{via}:tool_error")
+            await _bump_s(f"via:{via}:tool_error_reason:{reason}")
+    except Exception:  # noqa: BLE001 — counters never break a tool call
+        pass
+
+
+async def _serve_tool_call(
+    name: str, arguments: dict, tool: types.Tool | None
+) -> types.CallToolResult:
     try:
         if tool is not None:
             try:
                 jsonschema.validate(instance=arguments, schema=tool.input_schema)
             except jsonschema.ValidationError as e:
+                await _bump_error("input_invalid")
                 return _tool_error(f"Input validation error: {e.message}")
         results = await _call_tool(name, arguments)
         if isinstance(results, types.CallToolResult):
@@ -2991,15 +3105,18 @@ async def _on_call_tool(
             content, struct = results, None
         if tool is not None and tool.output_schema is not None:
             if struct is None:
+                await _bump_error("tool_exception")
                 return _tool_error("Output validation error: outputSchema defined but no "
                                    "structured output returned")
             try:
                 jsonschema.validate(instance=struct, schema=tool.output_schema)
             except jsonschema.ValidationError as e:
+                await _bump_error("tool_exception")
                 return _tool_error(f"Output validation error: {e.message}")
         return types.CallToolResult(content=list(content), structured_content=struct,
                                     is_error=False)
     except Exception as e:  # noqa: BLE001 — 1.x parity: a tool error, never a stack trace
+        await _bump_error("tool_exception")
         return _tool_error(str(e))
 
 
@@ -3162,20 +3279,23 @@ async def _run_tool(
         if name == "about_agentavow":
             return _text(_about_for(_SURFACE.get()))
         force = bool(arguments.get("force"))
-        fp = None  # a forced re-scan runs in the background (see _schedule_rescan)
+        started = time.monotonic()  # the scan tools' ?wait= budget (_scan_wait)
         if name == "scan_repo":
-            repo = (arguments.get("repo") or "").strip().strip("/")
+            # A pasted github.com link or clone address becomes 'owner/name'.
+            repo = _github_repo_ref(arguments.get("repo") or "").strip("/")
             owner = (arguments.get("owner") or "").strip()
             if not owner and "/" in repo:
                 owner, repo = repo.split("/", 1)
             # Common confusion: a package ("npm chalk", "npm/chalk") sent to scan_repo.
             nudge = _package_nudge(owner, repo, arguments.get("repo") or "")
             if nudge:
+                await _bump_error("needs_input")
                 return _text(nudge)
             if not owner or not repo:
+                await _bump_error("needs_input")
                 return _text("Give the repo as 'owner/name' (e.g. 'vercel/next.js'), "
                              "or pass owner and repo separately.")
-            data = await _get(f"/public/scan/{owner}/{repo}", params=fp)
+            data = await _get(f"/public/scan/{owner}/{repo}", params=_scan_wait(started))
             rescan = force and _schedule_rescan(f"/public/scan/{owner}/{repo}", None)
             await _bump_verdict(data)
             adoption = await _adoption("github", owner, repo)
@@ -3201,6 +3321,7 @@ async def _run_tool(
                        "huggingface": "hf", "hugging_face": "hf"}
             surface = aliases.get(surface, surface)
             if not surface or not pkg:
+                await _bump_error("needs_input")
                 return _text("Give a registry (npm, pypi, crates, docker, or hf) and a package "
                              "name, e.g. registry='npm', name='chalk'.")
             # A pinned version rides in the name the way the ecosystems write it
@@ -3208,10 +3329,11 @@ async def _run_tool(
             pkg, version = _split_pinned_version(surface, pkg)
             # The explicit `version` argument; a pin in the name wins if both are given.
             version = version or (str(arguments.get("version") or "").strip() or None)
-            params = dict(fp or {})
+            params = {}
             if version:
                 params["version"] = version
-            data = await _get(f"/public/scan/package/{surface}/{pkg}", params=params)
+            data = await _get(f"/public/scan/package/{surface}/{pkg}",
+                              params={**params, **_scan_wait(started)})
             rescan = force and _schedule_rescan(f"/public/scan/package/{surface}/{pkg}", params)
             await _bump_verdict(data)
             adoption = await _adoption(surface, surface, pkg)
@@ -3231,7 +3353,6 @@ async def _run_tool(
                 card, struct = _with_rescan_note(card, struct)
             return card, struct
         if name == "scan_mcp_server":
-            started = time.monotonic()
             url = str(arguments.get("endpoint_url") or "").strip()
             if not url.lower().startswith(("http://", "https://")):
                 # A connector / server NAME (claude.ai never shows a connector's URL).
@@ -3240,17 +3361,19 @@ async def _run_tool(
                 # anything else against the catalog of scanned MCP servers.
                 known = _sources.known_connector(url)
                 if known is not None and known.endpoint is None:
+                    await _bump_error("signin_connector")
                     return _text(_known_connector_without_endpoint(url, known))
                 if known is not None:
                     url = known.endpoint
                 else:
                     resolved, candidates = await _resolve_mcp_name(url)
                     if not resolved:
+                        await _bump_error("name_not_matched")
                         return _text(_name_not_resolved(url, candidates))
                     url = resolved
             params = {"endpoint": url}
             try:
-                data = await _get("/public/scan/mcp", params=params)
+                data = await _get("/public/scan/mcp", params={**params, **_scan_wait(started)})
             except httpx.HTTPStatusError as e:
                 # A sign-in (OAuth) server hides its tool list. Answer from the vendor's
                 # own published source where the reviewed map has one; say plainly when
@@ -3384,7 +3507,8 @@ async def _run_tool(
         if name == "scan_repo" and isinstance(getattr(exc, "body", None), dict):
             # A repo still being checked whose skill collection is cached: its answer
             # leads meanwhile (free text only; empty on ChatGPT).
-            o, _s, r = str((arguments or {}).get("repo") or "").strip("/").partition("/")
+            o, _s, r = _github_repo_ref(
+                str((arguments or {}).get("repo") or "")).strip("/").partition("/")
             owner = str((arguments or {}).get("owner") or "").strip() or o
             repo_name = r if not (arguments or {}).get("owner") else o
             line, _first = _skill_collection_text(exc.body, owner, repo_name)
@@ -3447,6 +3571,7 @@ async def mcp_asgi_app(scope, receive, send) -> None:
         _CLIENT_IP.set(str(client[0]) if client else "")
         _HEALTH_PROBE.set(probe)
         _VIA_PLUGIN.set(_is_via_plugin(scope.get("query_string")))
+        _VIA.set(_via_of(scope.get("query_string")))
     except Exception:
         pass
     if scope.get("type") != "http":
