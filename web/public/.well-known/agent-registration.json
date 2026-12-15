@@ -1,7 +1,7 @@
 {
   "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
   "name": "AgentAvow",
-  "description": "Checks the tools an AI agent connects to (MCP servers, A2A agents, packages, repos) and answers Safe to connect, Review before you connect, or Do not connect, with the reason, over a signed 0-100 trust score anyone can recompute offline.",
+  "description": "Checks the tools an AI agent connects to (MCP servers, A2A agents, packages, repos) and answers Safe to connect, Review before you connect, or Do not connect, with the reason, over a signed 0-100 trust score anyone can verify offline.",
   "image": "https://agentavow.com/apple-touch-icon.png",
   "services": [
     {"name": "MCP", "endpoint": "https://agentavow.com/mcp", "version": "2025-06-18"},

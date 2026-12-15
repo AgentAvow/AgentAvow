@@ -22,16 +22,17 @@ from src.bridges import mcp_streamable as ms
 from src.config import settings
 from tests import mcp_wire as wire
 
-# trust-card-v14 as main served it before the button (87a0f78d...). The ChatGPT caller
-# keeps getting exactly these bytes while CONNECTOR_WATCH_LINE_CHATGPT is off.
+# trust-card-v14 as main served it before the button. The ChatGPT caller keeps getting
+# exactly these bytes while CONNECTOR_WATCH_LINE_CHATGPT is off. Re-pinned 2026-12-15
+# (was 87a0f78d...) for the "verifiable offline" wording; the owner Rescans after deploy.
 MAIN_V14 = (pathlib.Path(__file__).parent / "fixtures" / "mcp_trust_card_v14_main.html"
             ).read_text(encoding="utf-8")
-MAIN_V14_SHA256 = "87a0f78d8e269b877647960019cf0e4a3487d76b3731489e63568364720fd916"
-# v14 with the button as main served it before Cursor and VS Code got it (84628084):
-# Claude and Codex, and ChatGPT with the setting on. Those bytes do not move.
-MAIN_V14_BUTTON_SHA256 = "e85e11dfb5b758cf9699b31e8edb65686efa7e66f704d2f873571b4106c04cdc"
+MAIN_V14_SHA256 = "9adf8f67d32cd384ab4891eaf225699e4a0eb9253929e09073b32fe466a25157"
+# v14 with the button: Claude and Codex, and ChatGPT with the setting on. Those bytes
+# move only on purpose (was e85e11df... / f98e560f... before the wording change).
+MAIN_V14_BUTTON_SHA256 = "756277094886ddbdc6a4018c3408af09b7c83d41f3ecf6e93d35ce7a7a8afef4"
 MAIN_V14_BUTTON_CHATGPT_SHA256 = (
-    "f98e560fdf9e96ad239d0c6bf8e442bf7279bd9fc5cab8e2a24687bcda6c19d7")
+    "ef266dc9f55d6a2eaf90cd26ac47925a1ad8e3b1c88b1dbb871632bc4196ccf8")
 
 # argv: [structuredContent, {"openai": bool, "host": str|null}]. Renders through
 # window.openai.toolOutput (ChatGPT) or the ui/notifications/tool-result message
