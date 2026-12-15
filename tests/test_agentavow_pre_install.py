@@ -11,6 +11,7 @@ import pathlib
 import pytest
 
 from tests._signed_grades import sign_new_records
+from tests._user_scope import own_settings
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins" / "agentavow-trust" / "scripts" / "agentavow_pre_install.py"
@@ -451,9 +452,9 @@ def test_cached_grade_is_reused_without_a_request(hook, monkeypatch, capsys):
     assert calls == []
 
 
-def test_install_checks_can_be_switched_off(hook, monkeypatch, capsys):
+def test_install_checks_can_be_switched_off(hook, monkeypatch, capsys, tmp_path):
     mod, pc = hook
-    monkeypatch.setenv("AGENTAVOW_INSTALL_CHECKS", "off")
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_INSTALL_CHECKS": "off"})
     out, calls = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install shelljs",
                            {"shelljs": _pkg("review", "x", blocking=1)})
     assert out == {} and calls == []

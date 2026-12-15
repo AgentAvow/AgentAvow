@@ -32,6 +32,8 @@ def hook(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "CACHE", tmp_path / "scanned.json")
     sign_new_records(mod, monkeypatch)
     monkeypatch.setattr(mod, "_start_active", lambda: None)  # no daily active request
+    # The one-time install ID line is tested in test_agentavow_install_id.py.
+    monkeypatch.setattr(mod, "_with_install_id_notice", lambda out: out)
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     # The repo root has a pyproject.toml; run from an empty folder so the dependency
     # pass has nothing to grade unless a test writes a manifest.
@@ -683,7 +685,7 @@ def test_codex_manifest_loads_the_same_plugin():
         assert ui[key].startswith("./") and icon.is_file()
         assert icon.stat().st_size <= 50 * 1024
     assert codex["repository"].startswith("https://github.com/")
-    assert (PLUGIN_DIR / "SECURITY.md").is_file() and (PLUGIN_DIR / "LICENSE").is_file()
+    assert (PLUGIN_DIR / "SECURITY.md").is_file() and (PLUGIN_DIR / "LICENSE.md").is_file()
 
 
 def test_verdict_records_what_the_scan_could_not_read():

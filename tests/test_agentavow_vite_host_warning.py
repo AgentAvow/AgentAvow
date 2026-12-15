@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from tests._user_scope import own_settings
 from tests.test_agentavow_pre_install import hook  # noqa: F401 — fixture
 
 
@@ -81,7 +82,7 @@ def test_no_installed_vite_is_silent(hook, monkeypatch, capsys, tmp_path):  # no
 
 def test_off_switch(hook, monkeypatch, capsys, tmp_path):  # noqa: F811
     mod, pc = hook
-    monkeypatch.setenv("AGENTAVOW_INSTALL_CHECKS", "off")
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_INSTALL_CHECKS": "off"})
     out, calls = _go(mod, pc, monkeypatch, capsys, "vite --host", _project(tmp_path))
     assert out == {} and calls == []
 

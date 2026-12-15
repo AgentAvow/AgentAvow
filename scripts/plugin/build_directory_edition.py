@@ -16,7 +16,8 @@ The edition is generated from main's plugin plus the files in
   no icon, the version suffix) and records the sha256 of main's command the edition
   text was written from. When main's copy changes, the build stops until
   someone updates the edition text and the hash.
-- main's ``LICENSE`` is copied as ``LICENSE.md``.
+- main's ``LICENSE.md`` is copied as it is (main's file was ``LICENSE`` before
+  plugin 0.1.73).
 
 Main, our own marketplace and the Codex mirror never see the edition.
 
@@ -74,6 +75,14 @@ def _reader(source: Path | None, ref: str | None):
     return read
 
 
+def _read_license(read) -> bytes:
+    """Main's LICENSE.md, or LICENSE when building from a ref before plugin 0.1.73."""
+    try:
+        return read("LICENSE.md")
+    except BuildError:
+        return read("LICENSE")
+
+
 def build_files(read) -> dict[str, bytes]:
     """The edition as {relative path: bytes}. Raises BuildError on any problem."""
     manifest = json.loads((OVERRIDES / "manifest.json").read_text(encoding="utf-8"))
@@ -103,7 +112,7 @@ def build_files(read) -> dict[str, bytes]:
     files: dict[str, bytes] = {
         ".claude-plugin/plugin.json":
             (json.dumps(plugin, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
-        "LICENSE.md": read("LICENSE"),
+        "LICENSE.md": _read_license(read),
     }
     for path in sorted(EDITION.rglob("*")):
         if path.is_file():
