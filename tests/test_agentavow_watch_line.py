@@ -400,7 +400,7 @@ def test_a_broken_reading_still_asks_in_main(pi, monkeypatch, capsys):
     asked = []
     monkeypatch.setattr(mod, "_touches_own_files", lambda p: 1 / 0)
     monkeypatch.setattr(mod, "_ask_about_allow_list",
-                        lambda codex=False, grok=False: asked.append(True))
+                        lambda codex=False, grok=False, named=True: asked.append(True))
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
         _bash("cat ~/.cache/x/key"))))
     mod.main()
