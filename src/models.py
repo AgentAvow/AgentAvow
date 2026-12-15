@@ -2938,11 +2938,19 @@ class CommunityScan(Base):
     # (src/api/tool_pages_router.py). Null on rows not re-scanned since t51: read
     # last_scanned_at instead.
     answer_changed_at = Column(DateTime(timezone=True), nullable=True)
+    # What kind of agent tool the row is, so the tool sitemap can rank agent tools
+    # first from light columns (src/tool_sitemap_selection.py, t52): "mcp" (an
+    # endpoint, or a repo or package the scan read as an MCP server, or a package
+    # named for MCP), "skill" (an OpenClaw skill or a GitHub repo holding skills),
+    # "framework" (an agent framework, by name), else NULL. Set by every capture;
+    # rows before t52 were backfilled from page_snapshot and the name.
+    tool_kind = Column(String(16), nullable=True)
 
     __table_args__ = (
         # surface in the key so a github repo and an openclaw skill sharing
         # owner/repo don't collide (same lesson as t16/t17).
         UniqueConstraint("surface", "owner", "repo", name="uq_community_scan_target"),
+        Index("ix_community_scans_surface_tool_kind", "surface", "tool_kind"),
     )
 
 
