@@ -361,7 +361,8 @@ def advisory_order(a: dict) -> tuple:
 
 
 def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
-                         name: str | None = None, limit: int | None = 20) -> list[dict]:
+                         name: str | None = None, limit: int | None = 20,
+                         kev_ids: frozenset[str] | set[str] | None = None) -> list[dict]:
     """Non-MAL advisories for the package itself, with whether the scanned version is
     affected. Deduplicated by alias (GHSA and PYSEC records describe the same flaw).
 
@@ -427,6 +428,10 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
             "last_affected": _highest_version(eco, [r["last_affected"] for r in pool]),
             "affects_scanned_version": affects,
         })
+        # On CISA's KEV list: matched on every id the merged records carry, not the
+        # five aliases kept for display. Set only when true (shape unchanged otherwise).
+        if kev_ids and {i.upper() for i in ids} & set(kev_ids):
+            out[-1]["kev"] = True
         # Not affected only because no record's range could be read: never "clean".
         # Set only when true, so every other entry keeps its shape.
         live = [r for r in recs if r["counts"]]
@@ -573,16 +578,24 @@ def apply_kev(advisories: list[dict], kev_ids: frozenset[str] | set[str]) -> Non
 KEV_LOOKUP = True
 
 
-async def mark_kev(advisories: list[dict]) -> None:
-    """``apply_kev`` with the cached KEV catalog. Fail-open: no catalog, no marks."""
-    if not advisories or not KEV_LOOKUP:
-        return
+async def kev_catalog() -> frozenset[str] | None:
+    """CISA KEV CVE ids (cached 6h in ``supply_chain``). Fail-open: None."""
+    if not KEV_LOOKUP:
+        return None
     try:
         from src.scanner.supply_chain import fetch_kev_ids
         async with httpx.AsyncClient(headers={"User-Agent": "AgentAvow-Scanner"}) as c:
-            kev = await fetch_kev_ids(c)
+            return await fetch_kev_ids(c)
     except Exception:  # noqa: BLE001
+        return None
+
+
+async def mark_kev(advisories: list[dict]) -> None:
+    """``apply_kev`` with the cached catalog, for advisory lists built elsewhere. Matches
+    the kept id and aliases only; ``summarize_advisories(kev_ids=…)`` sees every id."""
+    if not advisories:
         return
+    kev = await kev_catalog()
     if kev:
         apply_kev(advisories, kev)
 
@@ -602,8 +615,8 @@ async def fetch_incident_history(
         summary["osv_failed"] = True  # only our own list answered; disclosed by the caller
     # The package's own (non-MAL) advisories ride along; scan.py turns the ones that
     # affect the scanned version into findings. Not part of the never-scored history.
-    every = summarize_advisories(vulns, eco, version, name, limit=None)
-    await mark_kev(every)
+    every = summarize_advisories(vulns, eco, version, name, limit=None,
+                                 kev_ids=await kev_catalog())
     summary["advisories"] = every[:20]
     # Counted before the 20-entry cut, so a long list never hides one (scan.py reads
     # it beside the kept entries; see ``unreadable_critical_advisories``).
