@@ -53,6 +53,9 @@ with open(os.environ["STUB_LOG"], "a") as fh:
                          "timeout": opts.get("--timeout"),
                          "env_value": os.environ.get(want, None) if want else None}) + "\n")
 ok, err = True, None
+if "--stdio" in cmd and os.environ.get("STUB_SLEEP_STDIO"):
+    import time
+    time.sleep(float(os.environ["STUB_SLEEP_STDIO"]))
 if mode == "stdio_flag":  # an HTTP-by-default server that speaks stdio with --stdio
     ok = "--stdio" in cmd
     err = None if ok else os.environ["STUB_ERR"]
@@ -62,6 +65,13 @@ elif mode == "stdio_transport":
 elif mode == "stdio_env":  # ... that only switches on MCP_TRANSPORT=stdio
     ok = cmd[:1] == ["env"] and "MCP_TRANSPORT=stdio" in cmd
     err = None if ok else os.environ["STUB_ERR"]
+elif mode == "stdio_key":  # HTTP by default; with --stdio it demands a key (figma)
+    keyed = (os.environ.get(os.environ.get("STUB_WANT_ENV", "") or "-") == canary_value
+             or ("--figma-api-key" in cmd
+                 and cmd[cmd.index("--figma-api-key") + 1] == canary_value))
+    ok = "--stdio" in cmd and keyed
+    err = None if ok else (os.environ["STUB_ERR2"] if "--stdio" in cmd
+                           else os.environ["STUB_ERR"])
 elif mode == "brave":
     ok = os.environ.get("BRAVE_API_KEY") == canary_value
     err = None if ok else os.environ["STUB_ERR"]
@@ -287,3 +297,69 @@ def test_a_crash_or_credential_error_gets_no_stdio_retry(bench):
     _, launches = _launch(bench, "pypi", mode="brave", err=BRAVE, ex_timeout="60",
                           extra_env={"STUB_WANT_ENV": "BRAVE_API_KEY"})
     assert not any("--stdio" in ln["cmd"] or ln["cmd"][:1] == ["env"] for ln in launches)
+
+
+# ── HTTP-mode servers that need a key only in stdio mode (figma-developer-mcp) ─────
+# The real 0.13.2 output: the bare command listens on :3333 with no key at all; with
+# --stdio it exits on the missing key. Prod saw only the bare timeout before this fix.
+FIGMA_BARE = ("initialize_timeout: Usage telemetry enabled. Disable: FRAMELINK_TELEMETRY=off "
+              "or DO_NOT_TRACK=1\n[INFO] HTTP server listening on port 3333\n[INFO] "
+              "StreamableHTTP endpoint available at http://127.0.0.1:3333/mcp")
+FIGMA_STDIO_KEY = ("server_exited: Usage telemetry enabled. Disable: FRAMELINK_TELEMETRY=off "
+                   "or DO_NOT_TRACK=1\nEither FIGMA_API_KEY or FIGMA_OAUTH_TOKEN is required "
+                   "(via CLI argument or .env file)")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_stdio_retry_that_needs_a_key_gets_the_env_retry_with_stdio_kept(bench, kind):
+    tr, launches = _launch(bench, kind, mode="stdio_key", err=FIGMA_BARE, ex_timeout="60",
+                           extra_env={"STUB_ERR2": FIGMA_STDIO_KEY,
+                                      "STUB_WANT_ENV": "FIGMA_API_KEY"})
+    assert tr.launch_ok, tr.launch_error
+    bare = launches[0]["cmd"]
+    assert [ln["cmd"] for ln in launches] == [bare, bare + ["--stdio"], bare + ["--stdio"]]
+    # the key retry exports the names the STDIO error gave, and records them as canaries
+    assert launches[2]["env_value"] == CANARY
+    assert launches[2]["canary_env"] == ["GITHUB_TOKEN", "FIGMA_API_KEY", "FIGMA_OAUTH_TOKEN"]
+    # same budget throughout: never a fresh --timeout
+    assert 50 <= int(launches[2]["timeout"]) <= 60
+    assert runner._start_mode_note(tr) == "started_with_stdio_flag"
+
+
+def test_stdio_retry_that_needs_a_key_flag_gets_the_flag_retry_with_stdio_kept(bench):
+    err2 = "server_exited: no token: pass --figma-api-key <key> when using --stdio"
+    tr, launches = _launch(bench, "pypi", mode="stdio_key", err=FIGMA_BARE, ex_timeout="60",
+                           extra_env={"STUB_ERR2": err2})
+    assert tr.launch_ok, tr.launch_error
+    assert [ln["cmd"] for ln in launches] == [
+        ["demo-mcp"], ["demo-mcp", "--stdio"],
+        ["demo-mcp", "--stdio", "--figma-api-key", CANARY],
+    ]
+    assert 50 <= int(launches[2]["timeout"]) <= 60
+    assert runner._start_mode_note(tr) == "started_with_stdio_flag"
+
+
+def test_stdio_key_retries_stay_in_the_cap_and_report_the_key_error(bench):
+    err2 = FIGMA_STDIO_KEY + " or pass --figma-token"
+    tr, launches = _launch(bench, "pypi", mode="stdio_key", err=FIGMA_BARE, ex_timeout="60",
+                           extra_env={"STUB_ERR2": err2, "STUB_WANT_ENV": "NEVER_SET"})
+    assert not tr.launch_ok
+    assert [ln["cmd"] for ln in launches] == [
+        ["demo-mcp"], ["demo-mcp", "--stdio"], ["demo-mcp", "--stdio"],
+        ["demo-mcp", "--stdio", "--figma-token", CANARY],
+    ]  # 4 launches, no env-transport variant once --stdio was accepted
+    # the reported failure is the real reason (a key), not the bare HTTP timeout
+    assert tr.launch_error == err2
+    r = BehavioralResult(ran=True, surface="pypi", coordinate="demo-mcp", transcript=tr)
+    assert classify_start(r)[0] == "needs_credentials"
+
+
+def test_stdio_key_retry_is_skipped_when_too_little_budget_is_left(bench):
+    # --timeout 22: the stdio retry runs (>= 20 s left), takes 3 s, then < 20 s remain
+    tr, launches = _launch(bench, "pypi", mode="stdio_key", err=FIGMA_BARE, ex_timeout="22",
+                           extra_env={"STUB_ERR2": FIGMA_STDIO_KEY,
+                                      "STUB_WANT_ENV": "FIGMA_API_KEY",
+                                      "STUB_SLEEP_STDIO": "3"})
+    assert not tr.launch_ok
+    assert [ln["cmd"] for ln in launches][:2] == [["demo-mcp"], ["demo-mcp", "--stdio"]]
+    assert not any("--stdio" in ln["cmd"] for ln in launches[2:])

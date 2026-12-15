@@ -265,5 +265,108 @@ async def test_package_force_asks_for_a_failed_block_rerun():
             await _package_call(force=False)  # a cache hit never re-runs
             assert bb.await_args.kwargs["rerun_failed"] is False
             assert h.charges == 1  # the forced call spent the fresh-scan budget
+            # the scan job asked; the inline answer reused its block (one ask, not two)
+            assert [c.kwargs.get("rerun_failed") for c in bb.await_args_list] == [True, False]
+    finally:
+        _exit(ps)
+
+
+# ── a forced rescan that answers 202 still re-runs the failed block ────────────
+# Prod, 2026-12-15: ?force=true on npm @sentry/mcp-server answered 202 (the fresh scan
+# outlived the 20 s wait). Only the response asked for the re-run, so it never fired, and
+# the next call was a plain cache hit. Now the scan job asks once the scan is cached.
+async def _repo_call(force):
+    return await router.public_scan(owner="acme", repo="bigrepo", request=object(),
+                                    force=force, behavioral=False, wait=0, db=None)
+
+
+async def _skill_call(force):
+    return await router.scan_skill_endpoint(owner="acme", repo="skills", request=object(),
+                                            force=force, behavioral=False, wait=0, db=None)
+
+
+async def _package_202_call(force):
+    return await router.scan_package_endpoint(
+        surface="npm", name="slowpkg", request=object(), force=force, behavioral=False,
+        version=None, wait=0, stored=False, db=None)
+
+
+@pytest.mark.parametrize("call", [_package_202_call, _repo_call, _skill_call])
+async def test_forced_rescan_answered_202_still_asks_for_the_rerun(call):
+    h = Harness(delay=1)
+    ps = h.patches()
+    _enter(ps)
+    try:
+        with patch.object(router, "_behavioral_block",
+                          new=AsyncMock(return_value=None)) as bb:
+            first = await call(force=True)
+            assert first.status_code == 202
+            assert bb.await_count == 0  # the scan is still running
+            h.release.set()
+            await asyncio.sleep(0.05)
+            assert bb.await_count == 1
+            assert bb.await_args.kwargs["rerun_failed"] is True
+            assert not bb.await_args.kwargs.get("force")
+            await call(force=False)  # the follow-up cache hit never re-runs
+            assert bb.await_count == 2
+            assert not bb.await_args.kwargs.get("rerun_failed")
+    finally:
+        _exit(ps)
+
+
+async def test_unforced_or_pinned_scans_never_ask_from_the_job():
+    h = Harness(delay=1)
+    ps = h.patches()
+    _enter(ps)
+    try:
+        with patch.object(router, "_behavioral_block",
+                          new=AsyncMock(return_value=None)) as bb:
+            assert (await _package_202_call(force=False)).status_code == 202
+            h.release.set()
+            await asyncio.sleep(0.05)
+            assert bb.await_count == 0
+            h.cache.clear()
+            h.release.clear()
+            pinned = await router.scan_package_endpoint(
+                surface="npm", name="slowpkg", request=object(), force=True,
+                behavioral=False, version="1.0.0", wait=0, stored=False, db=None)
+            assert pinned.status_code == 202
+            h.release.set()
+            await asyncio.sleep(0.05)
+            assert bb.await_count == 0  # a pin never starts a sandbox run
+    finally:
+        _exit(ps)
+
+
+async def test_forced_rescan_202_reruns_the_stale_block_under_the_caps(
+        fake_redis, captured_runs):
+    """End to end with the real _behavioral_block: the old failed block is re-run once,
+    and a second forced rescan inside the hour starts nothing (per-coordinate claim)."""
+    h = Harness(delay=1)
+    ps = [p for p in h.patches() if getattr(p, "attribute", "") != "_behavioral_block"]
+    _enter(ps)
+    try:
+        shaped = {"package_coordinate": {"surface": "npm", "name": "slowpkg"}}
+        key = router._behavioral_cache_key(
+            "npm", "slowpkg", None, router._behavioral_plan(shaped, "npm"))
+        failed = {"ran": True, "plan": "npm", "exit_code": 1}  # unstamped, observed nothing
+        fake_redis.store[key] = json.dumps(failed)
+        assert (await _package_202_call(force=True)).status_code == 202
+        h.release.set()
+        await asyncio.sleep(0.05)
+        await _settle()
+        assert len(captured_runs) == 1
+        assert f"{router._FORCED_RERUN_PREFIX}{key}" in fake_redis.store
+        assert json.loads(fake_redis.store[key])["runner_version"] == BEHAVIORAL_RUNNER_VERSION
+        # put the failure back and force again inside the hour: the claim holds
+        fake_redis.store[key] = json.dumps(failed)
+        fake_redis.store.pop(key + ":lock", None)
+        h.cache.clear()
+        h.release.clear()
+        assert (await _package_202_call(force=True)).status_code == 202
+        h.release.set()
+        await asyncio.sleep(0.05)
+        await _settle()
+        assert len(captured_runs) == 1
     finally:
         _exit(ps)
