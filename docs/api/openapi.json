@@ -24204,7 +24204,7 @@
     },
     "/api/v1/account/github-app/claim-repo": {
       "post": {
-        "description": "Claim ONE repo the owner reaches through a connected App installation. The\ninstall proves ownership, so we verify-claim it immediately (fast → shows in\n'Your repos' now) and scan it in the background (result populates shortly).",
+        "description": "Claim ONE repo the owner reaches through a connected App installation. The\ninstall proves ownership, so we verify-claim it immediately (fast → shows in\n'Your repos' now) and scan it in the background (result populates shortly).\n\nAlso My Tools' Retry for a private repo whose scan didn't finish: on a claim\nthat's already verified it proves access again and queues a fresh scan of just\nthat repo. Names match GitHub's without regard to case; the claim takes\nGitHub's spelling.",
         "operationId": "claim_repo_api_v1_account_github_app_claim_repo_post",
         "parameters": [
           {
