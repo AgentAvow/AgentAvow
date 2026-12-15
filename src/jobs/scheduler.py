@@ -1818,6 +1818,22 @@ async def _auto_list_loop(interval: int = AUTO_LIST_INTERVAL) -> None:
         await asyncio.sleep(interval)
 
 
+# Store feeds: daily, re-read every store's feed_url and sync it as the store's whole
+# catalog (src/stores.py). Off unless STORE_FEED_SYNC_ENABLED.
+STORE_FEED_INTERVAL = 24 * 60 * 60
+
+
+async def _store_feed_loop(interval: int = STORE_FEED_INTERVAL) -> None:
+    logger.info("Store feed loop started (interval=%ds)", interval)
+    while True:
+        try:
+            from src.stores import run_daily_feeds
+            await run_daily_feeds()
+        except Exception:
+            logger.exception("Store feed loop iteration failed")
+        await asyncio.sleep(interval)
+
+
 async def _app_rescan_loop(interval: int = APP_RESCAN_INTERVAL) -> None:
     logger.info("App re-scan loop started (interval=%ds)", interval)
     while True:
@@ -2429,6 +2445,13 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
         _auto_list_loop(),
         name="auto-list",
     )
+
+    # Store feeds (daily re-read of each store's feed_url). Off by default.
+    if getattr(_sched_settings, "store_feed_sync_enabled", False):
+        asyncio.create_task(
+            _store_feed_loop(),
+            name="store-feeds",
+        )
 
     # Catalog re-scan + growth (keep community_scans fresh + backfill the launch-corpus)
     if getattr(_sched_settings, "scheduler_catalog_rescan", True):

@@ -175,6 +175,35 @@ def resolve_and_validate(hostname: str, *, field_name: str = "url") -> list[str]
     return ips
 
 
+# DNS lookups for user-supplied hosts run in this dedicated, bounded pool, never in
+# the event loop's default executor: a hostile name whose DNS never answers holds a
+# thread for the whole resolver timeout, and enough of them would otherwise queue
+# every other lookup in the worker (new DB and Redis connections, outbound fetches).
+DNS_WORKERS = 4
+_dns_pool = None
+
+
+def _dns_executor():
+    global _dns_pool
+    if _dns_pool is None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        _dns_pool = ThreadPoolExecutor(max_workers=DNS_WORKERS,
+                                       thread_name_prefix="ssrf-dns")
+    return _dns_pool
+
+
+async def run_dns(fn, *args, **kwargs):
+    """Run a blocking DNS-resolving call (``resolve_and_validate``, ``validate_url``
+    and friends) in the guard's own pool and await it."""
+    import asyncio
+    import functools
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_dns_executor(),
+                                      functools.partial(fn, *args, **kwargs))
+
+
 def build_ssrf_safe_transport(**transport_kwargs):
     """An httpx AsyncHTTPTransport that closes the DNS-rebind TOCTOU: it resolves +
     validates the host ONCE and connects to that exact validated IP, preserving the
@@ -197,7 +226,10 @@ def build_ssrf_safe_transport(**transport_kwargs):
                 if "blocked" in str(exc):
                     raise
                 # not an IP literal → resolve, validate, and PIN to the safe IP.
-            ips = resolve_and_validate(host, field_name="url")
+            # In the guard's own small thread pool: getaddrinfo blocks, a slow resolver
+            # must not stall the event loop, and stalled lookups must not fill the
+            # loop's default pool (asyncpg, Redis and httpx resolve through it).
+            ips = await run_dns(resolve_and_validate, host, field_name="url")
             if not ips:
                 # Fail closed. Handing the request on would let httpx do its own,
                 # unvalidated lookup: a DNS server that fails the guard's lookups and
