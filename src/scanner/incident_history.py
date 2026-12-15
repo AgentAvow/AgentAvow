@@ -468,7 +468,7 @@ def summarize_incidents(vulns: list[dict], version: str | None = None,
                     key=lambda v: not str(v.get("id", "")).upper().startswith("MAL-")):
         aff = _version_affected(v, version, eco, name)
         current_affected = current_affected or aff
-        ids = {str(v.get("id", ""))} | {str(a) for a in (v.get("aliases") or [])}
+        ids = {str(v.get("id", ""))} | {str(a) for a in _aliases(v)}
         ids.discard("")
         dup = next((rec for known, rec in seen if known & ids), None)
         if dup is not None:
@@ -479,7 +479,7 @@ def summarize_incidents(vulns: list[dict], version: str | None = None,
             "id": v.get("id"),
             "summary": (v.get("summary") or "").strip()[:200],
             "published": v.get("published"),
-            "aliases": [a for a in (v.get("aliases") or []) if isinstance(a, str)][:5],
+            "aliases": [a for a in _aliases(v) if isinstance(a, str)][:5],
             "current_version_affected": aff,
         }
         seen.append((ids, rec))

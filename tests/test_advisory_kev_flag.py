@@ -86,6 +86,15 @@ def test_summarize_string_aliases_never_merge_unrelated_records():
     assert sorted(a["id"] for a in out) == ["GHSA-a", "GHSA-b"]
 
 
+def test_incidents_read_string_aliases_as_none():
+    # Two MAL records whose aliases are strings: never merged by shared characters,
+    # and no single-character alias is kept for display.
+    out = ih.summarize_incidents([{"id": "MAL-2026-1", "aliases": "GHSA-a"},
+                                  {"id": "MAL-2026-2", "aliases": "GHSA-b"}])
+    assert out["count"] == 2
+    assert all(i["aliases"] == [] for i in out["incidents"])
+
+
 @pytest.mark.asyncio
 async def test_incident_history_skips_kev_catalog_without_advisories(monkeypatch):
     calls = []
