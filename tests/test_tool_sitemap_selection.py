@@ -57,6 +57,16 @@ def _setup(monkeypatch):
 
 
 @pytest_asyncio.fixture
+async def db(db):
+    """The shared ``db`` session, starting from an empty ``community_scans``. Every test
+    here counts the rows a selection returns, so a row another module left committed in
+    this worker's database (seen in CI as a duplicate target and extra pages) would make
+    it flaky. The delete runs inside the test's transaction and is rolled back with it."""
+    await db.execute(text("DELETE FROM community_scans"))
+    yield db
+
+
+@pytest_asyncio.fixture
 async def client(db):
     async def override_get_db():
         yield db
