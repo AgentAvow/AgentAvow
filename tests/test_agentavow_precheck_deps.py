@@ -32,6 +32,8 @@ def hook(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "CACHE", tmp_path / "cache" / "scanned.json")
     sign_new_records(mod, monkeypatch)
     monkeypatch.setattr(mod, "_start_active", lambda: None)  # no daily active request
+    # The one-time install ID line is tested in test_agentavow_install_id.py.
+    monkeypatch.setattr(mod, "_with_install_id_notice", lambda out: out)
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(mod.DEPS_ENV, raising=False)

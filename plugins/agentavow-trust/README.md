@@ -414,7 +414,8 @@ app type (desktop, CLI, SDK or cloud), and nothing about your tools or code. To 
 both off, set `AGENTAVOW_ANON_ID=off` in the environment Claude Code runs in (for
 example `export AGENTAVOW_ANON_ID=off` in your shell profile): the ID file is not made,
 the header is not sent and the daily request is skipped. The checks work the same
-without it. The plugin's first-run notice says this too.
+without it. The first session start after you install the plugin shows one line saying
+this, once, whatever else it reports (not shown when the install ID is off).
 
 The gate never reads or sends any header from your MCP config unless you turn on
 `AGENTAVOW_GATE_SIGNIN=on` (see "The gate reads" below).

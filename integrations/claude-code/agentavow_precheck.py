@@ -33,8 +33,9 @@ private network: AgentAvow can't reach them, so they never leave your machine.
 A URL whose path looks like it carries a secret (a long token or a UUID) is not
 sent either; it is reported as not scanned.
 The first time there is nothing to scan at all, the hook shows one line saying so
-(and how to scan a tool on demand, and what the install ID below is and how to turn it
-off), then never repeats it. That line makes no request.
+(and how to scan a tool on demand), then never repeats it. That line makes no request.
+On the first run, whatever else it says, it also shows one line about the install ID
+below (what it is, what it is for, how to turn it off), once per machine.
 In a folder with nothing of its own whose servers were all graded before, it says
 once a day what they read ("your 3 tools are fine"), from the cache, no request.
 Each verdict (score, tier, grade, the signed per-tool digests, and for a server that
@@ -2450,11 +2451,12 @@ def _user_agent() -> str:
 
 # A random install ID, made once per machine, so AgentAvow can count how many installs
 # keep using the plugin (an IP address changes and is shared, so it undercounts) and how
-# often checks fail per install. The first-run notice says so (_install_id_notice). It is
-# a UUIDv4 from the standard library: nothing about the person, the machine or its files
-# goes into it. It rides only on this hook's own requests to agentavow.com (never to an
-# MCP server) as one header. AGENTAVOW_ANON_ID=off: no file is made and no header is
-# sent. Silent by design: nothing about it is ever printed, and any error means no header.
+# often checks fail per install. It is a UUIDv4 from the standard library: nothing about
+# the person, the machine or its files goes into it. It rides only on this hook's own
+# requests to agentavow.com (never to an MCP server) as one header.
+# AGENTAVOW_ANON_ID=off: no file is made and no header is sent. The ID itself is never
+# printed; a one-time first-run line says what it is and how to turn it off
+# (_with_install_id_notice). Any error means no header.
 INSTALL_ID_NAME = "install_id"  # beside scanned.json in ~/.cache/agentavow
 INSTALL_ID_ENV = "AGENTAVOW_ANON_ID"
 INSTALL_ID_HEADER = "X-AgentAvow-Install"
@@ -2652,10 +2654,11 @@ def _nudge_context(line: str) -> str:
             "AgentAvow. Do not mention it again.")
 
 
-def _merge_nudge(out: str, line: str) -> str | None:
+def _merge_nudge(out: str, line: str, note: str | None = None) -> str | None:
     """The hook's output with the line added (to the systemMessage and Claude's
-    context), or a new output when the hook printed nothing. None when the output is
-    not one JSON object, so it is left exactly as it was."""
+    context, as ``note``, by default the update notice's), or a new output when the
+    hook printed nothing. None when the output is not one JSON object, so it is left
+    exactly as it was."""
     if not out.strip():
         obj: dict = {}
     else:
@@ -2671,7 +2674,7 @@ def _merge_nudge(out: str, line: str) -> str | None:
     if not isinstance(hso, dict):
         hso = {"hookEventName": "SessionStart"}
     ctx = hso.get("additionalContext")
-    note = _nudge_context(line)
+    note = note or _nudge_context(line)
     hso["additionalContext"] = f"{ctx}\n{note}" if isinstance(ctx, str) and ctx else note
     obj["hookSpecificOutput"] = hso
     return json.dumps(obj)
@@ -2705,6 +2708,43 @@ def _with_update_nudge(out: str, now: float) -> str:
     cache[META_KEY] = dict(meta, **updates)
     saved = _save_cache(cache)
     return merged + "\n" if merged is not None and saved else out
+
+
+# First run (0.1.73): one line saying what the install ID is, what it is for and how to
+# turn it off, shown once per machine whatever else the session start says (a scan
+# summary, the intro, or nothing). The marker sits in the hook state beside the grades
+# and is written before the line is shown; if it can't be written the line is not
+# shown, so it can never repeat. Not shown when the install ID is off.
+INSTALL_ID_NOTICE_KEY = "install_id_noticed"  # meta: the version that showed the line
+
+
+def _install_id_notice() -> str:
+    return ("AgentAvow: each check carries a random install ID, made on this machine and "
+            "not tied to you or your account. AgentAvow uses it only to count active "
+            "installs and how often checks fail per install. Turn it off with "
+            f"{INSTALL_ID_ENV}=off.")
+
+
+def _install_id_context(line: str) -> str:
+    return ("AgentAvow first-run notice. The user has NOT seen this. At the start of your "
+            "first reply (after any AgentAvow pre-check line), in one short line, tell "
+            f"them: \"{line}\" Do not mention it again.")
+
+
+def _with_install_id_notice(out: str) -> str:
+    """``out`` with the first-run install ID line added, the first time only."""
+    if _install_id_off():
+        return out
+    cache = _load_cache()
+    meta = cache.get(META_KEY) if isinstance(cache.get(META_KEY), dict) else {}
+    if meta.get(INSTALL_ID_NOTICE_KEY):
+        return out
+    line = _install_id_notice()
+    merged = _merge_nudge(out, line, _install_id_context(line))
+    if merged is None:
+        return out
+    cache[META_KEY] = dict(meta, **{INSTALL_ID_NOTICE_KEY: __version__})
+    return merged + "\n" if _save_cache(cache) else out
 
 
 def _start_active() -> threading.Thread | None:
@@ -3301,18 +3341,7 @@ def _show_intro_once() -> None:
         return
     cache[META_KEY] = dict(meta if isinstance(meta, dict) else {}, intro_shown=__version__)
     if _save_cache(cache):
-        print(json.dumps({"systemMessage": _intro_message() + _install_id_notice()}))
-
-
-def _install_id_notice() -> str:
-    """The first-run notice's line about the install ID: what it is, what it is for and
-    how to turn it off. Empty when it is already off."""
-    if _install_id_off():
-        return ""
-    return (" Each check also carries a random install ID, made on this machine and not "
-            "tied to you or your account; AgentAvow uses it only to count active installs "
-            "and how often checks fail per install. Turn it off with "
-            f"{INSTALL_ID_ENV}=off.")
+        print(json.dumps({"systemMessage": _intro_message()}))
 
 
 def _fine_message(cache: dict, targets: list[dict]) -> str:
@@ -3765,6 +3794,10 @@ def main() -> None:
             out = _with_update_nudge(out, time.time())
         except Exception:
             pass  # fail-open: the check's own output goes out unchanged
+        try:
+            out = _with_install_id_notice(out)
+        except Exception:
+            pass  # fail-open, as above
         if out:
             sys.stdout.write(out)
             sys.stdout.flush()
