@@ -198,6 +198,9 @@ def test_output_with_a_graded_server_is_unchanged_and_names_no_id(pc, monkeypatc
     monkeypatch.setattr(baseline, "_targets", lambda: target)
     monkeypatch.setattr(baseline, "_dependency_targets", lambda: [])
     monkeypatch.setattr(baseline, "_start_active", lambda: None)
+    # The one-time install ID line is tested in test_agentavow_install_id.py.
+    for mod in (baseline, pc):
+        monkeypatch.setattr(mod, "_with_install_id_notice", lambda out: out)
     monkeypatch.setattr(baseline.urllib.request, "urlopen", lambda req, timeout=None: _Resp(SCAN))
     baseline.main()
     expected = capsys.readouterr()

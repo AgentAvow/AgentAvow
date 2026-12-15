@@ -29,6 +29,7 @@ import pathlib
 
 import pytest
 
+from tests._user_scope import own_settings
 from tests.test_agentavow_claude_pins import (
     ALLOW_KEY,
     FIXTURE,
@@ -127,7 +128,7 @@ def _shell(s: _Session, cmd: str) -> dict:
 
 # --- host detection and the payload ---------------------------------------------------
 
-def test_gemini_payloads_are_recognised_and_others_are_not(tmp_path):
+def test_gemini_payloads_are_recognised_and_others_are_not(tmp_path, monkeypatch):
     s = _gemini_session(tmp_path)
     with _env(s.home, s.env):
         pc = _load("gemini_pc", SCRIPTS / "agentavow_precheck.py")
@@ -146,6 +147,9 @@ def test_gemini_payloads_are_recognised_and_others_are_not(tmp_path):
     with _env(s.home):  # no GEMINI_SESSION_ID: the BeforeTool event alone is Gemini's
         assert pc.detect_host(_shell(s, "ls")) == "gemini"
         assert pc.detect_host(_start(s)) == "claude"
+    # A forced app counts only from the person's own settings.
+    own_settings(monkeypatch, tmp_path / "user", config={"AGENTAVOW_HOST": "gemini"},
+                 also_set=False)
     with _env(s.home, {"AGENTAVOW_HOST": "gemini"}):
         assert pc.detect_host({"hook_event_name": "SessionStart"}) == "gemini"
 

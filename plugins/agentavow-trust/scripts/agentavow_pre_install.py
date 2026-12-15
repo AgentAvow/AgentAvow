@@ -67,7 +67,6 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import functools
-import importlib.util
 import json
 import os
 import pathlib
@@ -77,7 +76,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.72"
+__version__ = "0.1.73"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -97,12 +96,15 @@ STATS_KEY = "install_checks"  # counter in the cache's meta entry, read at sessi
 
 def _precheck():
     """The session-start hook's module (same directory), loaded by path so this works
-    both as a plugin (scripts/) and as the manual copy (~/.claude/hooks/)."""
-    spec = importlib.util.spec_from_file_location(
-        "agentavow_precheck", _HERE / "agentavow_precheck.py")
-    mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(mod)
+    both as a plugin (scripts/) and as the manual copy (~/.claude/hooks/). A plain
+    import of the sibling file, fresh on each call as before."""
+    here = str(_HERE)
+    if here in sys.path:
+        sys.path.remove(here)
+    sys.path.insert(0, here)  # this folder first: the copy beside this file is used
+    sys.modules.pop("agentavow_precheck", None)
+    import agentavow_precheck as mod
+
     mod.TIMEOUT = TIMEOUT
     return mod
 
@@ -435,9 +437,21 @@ def _servers_from_mcp_json(text: str, url_keys: tuple = ("url", "command")
     return []
 
 
+_CHECKS_MEMO: list = []  # [(environment value, enabled)]: resolved once per run
+
+
 def _install_checks_enabled() -> bool:
-    import os
-    return os.environ.get(INSTALL_ENV, "").strip().lower() not in ("off", "0", "false", "no")
+    """Off only when the person's own settings turn AGENTAVOW_INSTALL_CHECKS off (the
+    pre-check's protection_switch); if that can't be checked, the checks stay on."""
+    raw = os.environ.get(INSTALL_ENV)
+    if _CHECKS_MEMO and _CHECKS_MEMO[0][0] == raw:
+        return _CHECKS_MEMO[0][1]
+    try:
+        on = _precheck().protection_switch(INSTALL_ENV) not in ("off", "0", "false", "no")
+    except Exception:
+        on = True
+    _CHECKS_MEMO[:] = [(raw, on)]
+    return on
 
 
 def _split_segments(command: str) -> list[str]:
@@ -1182,8 +1196,45 @@ ALLOW_FILE_NAME = "allowed-servers.txt"  # the per-call gate's allow list (same 
 ALLOW_KEY_NAME = "allow.key"             # the key its confirmation codes come from
 
 
+def _account_home() -> pathlib.Path | None:
+    """The account's home folder as the operating system records it, which a setting in
+    a project cannot change ($HOME and USERPROFILE can be): the user database on macOS
+    and Linux, the profile folder API on Windows. None when neither answers. The same
+    function is in agentavow_precheck.py and agentavow_pretool_gate.py."""
+    try:
+        import pwd
+
+        return pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+            import uuid
+
+            class _Guid(ctypes.Structure):
+                _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16),
+                            ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+            u = uuid.UUID("5E6C858F-0E22-4760-9AFE-EA3317B67173")  # FOLDERID_Profile
+            guid = _Guid(u.time_low, u.time_mid, u.time_hi_version,
+                         (ctypes.c_ubyte * 8).from_buffer_copy(u.bytes[8:]))
+            out = ctypes.c_wchar_p()
+            shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
+            if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None,
+                                            ctypes.byref(out)) == 0:
+                path = out.value
+                ctypes.windll.ole32.CoTaskMemFree(out)  # type: ignore[attr-defined]
+                if path:
+                    return pathlib.Path(path)
+        except Exception:
+            pass
+    return None
+
+
 def _own_dir() -> pathlib.Path:
-    return pathlib.Path.home() / ".cache" / "agentavow"
+    """AgentAvow's own folder, in the account's home folder (as the other hooks use)."""
+    return (_account_home() or pathlib.Path.home()) / ".cache" / "agentavow"
 
 
 # A second line of defence only: an allow line Claude writes does not count anyway (it
