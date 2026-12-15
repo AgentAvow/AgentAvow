@@ -10,11 +10,13 @@ MCP servers and agent tools. Version 2 reads candidates per tier and per surface
   MCP server, or a package named for MCP), ``skill`` (a GitHub repo holding agent skills,
   which is how Claude plugins with skills show up) or ``framework`` (an agent framework,
   by name: ``FRAMEWORK_WORDS``).
-* **Tier 2, repos with an MCP server inside (version 3):** a GitHub repo's scan reads it
-  as an MCP server when an MCP file or manifest sits anywhere in its tree, so React, VS
-  Code and Open WebUI count. Unless the repo's name (owner or repo) says MCP or skill,
-  or names an agent framework, the repo is listed after the tools that ARE MCP servers,
-  skills or frameworks: people search "is <server> safe", and those pages should lead.
+* **Tier 2, frameworks and repos with an MCP server inside (version 3):** people search
+  "is <server> safe", so the tools that ARE MCP servers or skills lead. Agent framework
+  packages (kind ``framework``: 25 LangChain-family packages filled tier-1 slots that
+  official MCP servers missed) come after them, and so do GitHub repos that only
+  contain an MCP server: a repo's scan reads it as one when an MCP file or manifest sits
+  anywhere in its tree, so React, VS Code and Open WebUI count. A repo whose name (owner
+  or repo) says MCP or skill stays in tier 1.
 * **Tier 3:** the other npm and PyPI packages.
 * **Tier 4:** the other GitHub repos, Docker images and Hugging Face.
 * **Tier 5:** crates, at most ``CRATES_PERCENT`` percent of the list.
@@ -89,7 +91,8 @@ AGENT_SURFACES: tuple[str, ...] = ("mcp", "openclaw")
 REPO_IS_TOOL_WORDS: tuple[str, ...] = MCP_NAME_WORDS + ("skill",)
 
 CRATES_TIER = 5
-TIER_NAMES = {0: "priority", 1: "agent tools", 2: "repos with an MCP server inside",
+TIER_NAMES = {0: "priority", 1: "MCP servers and skills",
+              2: "frameworks and repos with an MCP server inside",
               3: "npm and PyPI", 4: "repos and images", CRATES_TIER: "crates"}
 
 
@@ -130,11 +133,18 @@ def tool_kind(surface: str | None, name: str | None, *, is_mcp: bool = False,
 def repo_contains_mcp_only(surface: str | None, owner: str | None, name: str | None,
                            kind: str | None) -> bool:
     """A GitHub repo of kind ``mcp`` whose name doesn't say it is a tool: the scan found
-    an MCP server somewhere inside it (tier 2). The SQL twin is ``_contains_only_sql``."""
+    an MCP server somewhere inside it. The SQL twin is ``_contains_only_sql``."""
     if (surface or "").lower() != "github" or kind != "mcp":
         return False
     full = _norm(f"{owner or ''}/{name or ''}")
-    return not any(w in full for w in REPO_IS_TOOL_WORDS) and not is_framework_name(name)
+    return not any(w in full for w in REPO_IS_TOOL_WORDS)
+
+
+def tier_two(surface: str | None, owner: str | None, name: str | None,
+             kind: str | None) -> bool:
+    """An agent tool listed after the MCP servers and skills: a framework, or a repo that
+    only contains an MCP server. The SQL twin is ``_tier_two_sql``."""
+    return kind == "framework" or repo_contains_mcp_only(surface, owner, name, kind)
 
 
 def _d(v: Any) -> dict:
@@ -200,19 +210,39 @@ def _contains_only_sql(cs: Any) -> Any:
         ), false())
     full = func.replace(func.lower(func.concat(cs.owner, "/", cs.repo)), "_", "-")
     return and_(cs.surface == "github", is_mcp,
-                not_(or_(*[full.like(f"%{w}%") for w in REPO_IS_TOOL_WORDS])),
-                not_(func.coalesce(_framework_sql(cs), false())))
+                not_(or_(*[full.like(f"%{w}%") for w in REPO_IS_TOOL_WORDS])))
+
+
+def _framework_kind_sql(cs: Any) -> Any:
+    """SQL: the row's kind is ``framework``. Never NULL."""
+    col = getattr(cs, "tool_kind", None)
+    if col is not None:
+        return func.coalesce(col == "framework", false())
+    # Before t52: the framework rule, after the mcp and skill rules tool_kind applies first.
+    snap = cs.page_snapshot
+    return func.coalesce(and_(
+        cs.surface.in_(FRAMEWORK_SURFACES), _framework_sql(cs),
+        snap["is_mcp_server"].astext.is_distinct_from("true"),
+        not_(and_(cs.surface.in_(MCP_NAME_SURFACES), _name_has(cs, MCP_NAME_WORDS))),
+        not_(and_(cs.surface == "github", func.coalesce(
+            func.jsonb_typeof(snap["skill_repo"]) == "object", false()))),
+    ), false())
+
+
+def _tier_two_sql(cs: Any) -> Any:
+    """SQL twin of ``tier_two``. Never NULL, so ``NOT`` of it is exact."""
+    return or_(_framework_kind_sql(cs), _contains_only_sql(cs))
 
 
 def tiers(cs: Any) -> list[tuple[int, list[tuple[str, Any]]]]:
     """(tier, [(surface, condition), ...]) in listing order; the surfaces of a tier take
     turns in this order."""
     agent = agent_tool_sql(cs)
-    inside = _contains_only_sql(cs)
+    later = _tier_two_sql(cs)
     return [
-        (1, [(s, and_(cs.surface == s, agent, not_(inside)))
+        (1, [(s, and_(cs.surface == s, agent, not_(later)))
              for s in ("github", "npm", "pypi", "mcp", "openclaw", "docker")]),
-        (2, [("github", and_(agent, inside))]),
+        (2, [(s, and_(cs.surface == s, agent, later)) for s in ("github", "npm", "pypi")]),
         (3, [(s, and_(cs.surface == s, not_(agent))) for s in ("npm", "pypi")]),
         (4, [("github", and_(cs.surface == "github", not_(agent))),
              ("docker", and_(cs.surface == "docker", not_(agent))),
