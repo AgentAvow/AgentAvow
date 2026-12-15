@@ -1135,6 +1135,22 @@ async def _claim_forced_rerun(member: str) -> bool:
         return False
 
 
+async def _forced_rerun_from_scan_job(shaped: dict, out: dict) -> None:
+    """The stale-block re-run of a ``?force=true`` rescan, asked for by the background
+    scan job itself once the fresh static scan is cached.
+
+    A forced rescan that outlives the request's wait answers 202 ``checking``; the
+    response that would have asked for the re-run (``rerun_failed``) is never built, and
+    the next call is a cache hit with no ``force``. So the job asks instead, through
+    ``_behavioral_block`` with ``rerun_failed=True`` (same per-coordinate hourly claim and
+    global hourly cap). The block it returns goes in ``out["block"]`` so a request that
+    did wait for the scan serves it instead of asking a second time. Never raises."""
+    try:
+        out["block"] = await _behavioral_block(shaped, rerun_failed=True)
+    except Exception:  # noqa: BLE001 — a background task has nobody to raise to
+        logger.debug("forced sandbox re-run from the scan job failed", exc_info=True)
+
+
 BEHAVIORAL_RUNNING_REASON = "analysis running — reload in ~1 min"
 BEHAVIORAL_UNAVAILABLE_REASON = "sandbox unavailable, static analysis only"
 
@@ -2697,20 +2713,31 @@ async def scan_package_endpoint(
     cache_owner = surface
     cache_repo = _package_cache_repo(surface, canonical_package_name(surface, name), version)
 
+    def _shaped(data: dict) -> dict:
+        return {"package_coordinate": {"surface": surface, "name": name},
+                "package_version": data.get("package_version"),
+                "declared_scope": data.get("declared_scope") or {},
+                "artifact_scan": data.get("artifact_scan") or data.get("surface_detail") or {},
+                "env_reads": data.get("env_reads") or []}
+
+    # Filled by the scan job when it asked for the forced sandbox re-run itself.
+    job_rerun: dict = {}
+    rerun_in_job = (force and not behavioral and request is not None and not version
+                    and surface in ("npm", "pypi", "docker"))
+
     async def _signed_response(data: dict, *, cached: bool) -> PublicScanResponse:
         """Sandbox block first, so a signed observation can be folded into the score
         that gets signed; then sign and shape."""
         block = None
-        shaped = {"package_coordinate": {"surface": surface, "name": name},
-                  "package_version": data.get("package_version"),
-                  "declared_scope": data.get("declared_scope") or {},
-                  "artifact_scan": data.get("artifact_scan") or data.get("surface_detail") or {},
-                  "env_reads": data.get("env_reads") or []}
+        shaped = _shaped(data)
         if surface in ("npm", "pypi", "docker") and version:
             # A pin reads the cached block only, and only when it is stamped with this
             # exact release. A pin never starts a run: the sandbox observes the release the
             # unpinned scan resolves, so pinning old versions cannot churn its one slot.
             block = await _pinned_behavioral_block(shaped, str(version))
+        elif not cached and "block" in job_rerun:
+            # This request's scan job already asked for the forced re-run.
+            block = job_rerun["block"]
         elif surface in ("npm", "pypi", "docker"):
             # An explicit ?force=true that got a fresh scan also re-runs a sandbox
             # block that observed nothing (hourly per coordinate; _forced_rerun_due).
@@ -2769,6 +2796,10 @@ async def scan_package_endpoint(
             except Exception:
                 logger.debug("package capture failed for %s:%s", surface, name,
                              exc_info=True)
+        if rerun_in_job:
+            # ?force=true re-runs a sandbox block that observed nothing even when this
+            # scan outlives the request's wait (202): the job asks, not the response.
+            await _forced_rerun_from_scan_job(_shaped(data), job_rerun)
         return data
 
     data = await _fresh_scan(key=f"{cache_owner}/{cache_repo}", run=_run,
@@ -2849,14 +2880,20 @@ async def _skill_scan(
     full = f"skill:{cache_key}"
     if behavioral:
         force = True  # a deep scan is paired with a fresh static scan (same as repos)
+    # Filled by the scan job when it asked for the forced sandbox re-run itself.
+    job_rerun: dict = {}
+    rerun_in_job = force and not behavioral and request is not None
 
     async def _signed_response(data: dict, *, cached: bool) -> PublicScanResponse:
         """Sandbox block first (cached / background / forced), folded into the score
         that gets signed — the same shape as the repo and package endpoints. Every
         skill in a repo shares the repo's sandbox run (it clones the whole repo)."""
-        block = await _behavioral_block(
-            {**data, "repo_full_name": full_name, "surface_kind": "skill"},
-            force=behavioral, rerun_failed=force and not cached and request is not None)
+        if not cached and "block" in job_rerun:
+            block = job_rerun["block"]  # this request's scan job already asked
+        else:
+            block = await _behavioral_block(
+                {**data, "repo_full_name": full_name, "surface_kind": "skill"},
+                force=behavioral, rerun_failed=force and not cached and request is not None)
         scored = _apply_behavioral_score(data, block)
         jws = create_jws(canonicalize(_build_scan_payload(full, scored, behavioral=block)))
         resp = _package_response(full, scored, jws, cached=cached, behavioral=block)
@@ -2889,6 +2926,9 @@ async def _skill_scan(
                 except Exception:
                     logger.debug("per-skill cache failed for %s/%s", full_name, sub_path,
                                  exc_info=True)
+        if rerun_in_job:  # ?force=true re-runs a failed sandbox block even after a 202
+            await _forced_rerun_from_scan_job(
+                {**data, "repo_full_name": full_name, "surface_kind": "skill"}, job_rerun)
         return data
 
     data = await _fresh_scan(key=f"skill/{cache_key}", run=_run,
@@ -3587,6 +3627,10 @@ async def _public_scan_repo(
     # that starts a scan (cached 1h hits and joins never consume it). It protects the
     # shared GitHub budget from user traffic; internal callers (no request: the
     # watch/badge/wallet paths) have their own caps.
+    # Filled by the scan job when it asked for the forced sandbox re-run itself.
+    job_rerun: dict = {}
+    rerun_in_job = force and not behavioral and request is not None
+
     async def _run() -> dict:
         from src.github_auth import get_github_token
         from src.scanner.scan import scan_repo
@@ -3629,6 +3673,9 @@ async def _public_scan_repo(
                 asyncio.create_task(notify_scan_change(full_name, new_score, old_score))
             except Exception:
                 logger.debug("Failed to dispatch scan-change webhook for %s", full_name)
+        if rerun_in_job:  # ?force=true re-runs a failed sandbox block even after a 202
+            await _forced_rerun_from_scan_job({**data, "repo_full_name": full_name},
+                                              job_rerun)
         return data
 
     data = await _fresh_scan(key=f"github/{full_name}", run=_run,
@@ -3649,9 +3696,12 @@ async def _public_scan_repo(
     # plain ?force=true re-runs a cached block that observed nothing (_forced_rerun_due).
     # Internal callers (catalog re-score: no request) leave that to on_scan_change.
     # Computed BEFORE signing so a signed observation can be folded into the score.
-    block = await _behavioral_block(
-        {**data, "repo_full_name": full_name}, force=behavioral,
-        rerun_failed=force and request is not None)
+    if "block" in job_rerun:
+        block = job_rerun["block"]  # this request's scan job already asked for it
+    else:
+        block = await _behavioral_block(
+            {**data, "repo_full_name": full_name}, force=behavioral,
+            rerun_failed=force and request is not None)
     scored = _apply_behavioral_score(data, block)
 
     # Sign (JCS-canonical payload for cross-implementation verification)
