@@ -39,6 +39,7 @@ logged or put in a URL, and neither is the ``code``. A raw installation id on
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -85,6 +86,8 @@ _COOKIE_PATH = "/api/v1/account/github-app"
 # Bodies read from GitHub during a connect are capped; a larger one is a refusal.
 MAX_GH_BODY_BYTES = 1_000_000
 _TIMEOUT = 10.0
+# The most one background scan of a just-claimed (or retried) repo may take.
+BACKGROUND_SCAN_TIMEOUT_SECONDS = 300
 RECONNECT_DETAIL = (
     "Reconnect through GitHub: start from My Tools so GitHub can confirm you can "
     "access this installation."
@@ -364,8 +367,9 @@ async def _scan_installation_bg(installation_pk: uuid.UUID) -> None:
                 return
             await scan_installation(db, inst)
             await db.commit()
-    except Exception:
-        logger.debug("connect auto-scan failed for %s", installation_pk, exc_info=True)
+    except Exception as exc:
+        logger.warning("connect auto-scan failed for %s (%s)", installation_pk,
+                       type(exc).__name__)
 
 
 def _serialize(i: GitHubAppInstallation) -> dict:
@@ -718,8 +722,8 @@ async def _reverify_pending_claims(
     )).scalars().all()
     if not pending:
         return [], []
-    # lower-cased full name -> (private, installation id that reaches it)
-    reachable: dict[str, tuple[bool, str]] = {}
+    # lower-cased full name -> (GitHub's spelling, private, installation id that reaches it)
+    reachable: dict[str, tuple[str, bool, str]] = {}
     for inst in installations:
         try:
             repos = await _installation_repos(inst.installation_id)
@@ -727,24 +731,29 @@ async def _reverify_pending_claims(
             logger.warning("reconnect re-verify: repo list unavailable for an installation")
             continue
         for r in repos:
-            name = str((r or {}).get("full_name") or "").lower()
-            if name and name not in reachable:
-                reachable[name] = (bool(r.get("private", False)), inst.installation_id)
+            canonical = str((r or {}).get("full_name") or "")
+            name = canonical.lower()
+            if "/" in name and name not in reachable:
+                reachable[name] = (canonical, bool(r.get("private", False)),
+                                   inst.installation_id)
     # Plain values up front: a rolled-back savepoint must not leave us reading
     # expired ORM attributes on the next claim.
-    targets = [(c.owner, c.repo, c.full_name) for c in pending]
+    targets = [(c.owner, c.repo) for c in pending]
     done: list[str] = []
     private_done: list[tuple[str, str, str]] = []
-    for owner, repo, full_name in targets:
-        key = f"{owner}/{repo}".lower()
+    for claimed_owner, claimed_repo in targets:
+        key = f"{claimed_owner}/{claimed_repo}".lower()
         if key not in reachable:
             continue
-        is_private, inst_id = reachable[key]
+        # From here on the claim uses GitHub's spelling, which is the name its scan
+        # result is stored under and the one My Tools matches it by.
+        full_name, is_private, inst_id = reachable[key]
+        owner, repo = full_name.split("/", 1)
         try:
             # A savepoint per claim: one that fails rolls back alone and stays pending.
             async with db.begin_nested():
                 await _ensure_verified_claim(db, entity_id, owner, repo, full_name,
-                                             is_private=is_private)
+                                             is_private=is_private, from_github=True)
         except Exception:
             logger.warning("reconnect re-verify: a claim could not be verified; left pending",
                            exc_info=True)
@@ -761,6 +770,9 @@ async def _reverify_pending_claims(
             )).all()
         }
         to_scan = [t for t in private_done if (t[1].lower(), t[2].lower()) not in stored]
+    if done:
+        logger.info("reconnect re-verify: %d claim(s) verified, %d private scan(s) queued: %s",
+                    len(done), len(to_scan), ", ".join(f"{o}/{r}" for _, o, r in to_scan))
     return done, to_scan
 
 
@@ -779,11 +791,16 @@ async def claim_repo(
 ):
     """Claim ONE repo the owner reaches through a connected App installation. The
     install proves ownership, so we verify-claim it immediately (fast → shows in
-    'Your repos' now) and scan it in the background (result populates shortly)."""
+    'Your repos' now) and scan it in the background (result populates shortly).
+
+    Also My Tools' Retry for a private repo whose scan didn't finish: on a claim
+    that's already verified it proves access again and queues a fresh scan of just
+    that repo. Names match GitHub's without regard to case; the claim takes
+    GitHub's spelling."""
     from src.jobs.app_scan import _ensure_verified_claim
 
     owner, repo = body.owner.strip(), body.repo.strip()
-    full_name = f"{owner}/{repo}"
+    wanted = f"{owner}/{repo}".lower()
 
     # Find a live installation of the caller that can actually reach this repo.
     rows = (await db.execute(
@@ -799,7 +816,8 @@ async def claim_repo(
             repos = await _installation_repos(i.installation_id)
         except Exception:
             repos = []
-        hit = next((r for r in repos if (r or {}).get("full_name") == full_name), None)
+        hit = next((r for r in repos
+                    if str((r or {}).get("full_name") or "").lower() == wanted), None)
         if hit is not None:
             match = i
             is_private = bool(hit.get("private", False))
@@ -807,7 +825,10 @@ async def claim_repo(
     if match is None:
         raise HTTPException(status_code=404, detail="No connected installation can reach that repo")
 
-    await _ensure_verified_claim(db, entity.id, owner, repo, full_name, is_private=is_private)
+    full_name = str(hit["full_name"])
+    owner, repo = full_name.split("/", 1)
+    await _ensure_verified_claim(db, entity.id, owner, repo, full_name, is_private=is_private,
+                                 from_github=True)
     # Commit NOW so the repo_claims row lock releases immediately. Otherwise the
     # request transaction stays open (idle-in-transaction) for the whole slow
     # background scan, blocking every other claim write (they pile up on the lock).
@@ -818,16 +839,32 @@ async def claim_repo(
 
 
 async def _scan_one_repo_bg(installation_id: str, entity_id, owner: str, repo: str) -> None:
-    """Best-effort background scan of a single just-claimed repo (own session)."""
+    """Best-effort background scan of a single just-claimed repo (own session).
+    Logs its start and finish, and any failure at WARNING (names only, never a
+    token), so a scan that never lands shows up in the logs."""
+    full_name = f"{owner}/{repo}"
+    logger.info("scan_one_repo: starting background scan of %s", full_name)
     try:
         from src.database import async_session
         from src.jobs.app_scan import scan_one_repo
 
-        async with async_session() as db:
-            await scan_one_repo(db, installation_id, entity_id, owner, repo)
-            await db.commit()
-    except Exception:
-        logger.debug("claim scan failed for %s/%s", owner, repo, exc_info=True)
+        async def _run() -> None:
+            async with async_session() as db:
+                await scan_one_repo(db, installation_id, entity_id, owner, repo)
+                await db.commit()
+
+        # A hard cap on the whole scan: one that stalls is cut off and logged, and
+        # My Tools shows Retry once SCAN_STUCK_AFTER passes with no result.
+        await asyncio.wait_for(_run(), timeout=BACKGROUND_SCAN_TIMEOUT_SECONDS)
+    except TimeoutError:
+        logger.warning("scan_one_repo: background scan of %s timed out after %ds",
+                       full_name, BACKGROUND_SCAN_TIMEOUT_SECONDS)
+        return
+    except Exception as exc:
+        logger.warning("scan_one_repo: background scan of %s failed (%s)",
+                       full_name, type(exc).__name__)
+        return
+    logger.info("scan_one_repo: background scan of %s finished", full_name)
 
 
 @router.get("/status")

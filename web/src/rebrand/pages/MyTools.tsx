@@ -49,7 +49,12 @@ interface Claim extends RowArt {
   id: string; surface?: string; owner: string; repo: string; full_name: string; status: string; topic: string
   proof?: ClaimProof; proof_method?: string | null
   private?: boolean; scanned?: boolean; published?: boolean; grade?: string | null; score?: number | null
+  /** Verified private repos only: 'failed' once no result came 10 minutes after verifying (or a retry). */
+  scan_state?: 'scanned' | 'scanning' | 'failed' | null
 }
+
+/** A verified private repo whose App scan never produced a result: offer Retry, not "scanning…". */
+const scanFailed = (c: Claim) => c.status === 'verified' && !!c.private && !c.scanned && c.scan_state === 'failed'
 /** An installation GitHub confirmed you control, offered on the connect checklist. */
 interface ConnectOption { installation_id: string; account_login: string | null; account_type: string | null; connected: boolean; checked: boolean }
 interface Installation { id: string; installation_id: string; account_login: string | null; revoked: boolean; repos?: { full_name: string; private: boolean }[] }
@@ -90,7 +95,8 @@ function useClaims(enabled: boolean) {
     // no manual refresh needed.
     refetchInterval: (query) => {
       const cs = (query.state.data as { claims: Claim[] } | undefined)?.claims ?? []
-      return cs.some((c) => c.status === 'verified' && !c.scanned) ? 5000 : false
+      // A scan reported as failed waits for Retry rather than being polled.
+      return cs.some((c) => c.status === 'verified' && !c.scanned && !scanFailed(c)) ? 5000 : false
     },
   })
 }
@@ -214,6 +220,9 @@ function AppRepoPicker({ repos, claimByName }: { repos: { full_name: string; pri
                 // A pending claim (e.g. reset by the App reconnect): the install proves
                 // ownership, so claim-repo verifies it in one step.
                 <button onClick={() => claim.mutate(r.full_name)} disabled={busy} className="shrink-0 text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">{busy ? 'Verifying…' : 'Verify'}</button>
+              ) : scanFailed(c) ? (
+                // claim-repo on a verified claim proves access again and rescans just this repo.
+                <span className="shrink-0 inline-flex items-center gap-2 text-[12px] text-warning">scan didn&apos;t finish · <button type="button" onClick={() => claim.mutate(r.full_name)} disabled={busy} className="text-primary-light hover:text-primary font-semibold disabled:opacity-60">{busy ? 'Retrying…' : 'Retry'}</button></span>
               ) : c.private && !c.scanned ? (
                 <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-wide px-2 py-0.5 rounded bg-primary/15 text-primary-light">scanning…</span>
               ) : (
@@ -554,13 +563,20 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
     mutationFn: async () => (await api.post(unpublishUrl)).data,
     onSuccess: refetchAll,
   })
+  // Retry a private repo's scan that didn't finish: claim-repo on a verified claim
+  // proves access through the App again and rescans just this repo.
+  const retryScan = useMutation({
+    mutationFn: async () => (await api.post('/account/github-app/claim-repo', { owner: c.owner, repo: c.repo })).data,
+    onSuccess: refetchAll,
+  })
 
   const verified = c.status === 'verified' || celebrating
   // Who can list to Browse: GitHub private (after its App scan) + every non-GitHub
   // surface (publish scans on demand). GitHub PUBLIC repos are auto-listed on claim.
   const canPublish = verified && !c.published && (surface === 'github' ? (!!c.private && !!c.scanned) : true)
   const canUnlist = verified && !!c.published && (surface !== 'github' || !!c.private)
-  const scanning = verified && !!c.private && !c.scanned
+  const stuck = !celebrating && scanFailed(c)
+  const scanning = verified && !!c.private && !c.scanned && !stuck
 
   // One small line under the name: the answer (once checked), ownership, listing.
   const bits: React.ReactNode[] = []
@@ -576,6 +592,7 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
   if (!verified) {
     actions.push(<button key="v" type="button" onClick={() => setShowVerify((v) => !v)} aria-expanded={showVerify} className={rowAct}>Verify {showVerify ? '▾' : '▸'}</button>)
   } else {
+    if (stuck) actions.push(<button key="retry" type="button" onClick={() => retryScan.mutate()} disabled={retryScan.isPending} className={rowAct}>{retryScan.isPending ? 'Retrying…' : 'Retry'}</button>)
     if (canPublish) actions.push(<button key="pub" type="button" onClick={() => publish.mutate()} disabled={publish.isPending} className={rowAct}>{publish.isPending ? 'Publishing…' : 'Publish to search'}</button>)
     if (canUnlist) actions.push(<button key="unpub" type="button" onClick={() => unpublish.mutate()} disabled={unpublish.isPending} className={rowAct}>{unpublish.isPending ? 'Unlisting…' : 'Unlist'}</button>)
     // Repo claims gate Report on a completed catalog scan; surface claims scan the
@@ -587,8 +604,10 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
 
   const status = scanning
     ? <span className="font-mono text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-primary/15 text-primary-light">scanning…</span>
-    : undefined
-  const failed = publish.error ?? unpublish.error ?? remove.error
+    : stuck
+      ? <span className="font-mono text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-warning/15 text-warning">scan didn&apos;t finish</span>
+      : undefined
+  const failed = publish.error ?? unpublish.error ?? remove.error ?? retryScan.error
 
   return (
     <div className={`relative overflow-hidden transition-shadow duration-500 ${ring ? 'ring-2 ring-inset ring-primary-light' : ''}`}>

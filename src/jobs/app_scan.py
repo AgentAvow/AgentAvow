@@ -85,6 +85,7 @@ async def scan_installation(db, installation) -> dict:
         summary["error"] = "repo_list_failed"
         return summary
 
+    from sqlalchemy import func as safunc
     from sqlalchemy import select
 
     from src.models import RepoClaim
@@ -95,15 +96,16 @@ async def scan_installation(db, installation) -> dict:
             continue
         owner, repo = full_name.split("/", 1)
         # Only RE-scan repos the owner has EXPLICITLY claimed — never auto-claim a
-        # whole installation. Claiming is a per-repo action (POST /claim-repo).
+        # whole installation. Claiming is a per-repo action (POST /claim-repo). A
+        # claim typed in another case is still that repo's claim.
         claimed = (await db.execute(
-            select(RepoClaim).where(
+            select(RepoClaim.id).where(
                 RepoClaim.entity_id == entity_id,
-                RepoClaim.owner == owner,
-                RepoClaim.repo == repo,
+                safunc.lower(RepoClaim.owner) == owner.lower(),
+                safunc.lower(RepoClaim.repo) == repo.lower(),
                 RepoClaim.status == "verified",
-            )
-        )).scalar_one_or_none()
+            ).limit(1)
+        )).first()
         if claimed is None:
             continue
         try:
@@ -148,8 +150,11 @@ async def _scan_and_store(db, entity_id, owner: str, repo: str, full_name: str, 
     from src.models import PrivateScanResult
     from src.scanner.scan import scan_repo
 
-    # Scan with the installation token (private-repo capable).
-    result = await scan_repo(full_name, token=token)
+    # Scan with the installation token (private-repo capable). The token is the
+    # owner's own App grant and the result is stored owner-scoped (never public), so
+    # a repo GitHub marks private is scanned here: without allow_private the scanner
+    # reads it as not found (#699), and no private App scan ever stored a result.
+    result = await scan_repo(full_name, token=token, allow_private=True)
     if getattr(result, "error", None):
         raise RuntimeError(result.error)
 
@@ -158,15 +163,18 @@ async def _scan_and_store(db, entity_id, owner: str, repo: str, full_name: str, 
     grade = _grade_from_score(new_score) if new_score is not None else None
 
     # --- Upsert the owner-scoped PrivateScanResult ---------------------------
-    existing = (
+    # GitHub names are case-insensitive: a result stored under another spelling is
+    # the same repo's (prefer an exact match if both somehow exist).
+    stored = (
         await db.execute(
             select(PrivateScanResult).where(
                 PrivateScanResult.entity_id == entity_id,
-                PrivateScanResult.owner == owner,
-                PrivateScanResult.repo == repo,
+                safunc.lower(PrivateScanResult.owner) == owner.lower(),
+                safunc.lower(PrivateScanResult.repo) == repo.lower(),
             )
         )
-    ).scalar_one_or_none()
+    ).scalars().all()
+    existing = min(stored, key=lambda p: (p.owner, p.repo) != (owner, repo), default=None)
 
     prev_score = existing.trust_score if existing is not None else None
     old_json = existing.result_json if existing is not None else None
@@ -212,7 +220,8 @@ async def _scan_and_store(db, entity_id, owner: str, repo: str, full_name: str, 
 
 
 async def _ensure_verified_claim(
-    db, entity_id, owner: str, repo: str, full_name: str, is_private: bool | None = None
+    db, entity_id, owner: str, repo: str, full_name: str, is_private: bool | None = None,
+    *, from_github: bool = False,
 ) -> None:
     """Ensure a verified RepoClaim exists for (entity, owner, repo). Idempotent —
     if one already exists it's just marked verified; otherwise a verified claim is
@@ -220,7 +229,13 @@ async def _ensure_verified_claim(
 
     ``is_private`` (when provided) is recorded authoritatively — it drives the
     publish-to-search affordance. Passed by the App claim path (which knows the
-    repo's visibility); left None by re-scans so an existing flag is never lost."""
+    repo's visibility); left None by re-scans so an existing flag is never lost.
+
+    ``from_github`` says the names were just read from an installation's repo list
+    (GitHub's own spelling) and that list proved access right now: an existing claim
+    takes GitHub's case for owner/repo/full_name (so its scan result, stored under
+    that name, lines up with it) and its ``verified_at`` restarts, which is when My
+    Tools starts waiting for the scan."""
     from sqlalchemy import func as safunc
     from sqlalchemy import select
 
@@ -258,6 +273,19 @@ async def _ensure_verified_claim(
             claim.verified_at = safunc.now()
             claim.proof_method = "app"
             changed = newly_verified = True
+        elif from_github:
+            claim.verified_at = safunc.now()
+            changed = True
+        if (
+            from_github
+            and (claim.owner, claim.repo) != (owner, repo)
+            # Another row already holds GitHub's exact spelling: leave this one be
+            # rather than collide on the unique key.
+            and not any(c is not claim and c.surface == claim.surface
+                        and (c.owner, c.repo) == (owner, repo) for c in candidates)
+        ):
+            claim.owner, claim.repo, claim.full_name = owner, repo, full_name
+            changed = True
         if is_private is not None and bool(claim.is_private) != bool(is_private):
             claim.is_private = bool(is_private)
             changed = True

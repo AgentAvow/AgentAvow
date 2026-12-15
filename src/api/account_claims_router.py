@@ -11,6 +11,7 @@ import logging
 import re
 import secrets
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -442,12 +443,35 @@ class VerifyRequest(BaseModel):
     token: str | None = Field(None, max_length=255)
 
 
-def _serialize(c: RepoClaim, meta: dict | None = None) -> dict:
+# A verified private repo with no stored result this long after it was verified (or
+# last retried) is reported as a scan that didn't finish, so My Tools offers Retry
+# instead of "scanning…" forever.
+SCAN_STUCK_AFTER = timedelta(minutes=10)
+
+
+def _scan_state(c: RepoClaim, scanned: bool, now: datetime) -> str | None:
+    """``scanned`` / ``scanning`` / ``failed`` for a verified private claim (whose
+    result only the owner's App scan can produce); None for any other claim."""
+    if c.status != "verified" or not c.is_private:
+        return None
+    if scanned:
+        return "scanned"
+    verified_at = c.verified_at
+    if verified_at is not None and verified_at.tzinfo is None:
+        verified_at = verified_at.replace(tzinfo=timezone.utc)
+    if verified_at is not None and now - verified_at < SCAN_STUCK_AFTER:
+        return "scanning"
+    return "failed"
+
+
+def _serialize(c: RepoClaim, meta: dict | None = None,
+               now: datetime | None = None) -> dict:
     # `private` is AUTHORITATIVE on the claim (set at claim time): public
     # topic-proof claims are False; GitHub-App claims of private repos are True.
-    # `meta` maps full_name -> {scanned, published, grade, score} so the unified
-    # "Your tools" list can show a grade + state without a per-row fetch.
-    m = (meta or {}).get(c.full_name) or {}
+    # `meta` maps the LOWER-CASED full_name -> {scanned, published, grade, score} so
+    # the unified "Your tools" list can show a grade + state without a per-row fetch
+    # (GitHub names are case-insensitive; a claim and its result may differ in case).
+    m = (meta or {}).get((c.full_name or "").lower()) or {}
     surface = getattr(c, "surface", "github") or "github"
     code = c.verify_code
     verify_token = f"agentavow-verify-{code}"
@@ -474,6 +498,8 @@ def _serialize(c: RepoClaim, meta: dict | None = None) -> dict:
         "verified_at": c.verified_at.isoformat() if c.verified_at else None,
         "private": bool(c.is_private),
         "scanned": bool(m.get("scanned", False)),
+        "scan_state": _scan_state(c, bool(m.get("scanned", False)),
+                                  now or datetime.now(timezone.utc)),
         "published": bool(m.get("published", False)),
         "grade": m.get("grade"),
         "score": m.get("score"),
@@ -519,13 +545,15 @@ async def list_claims(
     private_summary: dict[str, dict] = {}
     # A stored private result shows only beside a VERIFIED claim: a claim set back
     # to pending (e.g. an App connection that has to reconnect) hides it until the
-    # owner proves access again.
-    verified_names = {c.full_name for c in claims if c.status == "verified"}
+    # owner proves access again. Names match without case (GitHub's are
+    # case-insensitive, and a claim typed by hand may differ from the stored name).
+    verified_names = {c.full_name.lower() for c in claims if c.status == "verified"}
     for fn, pub, grade, score, crit, high in priv_rows:
-        if fn not in verified_names:
+        key = (fn or "").lower()
+        if key not in verified_names or key in meta:
             continue
-        meta[fn] = {"scanned": True, "published": bool(pub), "grade": grade, "score": score}
-        private_summary[fn] = summary_from_score(score, crit, high)
+        meta[key] = {"scanned": True, "published": bool(pub), "grade": grade, "score": score}
+        private_summary[key] = summary_from_score(score, crit, high)
 
     pub_names = [c.full_name for c in claims if not c.is_private]
     if pub_names:
@@ -534,9 +562,9 @@ async def list_claims(
             .where(CommunityScan.full_name.in_(pub_names))
         )).all()
         for fn, score in cs_rows:
-            if fn in meta:
+            if fn.lower() in meta:
                 continue
-            meta[fn] = {
+            meta[fn.lower()] = {
                 "scanned": True,
                 "published": True,  # public repos are inherently listed
                 "grade": _grade_from_score(score) if score is not None else None,
@@ -548,10 +576,11 @@ async def list_claims(
     keys = {c.id: coord_key(c.surface, c.owner, c.repo) for c in claims}
     summaries = await tool_summaries(db, [keys[c.id] for c in claims if not c.is_private])
     out = []
+    now = datetime.now(timezone.utc)
     for c in claims:
-        row = _serialize(c, meta)
+        row = _serialize(c, meta, now)
         if c.is_private:
-            row.update(private_summary.get(c.full_name) or empty_summary())
+            row.update(private_summary.get(c.full_name.lower()) or empty_summary())
         else:
             row.update(summaries.get(keys[c.id]) or empty_summary())
         out.append(row)

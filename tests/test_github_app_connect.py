@@ -698,12 +698,15 @@ async def test_connect_reverifies_pending_claims_on_reachable_repos(client, db, 
     monkeypatch.setattr(gh, "_scan_one_repo_bg", scan)
     r = await _connect(client, me)
     assert r.status_code == 201, r.text
-    assert r.json()["reverified"] == ["Acme/Secret-Sauce"]
+    # The claim takes GitHub's spelling, which is the name its scan is stored under.
+    assert r.json()["reverified"] == ["acme/secret-sauce"]
     repos.assert_awaited_once_with(INSTALL_ID)
     # The private repo has no stored result yet, so it's scanned now.
-    scan.assert_awaited_once_with(INSTALL_ID, me.id, "Acme", "Secret-Sauce")
+    scan.assert_awaited_once_with(INSTALL_ID, me.id, "acme", "secret-sauce")
     for c in (reachable, unreachable, theirs, topic):
         await db.refresh(c)
+    assert (reachable.owner, reachable.repo, reachable.full_name) == (
+        "acme", "secret-sauce", "acme/secret-sauce")
     assert reachable.status == "verified" and reachable.proof_method == "app"
     assert reachable.is_private is True and reachable.verified_at is not None
     assert unreachable.status == "pending"
@@ -803,8 +806,8 @@ async def test_one_failing_claim_does_not_fail_the_connect(client, db, env, monk
     good = await _claim(db, me, "acme/good")
     real = app_scan._ensure_verified_claim
 
-    async def flaky(db_, entity_id, owner, repo, full_name, is_private=None):
-        await real(db_, entity_id, owner, repo, full_name, is_private=is_private)
+    async def flaky(db_, entity_id, owner, repo, full_name, is_private=None, **kw):
+        await real(db_, entity_id, owner, repo, full_name, is_private=is_private, **kw)
         if repo == "bad":
             raise RuntimeError("boom")  # after the write: the savepoint must undo it
 
@@ -900,6 +903,145 @@ async def test_claim_repo_upgrades_an_existing_pending_claim(client, db, env, mo
     await db.refresh(pending)
     assert pending.status == "verified" and pending.proof_method == "app"
     assert pending.is_private is True
+    assert pending.full_name == "acme/secret-sauce"  # GitHub's spelling
+
+
+# --- private repos whose scan never lands (12-14) ----------------------------------
+
+
+async def _private_result(db, who: Entity, full_name: str, score: int = 80):
+    from src.models import PrivateScanResult
+
+    owner, repo = full_name.split("/")
+    db.add(PrivateScanResult(entity_id=who.id, owner=owner, repo=repo,
+                             full_name=full_name, trust_score=score))
+    await db.flush()
+
+
+async def _listed(client, who: Entity) -> dict[str, dict]:
+    r = await client.get("/api/v1/account/claims", headers=_auth(who))
+    assert r.status_code == 200, r.text
+    return {c["full_name"]: c for c in r.json()["claims"]}
+
+
+async def _verified_private(db, who: Entity, full_name: str, minutes_ago: float = 0):
+    c = await _claim(db, who, full_name, status="verified", proof_method="app")
+    c.is_private = True
+    await db.execute(text(
+        "UPDATE repo_claims SET is_private = true, "
+        "verified_at = now() - make_interval(secs => :s) WHERE id = :i"),
+        {"s": minutes_ago * 60, "i": c.id})
+    await db.flush()
+    await db.refresh(c)
+    return c
+
+
+@pytest.mark.asyncio
+async def test_claims_list_matches_a_result_stored_in_another_case(client, db, env):
+    me = await _person(db)
+    # The claim was typed by hand in lower case; the App scan stored GitHub's spelling.
+    await _verified_private(db, me, "kenneives/news-digest", minutes_ago=60)
+    await _private_result(db, me, "KenneIves/news-digest", score=77)
+    row = (await _listed(client, me))["kenneives/news-digest"]
+    assert row["scanned"] is True and row["score"] == 77
+    assert row["scan_state"] == "scanned"
+
+
+@pytest.mark.asyncio
+async def test_a_private_repo_with_no_result_reads_scanning_then_failed(client, db, env):
+    me = await _person(db)
+    await _verified_private(db, me, "acme/fresh", minutes_ago=2)
+    await _verified_private(db, me, "acme/stuck", minutes_ago=11)
+    await _claim(db, me, "acme/public-tool", status="verified", proof_method="topic")
+    await _claim(db, me, "acme/pending-one")
+    rows = await _listed(client, me)
+    assert rows["acme/fresh"]["scan_state"] == "scanning"
+    assert rows["acme/stuck"]["scan_state"] == "failed"
+    assert rows["acme/stuck"]["scanned"] is False
+    # Additive: only verified private claims carry a state.
+    assert rows["acme/public-tool"]["scan_state"] is None
+    assert rows["acme/pending-one"]["scan_state"] is None
+
+
+@pytest.mark.asyncio
+async def test_retry_rescans_a_stuck_repo_and_restarts_the_clock(client, db, env,
+                                                                 monkeypatch):
+    me = await _person(db)
+    assert (await _connect(client, me)).status_code == 201
+    await _verified_private(db, me, "kenneives/news-digest", minutes_ago=30)
+    assert (await _listed(client, me))["kenneives/news-digest"]["scan_state"] == "failed"
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(
+        return_value=[{"full_name": "KenneIves/news-digest", "private": True}]))
+    scan = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", scan)
+    # My Tools' Retry sends the claim's own (lower-case) names.
+    r = await client.post(f"{BASE}/claim-repo", headers=_auth(me),
+                          json={"owner": "kenneives", "repo": "news-digest"})
+    assert r.status_code == 201, r.text
+    assert r.json()["full_name"] == "KenneIves/news-digest"
+    scan.assert_awaited_once_with(INSTALL_ID, me.id, "KenneIves", "news-digest")
+    rows = await _listed(client, me)
+    assert list(rows) == ["KenneIves/news-digest"]  # renamed, not duplicated
+    assert rows["KenneIves/news-digest"]["scan_state"] == "scanning"
+
+
+@pytest.mark.asyncio
+async def test_reconnect_queues_a_scan_for_a_case_different_private_claim(client, db, env,
+                                                                          monkeypatch):
+    me = await _person(db)
+    await _claim(db, me, "kenneives/news-digest")  # pending, typed in lower case
+    await _claim(db, me, "kenneives/old-one")
+    await _private_result(db, me, "KenneIves/old-one")  # already scanned, other case
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(return_value=[
+        {"full_name": "KenneIves/news-digest", "private": True},
+        {"full_name": "KenneIves/old-one", "private": True},
+    ]))
+    scan = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", scan)
+    r = await _connect(client, me)
+    assert r.status_code == 201, r.text
+    assert sorted(r.json()["reverified"]) == ["KenneIves/news-digest", "KenneIves/old-one"]
+    scan.assert_awaited_once_with(INSTALL_ID, me.id, "KenneIves", "news-digest")
+    rows = await _listed(client, me)
+    assert rows["KenneIves/news-digest"]["scan_state"] == "scanning"
+    assert rows["KenneIves/old-one"]["scanned"] is True
+
+
+@pytest.mark.asyncio
+async def test_background_scan_logs_start_finish_and_failure(monkeypatch, caplog):
+    import src.jobs.app_scan as app_scan
+
+    caplog.set_level(logging.INFO, logger=gh.logger.name)
+    monkeypatch.setattr(app_scan, "scan_one_repo", AsyncMock(return_value=0))
+    await gh._scan_one_repo_bg(INSTALL_ID, uuid.uuid4(), "acme", "ok-repo")
+    assert "starting background scan of acme/ok-repo" in caplog.text
+    assert "background scan of acme/ok-repo finished" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(app_scan, "scan_one_repo",
+                        AsyncMock(side_effect=RuntimeError("ghs_" + "x" * 36)))
+    await gh._scan_one_repo_bg(INSTALL_ID, uuid.uuid4(), "acme", "bad-repo")
+    failures = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(failures) == 1
+    assert "acme/bad-repo failed (RuntimeError)" in failures[0].getMessage()
+    assert "ghs_" not in caplog.text  # the exception text (could hold a token) isn't logged
+
+
+@pytest.mark.asyncio
+async def test_a_background_scan_that_stalls_is_cut_off_and_logged(monkeypatch, caplog):
+    import asyncio
+
+    import src.jobs.app_scan as app_scan
+
+    async def hang(*_a, **_k):
+        await asyncio.sleep(60)
+
+    caplog.set_level(logging.INFO, logger=gh.logger.name)
+    monkeypatch.setattr(gh, "BACKGROUND_SCAN_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(app_scan, "scan_one_repo", hang)
+    await gh._scan_one_repo_bg(INSTALL_ID, uuid.uuid4(), "acme", "slow-repo")
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == ["scan_one_repo: background scan of acme/slow-repo timed out after 0s"]
 
 
 @pytest.mark.asyncio
