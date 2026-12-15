@@ -35,6 +35,16 @@
 # `started_with_stdio_flag` / `started_with_stdio_env`. These retries spend the SAME
 # budget: each gets `--timeout <what is left of the exerciser's --timeout>` (the exerciser
 # takes the last occurrence of a flag), and they are skipped below 20 s left.
+#
+# HTTP-mode servers that need a key. Some servers only demand a credential in stdio mode
+# (figma-developer-mcp: the bare command listens on :3333 with no key; `--stdio` exits
+# with "Either FIGMA_API_KEY or FIGMA_OAUTH_TOKEN is required"). When a stdio retry fails
+# with an error that names a credential, the launcher stops trying stdio variants, runs
+# the credential retries above on THAT variant (stdio flag / env kept: `<candidate>
+# --stdio` with the names exported, then `<candidate> --stdio --flag <canary>`), each with
+# what is left of the same budget (skipped below 20 s), and on total failure reports the
+# stdio variant's error (the real reason: it needs a key) instead of the bare timeout.
+#   bare (1) → --stdio (2) → --stdio + env names (3) → --stdio --flag (4): within the cap.
 # Hard cap: 4 exerciser launches per run, whatever the mix of candidates and retries.
 #
 # Decision (documented): candidate iteration + credential retries live HERE, not in the
@@ -157,8 +167,27 @@ remaining_budget() {
   echo $((EX_TIMEOUT - ($(date +%s) - START_TS)))
 }
 
+# names_credential ERR → exit 0 when a launch error names a credential (key, token, …).
+names_credential() {
+  printf '%s' "$1" | grep -qiE 'api[ _-]?key|token|secret|credential|password|access[-_ ]token|env(ironment)? variable' \
+    || printf '%s' "$1" | grep -qE '(^|[^A-Za-z])PAT([^A-Za-z]|$)'
+}
+
+# cred_budget → sets TFLAG for the next credential retry. On the bare candidate it is
+# empty (the exerciser's own --timeout, as before). With a stdio variant kept, the retry
+# spends what is left of the SAME budget and is skipped below STDIO_MIN_BUDGET (exit 1).
+cred_budget() {
+  TFLAG=""
+  [ -n "$STDIO_KEPT" ] || return 0
+  LEFT="$(remaining_budget)"
+  [ -n "$LEFT" ] || return 0
+  [ "$LEFT" -ge "$STDIO_MIN_BUDGET" ] || return 1
+  TFLAG="--timeout $LEFT"
+}
+
 N=0
 FIRST=""
+STDIO_KEPT=""
 
 while IFS= read -r CAND; do
   [ -n "$CAND" ] || continue
@@ -175,6 +204,13 @@ while IFS= read -r CAND; do
 
   if [ "$N" -eq 1 ]; then
     ERR="$(transcript_field "$OUT" error)"
+    # What the credential retries wrap around the candidate: nothing for the bare
+    # command, or the stdio flag / env of a stdio retry that got past the HTTP listener
+    # and then stopped on a missing key (see "HTTP-mode servers that need a key").
+    CRED_ERR="$ERR"
+    PRE=""
+    POST=""
+    STDIO_KEPT=""
     # ── HTTP-mode servers: the bare candidate again, asked for stdio ──────────
     if printf '%s' "$ERR" | grep -qE '^initialize_timeout' \
        || printf '%s' "$ERR" | grep -qiE 'listening|streamable|http server|localhost:[0-9]|port [0-9]'; then
@@ -190,27 +226,41 @@ while IFS= read -r CAND; do
         fi
         N=$((N + 1))
         OUT="$WORK/.exercise.$N"
-        # shellcheck disable=SC2086 — TFLAG / STDIO_FLAG / CAND are split on purpose
         if [ "$HOW" = flag ]; then
-          "$@" $TFLAG -- $CAND $STDIO_FLAG > "$OUT" 2>/dev/null || true
+          H_PRE=""; H_POST="$STDIO_FLAG"
         else
-          "$@" $TFLAG -- env MCP_TRANSPORT=stdio TRANSPORT=stdio $CAND > "$OUT" 2>/dev/null || true
+          H_PRE="env MCP_TRANSPORT=stdio TRANSPORT=stdio"; H_POST=""
         fi
+        # shellcheck disable=SC2086 — TFLAG / H_PRE / CAND / H_POST are split on purpose
+        "$@" $TFLAG -- $H_PRE $CAND $H_POST > "$OUT" 2>/dev/null || true
         if ok_transcript "$OUT"; then
           cat "$OUT"
           exit 0
         fi
+        # The stdio variant got past the listener and stopped on a missing credential
+        # (figma-developer-mcp: "Either FIGMA_API_KEY or FIGMA_OAUTH_TOKEN is required"
+        # only in stdio mode). That is the real reason: report it if nothing starts, and
+        # run the credential retries on THIS variant (no second stdio variant first).
+        S_ERR="$(transcript_field "$OUT" error)"
+        if names_credential "$S_ERR"; then
+          CRED_ERR="$S_ERR"
+          PRE="$H_PRE"
+          POST="$H_POST"
+          STDIO_KEPT=1
+          FIRST="$OUT"
+          break
+        fi
       done
     fi
-    # ── credential retries on the bare candidate ──────────────────────────────
-    if printf '%s' "$ERR" | grep -qiE 'api[ _-]?key|token|secret|credential|password|access[-_ ]token|env(ironment)? variable' \
-       || printf '%s' "$ERR" | grep -qE '(^|[^A-Za-z])PAT([^A-Za-z]|$)'; then
-      NAMES="$(printf '%s' "$ERR" | grep -oE '[A-Z][A-Z0-9_]{3,}' \
+    # ── credential retries (bare candidate, or the stdio variant kept) ────────
+    if names_credential "$CRED_ERR"; then
+      NAMES="$(printf '%s' "$CRED_ERR" | grep -oE '[A-Z][A-Z0-9_]{3,}' \
         | grep -E 'KEY|TOKEN|SECRET|AUTH|CREDENTIAL|PASSWORD|PASSWD|(^|_)(API|PAT|ACCESS)(_|$)' \
         | grep -vxE 'PATH|HOME|USER|SHELL|PWD|TERM|LANG|NODE_OPTIONS|NODE_PATH|PYTHONPATH' \
         | grep -vE '_(REGION|ENDPOINT|URL|URI|HOST|HOSTNAME|PORT|BASE|DOMAIN|PATH|DIR|FILE|MODEL|VERSION|ENV|LEVEL|MODE|NAME|ID|TIMEOUT|PROFILE|BUCKET|ZONE)$' \
         | sort -u | head -8 | tr '\n' ',' | sed 's/,$//')"
-      if [ -n "$NAMES" ] && [ "$N" -lt "$MAX_LAUNCHES" ]; then
+      FLAGS="$(printf '%s' "$CRED_ERR" | grep -oE -- '--[a-z][a-z-]*(token|key)' | sort -u | head -2)"
+      if [ -n "$NAMES" ] && [ "$N" -lt "$MAX_LAUNCHES" ] && cred_budget; then
         OLDIFS="$IFS"; IFS=','
         for name in $NAMES; do export "$name=$CANARY"; done
         IFS="$OLDIFS"
@@ -218,20 +268,20 @@ while IFS= read -r CAND; do
         [ -n "$EXISTING_ENV" ] && MERGED="$EXISTING_ENV,$NAMES"
         N=$((N + 1))
         OUT="$WORK/.exercise.$N"
-        # shellcheck disable=SC2086
-        "$@" --canary-env "$MERGED" -- $CAND > "$OUT" 2>/dev/null || true
+        # shellcheck disable=SC2086 — TFLAG / PRE / CAND / POST are split on purpose
+        "$@" $TFLAG --canary-env "$MERGED" -- $PRE $CAND $POST > "$OUT" 2>/dev/null || true
         if ok_transcript "$OUT"; then
           cat "$OUT"
           exit 0
         fi
       fi
-      FLAGS="$(printf '%s' "$ERR" | grep -oE -- '--[a-z][a-z-]*(token|key)' | sort -u | head -2)"
       for flag in $FLAGS; do
         [ "$N" -lt "$MAX_LAUNCHES" ] || break
+        cred_budget || break
         N=$((N + 1))
         OUT="$WORK/.exercise.$N"
         # shellcheck disable=SC2086
-        "$@" -- $CAND "$flag" "$CANARY" > "$OUT" 2>/dev/null || true
+        "$@" $TFLAG -- $PRE $CAND $POST "$flag" "$CANARY" > "$OUT" 2>/dev/null || true
         if ok_transcript "$OUT"; then
           cat "$OUT"
           exit 0
