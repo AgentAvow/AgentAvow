@@ -1,0 +1,22 @@
+# Coverage floor for the unit step (`make test-unit`, CI "Backend unit (no services)").
+# Issue #413. Line + branch coverage of src/, measured over the tests that need no
+# Postgres or Redis (-m "not integration").
+#
+# Rules (AGENTS.md, "Coverage floor"):
+# - The floor only rises. When coverage goes up, raise fail_under to the new level
+#   (rounded down to one decimal); never lower it.
+# - Code that should not count is excluded here by a pattern, with its reason on the
+#   line above. Never lower the floor to make room.
+[run]
+source = src
+branch = True
+
+[report]
+# Measured 2026-12-15 on main (0164a3e8+): 63.97% (92,324 statements, 32,100 branches).
+fail_under = 63.9
+precision = 2
+exclude_lines =
+    # The standard opt-out marker, for lines a test cannot reach by design.
+    pragma: no cover
+    # Imports only type checkers read; never executed at runtime.
+    if TYPE_CHECKING:
