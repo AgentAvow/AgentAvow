@@ -177,7 +177,8 @@ function AddToolForm({ onClaimed }: { onClaimed: (c: Claim) => void }) {
 }
 
 /** The full roster of repos the connected GitHub App can scan — claim any to
- * track it. Each row reflects live state (Claim → scanning… → claimed ✓) so the
+ * track it. Each row reflects live state (Claim or Verify → scanning… → claimed ✓,
+ * where claimed ✓ means a verified claim) so the
  * App list mirrors the same transitions as "Your tools" below. */
 function AppRepoPicker({ repos, claimByName }: { repos: { full_name: string; private: boolean }[]; claimByName: Map<string, Claim> }) {
   const qc = useQueryClient()
@@ -209,7 +210,11 @@ function AppRepoPicker({ repos, claimByName }: { repos: { full_name: string; pri
               <span className="font-mono text-[12.5px] break-all min-w-0">{r.full_name} {r.private && <span className="text-text-muted">· private</span>}</span>
               {!c ? (
                 <button onClick={() => claim.mutate(r.full_name)} disabled={busy} className="shrink-0 text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">{busy ? 'Claiming…' : 'Claim'}</button>
-              ) : c.status === 'verified' && c.private && !c.scanned ? (
+              ) : c.status !== 'verified' ? (
+                // A pending claim (e.g. reset by the App reconnect): the install proves
+                // ownership, so claim-repo verifies it in one step.
+                <button onClick={() => claim.mutate(r.full_name)} disabled={busy} className="shrink-0 text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">{busy ? 'Verifying…' : 'Verify'}</button>
+              ) : c.private && !c.scanned ? (
                 <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-wide px-2 py-0.5 rounded bg-primary/15 text-primary-light">scanning…</span>
               ) : (
                 <span className="shrink-0 inline-flex items-center gap-2 text-[12px] text-success">claimed ✓ <Link to={rp(`/rebrand/check/${c.owner}/${c.repo}`)} className="text-primary-light hover:text-primary font-semibold">Report →</Link></span>
@@ -249,7 +254,8 @@ function GitHubAppConnection() {
   })
   const connect = useMutation({
     mutationFn: async (ids: string[]) => (await api.post('/account/github-app/connect', { state: pickState, installation_ids: ids })).data,
-    onSuccess: () => qc.refetchQueries({ queryKey: APP_KEY }),
+    // Connecting re-verifies pending claims on reachable repos, so refresh both.
+    onSuccess: () => { qc.refetchQueries({ queryKey: APP_KEY }); qc.refetchQueries({ queryKey: CLAIMS_KEY }) },
   })
   const disconnect = useMutation({
     mutationFn: async (pk: string) => api.delete(`/account/github-app/${pk}`),

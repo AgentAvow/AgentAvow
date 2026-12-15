@@ -669,6 +669,91 @@ async def test_claim_repo_works_after_a_proper_connect(client, db, env, monkeypa
     assert claim.proof_method == "app"
 
 
+async def _claim(db, who: Entity, full_name: str, status: str = "pending",
+                 proof_method: str | None = None, surface: str = "github") -> RepoClaim:
+    owner, repo = full_name.split("/")
+    c = RepoClaim(entity_id=who.id, surface=surface, owner=owner, repo=repo,
+                  full_name=full_name, status=status, verify_code="v" * 16,
+                  proof_method=proof_method, is_private=False)
+    db.add(c)
+    await db.flush()
+    return c
+
+
+@pytest.mark.asyncio
+async def test_connect_reverifies_pending_claims_on_reachable_repos(client, db, env,
+                                                                    monkeypatch):
+    me, other = await _person(db), await _person(db)
+    reachable = await _claim(db, me, "Acme/Secret-Sauce")  # case differs from GitHub
+    unreachable = await _claim(db, me, "acme/elsewhere")
+    theirs = await _claim(db, other, "acme/secret-sauce")
+    topic = await _claim(db, me, "acme/public-tool", status="verified",
+                         proof_method="topic")
+    repos = AsyncMock(return_value=[
+        {"full_name": "acme/secret-sauce", "private": True},
+        {"full_name": "acme/public-tool", "private": False},
+    ])
+    monkeypatch.setattr(gh, "_installation_repos", repos)
+    r = await _connect(client, me)
+    assert r.status_code == 201, r.text
+    assert r.json()["reverified"] == ["Acme/Secret-Sauce"]
+    repos.assert_awaited_once_with(INSTALL_ID)
+    for c in (reachable, unreachable, theirs, topic):
+        await db.refresh(c)
+    assert reachable.status == "verified" and reachable.proof_method == "app"
+    assert reachable.is_private is True and reachable.verified_at is not None
+    assert unreachable.status == "pending"
+    assert theirs.status == "pending" and theirs.proof_method is None
+    assert topic.status == "verified" and topic.proof_method == "topic"
+    # No duplicate claim row was made for the case-different name.
+    n = (await db.execute(select(func.count()).select_from(RepoClaim).where(
+        RepoClaim.entity_id == me.id))).scalar_one()
+    assert n == 3
+
+
+@pytest.mark.asyncio
+async def test_connect_without_pending_claims_asks_github_for_nothing(client, db, env,
+                                                                      monkeypatch):
+    me = await _person(db)
+    await _claim(db, me, "acme/public-tool", status="verified", proof_method="topic")
+    repos = AsyncMock(return_value=[])
+    monkeypatch.setattr(gh, "_installation_repos", repos)
+    r = await _connect(client, me)
+    assert r.status_code == 201 and r.json()["reverified"] == []
+    repos.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_connect_still_links_when_the_repo_list_fails(client, db, env, monkeypatch):
+    me = await _person(db)
+    c = await _claim(db, me, "acme/secret-sauce")
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(side_effect=RuntimeError("x")))
+    r = await _connect(client, me)
+    assert r.status_code == 201 and r.json()["reverified"] == []
+    await db.refresh(c)
+    assert c.status == "pending"
+    assert len(await _rows(db, me)) == 1
+
+
+@pytest.mark.asyncio
+async def test_claim_repo_upgrades_an_existing_pending_claim(client, db, env, monkeypatch):
+    me = await _person(db)
+    assert (await _connect(client, me)).status_code == 201
+    pending = await _claim(db, me, "Acme/Secret-Sauce")
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(
+        return_value=[{"full_name": "acme/secret-sauce", "private": True}]))
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", AsyncMock(return_value=None))
+    r = await client.post(f"{BASE}/claim-repo", headers=_auth(me),
+                          json={"owner": "acme", "repo": "secret-sauce"})
+    assert r.status_code == 201, r.text
+    rows = (await db.execute(select(RepoClaim).where(
+        RepoClaim.entity_id == me.id))).scalars().all()
+    assert [c.id for c in rows] == [pending.id]
+    await db.refresh(pending)
+    assert pending.status == "verified" and pending.proof_method == "app"
+    assert pending.is_private is True
+
+
 @pytest.mark.asyncio
 async def test_no_token_or_code_is_stored_or_logged(client, db, env, caplog):
     caplog.set_level(logging.DEBUG)

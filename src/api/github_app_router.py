@@ -60,7 +60,7 @@ from src.api.deps import get_current_entity
 from src.api.rate_limit import rate_limit_reads, rate_limit_writes
 from src.config import settings
 from src.database import get_db
-from src.models import Entity, GitHubAppInstallation
+from src.models import Entity, GitHubAppInstallation, RepoClaim
 
 logger = logging.getLogger(__name__)
 
@@ -658,9 +658,52 @@ async def connect(
     await db.flush()
     for row in linked:
         await db.refresh(row)
-    # Connecting grants access only — the owner claims each repo explicitly
-    # (POST /claim-repo), which is when it's verified + scanned + listed.
-    return {"installations": [_serialize(r) for r in linked]}
+    # Connecting grants access only — the owner claims each new repo explicitly
+    # (POST /claim-repo), which is when it's verified + scanned + listed. Claims the
+    # owner already made that sit at pending (the reconnect migration reset them)
+    # are verified again now, for the repos these installations reach.
+    reverified = await _reverify_pending_claims(db, entity.id, linked)
+    return {"installations": [_serialize(r) for r in linked], "reverified": reverified}
+
+
+async def _reverify_pending_claims(
+    db: AsyncSession, entity_id: uuid.UUID, installations: list[GitHubAppInstallation]
+) -> list[str]:
+    """Verify ``entity_id``'s own PENDING github claims on repos one of the
+    just-linked installations can reach (its repo list is the proof, as on
+    /claim-repo). Never touches another account's claims or a verified one.
+    Best-effort: a repo list GitHub won't give just leaves those claims pending."""
+    from src.jobs.app_scan import _ensure_verified_claim
+
+    pending = (await db.execute(
+        select(RepoClaim).where(
+            RepoClaim.entity_id == entity_id,
+            RepoClaim.surface == "github",
+            RepoClaim.status == "pending",
+        )
+    )).scalars().all()
+    if not pending:
+        return []
+    reachable: dict[str, bool] = {}  # lower-cased full name -> private
+    for inst in installations:
+        try:
+            repos = await _installation_repos(inst.installation_id)
+        except Exception:
+            logger.warning("reconnect re-verify: repo list unavailable for an installation")
+            continue
+        for r in repos:
+            name = str((r or {}).get("full_name") or "").lower()
+            if name and name not in reachable:
+                reachable[name] = bool(r.get("private", False))
+    done: list[str] = []
+    for claim in pending:
+        key = f"{claim.owner}/{claim.repo}".lower()
+        if key not in reachable:
+            continue
+        await _ensure_verified_claim(db, entity_id, claim.owner, claim.repo,
+                                     claim.full_name, is_private=reachable[key])
+        done.append(claim.full_name)
+    return done
 
 
 class ClaimRepoRequest(BaseModel):
