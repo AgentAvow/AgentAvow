@@ -25,8 +25,6 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-import rfc8785
-
 # Capability taxonomy — classify a tool from its name + description.
 #
 # exec / fs_write / db_write drive the annotation-lie finding and the "mutate" leg of
@@ -695,6 +693,11 @@ def tool_definition_digest(tool: dict) -> str:
     ``.unhashable`` is left only for a body ``json.dumps`` itself refuses, which a
     parsed ``tools/list`` does not produce.
     """
+    # Imported here, outside the try: the slim scanner image (docker/scanner.Dockerfile)
+    # imports this module for its description readings but has no JCS library, and a
+    # caller that digests without one must fail loudly, not fall back.
+    import rfc8785
+
     body = {f: tool[f] for f in _TOOL_DIGEST_FIELDS if tool.get(f) is not None}
     try:
         canon = rfc8785.dumps(
