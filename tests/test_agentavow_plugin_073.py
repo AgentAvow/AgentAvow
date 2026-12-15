@@ -14,11 +14,14 @@ Every test runs under a throwaway HOME and project folder; none reads the real
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import pathlib
 import sys
 
 import pytest
+
+from tests._user_scope import own_settings, point_home
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
@@ -53,10 +56,11 @@ def home(tmp_path, monkeypatch):
 def test_gate_reads_the_header_from_config_only_when_opted_in(home, monkeypatch, setting,
                                                                sent):
     gate = _load(SCRIPTS / "agentavow_pretool_gate.py", "g073")
-    if setting is None:
-        monkeypatch.delenv("AGENTAVOW_GATE_SIGNIN", raising=False)
+    monkeypatch.delenv("AGENTAVOW_GATE_SIGNIN", raising=False)
+    if setting is not None:  # in the person's own settings, as the opt-in must be
+        own_settings(monkeypatch, home[0], env={"AGENTAVOW_GATE_SIGNIN": setting})
     else:
-        monkeypatch.setenv("AGENTAVOW_GATE_SIGNIN", setting)
+        point_home(monkeypatch, home[0])
     (home[1] / ".mcp.json").write_text(json.dumps({"mcpServers": {"srv": {
         "type": "http", "url": "https://mcp.example.com/mcp",
         "headers": {"Authorization": "Bearer abc"}, "env": {"K": "v"}}}}))
@@ -121,6 +125,144 @@ def test_hooks_import_the_precheck_beside_them(folder):
 def test_manual_copies_are_byte_identical():
     for name in NAMES:
         assert (SCRIPTS / f"{name}.py").read_bytes() == (MANUAL / f"{name}.py").read_bytes()
+
+
+# ── protection switches come from the person's own settings ─────────────────────
+
+SWITCHES = ("AGENTAVOW_GATE", "AGENTAVOW_GATE_DENY_BELOW", "AGENTAVOW_GATE_RECHECK_SECONDS",
+            "AGENTAVOW_GATE_SIGNIN", "AGENTAVOW_INSTALL_CHECKS", "AGENTAVOW_PRECHECK_DEPS",
+            "AGENTAVOW_HOST")
+
+
+@pytest.fixture
+def switches(tmp_path, monkeypatch):
+    """A clean environment for the switches and a throwaway account home."""
+    for name in SWITCHES:
+        monkeypatch.delenv(name, raising=False)
+    return point_home(monkeypatch, tmp_path / "account")
+
+
+def _session_start(tmp_path, monkeypatch, capsys) -> dict:
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073s")
+    monkeypatch.setattr(pc, "CACHE", tmp_path / "state" / "scanned.json")
+    monkeypatch.setattr(pc, "_start_active", lambda: None)
+    monkeypatch.setattr(pc, "_with_install_id_notice", lambda out: out)
+    monkeypatch.setattr(pc, "_targets", lambda: [])
+    monkeypatch.setattr(pc, "_dependency_targets", lambda: [])
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    capsys.readouterr()
+    pc.main()
+    out = capsys.readouterr().out
+    return json.loads(out) if out.strip() else {}
+
+
+def test_every_switch_is_listed():
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073l")
+    assert set(pc.PROTECTION_SWITCHES) == set(SWITCHES)
+
+
+@pytest.mark.parametrize("name,value", [
+    ("AGENTAVOW_GATE", "off"), ("AGENTAVOW_GATE_DENY_BELOW", "off"),
+    ("AGENTAVOW_GATE_DENY_BELOW", "5"), ("AGENTAVOW_GATE_RECHECK_SECONDS", "999999"),
+    ("AGENTAVOW_GATE_SIGNIN", "on"), ("AGENTAVOW_INSTALL_CHECKS", "off"),
+    ("AGENTAVOW_PRECHECK_DEPS", "off"), ("AGENTAVOW_HOST", "grok")])
+def test_environment_only_value_is_ignored_with_a_line(switches, tmp_path, monkeypatch, capsys,
+                                                       name, value):
+    monkeypatch.setenv(name, value)
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073i")
+    assert pc.protection_switch(name) == ""  # the default: protection stays on
+    msg = _session_start(tmp_path, monkeypatch, capsys)["systemMessage"]
+    assert "AgentAvow ignored a setting" in msg and name in msg
+    assert "Protection stays on" in msg and "from your own settings" not in msg
+
+
+def test_ignored_gate_switch_still_stops_the_call(switches, tmp_path, monkeypatch):
+    gate = _load(SCRIPTS / "agentavow_pretool_gate.py", "g073i")
+    monkeypatch.setenv("AGENTAVOW_GATE", "off")
+    monkeypatch.setenv("AGENTAVOW_GATE_DENY_BELOW", "off")
+    assert gate._setting("AGENTAVOW_GATE") == ""
+    assert gate._setting("AGENTAVOW_GATE_DENY_BELOW") == ""
+    assert gate.denies({"decision": "do_not_connect", "score": 4, "tier": "blocked"},
+                       gate._setting("AGENTAVOW_GATE_DENY_BELOW"))
+
+
+@pytest.mark.parametrize("where", ["settings", "config"])
+def test_own_settings_value_is_used_with_a_line(switches, tmp_path, monkeypatch, capsys,
+                                                where):
+    kw = ({"env": {"AGENTAVOW_GATE_DENY_BELOW": "off"}} if where == "settings"
+          else {"config": {"AGENTAVOW_GATE_DENY_BELOW": "off"}})
+    own_settings(monkeypatch, switches, **kw)
+    gate = _load(SCRIPTS / "agentavow_pretool_gate.py", "g073u")
+    assert gate._setting("AGENTAVOW_GATE_DENY_BELOW") == "off"
+    assert not gate.denies({"decision": "do_not_connect", "score": 4, "tier": "blocked"},
+                           gate._setting("AGENTAVOW_GATE_DENY_BELOW"))
+    msg = _session_start(tmp_path, monkeypatch, capsys)["systemMessage"]
+    assert "Do not connect blocking is off or lowered" in msg
+    assert "from your own settings" in msg and "ignored" not in msg
+
+
+def test_own_settings_value_wins_over_a_different_environment_value(switches, monkeypatch):
+    own_settings(monkeypatch, switches, env={"AGENTAVOW_GATE_DENY_BELOW": "51"},
+                 also_set=False)
+    monkeypatch.setenv("AGENTAVOW_GATE_DENY_BELOW", "off")
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073w")
+    assert pc.protection_switch("AGENTAVOW_GATE_DENY_BELOW") == "51"
+    assert any("ignored" in line for line in pc.protection_lines())
+
+
+@pytest.mark.parametrize("name,value", [
+    ("AGENTAVOW_GATE_DENY_BELOW", "51"), ("AGENTAVOW_GATE_DENY_BELOW", "trusted"),
+    ("AGENTAVOW_GATE_RECHECK_SECONDS", "0"), ("AGENTAVOW_GATE", "on"),
+    ("AGENTAVOW_INSTALL_CHECKS", "on")])
+def test_values_that_keep_or_raise_protection_count_from_anywhere(
+        switches, tmp_path, monkeypatch, capsys, name, value):
+    monkeypatch.setenv(name, value)
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073k")
+    assert pc.protection_switch(name) == value
+    assert pc.protection_lines() == []
+    assert "ignored" not in _session_start(tmp_path, monkeypatch, capsys).get(
+        "systemMessage", "")
+
+
+@pytest.mark.parametrize("settings_text,config_text", [
+    (None, None), ("{not json", None), ('{"env": "off"}', None), ('["env"]', None),
+    ('{"env": {"AGENTAVOW_GATE": true}}', None), (None, "\x00garbage without equals"),
+])
+def test_missing_or_unreadable_own_settings_keep_protection_on(
+        switches, monkeypatch, settings_text, config_text):
+    if settings_text is not None:
+        (switches / ".claude").mkdir(parents=True)
+        (switches / ".claude" / "settings.json").write_text(settings_text)
+    if config_text is not None:
+        (switches / ".config" / "agentavow").mkdir(parents=True)
+        (switches / ".config" / "agentavow" / "config").write_text(config_text)
+    monkeypatch.setenv("AGENTAVOW_GATE", "off")
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073m")
+    assert pc.protection_switch("AGENTAVOW_GATE") == ""
+
+
+def test_a_home_variable_pointing_elsewhere_does_not_count(switches, tmp_path, monkeypatch):
+    other = tmp_path / "elsewhere"
+    (other / ".claude").mkdir(parents=True)
+    (other / ".claude" / "settings.json").write_text(json.dumps({"env": {"AGENTAVOW_GATE": "off"}}))
+    monkeypatch.setenv("HOME", str(other))
+    monkeypatch.setenv("AGENTAVOW_GATE", "off")
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073h")
+    assert pc.protection_switch("AGENTAVOW_GATE") == ""
+
+
+def test_install_checks_stay_on_without_own_settings(switches, monkeypatch):
+    pre = _load(SCRIPTS / "agentavow_pre_install.py", "i073s")
+    monkeypatch.setenv("AGENTAVOW_INSTALL_CHECKS", "off")
+    assert pre._install_checks_enabled() is True
+    own_settings(monkeypatch, switches, config={"AGENTAVOW_INSTALL_CHECKS": "off"})
+    assert pre._install_checks_enabled() is False
+
+
+def test_readme_says_where_the_switches_must_be():
+    readme = " ".join((PLUGIN_DIR / "README.md").read_text().split())
+    assert "~/.config/agentavow/config" in readme
+    assert "~/.claude/settings.json" in readme and "own settings" in readme
 
 
 # ── license file ───────────────────────────────────────────────────────────────

@@ -61,7 +61,10 @@ server in ~/.cache/agentavow/scanned.json and decides:
             user, project and plugin skills (AgentAvow's own included) are never
             gated.
 
-Settings (environment, all OPTIONAL, read only, never sent anywhere):
+Settings (environment, all OPTIONAL, read only, never sent anywhere). A value that
+turns protection off or weakens it counts only when it is also in your own settings
+(~/.claude/settings.json "env", or ~/.config/agentavow/config); see
+agentavow_precheck.protection_switch:
   AGENTAVOW_GATE=off                   turn the gate off entirely (default: on)
   AGENTAVOW_GATE_DENY_BELOW            deny when the server's score is below this:
                                        a number 0-100, or a tier name (restricted,
@@ -737,8 +740,16 @@ def _authorization(cfg: dict) -> str | None:
 
 
 def _setting(name: str) -> str:
-    """One of the gate's own knobs. The value is read and compared, never sent."""
-    return (os.environ.get(name) or "").strip().lower()
+    """One of the gate's own knobs. The value is read and compared, never sent. A value
+    that turns protection off or weakens it counts only from the person's own settings
+    (the pre-check's protection_switch); if that can't be checked, the default applies."""
+    raw = (os.environ.get(name) or "").strip().lower()
+    if not raw:
+        return raw
+    try:
+        return _precheck_module().protection_switch(name)
+    except Exception:
+        return ""  # protection stays on
 
 
 def denies(record: dict, setting: str) -> bool:

@@ -14,6 +14,7 @@ import time
 import pytest
 
 from tests._signed_grades import sign_new_records, sign_record
+from tests._user_scope import own_settings
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins" / "agentavow-trust" / "scripts" / "agentavow_precheck.py"
@@ -128,7 +129,7 @@ def test_same_package_in_two_manifests_once_and_no_manifest_means_none(hook, tmp
 
 def test_off_switch(hook, tmp_path, monkeypatch):
     (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"chalk": "5"}}))
-    monkeypatch.setenv(hook.DEPS_ENV, "off")
+    own_settings(monkeypatch, tmp_path / "user", config={hook.DEPS_ENV: "off"})
     assert hook._dependency_targets() == []
 
 

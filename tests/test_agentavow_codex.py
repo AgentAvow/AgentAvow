@@ -20,6 +20,7 @@ import pathlib
 
 import pytest
 
+from tests._user_scope import own_settings
 from tests.test_agentavow_claude_pins import (
     ALLOW_KEY,
     SCRIPTS,
@@ -140,7 +141,7 @@ args = ["server.js"]
 
 # --- host detection -------------------------------------------------------------------
 
-def test_codex_payloads_are_recognised_and_claude_payloads_are_not(tmp_path):
+def test_codex_payloads_are_recognised_and_claude_payloads_are_not(tmp_path, monkeypatch):
     s = _codex_session(tmp_path)
     with _env(s.home):  # no PLUGIN_ROOT: the payload alone decides
         pc = _load("codex_pc", SCRIPTS / "agentavow_precheck.py")
@@ -157,6 +158,9 @@ def test_codex_payloads_are_recognised_and_claude_payloads_are_not(tmp_path):
         assert pc.detect_host({}) == "codex"
     with _env(s.home, {"PLUGIN_ROOT": str(s.home / ".claude" / "plugins" / "x")}):
         assert pc.detect_host({}) == "claude"
+    # A forced app counts only from the person's own settings.
+    own_settings(monkeypatch, tmp_path / "user", config={"AGENTAVOW_HOST": "claude"},
+                 also_set=False)
     with _env(s.home, {"AGENTAVOW_HOST": "claude"}):
         assert pc.detect_host(_bash(s, "ls")) == "claude"
     with _env(s.home, {"CODEX_HOME": str(tmp_path / "elsewhere")}):

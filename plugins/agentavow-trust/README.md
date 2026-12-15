@@ -253,7 +253,22 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
   joins strings that name AgentAvow stays quiet only when every file it opens is
   written out whole.
 
-Settings, all optional, read from the environment and never sent anywhere:
+Settings, all optional, read from the environment and never sent anywhere.
+
+Since 0.1.73, a setting that turns protection off or weakens it counts only when it is in
+your own settings: the `"env"` block of `~/.claude/settings.json`, or the file
+`~/.config/agentavow/config` (one `NAME=value` per line, `#` for comments; use this one
+for Codex, Grok Build or Gemini CLI). A project's settings, or a variable only exported
+in a shell, can't turn protection off: such a value is ignored and protection stays on.
+These are `AGENTAVOW_GATE=off`, `AGENTAVOW_GATE_DENY_BELOW` set to `off` or a number
+below 11, `AGENTAVOW_GATE_RECHECK_SECONDS` above 900, `AGENTAVOW_GATE_SIGNIN=on`,
+`AGENTAVOW_INSTALL_CHECKS=off`, `AGENTAVOW_PRECHECK_DEPS=off` and `AGENTAVOW_HOST`. A
+value that keeps or raises protection (a higher `AGENTAVOW_GATE_DENY_BELOW`, a shorter
+recheck) counts from anywhere. Each session start says in one line when such a setting is
+in use ("AgentAvow: Do not connect blocking is off or lowered (...), from your own
+settings.") or was ignored ("AgentAvow ignored a setting that would turn off or weaken
+protection ..."). `AGENTAVOW_ANON_ID=off` only turns the install ID off and counts from
+anywhere.
 
 - `AGENTAVOW_GATE_DENY_BELOW` (default: deny on "Do not connect" and the `blocked`
   tier). A number such as `51` also denies any server graded below it. A tier name

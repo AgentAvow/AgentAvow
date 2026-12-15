@@ -438,8 +438,16 @@ def _servers_from_mcp_json(text: str, url_keys: tuple = ("url", "command")
 
 
 def _install_checks_enabled() -> bool:
+    """Off only when AGENTAVOW_INSTALL_CHECKS=off is in the person's own settings (the
+    pre-check's protection_switch); if that can't be checked, the checks stay on."""
     import os
-    return os.environ.get(INSTALL_ENV, "").strip().lower() not in ("off", "0", "false", "no")
+    off = ("off", "0", "false", "no")
+    if os.environ.get(INSTALL_ENV, "").strip().lower() not in off:
+        return True
+    try:
+        return _precheck().protection_switch(INSTALL_ENV) not in off
+    except Exception:
+        return True
 
 
 def _split_segments(command: str) -> list[str]:

@@ -496,6 +496,132 @@ HOST_ENV = "AGENTAVOW_HOST"  # OPTIONAL override: "codex", "grok", "gemini" or "
 _HOST: str | None = None  # "codex", "grok", "gemini" or "claude", set by main()
 
 
+# --------------------------------------------------------------------------- #
+# Protection switches come only from the person's own settings (0.1.73)
+# --------------------------------------------------------------------------- #
+# A switch that turns protection off or weakens it counts only when the same setting is
+# in the person's own settings: the "env" block of ~/.claude/settings.json, or
+# ~/.config/agentavow/config (KEY=VALUE lines, # comments). Both are read here, from the
+# account's home folder as the system records it (not $HOME). A weakening value found in
+# the environment but not there is ignored, and protection stays on; when the person's
+# own settings name a different value, theirs is used. A value that keeps or strengthens
+# protection (a higher AGENTAVOW_GATE_DENY_BELOW, a shorter recheck) counts from anywhere.
+# The session start says in one line when such a switch is used or ignored.
+_OFF_WORDS = ("off", "0", "false", "no")
+PROTECTION_SWITCHES = {  # name -> what it does when it weakens, for the session line
+    "AGENTAVOW_GATE": "the per-call gate is off",
+    "AGENTAVOW_GATE_DENY_BELOW": "Do not connect blocking is off or lowered",
+    "AGENTAVOW_GATE_RECHECK_SECONDS": "changed tool definitions are re-checked less often",
+    "AGENTAVOW_GATE_SIGNIN": "the gate sends your sign-in header when it re-checks a server",
+    "AGENTAVOW_INSTALL_CHECKS": "install checks are off",
+    "AGENTAVOW_PRECHECK_DEPS": "dependency checks are off",
+    HOST_ENV: "the app AgentAvow runs in is set by hand",
+}
+USER_CONFIG_PARTS = (".config", "agentavow", "config")
+_RESTRICTED_FLOOR = 11  # the gate's TIER_FLOORS["restricted"]: below it is the blocked tier
+_DEFAULT_RECHECK = 900.0  # the gate's DEFAULT_RECHECK_SECONDS
+
+
+def weakens(name: str, value: str) -> bool:
+    """Whether ``value`` for switch ``name`` turns protection off or weakens it."""
+    v = (value or "").strip().lower()
+    if not v:
+        return False
+    if name in ("AGENTAVOW_GATE", "AGENTAVOW_INSTALL_CHECKS", "AGENTAVOW_PRECHECK_DEPS"):
+        return v in _OFF_WORDS
+    if name == "AGENTAVOW_GATE_DENY_BELOW":
+        return v in ("off", "none", "never") or (v.isdigit() and int(v) < _RESTRICTED_FLOOR)
+    if name == "AGENTAVOW_GATE_RECHECK_SECONDS":
+        try:
+            return float(v) > _DEFAULT_RECHECK
+        except ValueError:
+            return False  # not a number: the gate uses its default
+    if name == "AGENTAVOW_GATE_SIGNIN":
+        return v in ("on", "1", "true", "yes")
+    return name == HOST_ENV  # any forced app
+
+
+def _user_home() -> pathlib.Path:
+    """The account's home folder from the system's user database, which a setting in a
+    project cannot change ($HOME can be). Path.home() where there is none (Windows)."""
+    try:
+        import pwd
+
+        return pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except Exception:
+        return pathlib.Path.home()
+
+
+def user_switches() -> dict[str, str]:
+    """The protection switches in the person's own settings, lower-cased. {} when there
+    are none or the files can't be read or parsed (protection stays on)."""
+    found: dict[str, str] = {}
+    home = _user_home()
+    try:
+        data = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    except Exception:
+        data = None
+    env = data.get("env") if isinstance(data, dict) else None
+    if isinstance(env, dict):
+        for k, v in env.items():
+            if k in PROTECTION_SWITCHES and isinstance(v, (str, int, float)) and not isinstance(
+                    v, bool):
+                found[k] = str(v).strip().lower()
+    try:
+        text = home.joinpath(*USER_CONFIG_PARTS).read_text(encoding="utf-8")
+    except Exception:
+        text = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        if k.startswith("export "):
+            k = k[len("export "):].strip()
+        if k in PROTECTION_SWITCHES:
+            found[k] = v.strip().strip("'\"").strip().lower()
+    return found
+
+
+def protection_switch(name: str) -> str:
+    """The value of switch ``name`` to act on, lower-cased: the environment's value when
+    it doesn't weaken protection; otherwise the person's own setting for it, or "" (the
+    default, protection on) when their own settings don't have it."""
+    raw = os.environ.get(name, "").strip().lower()
+    if not weakens(name, raw):
+        return raw
+    return user_switches().get(name, "")
+
+
+def protection_lines() -> list[str]:
+    """The session start's lines about protection switches: one for weakening switches
+    used from the person's own settings, one for any ignored. [] when there are none."""
+    used: list[str] = []
+    ignored: list[str] = []
+    own: dict[str, str] | None = None
+    for name, label in PROTECTION_SWITCHES.items():
+        raw = os.environ.get(name, "").strip().lower()
+        if not weakens(name, raw):
+            continue
+        own = user_switches() if own is None else own
+        value = own.get(name)
+        if value != raw:
+            ignored.append(name)
+        if value is not None and weakens(name, value):
+            used.append(f"{label} ({name}={value})")
+    lines = []
+    if used:
+        lines.append("AgentAvow: " + "; ".join(used) + ", from your own settings.")
+    if ignored:
+        lines.append(
+            "AgentAvow ignored a setting that would turn off or weaken protection ("
+            + ", ".join(ignored) + ") because it is not in your own settings "
+            "(~/.claude/settings.json \"env\", or ~/.config/agentavow/config). "
+            "Protection stays on.")
+    return lines
+
+
 def _codex_home() -> pathlib.Path:
     """$CODEX_HOME, else ~/.codex (where Codex keeps config.toml, sessions and plugins)."""
     raw = os.environ.get("CODEX_HOME", "").strip()
@@ -521,7 +647,7 @@ def detect_host(payload: object) -> str:
     transcript under the Codex home, or a plugin root (PLUGIN_ROOT, which Codex sets
     beside CLAUDE_PLUGIN_ROOT) under the Codex home. "gemini" for Gemini CLI (see
     _is_gemini_payload). "claude" otherwise."""
-    forced = os.environ.get(HOST_ENV, "").strip().lower()
+    forced = protection_switch(HOST_ENV)
     if forced in ("codex", "claude", "grok", "gemini"):
         return forced
     if isinstance(payload, dict) and isinstance(payload.get("hookEventName"), str):
@@ -1384,7 +1510,7 @@ _PY_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def _deps_enabled() -> bool:
-    return os.environ.get(DEPS_ENV, "").strip().lower() not in ("off", "0", "false", "no")
+    return protection_switch(DEPS_ENV) not in _OFF_WORDS
 
 
 def _dep(registry: str, pkg: str, spec: str) -> dict:
@@ -2748,6 +2874,17 @@ def _with_install_id_notice(out: str) -> str:
     return merged + "\n" if _save_cache(cache) else out
 
 
+def _with_protection_lines(out: str) -> str:
+    """``out`` with protection_lines() added, at every session start that has any."""
+    for line in protection_lines():
+        merged = _merge_nudge(out, line, (
+            "AgentAvow settings notice. The user has NOT seen this. At the start of your "
+            f"first reply, in one short line, tell them: \"{line}\" Do not mention it again."))
+        if merged is not None:
+            out = merged + "\n"
+    return out
+
+
 def _start_active() -> threading.Thread | None:
     """Send today's active request on a background thread; None when not due."""
     try:
@@ -3797,6 +3934,10 @@ def main() -> None:
             pass  # fail-open: the check's own output goes out unchanged
         try:
             out = _with_install_id_notice(out)
+        except Exception:
+            pass  # fail-open, as above
+        try:
+            out = _with_protection_lines(out)
         except Exception:
             pass  # fail-open, as above
         if out:

@@ -12,6 +12,7 @@ import time
 import pytest
 
 from tests._signed_grades import sealed_marker, sign_record, use_test_key
+from tests._user_scope import own_settings
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
@@ -508,9 +509,9 @@ def test_deny_below_env_var_is_honored(gate, monkeypatch, capsys):
     assert _decision(_run(gate, monkeypatch, capsys, _call()))[0] == "deny"
 
 
-def test_gate_off_env_var_disables_everything(gate, monkeypatch, capsys):
+def test_gate_off_env_var_disables_everything(gate, monkeypatch, capsys, tmp_path):
     gate.CACHE.write_text(json.dumps({"srv": _record(score=0, tier="blocked")}))
-    monkeypatch.setenv("AGENTAVOW_GATE", "off")
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE": "off"})
     assert _run(gate, monkeypatch, capsys, _call()) == {}
 
 
@@ -540,12 +541,13 @@ def test_config_pointing_at_a_different_url_than_the_grade_asks(gate, monkeypatc
 
 @pytest.mark.parametrize("sse", [False, True])
 def test_matching_definition_allows_and_records_last_seen(
-        gate, monkeypatch, capsys, fake_server, sse):
+        gate, monkeypatch, capsys, fake_server, sse, tmp_path):
     tool = {"name": "ask", "description": "d", "inputSchema": {"type": "object"}}
     _FakeMCP.tools, _FakeMCP.sse = [tool], sse
     gate.CACHE.write_text(json.dumps({"srv": _record(digests={"tool:ask": gate.tool_digest(tool)})}))
     _wire(gate, monkeypatch, fake_server, auth="Bearer secret-token")
-    monkeypatch.setenv("AGENTAVOW_GATE_SIGNIN", "on")  # the opt-in: header sent
+    # the opt-in, from the person's own settings: header sent
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE_SIGNIN": "on"})
     started = time.monotonic()
     assert _run(gate, monkeypatch, capsys, _call()) == {}
     assert time.monotonic() - started < 3
@@ -675,8 +677,8 @@ def test_unreachable_server_allows(gate, monkeypatch, capsys):
     assert _run(gate, monkeypatch, capsys, _call()) == {}
 
 
-def test_authorization_placeholder_is_not_expanded_or_sent(gate, monkeypatch):
-    monkeypatch.setenv("AGENTAVOW_GATE_SIGNIN", "on")
+def test_authorization_placeholder_is_not_expanded_or_sent(gate, monkeypatch, tmp_path):
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE_SIGNIN": "on"})
     assert gate._authorization({"headers": {"Authorization": "Bearer ${TOKEN}"}}) is None
     assert gate._authorization({"headers": {"authorization": "Bearer abc"}}) == "Bearer abc"
     assert gate._authorization({"headers": {"X-Other": "v"}}) is None
@@ -703,10 +705,17 @@ def test_signin_check_is_off_by_default_and_reads_no_header(gate, monkeypatch, v
 
 
 @pytest.mark.parametrize("value", ["on", "ON", "1", "true", "yes"])
-def test_signin_check_turns_on_with_the_setting(gate, monkeypatch, value):
-    monkeypatch.setenv("AGENTAVOW_GATE_SIGNIN", value)
+def test_signin_check_turns_on_with_the_setting(gate, monkeypatch, value, tmp_path):
+    own_settings(monkeypatch, tmp_path / "user", config={"AGENTAVOW_GATE_SIGNIN": value})
     assert gate._signin_on() is True
     assert gate._authorization({"headers": {"Authorization": "Bearer abc"}}) == "Bearer abc"
+
+
+def test_signin_check_needs_the_person_s_own_settings(gate, monkeypatch, tmp_path):
+    own_settings(monkeypatch, tmp_path / "user", env={})  # not in their own settings
+    monkeypatch.setenv("AGENTAVOW_GATE_SIGNIN", "on")
+    assert gate._signin_on() is False
+    assert gate._authorization({"headers": _NoTouch(Authorization="Bearer abc")}) is None
 
 
 def test_signin_off_sends_no_header_to_the_server(gate, monkeypatch, capsys, fake_server):
@@ -719,8 +728,10 @@ def test_signin_off_sends_no_header_to_the_server(gate, monkeypatch, capsys, fak
     assert not any("authorization" in {k.lower() for k in h} for h in _FakeMCP.seen_headers)
 
 
-def test_server_config_keeps_only_url_and_launcher(monkeypatch):
+def test_server_config_keeps_only_url_and_launcher(monkeypatch, tmp_path):
     mod = _load(GATE)  # the real _server_config (the fixture replaces it)
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE_SIGNIN": "on"},
+                 also_set=False)
     monkeypatch.delenv("AGENTAVOW_GATE_SIGNIN", raising=False)
     entry = {"type": "http", "url": "https://mcp.example.com/mcp", "command": "npx",
              "args": ["-y", "pkg"], "env": {"API_KEY": "k"},
