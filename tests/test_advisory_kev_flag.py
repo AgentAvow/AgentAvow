@@ -43,3 +43,20 @@ async def test_mark_kev_uses_catalog_and_fails_open(monkeypatch):
     b = _adv()
     await ih.mark_kev(b)
     assert all("kev" not in x for x in b)
+
+
+def test_summarize_matches_kev_beyond_the_five_kept_aliases():
+    aliases = [f"CVE-2026-{n}" for n in range(1, 9)]  # 8 aliases; only 5 are kept
+    vuln = {"id": "GHSA-many", "aliases": aliases,
+            "affected": [{"package": {"ecosystem": "npm", "name": "x"},
+                          "versions": ["1.0.0"]}]}
+    out = ih.summarize_advisories([vuln], "npm", "1.0.0", "x", limit=None,
+                                  kev_ids={"CVE-2026-8"})
+    assert "CVE-2026-8" not in out[0]["aliases"]  # cut from display
+    assert out[0]["kev"] is True                  # still matched
+
+
+def test_summarize_without_kev_ids_keeps_shape():
+    vuln = {"id": "GHSA-a", "aliases": ["CVE-2026-1"],
+            "affected": [{"package": {"ecosystem": "npm", "name": "x"}, "versions": ["1.0.0"]}]}
+    assert "kev" not in ih.summarize_advisories([vuln], "npm", "1.0.0", "x")[0]
