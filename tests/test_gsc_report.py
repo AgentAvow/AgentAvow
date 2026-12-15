@@ -495,6 +495,9 @@ async def test_admin_report_shape_and_refresh(client, db, monkeypatch):
     built_at = body["tool_sitemap"].pop("index_built_at")
     took = body["tool_sitemap"].pop("index_build_seconds")
     assert built_at and took >= 0
+    conn = body.pop("connection")
+    assert conn["connected"] is False and conn["account_email"] is None
+    assert conn["service_account"] is False
     assert body == {"enabled": False, "property": settings.gsc_property,
                     "budget": settings.gsc_inspect_budget, "running": False,
                     "last_run": None, "partial_run": None, "last_failure": None,
