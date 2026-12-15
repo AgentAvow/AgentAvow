@@ -4,17 +4,17 @@
 Anthropic's plugin directory reads ``plugins/agentavow-trust`` from our ``directory``
 branch. Until the org is Verified it accepts only plain Markdown and JSON, so that
 branch carries a smaller edition: the manifest, the connector (``.mcp.json``), the
-/scan command, the scan-before-connect skill, a short README and the license. No
-hooks, no scripts, no icon, nothing for Codex.
+/scan command, a short README and the license. No skills, no hooks, no scripts, no
+icon, nothing for Codex.
 
 The edition is generated from main's plugin plus the files in
 ``plugins/agentavow-trust-directory-overrides/``:
 
 - ``edition/`` holds the edition's own text (README, ``.mcp.json`` tagged
-  ``?via=directory``, the command and the skill). It is copied as it is.
+  ``?via=directory`` and the command). It is copied as it is.
 - ``manifest.json`` says what changes in main's ``plugin.json`` (the description,
-  no icon, the version suffix) and records the sha256 of main's command and skill the
-  edition text was written from. When main's copy changes, the build stops until
+  no icon, the version suffix) and records the sha256 of main's command the edition
+  text was written from. When main's copy changes, the build stops until
   someone updates the edition text and the hash.
 - main's ``LICENSE`` is copied as ``LICENSE.md``.
 
@@ -43,7 +43,10 @@ EDITION = OVERRIDES / "edition"
 
 # The directory takes these from an unverified org; everything else is refused.
 ALLOWED_SUFFIXES = (".md", ".json")
-FORBIDDEN_TOP = ("hooks", "scripts", ".codex-plugin", "bin")
+FORBIDDEN_TOP = ("hooks", "scripts", "skills", ".codex-plugin", "bin")
+# The whole edition: the connector and /scan, nothing else.
+EDITION_FILES = (".claude-plugin/plugin.json", ".mcp.json", "README.md", "LICENSE.md",
+                 "commands/scan.md")
 
 
 class BuildError(Exception):
@@ -133,10 +136,11 @@ def check_files(files: dict[str, bytes]) -> list[str]:
                 json.loads(text)
             except ValueError as exc:
                 problems.append(f"{rel}: invalid JSON ({exc})")
-    for need in (".claude-plugin/plugin.json", ".mcp.json", "commands/scan.md",
-                 "skills/scan-before-connect/SKILL.md", "LICENSE.md"):
+    for need in EDITION_FILES:
         if need not in files:
             problems.append(f"{need}: missing")
+    for extra in sorted(set(files) - set(EDITION_FILES)):
+        problems.append(f"{extra}: not part of the edition")
     return problems
 
 
