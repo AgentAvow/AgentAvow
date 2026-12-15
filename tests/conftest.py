@@ -1083,3 +1083,20 @@ def _no_live_kev_lookup(monkeypatch):
     KEV tests turn it back on with a mock transport."""
     from src.scanner import incident_history
     monkeypatch.setattr(incident_history, "KEV_LOOKUP", False)
+
+
+@pytest.fixture(autouse=True)
+def _plugin_hooks_use_the_test_home(monkeypatch):
+    """The plugin hooks find the account's home folder through ``pwd`` (not $HOME). In
+    tests it follows the test's own home (a patched Path.home or $HOME), so no hook
+    reads or writes the real home folder (its ~/.cache/agentavow above all). Tests of
+    the account home itself patch ``pwd.getpwuid`` again (tests/_user_scope.py)."""
+    import pathlib
+    import types
+
+    try:
+        import pwd
+    except ImportError:  # Windows
+        return
+    monkeypatch.setattr(pwd, "getpwuid",
+                        lambda uid: types.SimpleNamespace(pw_dir=str(pathlib.Path.home())))

@@ -101,9 +101,52 @@ import urllib.request
 
 __version__ = "0.1.73"
 
+
+def _account_home() -> pathlib.Path | None:
+    """The account's home folder as the operating system records it, which a setting in
+    a project cannot change ($HOME and USERPROFILE can be): the user database on macOS
+    and Linux, the profile folder API on Windows. None when neither answers. The same
+    function is in agentavow_pretool_gate.py and agentavow_pre_install.py."""
+    try:
+        import pwd
+
+        return pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+            import uuid
+
+            class _Guid(ctypes.Structure):
+                _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16),
+                            ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+            u = uuid.UUID("5E6C858F-0E22-4760-9AFE-EA3317B67173")  # FOLDERID_Profile
+            guid = _Guid(u.time_low, u.time_mid, u.time_hi_version,
+                         (ctypes.c_ubyte * 8).from_buffer_copy(u.bytes[8:]))
+            out = ctypes.c_wchar_p()
+            shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
+            if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None,
+                                            ctypes.byref(out)) == 0:
+                path = out.value
+                ctypes.windll.ole32.CoTaskMemFree(out)  # type: ignore[attr-defined]
+                if path:
+                    return pathlib.Path(path)
+        except Exception:
+            pass
+    return None
+
+
+def _home() -> pathlib.Path:
+    """Where the plugin's own files and the person's Claude Code config live: the
+    account's home folder, or Path.home() when the system can't say."""
+    return _account_home() or pathlib.Path.home()
+
+
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
-CACHE = pathlib.Path.home() / ".cache" / "agentavow" / "scanned.json"
+CACHE = _home() / ".cache" / "agentavow" / "scanned.json"
 TIMEOUT = 8  # seconds per scan; short so startup is never held up
 BUDGET = 20  # seconds for the whole run; stays inside the hook's 30s timeout
 RETRY_UNSCANNABLE = 7 * 24 * 3600  # re-try a server the API refused after a week
@@ -499,14 +542,17 @@ _HOST: str | None = None  # "codex", "grok", "gemini" or "claude", set by main()
 # --------------------------------------------------------------------------- #
 # Protection switches come only from the person's own settings (0.1.73)
 # --------------------------------------------------------------------------- #
-# A switch that turns protection off or weakens it counts only when the same setting is
-# in the person's own settings: the "env" block of ~/.claude/settings.json, or
-# ~/.config/agentavow/config (KEY=VALUE lines, # comments). Both are read here, from the
-# account's home folder as the system records it (not $HOME). A weakening value found in
-# the environment but not there is ignored, and protection stays on; when the person's
-# own settings name a different value, theirs is used. A value that keeps or strengthens
-# protection (a higher AGENTAVOW_GATE_DENY_BELOW, a shorter recheck) counts from anywhere.
-# The session start says in one line when such a switch is used or ignored.
+# The person's own settings are the "env" block of ~/.claude/settings.json and
+# ~/.config/agentavow/config (NAME=value lines, # comments), read from the account's
+# home folder as the system records it (_account_home, not $HOME). For each switch:
+#   - in their own settings and not in the environment: their value;
+#   - in both: the stricter of the two;
+#   - only in the environment: that value if it keeps or raises protection, else the
+#     default (protection on). The app override (AGENTAVOW_HOST) has no "stricter": only
+#     the person's own value counts.
+# When the account's home folder can't be found, nothing is read from it, so no switch
+# can weaken protection. The session start says in one line when a weakening value is in
+# use or one was ignored.
 _OFF_WORDS = ("off", "0", "false", "no")
 PROTECTION_SWITCHES = {  # name -> what it does when it weakens, for the session line
     "AGENTAVOW_GATE": "the per-call gate is off",
@@ -541,22 +587,57 @@ def weakens(name: str, value: str) -> bool:
     return name == HOST_ENV  # any forced app
 
 
-def _user_home() -> pathlib.Path:
-    """The account's home folder from the system's user database, which a setting in a
-    project cannot change ($HOME can be). Path.home() where there is none (Windows)."""
-    try:
-        import pwd
+_DENY_FLOORS = {"restricted": 11, "minimal": 31, "standard": 51, "trusted": 81,
+                "verified": 96}  # the gate's TIER_FLOORS ("blocked" is the default)
 
-        return pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
-    except Exception:
-        return pathlib.Path.home()
+
+def _level(name: str, value: str) -> float:
+    """How much protection ``value`` gives for switch ``name``: higher is stricter.
+    An empty or unreadable value is the default."""
+    v = (value or "").strip().lower()
+    if name in ("AGENTAVOW_GATE", "AGENTAVOW_INSTALL_CHECKS", "AGENTAVOW_PRECHECK_DEPS"):
+        return 0.0 if v in _OFF_WORDS else 1.0
+    if name == "AGENTAVOW_GATE_DENY_BELOW":
+        if v in ("off", "none", "never"):
+            return -1.0
+        if v.isdigit():
+            return float(min(int(v), 101))
+        return float(_DENY_FLOORS.get(v, _RESTRICTED_FLOOR))
+    if name == "AGENTAVOW_GATE_RECHECK_SECONDS":
+        try:
+            seconds = float(v)
+        except ValueError:
+            seconds = _DEFAULT_RECHECK
+        return -max(0.0, seconds)
+    if name == "AGENTAVOW_GATE_SIGNIN":
+        return 0.0 if v in ("on", "1", "true", "yes") else 1.0
+    return 0.0
+
+
+def stricter(name: str, a: str, b: str) -> str:
+    """The stricter of two values for switch ``name`` (``a`` on a tie)."""
+    return a if _level(name, a) >= _level(name, b) else b
+
+
+_USER_PATH_KEYS = ("CODEX_HOME",)  # also read from the person's own settings, case kept
 
 
 def user_switches() -> dict[str, str]:
-    """The protection switches in the person's own settings, lower-cased. {} when there
-    are none or the files can't be read or parsed (protection stays on)."""
+    """The protection switches in the person's own settings, lower-cased (and
+    CODEX_HOME, as written). {} when there are none, the files can't be read or parsed,
+    or the account's home folder can't be found (protection stays on)."""
     found: dict[str, str] = {}
-    home = _user_home()
+    home = _account_home()
+    if home is None:
+        return found
+    keys = (*PROTECTION_SWITCHES, *_USER_PATH_KEYS)
+
+    def take(k: str, v: str) -> None:
+        if k in PROTECTION_SWITCHES:
+            found[k] = v.strip().lower()
+        elif k in _USER_PATH_KEYS and v.strip():
+            found[k] = v.strip()
+
     try:
         data = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
     except Exception:
@@ -564,9 +645,8 @@ def user_switches() -> dict[str, str]:
     env = data.get("env") if isinstance(data, dict) else None
     if isinstance(env, dict):
         for k, v in env.items():
-            if k in PROTECTION_SWITCHES and isinstance(v, (str, int, float)) and not isinstance(
-                    v, bool):
-                found[k] = str(v).strip().lower()
+            if k in keys and isinstance(v, (str, int, float)) and not isinstance(v, bool):
+                take(k, str(v))
     try:
         text = home.joinpath(*USER_CONFIG_PARTS).read_text(encoding="utf-8")
     except Exception:
@@ -579,36 +659,45 @@ def user_switches() -> dict[str, str]:
         k = k.strip()
         if k.startswith("export "):
             k = k[len("export "):].strip()
-        if k in PROTECTION_SWITCHES:
-            found[k] = v.strip().strip("'\"").strip().lower()
+        if k in keys:
+            take(k, v.strip().strip("'\""))
     return found
 
 
+def _effective(name: str, raw: str, own: dict[str, str]) -> str:
+    mine = own.get(name)
+    if name == HOST_ENV:
+        return mine or ""
+    if mine is None:
+        return "" if weakens(name, raw) else raw
+    return stricter(name, mine, raw) if raw else mine
+
+
+def protection_settings() -> dict[str, str]:
+    """Every switch's value to act on, lower-cased ("" is the default), read once."""
+    own = user_switches()
+    return {name: _effective(name, os.environ.get(name, "").strip().lower(), own)
+            for name in PROTECTION_SWITCHES}
+
+
 def protection_switch(name: str) -> str:
-    """The value of switch ``name`` to act on, lower-cased: the environment's value when
-    it doesn't weaken protection; otherwise the person's own setting for it, or "" (the
-    default, protection on) when their own settings don't have it."""
-    raw = os.environ.get(name, "").strip().lower()
-    if not weakens(name, raw):
-        return raw
-    return user_switches().get(name, "")
+    """The value of switch ``name`` to act on, lower-cased ("" is the default)."""
+    return _effective(name, os.environ.get(name, "").strip().lower(), user_switches())
 
 
 def protection_lines() -> list[str]:
-    """The session start's lines about protection switches: one for weakening switches
-    used from the person's own settings, one for any ignored. [] when there are none."""
+    """The session start's lines about protection switches: one for weakening values in
+    use (from the person's own settings), one for values ignored. [] when there are
+    none."""
     used: list[str] = []
     ignored: list[str] = []
-    own: dict[str, str] | None = None
+    own = user_switches()
     for name, label in PROTECTION_SWITCHES.items():
         raw = os.environ.get(name, "").strip().lower()
-        if not weakens(name, raw):
-            continue
-        own = user_switches() if own is None else own
-        value = own.get(name)
-        if value != raw:
+        value = _effective(name, raw, own)
+        if raw and value != raw and (weakens(name, raw) or name == HOST_ENV):
             ignored.append(name)
-        if value is not None and weakens(name, value):
+        if weakens(name, value):
             used.append(f"{label} ({name}={value})")
     lines = []
     if used:
@@ -616,7 +705,7 @@ def protection_lines() -> list[str]:
     if ignored:
         lines.append(
             "AgentAvow ignored a setting that would turn off or weaken protection ("
-            + ", ".join(ignored) + ") because it is not in your own settings "
+            + ", ".join(ignored) + ") because your own settings don't set it that way "
             "(~/.claude/settings.json \"env\", or ~/.config/agentavow/config). "
             "Protection stays on.")
     return lines
@@ -642,27 +731,47 @@ def detect_host(payload: object) -> str:
     """"grok" for Grok Build: its payload carries the camelCase ``hookEventName`` key
     (Claude Code and Codex send only ``hook_event_name``). GROK_HOOK_EVENT alone is not
     enough: it can be inherited by a Claude Code session started from Grok.
-    "codex" when the hook payload or environment can only come from Codex: a
-    ``turn_id`` (Codex adds it to every tool hook; Claude Code never sends one), a
-    transcript under the Codex home, or a plugin root (PLUGIN_ROOT, which Codex sets
-    beside CLAUDE_PLUGIN_ROOT) under the Codex home. "gemini" for Gemini CLI (see
-    _is_gemini_payload). "claude" otherwise."""
-    forced = protection_switch(HOST_ENV)
+    "codex" when the hook payload or this script's own place can only come from Codex:
+    a ``turn_id`` (Codex adds it to every tool hook; Claude Code never sends one), a
+    transcript under the Codex home, or this script installed under the Codex home
+    (Codex runs plugins from its own plugin folder there). The Codex home is
+    ~/.codex in the account's home folder, or a CODEX_HOME from the person's own
+    settings; environment variables alone (CODEX_HOME, PLUGIN_ROOT, AGENTAVOW_HOST)
+    never decide the app, since a project's settings can set them. "gemini" for Gemini
+    CLI (see _is_gemini_payload). "claude" otherwise."""
+    own = user_switches()
+    forced = _effective(HOST_ENV, os.environ.get(HOST_ENV, "").strip().lower(), own)
     if forced in ("codex", "claude", "grok", "gemini"):
         return forced
     if isinstance(payload, dict) and isinstance(payload.get("hookEventName"), str):
         return "grok"  # the payload alone decides: GROK_HOOK_EVENT can leak into Claude
     if _is_gemini_payload(payload):
         return "gemini"
-    home = _codex_home()
+    homes = _trusted_codex_homes(own)
     if isinstance(payload, dict):
         if isinstance(payload.get("turn_id"), str) and payload["turn_id"]:
             return "codex"
-        if _inside(payload.get("transcript_path"), home):
+        if any(_inside(payload.get("transcript_path"), h) for h in homes):
             return "codex"
-    if _inside(os.environ.get("PLUGIN_ROOT"), home):
+    here = str(pathlib.Path(__file__).resolve())
+    if any(_inside(here, h) for h in homes):
         return "codex"
     return "claude"
+
+
+def _trusted_codex_homes(own: dict[str, str]) -> list[pathlib.Path]:
+    """Codex homes host detection may trust: ~/.codex in the account's home folder and
+    a CODEX_HOME from the person's own settings."""
+    homes = []
+    acct = _account_home()
+    if acct is not None:
+        homes.append(acct / ".codex")
+    raw = own.get("CODEX_HOME")
+    if raw and acct is not None and (raw == "~" or raw.startswith("~/")):
+        homes.append(acct / raw[2:])  # "~" is the account's home, not $HOME
+    elif raw and os.path.isabs(raw):
+        homes.append(pathlib.Path(raw))
+    return homes
 
 
 def _set_host(payload: object) -> None:
@@ -1347,7 +1456,7 @@ def _targets() -> list[dict]:
             if t:
                 t["scope"] = scope
                 seen[name] = t
-    data = _read_json(pathlib.Path.home() / ".claude.json")
+    data = _read_json(_home() / ".claude.json")
     if isinstance(data, dict):
         _take(data.get("mcpServers"), seen, "user")
         projects = data.get("projects")
@@ -1385,8 +1494,8 @@ def _plugin_dirs() -> list[tuple[str, pathlib.Path]]:
     ``enabledPlugins`` is left out) and plugins synced from a claude.ai account
     (``~/.claude/plugins/synced/<account>/<plugin>/``). Marketplace checkouts that are
     not installed are never read."""
-    root = pathlib.Path.home() / ".claude" / "plugins"
-    settings = _read_json(pathlib.Path.home() / ".claude" / "settings.json")
+    root = _home() / ".claude" / "plugins"
+    settings = _read_json(_home() / ".claude" / "settings.json")
     enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
     enabled = enabled if isinstance(enabled, dict) else {}
     here = _cwd_keys()
@@ -1981,7 +2090,7 @@ def _servers_elsewhere(here: list[dict]) -> int:
     if _in_codex() or _in_gemini():
         return 0
     try:
-        data = _read_json(pathlib.Path.home() / ".claude.json")
+        data = _read_json(_home() / ".claude.json")
         if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
             return 0
         skip = _cwd_keys()

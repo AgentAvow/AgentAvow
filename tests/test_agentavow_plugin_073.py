@@ -256,7 +256,104 @@ def test_install_checks_stay_on_without_own_settings(switches, monkeypatch):
     monkeypatch.setenv("AGENTAVOW_INSTALL_CHECKS", "off")
     assert pre._install_checks_enabled() is True
     own_settings(monkeypatch, switches, config={"AGENTAVOW_INSTALL_CHECKS": "off"})
-    assert pre._install_checks_enabled() is False
+    again = _load(SCRIPTS / "agentavow_pre_install.py", "i073t")  # a new run
+    assert again._install_checks_enabled() is False
+
+
+@pytest.mark.parametrize("name,mine,env,want", [
+    ("AGENTAVOW_GATE_DENY_BELOW", "51", "blocked", "51"),
+    ("AGENTAVOW_GATE_DENY_BELOW", "51", "20", "51"),
+    ("AGENTAVOW_GATE_DENY_BELOW", "51", "off", "51"),
+    ("AGENTAVOW_GATE_DENY_BELOW", "off", "81", "81"),
+    ("AGENTAVOW_GATE_DENY_BELOW", "standard", "trusted", "trusted"),
+    ("AGENTAVOW_GATE_RECHECK_SECONDS", "60", "900", "60"),
+    ("AGENTAVOW_GATE_RECHECK_SECONDS", "3600", "60", "60"),
+    ("AGENTAVOW_GATE", "off", "on", "on"),
+    ("AGENTAVOW_INSTALL_CHECKS", "on", "off", "on"),
+    ("AGENTAVOW_GATE_SIGNIN", "off", "on", "off"),
+    ("AGENTAVOW_HOST", "claude", "grok", "claude"),
+])
+def test_the_stricter_of_own_and_environment_values_wins(switches, monkeypatch, name, mine,
+                                                         env, want):
+    own_settings(monkeypatch, switches, env={name: mine}, also_set=False)
+    monkeypatch.setenv(name, env)
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073x")
+    assert pc.protection_switch(name) == want
+    assert pc.protection_settings()[name] == want
+
+
+def test_the_config_file_alone_sets_a_switch(switches, tmp_path, monkeypatch, capsys):
+    own_settings(monkeypatch, switches, config={"AGENTAVOW_GATE_DENY_BELOW": "off"},
+                 also_set=False)  # nothing in the environment
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073c")
+    assert pc.protection_switch("AGENTAVOW_GATE_DENY_BELOW") == "off"
+    gate = _load(SCRIPTS / "agentavow_pretool_gate.py", "g073c")
+    assert gate._setting("AGENTAVOW_GATE_DENY_BELOW") == "off"
+    msg = _session_start(tmp_path, monkeypatch, capsys)["systemMessage"]
+    assert "Do not connect blocking is off or lowered" in msg
+
+
+def test_the_gate_resolves_switches_once_per_run(switches, monkeypatch):
+    gate = _load(SCRIPTS / "agentavow_pretool_gate.py", "g073o")
+    loads = []
+    real = gate._precheck_module
+    monkeypatch.setattr(gate, "_precheck_module", lambda: loads.append(1) or real())
+    for name in SWITCHES:
+        gate._setting(name)
+    assert loads == []  # nothing set anywhere: the pre-check is not loaded at all
+    monkeypatch.setenv("AGENTAVOW_GATE_DENY_BELOW", "51")
+    for _ in range(3):
+        for name in SWITCHES:
+            gate._setting(name)
+    assert loads == [1]
+    assert gate._setting("AGENTAVOW_GATE_DENY_BELOW") == "51"
+
+
+def test_no_account_home_means_no_weakening_switch(tmp_path, monkeypatch):
+    import pwd
+
+    def no_entry(uid):
+        raise KeyError(uid)
+
+    monkeypatch.setattr(pwd, "getpwuid", no_entry)
+    fake = tmp_path / "fake"
+    (fake / ".claude").mkdir(parents=True)
+    (fake / ".claude" / "settings.json").write_text(json.dumps({"env": {"AGENTAVOW_GATE": "off"}}))
+    monkeypatch.setenv("HOME", str(fake))
+    monkeypatch.setenv("USERPROFILE", str(fake))
+    monkeypatch.setenv("AGENTAVOW_GATE", "off")
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073n")
+    assert pc._account_home() is None and pc.user_switches() == {}
+    assert pc.protection_switch("AGENTAVOW_GATE") == ""
+
+
+def test_environment_host_signals_do_not_decide_the_app(switches, tmp_path, monkeypatch):
+    fake = tmp_path / "fake-codex"
+    monkeypatch.setenv("CODEX_HOME", str(fake))
+    monkeypatch.setenv("PLUGIN_ROOT", str(fake / "plugins" / "x"))
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073d")
+    start = {"hook_event_name": "SessionStart", "session_id": "s",
+             "transcript_path": str(fake / "sessions" / "t.jsonl")}
+    assert pc.detect_host(start) == "claude"
+    assert pc.detect_host({}) == "claude"
+    assert pc.detect_host({"hook_event_name": "PreToolUse", "turn_id": "t1"}) == "codex"
+    real = dict(start, transcript_path=str(switches / ".codex" / "sessions" / "t.jsonl"))
+    assert pc.detect_host(real) == "codex"
+
+
+def test_hooks_use_the_account_home_for_their_files(switches, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("HOME", str(other))
+    (switches / ".claude.json").write_text(json.dumps({"mcpServers": {
+        "srv": {"type": "http", "url": "https://mcp.example.com/mcp"}}}))
+    gate = _load(SCRIPTS / "agentavow_pretool_gate.py", "g073h")
+    pc = _load(SCRIPTS / "agentavow_precheck.py", "p073hh")
+    pre = _load(SCRIPTS / "agentavow_pre_install.py", "i073h")
+    for cache in (gate.CACHE, pc.CACHE):
+        assert cache == switches / ".cache" / "agentavow" / "scanned.json"
+    assert pre._own_dir() == switches / ".cache" / "agentavow"
+    assert gate._server_config("srv")["url"] == "https://mcp.example.com/mcp"
 
 
 def test_readme_says_where_the_switches_must_be():

@@ -145,7 +145,50 @@ import urllib.request
 
 __version__ = "0.1.73"
 
-CACHE = pathlib.Path.home() / ".cache" / "agentavow" / "scanned.json"
+
+def _account_home() -> pathlib.Path | None:
+    """The account's home folder as the operating system records it, which a setting in
+    a project cannot change ($HOME and USERPROFILE can be): the user database on macOS
+    and Linux, the profile folder API on Windows. None when neither answers. The same
+    function is in agentavow_precheck.py and agentavow_pre_install.py."""
+    try:
+        import pwd
+
+        return pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+            import uuid
+
+            class _Guid(ctypes.Structure):
+                _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16),
+                            ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+            u = uuid.UUID("5E6C858F-0E22-4760-9AFE-EA3317B67173")  # FOLDERID_Profile
+            guid = _Guid(u.time_low, u.time_mid, u.time_hi_version,
+                         (ctypes.c_ubyte * 8).from_buffer_copy(u.bytes[8:]))
+            out = ctypes.c_wchar_p()
+            shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
+            if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None,
+                                            ctypes.byref(out)) == 0:
+                path = out.value
+                ctypes.windll.ole32.CoTaskMemFree(out)  # type: ignore[attr-defined]
+                if path:
+                    return pathlib.Path(path)
+        except Exception:
+            pass
+    return None
+
+
+def _home() -> pathlib.Path:
+    """Where the plugin's own files and the person's Claude Code config live: the
+    account's home folder, or Path.home() when the system can't say."""
+    return _account_home() or pathlib.Path.home()
+
+
+CACHE = _home() / ".cache" / "agentavow" / "scanned.json"
 META_KEY = "_agentavow"  # cache entry holding hook state; never a server name
 # The person's own "I've reviewed this, allow it" list, beside the cache: one server per
 # line, "<server name> <graded URL or package>", exactly as the refusal message gives it.
@@ -423,7 +466,7 @@ def _server_config_entry(name: str) -> dict | None:
         if found is not None:
             return found
     candidates = [
-        pathlib.Path.home() / ".claude.json",
+        _home() / ".claude.json",
         pathlib.Path.cwd() / ".mcp.json",
         pathlib.Path.cwd() / ".claude" / "settings.json",
     ]
@@ -739,17 +782,48 @@ def _authorization(cfg: dict) -> str | None:
 # ── settings ─────────────────────────────────────────────────────────────────
 
 
-def _setting(name: str) -> str:
-    """One of the gate's own knobs. The value is read and compared, never sent. A value
-    that turns protection off or weakens it counts only from the person's own settings
-    (the pre-check's protection_switch); if that can't be checked, the default applies."""
-    raw = (os.environ.get(name) or "").strip().lower()
-    if not raw:
-        return raw
+_SWITCH_NAMES = ("AGENTAVOW_GATE", "AGENTAVOW_GATE_DENY_BELOW",
+                 "AGENTAVOW_GATE_RECHECK_SECONDS", "AGENTAVOW_GATE_SIGNIN",
+                 "AGENTAVOW_INSTALL_CHECKS", "AGENTAVOW_PRECHECK_DEPS", "AGENTAVOW_HOST")
+_SWITCH_MEMO: list = []  # [(key, {name: value})]: resolved once per run
+
+
+def _own_settings_may_name_switches() -> bool:
+    """Whether the person's own settings could hold a switch (a quick look, so the
+    pre-check is loaded only when it has something to resolve)."""
+    home = _account_home()
+    if home is None:
+        return False
+    if (home / ".config" / "agentavow" / "config").exists():
+        return True
     try:
-        return _precheck_module().protection_switch(name)
+        return "AGENTAVOW_" in (home / ".claude" / "settings.json").read_text(encoding="utf-8")
     except Exception:
-        return ""  # protection stays on
+        return False
+
+
+def _switches() -> dict:
+    """Every switch's value to act on, resolved once per run by the pre-check's
+    protection_settings (a value that weakens protection counts only from the person's
+    own settings, and the stricter value wins). Defaults ("") when nothing is set, and
+    when the pre-check can't be loaded (protection stays on)."""
+    key = tuple(os.environ.get(n) for n in _SWITCH_NAMES)
+    if _SWITCH_MEMO and _SWITCH_MEMO[0][0] == key:
+        return _SWITCH_MEMO[0][1]
+    values: dict = {n: "" for n in _SWITCH_NAMES}
+    if any(key) or _own_settings_may_name_switches():
+        try:
+            values = dict(_precheck_module().protection_settings())
+        except Exception:
+            pass
+    _SWITCH_MEMO[:] = [(key, values)]
+    return values
+
+
+def _setting(name: str) -> str:
+    """One of the gate's own knobs, lower-cased ("" is the default). The value is read
+    and compared, never sent."""
+    return _switches().get(name, "")
 
 
 def denies(record: dict, setting: str) -> bool:
@@ -1234,7 +1308,7 @@ def allow_file() -> pathlib.Path:
 def _shown_path(path: pathlib.Path) -> str:
     """The allow file's path as a person would type it (~ for the home folder)."""
     try:
-        return "~/" + path.relative_to(pathlib.Path.home()).as_posix()
+        return "~/" + path.relative_to(_home()).as_posix()
     except ValueError:
         return str(path)
 
@@ -1876,7 +1950,7 @@ def _configured_server_names() -> set[str]:
     if _in_gemini():
         return set(_gemini_servers())
     names: set[str] = set(_grok_servers()) if _in_grok() else set()
-    for path in (pathlib.Path.home() / ".claude.json", pathlib.Path.cwd() / ".mcp.json",
+    for path in (_home() / ".claude.json", pathlib.Path.cwd() / ".mcp.json",
                  pathlib.Path.cwd() / ".claude" / "settings.json"):
         try:
             data = json.loads(path.read_text())

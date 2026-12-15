@@ -12,7 +12,7 @@ import time
 import pytest
 
 from tests._signed_grades import sealed_marker, sign_record, use_test_key
-from tests._user_scope import own_settings
+from tests._user_scope import own_settings, point_home
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
@@ -730,8 +730,7 @@ def test_signin_off_sends_no_header_to_the_server(gate, monkeypatch, capsys, fak
 
 def test_server_config_keeps_only_url_and_launcher(monkeypatch, tmp_path):
     mod = _load(GATE)  # the real _server_config (the fixture replaces it)
-    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE_SIGNIN": "on"},
-                 also_set=False)
+    point_home(monkeypatch, tmp_path / "user")  # no own settings yet
     monkeypatch.delenv("AGENTAVOW_GATE_SIGNIN", raising=False)
     entry = {"type": "http", "url": "https://mcp.example.com/mcp", "command": "npx",
              "args": ["-y", "pkg"], "env": {"API_KEY": "k"},
@@ -739,7 +738,7 @@ def test_server_config_keeps_only_url_and_launcher(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "_server_config_entry", lambda name: entry)
     assert mod._server_config("srv") == {"type": "http", "url": "https://mcp.example.com/mcp",
                                          "command": "npx", "args": ["-y", "pkg"]}
-    monkeypatch.setenv("AGENTAVOW_GATE_SIGNIN", "on")
+    own_settings(monkeypatch, tmp_path / "user", env={"AGENTAVOW_GATE_SIGNIN": "on"})
     cfg = mod._server_config("srv")
     assert cfg["headers"] == {"Authorization": "Bearer abc"}
     assert "env" not in cfg and "oauth" not in cfg

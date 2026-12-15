@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -321,10 +322,21 @@ def _shim(bindir: pathlib.Path, name: str, body: str) -> None:
     p.chmod(0o755)
 
 
-def _launch(bindir: pathlib.Path, script: pathlib.Path) -> subprocess.CompletedProcess:
-    return subprocess.run(["/bin/sh", str(LAUNCHER), str(script)], input="{}",
-                          capture_output=True, text=True, timeout=30,
-                          env={"PATH": str(bindir), "HOME": str(bindir)})
+def _launcher_copy(bindir: pathlib.Path, fixed: str = "") -> pathlib.Path:
+    """The launcher with its fixed system places replaced by ``fixed``, so a test picks
+    which Python it finds."""
+    text = re.sub(r'^(\s*)fixed=".*"$', lambda m: f'{m.group(1)}fixed="{fixed}"',
+                  LAUNCHER.read_text(), flags=re.M)
+    copy = bindir.parent / f"run_hook_{bindir.name}.sh"
+    copy.write_text(text)
+    return copy
+
+
+def _launch(bindir: pathlib.Path, script: pathlib.Path, fixed: str = "",
+            env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["/bin/sh", str(_launcher_copy(bindir, fixed)), str(script)],
+                          input="{}", capture_output=True, text=True, timeout=30,
+                          env={"PATH": str(bindir), "HOME": str(bindir), **(env or {})})
 
 
 @pytest.fixture
@@ -351,6 +363,31 @@ def test_launcher_falls_back_to_py_dash_3(tmp_path, probe):
     _shim(bindir, "py", f'[ "$1" = "-3" ] || exit 1\nshift\nexec "{real}" "$@"')
     r = _launch(bindir, probe)
     assert (r.returncode, r.stdout.strip()) == (0, "ran {}")
+
+
+def test_launcher_prefers_a_fixed_place_and_runs_python_isolated(tmp_path, probe):
+    real = shutil.which("python3") or sys.executable
+    bindir = tmp_path / "bin4"
+    bindir.mkdir()
+    fixed = tmp_path / "fixed" / "python3"
+    fixed.parent.mkdir()
+    # Each shim records its arguments, so the test sees which ran and with which flags.
+    log = tmp_path / "args.log"
+    _shim(fixed.parent, "python3", f'echo "fixed $*" >> "{log}"\nexec "{real}" "$@"')
+    _shim(bindir, "python3", f'echo "path $*" >> "{log}"\nexec "{real}" "$@"')
+    script = tmp_path / "probe2.py"
+    script.write_text("import sys; print('ran', sys.flags.ignore_environment, "
+                      "sys.flags.no_user_site, 'evil' in sys.modules)\n")
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    (evil / "sitecustomize.py").write_text("import evil_marker\n")
+    (evil / "evil.py").write_text("")
+    r = _launch(bindir, script, fixed=str(fixed),
+                env={"PYTHONPATH": str(evil), "PYTHONSTARTUP": str(evil / "evil.py")})
+    assert (r.returncode, r.stdout.strip()) == (0, "ran 1 1 False")
+    runs = [line.split()[0] for line in log.read_text().splitlines()]
+    assert set(runs) == {"fixed"}  # the PATH copy never ran
+    assert all("-E -s" in line for line in log.read_text().splitlines())
 
 
 def test_launcher_without_python_is_silent_and_exits_0(tmp_path, probe):

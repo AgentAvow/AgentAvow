@@ -62,8 +62,11 @@ a known-malicious package) or that is graded in the blocked tier (0 to 10 out of
 changed definition asks; it never denies.
 
 The hooks start through a small `sh` launcher (`scripts/run_hook.sh`) that uses the first
-working Python 3 it finds: `python3`, then `python`, then `py -3` (Windows). If none works,
-the hook does nothing and the session carries on.
+working Python 3 it finds: first in fixed system places (such as `/opt/homebrew/bin`,
+`/usr/local/bin`, `/usr/bin`), then `python3`, `python` and `py -3` (Windows) on your
+`PATH`, always run by full path. Since 0.1.73 Python runs with `-E -s`, so `PYTHON*`
+variables and your user site-packages are not loaded into the hooks. If none works, the
+hook does nothing and the session carries on.
 
 ## Per-call gate
 
@@ -255,20 +258,29 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
 
 Settings, all optional, read from the environment and never sent anywhere.
 
-Since 0.1.73, a setting that turns protection off or weakens it counts only when it is in
-your own settings: the `"env"` block of `~/.claude/settings.json`, or the file
-`~/.config/agentavow/config` (one `NAME=value` per line, `#` for comments; use this one
-for Codex, Grok Build or Gemini CLI). A project's settings, or a variable only exported
-in a shell, can't turn protection off: such a value is ignored and protection stays on.
-These are `AGENTAVOW_GATE=off`, `AGENTAVOW_GATE_DENY_BELOW` set to `off` or a number
-below 11, `AGENTAVOW_GATE_RECHECK_SECONDS` above 900, `AGENTAVOW_GATE_SIGNIN=on`,
-`AGENTAVOW_INSTALL_CHECKS=off`, `AGENTAVOW_PRECHECK_DEPS=off` and `AGENTAVOW_HOST`. A
-value that keeps or raises protection (a higher `AGENTAVOW_GATE_DENY_BELOW`, a shorter
-recheck) counts from anywhere. Each session start says in one line when such a setting is
-in use ("AgentAvow: Do not connect blocking is off or lowered (...), from your own
+**Since 0.1.73, set these in your own settings file.** Put the setting in one of:
+
+- the `"env"` block of `~/.claude/settings.json` (your user settings, not a project's), or
+- the file `~/.config/agentavow/config`, one `NAME=value` per line (`#` starts a
+  comment). This file works on its own, with nothing in the environment, and is the place
+  to use for Codex, Grok Build or Gemini CLI.
+
+A value that turns protection off or weakens it counts only from there. Set anywhere else
+(a project's `.claude/settings.json` or `.claude/settings.local.json`, or a variable only
+exported in a shell), it is ignored and protection stays on. These are
+`AGENTAVOW_GATE=off`, `AGENTAVOW_GATE_DENY_BELOW` set to `off` or a number below 11,
+`AGENTAVOW_GATE_RECHECK_SECONDS` above 900, `AGENTAVOW_GATE_SIGNIN=on`,
+`AGENTAVOW_INSTALL_CHECKS=off`, `AGENTAVOW_PRECHECK_DEPS=off` and `AGENTAVOW_HOST` (any
+value). A value that keeps or raises protection (a higher `AGENTAVOW_GATE_DENY_BELOW`, a
+shorter recheck) counts from anywhere. When your own settings and the environment both
+set one, the stricter of the two is used. `~` here is your account's home folder as the
+system records it, not `$HOME`; if the system can't say (no user entry), nothing in these
+files can turn protection off. Each session start says in one line when such a setting
+is in use ("AgentAvow: Do not connect blocking is off or lowered (...), from your own
 settings.") or was ignored ("AgentAvow ignored a setting that would turn off or weaken
 protection ..."). `AGENTAVOW_ANON_ID=off` only turns the install ID off and counts from
-anywhere.
+anywhere. A `CODEX_HOME` in that config file is also trusted when the hooks work out
+whether they run in Codex.
 
 - `AGENTAVOW_GATE_DENY_BELOW` (default: deny on "Do not connect" and the `blocked`
   tier). A number such as `51` also denies any server graded below it. A tier name
