@@ -359,14 +359,15 @@ async def _scan_installation_bg(installation_pk: uuid.UUID) -> None:
     did). Runs after the response, so the installation row is already committed."""
     try:
         from src.database import async_session
-        from src.jobs.app_scan import scan_installation
+        from src.jobs.app_scan import list_claimed, scan_installation
 
         async with async_session() as db:
             inst = await db.get(GitHubAppInstallation, installation_pk)
             if inst is None or inst.revoked_at is not None:
                 return
-            await scan_installation(db, inst)
+            summary = await scan_installation(db, inst)
             await db.commit()
+        await list_claimed(summary)
     except Exception as exc:
         logger.warning("connect auto-scan failed for %s (%s)", installation_pk,
                        type(exc).__name__)
@@ -682,86 +683,121 @@ async def connect(
     await db.flush()
     for row in linked:
         await db.refresh(row)
-    # Connecting grants access only — the owner claims each new repo explicitly
-    # (POST /claim-repo), which is when it's verified + scanned + listed. Claims the
-    # owner already made that sit at pending (the reconnect migration reset them)
-    # are verified again now, for the repos these installations reach.
+    # Installing the App on a repo proves admin access to it, so connecting claims
+    # every repo these installations cover (owner decision 12-15): claims the owner
+    # already made that sit at pending (the reconnect migration reset them) are
+    # verified again, and covered repos with no claim yet get a verified one. Public
+    # ones are then listed in the catalog; a private repo's report stays private
+    # until its owner makes it public.
     out = {"installations": [_serialize(r) for r in linked]}
-    reverified, to_scan = await _reverify_pending_claims(db, entity.id, linked)
-    out["reverified"] = reverified
-    if to_scan:
-        # Commit first so the background scans see the verified claims and the
-        # claim rows aren't held locked while they run (as /claim-repo does).
+    result = await _claim_installation_repos(db, entity.id, linked)
+    out["reverified"] = result.reverified
+    out["claimed"] = result.claimed
+    if result.to_scan or result.to_list or result.claimed or result.reverified:
+        # Commit first so the background scans and listings (own sessions) see the
+        # verified claims, and the claim rows aren't held locked while they run (as
+        # /claim-repo does).
         await db.commit()
-        for inst_id, owner, repo in to_scan:
+        for inst_id, owner, repo in result.to_scan:
             background.add_task(_scan_one_repo_bg, inst_id, entity.id, owner, repo)
+        for claim_id in result.to_list:
+            background.add_task(_auto_list_bg, claim_id)
     return out
 
 
-async def _reverify_pending_claims(
-    db: AsyncSession, entity_id: uuid.UUID, installations: list[GitHubAppInstallation]
-) -> tuple[list[str], list[tuple[str, str, str]]]:
-    """Verify ``entity_id``'s own PENDING github claims on repos one of the
-    just-linked installations can reach (its repo list is the proof, as on
-    /claim-repo). Never touches another account's claims or a verified one.
-    Best-effort: a repo list GitHub won't give, or a claim that fails to update,
-    just leaves those claims pending; the connect itself never fails here.
+async def _auto_list_bg(claim_id: uuid.UUID) -> None:
+    """List a just-claimed PUBLIC repo in the catalog (own session, best-effort).
+    ``auto_list_claim`` re-reads the claim and never lists a private one."""
+    from src.api.account_claims_router import auto_list_claim
 
-    Returns the re-verified names, and (installation id, owner, repo) for each
-    re-verified PRIVATE repo with no stored private result yet, to scan now
-    rather than wait for the daily re-scan."""
-    from src.jobs.app_scan import _ensure_verified_claim
+    await auto_list_claim(claim_id)
+
+
+class _ClaimedRepos:
+    """What one pass of :func:`_claim_installation_repos` did."""
+
+    def __init__(self) -> None:
+        self.reverified: list[str] = []   # pending claims verified again
+        self.claimed: list[str] = []      # covered repos claimed for the first time
+        # (installation id, owner, repo) per newly verified PRIVATE repo with no
+        # stored result yet, to scan now rather than wait for the daily re-scan.
+        self.to_scan: list[tuple[str, str, str]] = []
+        # Claim ids of newly verified PUBLIC repos, to list in the catalog.
+        self.to_list: list[uuid.UUID] = []
+
+
+async def _claim_installation_repos(
+    db: AsyncSession, entity_id: uuid.UUID, installations: list[GitHubAppInstallation]
+) -> _ClaimedRepos:
+    """Claim, for ``entity_id``, the repos the just-linked installations cover (an
+    installation's repo list is the proof, as on /claim-repo): verify the account's
+    own PENDING github claims on them, and make a verified claim for each covered
+    repo it has no claim on yet, up to ``_MAX_REPOS_PER_INSTALL`` of each
+    installation's repos (the same cap as its scans; the daily re-scan claims the
+    same ones). Never touches another account's claims or a verified one.
+    Best-effort: a repo list GitHub won't give, or a claim that fails to update,
+    just leaves those repos as they were; the connect itself never fails here."""
+    from src.jobs.app_scan import _MAX_REPOS_PER_INSTALL, _ensure_verified_claim
     from src.models import PrivateScanResult
 
-    pending = (await db.execute(
-        select(RepoClaim).where(
+    out = _ClaimedRepos()
+    # Lower-cased name -> status of every github/openclaw claim the account holds.
+    # Plain values up front: a rolled-back savepoint must not leave us reading
+    # expired ORM attributes on the next claim.
+    held: dict[str, set[tuple[str, str]]] = {}
+    for surface, owner, repo, status in (await db.execute(
+        select(RepoClaim.surface, RepoClaim.owner, RepoClaim.repo, RepoClaim.status).where(
             RepoClaim.entity_id == entity_id,
-            RepoClaim.surface == "github",
-            RepoClaim.status == "pending",
+            RepoClaim.surface.in_(("github", "openclaw")),
         )
-    )).scalars().all()
-    if not pending:
-        return [], []
-    # lower-cased full name -> (GitHub's spelling, private, installation id that reaches it)
-    reachable: dict[str, tuple[str, bool, str]] = {}
+    )).all():
+        held.setdefault(f"{owner}/{repo}".lower(), set()).add((surface, status))
+
+    # lower-cased full name -> (GitHub's spelling, private, installation id, new claim ok)
+    reachable: dict[str, tuple[str, bool, str, bool]] = {}
     for inst in installations:
         try:
             repos = await _installation_repos(inst.installation_id)
         except Exception:
-            logger.warning("reconnect re-verify: repo list unavailable for an installation")
+            logger.warning("connect auto-claim: repo list unavailable for an installation")
             continue
-        for r in repos:
+        for i, r in enumerate(repos):
             canonical = str((r or {}).get("full_name") or "")
             name = canonical.lower()
             if "/" in name and name not in reachable:
                 reachable[name] = (canonical, bool(r.get("private", False)),
-                                   inst.installation_id)
-    # Plain values up front: a rolled-back savepoint must not leave us reading
-    # expired ORM attributes on the next claim.
-    targets = [(c.owner, c.repo) for c in pending]
-    done: list[str] = []
+                                   inst.installation_id, i < _MAX_REPOS_PER_INSTALL)
+
     private_done: list[tuple[str, str, str]] = []
-    for claimed_owner, claimed_repo in targets:
-        key = f"{claimed_owner}/{claimed_repo}".lower()
-        if key not in reachable:
+    for key, (full_name, is_private, inst_id, may_create) in reachable.items():
+        mine = held.get(key, set())
+        if ("github", "verified") in mine:
+            continue
+        if ("github", "pending") in mine:
+            bucket = out.reverified
+        elif not mine and may_create:
+            bucket = out.claimed
+        else:
+            # Only a skill claim on these coordinates, or past the cap.
             continue
         # From here on the claim uses GitHub's spelling, which is the name its scan
         # result is stored under and the one My Tools matches it by.
-        full_name, is_private, inst_id = reachable[key]
         owner, repo = full_name.split("/", 1)
         try:
-            # A savepoint per claim: one that fails rolls back alone and stays pending.
+            # A savepoint per claim: one that fails rolls back alone.
             async with db.begin_nested():
-                await _ensure_verified_claim(db, entity_id, owner, repo, full_name,
-                                             is_private=is_private, from_github=True)
+                claim_id = await _ensure_verified_claim(
+                    db, entity_id, owner, repo, full_name, is_private=is_private,
+                    from_github=True)
         except Exception:
-            logger.warning("reconnect re-verify: a claim could not be verified; left pending",
+            logger.warning("connect auto-claim: a claim could not be verified; left as is",
                            exc_info=True)
             continue
-        done.append(full_name)
+        bucket.append(full_name)
         if is_private:
             private_done.append((inst_id, owner, repo))
-    to_scan: list[tuple[str, str, str]] = []
+        elif claim_id is not None:
+            out.to_list.append(claim_id)
     if private_done:
         stored = {
             (o.lower(), r.lower()) for o, r in (await db.execute(
@@ -769,11 +805,12 @@ async def _reverify_pending_claims(
                     PrivateScanResult.entity_id == entity_id)
             )).all()
         }
-        to_scan = [t for t in private_done if (t[1].lower(), t[2].lower()) not in stored]
-    if done:
-        logger.info("reconnect re-verify: %d claim(s) verified, %d private scan(s) queued: %s",
-                    len(done), len(to_scan), ", ".join(f"{o}/{r}" for _, o, r in to_scan))
-    return done, to_scan
+        out.to_scan = [t for t in private_done if (t[1].lower(), t[2].lower()) not in stored]
+    if out.reverified or out.claimed:
+        logger.info("connect auto-claim: %d claim(s) verified again, %d new, "
+                    "%d private scan(s) queued", len(out.reverified), len(out.claimed),
+                    len(out.to_scan))
+    return out
 
 
 class ClaimRepoRequest(BaseModel):
@@ -795,6 +832,9 @@ async def claim_repo(
     """Claim ONE repo the owner reaches through a connected App installation. The
     install proves ownership, so we verify-claim it immediately (fast → shows in
     'Your repos' now) and scan it in the background (result populates shortly).
+    Connecting and the daily re-scan claim covered repos by themselves; this is for
+    one past the per-installation cap, or one added since. A public repo is listed
+    in the catalog; a private one's report stays private.
 
     Also My Tools' Retry for a private repo whose scan didn't finish: on a claim
     that's already verified it proves access again and queues a fresh scan of just
@@ -830,14 +870,17 @@ async def claim_repo(
 
     full_name = str(hit["full_name"])
     owner, repo = full_name.split("/", 1)
-    await _ensure_verified_claim(db, entity.id, owner, repo, full_name, is_private=is_private,
-                                 from_github=True)
+    claim_id = await _ensure_verified_claim(db, entity.id, owner, repo, full_name,
+                                            is_private=is_private, from_github=True)
     # Commit NOW so the repo_claims row lock releases immediately. Otherwise the
     # request transaction stays open (idle-in-transaction) for the whole slow
     # background scan, blocking every other claim write (they pile up on the lock).
     await db.commit()
     # Scan ONLY this repo in the background — never the whole installation.
     background.add_task(_scan_one_repo_bg, match.installation_id, entity.id, owner, repo)
+    if claim_id is not None and not is_private:
+        # A public repo that just became claimed is listed in the catalog.
+        background.add_task(_auto_list_bg, claim_id)
     return {"claimed": True, "full_name": full_name}
 
 

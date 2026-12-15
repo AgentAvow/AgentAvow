@@ -9,7 +9,9 @@ install into something that actually DOES work:
   3. scan each repo (capped, fail-open per-repo),
   4. upsert an owner-scoped ``PrivateScanResult`` (never public/catalog),
   5. ensure a VERIFIED ``RepoClaim`` for each repo — the App install IS the
-     ownership proof, so no topic/token dance is needed,
+     ownership proof, so no topic/token dance is needed. Every repo the
+     installation covers is claimed this way, also one added to it later; a public
+     one is then listed in the catalog, a private one's report stays private,
   6. fire grade-change alerts with the SAME rules as the watch re-scan loop
      (``src/jobs/scheduler.py``): a score drop, digest drift, a worse answer or a lost
      Certified mark → one ``watch_alert`` plus the ``grade_change`` webhook carrying
@@ -63,6 +65,10 @@ async def scan_installation(db, installation) -> dict:
         "failed": 0,
         "alerts": 0,
         "repos": [],
+        # Repos claimed automatically on this pass, and the ids of the PUBLIC ones'
+        # claims, for the caller to list (``list_claimed``) after it commits.
+        "claimed": [],
+        "to_list": [],
     }
 
     # Mint a token for THIS installation (fail-open — no token, nothing to do).
@@ -95,9 +101,10 @@ async def scan_installation(db, installation) -> dict:
         if not full_name or "/" not in full_name:
             continue
         owner, repo = full_name.split("/", 1)
-        # Only RE-scan repos the owner has EXPLICITLY claimed — never auto-claim a
-        # whole installation. Claiming is a per-repo action (POST /claim-repo). A
-        # claim typed in another case is still that repo's claim.
+        # Installing the App on a repo proves admin access to it, so every repo the
+        # installation covers is claimed automatically (owner decision 12-15): this is
+        # also how a repo added to the installation later gets claimed. A claim typed
+        # in another case is still that repo's claim.
         claimed = (await db.execute(
             select(RepoClaim.id).where(
                 RepoClaim.entity_id == entity_id,
@@ -107,7 +114,22 @@ async def scan_installation(db, installation) -> dict:
             ).limit(1)
         )).first()
         if claimed is None:
-            continue
+            try:
+                # A savepoint per claim: one that fails rolls back alone.
+                async with db.begin_nested():
+                    new_id = await _ensure_verified_claim(
+                        db, entity_id, owner, repo, full_name,
+                        is_private=bool((r or {}).get("private", False)), from_github=True,
+                    )
+            except Exception:
+                summary["failed"] += 1
+                logger.warning("app_scan: auto-claim failed for %s", full_name, exc_info=True)
+                continue
+            summary["claimed"].append(full_name)
+            # A PUBLIC repo is listed in the catalog once the caller commits
+            # (auto_list_claim re-checks and never lists a private one).
+            if new_id is not None and not (r or {}).get("private", False):
+                summary["to_list"].append(new_id)
         try:
             fired = await _scan_and_store(db, entity_id, owner, repo, full_name, token)
             summary["scanned"] += 1
@@ -118,6 +140,19 @@ async def scan_installation(db, installation) -> dict:
             logger.warning("app_scan: repo scan failed for %s", full_name, exc_info=True)
 
     return summary
+
+
+async def list_claimed(summary: dict) -> int:
+    """List the public repos ``scan_installation`` just claimed (``to_list``) in the
+    catalog. Call AFTER committing its session: each listing re-reads its claim in a
+    session of its own. Never lists a private repo. Returns how many were listed."""
+    from src.api.account_claims_router import auto_list_claim
+
+    listed = 0
+    for claim_id in summary.get("to_list") or []:
+        if await auto_list_claim(claim_id):
+            listed += 1
+    return listed
 
 
 async def scan_one_repo(db, installation_id: str, entity_id, owner: str, repo: str) -> int:
@@ -236,10 +271,15 @@ async def _store_scan(db, entity_id, owner: str, repo: str, full_name: str, data
 async def _ensure_verified_claim(
     db, entity_id, owner: str, repo: str, full_name: str, is_private: bool | None = None,
     *, from_github: bool = False,
-) -> None:
+):
     """Ensure a verified RepoClaim exists for (entity, owner, repo). Idempotent —
     if one already exists it's just marked verified; otherwise a verified claim is
     created. The App install proves ownership, so no topic/token check is needed.
+
+    Returns the claim's id when this call made it verified (a new claim, or one
+    that was pending), else None, so the caller can list a PUBLIC one in the
+    catalog once its transaction commits (``auto_list_claim``, which never lists a
+    private repo).
 
     ``is_private`` (when provided) is recorded authoritatively — it drives the
     publish-to-search affordance. Passed by the App claim path (which knows the
@@ -309,25 +349,25 @@ async def _ensure_verified_claim(
         if newly_verified and is_private is not None:
             await _ensure_watch(db, entity_id, claim.surface or "github", owner, repo,
                                 bool(is_private))
-        return
+        return claim.id if newly_verified else None
 
-    db.add(
-        RepoClaim(
-            entity_id=entity_id,
-            owner=owner,
-            repo=repo,
-            full_name=full_name,
-            status="verified",
-            proof_method="app",
-            verify_code=secrets.token_hex(8),  # NOT NULL — unused for App-proof claims
-            is_private=bool(is_private) if is_private is not None else False,
-            verified_at=safunc.now(),
-        )
+    new_claim = RepoClaim(
+        entity_id=entity_id,
+        owner=owner,
+        repo=repo,
+        full_name=full_name,
+        status="verified",
+        proof_method="app",
+        verify_code=secrets.token_hex(8),  # NOT NULL — unused for App-proof claims
+        is_private=bool(is_private) if is_private is not None else False,
+        verified_at=safunc.now(),
     )
+    db.add(new_claim)
     await db.flush()
     # Only when the visibility is known: a repo that might be private is never watched.
     if is_private is not None:
         await _ensure_watch(db, entity_id, "github", owner, repo, bool(is_private))
+    return new_claim.id
 
 
 async def _maybe_notify(

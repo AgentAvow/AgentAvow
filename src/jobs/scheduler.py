@@ -1773,7 +1773,7 @@ async def _run_app_rescan(limit: int = 100) -> None:
     from sqlalchemy import select
 
     from src.database import async_session
-    from src.jobs.app_scan import scan_installation
+    from src.jobs.app_scan import list_claimed, scan_installation
     from src.models import GitHubAppInstallation
 
     async with async_session() as db:
@@ -1790,6 +1790,9 @@ async def _run_app_rescan(limit: int = 100) -> None:
             try:
                 summary = await scan_installation(db, inst)
                 await db.commit()
+                # Repos added to the installation were claimed on this pass: the
+                # public ones are listed now that the claims are committed.
+                await list_claimed(summary)
                 if summary.get("scanned"):
                     logger.info("App re-scan: %s", summary)
             except Exception:

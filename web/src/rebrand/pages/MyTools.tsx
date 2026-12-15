@@ -212,7 +212,7 @@ function AppRepoPicker({ repos, claimByName }: { repos: { full_name: string; pri
   return (
     <div className="relative mt-4">
       {celebrating && <ConfettiBurst />}
-      <div className="text-[12.5px] text-text-muted mb-2">Repos your GitHub App can scan — claim any to track it:</div>
+      <div className="text-[12.5px] text-text-muted mb-2">Repos your GitHub App can scan. We claim them for you; a private repo&apos;s report stays private until you make it public. Any still showing Claim, claim here:</div>
       <div className="glass rounded-xl divide-y divide-border/50">
         {repos.map((r) => {
           const c = claimByName.get(r.full_name.toLowerCase())
@@ -270,7 +270,8 @@ function GitHubAppConnection() {
   })
   const connect = useMutation({
     mutationFn: async (ids: string[]) => (await api.post('/account/github-app/connect', { state: pickState, installation_ids: ids })).data,
-    // Connecting re-verifies pending claims on reachable repos, so refresh both.
+    // Connecting claims the repos the installations cover (and re-verifies pending
+    // claims on them), so refresh both.
     onSuccess: () => { qc.refetchQueries({ queryKey: APP_KEY }); qc.refetchQueries({ queryKey: CLAIMS_KEY }) },
   })
   const disconnect = useMutation({
@@ -578,10 +579,14 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
   })
 
   const verified = c.status === 'verified' || celebrating
-  // Who can list to Browse: GitHub private (after its App scan) + every non-GitHub
-  // surface (publish scans on demand). GitHub PUBLIC repos are auto-listed on claim.
-  const canPublish = verified && !c.published && (surface === 'github' ? (!!c.private && !!c.scanned) : true)
-  const canUnlist = verified && !!c.published && (surface !== 'github' || !!c.private)
+  // Public tools list themselves once verified: GitHub PUBLIC repos on claim, every
+  // other surface too (the button below lists one again after Unlist, or when the
+  // automatic listing's scan failed). A GitHub PRIVATE repo is never listed until its
+  // owner makes the report public (after its App scan).
+  const privateReport = surface === 'github' && !!c.private
+  const canPublish = verified && !c.published && (surface === 'github' ? (privateReport && !!c.scanned) : true)
+  const canUnlist = verified && !!c.published && (surface !== 'github' || privateReport)
+  const publishLabel = privateReport ? 'Make this report public' : 'List in search'
   const stuck = !celebrating && scanFailed(c)
   const scanning = verified && !!c.private && !c.scanned && !stuck
 
@@ -600,7 +605,7 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
     actions.push(<button key="v" type="button" onClick={() => setShowVerify((v) => !v)} aria-expanded={showVerify} className={rowAct}>Verify {showVerify ? '▾' : '▸'}</button>)
   } else {
     if (stuck) actions.push(<button key="retry" type="button" onClick={() => retryScan.mutate()} disabled={retryScan.isPending} className={rowAct}>{retryScan.isPending ? 'Retrying…' : 'Retry'}</button>)
-    if (canPublish) actions.push(<button key="pub" type="button" onClick={() => publish.mutate()} disabled={publish.isPending} className={rowAct}>{publish.isPending ? 'Publishing…' : 'Publish to search'}</button>)
+    if (canPublish) actions.push(<button key="pub" type="button" onClick={() => publish.mutate()} disabled={publish.isPending} className={rowAct}>{publish.isPending ? (privateReport ? 'Publishing…' : 'Listing…') : publishLabel}</button>)
     if (canUnlist) actions.push(<button key="unpub" type="button" onClick={() => unpublish.mutate()} disabled={unpublish.isPending} className={rowAct}>{unpublish.isPending ? 'Unlisting…' : 'Unlist'}</button>)
     // Repo claims gate Report on a completed catalog scan; surface claims scan the
     // report live, so always offer it.
@@ -654,6 +659,9 @@ function ToolRow({ c, highlight = false }: { c: Claim; highlight?: boolean }) {
             {msg && <div className="mt-2 text-warning">{msg}</div>}
             </>)}
           </div>
+        )}
+        {canPublish && privateReport && (
+          <div className="mt-1.5 text-[12px] text-text-muted">Shows the answer and findings for this private repo on the public catalog.</div>
         )}
         {celebrating && (
           <motion.div className="mt-2 text-[12.5px] font-semibold text-success" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}>✓ Verified. You own this.</motion.div>

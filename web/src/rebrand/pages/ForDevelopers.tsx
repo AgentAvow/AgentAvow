@@ -212,14 +212,14 @@ export default function RebrandForDevelopers() {
       <div className="relative z-[2] pb-[60px]">
         <div className={`${wrap} grid lg:grid-cols-3 gap-3.5`}>
           <Card id="claim" step="1 · Claim your tool" title="Prove it's yours">
-            <p className="text-[14px] text-text-muted">A claimed tool shows a “✓ Maintainer-claimed” chip on its result, and we watch it for you: you get an alert when its answer or score changes.</p>
+            <p className="text-[14px] text-text-muted">A claimed tool shows a “✓ Maintainer-claimed” chip on its result, and we watch it for you: you get an alert when its answer or score changes. Once verified, a public tool is listed in Browse and search by itself.</p>
             <ol className="mt-1 pl-5 list-decimal text-[14px] flex flex-col gap-1.5 marker:text-primary-light">
               <li>Sign in and paste <code className={codeCls}>owner/repo</code>.</li>
               <li>Add the GitHub topic we give you, <code className={codeCls}>agentavow-verify-…</code>, or run <code className={codeCls}>gh repo edit owner/repo --add-topic agentavow-verify-…</code></li>
               <li>Press <b>Verify topic</b>. We start watching it for you.</li>
             </ol>
             <Today rows={[
-              [true, 'Public GitHub repos and skills: the GitHub topic'],
+              [true, 'Public GitHub repos and skills: the GitHub topic, or install the GitHub App (repos it covers are claimed for you)'],
               [true, "npm, PyPI, crates: automatic when the package links to a repo you've claimed, or a keyword you publish"],
               [true, <>MCP servers: return the code in an <code className={codeCls}>X-AgentAvow-Verify</code> header or <code className={codeCls}>serverInfo</code>, or serve <code className={codeCls}>/.well-known/owners.json</code> listing your verified account email</>],
             ]} />
@@ -252,15 +252,15 @@ export default function RebrandForDevelopers() {
           <Card id="private" step="3 · Check a private repo" title="Check it before it's public">
             <p className="text-[14px] text-text-muted">Two ways. Both need you signed in.</p>
             <ol className="mt-1 pl-5 list-decimal text-[14px] flex flex-col gap-1.5 marker:text-primary-light">
-              <li><b>GitHub App.</b> Install it on the repos you choose. We check them now and re-check daily.</li>
+              <li><b>GitHub App.</b> Install it on the repos you choose. Installing proves you own them, so we claim them for you, check them now and re-check daily.</li>
               <li><b>One-time token.</b> A fine-grained, read-only token for a single check. It's used for that check and never stored.</li>
             </ol>
             <p className="text-[13.5px] border-l-[3px] border-warning bg-warning/[.07] rounded-r-[10px] px-3 py-2">
-              <b>What you get:</b> a private report only you can open. It isn't listed in Browse or search, and it has no public badge. To get a badge, publish the result: publishing lists it in Browse and turns the badge on.
+              <b>What you get:</b> a private report only you can open. It isn't listed in Browse or search, and it has no public badge. We never publish it for you. To get a badge, make the report public: that lists it in Browse and turns the badge on.
             </p>
             <Today rows={[
               [true, 'A private report (GitHub App: kept and re-checked daily; token: one check, nothing kept)'],
-              [true, '"Publish to search" for GitHub App repos, which also turns on the badge'],
+              [true, '"Make this report public" for GitHub App repos, which also turns on the badge'],
             ]} />
             <div className="mt-auto pt-2 flex flex-wrap gap-2">
               <Link to={rp('/rebrand/tools') + '?private=1'} onClick={() => trackPageAction('dev', 'private_scan')} className={btnPrimary}>Check a private repo</Link>

@@ -267,6 +267,49 @@ async def test_scan_installation_first_scan_no_alert(db: AsyncSession, monkeypat
     assert claim.status == "verified"
 
 
+@pytest.mark.asyncio
+async def test_scan_installation_claims_covered_repos_and_never_publishes_private(
+        db: AsyncSession, monkeypatch):
+    """A repo the installation covers but the owner never claimed (e.g. one added to
+    the installation later) is claimed by the daily pass. A public one is handed back
+    for listing; a private one's report stays private."""
+    from src.models import CommunityScan
+
+    ent = await _make_entity(db)
+    inst = GitHubAppInstallation(id=uuid.uuid4(), entity_id=ent.id, installation_id="99003",
+                                 account_login="me", account_type="User")
+    db.add(inst)
+    await db.flush()
+    _patch_gh(
+        monkeypatch,
+        repos=[{"full_name": "me/secret", "private": True},
+               {"full_name": "me/open", "private": False}],
+        scan_result=_fake_scan_result(trust_score=88),
+    )
+
+    from src.jobs.app_scan import scan_installation
+
+    summary = await scan_installation(db, inst)
+    assert summary["scanned"] == 2 and summary["failed"] == 0
+    assert sorted(summary["claimed"]) == ["me/open", "me/secret"]
+    claims = {c.full_name: c for c in (await db.execute(
+        select(RepoClaim).where(RepoClaim.entity_id == ent.id))).scalars().all()}
+    assert claims["me/secret"].status == "verified" and claims["me/secret"].is_private
+    assert claims["me/open"].status == "verified" and not claims["me/open"].is_private
+    assert summary["to_list"] == [claims["me/open"].id]
+    # The private report is stored for its owner and is not published anywhere.
+    secret = (await db.execute(select(PrivateScanResult).where(
+        PrivateScanResult.entity_id == ent.id, PrivateScanResult.repo == "secret",
+    ))).scalar_one()
+    assert secret.published is False
+    assert (await db.execute(select(func.count()).select_from(CommunityScan).where(
+        CommunityScan.owner == "me", CommunityScan.repo == "secret"))).scalar_one() == 0
+
+    # A second pass claims nothing new and lists nothing again.
+    again = await scan_installation(db, inst)
+    assert again["claimed"] == [] and again["to_list"] == []
+
+
 # ── answer / Certified alerts (same rules as the watch re-scan loop) ──────────
 
 

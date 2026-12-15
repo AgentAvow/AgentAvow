@@ -280,6 +280,83 @@ async def _ensure_watch(
         logger.debug("auto-watch on claim failed for %s %s/%s", surface, owner, repo, exc_info=True)
 
 
+async def _audit_listing(
+    db: AsyncSession, action: str, entity_id, resource_type: str, resource_id,
+    surface: str, full_name: str, reason: str,
+) -> None:
+    """Audit one catalog listing change (``claim.publish`` / ``claim.unpublish``).
+    ``reason`` is ``owner`` for a button the owner pressed, ``auto`` for a listing
+    the claim made by itself."""
+    from src.audit import log_action
+
+    await log_action(
+        db, action, entity_id=entity_id, resource_type=resource_type,
+        resource_id=resource_id,
+        details={"surface": surface, "full_name": full_name, "reason": reason},
+    )
+
+
+def auto_listable(claim: RepoClaim | None) -> bool:
+    """Whether a verified claim lists its tool in the public catalog by itself.
+
+    Only a PUBLIC tool does. A private repo's report stays private until its owner
+    presses "Make this report public" (POST /private-report/.../publish); nothing
+    here ever lists one. A GitHub repo or skill proven by a token is skipped too: a
+    token proves access to a repo that may be private, and that claim doesn't record
+    the repo's visibility."""
+    if claim is None or claim.status != "verified" or claim.is_private:
+        return False
+    surface = (claim.surface or "github").lower()
+    if surface not in _SURFACES:
+        return False
+    if surface in ("github", "openclaw") and claim.proof_method == "token":
+        return False
+    return True
+
+
+async def auto_list_claim(claim_id: uuid.UUID) -> bool:
+    """List a just-verified claim of a PUBLIC tool in the public catalog, so its owner
+    doesn't have to press a button. Runs after the response (or after the App scan's
+    commit) in its own session, and re-reads the claim there, so a claim that is
+    private, unverified or gone by then is left alone. Called only when a claim
+    BECOMES verified, so a tool its owner unlisted stays unlisted. Audited with
+    reason ``auto``. Best-effort: never raises. Returns whether it listed."""
+    try:
+        from src.database import async_session
+
+        async with async_session() as db:
+            claim = await db.get(RepoClaim, claim_id)
+            if not auto_listable(claim):
+                return False
+            surface = (claim.surface or "github").lower()
+            owner, repo = claim.owner, claim.repo
+            if surface == "github":
+                # The public scanner reads the repo without any token, as anyone can:
+                # it enters the catalog only if GitHub serves it publicly.
+                from fastapi.responses import JSONResponse
+
+                from src.api.public_scan_router import public_scan
+
+                # Every query parameter given: called directly, a default would be
+                # FastAPI's Query marker, not its value.
+                resp = await public_scan(owner=owner, repo=repo, request=None, force=False,
+                                         behavioral=False, wait=None, db=db)
+                if isinstance(resp, JSONResponse) and resp.status_code >= 400:
+                    return False
+            else:
+                from src.api.public_scan_router import _capture_community_scan
+
+                data = await _scan_surface_for_publish(surface, owner, repo)
+                await _capture_community_scan(owner, repo, data, db, surface=surface)
+            await _audit_listing(db, "claim.publish", claim.entity_id, "repo_claim",
+                                 claim.id, surface, claim.full_name, "auto")
+            await db.commit()
+            return True
+    except Exception:
+        logger.debug("auto-list of claim %s failed", claim_id, exc_info=True)
+        return False
+
+
 async def _package_grant(
     db: AsyncSession, entity_id, surface: str, name: str,
 ) -> tuple[bool, str | None]:
@@ -725,6 +802,8 @@ async def create_claim(
             await _ensure_watch(db, entity.id, surface, owner, repo, existing.is_private)
             await db.flush()
             await db.refresh(existing)
+            # A public tool's claim lists itself once verified (never a private one).
+            background.add_task(auto_list_claim, existing.id)
         payload = _serialize(existing)
         await db.commit()
         return payload
@@ -747,6 +826,9 @@ async def create_claim(
     await db.refresh(claim)
     payload = _serialize(claim)
     await db.commit()  # release the lock before the background catalog scan
+    if verified:
+        # A public tool's claim lists itself once verified (never a private one).
+        background.add_task(auto_list_claim, claim.id)
     return payload
 
 
@@ -757,12 +839,17 @@ async def verify_claim(
     entity: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
+    # Last, so direct callers' positional arguments keep their places; FastAPI fills
+    # it by its type.
+    background: BackgroundTasks = None,  # type: ignore[assignment]
 ):
     """Verify a claim via its surface's proof:
       github/openclaw → GitHub topic (or, for a private repo, a token with push or
                         admin access to it)
       npm/pypi        → repo-link (provenance/declared) or the published keyword
-      mcp             → the endpoint returns the challenge (header / serverInfo)."""
+      mcp             → the endpoint returns the challenge (header / serverInfo).
+    A claim of a public tool that becomes verified lists itself in the public
+    catalog; a private repo's never does."""
     claim = await db.get(RepoClaim, claim_id)
     if claim is None or claim.entity_id != entity.id:
         raise HTTPException(status_code=404, detail="Claim not found")
@@ -770,6 +857,7 @@ async def verify_claim(
 
     async def _mark_verified(proof_method: str) -> dict:
         from sqlalchemy import func as safunc
+        newly_verified = claim.status != "verified"
         claim.status = "verified"
         claim.verified_at = safunc.now()
         claim.proof_method = proof_method
@@ -777,7 +865,12 @@ async def verify_claim(
         await _ensure_watch(db, entity.id, surface, claim.owner, claim.repo, claim.is_private)
         await db.flush()
         await db.refresh(claim)
-        return {"verified": True, **_serialize(claim)}
+        payload = {"verified": True, **_serialize(claim)}
+        if newly_verified and background is not None:
+            # Committed first, so the listing (its own session) sees the claim.
+            await db.commit()
+            background.add_task(auto_list_claim, claim.id)
+        return payload
 
     # --- npm / PyPI: re-check the repo-link auto-grant, then the keyword challenge.
     if surface in ("npm", "pypi", "crates"):
@@ -880,8 +973,10 @@ async def publish_claim(
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_scans),
 ):
-    """Publish a verified NON-GitHub claim (npm/pypi/mcp/skill) into the public
-    browse catalog under its real surface. GitHub public repos are auto-listed on
+    """List a verified NON-GitHub claim (npm/pypi/mcp/skill) in the public browse
+    catalog under its real surface. A claim lists itself when it becomes
+    verified; this is the owner's way to list it again after Unlist,
+    or when the automatic listing's scan failed. GitHub public repos are listed on
     claim; private GitHub repos use /private-report/.../publish."""
     claim = await db.get(RepoClaim, claim_id)
     if claim is None or claim.entity_id != entity.id:
@@ -895,6 +990,8 @@ async def publish_claim(
 
     data = await _scan_surface_for_publish(surface, claim.owner, claim.repo)
     await _capture_community_scan(claim.owner, claim.repo, data, db, surface=surface)
+    await _audit_listing(db, "claim.publish", entity.id, "repo_claim", claim.id, surface,
+                         claim.full_name, "owner")
     return {
         "published": True, "surface": surface, "full_name": claim.full_name,
         "grade": data.get("grade"), "trust_score": data.get("trust_score"),
@@ -922,6 +1019,8 @@ async def unpublish_claim(
         CommunityScan.owner == claim.owner,
         CommunityScan.repo == claim.repo,
     ))
+    await _audit_listing(db, "claim.unpublish", entity.id, "repo_claim", claim.id, surface,
+                         claim.full_name, "owner")
     return {"published": False}
 
 
@@ -1007,11 +1106,13 @@ async def publish_private_report(
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
 ):
-    """Owner opt-in: publish a connected private repo's stored grade to the public
-    catalog + search. Unlike a one-time token check (which keeps nothing and re-scans
-    with a token), this publishes the ALREADY-STORED App scan result — no token
-    needed. Makes the repo's grade + name public; the owner's explicit choice.
-    Needs a verified claim on the repo."""
+    """Owner opt-in ("Make this report public"): publish a connected private repo's
+    stored answer and findings to the public catalog + search. Unlike a one-time
+    token check (which keeps nothing and re-scans with a token), this publishes the
+    ALREADY-STORED App scan result — no token needed. Makes the repo's grade + name
+    public; the owner's explicit choice, and the ONLY way a private repo's report is
+    ever listed (no claim or scan path publishes one by itself). Needs a verified
+    claim on the repo."""
     if not await _user_owns_repo(db, entity.id, f"{owner}/{repo}"):
         raise HTTPException(status_code=404, detail="No private report to publish")
     row = await _private_result(db, entity.id, owner, repo)
@@ -1025,6 +1126,8 @@ async def publish_private_report(
         raise HTTPException(status_code=502, detail=f"Publish failed: {e}") from e
     row.published = True
     await db.flush()
+    await _audit_listing(db, "claim.publish", entity.id, "private_scan_result", row.id,
+                         "github", row.full_name, "owner")
     return {
         "published": True,
         "full_name": row.full_name,
@@ -1062,6 +1165,8 @@ async def unpublish_private_report(
     for p in rows:
         p.published = False
     await db.flush()
+    await _audit_listing(db, "claim.unpublish", entity.id, "private_scan_result", row.id,
+                         "github", row.full_name, "owner")
     return {"published": False, "full_name": row.full_name}
 
 

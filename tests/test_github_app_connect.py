@@ -719,15 +719,93 @@ async def test_connect_reverifies_pending_claims_on_reachable_repos(client, db, 
 
 
 @pytest.mark.asyncio
-async def test_connect_without_pending_claims_asks_github_for_nothing(client, db, env,
+async def test_connect_leaves_an_already_verified_claim_alone(client, db, env, monkeypatch):
+    me = await _person(db)
+    topic = await _claim(db, me, "acme/public-tool", status="verified", proof_method="topic")
+    repos = AsyncMock(return_value=[{"full_name": "acme/public-tool", "private": False}])
+    monkeypatch.setattr(gh, "_installation_repos", repos)
+    listed = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_auto_list_bg", listed)
+    r = await _connect(client, me)
+    assert r.status_code == 201, r.text
+    assert r.json()["reverified"] == [] and r.json()["claimed"] == []
+    # Covered repos are always looked up now: connecting claims them.
+    repos.assert_awaited_once_with(INSTALL_ID)
+    await db.refresh(topic)
+    assert topic.status == "verified" and topic.proof_method == "topic"
+    listed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_connect_claims_every_covered_repo_and_lists_only_public_ones(
+        client, db, env, monkeypatch):
+    from src.models import CommunityScan, PrivateScanResult
+
+    me = await _person(db)
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(return_value=[
+        {"full_name": "acme/open-tool", "private": False},
+        {"full_name": "acme/secret-sauce", "private": True},
+    ]))
+    scan = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", scan)
+    listed = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_auto_list_bg", listed)
+    r = await _connect(client, me)
+    assert r.status_code == 201, r.text
+    assert sorted(r.json()["claimed"]) == ["acme/open-tool", "acme/secret-sauce"]
+    claims = {c.full_name: c for c in (await db.execute(select(RepoClaim).where(
+        RepoClaim.entity_id == me.id))).scalars().all()}
+    assert set(claims) == {"acme/open-tool", "acme/secret-sauce"}
+    for c in claims.values():
+        assert c.status == "verified" and c.proof_method == "app"
+    assert claims["acme/open-tool"].is_private is False
+    assert claims["acme/secret-sauce"].is_private is True
+    # The private repo is scanned privately; only the public one is listed.
+    scan.assert_awaited_once_with(INSTALL_ID, me.id, "acme", "secret-sauce")
+    listed.assert_awaited_once_with(claims["acme/open-tool"].id)
+    assert (await db.execute(select(func.count()).select_from(CommunityScan).where(
+        func.lower(CommunityScan.repo) == "secret-sauce"))).scalar_one() == 0
+    assert (await db.execute(select(func.count()).select_from(PrivateScanResult).where(
+        PrivateScanResult.published.is_(True)))).scalar_one() == 0
+
+
+@pytest.mark.asyncio
+async def test_connect_claims_at_most_the_cap_per_installation(client, db, env, monkeypatch):
+    from src.jobs.app_scan import _MAX_REPOS_PER_INSTALL
+
+    me = await _person(db)
+    many = [{"full_name": f"acme/r{i}", "private": True}
+            for i in range(_MAX_REPOS_PER_INSTALL + 3)]
+    pending = await _claim(db, me, f"acme/r{_MAX_REPOS_PER_INSTALL + 2}")  # past the cap
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(return_value=many))
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", AsyncMock(return_value=None))
+    monkeypatch.setattr(gh, "_auto_list_bg", AsyncMock(return_value=None))
+    r = await _connect(client, me)
+    assert r.status_code == 201, r.text
+    assert len(r.json()["claimed"]) == _MAX_REPOS_PER_INSTALL
+    # A claim the owner already made is verified again even past the cap.
+    assert r.json()["reverified"] == [pending.full_name]
+
+
+@pytest.mark.asyncio
+async def test_claim_repo_lists_a_public_repo_but_never_a_private_one(client, db, env,
                                                                       monkeypatch):
     me = await _person(db)
-    await _claim(db, me, "acme/public-tool", status="verified", proof_method="topic")
-    repos = AsyncMock(return_value=[])
-    monkeypatch.setattr(gh, "_installation_repos", repos)
-    r = await _connect(client, me)
-    assert r.status_code == 201 and r.json()["reverified"] == []
-    repos.assert_not_awaited()
+    assert (await _connect(client, me)).status_code == 201
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(return_value=[
+        {"full_name": "acme/open-tool", "private": False},
+        {"full_name": "acme/secret-sauce", "private": True},
+    ]))
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", AsyncMock(return_value=None))
+    listed = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_auto_list_bg", listed)
+    for repo in ("secret-sauce", "open-tool"):
+        r = await client.post(f"{BASE}/claim-repo", headers=_auth(me),
+                              json={"owner": "acme", "repo": repo})
+        assert r.status_code == 201, r.text
+    public = (await db.execute(select(RepoClaim).where(
+        RepoClaim.entity_id == me.id, RepoClaim.full_name == "acme/open-tool"))).scalar_one()
+    listed.assert_awaited_once_with(public.id)
 
 
 @pytest.mark.asyncio

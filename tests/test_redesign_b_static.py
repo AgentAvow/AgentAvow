@@ -47,7 +47,10 @@ def test_readme_badge_urls_are_untouched():
 def test_private_repo_copy_is_honest():
     # Kenne's pick: publish to get a badge. The NOT YET rows were dropped 11-11
     # (none planned), so the page must not promise them either.
-    assert "To get a badge, publish the result" in DEV
+    # 12-15: the button reads "Make this report public", and a private report is
+    # never published by itself.
+    assert "To get a badge, make the report public" in DEV
+    assert "We never publish it for you" in DEV
     assert "A badge for a private README without publishing" not in DEV
 
 
