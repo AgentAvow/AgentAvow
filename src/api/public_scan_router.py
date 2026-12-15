@@ -1376,13 +1376,16 @@ def page_snapshot(data: dict) -> dict | None:
                     item[k] = item[k][:300]
             items.append(item)
         meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        # A package scan records "is an MCP server" on its artifact scan, not metadata.
+        art = data.get("artifact_scan") or data.get("surface_detail")
+        art = art if isinstance(art, dict) else {}
         files = meta.get("files_scanned")
         snap: dict = {
             "tool_description": str(data.get("tool_description") or "")[:300],
             "items": items,
             "files_scanned": files if isinstance(files, int) and not isinstance(files, bool)
             else None,
-            "is_mcp_server": bool(meta.get("is_mcp_server")),
+            "is_mcp_server": bool(meta.get("is_mcp_server") or art.get("is_mcp_server")),
             # The scanned release, so a version added to the known-malicious list later
             # is matched against the stored row (Browse, the tool page).
             "package_version": str(data["package_version"])[:100]
@@ -1423,6 +1426,7 @@ async def _capture_community_scan(
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     from src.models import CommunityScan
+    from src.tool_sitemap_selection import tool_kind_of_scan
 
     findings = data.get("findings") or {}
     meta = data.get("metadata") or {}
@@ -1484,6 +1488,8 @@ async def _capture_community_scan(
         decision=_dec,
         decision_reason=_dec_reason,
         page_snapshot=page_snapshot(data),
+        # What kind of agent tool it is, for the tool sitemap's ranking (t52).
+        tool_kind=tool_kind_of_scan(surface, repo, data),
         scan_count=1,
     )
     # IndexNow (src/indexnow.py): the row's answer before this write, so only a new
@@ -1531,6 +1537,7 @@ async def _capture_community_scan(
             decision=values["decision"],
             decision_reason=values["decision_reason"],
             page_snapshot=values["page_snapshot"],
+            tool_kind=values["tool_kind"],
             critical=values["critical"],
             high=values["high"],
             findings_count=values["findings_count"],

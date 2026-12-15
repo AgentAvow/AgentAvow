@@ -471,11 +471,27 @@ def test_similar_same_surface_first_excludes_self_and_caps_at_five():
     assert len(set(picks)) == 5
 
 
-def test_similar_prefers_same_kind_within_group_then_group():
+def test_similar_mcp_server_links_mcp_servers_on_any_surface_then_group():
     idx = tp.SimilarIndex(_similar_fixture())
     picks = [p.path for p in idx.pick("/check/a/r1", "github", "mcp")]
-    assert picks[0] == "/check/a/r3"                 # an MCP server repo first
-    assert set(picks[1:4]) == {"/check/a/r2", "/check/skill/a/s1", "/check/a/r4"}
+    # MCP servers first, nearest in rank, whatever their surface: the endpoint, then r3.
+    assert picks[:2] == ["/check/mcp?endpoint=https%3A//x.dev/mcp", "/check/a/r3"]
+    assert set(picks[2:5]) == {"/check/a/r2", "/check/skill/a/s1", "/check/a/r4"}
+
+
+def test_similar_mcp_package_links_mcp_repos_and_endpoints():
+    pages = [*_similar_fixture(), _ip("/check/pkg/npm/m1", "npm", "mcp")]
+    idx = tp.SimilarIndex(pages)
+    picks = [p.path for p in idx.pick("/check/pkg/npm/m1", "npm", "mcp")]
+    mcp = {"/check/a/r1", "/check/a/r3", "/check/mcp?endpoint=https%3A//x.dev/mcp"}
+    assert set(picks[:3]) == mcp
+    # Then npm packages (its own group), never itself.
+    assert set(picks[3:5]) <= {"/check/pkg/npm/n1", "/check/pkg/npm/n2",
+                               "/check/pkg/npm/n3", "/check/pkg/npm/n4"}
+    assert "/check/pkg/npm/m1" not in picks
+    # A page that isn't an MCP server keeps its own group and kind first.
+    plain = [p.path for p in idx.pick("/check/pkg/npm/n2", "npm")]
+    assert all(p.startswith("/check/pkg/npm/") for p in plain[:4])
 
 
 def test_similar_only_listed_pages_and_deterministic():
