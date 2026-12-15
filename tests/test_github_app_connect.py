@@ -694,10 +694,14 @@ async def test_connect_reverifies_pending_claims_on_reachable_repos(client, db, 
         {"full_name": "acme/public-tool", "private": False},
     ])
     monkeypatch.setattr(gh, "_installation_repos", repos)
+    scan = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", scan)
     r = await _connect(client, me)
     assert r.status_code == 201, r.text
     assert r.json()["reverified"] == ["Acme/Secret-Sauce"]
     repos.assert_awaited_once_with(INSTALL_ID)
+    # The private repo has no stored result yet, so it's scanned now.
+    scan.assert_awaited_once_with(INSTALL_ID, me.id, "Acme", "Secret-Sauce")
     for c in (reachable, unreachable, theirs, topic):
         await db.refresh(c)
     assert reachable.status == "verified" and reachable.proof_method == "app"
@@ -733,6 +737,150 @@ async def test_connect_still_links_when_the_repo_list_fails(client, db, env, mon
     await db.refresh(c)
     assert c.status == "pending"
     assert len(await _rows(db, me)) == 1
+
+
+@pytest.mark.asyncio
+async def test_connect_scans_only_private_repos_without_a_stored_result(client, db, env,
+                                                                        monkeypatch):
+    from src.models import PrivateScanResult
+
+    me = await _person(db)
+    await _claim(db, me, "acme/new-private")
+    await _claim(db, me, "acme/old-private")
+    await _claim(db, me, "acme/public-one")
+    db.add(PrivateScanResult(entity_id=me.id, owner="acme", repo="old-private",
+                             full_name="acme/old-private", trust_score=80))
+    await db.flush()
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(return_value=[
+        {"full_name": "acme/new-private", "private": True},
+        {"full_name": "acme/old-private", "private": True},
+        {"full_name": "acme/public-one", "private": False},
+    ]))
+    scan = AsyncMock(return_value=None)
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", scan)
+    r = await _connect(client, me)
+    assert r.status_code == 201, r.text
+    assert sorted(r.json()["reverified"]) == [
+        "acme/new-private", "acme/old-private", "acme/public-one"]
+    scan.assert_awaited_once_with(INSTALL_ID, me.id, "acme", "new-private")
+
+
+@pytest.mark.asyncio
+async def test_unpicked_or_revoked_installations_do_not_reverify(client, db, env,
+                                                                 monkeypatch):
+    me = await _person(db)
+    # A second proven installation the owner leaves unticked, and an old revoked row.
+    env.installations["555002"] = {"login": "beta", "type": "Organization", "id": 9002}
+    env.memberships["beta"] = ("active", "admin")
+    db.add(GitHubAppInstallation(entity_id=me.id, installation_id="555003",
+                                 account_login="gamma", account_type="Organization",
+                                 revoked_at=func.now()))
+    beta = await _claim(db, me, "beta/tool")
+    gamma = await _claim(db, me, "gamma/tool")
+    seen: list[str] = []
+
+    async def repos(inst_id):
+        seen.append(inst_id)
+        return [{"full_name": "beta/tool", "private": False},
+                {"full_name": "gamma/tool", "private": False}] if inst_id != INSTALL_ID else []
+
+    monkeypatch.setattr(gh, "_installation_repos", repos)
+    r = await _connect(client, me, pick=[INSTALL_ID])
+    assert r.status_code == 201, r.text
+    assert r.json()["reverified"] == []
+    assert seen == [INSTALL_ID]
+    for c in (beta, gamma):
+        await db.refresh(c)
+        assert c.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_one_failing_claim_does_not_fail_the_connect(client, db, env, monkeypatch):
+    import src.jobs.app_scan as app_scan
+
+    me = await _person(db)
+    bad = await _claim(db, me, "acme/bad")
+    good = await _claim(db, me, "acme/good")
+    real = app_scan._ensure_verified_claim
+
+    async def flaky(db_, entity_id, owner, repo, full_name, is_private=None):
+        await real(db_, entity_id, owner, repo, full_name, is_private=is_private)
+        if repo == "bad":
+            raise RuntimeError("boom")  # after the write: the savepoint must undo it
+
+    monkeypatch.setattr(app_scan, "_ensure_verified_claim", flaky)
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(return_value=[
+        {"full_name": "acme/bad", "private": False},
+        {"full_name": "acme/good", "private": False},
+    ]))
+    r = await _connect(client, me)
+    assert r.status_code == 201, r.text
+    assert r.json()["reverified"] == ["acme/good"]
+    await db.refresh(bad)
+    await db.refresh(good)
+    assert bad.status == "pending"
+    assert good.status == "verified"
+    assert len(await _rows(db, me)) == 1
+
+
+@pytest.mark.asyncio
+async def test_claim_repo_prefers_the_github_claim_over_an_openclaw_one(client, db, env,
+                                                                       monkeypatch):
+    me = await _person(db)
+    assert (await _connect(client, me)).status_code == 201
+    skill = await _claim(db, me, "acme/tool", surface="openclaw")
+    repo = await _claim(db, me, "acme/tool")
+    monkeypatch.setattr(gh, "_installation_repos", AsyncMock(
+        return_value=[{"full_name": "acme/tool", "private": False}]))
+    monkeypatch.setattr(gh, "_scan_one_repo_bg", AsyncMock(return_value=None))
+    r = await client.post(f"{BASE}/claim-repo", headers=_auth(me),
+                          json={"owner": "acme", "repo": "tool"})
+    assert r.status_code == 201, r.text
+    await db.refresh(skill)
+    await db.refresh(repo)
+    assert repo.status == "verified" and repo.proof_method == "app"
+    assert skill.status == "pending"
+
+
+def _repo_pages(total: int, seen: list[int]):
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/installation/repositories"
+        assert req.headers["Authorization"] == "Bearer inst-token"
+        per_page, page = int(req.url.params["per_page"]), int(req.url.params["page"])
+        seen.append(page)
+        start = (page - 1) * per_page
+        names = range(start, min(start + per_page, total))
+        return httpx.Response(200, json={"total_count": total, "repositories": [
+            {"full_name": f"acme/r{i}", "private": i % 2 == 0} for i in names]})
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_installation_repos_follows_pages_past_100(monkeypatch):
+    import src.github_auth
+
+    monkeypatch.setattr(src.github_auth, "mint_installation_token",
+                        AsyncMock(return_value="inst-token"))
+    seen: list[int] = []
+    monkeypatch.setattr(gh, "HTTP_TRANSPORT", httpx.MockTransport(_repo_pages(250, seen)))
+    repos = await gh._installation_repos(INSTALL_ID)
+    assert seen == [1, 2, 3]
+    assert len(repos) == 250 and repos[-1] == {"full_name": "acme/r249", "private": False}
+
+
+@pytest.mark.asyncio
+async def test_installation_repos_stops_at_the_page_cap_and_logs(monkeypatch, caplog):
+    import src.github_auth
+
+    monkeypatch.setattr(src.github_auth, "mint_installation_token",
+                        AsyncMock(return_value="inst-token"))
+    seen: list[int] = []
+    monkeypatch.setattr(gh, "HTTP_TRANSPORT", httpx.MockTransport(_repo_pages(5000, seen)))
+    caplog.set_level(logging.WARNING)
+    repos = await gh._installation_repos(INSTALL_ID)
+    assert seen == list(range(1, gh._MAX_REPO_PAGES + 1))
+    assert len(repos) == gh._MAX_REPO_PAGES * 100
+    assert "page cap" in caplog.text
 
 
 @pytest.mark.asyncio

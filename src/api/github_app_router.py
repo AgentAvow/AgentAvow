@@ -379,28 +379,48 @@ def _serialize(i: GitHubAppInstallation) -> dict:
     }
 
 
-async def _installation_repos(installation_id: str) -> list[dict]:
-    """List the repos an installation can access (via a freshly-minted token)."""
-    import httpx
+_REPOS_PER_PAGE = 100
+# 10 pages = 1,000 repos per installation; past that the list is cut short (logged).
+_MAX_REPO_PAGES = 10
 
+
+async def _installation_repos(installation_id: str) -> list[dict]:
+    """List the repos an installation can access (via a freshly-minted token),
+    following GitHub's pages up to ``_MAX_REPO_PAGES``. A page GitHub refuses ends
+    the list there."""
     from src.github_auth import mint_installation_token
 
     token = await mint_installation_token(installation_id)
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            "https://api.github.com/installation/repositories?per_page=100",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-    if resp.status_code != 200:
-        return []
-    return [
-        {"full_name": r["full_name"], "private": r.get("private", False)}
-        for r in resp.json().get("repositories", [])
-    ]
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    out: list[dict] = []
+    async with _client() as client:
+        for page in range(1, _MAX_REPO_PAGES + 1):
+            resp = await client.get(
+                "https://api.github.com/installation/repositories",
+                params={"per_page": _REPOS_PER_PAGE, "page": page},
+                headers=headers,
+            )
+            if resp.status_code != 200:
+                break
+            body = resp.json()
+            batch = body.get("repositories", []) or []
+            out.extend(
+                {"full_name": r["full_name"], "private": r.get("private", False)}
+                for r in batch
+            )
+            total = body.get("total_count")
+            if len(batch) < _REPOS_PER_PAGE or (isinstance(total, int) and len(out) >= total):
+                break
+        else:
+            logger.warning(
+                "GitHub App installation %s: repo list stopped at the %d-page cap (%d repos)",
+                installation_id, _MAX_REPO_PAGES, len(out),
+            )
+    return out
 
 
 def _nonce_hash(nonce: str) -> str:
@@ -662,18 +682,32 @@ async def connect(
     # (POST /claim-repo), which is when it's verified + scanned + listed. Claims the
     # owner already made that sit at pending (the reconnect migration reset them)
     # are verified again now, for the repos these installations reach.
-    reverified = await _reverify_pending_claims(db, entity.id, linked)
-    return {"installations": [_serialize(r) for r in linked], "reverified": reverified}
+    out = {"installations": [_serialize(r) for r in linked]}
+    reverified, to_scan = await _reverify_pending_claims(db, entity.id, linked)
+    out["reverified"] = reverified
+    if to_scan:
+        # Commit first so the background scans see the verified claims and the
+        # claim rows aren't held locked while they run (as /claim-repo does).
+        await db.commit()
+        for inst_id, owner, repo in to_scan:
+            background.add_task(_scan_one_repo_bg, inst_id, entity.id, owner, repo)
+    return out
 
 
 async def _reverify_pending_claims(
     db: AsyncSession, entity_id: uuid.UUID, installations: list[GitHubAppInstallation]
-) -> list[str]:
+) -> tuple[list[str], list[tuple[str, str, str]]]:
     """Verify ``entity_id``'s own PENDING github claims on repos one of the
     just-linked installations can reach (its repo list is the proof, as on
     /claim-repo). Never touches another account's claims or a verified one.
-    Best-effort: a repo list GitHub won't give just leaves those claims pending."""
+    Best-effort: a repo list GitHub won't give, or a claim that fails to update,
+    just leaves those claims pending; the connect itself never fails here.
+
+    Returns the re-verified names, and (installation id, owner, repo) for each
+    re-verified PRIVATE repo with no stored private result yet, to scan now
+    rather than wait for the daily re-scan."""
     from src.jobs.app_scan import _ensure_verified_claim
+    from src.models import PrivateScanResult
 
     pending = (await db.execute(
         select(RepoClaim).where(
@@ -683,8 +717,9 @@ async def _reverify_pending_claims(
         )
     )).scalars().all()
     if not pending:
-        return []
-    reachable: dict[str, bool] = {}  # lower-cased full name -> private
+        return [], []
+    # lower-cased full name -> (private, installation id that reaches it)
+    reachable: dict[str, tuple[bool, str]] = {}
     for inst in installations:
         try:
             repos = await _installation_repos(inst.installation_id)
@@ -694,16 +729,39 @@ async def _reverify_pending_claims(
         for r in repos:
             name = str((r or {}).get("full_name") or "").lower()
             if name and name not in reachable:
-                reachable[name] = bool(r.get("private", False))
+                reachable[name] = (bool(r.get("private", False)), inst.installation_id)
+    # Plain values up front: a rolled-back savepoint must not leave us reading
+    # expired ORM attributes on the next claim.
+    targets = [(c.owner, c.repo, c.full_name) for c in pending]
     done: list[str] = []
-    for claim in pending:
-        key = f"{claim.owner}/{claim.repo}".lower()
+    private_done: list[tuple[str, str, str]] = []
+    for owner, repo, full_name in targets:
+        key = f"{owner}/{repo}".lower()
         if key not in reachable:
             continue
-        await _ensure_verified_claim(db, entity_id, claim.owner, claim.repo,
-                                     claim.full_name, is_private=reachable[key])
-        done.append(claim.full_name)
-    return done
+        is_private, inst_id = reachable[key]
+        try:
+            # A savepoint per claim: one that fails rolls back alone and stays pending.
+            async with db.begin_nested():
+                await _ensure_verified_claim(db, entity_id, owner, repo, full_name,
+                                             is_private=is_private)
+        except Exception:
+            logger.warning("reconnect re-verify: a claim could not be verified; left pending",
+                           exc_info=True)
+            continue
+        done.append(full_name)
+        if is_private:
+            private_done.append((inst_id, owner, repo))
+    to_scan: list[tuple[str, str, str]] = []
+    if private_done:
+        stored = {
+            (o.lower(), r.lower()) for o, r in (await db.execute(
+                select(PrivateScanResult.owner, PrivateScanResult.repo).where(
+                    PrivateScanResult.entity_id == entity_id)
+            )).all()
+        }
+        to_scan = [t for t in private_done if (t[1].lower(), t[2].lower()) not in stored]
+    return done, to_scan
 
 
 class ClaimRepoRequest(BaseModel):
