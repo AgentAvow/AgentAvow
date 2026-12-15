@@ -1074,3 +1074,12 @@ async def db():
             await session.close()
             await trans.rollback()
     await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _no_live_kev_lookup(monkeypatch):
+    """Package scans mark CISA KEV advisories through a live catalog fetch
+    (``incident_history.mark_kev``). Off in tests, so none reaches cisa.gov; the
+    KEV tests turn it back on with a mock transport."""
+    from src.scanner import incident_history
+    monkeypatch.setattr(incident_history, "KEV_LOOKUP", False)
