@@ -1184,6 +1184,8 @@ async def own_package_history(pkg: OwnPackage, labels: dict,
     ``{"checked": True, "advisories": []}`` when the date rule doesn't apply."""
     from src.scanner.incident_history import (
         _OSV_ECOSYSTEM,
+        _is_mal,
+        kev_catalog,
         summarize_advisories,
         summarize_incidents,
         unreadable_critical_ids,
@@ -1195,7 +1197,11 @@ async def own_package_history(pkg: OwnPackage, labels: dict,
         if vulns is None:
             return {"checked": False}
         summary = summarize_incidents(vulns, pkg.version, eco, pkg.name)
-        every = summarize_advisories(vulns, eco, pkg.version, pkg.name, limit=None)
+        # KEV marks as in a package scan (display only; read only when there's an
+        # advisory to mark).
+        kev_ids = await kev_catalog() if any(not _is_mal(v) for v in vulns) else None
+        every = summarize_advisories(vulns, eco, pkg.version, pkg.name, limit=None,
+                                     kev_ids=kev_ids)
         summary["advisories"] = every[:20]
         hidden = unreadable_critical_ids(every)
         if hidden:

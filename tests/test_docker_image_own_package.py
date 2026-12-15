@@ -575,3 +575,26 @@ def test_no_budget_left_is_disclosed_without_a_lookup(monkeypatch):
     r = _result()
     asyncio.run(scanmod._apply_image_own_package_advisories(r, _img(**FS_IMAGE), deadline=0.2))
     assert seen == [] and r.findings == [] and r.coverage_gaps["advisory_lookup"] == "failed"
+
+
+def test_registry_package_advisories_carry_kev_marks(monkeypatch):
+    """The image's own registry package gets the same ``kev`` marks as a package scan."""
+    from src.scanner import incident_history as ih
+    _fake_net(monkeypatch)
+    first = next(a for v in OSV_FS for a in [v] if not ih._is_mal(v))
+    ids = {str(first.get("id", ""))} | {str(x) for x in first.get("aliases") or []}
+    cve = next((i for i in sorted(ids) if i.startswith("CVE-")), sorted(ids)[0])
+
+    async def catalog():
+        return frozenset({cve.upper()})
+    monkeypatch.setattr(ih, "kev_catalog", catalog)
+    reg = OwnPackage("npm", FS, "0.6.2", "registry", None)
+    h = asyncio.run(di.own_package_history(reg, {}, None))
+    assert any(a.get("kev") for a in h["advisories"])
+    monkeypatch.setattr(ih, "kev_catalog", lambda: _none())
+    h2 = asyncio.run(di.own_package_history(reg, {}, None))
+    assert not any(a.get("kev") for a in h2["advisories"])
+
+
+async def _none():
+    return None
