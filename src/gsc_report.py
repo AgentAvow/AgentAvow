@@ -82,8 +82,13 @@ SITEMAPS = (TOOLS, PAGES)
 INSPECT_PER_SECOND = 5.0
 TOP_N = 20
 ANALYTICS_DAYS = 28
-# A "running" row older than this is a run whose process died; it no longer blocks.
-STALE_RUN = timedelta(hours=6)
+# A "running" row older than the run deadline (settings.gsc_run_timeout_seconds) plus
+# this is a run whose task or process died; it no longer blocks (``stale_after``).
+STALE_MARGIN = timedelta(minutes=30)
+# Longest the report waits for the tool-page index lock before building without it.
+INDEX_LOCK_TIMEOUT = 60.0
+# Inspection logs its progress every this many URLs.
+PROGRESS_EVERY = 25
 # Stop a run after this many inspection failures in a row (Google is down for us).
 MAX_CONSECUTIVE_ERRORS = 20
 _TIMEOUT = httpx.Timeout(30.0, connect=10.0)
@@ -548,6 +553,9 @@ async def inspect_urls(client: httpx.AsyncClient, token: str, prop: str,
             else:
                 row.update(parse_inspection(_json(resp)))
         out.append(row)
+        if len(out) % PROGRESS_EVERY == 0:
+            logger.info("Search Console report: inspected %d of %d URLs (%d errors)",
+                        len(out), len(urls), sum(1 for r in out if r["error"]))
         if row["error"]:
             in_a_row += 1
             if in_a_row >= MAX_CONSECUTIVE_ERRORS:
@@ -593,6 +601,12 @@ async def _top(client: httpx.AsyncClient, token: str, prop: str, dimension: str,
 
 # --- runs ------------------------------------------------------------------------------
 
+def stale_after() -> timedelta:
+    """A ``running`` row older than this is dead: no live run can be, since every run
+    ends by its deadline. One hour at the default 30-minute deadline."""
+    return timedelta(seconds=settings.gsc_run_timeout_seconds) + STALE_MARGIN
+
+
 async def begin_run(db: AsyncSession, *, trigger: str,
                     now: datetime | None = None) -> GscRun | None:
     """Add a ``running`` row unless one is already running (None then). One start at a
@@ -601,7 +615,7 @@ async def begin_run(db: AsyncSession, *, trigger: str,
     await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _START_LOCK})
     # A running row whose process died never finishes: mark it so it stops blocking.
     await db.execute(update(GscRun).where(
-        GscRun.status == "running", GscRun.started_at < now - STALE_RUN,
+        GscRun.status == "running", GscRun.started_at < now - stale_after(),
     ).values(status="failed", finished_at=now, error="interrupted"))
     busy = (await db.execute(select(GscRun.id).where(GscRun.status == "running")
                              .limit(1))).scalar_one_or_none()
@@ -612,6 +626,10 @@ async def begin_run(db: AsyncSession, *, trigger: str,
     db.add(run)
     await db.flush()
     return run
+
+
+def _n(rows: list | None) -> str:
+    return "unavailable" if rows is None else str(len(rows))
 
 
 def _counts(listed: dict[str, int], rows: list[dict]) -> dict:
@@ -632,63 +650,105 @@ def _counts(listed: dict[str, int], rows: list[dict]) -> dict:
 async def execute_run(db: AsyncSession, run: GscRun, *,
                       transport: httpx.AsyncBaseTransport | None = None,
                       sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
-                      now: datetime | None = None) -> GscRun:
+                      now: datetime | None = None,
+                      timeout: float | None = None) -> GscRun:
     """Fill ``run``: inspect the sitemap URLs, pull top queries and pages, save. Never
     raises for a Google, network or key problem: the run ends ``failed`` with a short
     reason instead, or ``partial`` (reason in ``error``) when inspection stopped before
     every chosen URL was tried. Commits once the URL list is read, so no transaction
     sits open through the inspection loop; the caller commits the final writes. A
     complete run then checks whether the tool sitemap steps up
-    (``tool_sitemap_growth.maybe_step``)."""
+    (``tool_sitemap_growth.maybe_step``).
+
+    Everything before saving runs under one deadline (``timeout``, default
+    ``settings.gsc_run_timeout_seconds``). Past it the run ends ``failed`` ("timed out
+    during <stage>"), or ``partial`` with the URLs inspected so far. Each stage is
+    logged at INFO with counts only, so a slow run shows where it is."""
     from src import tool_sitemap_growth
 
     now = now or datetime.now(timezone.utc)
+    limit = float(timeout if timeout is not None else settings.gsc_run_timeout_seconds)
     rows: list[dict] = []
     listed: dict[str, int] = {}
+    chosen: list[tuple[str, str]] = []
+    stage = "start"
     # The tool sitemap size this run measures: the growth rule only counts runs taken
     # at the size in use (src/tool_sitemap_growth.py). The index is rebuilt here, so the
     # URLs read below (tool_urls, from the same cache) are the ones built at this size.
     tool_size: int | None = None
     reconnect_needed = False
+    logger.info("Search Console report %s: started (%s, deadline %.0fs)", run.id,
+                run.trigger, limit)
+    deadline = asyncio.timeout(limit)
     try:
-        from src.api.tool_pages_router import index_build
-        tool_size = (await index_build(db, fresh=True)).size
-        cred = await load_credential(db)
-        hint = cred.access_hint(run.property)
-        async with httpx.AsyncClient(timeout=_TIMEOUT, transport=transport,
-                                     follow_redirects=False) as client:
-            urls = await collect_urls(db, client)
-            await db.commit()  # the next statement opens a new transaction at the end
-            for _, m in urls:
-                listed[m] = listed.get(m, 0) + 1
-            chosen, run.sampled = choose_urls(urls, settings.gsc_inspect_budget,
-                                              week_seed(now))
-            try:
-                token = await token_for(client, cred)
-            except GscReconnectError:
-                # The connected account was revoked or expired: note it for the tile
-                # and, when the service account key is set, run on that instead.
-                reconnect_needed = True
-                if not enabled():
-                    raise
-                logger.warning("Search Console report: Google refused the connected "
-                               "account's token (invalid_grant); using the service "
-                               "account for this run.")
-                cred = parse_service_account(settings.gsc_service_account_json)
-                hint = cred.access_hint(run.property)
-                token = await token_for(client, cred)
-            run.top_queries = await _top(client, token, run.property, "query", now.date(),
-                                         hint)
-            run.top_pages = await _top(client, token, run.property, "page", now.date(),
-                                       hint)
-            _, stopped = await inspect_urls(client, token, run.property, chosen,
-                                            Throttle(sleep=sleep), out=rows, hint=hint)
+        async with deadline:
+            from src.api.tool_pages_router import index_build
+            stage = "index build"
+            tool_size = (await index_build(db, fresh=True,
+                                           lock_timeout=INDEX_LOCK_TIMEOUT)).size
+            logger.info("Search Console report: index built (tool sitemap size %d)",
+                        tool_size)
+            stage = "credential"
+            cred = await load_credential(db)
+            hint = cred.access_hint(run.property)
+            async with httpx.AsyncClient(timeout=_TIMEOUT, transport=transport,
+                                         follow_redirects=False) as client:
+                stage = "URL collection"
+                urls = await collect_urls(db, client)
+                await db.commit()  # the next statement opens a new transaction at the end
+                for _, m in urls:
+                    listed[m] = listed.get(m, 0) + 1
+                chosen, run.sampled = choose_urls(urls, settings.gsc_inspect_budget,
+                                                  week_seed(now))
+                logger.info("Search Console report: URLs collected %d (tools %d, pages "
+                            "%d); inspecting %d", len(urls), listed.get(TOOLS, 0),
+                            listed.get(PAGES, 0), len(chosen))
+                stage = "token"
+                try:
+                    token = await token_for(client, cred)
+                except GscReconnectError:
+                    # The connected account was revoked or expired: note it for the tile
+                    # and, when the service account key is set, run on that instead.
+                    reconnect_needed = True
+                    if not enabled():
+                        raise
+                    logger.warning("Search Console report: Google refused the connected "
+                                   "account's token (invalid_grant); using the service "
+                                   "account for this run.")
+                    cred = parse_service_account(settings.gsc_service_account_json)
+                    hint = cred.access_hint(run.property)
+                    token = await token_for(client, cred)
+                logger.info("Search Console report: token ok (%s)",
+                            "connected account" if isinstance(cred, GoogleAccount)
+                            else "service account")
+                stage = "top queries"
+                run.top_queries = await _top(client, token, run.property, "query",
+                                             now.date(), hint)
+                stage = "top pages"
+                run.top_pages = await _top(client, token, run.property, "page",
+                                           now.date(), hint)
+                logger.info("Search Console report: top queries done (%s queries, %s "
+                            "pages)", _n(run.top_queries), _n(run.top_pages))
+                stage = "inspection"
+                _, stopped = await inspect_urls(client, token, run.property, chosen,
+                                                Throttle(sleep=sleep), out=rows, hint=hint)
         if stopped is None and len(rows) < len(chosen):
             stopped = f"stopped after {len(rows)} of {len(chosen)} URLs"
         if stopped is not None:
             run.status, run.error = "partial", stopped[:300]
         else:
             run.status = "ok"
+    except TimeoutError:
+        if not deadline.expired():  # not the run's deadline: as any unexpected error
+            run.status, run.error = "failed", "unexpected: TimeoutError"
+        # Past URL collection with URLs inspected: keep them, as a quota stop does.
+        elif rows:
+            run.status = "partial"
+            run.error = f"timed out during {stage} after {len(rows)} of {len(chosen)} URLs"
+        else:
+            run.status, run.error = "failed", f"timed out during {stage}"
+        logger.warning("Search Console report %s: %s (deadline %.0fs)", run.status,
+                       run.error, limit)
     except GscReconnectError as exc:
         run.status, run.error = "failed", str(exc)[:300]
         logger.warning("Search Console report failed: Google refused the connected "
@@ -703,6 +763,7 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
         # Type name only: a traceback's locals could hold the token or the assertion.
         run.status, run.error = "failed", f"unexpected: {type(exc).__name__}"
         logger.warning("Search Console report failed: %s", run.error)
+    logger.info("Search Console report: saving (%s, %d URL results)", run.status, len(rows))
     if reconnect_needed:
         await _note_reconnect_needed(db)
     for r in rows:
@@ -738,13 +799,58 @@ async def run_report(db: AsyncSession, *, trigger: str = "scheduled", **kw: Any)
     if run is None:
         return {"status": "busy"}
     await db.commit()
-    await execute_run(db, run, **kw)
-    await db.commit()
+    try:
+        await execute_run(db, run, **kw)
+        await db.commit()
+    except asyncio.CancelledError:
+        # Cancelled (shutdown, or the task was killed): end the row instead of leaving
+        # it "running" with no trace, then let the cancellation go on.
+        logger.warning("Search Console report %s: interrupted (cancelled)", run.id)
+        await _end_in_session(db, run, "interrupted")
+        raise
+    except Exception as exc:  # noqa: BLE001 - type name only, as in execute_run
+        logger.warning("Search Console report %s failed while saving: %s", run.id,
+                       type(exc).__name__)
+        await _end_in_session(db, run, f"unexpected: {type(exc).__name__}")
+        raise
     return {"status": run.status, "run_id": str(run.id), "error": run.error}
 
 
+async def _end_in_session(db: AsyncSession, run: GscRun, reason: str) -> None:
+    """Best effort: mark ``run`` failed in this session unless it already ended. Never
+    raises; a row this can't write is cleared by ``stale_after`` on the next start."""
+    try:
+        if run.status == "running":
+            run.status, run.error = "failed", reason[:300]
+        run.finished_at = run.finished_at or datetime.now(timezone.utc)
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Search Console report %s: could not mark it ended (%s)", run.id,
+                       type(exc).__name__)
+
+
+async def end_run(run_id: uuid.UUID, reason: str) -> bool:
+    """Best effort, in a fresh session: mark the run failed with ``reason`` if it is
+    still ``running``. True when a row changed. Never raises."""
+    from src.database import async_session
+
+    try:
+        async with async_session() as db:
+            res = await db.execute(update(GscRun).where(
+                GscRun.id == run_id, GscRun.status == "running",
+            ).values(status="failed", error=reason[:300],
+                     finished_at=datetime.now(timezone.utc)))
+            await db.commit()
+            return bool(res.rowcount)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Search Console report %s: could not mark it ended (%s)", run_id,
+                       type(exc).__name__)
+        return False
+
+
 async def finish_in_background(run_id: uuid.UUID) -> None:
-    """The admin Refresh path: the row was committed by the request; fill it here."""
+    """The admin Refresh path: the row was committed by the request; fill it here. However
+    the task ends (an error, a cancellation), the row does not stay ``running``."""
     from src.database import async_session
 
     try:
@@ -754,8 +860,13 @@ async def finish_in_background(run_id: uuid.UUID) -> None:
                 return
             await execute_run(db, run)
             await db.commit()
+    except asyncio.CancelledError:
+        logger.warning("Search Console report %s: interrupted (cancelled)", run_id)
+        await end_run(run_id, "interrupted")
+        raise
     except Exception as exc:  # noqa: BLE001 - type name only, as in execute_run
         logger.warning("Search Console report (refresh) failed: %s", type(exc).__name__)
+        await end_run(run_id, f"unexpected: {type(exc).__name__}")
 
 
 async def is_due(db: AsyncSession, now: datetime) -> bool:
@@ -875,7 +986,7 @@ async def report(db: AsyncSession) -> dict:
     runs = (await db.execute(select(GscRun).order_by(GscRun.started_at.desc())
                              .limit(20))).scalars().all()
     out["running"] = any(r.status == "running" and r.started_at
-                         > datetime.now(timezone.utc) - STALE_RUN for r in runs)
+                         > datetime.now(timezone.utc) - stale_after() for r in runs)
     ok = [r for r in runs if r.status == "ok"]
     failed = next((r for r in runs if r.status == "failed"), None)
     if failed is not None and (not ok or failed.started_at > ok[0].started_at):
