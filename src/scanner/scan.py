@@ -7840,6 +7840,21 @@ def _scan_content(
                                  "that calls the tool)", "prompt_injection", "defect"),
             ))
 
+    # Persistence writes (authorized_keys, shell rc, cron, systemd / launchd, Run keys,
+    # scheduled tasks): shipped code and agent-facing text only. Tests, docs and infra
+    # (an installer that adds PATH to ~/.bashrc, a Dockerfile) are left out.
+    if not file_downgraded and not is_declaration:
+        from src.scanner.persistence import WHY as _PERSIST_WHY
+        from src.scanner.persistence import persistence_hits
+        for hit in persistence_hits(content, file_lang):
+            if hit.line_number - 1 in test_lines or _is_allowlisted(
+                    file_path, hit.name, allowlist):
+                continue
+            findings.append(Finding(
+                category="fs_access", name=hit.name, severity=hit.severity,
+                file_path=file_path, line_number=hit.line_number, snippet=hit.snippet,
+                remediation=_PERSIST_WHY))
+
     # A SKILL.md body: the skill path's prose grades (see ``skill_prose_lines`` above).
     for line_no, rule_name, sev, why, line in skill_prose_lines:
         if _is_allowlisted(file_path, rule_name, allowlist):
