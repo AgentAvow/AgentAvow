@@ -243,6 +243,53 @@ _EXEC_FALLBACK = {"npm-mcp": "npm", "pypi-mcp": "pypi",
                   "npm-git-mcp": "npm-git", "pypi-git-mcp": "pypi-git"}
 _README_LIMIT = 64_000
 
+# Sandbox runner version, stamped on every cached block (``runner_version``). Bump it when
+# a runner change lets servers start that could not before, so their old failed blocks
+# are re-run (``block_is_stale``). A block with no stamp counts as version 1.
+#   1: everything before the stamp existed (npm on node:20-alpine, no --stdio retry).
+#   2: npm plans on node:22-alpine (#728); HTTP-mode servers retried with --stdio (#732).
+BEHAVIORAL_RUNNER_VERSION = 2
+
+
+def block_runner_version(block: dict | None) -> int:
+    """The runner version a cached block was made with; 1 for an unstamped block."""
+    try:
+        return int((block or {}).get("runner_version") or 1)
+    except (TypeError, ValueError, AttributeError):
+        return 1
+
+
+def block_observed(block: dict | None) -> bool:
+    """Whether a cached block observed the tool. An MCP plan must have started the server
+    and listed at least one tool (a launch failure, ``initialize_timeout`` or crash is not
+    an observation). Any other plan must have run to completion: no runner error, no wall
+    clock hit, and a zero (or unreported) exit status."""
+    if not isinstance(block, dict) or not block.get("ran"):
+        return False
+    gs = block.get("grade_summary") if isinstance(block.get("grade_summary"), dict) else {}
+    ex = block.get("exercise") if isinstance(block.get("exercise"), dict) else {}
+    plan = str(block.get("plan") or gs.get("plan") or "").strip().lower()
+    if plan.endswith("-mcp"):
+        launched = gs.get("launch_ok") is True or ex.get("launch_ok") is True
+        try:
+            listed = int(gs.get("tools_listed") or 0)
+        except (TypeError, ValueError):
+            listed = 0
+        return launched and max(listed, len(ex.get("tools") or [])) > 0
+    if block.get("error") or block.get("timed_out"):
+        return False
+    return block.get("exit_code") in (None, 0)
+
+
+def block_is_stale(block: dict | None) -> bool:
+    """A cached block made by an older runner that did not observe the tool: the current
+    runner may well succeed, so the block should be dropped and the run repeated. A block
+    that observed the tool stays valid whatever runner made it."""
+    if not isinstance(block, dict):
+        return False
+    return (block_runner_version(block) < BEHAVIORAL_RUNNER_VERSION
+            and not block_observed(block))
+
 # Hosts a benign install legitimately reaches. Egress OUTSIDE this set (and outside any
 # host the tool declares) is the signal we care about.
 _REGISTRY_ALLOW = {
