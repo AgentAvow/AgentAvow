@@ -1,7 +1,7 @@
 /**
  * The last address signed in with on this device, so the sign-in page can offer
  * "Continue as k•••@example.com". Written to localStorage only after a successful
- * sign-in (link, code, GitHub or Google) or email change, shown masked, never sent
+ * email sign-in (link or code) or email change, shown masked, never sent
  * anywhere except as the address of a sign-in link the person asks for.
  * It stays across sign-out on purpose; "Forget this address" on the sign-in page removes
  * it, and so do deactivating and deleting the account.

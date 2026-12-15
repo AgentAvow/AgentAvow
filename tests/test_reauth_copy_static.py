@@ -180,15 +180,30 @@ def test_last_method_is_remembered_only_after_a_sign_in_that_worked():
     # always takes it and stores it (and the address) only after loginWithToken worked.
     assert "sessionStorage.setItem(PENDING_METHOD_KEY, method)" in REMEMBER
     assert "sessionStorage.removeItem(PENDING_METHOD_KEY)" in REMEMBER
-    assert "const method = takePendingSignInMethod()" in CALLBACK
     taken = CALLBACK.index("takePendingSignInMethod()")
     assert taken < CALLBACK.index("if (accessToken && refreshToken)")
     ok = CALLBACK[CALLBACK.index(".then((me) => {"):]
     assert "if (me && method) {" in ok
     assert ok.index("rememberSignInMethod(method)") < ok.index("navigate(")
-    assert "rememberEmail(me.email)" in ok
+    # Only the method: "Continue as" (an email link) stays for email sign-ins only.
+    assert "rememberEmail" not in CALLBACK
     # Never sent anywhere: no request carries it.
     assert "api." not in REMEMBER and "fetch(" not in REMEMBER
+
+
+def test_callback_storage_calls_are_fail_safe():
+    # A storage error (Safari private mode, storage off) never blocks or redirects the
+    # sign-in: each new storage call in the callback sits in its own try/catch.
+    assert "try { method = takePendingSignInMethod() } catch { method = '' }" in CALLBACK
+    assert "try { rememberSignInMethod(method) } catch {" in CALLBACK
+    for call in ("takePendingSignInMethod()", "rememberSignInMethod("):
+        line = next(ln for ln in CALLBACK.splitlines() if call in ln and "import" not in ln)
+        assert "try {" in line and "catch" in line
+    # The helpers themselves also swallow storage errors.
+    for fn in ("rememberSignInMethod", "takePendingSignInMethod"):
+        body = REMEMBER[REMEMBER.index(f"export function {fn}"):]
+        body = body[:body.index("\n}\n")]
+        assert "try {" in body and "catch" in body
 
 
 def test_last_used_tag_is_in_the_button_text():
