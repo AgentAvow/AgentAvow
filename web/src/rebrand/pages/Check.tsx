@@ -546,7 +546,7 @@ function FeedHistory({ path, current }: { path: string; current: number }) {
 }
 
 /** Definition changes — whether the tool's SIGNED DEFINITION drifted (a rug-pull can
- * change the tools without moving the score), from the signed, offline-recomputable
+ * change the tools without moving the score), from the signed, offline-verifiable
  * drift feed. Says plainly when there is no history yet. */
 function DefinitionChanges({ path, toolCount }: { path: string; toolCount?: number }) {
   const data = useDriftFeed(path)
@@ -590,7 +590,7 @@ function DefinitionChanges({ path, toolCount }: { path: string; toolCount?: numb
         ) : (
           <p className="text-[13px] mt-1.5"><span className="text-success font-semibold">No change</span>: the definition matches across {data!.summary.points} recorded check{data!.summary.points === 1 ? '' : 's'}.</p>
         )}
-        <p className="text-text-muted text-[12px] mt-1">A signed, offline-recomputable timeline: verify it against our public keys instead of taking our word.</p>
+        <p className="text-text-muted text-[12px] mt-1">A signed timeline: verify it offline against our public keys instead of taking our word.</p>
       </div>
     </Reveal>
   )
@@ -1209,7 +1209,7 @@ function BehavioralPanel({ owner, repo, surface, auto, pkg, skill, effect, probe
           writes, or that leaks a credential, is caught in the act. Nothing real is given to it:
           credentials are canaries, and the sandbox is destroyed after the run. Any egress beyond
           the registry and the tool&apos;s declared hosts is flagged. The signed observation also
-          feeds the trust score by fixed, recomputable rules — a caught credential leak caps it at 45.
+          feeds the trust score by fixed, published rules — a caught credential leak caps it at 45.
           {skill && <> A skill is cloned and every lifecycle hook, bundled MCP server and bundled script it ships is run with no arguments, each with its own timeout, so what runs on your machine without asking is what runs here.</>}
         </p>
 
@@ -1385,7 +1385,7 @@ function LiveProbePanel({ b, pending, error, observedAt, onRun }: { b: Behaviora
           Calls only tools that declare themselves read-only, with synthetic inputs, once each.
           Use on servers you own or are allowed to test. At most 10 tools, 8 seconds each, no
           credentials sent. What comes back is checked for injection text and credential-looking
-          values. A live answer cannot be recomputed by a verifier, so this never changes the
+          values. A live answer can't be verified offline later, so this never changes the
           signed score or the verdict.
         </p>
         <button
@@ -2073,7 +2073,7 @@ function McpCouldntCheck({ endpoint, detail, definitive }: { endpoint: string; d
     { label: 'Published package matches its source', state: 'fail' as const, evidence: 'A server checked by URL has no published package to match', keys: ['artifact_scanned', 'provenance_verified'] },
     { label: 'Every file read, nothing changed', state: 'fail' as const, evidence: "The live tool list couldn't be read", keys: ['no_drift', 'full_coverage'] },
     { label: 'No critical or high finding', state: 'fail' as const, evidence: 'Nothing was read, so nothing was checked', keys: ['no_critical_or_high'] },
-    { label: 'Sandbox result is in, anyone can recompute', state: 'fail' as const, evidence: 'no signed result for this server', keys: ['recompute_ready'] },
+    { label: 'Sandbox result is in, anyone can verify it', state: 'fail' as const, evidence: 'no signed result for this server', keys: ['recompute_ready'] },
     { label: 'Answer: Safe to connect at 81+', state: 'fail' as const, evidence: 'no answer', decides: true, note: "The live tools couldn't be read." },
   ]
   return (

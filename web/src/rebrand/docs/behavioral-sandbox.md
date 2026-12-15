@@ -2,7 +2,7 @@
 
 The static scan reads a tool. The behavioral sandbox **runs** it and reports what it actually did.
 The run is signed as its own dated observation, and that signed observation is also an input to the
-trust score, by fixed rules anyone can recompute (see [How the sandbox moves the score](#how-the-sandbox-moves-the-score)).
+trust score, by fixed, published rules (see [How the sandbox moves the score](#how-the-sandbox-moves-the-score)).
 
 ## What runs
 
@@ -12,7 +12,7 @@ trust score, by fixed rules anyone can recompute (see [How the sandbox moves the
 | MCP server published as a package | Installs it, starts it over stdio, completes the MCP handshake, lists its tools, and **calls each tool (up to 25)** with synthetic arguments. |
 | Container image | Runs the image's own entrypoint for a bounded time. |
 | GitHub repo | Runs the package the repo publishes. A JavaScript/TypeScript or Python repo with no published package is installed straight from GitHub instead (and exercised as an MCP server if it is one). Other repos have nothing defined to execute. |
-| MCP server reached by URL | Not run automatically. Calling tools on someone else's live server could have real side effects, so remote servers get definition analysis only. On the score page (or `?probe=true` on the API) you can opt in to a **live probe**: it calls only tools whose annotations declare them read-only (and not destructive), at most 10, once each, with synthetic inputs, and reports what came back — injection text or a credential-looking value in a result, a read-only tool that errors. The probe is advisory and never scored: a live answer cannot be recomputed by a verifier. Use it on servers you own or are allowed to test. If the same server ships as a package, scan the package for the full sandbox run. |
+| MCP server reached by URL | Not run automatically. Calling tools on someone else's live server could have real side effects, so remote servers get definition analysis only. On the score page (or `?probe=true` on the API) you can opt in to a **live probe**: it calls only tools whose annotations declare them read-only (and not destructive), at most 10, once each, with synthetic inputs, and reports what came back — injection text or a credential-looking value in a result, a read-only tool that errors. The probe is advisory and never scored: a live answer can't be verified offline later. Use it on servers you own or are allowed to test. If the same server ships as a package, scan the package for the full sandbox run. |
 | OpenClaw / Agent Skill | Cloned; its lifecycle hooks (`hooks.json`, `plugin.json`), bundled MCP servers (`.mcp.json`, sent `initialize`) and bundled scripts are run with canary credentials, each with no arguments and its own timeout; network and file writes observed. |
 | Rust crates, Hugging Face models | Static analysis only today. |
 
@@ -103,7 +103,7 @@ Only a **signed, completed** run counts. Applied to the score from the static sc
 
 The score attestation records the evidence as `scan.behavioralEvidence`: the SHA-256 of the
 observation's JWS, the static score, the findings, and the resulting delta. With the observation in
-hand, anyone recomputes the same number. Because a sandbox result is cached for a day and the first
+hand, anyone can check the number against these rules and verify both signatures offline. Because a sandbox result is cached for a day and the first
 scan of a package returns before the run finishes, a package's score can move once, shortly after
 it is first scanned.
 

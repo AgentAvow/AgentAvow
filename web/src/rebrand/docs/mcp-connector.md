@@ -11,7 +11,7 @@ the connector.
 - **What it does:** scans a target and returns one of three answers with its reason
   (**Safe to connect**, **Review before you connect**, or **Do not connect**), a signed 0–100
   trust score with the findings behind it, and an adoption score from real usage (downloads,
-  stars, installs). The scored verdict is signed (Ed25519) and can be recomputed offline.
+  stars, installs). The scored verdict is signed (Ed25519) and anyone can verify it offline.
 
 ## Tools (all read-only)
 
@@ -45,8 +45,7 @@ and call AgentAvow's own API.
 ## Verifying a result
 
 Every verdict is an Ed25519 JWS over an RFC 8785 (JCS) canonical form. Anyone can
-recompute the verdict byte-for-byte and check the signature offline against the public
-JWKS — you don't have to trust AgentAvow. See [Verify an attestation](/docs/verify-attestations).
+check the signature offline against our public keys (the JWKS) — you don't have to trust AgentAvow. See [Verify an attestation](/docs/verify-attestations).
 
 ## Add it
 
