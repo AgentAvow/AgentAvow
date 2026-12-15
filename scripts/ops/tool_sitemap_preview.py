@@ -53,8 +53,11 @@ A tier is only read when the tiers above it didn't fill the list.
 
 Cost stays bounded: each surface query reads light columns only (never the snapshot),
 at most ``size * READ_FACTOR`` rows; full rows are read in chunks of ``CHUNK`` only
-until ``size`` pages pass the quality gate (``tool_pages_router.gate``), which is
-unchanged, as are one page per tool and the Do not connect confirmation rule.
+until ``size`` pages pass, and one build gates at most ``gate_budget(size)``
+candidates over all tiers together (so if tiers 1-3 run dry the list can end below
+``size``; the growth rule then waits, ``MIN_FILL``). Passing means the quality gate
+(``tool_pages_router.gate``), which is unchanged, as are one page per tool and the Do
+not connect confirmation rule.
 
 This module depends only on long-standing parts of ``src.api.tool_pages_router`` and
 reads ``tool_kind`` only when the model has it (t52), falling back to the same rule over
@@ -65,6 +68,7 @@ it: ``scripts/ops/tool_sitemap_preview.py`` carries a byte-for-byte copy of this
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -81,16 +85,28 @@ CHUNK = 250
 # Each surface query reads at most this many rows per listed page (rejects included).
 READ_FACTOR = 4
 
+
+def gate_budget(size: int) -> int:
+    """The most candidates one build gates (full row, cached scan, gate), across every
+    tier and surface together: the worst case stays that of version 1's single read."""
+    return max(size * READ_FACTOR, 100)
+
 # The scanner's own package-name rule (``scan._looks_like_mcp_server``), applied to the
 # package surfaces. Names are compared lowercased with "_" read as "-".
 MCP_NAME_WORDS: tuple[str, ...] = ("mcp", "model-context-protocol", "modelcontextprotocol")
 MCP_NAME_SURFACES: tuple[str, ...] = ("npm", "pypi", "docker")
-# Agent frameworks, by name (repo or package). Specific names only: a bare "agent"
-# would pull in every user-agent parser.
+# Agent frameworks, by name (repo or package), matched as whole name tokens: the name is
+# split on - / . _ @ ("@langchain/core" and "langchain-openai" hold the token
+# "langchain"; "pydantic-ai" is two tokens in a row). Specific names only: a bare
+# "agent" would pull in every user-agent parser.
 FRAMEWORK_WORDS: tuple[str, ...] = (
-    "langchain", "langgraph", "llama-index", "llamaindex", "crewai", "autogen",
-    "semantic-kernel", "haystack", "dspy", "pydantic-ai", "openai-agents", "smolagents",
-    "mastra",
+    "langchain", "langgraph", "llama-index", "llamaindex", "crewai", "semantic-kernel",
+    "dspy", "pydantic-ai", "openai-agents", "smolagents", "mastra",
+)
+# Words other packages use too (swagger-autogen, django-haystack): these exact names only.
+FRAMEWORK_EXACT: tuple[str, ...] = (
+    "autogen", "pyautogen", "autogen-agentchat", "autogen-core", "autogen-ext",
+    "haystack", "haystack-ai", "farm-haystack",
 )
 FRAMEWORK_SURFACES: tuple[str, ...] = ("github", "npm", "pypi")
 # Surfaces whose every row is an agent tool.
@@ -106,6 +122,19 @@ def _norm(name: str | None) -> str:
     return (name or "").lower().replace("_", "-")
 
 
+_SEPARATORS = r"[-/._@]+"
+
+
+def _tokens(name: str | None) -> str:
+    """The name's tokens joined by "-" ("@Mastra/core" -> "mastra-core")."""
+    return "-".join(t for t in re.split(_SEPARATORS, (name or "").lower()) if t)
+
+
+def is_framework_name(name: str | None) -> bool:
+    t = _tokens(name)
+    return t in FRAMEWORK_EXACT or any(f"-{w}-" in f"-{t}-" for w in FRAMEWORK_WORDS)
+
+
 def tool_kind(surface: str | None, name: str | None, *, is_mcp: bool = False,
               skill_repo: bool = False) -> str | None:
     """``mcp`` | ``skill`` | ``framework`` | None, from what a scan recorded (``is_mcp``:
@@ -116,7 +145,7 @@ def tool_kind(surface: str | None, name: str | None, *, is_mcp: bool = False,
         return "mcp"
     if s == "openclaw" or (s == "github" and skill_repo):
         return "skill"
-    if s in FRAMEWORK_SURFACES and any(w in n for w in FRAMEWORK_WORDS):
+    if s in FRAMEWORK_SURFACES and is_framework_name(name):
         return "framework"
     return None
 
@@ -148,6 +177,14 @@ def _name_has(cs: Any, words: tuple[str, ...]) -> Any:
     return or_(*[name.like(f"%{w}%") for w in words])
 
 
+def _framework_sql(cs: Any) -> Any:
+    """SQL twin of ``is_framework_name``."""
+    t = func.regexp_replace(func.lower(cs.repo), _SEPARATORS, "-", "g")
+    wrapped = func.concat("-", t, "-")
+    return or_(func.btrim(t, "-").in_(FRAMEWORK_EXACT),
+               *[func.strpos(wrapped, f"-{w}-") > 0 for w in FRAMEWORK_WORDS])
+
+
 def agent_tool_sql(cs: Any) -> Any:
     """SQL: the row is a tier-1 agent tool. Never NULL, so ``NOT`` of it is exact."""
     col = getattr(cs, "tool_kind", None)
@@ -160,7 +197,7 @@ def agent_tool_sql(cs: Any) -> Any:
         snap["is_mcp_server"].astext == "true",
         and_(cs.surface.in_(MCP_NAME_SURFACES), _name_has(cs, MCP_NAME_WORDS)),
         and_(cs.surface == "github", func.jsonb_typeof(snap["skill_repo"]) == "object"),
-        and_(cs.surface.in_(FRAMEWORK_SURFACES), _name_has(cs, FRAMEWORK_WORDS)),
+        and_(cs.surface.in_(FRAMEWORK_SURFACES), _framework_sql(cs)),
     ), false())
 
 
@@ -268,10 +305,13 @@ class _Walk:
         self.out: list[Selected] = []
         self.seen: set[str] = set()
         self.repo_names: set[tuple[str, str]] = set()
+        self.budget = gate_budget(size)
+        self.gated = 0
 
     @property
     def full(self) -> bool:
-        return len(self.out) >= self.size
+        """The list is full, or the build has gated as many candidates as it may."""
+        return len(self.out) >= self.size or self.gated >= self.budget
 
     async def run(self, rows: list[Any], tier: int, cap: int) -> None:
         tp, cs = self.tp, self.cs
@@ -309,6 +349,7 @@ class _Walk:
                 if coord.surface == "openclaw" and \
                         (coord.owner.lower(), coord.repo.lower()) in skill_repos:
                     continue  # its repo page leads (and this page carries noindex)
+                self.gated += 1
                 picked = await self._page(row, coord, tier, confirmed)
                 if picked is not None:
                     self.out.append(picked)

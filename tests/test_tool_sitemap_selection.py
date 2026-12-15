@@ -104,6 +104,16 @@ async def _add(db, *rows):
     ("pypi", "llama_index", None, "framework"),
     ("npm", "user-agent", None, None),                # no bare "agent"
     ("huggingface", "mcp-model", None, None),
+    # Frameworks match whole name tokens; ambiguous words only as exact names.
+    ("npm", "@langchain/core", None, "framework"),
+    ("npm", "@mastra/core", None, "framework"),
+    ("pypi", "Pydantic_AI-slim", None, "framework"),
+    ("pypi", "langchainhub", None, None),             # not the token "langchain"
+    ("npm", "swagger-autogen", None, None),           # codegen, not the framework
+    ("pypi", "pyautogen", None, "framework"),
+    ("github", "autogen", {}, "framework"),
+    ("pypi", "django-haystack", None, None),          # a search library
+    ("pypi", "haystack-ai", None, "framework"),
 ])
 def test_tool_kind_rules(surface, name, snap, want):
     assert sel.tool_kind_of_snapshot(surface, name, snap) == want
@@ -154,7 +164,10 @@ def test_migration_rule_matches_the_module():
     assert m.MCP_NAME_WORDS == sel.MCP_NAME_WORDS
     assert m.MCP_NAME_SURFACES == sel.MCP_NAME_SURFACES
     assert m.FRAMEWORK_WORDS == sel.FRAMEWORK_WORDS
+    assert m.FRAMEWORK_EXACT == sel.FRAMEWORK_EXACT
     assert m.FRAMEWORK_SURFACES == sel.FRAMEWORK_SURFACES
+    assert "lock_timeout" in (ROOT / "migrations" / "versions"
+                              / "t52_community_scan_tool_kind.py").read_text()
     assert m.revision == "t52" and m.down_revision == "t51"
 
 
@@ -165,6 +178,10 @@ BACKFILL_ROWS = [
     ("npm", "left-pad", SNAP), ("pypi", "semantic_kernel", None),
     ("docker", "mcp/time", SNAP), ("crates", "rmcp", SNAP), ("openclaw", "sk", SNAP),
     ("huggingface", "org/model", None), ("github", "nosnap", None),
+    ("npm", "@langchain/core", SNAP), ("npm", "swagger-autogen", SNAP),
+    ("pypi", "pyautogen", SNAP), ("pypi", "django-haystack", SNAP),
+    ("pypi", "Pydantic_AI-slim", SNAP), ("pypi", "langchainhub", SNAP),
+    ("npm", "@-mastra-/./core", SNAP),
 ]
 
 
@@ -273,6 +290,29 @@ async def test_gate_and_dnc_rule_still_apply_in_tier_one(db):
 
 
 @pytest.mark.asyncio
+async def test_one_build_gates_at_most_its_budget_across_tiers(db, monkeypatch):
+    """Tier-1 rows that all fail the gate use up the shared budget: lower tiers are not
+    gated past it, so a build never walks more than gate_budget(size) candidates."""
+    await _add(db,
+               *[_row("github", f"bad{i}", kind="mcp", snapshot=MCP_SNAP, findings=3,
+                      adoption=100 - i, owner="m") for i in range(5)],
+               *[_row("github", f"good{i}", adoption=2 - i, owner="g") for i in range(2)])
+    assert sel.gate_budget(150) == 600 and sel.gate_budget(3) == 100
+    assert [p.path for p in await sel.select_pages(db, 5)] == ["/check/g/good0",
+                                                               "/check/g/good1"]
+    gated: list[str] = []
+    real = tp._page_from_row
+
+    async def counting(row, coord, **kw):
+        gated.append(coord.path)
+        return await real(row, coord, **kw)
+    monkeypatch.setattr(tp, "_page_from_row", counting)
+    monkeypatch.setattr(sel, "gate_budget", lambda size: 4)
+    assert await sel.select_pages(db, 5) == []          # 4 tier-1 rejects spent it
+    assert len(gated) == 4
+
+
+@pytest.mark.asyncio
 async def test_one_page_per_tool_skill_yields_to_its_repo(db):
     await _add(db, _row("openclaw", "both", kind="skill", owner="x", adoption=99),
                _row("github", "both", owner="x", adoption=1))
@@ -360,6 +400,50 @@ async def test_directory_pages_and_what_it_leaves_out(client, db, monkeypatch):
         == 404
     head = await client.head(tp.directory_path("github"))
     assert head.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_directory_cache_skips_empty_pages_and_is_capped(db, monkeypatch):
+    await _add(db, _row("github", "r", owner="d"))
+    assert (await tp.directory_rows(db, "crates", 1))[0] == []
+    assert ("crates", 1) not in tp._directory_cache            # empty: never kept
+    monkeypatch.setattr(tp, "_DIRECTORY_CACHE_MAX", 2)
+    monkeypatch.setattr(tp, "DIRECTORY_PAGE_SIZE", 1)
+    await _add(db, *[_row("github", f"x{i}", owner="d", adoption=100 - i) for i in range(3)])
+    for page in (1, 2, 3):
+        assert (await tp.directory_rows(db, "github", page))[0]
+    assert list(tp._directory_cache) == [("github", 2), ("github", 3)]
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_do_not_connect_page_carries_noindex(client, db):
+    """A Do not connect page reached through a link (the directory, say) is indexable
+    only once a person confirmed that answer, as the sitemap lists it."""
+    from src.models import DncReview
+    crit = {"category": "code_execution", "name": "Shell command", "severity": "critical",
+            "file_path": "src/server.ts", "line_number": 4}
+    row = _row("github", "bad", owner="dnc", decision="do_not_connect", findings=1,
+               snapshot={**SNAP, "items": [crit]})
+    row.decision_reason = "r"
+    await _add(db, row)
+    r = await client.get("/api/v1/toolpages/repo/dnc/bad")
+    assert r.status_code == 200
+    assert r.headers["x-robots-tag"] == "noindex"
+    assert "do-not-connect-unconfirmed" in r.headers["x-tool-page-gate"]
+    assert '<meta name="robots" content="noindex">' in r.text
+    # A review of another reason doesn't count; a confirmed one of this answer does.
+    db.add(DncReview(page_key="/check/dnc/bad", page_path="/check/dnc/bad",
+                     surface="github", name="dnc/bad", decision_at_review="do_not_connect",
+                     reason_at_review="older reason", verdict="confirmed"))
+    await db.flush()
+    r = await client.get("/api/v1/toolpages/repo/dnc/bad")
+    assert r.headers["x-robots-tag"] == "noindex"
+    review = (await db.execute(select(DncReview))).scalar_one()
+    review.reason_at_review = "r"
+    await db.flush()
+    r = await client.get("/api/v1/toolpages/repo/dnc/bad")
+    assert "x-robots-tag" not in r.headers
+    assert '<meta name="robots"' not in r.text
 
 
 def test_directory_is_under_a_path_robots_allows():

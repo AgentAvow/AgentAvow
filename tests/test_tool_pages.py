@@ -159,7 +159,16 @@ async def test_do_not_connect_page_shows_located_findings_and_recheck_link(clien
     assert "<code>src/server.ts:42</code>" in t
     assert "As of November 20, 2026" in t
     assert "Request a re-check" in t
-    assert "noindex" not in t
+    # Indexable only once a person confirmed this answer (review of 12-14).
+    assert '<meta name="robots" content="noindex">' in t
+    assert "do-not-connect-unconfirmed" in r.headers["x-tool-page-gate"]
+    db.add(DncReview(page_key="/check/acme/tool", page_path="/check/acme/tool",
+                     surface="github", name="acme/tool", decision_at_review="do_not_connect",
+                     reason_at_review="a critical finding in code the tool ships",
+                     verdict="confirmed"))
+    await db.flush()
+    r = await client.get("/api/v1/toolpages/repo/acme/tool")
+    assert "noindex" not in r.text and "x-robots-tag" not in r.headers
 
 
 @pytest.mark.asyncio

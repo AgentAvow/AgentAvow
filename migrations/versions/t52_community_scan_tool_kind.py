@@ -27,9 +27,12 @@ depends_on = None
 MCP_NAME_WORDS = ("mcp", "model-context-protocol", "modelcontextprotocol")
 MCP_NAME_SURFACES = ("npm", "pypi", "docker")
 FRAMEWORK_WORDS = (
-    "langchain", "langgraph", "llama-index", "llamaindex", "crewai", "autogen",
-    "semantic-kernel", "haystack", "dspy", "pydantic-ai", "openai-agents", "smolagents",
-    "mastra",
+    "langchain", "langgraph", "llama-index", "llamaindex", "crewai", "semantic-kernel",
+    "dspy", "pydantic-ai", "openai-agents", "smolagents", "mastra",
+)
+FRAMEWORK_EXACT = (
+    "autogen", "pyautogen", "autogen-agentchat", "autogen-core", "autogen-ext",
+    "haystack", "haystack-ai", "farm-haystack",
 )
 FRAMEWORK_SURFACES = ("github", "npm", "pypi")
 
@@ -42,9 +45,15 @@ def _in(values: tuple[str, ...]) -> str:
     return "(" + ", ".join(f"'{v}'" for v in values) + ")"
 
 
+def _framework() -> str:
+    """Whole name tokens (``t``: the name with each run of - / . _ @ read as one "-")."""
+    tokens = " OR ".join(f"strpos('-' || t || '-', '-{w}-') > 0" for w in FRAMEWORK_WORDS)
+    return f"(btrim(t, '-') IN {_in(FRAMEWORK_EXACT)} OR {tokens})"
+
+
 def kind_case_sql() -> str:
-    """CASE over ``surface``, ``n`` (the lowercased name, "_" read as "-") and
-    ``page_snapshot``: the kind, or NULL."""
+    """CASE over ``surface``, ``n`` (the lowercased name, "_" read as "-"), ``t`` (its
+    tokens) and ``page_snapshot``: the kind, or NULL."""
     return (
         "CASE"
         " WHEN surface = 'mcp' OR page_snapshot->>'is_mcp_server' = 'true'"
@@ -52,7 +61,7 @@ def kind_case_sql() -> str:
         " THEN 'mcp'"
         " WHEN surface = 'openclaw' OR (surface = 'github'"
         " AND jsonb_typeof(page_snapshot->'skill_repo') = 'object') THEN 'skill'"
-        f" WHEN surface IN {_in(FRAMEWORK_SURFACES)} AND {_any_word(FRAMEWORK_WORDS)}"
+        f" WHEN surface IN {_in(FRAMEWORK_SURFACES)} AND {_framework()}"
         " THEN 'framework'"
         " END"
     )
@@ -62,13 +71,18 @@ def backfill_sql() -> str:
     return (
         "UPDATE community_scans c SET tool_kind = s.k FROM ("
         f"SELECT id, {kind_case_sql()} AS k FROM ("
-        "SELECT id, surface, page_snapshot, replace(lower(repo), '_', '-') AS n"
+        "SELECT id, surface, page_snapshot, replace(lower(repo), '_', '-') AS n,"
+        " regexp_replace(lower(repo), '[-/._@]+', '-', 'g') AS t"
         " FROM community_scans) r"
         ") s WHERE s.id = c.id AND s.k IS NOT NULL"
     )
 
 
 def upgrade() -> None:
+    # Fail fast rather than queue behind a long read on community_scans (and block
+    # every query queued behind this DDL): a timeout fails the migration loudly, and
+    # rerunning it is safe (the whole migration is one transaction).
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.add_column("community_scans", sa.Column("tool_kind", sa.String(16), nullable=True))
     op.execute(sa.text(backfill_sql()))
     op.create_index("ix_community_scans_surface_tool_kind", "community_scans",

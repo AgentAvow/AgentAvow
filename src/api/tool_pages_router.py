@@ -29,9 +29,9 @@ for first, then by tier and adoption), N being the larger of ``settings.tool_pag
 and the size the weekly Search Console run stepped up to (``src/tool_sitemap_growth.py``).
 Past ``settings.tool_pages_sitemap_file_cap`` URLs it becomes a sitemap index over
 ``/sitemap-tools-<n>.xml``; ``/sitemap.xml`` is served from here too, listing every
-file. A Do not connect page is listed only after a person confirmed its finding
-(``dnc_reviews``, owner rule 2026-11-11); it can still be indexed when found through a
-link. Browse links to the first ``settings.tool_pages_browse_links`` of them through
+file. A Do not connect page is listed, and indexable, only after a person confirmed its
+answer (``dnc_reviews``, owner rule 2026-11-11); until then it carries noindex. Browse
+links to the first ``settings.tool_pages_browse_links`` of them through
 ``GET /api/v1/public/scan-catalog/tool-pages``. A URL's ``<lastmod>`` is when its
 answer, reason or score last changed (``community_scans.answer_changed_at``: a scan,
 a sandbox refresh or a re-decide script that changes it), capped at now; a re-scan with
@@ -590,6 +590,15 @@ async def load_page(db: AsyncSession, coord: Coord) -> ToolPage | None:
             page.sibling = await _page_from_row(sib, other, with_snapshot=False)
         await _apply_skill_collection(page, other)
     page.gate_failures = gate(page)
+    if not page.gate_failures and page.answer is not None \
+            and page.answer.decision == "do_not_connect":
+        # A Do not connect page is indexable only once a person confirmed that answer
+        # (as the sitemap lists it): a page found through a link, say the directory, whose
+        # cached view turned Do not connect since, carries noindex until reviewed.
+        key = coord.page_key
+        confirmed = await _confirmed_dnc(db, [key])
+        if key not in confirmed or (confirmed[key] or "") != (page.answer.reason or ""):
+            page.gate_failures.append("do-not-connect-unconfirmed")
     return page
 
 
@@ -1895,6 +1904,8 @@ DIRECTORY_SURFACES: dict[str, str] = {
     "crates": "Rust crates",
 }
 _DIRECTORY_TTL_SECONDS = 600
+# Most directory pages kept per process; past it the oldest goes.
+_DIRECTORY_CACHE_MAX = 256
 _directory_cache: dict[tuple[str, int], tuple[float, list[Coord], bool]] = {}
 
 
@@ -1941,7 +1952,11 @@ async def directory_rows(db: AsyncSession, surface: str, page: int) -> tuple[lis
         if c.path.lower() not in seen:
             seen.add(c.path.lower())
             coords.append(c)
-    _directory_cache[key] = (time.monotonic() + _DIRECTORY_TTL_SECONDS, coords, more)
+    if coords:  # an empty page (past the end, junk ?page=) is never kept
+        _directory_cache.pop(key, None)
+        while len(_directory_cache) >= _DIRECTORY_CACHE_MAX:
+            _directory_cache.pop(next(iter(_directory_cache)))  # the oldest entry
+        _directory_cache[key] = (time.monotonic() + _DIRECTORY_TTL_SECONDS, coords, more)
     return coords, more
 
 
