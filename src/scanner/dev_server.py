@@ -15,43 +15,99 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 
-_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
-# Dev-server commands whose ``--host`` (or ``-H``/``--hostname`` for next) binds it.
-_SERVERS = {
-    "vite": ("--host",),
-    "astro": ("--host",),
-    "nuxt": ("--host", "--hostname"),
-    "nuxi": ("--host", "--hostname"),
-    "next": ("-H", "--hostname"),
-    "webpack-dev-server": ("--host",),
+_LOOPBACK = frozenset({"localhost", "::1", "[::1]"})
+# Dev-server commands: the flags that bind them, and the subcommands that start a DEV
+# server (None: any subcommand except the build-only ones). `next start` is production.
+_SERVERS: dict[str, tuple[tuple[str, ...], frozenset[str] | None]] = {
+    "vite": (("--host",), None),
+    "astro": (("--host",), frozenset({"dev", "preview"})),
+    "nuxt": (("--host", "--hostname"), frozenset({"dev"})),
+    "nuxi": (("--host", "--hostname"), frozenset({"dev"})),
+    "next": (("-H", "--hostname"), frozenset({"dev"})),
+    "webpack-dev-server": (("--host",), None),
 }
-_SEG_RE = re.compile(r"&&|\|\||;|\|")
+_BUILD_ONLY = frozenset({"build", "optimize"})
+_WRAPPERS = frozenset({"npx", "bunx", "pnpm", "yarn", "exec", "dlx", "sudo", "env", "nohup",
+                       "cross-env", "cross-env-shell", "dotenv", "time", "nice"})
+# `&` too: `a & b` runs both, and each is checked.
+_SEG_RE = re.compile(r"&&|\|\||;|\||&")
+_ENV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 NAME = "Dev server open to the network"
 
 
-def _exposed(words: list[str], flags: tuple[str, ...]) -> bool:
+def _loopback(value: str) -> bool:
+    v = value.strip("'\"").lower()
+    return v in _LOOPBACK or v.startswith("127.")
+
+
+def _unknown(value: str) -> bool:
+    return "$" in value or "%" in value  # set elsewhere ($HOST, %HOST%): can't tell
+
+
+def _flag_exposed(words: list[str], flags: tuple[str, ...]) -> bool:
     for k, w in enumerate(words):
         for f in flags:
             if w == f:
                 nxt = words[k + 1] if k + 1 < len(words) else ""
-                # A bare `--host` (vite/astro/nuxt) means every interface.
                 if not nxt or nxt.startswith("-"):
-                    return f == "--host"
-                return nxt.strip("'\"").lower() not in _LOOPBACK
+                    return f == "--host"  # a bare --host means every interface
+                return not _unknown(nxt) and not _loopback(nxt)
             if w.startswith(f + "="):
-                return w.split("=", 1)[1].strip("'\"").lower() not in _LOOPBACK
+                v = w.split("=", 1)[1]
+                return not _unknown(v) and not _loopback(v)
     return False
 
 
-def _server_in(words: list[str]) -> str | None:
-    for w in words:
-        base = w.rsplit("/", 1)[-1]
-        if base in _SERVERS:
-            return base
-    if "webpack" in words and "serve" in words:
-        return "webpack-dev-server"
-    return None
+def _words(seg: str) -> list[str]:
+    try:
+        return shlex.split(seg)
+    except ValueError:
+        return seg.split()
+
+
+def _servers_in(seg: str, depth: int = 0) -> list[str]:
+    """Dev servers this command segment starts open to the network. The server must be
+    the command being run (after env assignments and wrappers such as npx, cross-env,
+    sudo); a quoted word holding a whole command (`concurrently "vite --host"`) is read
+    as its own command."""
+    words = _words(seg)
+    found: list[str] = []
+    env_host: str | None = None
+    k = 0
+    while k < len(words):
+        w = words[k]
+        m = _ENV_RE.match(w)
+        if m:
+            if m.group(1) in ("HOST", "HOSTNAME"):
+                env_host = m.group(2)
+            k += 1
+        elif w.rsplit("/", 1)[-1] in _WRAPPERS or (k and w.startswith("-")
+                                                    and words[k - 1] in _WRAPPERS):
+            k += 1
+        else:
+            break
+    if k < len(words):
+        head = words[k].rsplit("/", 1)[-1].split("@", 1)[0]
+        argv = words[k + 1:]
+        if head == "webpack" and argv[:1] == ["serve"]:
+            head, argv = "webpack-dev-server", argv[1:]
+        spec = _SERVERS.get(head)
+        if spec and not (head == "webpack" and not argv):
+            flags, subs = spec
+            sub = argv[0] if argv and not argv[0].startswith("-") else None
+            starts = (sub in subs) if subs is not None else (sub not in _BUILD_ONLY)
+            if starts and (_flag_exposed(argv, flags) or (
+                    env_host is not None and not _unknown(env_host)
+                    and not _loopback(env_host))):
+                found.append(head)
+    if depth < 2:  # a whole command passed as one quoted word
+        for w in words:
+            if " " in w.strip():
+                for part in _SEG_RE.split(w):
+                    found += _servers_in(part, depth + 1)
+    return found
 
 
 def exposed_dev_server_findings(content: str, file_path: str) -> list[dict]:
@@ -69,11 +125,10 @@ def exposed_dev_server_findings(content: str, file_path: str) -> list[dict]:
     for name, cmd in scripts.items():
         if not isinstance(cmd, str):
             continue
+        servers: list[str] = []
         for seg in _SEG_RE.split(cmd):
-            words = seg.split()
-            server = _server_in(words)
-            if not server or not _exposed(words, _SERVERS[server]):
-                continue
+            servers += [x for x in _servers_in(seg) if x not in servers]
+        for server in servers:
             line = next((i for i, ln in enumerate(lines, 1) if f'"{name}"' in ln), 1)
             out.append({
                 "category": "maintenance",
@@ -84,11 +139,9 @@ def exposed_dev_server_findings(content: str, file_path: str) -> list[dict]:
                 "snippet": f'"{name}": "{cmd}"'[:160],
                 "remediation": (
                     "Anyone running this script exposes the dev server to their network. "
-                    "Vite dev servers reachable this way are being attacked (CVE-2026-140097) "
-                    "to steal AI coding tool logins and cloud keys. Bind to localhost by "
-                    "default and opt in to --host only where needed (e.g. a container), "
-                    "and keep the dev server up to date."),
+                    "Vite dev servers reachable this way are being attacked (CVE-2026-140097). "
+                    "Bind to localhost by default and opt in to --host only where needed "
+                    "(e.g. a container), and keep the dev server up to date."),
                 "installed": False,
             })
-            break
     return out
