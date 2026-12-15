@@ -1,9 +1,10 @@
 // Reddit Pixel and Google Ads tag: ad measurement and retargeting, on the public pages only.
 //
-// What they send: a page visit on each public page, and a conversion for the three actions
+// What they send: a page visit on each public page, and a conversion for the four actions
 // the admin panel already counts (lib/analytics.ts):
 //   - check_run:    a check box submitted (the check_submit event; never what was typed),
 //   - install_copy: an install command copied (the copy_plugin_cmd CTA),
+//   - add_claude:   an Add to Claude click (the add_claude CTA),
 //   - add_chatgpt:  an Add to ChatGPT click (the add_chatgpt CTA).
 // Each conversion carries a random event id (Reddit conversionId, Google transaction_id), so a
 // server-side copy could be deduplicated later. Nothing else: no email, account or user id, no
@@ -19,7 +20,8 @@
 //     that allows these hosts) and the route showing now. Those are the prerendered public
 //     pages (prerender-entry.tsx). Admin, account, login, settings, check result pages and
 //     everything else never load them, and nothing is sent after in-app navigation away,
-//   - the address holds no query string beyond campaign tags and ad click ids (queryIsSafe):
+//   - the address holds no query string beyond campaign tags, ad click ids and the gad_
+//     parameters Google Ads auto-tagging adds to every ad click (queryIsSafe):
 //     the Reddit Pixel sends the page address with its query string, and a query can carry
 //     what someone typed (an MCP endpoint, which may hold a token),
 //   - the visit didn't come from one of our non-public pages, or from a public page with
@@ -37,7 +39,7 @@
 // sent at once from an allowed page, so a check that navigates to its result page can't
 // carry that page's address along. Disclosed in the privacy policy, section 5.
 
-export type AdAction = 'check_run' | 'install_copy' | 'add_chatgpt'
+export type AdAction = 'check_run' | 'install_copy' | 'add_claude' | 'add_chatgpt'
 
 const env = import.meta.env as Record<string, string | undefined>
 
@@ -52,12 +54,15 @@ const LABEL = /^[A-Za-z0-9_-]{4,64}$/
 const GOOGLE_LABELS: Record<AdAction, string> = {
   check_run: idOrEmpty(env.VITE_GOOGLE_ADS_LABEL_CHECK_RUN, LABEL),
   install_copy: idOrEmpty(env.VITE_GOOGLE_ADS_LABEL_INSTALL_COPY, LABEL),
+  add_claude: idOrEmpty(env.VITE_GOOGLE_ADS_LABEL_ADD_CLAUDE, LABEL),
   add_chatgpt: idOrEmpty(env.VITE_GOOGLE_ADS_LABEL_ADD_CHATGPT, LABEL),
 }
-/** Reddit standard events, so a campaign can optimize for them. */
+/** Reddit standard events, so a campaign can optimize for them. Adding the app to Claude or
+ * to ChatGPT is the same step for a campaign, so both are SignUp. */
 const REDDIT_EVENTS: Record<AdAction, string> = {
   check_run: 'Search',
   install_copy: 'Lead',
+  add_claude: 'SignUp',
   add_chatgpt: 'SignUp',
 }
 
@@ -76,8 +81,11 @@ export const AD_PIXEL_PATHS: ReadonlySet<string> = new Set([
 ])
 
 /** The only query keys a page with the tags may have: campaign tags and ad click ids, plus
- * /claude-code's ?lead= (which example leads, from an ad link), only with its two values. */
-const SAFE_QUERY_KEYS: ReadonlySet<string> = new Set(['gclid', 'gbraid', 'wbraid', 'rdt_cid', 'fbclid'])
+ * /claude-code's ?lead= (which example leads, from an ad link), only with its two values.
+ * Google Ads auto-tagging adds gad_source and gad_campaignid to every ad click next to
+ * gclid; without them no Google ad visit ever loaded the tags (0 conversions, 12-08 to
+ * 12-14). Both are Google's own values, never something a visitor typed. */
+const SAFE_QUERY_KEYS: ReadonlySet<string> = new Set(['gclid', 'gbraid', 'wbraid', 'gad_source', 'gad_campaignid', 'rdt_cid', 'fbclid'])
 const LEAD_VALUES: ReadonlySet<string> = new Set(['safe', 'dnc'])
 
 /** True when every query key is a campaign tag or an ad click id. */
