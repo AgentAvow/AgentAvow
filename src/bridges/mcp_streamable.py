@@ -295,6 +295,14 @@ _GITHUB_REF_RE = re.compile(
     r"^(?:(?:https?://)?(?:www\.)?github\.com/|git@github\.com:)([^/\s?#]+)/([^/\s?#]+)",
     re.IGNORECASE,
 )
+# What a GitHub owner or repo name can be. Both are interpolated into the internal API
+# path (sent with the internal headers), so anything else, '.' and '..' included, never
+# leaves scan_repo: it gets the "give the repo as owner/name" answer.
+_GITHUB_PART_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _valid_github_part(part: str) -> bool:
+    return bool(_GITHUB_PART_RE.match(part or "")) and part not in (".", "..")
 
 
 def _github_repo_ref(value: str) -> str:
@@ -3291,7 +3299,9 @@ async def _run_tool(
             if nudge:
                 await _bump_error("needs_input")
                 return _text(nudge)
-            if not owner or not repo:
+            # Only a GitHub owner/name reaches the API path: no other host (gitlab.com/...
+            # stays unparsed and fails here), no '.', '..' or other path characters.
+            if not _valid_github_part(owner) or not _valid_github_part(repo):
                 await _bump_error("needs_input")
                 return _text("Give the repo as 'owner/name' (e.g. 'vercel/next.js'), "
                              "or pass owner and repo separately.")

@@ -144,6 +144,50 @@ async def test_scan_repo_with_a_github_url_scans_owner_name(monkeypatch, bumps):
     assert res.structured_content["target"] == "octo/hello"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [
+    {"repo": "https://github.com/../.."},
+    {"repo": "../.."},
+    {"repo": "a/.."},
+    {"repo": "./x"},
+    {"repo": "https://gitlab.com/octo/hello"},
+    {"repo": "bitbucket.org/octo/hello"},
+    {"repo": "octo/hello/extra"},
+    {"repo": "octo/hel lo"},
+    {"repo": "octo/hello?x=1"},
+    {"repo": "octo/%2e%2e"},
+    {"repo": "oc$to/hello"},
+    {"repo": "octo\\hello"},
+    {"owner": "..", "repo": "hello"},
+    {"owner": "octo", "repo": "../admin"},
+])
+async def test_scan_repo_refuses_anything_but_a_github_owner_name(monkeypatch, bumps, args):
+    calls: list = []
+    monkeypatch.setattr(m, "_get", _recording(calls))
+    res = await _call("scan_repo", args)
+    assert calls == []  # never reaches the API path
+    assert res.is_error is True
+    assert "owner/name" in res.content[0].text
+    assert "mcp:result:error_reason:needs_input" in bumps
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args,path", [
+    ({"repo": "octo/hello"}, "/public/scan/octo/hello"),
+    ({"repo": "vercel/next.js"}, "/public/scan/vercel/next.js"),
+    ({"repo": "my-org/my_repo"}, "/public/scan/my-org/my_repo"),
+    ({"repo": "https://github.com/octo/hello/tree/main"}, "/public/scan/octo/hello"),
+    ({"repo": "git@github.com:octo/hello.git"}, "/public/scan/octo/hello"),
+    ({"owner": "octo", "repo": "hello"}, "/public/scan/octo/hello"),
+])
+async def test_valid_repo_forms_still_scan(monkeypatch, bumps, args, path):
+    calls: list = []
+    monkeypatch.setattr(m, "_get", _recording(calls))
+    res = await _call("scan_repo", args)
+    assert res.is_error is False
+    assert calls[0][0] == path
+
+
 # --- 4. counters by ?via= and by reason ---------------------------------------------
 @pytest.mark.parametrize("qs,via", [
     (b"via=plugin", "plugin"),
