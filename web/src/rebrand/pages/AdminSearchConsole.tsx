@@ -1,8 +1,14 @@
 /** Search Console tile on the admin dashboard's Metrics tab (full admins): how many
  * sitemap pages Google has indexed, why the rest aren't, the top searches and pages
  * over 28 days, and pages that left the index since the run before. Weekly, plus a
- * Refresh button (GET / POST /api/v1/admin/search-console, src/api/admin_gsc_router.py). */
+ * Refresh button (GET / POST /api/v1/admin/search-console, src/api/admin_gsc_router.py).
+ * Connect Google Search Console: the admin allows read-only access with their own Google
+ * account; Google sends the browser back to the server's callback, which redirects here
+ * with ?gsc=connected or ?gsc=error&reason=…. The server keeps the token encrypted and
+ * never sends it back. */
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 
 import api from '../../lib/api'
 import { Stat } from './adminMetricsKit'
@@ -42,7 +48,32 @@ interface GscReport {
     index_built_at: string | null
     index_build_seconds: number | null
   }
+  connection?: null | {
+    connected: boolean
+    account_email: string | null
+    connected_at: string | null
+    last_error: string | null
+    service_account: boolean
+    oauth_client_configured: boolean
+    can_connect: boolean
+  }
 }
+
+const CONNECT_ERRORS: Record<string, string> = {
+  state: 'The connect link expired or was already used. Select Connect again.',
+  not_admin: 'The account that started the connect is no longer an admin.',
+  denied: 'Google says access was not allowed.',
+  no_code: 'Google sent no code back. Select Connect again.',
+  browser: 'Finish the connect in the same browser you started it in. Select Connect again.',
+  not_configured: 'The Search Console OAuth client isn’t set on the server.',
+  crypto: 'The server has no encryption key, so it stored nothing.',
+  token_exchange: 'Google refused the code. Check that the redirect URI is on the Google OAuth client, then connect again.',
+  scope: 'Search Console access wasn’t allowed. Connect again and tick the Search Console box.',
+  no_refresh_token: 'Google sent no long-lived token. Connect again.',
+}
+
+/** A failure that a new Google connection fixes: access refused, or the token revoked. */
+const needsConnect = (error?: string | null) => !!error && /\b(401|403)\b|invalid_grant/.test(error)
 
 const fmt = (n?: number) => (n ?? 0).toLocaleString()
 const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—')
@@ -125,9 +156,42 @@ export function SearchConsoleTile() {
     mutationFn: async () => (await api.post('/admin/search-console/refresh')).data,
     onSettled: () => qc.invalidateQueries({ queryKey: ['admin-search-console'] }),
   })
+  const [sp, setSp] = useSearchParams()
+  // Back from Google: the outcome is read once from the URL, then dropped from it.
+  const [notice] = useState<{ ok: boolean; text: string } | null>(() => {
+    const result = sp.get('gsc')
+    if (!result) return null
+    if (result === 'connected') return { ok: true, text: 'Google Search Console is connected. Select Refresh to run the report.' }
+    return { ok: false, text: CONNECT_ERRORS[sp.get('reason') || ''] ?? 'Google Search Console could not be connected. Try again.' }
+  })
+  useEffect(() => {
+    if (!sp.get('gsc')) return
+    const next = new URLSearchParams(sp)
+    next.delete('gsc')
+    next.delete('reason')
+    setSp(next, { replace: true })
+  }, [sp, setSp])
+  const connect = useMutation<{ authorize_url: string }>({
+    mutationFn: async () => (await api.post('/admin/search-console/google/connect')).data,
+    onSuccess: (d) => {
+      // Only ever leave for Google's own consent page.
+      const u = new URL(d.authorize_url)
+      if (u.protocol === 'https:' && u.hostname === 'accounts.google.com') window.location.assign(u.toString())
+    },
+  })
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false)
+  const disconnect = useMutation({
+    mutationFn: async () => (await api.delete('/admin/search-console/google')).data,
+    onSettled: () => { setConfirmDisconnect(false); qc.invalidateQueries({ queryKey: ['admin-search-console'] }) },
+  })
   const last = data?.last_run
-  const refreshError = (refresh.error as { response?: { data?: { detail?: string } } } | null)?.response?.data?.detail
+  const conn = data?.connection
+  const detail = (e: unknown) => (e as { response?: { data?: { detail?: string } } } | null)?.response?.data?.detail
+  const refreshError = detail(refresh.error)
+  const connectError = connect.isError ? (detail(connect.error) ?? 'Could not start the connection.') : null
+  const showConnect = !!conn?.can_connect && (!conn.connected || needsConnect(data?.last_failure?.error) || needsConnect(conn.last_error))
   const btn = 'px-3 py-1.5 rounded-lg bg-primary text-white text-[12.5px] font-semibold hover:bg-primary/90 disabled:opacity-60'
+  const link = 'underline decoration-dotted hover:text-text disabled:opacity-60'
 
   return (
     <section className="mt-10">
@@ -139,18 +203,51 @@ export function SearchConsoleTile() {
             {data?.running ? ' · running now…' : ''}
           </p>
         </div>
-        {data?.enabled && (
-          <button type="button" className={btn} disabled={data.running || refresh.isPending} onClick={() => refresh.mutate()}>
-            {data.running ? 'Running…' : 'Refresh'}
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {showConnect && (
+            <button type="button" className={btn} disabled={connect.isPending} onClick={() => connect.mutate()}>
+              {connect.isPending ? 'Opening Google…' : 'Connect Google Search Console'}
+            </button>
+          )}
+          {data?.enabled && (
+            <button type="button" className={btn} disabled={data.running || refresh.isPending} onClick={() => refresh.mutate()}>
+              {data.running ? 'Running…' : 'Refresh'}
+            </button>
+          )}
+        </div>
       </div>
+      {conn?.connected && (
+        <p className="mt-2 text-[12.5px] text-text-muted">
+          Connected as <span className="text-text">{conn.account_email || 'your Google account'}</span>
+          {conn.connected_at ? ` since ${when(conn.connected_at)}` : ''}
+          {' · '}
+          {confirmDisconnect ? (
+            <>
+              Disconnect?{' '}
+              <button type="button" className={link} disabled={disconnect.isPending} onClick={() => disconnect.mutate()}>Yes</button>
+              {' / '}
+              <button type="button" className={link} onClick={() => setConfirmDisconnect(false)}>No</button>
+            </>
+          ) : (
+            <button type="button" className={link} onClick={() => setConfirmDisconnect(true)}>Disconnect</button>
+          )}
+        </p>
+      )}
+      {notice && <p className={`mt-2 text-[12.5px] ${notice.ok ? 'text-primary-light' : 'text-danger'}`}>{notice.text}</p>}
       {isError && <p className="mt-3 text-[13px] text-danger">Couldn&apos;t load the Search Console report.</p>}
       {refreshError && <p className="mt-2 text-[12.5px] text-danger">{refreshError}</p>}
-      {data && !data.enabled && (
+      {connectError && <p className="mt-2 text-[12.5px] text-danger">{connectError}</p>}
+      {disconnect.isError && <p className="mt-2 text-[12.5px] text-danger">Could not disconnect.</p>}
+      {conn && !conn.oauth_client_configured && !conn.connected && (
+        <p className="mt-2 text-[12.5px] text-text-muted">
+          Search Console OAuth client not configured: set <span className="font-mono">GSC_OAUTH_CLIENT_ID</span> and <span className="font-mono">GSC_OAUTH_CLIENT_SECRET</span> on the server to connect a Google account.
+        </p>
+      )}
+      {data && !data.enabled && conn?.oauth_client_configured && (
         <div className="glass rounded-2xl p-5 mt-4 text-[13px] text-text-muted">
-          Not set up. Add a Google service account as a Restricted user on the {data.property} property in Search Console,
-          then set <span className="font-mono">GSC_SERVICE_ACCOUNT_JSON</span> (the base64 of its JSON key) in the server&apos;s secrets and deploy.
+          {conn.can_connect
+            ? <>Not connected. Select Connect Google Search Console and allow read-only access with a Google account that can see {data.property}.</>
+            : <>The server needs <span className="font-mono">WEBHOOK_ENCRYPTION_KEY</span> before it can store a Google connection.</>}
         </div>
       )}
       {data?.tool_sitemap && <ToolSitemapLine s={data.tool_sitemap} />}

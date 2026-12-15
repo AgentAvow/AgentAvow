@@ -42,7 +42,8 @@ def _text_of(out) -> str:
 
 def _dispatch(calls, catalog=CATALOG, scan=SCAN):
     async def _get(path, params=None):
-        calls.append((path, dict(params or {})))
+        # (the scan tools' ?wait= budget is tested in test_mcp_expected_outcomes)
+        calls.append((path, {k: v for k, v in (params or {}).items() if k != "wait"}))
         if path == "/public/scan-catalog":
             return catalog
         return dict(scan)
@@ -218,7 +219,8 @@ async def test_a_second_force_while_one_is_in_flight_does_not_stack(monkeypatch)
     calls = []
 
     async def _get(path, params=None):
-        calls.append((path, dict(params or {})))
+        # (the scan tools' ?wait= budget is tested in test_mcp_expected_outcomes)
+        calls.append((path, {k: v for k, v in (params or {}).items() if k != "wait"}))
         if (params or {}).get("force"):
             started.set()
             await release.wait()
