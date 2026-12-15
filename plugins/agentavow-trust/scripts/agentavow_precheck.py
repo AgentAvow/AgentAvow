@@ -96,7 +96,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.71"
+__version__ = "0.1.72"
 
 API = "https://agentavow.com/api/v1/public/scan"
 WEB = "https://agentavow.com"
@@ -2126,6 +2126,12 @@ def _verdict(data: dict) -> dict:
         "verdict": "safe" if decision == "safe" else "needs review",
         "reason": str(data.get("verdict_reason") or ""),
         "blocking": blocking,
+        # Advisories on CISA's Known Exploited Vulnerabilities list that affect the
+        # scanned version (the API marks them ``kev``). The install check warns before an
+        # exposed Vite dev server of such a version runs (#687). Unsigned: wording only.
+        "kev": [str(a.get("id") or "") for a in (ih.get("advisories") or [])
+                if isinstance(a, dict) and a.get("kev")
+                and a.get("affects_scanned_version")][:3],
         "critical": critical,
         "advisories": advisories,
         "incident": incident,
