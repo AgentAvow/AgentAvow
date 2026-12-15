@@ -15,7 +15,9 @@ sandbox runs for this scan":
   previous cached scan, the cached sandbox block(s) for it are dropped and a run is
   enqueued (reason ``version_change``). A watched coordinate whose block is simply
   missing is enqueued too (reason ``watch``) so watchers always have a fresh-enough
-  observation to diff. Nothing changed → nothing happens; the cache expires on its
+  observation to diff. A cached block from an older sandbox runner that observed
+  nothing (``runner.block_is_stale``) is dropped and re-run too (reason
+  ``runner_upgrade``). Nothing changed → nothing happens; the cache expires on its
   own, after the backfill has had its chance to re-run it.
 
 * ``enqueue_behavioral`` — the one entry point for starting a background run. A
@@ -31,6 +33,8 @@ run this time", never an exception into the scheduler loops.
 from __future__ import annotations
 
 import logging
+
+from src.scanner.behavioral.runner import block_is_stale, block_runner_version
 
 logger = logging.getLogger(__name__)
 
@@ -295,11 +299,18 @@ async def on_scan_change(
             # is what a watcher is waiting for (NORMAL).
             return await enqueue_behavioral(
                 shaped, reason="version_change", priority="normal" if watched else "low")
-        if watched:
-            block = await psr._get_cached_behavioral(
-                s, str(n), psr._declared_egress(shaped), psr._behavioral_plan(shaped, s))
-            if not block:
-                return await enqueue_behavioral(shaped, reason="watch")
+        block = await psr._get_cached_behavioral(
+            s, str(n), psr._declared_egress(shaped), psr._behavioral_plan(shaped, s))
+        if block and block_is_stale(block):
+            # Made by an older runner and observed nothing: the current runner may
+            # start it (Node 22, the --stdio retry). Blocks that observed it stay.
+            dropped = await invalidate_behavioral_cache(s, str(n))
+            logger.info("%s:%s sandbox block from runner v%d observed nothing — dropped "
+                        "%d, re-running", s, n, block_runner_version(block), dropped)
+            return await enqueue_behavioral(
+                shaped, reason="runner_upgrade", priority="normal" if watched else "low")
+        if watched and not block:
+            return await enqueue_behavioral(shaped, reason="watch")
         return None
     except Exception:
         logger.debug("on_scan_change failed for %s %s/%s", surface, owner, repo, exc_info=True)
