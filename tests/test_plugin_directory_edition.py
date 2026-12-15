@@ -39,10 +39,13 @@ BANNED_CREDENTIAL = [
     r"\bkeys?\b", r"\bpasswords?\b", r"\bsign[\s-]?ins?\b", r"\blog[\s-]?ins?\b",
     r"\bauth(entic\w*|oriz\w*)?\b", r"\bcredentials?\b", r"\bprivate[\s_-]?keys?\b",
 ]
+# The /scan closing line promotes the full plugin; the listing has to say so.
+DISCLOSURE = ("Each /agentavow-trust:scan result ends with one line pointing to the full "
+              "AgentAvow plugin at agentavow.com/claude-code.")
 DESCRIPTION = ("This directory edition checks a server, package or repo when you run "
                "/agentavow-trust:scan or ask Claude to use the AgentAvow tools. For automatic "
                "checks before every install, get the full version at "
-               "agentavow.com/claude-code.")
+               "agentavow.com/claude-code. " + DISCLOSURE)
 CLOSING = "For automatic checks before every install, get the full version at"
 
 
@@ -142,6 +145,8 @@ def test_user_messaging_points_to_the_full_version(edition):
     readme = re.sub(r"\s+", " ", (edition / "README.md").read_text())
     assert "/agentavow-trust:scan" in readme and "ask Claude to use the AgentAvow tools" in readme
     assert f"{CLOSING} {FULL_VERSION_URL}" in readme
+    opening = re.sub(r"\s+", " ", (edition / "README.md").read_text().split("\n\n")[1])
+    assert DISCLOSURE in opening
     for rel, text in _files(edition).items():
         assert "—" not in text, f"{rel}: em dash"
         for url in re.findall(r"https?://agentavow\.com/[^\s\"'`)<>]*", text):
