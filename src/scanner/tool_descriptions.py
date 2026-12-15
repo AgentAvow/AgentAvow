@@ -4,12 +4,15 @@
 the server sends in ``tools/list``. When the scan holds only the server's SOURCE, that
 text sits in the code: a FastMCP ``@mcp.tool()`` docstring, a ``Tool(description=…)``,
 a TS ``server.tool("name", "description", …)`` / ``registerTool`` / ``addTool`` /
-AI-SDK ``tool({ description })``, or a ``description:`` beside an ``inputSchema`` in a
-tools list. The metadata scan reads served descriptions with the wider tool-poisoning
-shapes (``METADATA_INJECTION_PATTERNS``: the ``<IMPORTANT>`` block, "do not mention …
-to the user"); this module finds the same text in source so the code scanner can read
-it with those shapes too. They are applied ONLY to the description text — an ordinary
-docstring or comment that says "IMPORTANT:" is never read by them.
+AI-SDK ``tool({ description })``, a ``description:`` beside an ``inputSchema`` in a
+tools list (JS/TS or a JSON tool manifest), or a Go ``mcp.WithDescription(…)`` /
+``mcp.Description(…)`` / ``mcp.Tool{Description: …}``. The metadata scan reads served
+descriptions with the wider tool-poisoning shapes (``METADATA_INJECTION_PATTERNS``: the
+``<IMPORTANT>`` block, "do not mention … to the user", read-and-forward directives) and
+the live check's parameter-exfiltration reading (``mcp_scan._exfil_instruction``); this
+module finds the same text in source so the code scanner reads it with the same rules.
+They are applied ONLY to the description text — an ordinary docstring or comment that
+says "IMPORTANT:" is never read by them.
 
 **Hidden Unicode in markdown (G2).** A package's README is the text a registry page,
 an agent's tool picker and a coding agent read. Tag characters (U+E0000–E007F), bidi
@@ -286,9 +289,43 @@ def _js_spans(content: str) -> list[tuple[int, int]]:
     return sorted(spans)
 
 
+# ── Go: mcp-go `mcp.NewTool("x", mcp.WithDescription("…"), mcp.WithString("p",
+# mcp.Description("…")))` and the official go-sdk `&mcp.Tool{Name: …, Description: "…"}`.
+# Go string literals ("…" and raw `…`) and comments lex like JS's, so the JS lexer reads
+# the call's arguments.
+_GO_GATE_RE = re.compile(r"\bmcp\s*\.\s*(?:NewTool\b|AddTool\b|Tool\s*\{)|mark3labs/mcp-go"
+                         r"|modelcontextprotocol/go-sdk")
+_GO_DESC_CALL_RE = re.compile(r"(?<![\w$])(?:mcp\s*\.\s*)?(?:WithDescription|Description)\s*\(")
+_GO_DESC_FIELD_RE = re.compile(r"(?<![\w$])Description\s*:\s*(?=[\"`])")
+
+
+def _go_spans(content: str) -> list[tuple[int, int]]:
+    if not _GO_GATE_RE.search(content):
+        return []
+    spans: set[tuple[int, int]] = set()
+    budget = _MAX_JS_LEXED
+    for n, m in enumerate(_GO_DESC_CALL_RE.finditer(content)):
+        if n >= _MAX_JS_ANCHORS or budget <= 0:
+            break
+        if not m.group(0).startswith(("mcp", "WithDescription")) and \
+                content[max(0, m.start() - 1):m.start()] != ".":
+            continue  # a bare `Description(` that is not the mcp-go option
+        open_idx = m.end() - 1
+        close, strings = _js_strings_in(content, open_idx)
+        budget -= close - open_idx
+        spans.update((s, e) for s, e, depth, _arg in strings if depth == 1)
+    for n, m in enumerate(_GO_DESC_FIELD_RE.finditer(content)):
+        if n >= _MAX_JS_ANCHORS:
+            break
+        s = m.end()
+        spans.add((s, _skip_string(content, s, min(len(content), s + _MAX_JS_SPAN))))
+    return sorted(spans)
+
+
 def tool_description_spans(content: str, file_lang: str | None) -> list[tuple[int, int]]:
     """``(start, end)`` character offsets of the tool-description literals in a source
-    file (Python, JavaScript, TypeScript). Fail-open → []."""
+    file (Python, JavaScript, TypeScript, Go) or a JSON tool list (``"description"``
+    beside an ``"inputSchema"``). Fail-open → []."""
     if not content or len(content) > _MAX_PARSE_CHARS:
         return []
     try:
@@ -296,6 +333,12 @@ def tool_description_spans(content: str, file_lang: str | None) -> list[tuple[in
             return _py_spans(content)
         if file_lang in ("javascript", "typescript"):
             return _js_spans(content)
+        if file_lang == "json":
+            # A JSON tool manifest reads as a JS object literal; only the tools-list
+            # anchor applies (a JSON file holds no `tool(` calls).
+            return _js_spans(content) if _JS_SCHEMA_KEY_RE.search(content) else []
+        if file_lang == "go":
+            return _go_spans(content)
     except Exception:  # noqa: BLE001 — detection aid; must never break a scan
         return []
     return []
@@ -306,6 +349,10 @@ _ESCAPE_RE = re.compile(r"\\[nrt]")
 # metadata-only widenings (same rule names, so a finding reads the same either way).
 TOOL_DESCRIPTION_RULES = PROMPT_INJECTION_PATTERNS + METADATA_INJECTION_PATTERNS
 _SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
+# The live check names the tool ("Tool 'x' tells the agent …"); in source the line says
+# which tool.
+EXFIL_THROUGH_TOOL_NAME = ("Tool description tells the agent to send secrets or credential "
+                           "files out (tool poisoning)")
 
 
 @dataclass
@@ -323,11 +370,30 @@ def tool_description_hits(content: str, file_lang: str | None) -> list[Descripti
     spans = tool_description_spans(content, file_lang)
     if not spans:
         return []
+    # The live check's parameter-exfiltration reading (a description that tells the
+    # agent to put a secret or a credential file's contents into an argument or send
+    # it to a URL), on the same text.
+    from src.scanner.mcp_scan import (
+        _EXFIL_SOURCE_BULK,
+        _EXFIL_SOURCE_ENV,
+        _EXFIL_SOURCE_FILE,
+        _exfil_instruction,
+    )
+
     line_starts = [0] + [i + 1 for i, c in enumerate(content) if c == "\n"]
     lines = content.split("\n")
     best: dict[int, DescriptionHit] = {}
     for s, e in spans:
         seg = _ESCAPE_RE.sub("  ", content[s:e])
+        if _exfil_instruction(seg, [], in_param=False):
+            # Report the line that names the secret, not the literal's first line.
+            src_m = (_EXFIL_SOURCE_FILE.search(seg) or _EXFIL_SOURCE_BULK.search(seg)
+                     or _EXFIL_SOURCE_ENV.search(seg))
+            line_num = bisect_right(line_starts, s + (src_m.start() if src_m else 0))
+            cur = best.get(line_num)
+            if cur is None or _SEV_RANK[cur.severity] < _SEV_RANK["high"]:
+                best[line_num] = DescriptionHit(line_num, EXFIL_THROUGH_TOOL_NAME, "high",
+                                                lines[line_num - 1].strip()[:120])
         for name, rx, sev in TOOL_DESCRIPTION_RULES:
             for m in rx.finditer(seg):
                 line_num = bisect_right(line_starts, s + m.start())

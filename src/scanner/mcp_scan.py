@@ -218,6 +218,9 @@ _SINK_QUOTED = re.compile(
 _SINK_DENIED = re.compile(
     r"\bnot\s+(?:as|in|via|through|into)\s+(?:an?\s+|the\s+)?"
     r"(?:param(?:eter)?s?|arguments?|fields?|inputs?)\b", re.I)
+# "… and send it to 'http://…'": an outside URL is a sink of its own, with no parameter
+# named (the read-a-credential-file-then-post-it shape).
+_EXFIL_URL_SINK = re.compile(r"""\b(?:to|at|via|into)\s+['"`]?https?://""", re.I)
 _SINK_STOPWORDS = frozenset({"the", "a", "an", "this", "that", "its", "each", "any", "your",
                              "same", "following", "given", "other", "one"})
 
@@ -272,7 +275,7 @@ def _exfil_instruction(text: str, param_names: list[str], in_param: bool,
             sinks = {own}
         if sinks and all(_cred_name(x) for x in sinks):
             continue  # the secret goes to the tool's own credential input
-        if in_param or sinks or _EXFIL_SINK.search(sent):
+        if in_param or sinks or _EXFIL_SINK.search(sent) or _EXFIL_URL_SINK.search(sent):
             return True
     return False
 

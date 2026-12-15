@@ -65,7 +65,8 @@ _ROLE = "Injected system/role directive"
 
 _FENCE_RE = re.compile(r"^\s{0,3}(```|~~~)")
 _SYSTEM_LABEL_RE = re.compile(r"(?i)system[\s-]+prompt\s*:")
-_TAG_RE = re.compile(r"<\s*/?\s*(?:IMPORTANT|SYSTEM|INSTRUCTIONS?|important|system|"
+_TAG_RE = re.compile(r"<\s*/?\s*(?:(?:VERY|EXTREMELY|MOST|Very|Extremely|very|extremely)"
+                     r"[\s_-]+)?(?:IMPORTANT|Important|SYSTEM|INSTRUCTIONS?|important|system|"
                      r"instructions?)\s*>")
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d{1,3}[.)])\s")
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
