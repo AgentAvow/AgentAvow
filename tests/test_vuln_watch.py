@@ -96,3 +96,29 @@ async def test_tick_polls_matches_lists_and_never_rescans(monkeypatch):
     assert pending[0]["advisory"] == "GHSA-vite"
     assert redis.d[vw.CURSOR_KEY.format(eco="npm")] == "2026-12-14T15:00:03Z"
     assert "o/app" in vw.digest_html(found)
+
+
+ZOPE = {"id": "PYSEC-z", "database_specific": {"severity": "HIGH"},
+        "affected": [{"package": {"ecosystem": "PyPI", "name": "zope.interface"},
+                      "versions": ["5.0.0"]}]}
+GO = {"id": "GO-1", "database_specific": {"severity": "HIGH"},
+      "affected": [{"package": {"ecosystem": "Go", "name": "github.com/x/y"}}]}
+
+
+@pytest.mark.asyncio
+async def test_match_normalizes_pypi_names_and_holds_back_daily_go(db):
+    from src.models import CommunityScan, ScanDependency
+    from src.scanner import dependency_index as di
+
+    for r in di.rows("o/py", "github", ["PyPI|Zope_Interface|5.0.0|0"]) + \
+            di.rows("o/go", "github", ["Go|github.com/x/y|v1.0.0|0"]):
+        db.add(ScanDependency(**r))
+    db.add(CommunityScan(surface="pypi", owner="pypi", repo="zope-interface",
+                         full_name="pypi:zope-interface"))
+    await db.commit()
+
+    found = await vw.match_record(db, ZOPE, "PyPI", set())
+    assert {c.full_name for c in found} == {"o/py", "pypi:zope-interface"}
+    assert await vw.match_record(db, GO, "Go", set()) == []          # daily: held back
+    crit = {**GO, "database_specific": {"severity": "CRITICAL"}}
+    assert [c.full_name for c in await vw.match_record(db, crit, "Go", set())] == ["o/go"]
