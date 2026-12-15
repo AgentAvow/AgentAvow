@@ -18,7 +18,6 @@ catalog twice leaves the same catalog.
 """
 from __future__ import annotations
 
-import asyncio
 import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Literal
@@ -177,6 +176,10 @@ class CoverageOut(BaseModel):
                          "share of the store lane, at most queue_per_day.")
     eta_days: int | None = None
     eta_at: datetime | None = None
+    eta_kind: Literal["best_case"] = Field(
+        "best_case", description="The ETA is a best case: it assumes every queued tool "
+                                 "is scanned in the run it is handed to. Store tools "
+                                 "wait behind catalog work, so it can take longer.")
     eta_note: str | None = None
     last_sync_at: datetime | None = None
 
@@ -335,8 +338,8 @@ async def sync_catalog(
     replace = body.replace
     if body.feed_url is not None:
         try:
-            await asyncio.to_thread(svc.check_feed_url, body.feed_url)
-            # Every redirect hop goes through the same guard inside fetch_feed.
+            # fetch_feed runs the URL guard on every hop, the first one included,
+            # under its timeout and the per-process limit on feed fetches.
             raws = await svc.fetch_feed(body.feed_url, settings=settings)
         except svc.FeedError as exc:
             raise HTTPException(400, f"feed_url refused: {exc}") from None
@@ -392,8 +395,9 @@ async def get_coverage(
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_reads),
 ):
-    """How much of the store's catalog has an answer, what is queued, an ETA for the
-    rest (from the store lane's real throughput), and the last sync time."""
+    """How much of the store's catalog has an answer, what is queued, a best-case ETA
+    for the rest (from the store lane's throughput; see eta_kind), and the last sync
+    time."""
     store = await _reader(store_id, x_store_key, entity, db)
     now = datetime.now(timezone.utc)
     entries = await _read_entries(db, store, now)

@@ -341,8 +341,10 @@ def coverage(entries: list[StoreCatalogEntry], *, now: datetime, settings: Any,
 
     The ETA follows the lane's real throughput: ``store_lane_max_items_per_run`` per
     catalog run times the runs a day, shared evenly by the stores with tools still to
-    check, and never more than the store's own daily cap. It is null while catalog
-    growth is off (queued tools read as ``paused`` then)."""
+    check, and never more than the store's own daily cap. It is a best case
+    (``eta_kind``): it assumes every tool handed to the queue is scanned that run,
+    while store tools wait behind catalog work inside each run's scan budget. It is
+    null while catalog growth is off (queued tools read as ``paused`` then)."""
     paused = not lane_running(settings)
     c = counts(entries, paused=paused)
     supported = c["total"] - c["unsupported"]
@@ -368,7 +370,7 @@ def coverage(entries: list[StoreCatalogEntry], *, now: datetime, settings: Any,
         "percent_covered": pct, "counts": c, "supported": supported,
         "remaining": remaining, "queue_per_day": cap,
         "lane_per_day": round(rate, 2), "eta_days": eta_days, "eta_at": eta_at,
-        "eta_note": note, "last_sync_at": last_sync_at,
+        "eta_kind": "best_case", "eta_note": note, "last_sync_at": last_sync_at,
     }
 
 
@@ -400,14 +402,22 @@ async def _promote_all(db: AsyncSession, now: datetime, cap: int) -> None:
 
 async def lane_items(
     db: AsyncSession, catalog_index: Any, *, failed: dict[str, str], retry_after_iso: str,
-    now: datetime | None = None, settings: Any = None,
+    now: datetime | None = None, settings: Any = None, answers: dict | None = None,
 ) -> list[dict]:
     """Work items for at most ``store_lane_max_items_per_run`` queued entries across
     all stores (after promoting today's share of waiting ones). SQL picks them, LIMIT
     included, round-robin by store and least recently handed out first, so memory
-    stays bounded whatever the table holds. Entries the catalog already lists are
-    stamped checked; entries that failed a scan since ``retry_after_iso`` are skipped
-    this run (and go to the back). Commits."""
+    stays bounded whatever the table holds.
+
+    An entry with a graded answer (``answers``: the lookup's index, the rule
+    ``mark_checked`` uses) is stamped checked. One the catalog lists without an
+    answer yet is not handed out (the catalog's own jobs own it) and not stamped.
+    Entries that failed a scan since ``retry_after_iso`` are skipped this run. Every
+    entry looked at goes to the back of its store's turn.
+
+    Writes only rows of stores whose row lock it holds (taken with SKIP LOCKED, the
+    lock a sync takes first), so the lane never waits on, or deadlocks with, a sync;
+    a store being synced right now gets its turn next run. Commits."""
     if settings is None:
         from src.config import settings as _s
         settings = _s
@@ -419,18 +429,30 @@ async def lane_items(
 
     rn = func.row_number().over(
         partition_by=E.store_id, order_by=(E.lane_at.asc().nulls_first(), E.seq)).label("rn")
-    sub = (select(E.id, E.store_id, E.page_key, E.scan_surface, E.scan_owner, E.scan_repo,
-                  E.lane_at, rn)
+    sub = (select(E.id, E.store_id, E.match_key, E.page_key, E.scan_surface, E.scan_owner,
+                  E.scan_repo, E.lane_at, rn)
            .where(E.queued_at.is_not(None), _supported_open()).subquery())
-    rows = (await db.execute(
+    picked = (await db.execute(
         select(sub).order_by(sub.c.rn, sub.c.lane_at.asc().nulls_first(), sub.c.store_id)
         .limit(limit))).all()
+    # The stores' row locks first (the order a sync takes them in), skipping any a sync
+    # holds; then only those stores' rows are written.
+    held: set[Any] = set()
+    if picked:
+        held = set((await db.execute(
+            select(Store.id).where(Store.id.in_({r.store_id for r in picked}))
+            .order_by(Store.id).with_for_update(skip_locked=True))).scalars().all())
+    rows = [r for r in picked if r.store_id in held]
+    if answers is None:
+        answers = await answer_index(db) if rows else {}
 
     out: list[dict] = []
     checked: list[Any] = []
     for r in rows:
-        if catalog_index.has(r.page_key, surface=r.scan_surface, name=r.scan_repo or ""):
+        if _graded(answers, r.match_key):
             checked.append(r.id)
+            continue
+        if catalog_index.has(r.page_key, surface=r.scan_surface, name=r.scan_repo or ""):
             continue
         last_fail = failed.get(r.page_key)
         if last_fail and last_fail > retry_after_iso:
@@ -442,7 +464,7 @@ async def lane_items(
         })
     # By id, so a row a sync deleted meanwhile is simply not updated.
     if rows:
-        await db.execute(update(E).where(E.id.in_([r.id for r in rows]))
+        await db.execute(update(E).where(E.id.in_(sorted(r.id for r in rows)))
                          .values(lane_at=now).execution_options(synchronize_session=False))
     if checked:
         await db.execute(update(E).where(E.id.in_(checked), E.checked_at.is_(None))
@@ -455,6 +477,21 @@ async def lane_items(
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 _MAX_REDIRECTS = 3
+
+# One semaphore per event loop (tests run many loops; the app runs one per worker),
+# sized by ``store_feed_concurrency``: at most that many feed fetches at once.
+_FEED_SLOTS: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = {}
+
+
+def feed_slots(settings: Any) -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    entry = _FEED_SLOTS.get(id(loop))
+    if entry is None or entry[0] is not loop:
+        _FEED_SLOTS.clear()
+        size = max(1, int(getattr(settings, "store_feed_concurrency", 2)))
+        entry = (loop, asyncio.Semaphore(size))
+        _FEED_SLOTS[id(loop)] = entry
+    return entry[1]
 
 
 def check_feed_url(url: str) -> str:
@@ -513,10 +550,13 @@ def parse_feed(body: bytes, content_type: str = "", limit: int | None = None) ->
 
 
 async def fetch_feed(url: str, *, settings: Any = None, client: Any = None) -> list[str]:
-    """Read a store's feed through the SSRF-safe client: every hop re-checked, port
-    443 only, no compression (``Accept-Encoding: identity``; any other
-    ``Content-Encoding`` is refused and the raw bytes are read, never decoded), the
-    body capped at ``store_feed_max_bytes`` and the whole fetch (DNS included) at
+    """Read a store's feed through the SSRF-safe client: at most
+    ``store_feed_concurrency`` fetches at once per process (the route and the daily
+    job both come through here), every hop re-checked (hop 0 included, DNS in the
+    guard's own thread pool), port 443 only, no compression
+    (``Accept-Encoding: identity``; any other ``Content-Encoding`` is refused and the
+    raw bytes are read, never decoded), the body capped at ``store_feed_max_bytes``
+    and the whole fetch (DNS and the wait for a slot included) at
     ``store_feed_timeout_seconds``. Raises ``FeedError`` with a generic message."""
     if settings is None:
         from src.config import settings as _s
@@ -527,9 +567,11 @@ async def fetch_feed(url: str, *, settings: Any = None, client: Any = None) -> l
 
     async def _go(c: Any) -> list[str]:
         nonlocal url
+        from src.ssrf import run_dns
+
         for hop in range(_MAX_REDIRECTS + 1):
             try:
-                await asyncio.to_thread(check_feed_url, url)
+                await run_dns(check_feed_url, url)
             except FeedError:
                 if hop == 0:
                     raise
@@ -559,7 +601,9 @@ async def fetch_feed(url: str, *, settings: Any = None, client: Any = None) -> l
         raise FeedError(FEED_UNREACHABLE)
 
     try:
-        async with asyncio.timeout(timeout):
+        # The wait for a slot counts against the timeout too: a busy process answers
+        # "could not be fetched" instead of queueing requests without end.
+        async with asyncio.timeout(timeout), feed_slots(settings):
             if client is not None:
                 return await _go(client)
             from src.ssrf import ssrf_safe_async_client

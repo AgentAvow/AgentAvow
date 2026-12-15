@@ -4743,6 +4743,13 @@
             ],
             "title": "Eta Days"
           },
+          "eta_kind": {
+            "const": "best_case",
+            "default": "best_case",
+            "description": "The ETA is a best case: it assumes every queued tool is scanned in the run it is handed to. Store tools wait behind catalog work, so it can take longer.",
+            "title": "Eta Kind",
+            "type": "string"
+          },
           "eta_note": {
             "anyOf": [
               {
@@ -65027,7 +65034,7 @@
     },
     "/api/v1/stores/{store_id}/coverage": {
       "get": {
-        "description": "How much of the store's catalog has an answer, what is queued, an ETA for the\nrest (from the store lane's real throughput), and the last sync time.",
+        "description": "How much of the store's catalog has an answer, what is queued, a best-case ETA\nfor the rest (from the store lane's throughput; see eta_kind), and the last sync\ntime.",
         "operationId": "get_coverage_api_v1_stores__store_id__coverage_get",
         "parameters": [
           {

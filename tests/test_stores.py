@@ -529,6 +529,85 @@ async def test_pinned_transport_resolves_off_the_event_loop(monkeypatch):
         with pytest.raises(ValueError):
             await c.get("https://feed.example.com/x")
     assert where and where[0] is not loop_thread
+    assert where[0].name.startswith("ssrf-dns")
+
+
+@pytest.mark.asyncio
+async def test_hung_dns_does_not_starve_the_default_thread_pool(monkeypatch):
+    """More hung lookups than the loop's default pool has threads: an unrelated
+    asyncio.to_thread call (what asyncpg, Redis and httpx resolution share) still
+    runs at once, because the guard's lookups use their own pool."""
+    import asyncio
+    import os
+
+    import src.ssrf as ssrf
+
+    release = threading.Event()
+
+    def hung(host, *, field_name="url"):
+        release.wait(10)
+        return []
+    monkeypatch.setattr(ssrf, "resolve_and_validate", hung)
+    default_size = min(32, (os.cpu_count() or 1) + 4)
+    async with ssrf.ssrf_safe_async_client() as c:
+        tasks = [asyncio.create_task(c.get(f"https://h{i}.example.com/"))
+                 for i in range(default_size + 2)]
+        await asyncio.sleep(0.05)
+        try:
+            assert await asyncio.wait_for(asyncio.to_thread(lambda: "ok"), 2) == "ok"
+        finally:
+            release.set()
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class _SlowTransport(httpx.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.now = self.peak = 0
+
+    async def handle_async_request(self, request):
+        import asyncio
+
+        self.now += 1
+        self.peak = max(self.peak, self.now)
+        await asyncio.sleep(0.05)
+        self.now -= 1
+        return httpx.Response(200, headers={"content-type": "text/plain"},
+                              stream=httpx.ByteStream(b"npm/a\n"), request=request)
+
+
+@pytest.mark.asyncio
+async def test_feed_fetches_are_limited_per_process(public_feed_host, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(svc, "_FEED_SLOTS", {})
+    st = SimpleNamespace(store_feed_max_bytes=10_000, store_feed_timeout_seconds=5,
+                         store_catalog_max_items=10_000, store_feed_concurrency=2)
+    t = _SlowTransport()
+    async with httpx.AsyncClient(transport=t) as c:
+        out = await asyncio.gather(*[
+            svc.fetch_feed(f"https://feed.example.com/{i}", settings=st, client=c)
+            for i in range(6)])
+    assert out == [["npm/a"]] * 6
+    assert t.peak == 2
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_a_feed_slot_counts_against_the_timeout(public_feed_host,
+                                                                  monkeypatch):
+    monkeypatch.setattr(svc, "_FEED_SLOTS", {})
+    st = SimpleNamespace(store_feed_max_bytes=10_000, store_feed_timeout_seconds=0.2,
+                         store_catalog_max_items=10_000, store_feed_concurrency=1)
+    slot = svc.feed_slots(st)
+    await slot.acquire()
+    try:
+        with pytest.raises(svc.FeedError) as ei:
+            await svc.fetch_feed("https://feed.example.com/x", settings=st,
+                                 client=_client(lambda r: httpx.Response(200)))
+        assert str(ei.value) == svc.FEED_UNREACHABLE
+    finally:
+        slot.release()
 
 
 # --- coverage ---------------------------------------------------------------------------
@@ -550,6 +629,7 @@ def test_coverage_math_follows_lane_throughput():
     assert cov["remaining"] == 5
     # The lane moves 2 a run, one run a day (refresh): 5 left -> 3 days.
     assert cov["lane_per_day"] == 2.0 and cov["eta_days"] == 3
+    assert cov["eta_kind"] == "best_case"
     assert cov["eta_at"] == NOW + timedelta(days=3)
     # Shared by 4 stores: 50/4 = 12.5 a day; the store's own cap (200) is not the limit.
     shared = svc.coverage([_entry("waiting") for _ in range(100)], now=NOW,
@@ -627,25 +707,43 @@ class _Index:
 
 @pytest.mark.asyncio
 async def test_lane_items_queue_only_unchecked_and_respect_failures(client, db, caps):
-    caps(per_day=3)
+    caps(per_day=4)
     s = await _new_store(client, db, "laner")
-    await _sync(client, s, {"ids": ["npm/listed-already", "npm/to-scan", "npm/failed-one",
-                                    "pypi/later-1", "not a tool"]})
+    await _sync(client, s, {"ids": ["npm/graded-now", "npm/listed-ungraded", "npm/to-scan",
+                                    "npm/failed-one", "pypi/later-1", "not a tool"]})
+    graded = CatalogRow(surface="npm", name="graded-now", trust_score=80, decision="safe",
+                        decision_reason="ok")
     items = await svc.lane_items(
-        db, _Index(["/check/pkg/npm/listed-already"]),
+        db, _Index(["/check/pkg/npm/listed-ungraded"]),
         failed={"/check/pkg/npm/failed-one": "2026-12-15T00:00:00+00:00"},
         retry_after_iso="2026-11-15T00:00:00+00:00", now=datetime.now(timezone.utc),
-        settings=settings)
+        settings=settings, answers={"/check/pkg/npm/graded-now": graded})
     assert [i["key"] for i in items] == ["/check/pkg/npm/to-scan"]
     item = items[0]
     assert item["priority"] == svc.PRIORITY_STORE and item["lane"] == f"store:{s['id']}"
     assert (item["surface"], item["owner"], item["repo"]) == ("npm", "npm", "to-scan")
     cov = (await client.get(f"/api/v1/stores/{s['id']}/coverage",
                             headers={"X-Store-Key": s["store_key"]})).json()
-    # listed-already is checked now. It still used one of today's 3 slots, so
-    # pypi/later-1 keeps waiting for tomorrow.
+    # Checked means a graded answer (the mark_checked rule): graded-now is checked;
+    # listed-ungraded is listed in the catalog without an answer, so it is not.
+    # graded-now still used one of today's 4 slots, so pypi/later-1 keeps waiting.
     assert cov["counts"]["checked"] == 1
-    assert cov["counts"]["queued"] == 2 and cov["counts"]["waiting"] == 1
+    assert cov["counts"]["queued"] == 3 and cov["counts"]["waiting"] == 1
+
+
+@pytest.mark.asyncio
+async def test_lane_locks_stores_skip_locked_before_writing(client, db, caps):
+    s = await _new_store(client, db, "lanelock")
+    await _sync(client, s, {"ids": ["npm/lk-1", "npm/lk-2"]})
+    with _Statements(db) as st:
+        await svc.lane_items(db, _Index(), failed={}, retry_after_iso="2026-01-01",
+                             now=NOW, settings=settings, answers={})
+    lock = next(i for i, q in enumerate(st.sql)
+                if q.startswith("SELECT stores.id FROM stores")
+                and "FOR UPDATE SKIP LOCKED" in q)
+    write = next(i for i, q in enumerate(st.sql)
+                 if q.startswith("UPDATE store_catalog_entries SET lane_at"))
+    assert lock < write
 
 
 @pytest.mark.asyncio

@@ -507,6 +507,7 @@ class Settings(BaseSettings):
     store_max_per_account: int = 5                 # stores one account may create
     store_feed_max_bytes: int = 2_000_000          # a feed_url answer larger is refused
     store_feed_timeout_seconds: float = 10.0       # one feed fetch, whole request
+    store_feed_concurrency: int = 2                # feed fetches at once, per process
     store_feed_sync_enabled: bool = False          # daily re-read of every store's feed_url
 
     # --- Real-time GitHub rate-limit protection for the PUBLIC scan path -------
