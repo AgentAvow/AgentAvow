@@ -503,6 +503,7 @@ class Settings(BaseSettings):
     # CATALOG_REFRESH is on), at most store_catalog_queue_per_day per store per UTC day.
     store_catalog_max_items: int = 10_000          # entries one store's catalog may hold
     store_catalog_queue_per_day: int = 200         # entries one store may queue per day
+    store_lane_max_items_per_run: int = 50         # store entries one catalog run takes
     store_max_per_account: int = 5                 # stores one account may create
     store_feed_max_bytes: int = 2_000_000          # a feed_url answer larger is refused
     store_feed_timeout_seconds: float = 10.0       # one feed fetch, whole request

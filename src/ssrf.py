@@ -197,7 +197,11 @@ def build_ssrf_safe_transport(**transport_kwargs):
                 if "blocked" in str(exc):
                     raise
                 # not an IP literal → resolve, validate, and PIN to the safe IP.
-            ips = resolve_and_validate(host, field_name="url")
+            # In a thread: getaddrinfo blocks, and a slow resolver must not stall the
+            # event loop (or outlive the caller's asyncio timeout).
+            import asyncio
+
+            ips = await asyncio.to_thread(resolve_and_validate, host, field_name="url")
             if not ips:
                 # Fail closed. Handing the request on would let httpx do its own,
                 # unvalidated lookup: a DNS server that fails the guard's lookups and

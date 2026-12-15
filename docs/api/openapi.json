@@ -2604,6 +2604,10 @@
             "title": "Checked",
             "type": "integer"
           },
+          "paused": {
+            "title": "Paused",
+            "type": "integer"
+          },
           "queued": {
             "title": "Queued",
             "type": "integer"
@@ -2625,6 +2629,7 @@
           "total",
           "checked",
           "queued",
+          "paused",
           "waiting",
           "unsupported"
         ],
@@ -2690,10 +2695,11 @@
             "title": "Report Url"
           },
           "status": {
-            "description": "checked: we have an answer. queued: in the scan queue. waiting: joins the queue on a later day (per-store daily cap). unsupported: not an id we can check.",
+            "description": "checked: we have an answer. queued: in the scan queue. paused: in the scan queue, which is paused right now. waiting: joins the queue on a later day (per-store daily cap). unsupported: not an id we can check.",
             "enum": [
               "checked",
               "queued",
+              "paused",
               "waiting",
               "unsupported"
             ],
@@ -3408,7 +3414,7 @@
                 "type": "null"
               }
             ],
-            "description": "An https URL that answers the catalog (a JSON list of ids, {\"ids\": [...]}, or one id per line). Read now and saved for the daily re-read; a feed is always the whole catalog.",
+            "description": "A public https URL on port 443 that answers the catalog uncompressed (a JSON list of ids, {\"ids\": [...]}, or one id per line). Read now and saved for the daily re-read; a feed is always the whole catalog.",
             "title": "Feed Url"
           },
           "ids": {
@@ -4748,6 +4754,11 @@
             ],
             "title": "Eta Note"
           },
+          "lane_per_day": {
+            "description": "Tools a day the scan queue checks for this store now: its share of the store lane, at most queue_per_day.",
+            "title": "Lane Per Day",
+            "type": "number"
+          },
           "last_sync_at": {
             "anyOf": [
               {
@@ -4778,7 +4789,7 @@
             "type": "integer"
           },
           "remaining": {
-            "description": "Queued plus waiting.",
+            "description": "Queued, paused and waiting.",
             "title": "Remaining",
             "type": "integer"
           },
@@ -4796,7 +4807,8 @@
           "counts",
           "supported",
           "remaining",
-          "queue_per_day"
+          "queue_per_day",
+          "lane_per_day"
         ],
         "title": "CoverageOut",
         "type": "object"
@@ -64723,7 +64735,7 @@
         ]
       },
       "post": {
-        "description": "Create a store and get its store key. The key is shown once: store it.",
+        "description": "Create a store and get its store key. The key is shown once: store it. Needs a\nperson signed in on the site with a verified email.",
         "operationId": "create_store_api_v1_stores_post",
         "parameters": [
           {
@@ -64788,7 +64800,7 @@
     },
     "/api/v1/stores/{store_id}/catalog": {
       "get": {
-        "description": "The store's catalog with each tool's status, a page at a time.",
+        "description": "The store's catalog with each tool's status, in the order the store first sent\nit, a page at a time.",
         "operationId": "get_catalog_api_v1_stores__store_id__catalog_get",
         "parameters": [
           {
@@ -64810,6 +64822,7 @@
                   "enum": [
                     "checked",
                     "queued",
+                    "paused",
                     "waiting",
                     "unsupported"
                   ],
@@ -64911,7 +64924,7 @@
         ]
       },
       "post": {
-        "description": "Send the store's catalog (ids, or a feed_url). Answers the coverage at once:\ncounts over the whole catalog, and this sync's tools with their status, a page at\na time. Unchecked tools join the scan queue, a daily share per store.",
+        "description": "Send the store's catalog (ids, or a feed_url). Answers the coverage at once: counts over the whole catalog, and this sync's tools with their status, a page at a time. Unchecked tools join the scan queue, a daily share per store. Idempotency-Key is ignored for a caller that sends only X-Store-Key: a retry runs the sync again, which is safe because a sync is an upsert.",
         "operationId": "sync_catalog_api_v1_stores__store_id__catalog_post",
         "parameters": [
           {
@@ -65014,7 +65027,7 @@
     },
     "/api/v1/stores/{store_id}/coverage": {
       "get": {
-        "description": "How much of the store's catalog has an answer, what is queued, an ETA for the\nrest, and the last sync time.",
+        "description": "How much of the store's catalog has an answer, what is queued, an ETA for the\nrest (from the store lane's real throughput), and the last sync time.",
         "operationId": "get_coverage_api_v1_stores__store_id__coverage_get",
         "parameters": [
           {
@@ -65094,7 +65107,7 @@
     },
     "/api/v1/stores/{store_id}/rotate-key": {
       "post": {
-        "description": "A new store key, shown once. The old key stops working at once.",
+        "description": "A new store key, shown once. The old key stops working at once. Needs the\nowner signed in on the site.",
         "operationId": "rotate_store_key_api_v1_stores__store_id__rotate_key_post",
         "parameters": [
           {

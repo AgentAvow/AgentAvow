@@ -3116,6 +3116,9 @@ class Store(Base):
     last_sync_at = Column(DateTime(timezone=True), nullable=True)
     last_feed_at = Column(DateTime(timezone=True), nullable=True)
     last_feed_error = Column(String(200), nullable=True)
+    # The daily queue budget (src/stores.py promote): entries queued on queue_day (UTC).
+    queue_day = Column(Date, nullable=True)
+    queue_day_count = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
@@ -3138,6 +3141,7 @@ class StoreCatalogEntry(Base):
         UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False,
     )
     match_key = Column(String(1100), nullable=False)
+    seq = Column(BigInteger, nullable=False, default=0, server_default="0")  # first-sent order
     raw_id = Column(String(512), nullable=False)
     kind = Column(String(16), nullable=True)
     coordinate = Column(String(1100), nullable=True)
@@ -3148,12 +3152,14 @@ class StoreCatalogEntry(Base):
     scan_repo = Column(String(1024), nullable=True)
     queued_at = Column(DateTime(timezone=True), nullable=True)
     checked_at = Column(DateTime(timezone=True), nullable=True)
+    lane_at = Column(DateTime(timezone=True), nullable=True)  # last handed to the queue
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         UniqueConstraint("store_id", "match_key", name="uq_store_catalog_store_key"),
         Index("ix_store_catalog_queued", "store_id", "queued_at"),
+        Index("ix_store_catalog_seq", "store_id", "seq"),
     )
 
 

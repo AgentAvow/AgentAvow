@@ -37,6 +37,10 @@ def upgrade() -> None:
         sa.Column("last_sync_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("last_feed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("last_feed_error", sa.String(200), nullable=True),
+        # The daily queue budget: entries this store queued on queue_day (UTC). Kept on
+        # the store so dropping entries never frees the day's share.
+        sa.Column("queue_day", sa.Date(), nullable=True),
+        sa.Column("queue_day_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("created_at", sa.DateTime(timezone=True),
                   server_default=sa.func.now(), nullable=False),
     )
@@ -47,6 +51,8 @@ def upgrade() -> None:
         sa.Column("store_id", UUID(as_uuid=True),
                   sa.ForeignKey("stores.id", ondelete="CASCADE"), nullable=False),
         sa.Column("match_key", sa.String(1100), nullable=False),
+        # The order the store first sent the entry in.
+        sa.Column("seq", sa.BigInteger(), nullable=False, server_default="0"),
         sa.Column("raw_id", sa.String(512), nullable=False),
         sa.Column("kind", sa.String(16), nullable=True),
         sa.Column("coordinate", sa.String(1100), nullable=True),
@@ -56,6 +62,8 @@ def upgrade() -> None:
         sa.Column("scan_repo", sa.String(1024), nullable=True),
         sa.Column("queued_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("checked_at", sa.DateTime(timezone=True), nullable=True),
+        # Last handed to the catalog-growth queue; the lane serves the oldest first.
+        sa.Column("lane_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True),
                   server_default=sa.func.now(), nullable=False),
         sa.Column("last_seen_at", sa.DateTime(timezone=True),
@@ -64,9 +72,11 @@ def upgrade() -> None:
     )
     op.create_index("ix_store_catalog_queued", "store_catalog_entries",
                     ["store_id", "queued_at"])
+    op.create_index("ix_store_catalog_seq", "store_catalog_entries", ["store_id", "seq"])
 
 
 def downgrade() -> None:
+    op.drop_index("ix_store_catalog_seq", table_name="store_catalog_entries")
     op.drop_index("ix_store_catalog_queued", table_name="store_catalog_entries")
     op.drop_table("store_catalog_entries")
     op.drop_index("ix_stores_owner", table_name="stores")
