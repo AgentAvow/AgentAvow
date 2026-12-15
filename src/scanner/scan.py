@@ -8159,6 +8159,9 @@ def _scan_dependencies(content: str, file_path: str) -> list[Finding]:
     # --- Install-script analysis (#5) — npm lifecycle hooks run on `npm install` ---
     if filename == "package.json":
         findings.extend(_scan_install_hooks(content, file_path))
+        # Shown, never graded: a script that runs a dev server open to the network (#687).
+        from src.scanner.dev_server import exposed_dev_server_findings
+        findings.extend(Finding(**d) for d in exposed_dev_server_findings(content, file_path))
 
     return findings
 
