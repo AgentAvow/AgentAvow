@@ -62,11 +62,14 @@ a known-malicious package) or that is graded in the blocked tier (0 to 10 out of
 changed definition asks; it never denies.
 
 The hooks start through a small `sh` launcher (`scripts/run_hook.sh`) that uses the first
-working Python 3 it finds: first in fixed system places (such as `/opt/homebrew/bin`,
-`/usr/local/bin`, `/usr/bin`), then `python3`, `python` and `py -3` (Windows) on your
-`PATH`, always run by full path. Since 0.1.73 Python runs with `-E -s`, so `PYTHON*`
-variables and your user site-packages are not loaded into the hooks. If none works, the
-hook does nothing and the session carries on.
+working Python 3.9 or newer it finds: first in fixed system places (such as
+`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`), then `python3`, `python` and
+`py -3` (Windows) on your `PATH`, always run by full path. Since 0.1.73 a Python found on
+`PATH` is used only when its real path is under your home folder, `/opt/homebrew`,
+`/usr/local` or `/usr` (on Windows also the Windows and Program Files folders); pyenv
+shims are skipped and pyenv's own installs in `~/.pyenv/versions` are tried instead.
+Python runs with `-E -s`, so `PYTHON*` variables and your user site-packages are not
+loaded into the hooks. If none works, the hook does nothing and the session carries on.
 
 ## Per-call gate
 
