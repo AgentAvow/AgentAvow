@@ -59,9 +59,18 @@ interface Section { title: string; items: QA[] }
 
 const SECTIONS: Section[] = [
   {
+    title: 'Check a tool before you connect it',
+    items: [
+      { q: 'Is there a tool to check if an MCP server is safe before I connect it?', a: 'Yes. AgentAvow is a free MCP server security scanner. It checks MCP servers, and the packages and skills AI agents install, before you connect them. Paste a server URL, an npm or PyPI package, or a GitHub repo. You get one answer with the reason: Safe to connect, Review before you connect, or Do not connect. Under it are a signed 0–100 trust score and an adoption score. You don\'t need an account. Safe to connect means we found nothing that should stop you. It isn\'t a guarantee: when a server is reached by URL, we can read the tools it publishes but not its code.' },
+      { q: 'How do I check a package before my AI agent installs it?', a: 'Type the package name into the Check box. In Claude Code, the AgentAvow plugin does it for you before an install with npm, pnpm, yarn, bun, pip, uv, pipx or poetry, and before npx, bunx and uvx runs. It stays quiet on Safe to connect, adds a one-line note on Review before you connect, and asks you first on Do not connect.' },
+      { q: 'How do I know if an MCP server has prompt injection in its tool descriptions?', a: 'Read each description the way your agent does: as instructions. Watch for text that tells it to read files, call other tools, send data somewhere or keep something from you. Some of it can be invisible characters you won\'t see on screen. When you check a live server by its URL, AgentAvow reads the tool descriptions it publishes and looks for both. No check catches everything, so read the descriptions yourself for any server that touches private data.' },
+      { q: 'How do I get warned if an MCP server I already use changes its tools?', a: 'Watch it with a free account. We check it again and alert you when its answer gets worse. For GitHub repos, OpenClaw skills and live MCP servers, we also alert you when the tool definitions change. In Claude Code, the plugin asks you before using a tool whose definition changed since it was checked.' },
+    ],
+  },
+  {
     title: 'About AgentAvow',
     items: [
-      { q: 'What is AgentAvow?', a: 'AgentAvow tells you whether a tool, MCP server, or package is safe for your AI agent to connect to. Paste a URL and get one of three answers with its reason (Safe to connect, Review before you connect, or Do not connect), a signed 0–100 trust score backed by scan evidence anyone can recompute, and an adoption score from real usage.' },
+      { q: 'What is AgentAvow?', a: 'AgentAvow tells you whether a tool, MCP server, or package is safe for your AI agent to connect to. Paste a URL and get one of three answers with its reason (Safe to connect, Review before you connect, or Do not connect), a signed 0–100 trust score anyone can verify offline, and an adoption score from real usage.' },
       { q: 'Is AgentAvow free?', a: 'Yes. Checking any tool is free and requires no account. An account is only needed to watch tools for change-alerts, manage API keys, or claim repositories you own.' },
       { q: 'Do I need an account to use it?', a: 'No. Checking a tool and browsing the catalog are free and need no signup. The site keeps its own analytics; the privacy policy says what they record.' },
     ],
@@ -86,7 +95,7 @@ const SECTIONS: Section[] = [
     items: [
       { q: 'What makes the score verifiable?', a: 'Every result is signed with Ed25519 (JWS), and full reports are also signed with ML-DSA-87 (FIPS 204), alongside Ed25519. The signature covers the trust score; the adoption score sits beside it unsigned. You can verify any attestation offline against our public keys — no call back to us required. If a single byte of the score is altered, verification fails. It\'s a signature, not just a badge.' },
       { q: 'How do I verify a score myself?', a: 'Use the live verification tool on the How-it-works page, or check any attestation against our public JWKS. The evidence format and conformance vectors are published and versioned in the open.' },
-      { q: 'Isn\'t this just a directory\'s score or a self-assigned badge?', a: 'No. A directory\'s in-house number and a self-assigned badge are figures you take on faith — they live on one platform and disappear off it. An AgentAvow score is cryptographically signed and recomputable by anyone: it travels with your tool (README, npm, CI) and doesn\'t depend on us being online. A directory optimizes for discoverability; we grade for safety, and we let you check our work.' },
+      { q: 'Isn\'t this just a directory\'s score or a self-assigned badge?', a: 'No. A directory\'s in-house number and a self-assigned badge are figures you take on faith — they live on one platform and disappear off it. An AgentAvow score is cryptographically signed: it travels with your tool (README, npm, CI) and doesn\'t depend on us being online. A directory optimizes for discoverability; we check for safety, and we let you check our work.' },
     ],
   },
   {
