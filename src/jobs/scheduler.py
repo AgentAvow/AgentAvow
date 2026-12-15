@@ -1773,7 +1773,7 @@ async def _run_app_rescan(limit: int = 100) -> None:
     from sqlalchemy import select
 
     from src.database import async_session
-    from src.jobs.app_scan import scan_installation
+    from src.jobs.app_scan import list_claimed, scan_installation
     from src.models import GitHubAppInstallation
 
     async with async_session() as db:
@@ -1790,12 +1790,32 @@ async def _run_app_rescan(limit: int = 100) -> None:
             try:
                 summary = await scan_installation(db, inst)
                 await db.commit()
+                # Repos added to the installation were claimed on this pass: the
+                # public ones are listed now that the claims are committed.
+                await list_claimed(summary)
                 if summary.get("scanned"):
                     logger.info("App re-scan: %s", summary)
             except Exception:
                 logger.exception(
                     "App re-scan failed for installation %s", inst.installation_id
                 )
+
+
+# Automatic catalog listings of just-claimed public tools that a request didn't run
+# itself (a connect runs only the first few): a few per tick.
+AUTO_LIST_INTERVAL = 10 * 60
+
+
+async def _auto_list_loop(interval: int = AUTO_LIST_INTERVAL) -> None:
+    from src.api.account_claims_router import drain_auto_list
+
+    logger.info("Auto-list loop started (interval=%ds)", interval)
+    while True:
+        try:
+            await drain_auto_list()
+        except Exception:
+            logger.exception("Auto-list loop iteration failed")
+        await asyncio.sleep(interval)
 
 
 # Store feeds: daily, re-read every store's feed_url and sync it as the store's whole
@@ -2419,6 +2439,11 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
     asyncio.create_task(
         _app_rescan_loop(),
         name="app-rescan",
+    )
+    # The queued automatic catalog listings of just-claimed public tools
+    asyncio.create_task(
+        _auto_list_loop(),
+        name="auto-list",
     )
 
     # Store feeds (daily re-read of each store's feed_url). Off by default.

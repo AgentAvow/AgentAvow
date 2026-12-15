@@ -812,7 +812,8 @@ function PublishStoredAction({ owner, repo, score, published }: { owner: string;
     <>
       <button onClick={() => publish.mutate()} disabled={publish.isPending}
         className="inline-flex items-center text-[13px] font-semibold px-3.5 py-2 rounded-xl text-white bg-gradient-to-r from-primary to-primary-dark disabled:opacity-60">
-        {publish.isPending ? 'Publishing…' : 'Publish to search'}</button>
+        {publish.isPending ? 'Publishing…' : 'Make this report public'}</button>
+      <span className="text-[12px] text-text-muted">Shows the answer and findings for this private repo on the public catalog.</span>
       {publish.isError && <span role="alert" className="text-[12.5px] text-danger">Couldn&apos;t publish. Try again.</span>}
     </>
   )

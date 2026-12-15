@@ -23937,7 +23937,7 @@
     },
     "/api/v1/account/claims/{claim_id}/publish": {
       "post": {
-        "description": "Publish a verified NON-GitHub claim (npm/pypi/mcp/skill) into the public\nbrowse catalog under its real surface. GitHub public repos are auto-listed on\nclaim; private GitHub repos use /private-report/.../publish.",
+        "description": "List a verified NON-GitHub claim (npm/pypi/mcp/skill) in the public browse\ncatalog under its real surface. A claim lists itself when it becomes\nverified; this is the owner's way to list it again after Unlist,\nor when the automatic listing's scan failed. GitHub public repos are listed on\nclaim; private GitHub repos use /private-report/.../publish.",
         "operationId": "publish_claim_api_v1_account_claims__claim_id__publish_post",
         "parameters": [
           {
@@ -24085,7 +24085,7 @@
     },
     "/api/v1/account/claims/{claim_id}/verify": {
       "post": {
-        "description": "Verify a claim via its surface's proof:\ngithub/openclaw → GitHub topic (or, for a private repo, a token with push or\n                  admin access to it)\nnpm/pypi        → repo-link (provenance/declared) or the published keyword\nmcp             → the endpoint returns the challenge (header / serverInfo).",
+        "description": "Verify a claim via its surface's proof:\n  github/openclaw → GitHub topic (or, for a private repo, a token with push or\n                    admin access to it)\n  npm/pypi        → repo-link (provenance/declared) or the published keyword\n  mcp             → the endpoint returns the challenge (header / serverInfo).\nA claim of a public tool that becomes verified lists itself in the public\ncatalog; a private repo's never does.",
         "operationId": "verify_claim_api_v1_account_claims__claim_id__verify_post",
         "parameters": [
           {
@@ -24769,7 +24769,7 @@
     },
     "/api/v1/account/github-app/claim-repo": {
       "post": {
-        "description": "Claim ONE repo the owner reaches through a connected App installation. The\ninstall proves ownership, so we verify-claim it immediately (fast → shows in\n'Your repos' now) and scan it in the background (result populates shortly).\n\nAlso My Tools' Retry for a private repo whose scan didn't finish: on a claim\nthat's already verified it proves access again and queues a fresh scan of just\nthat repo. Names match GitHub's without regard to case; the claim takes\nGitHub's spelling.",
+        "description": "Claim ONE repo the owner reaches through a connected App installation. The\ninstall proves ownership, so we verify-claim it immediately (fast → shows in\n'Your repos' now) and scan it in the background (result populates shortly).\nConnecting and the daily re-scan claim covered repos by themselves; this is for\none past the per-installation cap, or one added since. A public repo is listed\nin the catalog; a private one's report stays private.\n\nAlso My Tools' Retry for a private repo whose scan didn't finish: on a claim\nthat's already verified it proves access again and queues a fresh scan of just\nthat repo. Names match GitHub's without regard to case; the claim takes\nGitHub's spelling.",
         "operationId": "claim_repo_api_v1_account_github_app_claim_repo_post",
         "parameters": [
           {
@@ -25457,7 +25457,7 @@
     },
     "/api/v1/account/private-report/{owner}/{repo}/publish": {
       "post": {
-        "description": "Owner opt-in: publish a connected private repo's stored grade to the public\ncatalog + search. Unlike a one-time token check (which keeps nothing and re-scans\nwith a token), this publishes the ALREADY-STORED App scan result — no token\nneeded. Makes the repo's grade + name public; the owner's explicit choice.\nNeeds a verified claim on the repo.",
+        "description": "Owner opt-in (\"Make this report public\"): publish a connected private repo's\nstored answer and findings to the public catalog + search. Unlike a one-time\ntoken check (which keeps nothing and re-scans with a token), this publishes the\nALREADY-STORED App scan result — no token needed. Makes the repo's grade + name\npublic; the owner's explicit choice, and the ONLY way a private repo's report is\never listed (no claim or scan path publishes one by itself). Needs a verified\nclaim on the repo.",
         "operationId": "publish_private_report_api_v1_account_private_report__owner___repo__publish_post",
         "parameters": [
           {
