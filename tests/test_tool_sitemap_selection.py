@@ -57,6 +57,16 @@ def _setup(monkeypatch):
 
 
 @pytest_asyncio.fixture
+async def db(db):
+    """The shared ``db`` session, starting from an empty ``community_scans``. Every test
+    here counts the rows a selection returns, so a row another module left committed in
+    this worker's database (seen in CI as a duplicate target and extra pages) would make
+    it flaky. The delete runs inside the test's transaction and is rolled back with it."""
+    await db.execute(text("DELETE FROM community_scans"))
+    yield db
+
+
+@pytest_asyncio.fixture
 async def client(db):
     async def override_get_db():
         yield db
@@ -242,11 +252,12 @@ async def test_tiers_in_order_surfaces_take_turns(db):
     assert tiers == sorted(tiers)
     tier1 = [p.path for p in got if p.tier == 1]
     # github, npm, pypi, mcp, openclaw take turns, each in adoption order.
-    assert tier1 == ["/check/m/mcp-a", "/check/pkg/npm/@acme/mcp",
-                     "/check/pkg/pypi/langchain", ENDPOINT,
+    assert tier1 == ["/check/m/mcp-a", "/check/pkg/npm/@acme/mcp", ENDPOINT,
                      "/check/skill/sk/skill-one", "/check/m/mcp-b"]
-    assert [p.surface for p in got if p.tier == 2] == ["npm", "pypi", "npm", "npm"]
-    assert {p.surface for p in got if p.tier == 3} == {"github", "huggingface"}
+    # Frameworks follow the MCP servers and skills (version 3).
+    assert [p.path for p in got if p.tier == 2] == ["/check/pkg/pypi/langchain"]
+    assert [p.surface for p in got if p.tier == 3] == ["npm", "pypi", "npm", "npm"]
+    assert {p.surface for p in got if p.tier == 4} == {"github", "huggingface"}
     crates = [p for p in got if p.surface == "crates"]
     assert len(crates) == sel.crates_cap(30) == 3            # 10% of the size, no more
     assert [p.path for p in crates] == [f"/check/pkg/crates/crate{i}" for i in range(3)]
@@ -478,9 +489,110 @@ async def test_preview_prints_the_new_list(db, capsys, monkeypatch):
     await _add(db, *_mixed())
     picked = await mod.preview(db, 5, 30)
     out = capsys.readouterr().out
-    assert "selection version 2" in out
+    assert "selection version 3" in out
     assert "/check/m/mcp-a" in out and "mcp" in out
-    assert "tier 1 (agent tools)" in out and "tier 4 (crates)" in out
+    assert "tier 1 (MCP servers and skills)" in out and "tier 5 (crates)" in out
+    assert "tier 2 (frameworks and repos with an MCP server inside)" in out
     assert len(picked) <= 30
     assert [p.path for p in picked] == [p.path for p in await sel.select_pages(db, 30)]
     assert not db.new and not db.dirty                     # read-only
+
+
+# --- version 3: a repo that IS an MCP server leads one that only contains one ---------
+
+@pytest.mark.parametrize(("owner", "name", "kind", "want"), [
+    ("facebook", "react", "mcp", True),                 # an MCP server somewhere inside
+    ("microsoft", "vscode", "mcp", True),
+    ("microsoft", "playwright-mcp", "mcp", False),      # the name says it is one
+    ("modelcontextprotocol", "servers", "mcp", False),  # the owner does
+    ("acme", "Model_Context_Protocol-kit", "mcp", False),
+    ("kepano", "obsidian-skills", "mcp", False),        # a skills repo
+    ("langchain-ai", "langchain", "mcp", True),         # a framework repo with MCP inside
+    ("facebook", "react", None, False),                 # not read as MCP at all
+    ("facebook", "react", "skill", False),
+])
+def test_repo_contains_mcp_only(owner, name, kind, want):
+    assert sel.repo_contains_mcp_only("github", owner, name, kind) is want
+    assert sel.repo_contains_mcp_only("npm", owner, name, kind) is False
+    assert sel.tier_two("github", owner, name, kind) is want
+    assert sel.tier_two("npm", owner, name, "framework") is True
+
+
+INSIDE_ROWS = [  # (owner, repo, kind): adoption falls down the list
+    ("facebook", "react", "mcp"),
+    ("microsoft", "vscode", "mcp"),
+    ("microsoft", "playwright-mcp", "mcp"),
+    ("langchain-ai", "langchain", "mcp"),
+    ("kepano", "obsidian-skills", "mcp"),
+    ("plain", "lib", None),
+]
+
+
+@pytest.mark.asyncio
+async def test_repos_that_are_mcp_servers_lead_repos_that_contain_one(db):
+    await _add(db, *[_row("github", n, owner=o, kind=k, adoption=10**6 - i,
+                          snapshot=MCP_SNAP if k else SNAP)
+                     for i, (o, n, k) in enumerate(INSIDE_ROWS)])
+    got = await sel.select_pages(db, 10)
+    assert [(p.path, p.tier) for p in got] == [
+        ("/check/microsoft/playwright-mcp", 1),
+        ("/check/kepano/obsidian-skills", 1),
+        ("/check/facebook/react", 2),
+        ("/check/microsoft/vscode", 2),
+        ("/check/langchain-ai/langchain", 2),
+        ("/check/plain/lib", 4),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_contains_only_sql_agrees_with_the_python_rule_before_and_after_t52(db):
+    await _add(db, *[_row("github", n, owner=o, kind=k, snapshot=MCP_SNAP if k else SNAP)
+                     for o, n, k in INSIDE_ROWS])
+
+    class OldModel:  # CommunityScan as deployed before t52: no tool_kind
+        surface = CommunityScan.surface
+        owner = CommunityScan.owner
+        repo = CommunityScan.repo
+        page_snapshot = CommunityScan.page_snapshot
+    want = {n for o, n, k in INSIDE_ROWS if sel.repo_contains_mcp_only("github", o, n, k)}
+    for model in (CommunityScan, OldModel):
+        got = set((await db.execute(select(CommunityScan.repo).where(
+            sel._contains_only_sql(model)))).scalars())
+        assert got == want == {"react", "vscode", "langchain"}
+
+
+@pytest.mark.asyncio
+async def test_frameworks_follow_mcp_servers_and_skills(db):
+    """bb's 12-15 check: 25 framework packages took tier-1 slots while official MCP
+    servers (server-slack, mcp-server-supabase) missed the first 150."""
+    await _add(db,
+               _row("npm", "@langchain/core", adoption=10**8, kind="framework"),
+               _row("pypi", "langgraph", adoption=10**7, kind="framework"),
+               _row("npm", "@modelcontextprotocol/server-slack", adoption=241_000, kind="mcp"),
+               _row("npm", "@supabase/mcp-server-supabase", adoption=225_000, kind="mcp"))
+    got = await sel.select_pages(db, 3)
+    assert [(p.path, p.tier) for p in got] == [
+        ("/check/pkg/npm/@modelcontextprotocol/server-slack", 1),
+        ("/check/pkg/npm/@supabase/mcp-server-supabase", 1),
+        ("/check/pkg/npm/@langchain/core", 2),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_tier_two_sql_agrees_with_the_python_rule_before_and_after_t52(db):
+    await _add(db, *[_row(s, n, snapshot=snap, owner=f"t2{i}")
+                     for i, (s, n, snap) in enumerate(BACKFILL_ROWS)])
+    await db.execute(text(_migration().backfill_sql()))
+    rows = (await db.execute(select(CommunityScan.surface, CommunityScan.owner,
+                                    CommunityScan.repo, CommunityScan.tool_kind))).all()
+    want = {n for s, o, n, k in rows if sel.tier_two(s, o, n, k)}
+
+    class OldModel:  # CommunityScan as deployed before t52: no tool_kind
+        surface = CommunityScan.surface
+        owner = CommunityScan.owner
+        repo = CommunityScan.repo
+        page_snapshot = CommunityScan.page_snapshot
+    for model in (CommunityScan, OldModel):
+        got = set((await db.execute(select(CommunityScan.repo).where(
+            sel._tier_two_sql(model)))).scalars())
+        assert got == want
