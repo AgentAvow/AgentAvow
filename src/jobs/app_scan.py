@@ -226,15 +226,25 @@ async def _ensure_verified_claim(
 
     from src.models import RepoClaim
 
-    claim = (
+    # GitHub names are case-insensitive, and a claim typed by hand may differ in case
+    # from the App's repo list: match without case so an existing (e.g. pending) claim
+    # is upgraded rather than duplicated. Prefer the github surface and an exact match
+    # when several rows qualify (a repo and an OpenClaw skill can share coordinates).
+    candidates = (
         await db.execute(
             select(RepoClaim).where(
                 RepoClaim.entity_id == entity_id,
-                RepoClaim.owner == owner,
-                RepoClaim.repo == repo,
+                RepoClaim.surface.in_(("github", "openclaw")),
+                safunc.lower(RepoClaim.owner) == owner.lower(),
+                safunc.lower(RepoClaim.repo) == repo.lower(),
             )
         )
-    ).scalar_one_or_none()
+    ).scalars().all()
+    claim = min(
+        candidates,
+        key=lambda c: (c.surface != "github", (c.owner, c.repo) != (owner, repo)),
+        default=None,
+    )
 
     # A claim that becomes verified here auto-watches its tool (public only, outside the
     # free watch limit), as every other proof path does. Only on the change to verified:
