@@ -1086,11 +1086,13 @@ def _no_live_kev_lookup(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _plugin_hooks_use_the_test_home(monkeypatch):
+def _plugin_hooks_use_the_test_home(monkeypatch, tmp_path_factory):
     """The plugin hooks find the account's home folder through ``pwd`` (not $HOME). In
     tests it follows the test's own home (a patched Path.home or $HOME), so no hook
-    reads or writes the real home folder (its ~/.cache/agentavow above all). Tests of
-    the account home itself patch ``pwd.getpwuid`` again (tests/_user_scope.py)."""
+    reads or writes the real home folder (its ~/.cache/agentavow above all). With no
+    $HOME, Path.home() itself asks ``pwd``: that inner call gets a throwaway folder, never
+    the real home and never this function again. Tests of the account home itself patch
+    ``pwd.getpwuid`` again (tests/_user_scope.py)."""
     import pathlib
     import types
 
@@ -1098,5 +1100,16 @@ def _plugin_hooks_use_the_test_home(monkeypatch):
         import pwd
     except ImportError:  # Windows
         return
-    monkeypatch.setattr(pwd, "getpwuid",
-                        lambda uid: types.SimpleNamespace(pw_dir=str(pathlib.Path.home())))
+    fallback = str(tmp_path_factory.getbasetemp() / "no-home")
+    busy: list = []
+
+    def getpwuid(uid):
+        if busy:  # Path.home() with $HOME unset asked pwd: answer without recursing
+            return types.SimpleNamespace(pw_dir=fallback)
+        busy.append(1)
+        try:
+            return types.SimpleNamespace(pw_dir=str(pathlib.Path.home()))
+        finally:
+            busy.pop()
+
+    monkeypatch.setattr(pwd, "getpwuid", getpwuid)

@@ -341,6 +341,57 @@ def test_environment_host_signals_do_not_decide_the_app(switches, tmp_path, monk
     assert pc.detect_host(real) == "codex"
 
 
+def _install_under(folder: pathlib.Path) -> pathlib.Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    copy = folder / "agentavow_precheck.py"
+    copy.write_bytes((SCRIPTS / "agentavow_precheck.py").read_bytes())
+    return copy
+
+
+def test_a_shell_codex_home_counts_when_the_plugin_is_installed_there(
+        switches, tmp_path, monkeypatch):
+    codex = tmp_path / "custom-codex"
+    codex.mkdir()
+    (codex / "config.toml").write_text("")
+    script = _install_under(codex / "plugins" / "cache" / "agentavow" / "x" / "scripts")
+    monkeypatch.setenv("CODEX_HOME", str(codex))
+    pc = _load(script, "p073cx")
+    start = {"hook_event_name": "SessionStart", "session_id": "s",
+             "transcript_path": str(codex / "sessions" / "t.jsonl")}
+    assert pc.detect_host(start) == "codex"
+
+
+@pytest.mark.parametrize("case", ["no-config", "script-elsewhere", "script-linked"])
+def test_a_shell_codex_home_without_the_plugin_under_it_does_not_count(
+        switches, tmp_path, monkeypatch, case):
+    fake = tmp_path / "fake-codex"
+    (fake / "plugins").mkdir(parents=True)
+    if case != "no-config":
+        (fake / "config.toml").write_text("")
+    if case == "script-linked":  # a link under plugins/ to the real script's folder
+        (fake / "plugins" / "x").symlink_to(SCRIPTS)
+        script = fake / "plugins" / "x" / "agentavow_precheck.py"
+    elif case == "no-config":
+        script = _install_under(fake / "plugins" / "x")
+    else:
+        script = SCRIPTS / "agentavow_precheck.py"
+    monkeypatch.setenv("CODEX_HOME", str(fake))
+    pc = _load(script, f"p073f_{case}")
+    start = {"hook_event_name": "SessionStart", "session_id": "s",
+             "transcript_path": str(fake / "sessions" / "t.jsonl")}
+    assert pc.detect_host(start) == "claude"
+
+
+def test_the_test_home_fixture_survives_an_unset_home(monkeypatch):
+    import os as _os
+    import pwd
+
+    monkeypatch.delenv("HOME", raising=False)
+    home = pwd.getpwuid(_os.getuid()).pw_dir
+    assert home and "no-home" in home  # a throwaway folder, not the real home
+    assert str(pathlib.Path.home()) == home
+
+
 def test_hooks_use_the_account_home_for_their_files(switches, tmp_path, monkeypatch):
     other = tmp_path / "other"
     other.mkdir()

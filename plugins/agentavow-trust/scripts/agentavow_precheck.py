@@ -771,7 +771,31 @@ def _trusted_codex_homes(own: dict[str, str]) -> list[pathlib.Path]:
         homes.append(acct / raw[2:])  # "~" is the account's home, not $HOME
     elif raw and os.path.isabs(raw):
         homes.append(pathlib.Path(raw))
+    env_home = _env_codex_home_backed()
+    if env_home is not None:
+        homes.append(env_home)
     return homes
+
+
+def _env_codex_home_backed() -> pathlib.Path | None:
+    """$CODEX_HOME from the environment, only when the folder backs it up: it holds a
+    config.toml and this script itself (its real path, links resolved) is installed
+    under its plugins/ folder, where Codex installs plugins. A project can name any
+    folder, but can't put this script under it."""
+    raw = os.environ.get("CODEX_HOME", "").strip()
+    if not raw or not os.path.isabs(raw):
+        return None
+    try:
+        home = pathlib.Path(os.path.realpath(raw))
+        if not (home / "config.toml").is_file():
+            return None
+        here = os.path.realpath(__file__)
+        plugins = str(home / "plugins")
+        if here.startswith(plugins.rstrip(os.sep) + os.sep):
+            return home
+    except Exception:
+        pass
+    return None
 
 
 def _set_host(payload: object) -> None:
