@@ -39,9 +39,11 @@ BANNED_CREDENTIAL = [
     r"\bkeys?\b", r"\bpasswords?\b", r"\bsign[\s-]?ins?\b", r"\blog[\s-]?ins?\b",
     r"\bauth(entic\w*|oriz\w*)?\b", r"\bcredentials?\b", r"\bprivate[\s_-]?keys?\b",
 ]
-CLOSING = ("This directory edition checks a server, package or repo when you ask, or when "
-           "you ask Claude to add one. Automatic checks before every install need the full "
-           "version from")
+DESCRIPTION = ("This directory edition checks a server, package or repo when you run "
+               "/agentavow-trust:scan or ask Claude to use the AgentAvow tools. For automatic "
+               "checks before every install, get the full version at "
+               "agentavow.com/claude-code.")
+CLOSING = "For automatic checks before every install, get the full version at"
 
 
 def _build(out: Path, *extra: str) -> subprocess.CompletedProcess:
@@ -66,15 +68,15 @@ def test_only_markdown_and_json(edition):
     files = _files(edition)
     assert set(files) == {
         ".claude-plugin/plugin.json", ".mcp.json", "README.md", "LICENSE.md",
-        "commands/scan.md", "skills/scan-before-connect/SKILL.md",
+        "commands/scan.md",
     }
     for rel in files:
         assert rel.endswith((".md", ".json")), rel
 
 
 def test_no_hooks_scripts_icon_or_codex(edition):
-    for name in ("hooks", "scripts", ".codex-plugin", ".codexignore", "icon.png", "LICENSE",
-                 "SECURITY.md", "bin"):
+    for name in ("hooks", "scripts", "skills", ".codex-plugin", ".codexignore", "icon.png",
+                 "LICENSE", "SECURITY.md", "bin"):
         assert not (edition / name).exists(), name
     assert not list(edition.rglob("__pycache__"))
     plugin = json.loads((edition / ".claude-plugin" / "plugin.json").read_text())
@@ -91,7 +93,7 @@ def test_no_banned_text(edition, pattern):
 
 
 # Text about what a URL may carry, unreachable private targets or sandbox canaries reads
-# to the directory as credential handling, so the command and skill leave it out.
+# to the directory as credential handling, so the command leaves it out.
 BANNED_TARGET_TEXT = [
     r"canary", r"query\s+string", r"\?", r"(?<!name)@", r"private\s+repo",
     r"private[\s-]network",
@@ -100,10 +102,9 @@ BANNED_TARGET_TEXT = [
 
 @pytest.mark.parametrize("pattern", BANNED_TARGET_TEXT)
 def test_no_url_private_target_or_sandbox_detail(edition, pattern):
-    for rel in ("commands/scan.md", "skills/scan-before-connect/SKILL.md"):
-        text = (edition / rel).read_text()
-        m = re.search(pattern, text, flags=re.IGNORECASE)
-        assert m is None, f"{rel}: {m.group(0)!r} matches {pattern!r}"
+    text = (edition / "commands" / "scan.md").read_text()
+    m = re.search(pattern, text, flags=re.IGNORECASE)
+    assert m is None, f"commands/scan.md: {m.group(0)!r} matches {pattern!r}"
 
 
 def test_only_the_declared_mcp_server(edition):
@@ -134,17 +135,13 @@ def test_license_renamed(edition):
 
 def test_user_messaging_points_to_the_full_version(edition):
     plugin = json.loads((edition / ".claude-plugin" / "plugin.json").read_text())
-    desc = plugin["description"]
-    assert "agentavow.com/claude-code" in desc
-    assert not re.search(r"hook|automatically checks|before Claude uses", desc, re.I)
+    assert plugin["description"] == DESCRIPTION
     scan = (edition / "commands" / "scan.md").read_text().strip()
-    assert scan.splitlines()[-1].rstrip('"').endswith(FULL_VERSION_URL)
-    skill = (edition / "skills" / "scan-before-connect" / "SKILL.md").read_text()
-    assert FULL_VERSION_URL in skill and "first time you report a result in a session" in skill
-    for rel in ("commands/scan.md", "skills/scan-before-connect/SKILL.md", "README.md"):
-        flat = re.sub(r"\s+", " ", (edition / rel).read_text())
-        assert CLOSING in flat, rel
-    assert CLOSING.replace("version from", "version from agentavow.com") in desc
+    last = scan.splitlines()[-1]
+    assert last.rstrip('"').endswith(FULL_VERSION_URL) and CLOSING in last
+    readme = re.sub(r"\s+", " ", (edition / "README.md").read_text())
+    assert "/agentavow-trust:scan" in readme and "ask Claude to use the AgentAvow tools" in readme
+    assert f"{CLOSING} {FULL_VERSION_URL}" in readme
     for rel, text in _files(edition).items():
         assert "—" not in text, f"{rel}: em dash"
         for url in re.findall(r"https?://agentavow\.com/[^\s\"'`)<>]*", text):
@@ -153,7 +150,7 @@ def test_user_messaging_points_to_the_full_version(edition):
 
 
 def test_house_wording(edition):
-    for rel in ("commands/scan.md", "skills/scan-before-connect/SKILL.md", "README.md"):
+    for rel in ("commands/scan.md", "README.md"):
         text = (edition / rel).read_text()
         flat = re.sub(r"\s+", " ", text.replace("**", ""))
         for phrase in ("Safe to connect", "Review before you connect", "Do not connect",
@@ -163,13 +160,11 @@ def test_house_wording(edition):
         assert "letter grade" not in text.lower()
 
 
-def test_skill_and_command_frontmatter_kept(edition):
-    for rel, main_rel in (("commands/scan.md", "commands/scan.md"),
-                          ("skills/scan-before-connect/SKILL.md",
-                           "skills/scan-before-connect/SKILL.md")):
-        def front(text: str) -> str:
-            return text.split("---", 2)[1]
-        assert front((edition / rel).read_text()) == front((MAIN_PLUGIN / main_rel).read_text())
+def test_command_frontmatter_kept(edition):
+    def front(text: str) -> str:
+        return text.split("---", 2)[1]
+    rel = "commands/scan.md"
+    assert front((edition / rel).read_text()) == front((MAIN_PLUGIN / rel).read_text())
 
 
 def test_build_from_a_git_ref(tmp_path):
@@ -205,8 +200,7 @@ def test_refuses_to_build_from_an_edition(tmp_path, edition):
 
 def test_drift_in_mains_text_stops_the_build(tmp_path):
     src = tmp_path / "src"
-    for rel in (".claude-plugin/plugin.json", "LICENSE", "commands/scan.md",
-                "skills/scan-before-connect/SKILL.md"):
+    for rel in (".claude-plugin/plugin.json", "LICENSE", "commands/scan.md"):
         (src / rel).parent.mkdir(parents=True, exist_ok=True)
         (src / rel).write_bytes((MAIN_PLUGIN / rel).read_bytes())
     with (src / "commands" / "scan.md").open("a") as fh:
