@@ -684,7 +684,11 @@ async def _run_and_cache_behavioral(
     ``env_names`` / ``readme_text`` are only forwarded when set, so the call shape for
     a plain install plan is unchanged."""
     from src.scanner.behavioral.graders import grade_summary
-    from src.scanner.behavioral.runner import behavioral_findings, run_behavioral
+    from src.scanner.behavioral.runner import (
+        BEHAVIORAL_RUNNER_VERSION,
+        behavioral_findings,
+        run_behavioral,
+    )
     kwargs: dict = {}
     if plan:
         kwargs["plan"] = plan
@@ -707,6 +711,7 @@ async def _run_and_cache_behavioral(
         # (src/jobs/sandbox_watchdog.py): sandbox_disk_low means the box itself is sick.
         await _bump_behavioral(f"runner_error:{str(res.error).split(':', 1)[0][:40]}")
     block = res.to_public_dict()
+    block["runner_version"] = BEHAVIORAL_RUNNER_VERSION
     if version:
         block["version"] = str(version)
     block["findings"] = [
@@ -1010,13 +1015,17 @@ def _apply_behavioral_score(data: dict, block: dict | None) -> dict:
     return out
 
 
-async def _behavioral_block(data: dict, force: bool = False) -> dict | None:
+async def _behavioral_block(data: dict, force: bool = False, *,
+                            rerun_failed: bool = False) -> dict | None:
     """Behavioral tier for a scan's npm/pypi/docker coordinate, kept SEPARATE from the
     signed score (a runtime observation isn't offline-recomputable).
 
     AUTOMATIC + non-blocking: returns the cached result if present; if not, kicks off a
     background run (so the scorecard fills in on the next load) and returns a ``pending``
     marker. ``force=True`` (the manual "re-run" button) runs a fresh one inline.
+    ``rerun_failed=True`` (an explicit ``?force=true`` rescan) starts a background run
+    over a cached block that did not observe the tool, at most once per coordinate per
+    ``_FORCED_RERUN_COOLDOWN`` and under a global hourly cap (``_claim_forced_rerun``).
     A package the static scan flagged as an MCP server gets the exerciser plan
     (``npm-mcp`` / ``pypi-mcp``); a docker coordinate runs the image itself."""
     from src.config import settings
@@ -1045,6 +1054,18 @@ async def _behavioral_block(data: dict, force: bool = False) -> dict | None:
                 surface, str(name), declared, **run_kwargs) or {
                 "ran": False, "reason": "behavioral tier error"}
     cached = await _get_cached_behavioral(surface, str(name), declared, plan, version)
+    if cached and rerun_failed and await _forced_rerun_due(cached, member):
+        # Re-run in the background like any other run (lock, slot, queue). The failed
+        # block stays cached until the new one replaces it, so the page never loses it.
+        await _bump_behavioral("forced_rerun")
+        priority = _behavioral_slots.current_priority()
+        payload = _queue_payload(surface, str(name), declared, run_kwargs, force=True)
+        outcome = await _start_behavioral_payload(payload, priority, check_cache=False)
+        if outcome == "started":
+            return _running_block()
+        if outcome == "no_slot":
+            return _queued_block(await _behavioral_slots.enqueue(member, payload, priority))
+        # locked: a run for it is in flight or just finished; serve what is cached.
     if cached:
         await _bump_behavioral("cache_hit")
         return cached
@@ -1069,6 +1090,49 @@ async def _behavioral_block(data: dict, force: bool = False) -> dict | None:
         return {"ran": False, "pending": False, "state": "unavailable",
                 "reason": BEHAVIORAL_UNAVAILABLE_REASON}
     return _queued_block(pos)
+
+
+# One forced re-run of a failed sandbox block per coordinate per hour, whoever asks, and
+# at most _FORCED_RERUN_GLOBAL_PER_HOUR across all coordinates. The fresh-scan limits
+# (per IP + global) already gate the ?force=true call itself; these stop many callers
+# (or joiners of one in-flight scan) from re-running one target, and many forced
+# rescans of different failed targets from flooding the sandbox queue.
+_FORCED_RERUN_COOLDOWN = 3600
+_FORCED_RERUN_GLOBAL_PER_HOUR = 30
+_FORCED_RERUN_PREFIX = "ag:behavioral:forced_rerun:"
+
+
+async def _forced_rerun_due(block: dict, member: str) -> bool:
+    """True when a forced rescan should drop this cached block and re-run the sandbox:
+    the block did not observe the tool (``runner.block_observed``), and this call claimed
+    the coordinate's cooldown. Fails CLOSED: a Redis error means no re-run."""
+    from src.scanner.behavioral.runner import block_observed
+    if block_observed(block):
+        return False
+    return await _claim_forced_rerun(member)
+
+
+async def _claim_forced_rerun(member: str) -> bool:
+    """Claim the coordinate's hourly forced re-run, then a place under the global hourly
+    cap. A claim refused by the global cap is handed back so the coordinate can try again
+    when the cap frees."""
+    try:
+        from src.redis_client import get_redis
+        r = get_redis()
+        key = f"{_FORCED_RERUN_PREFIX}{member}"
+        if not await r.set(key, "1", nx=True, ex=_FORCED_RERUN_COOLDOWN):
+            return False
+        hour = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
+        gkey = f"{_FORCED_RERUN_PREFIX}global:{hour}"
+        n = int(await r.incr(gkey) or 0)
+        await r.expire(gkey, 2 * 3600)
+        if n > _FORCED_RERUN_GLOBAL_PER_HOUR:
+            await r.delete(key)
+            await _bump_behavioral("forced_rerun_capped")
+            return False
+        return True
+    except Exception:
+        return False
 
 
 BEHAVIORAL_RUNNING_REASON = "analysis running — reload in ~1 min"
@@ -2648,7 +2712,11 @@ async def scan_package_endpoint(
             # unpinned scan resolves, so pinning old versions cannot churn its one slot.
             block = await _pinned_behavioral_block(shaped, str(version))
         elif surface in ("npm", "pypi", "docker"):
-            block = await _behavioral_block(shaped, force=behavioral)
+            # An explicit ?force=true that got a fresh scan also re-runs a sandbox
+            # block that observed nothing (hourly per coordinate; _forced_rerun_due).
+            block = await _behavioral_block(
+                shaped, force=behavioral,
+                rerun_failed=force and not cached and request is not None)
         scored = _apply_behavioral_score(data, block)
         jws = create_jws(canonicalize(_build_scan_payload(full, scored, behavioral=block)))
         resp = _package_response(full, scored, jws, cached=cached, behavioral=block)
@@ -2788,7 +2856,7 @@ async def _skill_scan(
         skill in a repo shares the repo's sandbox run (it clones the whole repo)."""
         block = await _behavioral_block(
             {**data, "repo_full_name": full_name, "surface_kind": "skill"},
-            force=behavioral)
+            force=behavioral, rerun_failed=force and not cached and request is not None)
         scored = _apply_behavioral_score(data, block)
         jws = create_jws(canonicalize(_build_scan_payload(full, scored, behavioral=block)))
         resp = _package_response(full, scored, jws, cached=cached, behavioral=block)
@@ -3577,10 +3645,13 @@ async def _public_scan_repo(
     drift = _compute_tool_drift(old_cached, data)
 
     # Behavioral runs AUTOMATICALLY for npm/pypi-mapped repos (cached/background),
-    # enriching the scorecard without a click. ?behavioral=true forces a fresh run.
+    # enriching the scorecard without a click. ?behavioral=true forces a fresh run; a
+    # plain ?force=true re-runs a cached block that observed nothing (_forced_rerun_due).
+    # Internal callers (catalog re-score: no request) leave that to on_scan_change.
     # Computed BEFORE signing so a signed observation can be folded into the score.
     block = await _behavioral_block(
-        {**data, "repo_full_name": full_name}, force=behavioral)
+        {**data, "repo_full_name": full_name}, force=behavioral,
+        rerun_failed=force and request is not None)
     scored = _apply_behavioral_score(data, block)
 
     # Sign (JCS-canonical payload for cross-implementation verification)
