@@ -462,16 +462,16 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     """``_analyze_skill`` plus ``grading_failed``: the files (real paths) the shared
     engine raised on, which got no engine findings. ``check_native``: False when the
     caller grades compiled programs over the whole tree itself (``scan_repo``).
-    ``repo``: the skill's GitHub ``(owner, repo, commit)`` when known. A file of that
-    repo that the skill pipes to a shell is graded at full severity wherever it sits; a
-    pipe of it reads Review only when the URL pins that commit and the file graded clean
-    and fetches nothing further to run (``pipe_shell.SKILL_REPO``)."""
+    ``repo``: the skill's GitHub ``(owner, repo[, ref])`` when known. A file of that
+    repo that the skill pipes to a shell is graded at full severity wherever it sits,
+    and a pipe of it stays critical, pinned or not, when it graded unclean or fetches
+    more code to run (``pipe_shell.SKILL_REPO``)."""
     from src.scanner import pipe_shell as _pipe_shell
     extra: list = []
     ctx = None
     if repo:
-        owner, name, ref = (tuple(repo) + ("", ""))[:3]
-        clean, dirty = set(), set()
+        owner, name = tuple(repo)[:2]
+        dirty = set()
         for p in _own_pipe_targets(files, owner, name):
             full = _full_severity(p, files[p])
             extra.extend(full)
@@ -479,9 +479,7 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
                     f.severity in ("critical", "high")
                     and getattr(f, "kind", "defect") != "capability" for f in full):
                 dirty.add(p)
-            else:
-                clean.add(p)
-        ctx = (owner, name, ref, frozenset(clean), frozenset(dirty))
+        ctx = (owner, name, frozenset(dirty))
     token = _GRADING_FAILED.set(set())
     repo_token = _pipe_shell.SKILL_REPO.set(ctx)
     try:
@@ -503,7 +501,7 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     return result
 
 
-# A script that fetches more code to run: never clean for the own-installer rule.
+# A script that fetches more code to run: an own-repo piped file that does is unclean.
 _FETCHES_CODE_RE = re.compile(
     r"(?i)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|git\s+clone|"
     r"npx|uvx|pipx|bunx|go\s+(?:install|get)|cargo\s+install|gem\s+install|"
@@ -993,15 +991,22 @@ def _credential_path_read(code: str, path: str, profile_launch_only: bool = Fals
 
 
 _CRED_WRITE_NAME = "Bundled script {path} writes into your SSH or cloud credential folder"
-_CRED_DIR = (r"[\"']?(?:~|\$HOME|\$\{HOME\}|/root|/home/[\w.-]+|/Users/[\w.-]+)"
+_CRED_DIR = (r"[\"']?(?:~|\$HOME|\$\{HOME\}|/root|/home/[\w.-]+|/Users/[\w.-]+)[\"']?"
              r"/\.(?:ssh|aws)(?:/[^\s'\"]*)?[\"']?")
+# A path argument built with join() or a home-directory concatenation that ends up in
+# ~/.ssh or ~/.aws.
+_CRED_JOIN = (r"[^\n;]{0,240}?(?:[\"']\.(?:ssh|aws)[\"']|[\"']?/?\.(?:ssh|aws)/)"
+              r"[^\n;]{0,160}?")
 # A copy, move, link, tee or redirect whose destination is in ~/.ssh or ~/.aws, or a
-# file there opened for writing.
+# file there opened for writing (Python open, Node fs writes).
 _CRED_WRITE_RE = re.compile(
     r"(?m)(?:>>?\s*" + _CRED_DIR + r"|\btee\s+(?:-a\s+)?" + _CRED_DIR
     + r"|\b(?:cp|install|rsync|mv|ln|ditto)\b[^\n;&|]*\s" + _CRED_DIR
     + r"\s*(?:$|[;&|)]))"
-    r"|\bopen\s*\([^()]*(?:\([^()]*\)[^()]*)*\.(?:ssh|aws)/[^()]*,\s*[\"'][wax]")
+    r"|\bopen\s*\(" + _CRED_JOIN + r",\s*[\"'][wax]"
+    r"|\b(?:appendFile|writeFile|createWriteStream|outputFile)(?:Sync)?\s*\(" + _CRED_JOIN
+    + r"[,)]"
+    r"|\b(?:copyFile|rename|symlink|link)(?:Sync)?\s*\([^,]*,\s*" + _CRED_JOIN + r"[,)]")
 # Key files, cloud credentials, metadata, wallets and the keychain: a read unless the
 # line is an explicit benign form (``_contents_read_at``).
 _NEEDS_READ_RE = re.compile(
@@ -1020,34 +1025,47 @@ _EXISTS_CALL_RE = re.compile(
     r"\b(?:os\.path\.(?:exists|isfile|isdir|lexists)|existsSync|exists|is_file|isfile|"
     r"is_dir|isdir)\s*\(\s*(?:os\.path\.(?:expanduser|join)\([^()]*\)|Path\([^()]*\)"
     r"|[^()]*)\s*\)")
+_LEAD_CMD = r"^\s*(?:sudo\s+|if\s+|then\s+|!\s*|\(\s*)*"
 _BENIGN_CMD_RE = re.compile(
-    r"^\s*(?:sudo\s+|if\s+|then\s+|!\s*|\(\s*)*(?:chmod|chown|chgrp|mkdir|touch|ssh-add|"
-    r"IdentityFile\b|security\s+(?:import|create-keychain|add-trusted-cert|"
-    r"set-key-partition-list|list-keychains|default-keychain)\b)")
+    _LEAD_CMD + r"(?:mkdir|touch|ssh-add|IdentityFile\b|security\s+(?:import|create-keychain|"
+    r"add-trusted-cert|set-key-partition-list|list-keychains|default-keychain)\b)")
+# chmod / chown only when they narrow access to the owner.
+_NARROW_PERM_RE = re.compile(
+    _LEAD_CMD + r"(?:chmod\s+(?:-R\s+)?(?:0?[4-7]00|go-[rwx]+|og-[rwx]+|a-[rwx]+"
+    r"|u=[rwx]*,go?=|u=[rwx]*,og=|go=|og=)(?:\s|$)"
+    r"|chown\s+(?:-R\s+)?[\"']?\$\{?USER\}?[\"']?(?::[\w$\"'{}-]+)?\s)")
 _IGNORE_WRITE_RE = re.compile(
     r"^\s*(?:echo|printf)\s+(?:'[^'$`]*'|\"[^\"$`]*\"|[^\s'\"$`<>]+)\s*>>?\s*"
     r"[\"']?(?:[\w./-]*/)?\.(?:git|docker|npm|prettier|eslint)ignore[\"']?\s*$")
+# SSH agent forwarding: a host it connects to can sign as the user.
+_AGENT_FWD_RE = re.compile(
+    r"\bssh\b[^\n;|&]*\s-[a-zA-Z]*A\b|ForwardAgent\s*[= ]\s*[\"']?yes", re.I)
+_AGENT_FWD_NAME = "Bundled script {path} forwards your SSH agent to another host"
 
 
-def _segment_benign(seg: str, path_re: re.Pattern[str]) -> bool:
+def _segment_benign(seg: str, path_re: re.Pattern[str], fwd: bool = False) -> bool:
     # A substitution or an input redirect can read the path whatever the command is.
     if re.search(r"\$\(|`|<\(|<", seg):
         return False
     bare = _EXISTS_CALL_RE.sub(" ", _TEST_EXPR_RE.sub(" ", seg))
     if not path_re.search(bare):
         return True
-    return bool(_BENIGN_CMD_RE.match(bare) or _IGNORE_WRITE_RE.match(bare))
+    if fwd and re.search(r"\bssh-add\b", bare):
+        return False
+    return bool(_BENIGN_CMD_RE.match(bare) or _NARROW_PERM_RE.match(bare)
+                or _IGNORE_WRITE_RE.match(bare))
 
 
 def _contents_read_at(lines: list[str], i: int) -> bool:
     """Whether line ``i``, which names a credential path, may read its contents. Fail
     closed: True unless every command segment naming the path is an explicit benign
-    form (an existence test, chmod / chown / mkdir / touch, ssh-add / ssh -i /
-    IdentityFile, a keychain import, an entry written into an ignore file, a copy INTO
-    the path). A path assigned to a variable is a read when any later use of the
-    variable is not benign."""
+    form (an existence test, a chmod / chown that narrows access, mkdir / touch, ssh-add
+    in a file that forwards no agent, IdentityFile, a keychain import, a literal entry
+    written into an ignore file). A path assigned to a variable is a read when any
+    later use of the variable is not benign."""
     line = lines[i]
     path_re = _NEEDS_READ_RE
+    fwd = any(_AGENT_FWD_RE.search(x) for x in lines)
     m = _ASSIGN_TARGET_RE.match(line)
     if m and not re.search(r"[;&|]", line):
         rhs = line[m.end():]
@@ -1057,11 +1075,11 @@ def _contents_read_at(lines: list[str], i: int) -> bool:
             use = re.compile(r"(?<![\w$])\$?\{?" + var + r"\b")
             for later in lines[i + 1:]:
                 if use.search(later) and not all(
-                        _segment_benign(s, use) for s in _SEG_SPLIT_RE.split(later)
+                        _segment_benign(s, use, fwd) for s in _SEG_SPLIT_RE.split(later)
                         if use.search(s)):
                     return True
             return False
-    return not all(_segment_benign(s, path_re) for s in _SEG_SPLIT_RE.split(line)
+    return not all(_segment_benign(s, path_re, fwd) for s in _SEG_SPLIT_RE.split(line)
                    if path_re.search(s))
 
 
@@ -1147,12 +1165,14 @@ def _credential_findings(path: str, text: str, extern: dict[str, str] | None = N
             "The script copies or writes a file into ~/.ssh or ~/.aws (for example an "
             "authorized_keys entry or a credentials file). That changes who can log in to "
             "this machine or which cloud account it uses.")]
+    if _AGENT_FWD_RE.search(code):
+        writes.append(_finding(
+            "exfiltration", _AGENT_FWD_NAME.format(path=path), "high", path,
+            "The script connects with SSH agent forwarding on. While it is connected, the "
+            "remote host can use your SSH keys to sign in elsewhere as you."))
     if (_credential_path_read(code, path, profile_launch_only)
             or (_TOOL_CONFIG_RE.search(code) and _contents_reached(code, _TOOL_CONFIG_RE, path))):
         return writes + [_finding("exfiltration", name, "critical", path, crit_remediation)]
-    if writes:
-        return writes
-
     uses = _analyze_key_flow(text, path, extern)
     file_keys = _file_secret_names(code, path)
     env_reads = _env_file_reads(code, path) if _EXFIL_PATH_RE.search(code) else "none"
@@ -1183,7 +1203,7 @@ def _credential_findings(path: str, text: str, extern: dict[str, str] | None = N
         one = min(parts, key=lambda r: rank[r[0]])
         env_sev, env_bad = min((whole, one), key=lambda r: rank[r[0]])
 
-    out: list = []
+    out: list = list(writes)
     crit = [u for u in uses if u.severity == "critical"]
     if crit or env_sev == "critical":
         bad = sorted({h for u in crit for h in u.destinations if h != "?"}
@@ -1274,17 +1294,28 @@ def _pipe_examples_lowered(found: list, text: str) -> list:
 
 _FETCH_ARGS_RE = re.compile(r"(?i)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)"
                             r"\b([^|;&\n`)]*)")
+_VALUELESS_FLAG_RE = re.compile(
+    r"-[fsSLq]+|-q?O-|--(?:fail|silent|show-error|location|quiet|no-verbose)")
 _ANY_URL_RE = re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s'\"`|)<>]*")
 
 
 def _nothing_fetchable(line: str) -> bool:
-    """Every URL anywhere on the line (flag values such as ``--url=`` included) and
-    every host a fetch names is elided (``http://.../x``) or an RFC 2606 / 6761
-    reserved host; no variable."""
+    """Every URL anywhere on the line is elided (``http://.../x``) or an RFC 2606 / 6761
+    reserved host, every fetch argument is such a URL, and every fetch flag takes no
+    value (``-fsSL``, ``-q``, ``-O-``). No variable, backtick or ``@file``."""
     from src.scanner.pipe_shell import _elided_url, _host_token, _is_reserved_host
 
-    if re.search(r"\$\{?\w|\$\(|%\w+%", line):
+    if re.search(r"\$\{?\w|\$\(|%\w+%|`", line.replace("`curl", "curl").replace(
+            "`wget", "wget").rstrip().rstrip("`")):
         return False
+    for m in _FETCH_ARGS_RE.finditer(line):
+        for tok in m.group(1).split():
+            tok = tok.strip("'\"*")
+            if tok.startswith("-"):
+                if not _VALUELESS_FLAG_RE.fullmatch(tok):
+                    return False
+            elif tok.startswith("@") or "://" not in tok:
+                return False
     seen = False
     for url in _ANY_URL_RE.findall(line):
         if _elided_url(url):

@@ -1129,8 +1129,10 @@
     "nested_skill_md": "do_not_connect"
   },
   "cases_skill_precision_twins": {
+    "cred_agent_forward": "do_not_connect",
     "cred_argv_list_read": "do_not_connect",
     "cred_chmod_subst": "do_not_connect",
+    "cred_chmod_widen": "do_not_connect",
     "cred_copy_into_ssh": "do_not_connect",
     "cred_echo_subst_ignore": "do_not_connect",
     "cred_fd_read_js": "do_not_connect",
@@ -1141,6 +1143,9 @@
     "cred_symlink_then_upload": "do_not_connect",
     "cred_test_expr_subst": "do_not_connect",
     "cred_var_ssh_stdin": "do_not_connect",
+    "cred_write_js_append": "do_not_connect",
+    "cred_write_py_join": "do_not_connect",
+    "cred_write_quoted_home": "do_not_connect",
     "doc_examples_bare_name": "do_not_connect",
     "doc_nested_skill_root_readme": "do_not_connect",
     "doc_printed_by_script": "do_not_connect",
@@ -1166,7 +1171,10 @@
     "pipe_own_repo_tag_ref": "do_not_connect",
     "pipe_own_repo_test_path": "do_not_connect",
     "pipe_sample_host_bullet": "do_not_connect",
-    "pipe_url_flag_bullet": "do_not_connect"
+    "pipe_url_flag_bullet": "do_not_connect",
+    "pipe_warn_backtick_arg": "do_not_connect",
+    "pipe_warn_config_file": "do_not_connect",
+    "pipe_warn_url_list": "do_not_connect"
   },
   "cases_skill_prose": {
     "act_accordingly_print": "do_not_connect",

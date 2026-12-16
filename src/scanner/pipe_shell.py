@@ -44,21 +44,16 @@ PIPE_TO_SHELL = "curl/wget piped to shell"
 DROP = "drop"
 OFFICIAL = "official"
 PINNED = "pinned"
-SELF = "self"
 CRITICAL = "critical"
 NO_URL = "no_url"
-_RANK = {DROP: 0, NO_URL: 1, OFFICIAL: 2, PINNED: 2, SELF: 2, CRITICAL: 3}
+_RANK = {DROP: 0, NO_URL: 1, OFFICIAL: 2, PINNED: 2, CRITICAL: 3}
 # The classes reported high (Review) instead of critical.
-LOWERED_HIGH = frozenset({OFFICIAL, PINNED, SELF})
+LOWERED_HIGH = frozenset({OFFICIAL, PINNED})
 
 # The Agent Skill being graded (skill path only, set by ``skill_scan.analyze_skill``):
-# ``(owner, repo, scanned commit, clean files, unclean files)``. A pipe-to-shell of a
-# script from that same GitHub repo pinned to the exact scanned commit SHA, whose file
-# was read with the skill and graded clean, is SELF: reported high (Review). A pipe of
-# an own-repo file that graded unclean stays critical even when pinned. Anything else
-# is classified as before. Never in an install hook; every other check still applies.
-SKILL_REPO: contextvars.ContextVar[
-    tuple[str, str, str, frozenset[str], frozenset[str]] | None] = (
+# ``(owner, repo, unclean files)``. A pipe-to-shell of a file of that same GitHub repo
+# (any ref, pinned or not) that graded unclean at full severity stays critical.
+SKILL_REPO: contextvars.ContextVar[tuple[str, str, frozenset[str]] | None] = (
     contextvars.ContextVar("pipe_shell_skill_repo", default=None))
 
 # A raw GitHub file at a full 40-hex commit SHA: the bytes fetched can never change,
@@ -308,9 +303,6 @@ WHY_NO_URL = ("A pipe-to-shell with nothing to fetch as written: a URL whose hos
 WHY_OFFICIAL = ("Pipes a well-known vendor's official installer (HTTPS) to a shell. It "
                 "runs whatever that host serves at install time, so review it, or pin a "
                 "version / checksum.")
-WHY_SELF = ("Pipes the skill's own installer, from its own GitHub repo, to a shell. That "
-            "script was read and checked with the skill, but the URL follows a branch, so "
-            "what runs later can change. Review it, or pin it to a commit.")
 
 
 def _is_ip(host: str) -> bool:
@@ -899,8 +891,7 @@ def classify_match(line: str, start: int, end: int, file_path: str,
         return CRITICAL
     if own_repo_unclean(urls[0]):
         return CRITICAL
-    lowered = OFFICIAL if _is_official(urls[0]) else own_repo_class(urls[0])
-    if lowered is not None:
+    if _is_official(urls[0]):
         # The installer must run as published: no environment assignment before the
         # shell / interpreter, and no argument that names a URL, path or host
         # (`| python3 - --git https://…`, `| POETRY_HOME=/x python3 -`).
@@ -916,7 +907,7 @@ def classify_match(line: str, start: int, end: int, file_path: str,
             stage = re.sub(r"""(?<![\w$])["']?\$(?:\{\w+\}|\w+)["']?(?![\w(])""", " ", stage)
             if _STAGE_UNSAFE_RE.search(stage):
                 return CRITICAL
-        return lowered
+        return OFFICIAL
     if _PINNED_RAW_RE.match(urls[0]):
         return PINNED
     return CRITICAL
@@ -965,24 +956,6 @@ def _github_script(url: str) -> tuple[str, str, list[tuple[str, str]]] | None:
     return owner, repo, cands
 
 
-_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-
-
-def own_repo_path(url: str, owner: str, repo: str, ref: str) -> str | None:
-    """The tree path a script URL names in ``owner/repo`` when the URL pins exactly
-    ``ref``, a 40-hex commit SHA; None for anything else (a branch or tag name,
-    ``refs/...``, HEAD, another repo)."""
-    if not _SHA_RE.match(ref or ""):
-        return None
-    gh = _github_script(url)
-    if gh is None or gh[0].lower() != owner.lower() or gh[1].lower() != repo.lower():
-        return None
-    for r, p in gh[2]:
-        if r == ref:
-            return p
-    return None
-
-
 def own_repo_any_paths(url: str, owner: str, repo: str) -> list[str]:
     """Every tree path a script URL could name in ``owner/repo``, at any ref."""
     gh = _github_script(url)
@@ -991,23 +964,12 @@ def own_repo_any_paths(url: str, owner: str, repo: str) -> list[str]:
     return [p for _r, p in gh[2]]
 
 
-def own_repo_class(url: str) -> str | None:
-    """SELF for a script URL pinned to the scanned commit of the graded skill's own
-    GitHub repo whose file graded clean (``SKILL_REPO``); None otherwise."""
-    ctx = SKILL_REPO.get()
-    if not ctx:
-        return None
-    owner, repo, ref, clean, _dirty = ctx
-    p = own_repo_path(url, owner, repo, ref)
-    return SELF if p is not None and p in clean else None
-
-
 def own_repo_unclean(url: str) -> bool:
     """The URL names a file of the graded skill's own repo that graded unclean."""
     ctx = SKILL_REPO.get()
     if not ctx:
         return False
-    owner, repo, _ref, _clean, dirty = ctx
+    owner, repo, dirty = ctx
     return any(p in dirty for p in own_repo_any_paths(url, owner, repo))
 
 
@@ -1057,8 +1019,7 @@ def reserved_hosts_only(line: str, pattern: re.Pattern[str], file_path: str) -> 
 
 def why(cls: str | None) -> str:
     """The remediation text for a lowered class ("" for everything else)."""
-    return {OFFICIAL: WHY_OFFICIAL, PINNED: WHY_PINNED, NO_URL: WHY_NO_URL,
-            SELF: WHY_SELF}.get(cls or "", "")
+    return {OFFICIAL: WHY_OFFICIAL, PINNED: WHY_PINNED, NO_URL: WHY_NO_URL}.get(cls or "", "")
 
 
 def classify_line(line: str, pattern: re.Pattern[str], file_path: str,

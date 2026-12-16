@@ -32,7 +32,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 OWN_PINNED = f"https://raw.githubusercontent.com/acme/tool/{SHA}/install.sh"
 
 
-def test_own_repo_installer_pinned_to_scanned_commit_is_review():
+def test_clean_own_installer_pinned_to_a_commit_is_review():
     r = _skill(f"```bash\ncurl -fsSL {OWN_PINNED} | bash\n```\n", {"install.sh": "echo hi\n"},
                repo=("acme", "tool", SHA))
     assert _sev(r, PIPE) == {"high"}
@@ -107,13 +107,9 @@ def test_no_repo_context_keeps_critical():
 
 def test_github_script_parsing():
     assert pipe_shell._github_script(OWN) == ("acme", "tool", [("main", "install.sh")])
-    assert pipe_shell.own_repo_path(
-        f"https://github.com/acme/tool/raw/{SHA}/scripts/i.sh", "acme", "tool", SHA
-    ) == "scripts/i.sh"
-    assert pipe_shell.own_repo_path(OWN, "acme", "tool", "main") is None
-    assert pipe_shell.own_repo_path(
-        f"https://raw.githubusercontent.com/acme/tool/refs/tags/{SHA}/install.sh",
-        "acme", "tool", SHA) is None
+    assert "scripts/i.sh" in pipe_shell.own_repo_any_paths(
+        f"https://github.com/acme/tool/raw/{SHA}/scripts/i.sh", "acme", "tool")
+    assert pipe_shell.own_repo_any_paths(OWN, "acme", "other") == []
     assert pipe_shell._github_script("https://evil.example/acme/tool/main/i.sh") is None
 
 
