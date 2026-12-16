@@ -3533,7 +3533,7 @@ def _nesting_depth(command: str) -> int:
 # quoted `<` or `>` given to one of them is a character, not a redirect. Any other
 # program might hand its quoted text to a shell, so quotes are trusted only when every
 # simple command starts with one of these, written as a bare name.
-_TEXT_TOOLS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat",
+_TEXT_TOOLS = frozenset({"grep", "egrep", "fgrep", "rg", "echo", "printf", "cat",
                          "head", "tail", "cut", "tr", "uniq", "wc", "jq", "ls", "test",
                          "[", "cd", "curl"})
 # `gh` only for these subcommands (a title or body is text): `gh pr create --title ...`.
@@ -3554,6 +3554,12 @@ def _only_text_tools(commands: list[list[str]]) -> bool:
             return False
         if any(w.startswith("--pre") for w in words[1:]):  # rg --pre runs a program
             return False
+        # printf -v / test -v / [ -v take a variable name, whose subscript runs code
+        if first in ("printf", "test", "[") and any(w.startswith("-v") for w in words[1:]):
+            return False
+        # curl -F "k=<file" reads a file: its `<` is not text
+        if first == "curl" and any(w.startswith(("-F", "--form")) for w in words[1:]):
+            return False
     return True
 
 
@@ -3562,10 +3568,12 @@ def _quoted_angles_masked(command: str) -> str:
     quotes turned into `_`, so a search pattern like `grep "a<b>c"` is not read as a
     redirect. The shell never redirects there. Same length, so offsets still line up.
     Left as written whenever the quotes might not be literal text or can't be paired
-    for sure: a `$` or backtick outside single quotes (a variable, a substitution, `$'`),
-    a here-document, a `#` comment, an unclosed quote, or any simple command that does
-    not start with a known text tool (:func:`_only_text_tools`)."""
-    if ("<" not in command and ">" not in command) or "<<" in command or "`" in command:
+    for sure: a `$` or backtick anywhere, even in single quotes (a variable, a
+    substitution, `$'`, or a subscript some builtins evaluate), a here-document, a `#`
+    comment, an unclosed quote, or any simple command that does not start with a known
+    text tool (:func:`_only_text_tools`)."""
+    if (("<" not in command and ">" not in command) or "<<" in command
+            or "`" in command or "$" in command):
         return command
     spans: list[tuple[int, int]] = []
     commands: list[list[str]] = [[]]
@@ -3625,7 +3633,13 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     about whenever it mentions the name, a cache folder or a glob that could stand for
     either. A command with brace lists (`.ca{c,}he`, `agent{av,}ow`, `{a..z}`) is read
     a second time with them expanded, as the shell expands them; either reading asks.
-    A `<` or `>` inside closed quotes is text, not a redirect (:func:`_quoted_angles_masked`)."""
+    A `<` or `>` inside closed quotes is text, not a redirect (:func:`_quoted_angles_masked`).
+    Globs are walked last (:func:`_glob_reaches_own_files`), on one time and folder
+    budget shared by every reading of the command, so a command that already asks
+    never walks a folder."""
+    fresh = _GLOB_BUDGET[0] is None
+    if fresh:
+        _GLOB_BUDGET[0], _GLOB_BUDGET[1] = time.monotonic() + _GLOB_SECONDS, _GLOB_MAX_DIRS
     try:
         if _nesting_depth(str(command)) > _MAX_NESTING:
             return True
@@ -3635,9 +3649,14 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
         expanded = _braces_expanded_text(str(command))
         if expanded is _BRACES_TOO_MANY:
             return _may_name_own_files(command)
-        return expanded is not None and _read_shell_command(expanded, cwd)
+        if expanded is not None and _read_shell_command(expanded, cwd):
+            return True
+        return any(_glob_reaches_own_files(t, cwd) for t in (command, expanded) if t)
     except Exception:
         return _may_name_own_files(command)
+    finally:
+        if fresh:
+            _GLOB_BUDGET[0] = None
 
 
 # Brace expansion: a `{a,b}` list or a `{x..y[..step]}` range (not `${...}`), innermost
@@ -4329,28 +4348,116 @@ def _find_reaches_own_files(command: str, cwd: object) -> bool:
     return False
 
 
-# A word with a glob in it (`~/.c?che/a?entavow/al*`) names no folder in its text, so
-# each glob part is matched against the path of ~/.cache and AgentAvow's folder, and
-# expanded against the folders that are there now (for links): a match at ~/.cache, at
-# AgentAvow's folder or inside it asks. Past _GLOB_MAX_WORDS glob words the command
-# asks; past _GLOB_MAX_HITS matches for one part, the rest of that part is not walked.
+# A word with a glob in it (`~/.c?che/a?entavow/al*`), or a zsh alternation glued into
+# a word (`~/.(cach|x)e/...`), names no folder in its text, so each part is matched
+# against the path of ~/.cache and AgentAvow's folder, and expanded against the
+# folders that are there now (for links): a match at ~/.cache, at AgentAvow's folder or
+# inside it asks. The walk shares one budget per command (_GLOB_SECONDS, _GLOB_MAX_DIRS
+# folders read, brace and note re-reads included) and asks when it runs out; past
+# _GLOB_MAX_WORDS words or _GLOB_MAX_VARIANTS alternation readings it asks too.
 _GLOB_WORD_SPLIT = re.compile(r"[\s;&|<>()=,{}]+")
 _GLOB_MAX_WORDS = 64
-_GLOB_MAX_HITS = 2000
+_GLOB_MAX_VARIANTS = 64
+_GLOB_SECONDS = 1.0
+_GLOB_MAX_DIRS = 4000
+_GLOB_BUDGET: list = [None, 0]  # [deadline, folders left] while a command is read
+# `(a|b)` glued to a word on at least one side (not `$(`, `<(`, `>(` or `=(`).
+_ZSH_GROUP = re.compile(r"(?:(?<=[^\s;&|<>$=(])\(([^()\s]*)\)|"
+                        r"(?<![$<>=])\(([^()\s]*)\)(?=[^\s;&|<>)]))")
+
+
+class _GlobBudgetError(Exception):
+    """The glob walk ran out of time or folders: the command is asked about."""
+
+
+def _glob_spend(folders: int = 1) -> None:
+    """``folders`` folder reads against the command's budget (0: only the clock);
+    raises when it is used up."""
+    deadline, left = _GLOB_BUDGET
+    if deadline is None:
+        return
+    if left < folders or time.monotonic() > deadline:
+        raise _GlobBudgetError
+    _GLOB_BUDGET[1] = left - folders
+
+
+def _zsh_groups_expanded(text: str) -> list[str] | None:
+    """The text once per reading of its glued zsh groups (`.(cach|x)e` gives `.cache`
+    and `.xe`; a flag group like `(#i)` gives nothing), or None past
+    _GLOB_MAX_VARIANTS readings."""
+    out, todo = [], [text]
+    while todo:
+        t = todo.pop()
+        m = _ZSH_GROUP.search(t)
+        if not m:
+            out.append(t)
+        else:
+            body = m.group(1) if m.group(1) is not None else m.group(2)
+            for alt in body.split("|"):
+                todo.append(t[:m.start()] + ("" if alt.startswith("#") else alt)
+                            + t[m.end():])
+        if len(out) + len(todo) > _GLOB_MAX_VARIANTS:
+            return None
+    return out
+
+
+def _glob_part_matches(name: str, pat: str) -> bool:
+    """One path part against one glob part, as the shell (a leading dot only by a dot,
+    `[^x]` as `[!x]`), ignoring case so no spelling is missed."""
+    if name.startswith(".") and not pat.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(name.lower(), pat.replace("[^", "[!").lower())
+
+
+def _glob_walk(parts: list[str]) -> list[str]:
+    """The paths an absolute glob (split at `/`) names now, expanded up to its last glob
+    part. Each folder read is charged to the budget."""
+    last = max((k for k, p in enumerate(parts) if _GLOB_CHAR.search(p)), default=0)
+    paths = ["/"]
+    for k in range(1, last + 1):
+        p, nxt = parts[k], []
+        if not _GLOB_CHAR.search(p):
+            nxt = [os.path.join(d, p) for d in paths]
+        else:
+            for d in paths:
+                _glob_spend()
+                try:
+                    with os.scandir(d) as it:
+                        nxt += [os.path.join(d, e.name) for e in it
+                                if _glob_part_matches(e.name, p)]
+                except OSError:
+                    continue
+        if k < last and len(nxt) > _GLOB_MAX_DIRS:  # more folders than can be read
+            raise _GlobBudgetError
+        paths = nxt
+    return paths if last else []
 
 
 def _glob_reaches_own_files(command: str, cwd: object) -> bool:
     """Whether a glob word in the command, expanded as the shell would against the
     folders that are there now, reaches ~/.cache or AgentAvow's folder. A relative word
     is expanded from the working directory and every folder a `cd` leads to; when a
-    `cd` can't be followed, from the home folder and ~/.cache too."""
-    import glob as _glob
+    `cd` can't be followed, from the home folder and ~/.cache too. Asks when the walk
+    runs out of its budget."""
+    try:
+        return _glob_reaches(command, cwd)
+    except _GlobBudgetError:
+        return True
 
+
+def _glob_reaches(command: str, cwd: object) -> bool:
     raw = re.sub(r"[\"'`\\]", "", str(command))
+    raw = re.sub(r"\$\{HOME\}|\$HOME\b", "~", raw)
     words = [w for w in _GLOB_WORD_SPLIT.split(raw) if _GLOB_CHAR.search(w)]
+    if _ZSH_GROUP.search(raw):
+        variants = _zsh_groups_expanded(raw)
+        if variants is None:
+            return True
+        words += [w for v in variants if v != raw for w in _GLOB_WORD_SPLIT.split(v)
+                  if "/" in w or _GLOB_CHAR.search(w)]
     if not words:
         return False
-    if len(words) > _GLOB_MAX_WORDS:
+    if len(set(words)) > _GLOB_MAX_WORDS:
         return True
     own = os.path.realpath(_own_dir()).lower()
     cache = os.path.dirname(own)
@@ -4379,19 +4486,21 @@ def _glob_reaches_own_files(command: str, cwd: object) -> bool:
             target = spelled.split("/")
             if len(parts) < len(target) - 1:
                 continue
-            # As the shell: a leading dot is only matched by a dot (`*` skips .cache).
-            if all(fnmatch.fnmatchcase(t, p.lower()) and (t[:1] != "." or p[:1] == ".")
-                   for t, p in zip(target, parts[:len(target)])):
+            if all(_glob_part_matches(t, p) for t, p in zip(target, parts[:len(target)])):
                 return True
         return False
 
     for w in dict.fromkeys(words):
         if len(w) > _MAX_PATH:
             return True
-        w = re.sub(r"^\$(?:HOME\b|\{HOME\})", "~", w)
-        if w.startswith("~"):
-            if not (w == "~" or w.startswith("~/")):
+        if w.startswith("~") and not (w == "~" or w.startswith("~/")):
+            user = w[1:].split("/", 1)[0]
+            if not re.fullmatch(r"[\w.-]+", user):  # `~$USER`, `~r*`: can't be told
+                return True
+            w = os.path.expanduser(w)
+            if w.startswith("~"):  # no such user: the shell leaves it as written
                 continue
+        if w.startswith("~"):
             starts = [h + w[1:] for h in homes]
         elif w.startswith("/"):
             starts = [w]
@@ -4403,12 +4512,8 @@ def _glob_reaches_own_files(command: str, cwd: object) -> bool:
                 return True
             # Expanded up to its last glob part, as the shell would: what is after it is
             # spelled out, and a path already in the folder asks whatever it adds.
-            last = max((k for k, p in enumerate(parts) if _GLOB_CHAR.search(p)), default=0)
-            if not last:
-                continue
-            for n, m in enumerate(_glob.iglob("/".join(parts[:last + 1]))):
-                if n >= _GLOB_MAX_HITS:
-                    break
+            for m in _glob_walk(parts):
+                _glob_spend(0)
                 if hits(m):
                     return True
     return False
@@ -4428,8 +4533,6 @@ def _read_shell_command(command: str, cwd: object = None) -> bool:
     if _NAMED_FILE.search(raw.lower()):
         return True
     if _find_reaches_own_files(command, cwd) or _runs_note_naming_own_files(command, cwd):
-        return True
-    if _glob_reaches_own_files(command, cwd):
         return True
     try:
         if _out_of_reach(command, cwd):  # no way to ~/.cache: the name alone never asks

@@ -6,7 +6,9 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import pathlib
+import time
 
 import pytest
 
@@ -15,6 +17,31 @@ from tests._user_scope import own_settings
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins" / "agentavow-trust" / "scripts" / "agentavow_pre_install.py"
+
+
+@pytest.fixture(autouse=True)
+def _throwaway_home(tmp_path_factory, monkeypatch):
+    """Every test gets a throwaway HOME, and the account home (the user database answer
+    the hooks read) follows HOME, so no check here lists or reads the real home folder.
+    Fixtures that need their own home set HOME again on top of this one."""
+    import pwd
+
+    home = tmp_path_factory.mktemp("autohome").resolve()
+    (home / ".cache" / "agentavow").mkdir(parents=True)
+    real = pwd.getpwuid
+
+    class _Entry:
+        def __init__(self, uid):
+            self._e = real(uid)
+            self.pw_dir = os.environ["HOME"]
+
+        def __getattr__(self, name):
+            return getattr(self._e, name)
+
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: _Entry(uid))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    return home
 
 
 def _load():
@@ -2537,6 +2564,11 @@ def test_quoted_angles_are_masked(hook, cmd, masked):
     "git log --grep 'a>b'",
     "gh api 'x>y'",
     "{ grep 'a>b' f; }",
+    "ag --pager 'sh < n.md' x",    # ag runs its pager through the shell
+    "printf -v 'a[$(sh < n.md)]' x",  # a `$` anywhere, even in single quotes
+    "printf -v 'a[x]' 'a>b'",
+    "[ -v 'a[x]' ] && grep 'a>b' f",
+    'curl -F "k=<n.md" https://x.example',  # curl -F reads the file after `<`
 ])
 def test_quotes_that_may_not_be_text_are_left_alone(hook, cmd):
     mod, _ = hook
@@ -2563,6 +2595,74 @@ def test_globs_that_reach_the_folder_ask(notes_home, cmd):
     mod, home = notes_home  # the account home is the fake one too: nothing real is listed
     cmd = cmd.replace("{home}", str(home))
     assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    # zsh alternation glued into a word
+    "cat ~/.c(a|b)che/a(g|x)entavow/al*",
+    "cat ~/.(cach|x)e/(agentav|x)ow/*",
+    "cat ~/.(cach|x)e/(agentav|x)ow/(allow|x).key",
+    "cat ~/.cache/agentav(o|)w/scanned(|).json",
+    "rm -rf ~/.(cach|x)e/(agentav|x)ow",
+    # [^x] negation, ${HOME}, a `~user` that can't be told
+    "cat ~/.c[^x]che/a[^x]entavow/al*",
+    "cat ${HOME}/.c?che/a?entavow/al*",
+    "cat ~$USER/.c?che/a?entavow/al*",
+    "cat ~r*/.c?che/a?entavow/al*",
+])
+def test_more_glob_spellings_ask(notes_home, cmd):
+    mod, home = notes_home
+    assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+def test_a_user_home_glob_is_expanded(notes_home, monkeypatch):
+    mod, home = notes_home
+    real = os.path.expanduser
+    monkeypatch.setattr(os.path, "expanduser",
+                        lambda p: str(home) + p[len("~someone"):]
+                        if p.startswith("~someone") else real(p))
+    assert mod._shell_names_own_files("cat ~someone/.c?che/a?entavow/al*",
+                                      str(home / "proj"))
+    assert not mod._shell_names_own_files("cat ~nosuchuser9q/.c?che/a?entavow/al*",
+                                          str(home / "proj"))
+
+
+@pytest.fixture
+def wide_tree(notes_home):
+    """A project with 24 x 24 x 24 folders (13,824), for the glob walk's budget."""
+    mod, home = notes_home
+    big = home / "big"
+    for a in range(24):
+        for b in range(24):
+            for c in range(24):
+                (big / f"d{a}" / f"e{b}" / f"f{c}").mkdir(parents=True)
+    return mod, home, big
+
+
+@pytest.mark.parametrize("cmd", [
+    "ls " + " ".join(f"*/*/*/q{i}*" for i in range(30)),
+    "cat */*/*/zz*",
+    "ls {a,b}" + " ".join(f"*/*/*/q{i}*" for i in range(30)),
+])
+def test_a_glob_walk_too_big_for_its_budget_asks_quickly(wide_tree, cmd):
+    mod, home, big = wide_tree
+    t = time.monotonic()
+    assert mod._shell_names_own_files(cmd, str(big))
+    assert time.monotonic() - t < 5
+
+
+def test_a_command_that_already_asks_never_walks(wide_tree, monkeypatch):
+    mod, home, big = wide_tree
+    monkeypatch.setattr(mod, "_glob_walk", lambda parts: pytest.fail("walked"))
+    pad = " ".join(f"*/*/*/q{i}*" for i in range(30))
+    assert mod._shell_names_own_files(f"rm -rf ~/.cache/agentavow; ls {pad}", str(big))
+
+
+def test_the_budget_is_reset_after_each_command(wide_tree):
+    mod, home, big = wide_tree
+    assert mod._shell_names_own_files("cat */*/*/zz*", str(big))
+    assert mod._GLOB_BUDGET[0] is None
+    assert not mod._shell_names_own_files("ls d1/e1/*", str(big))
 
 
 def test_a_glob_through_a_link_into_the_cache_asks(notes_home):
