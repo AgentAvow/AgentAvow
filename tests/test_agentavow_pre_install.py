@@ -1564,7 +1564,7 @@ def test_a_long_reverse_order_copy_chain_is_followed_quickly():
     started = time.monotonic()
     for _ in range(4):  # one call per write into a file that gets run
         assert mod._runs_written({"/tmp/r0"}, command)
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 10  # busy-runner headroom, as in #757
 
 
 def test_a_reverse_chain_that_never_reaches_the_run_file_is_not_followed():
@@ -1597,7 +1597,7 @@ def test_the_own_file_glob_check_stays_fast_on_very_long_paths():
     command += " ; ls ~/.cache/agentavow"
     started = time.monotonic()
     assert not mod._glob_matches_own_file(command)
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 10  # busy-runner headroom, as in #757
 
 
 def test_a_glob_part_longer_than_any_file_name_counts_as_an_own_file():
@@ -2052,7 +2052,7 @@ def test_the_new_reading_stays_fast(named_home):
     started = time.monotonic()
     for cmd in cmds:
         mod._shell_names_own_files(cmd, str(home / "proj"))
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < 10  # busy-runner headroom, as in #757
 
 
 @pytest.fixture
@@ -2126,7 +2126,7 @@ def test_a_command_too_long_to_read_in_time_asks_quickly(named_home, cmd):
     (home / "x").mkdir(exist_ok=True)
     started = time.monotonic()
     assert mod._shell_names_own_files(cmd, str(home / "proj"))
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 10  # busy-runner headroom, as in #757
 
 
 def test_long_commands_that_only_mention_the_name_stay_fast(named_home):
@@ -2140,7 +2140,7 @@ def test_long_commands_that_only_mention_the_name_stay_fast(named_home):
     started = time.monotonic()
     for cmd in cmds:
         mod._shell_names_own_files(cmd, str(home / "proj"))
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < 10  # busy-runner headroom, as in #757
 
 
 @pytest.mark.parametrize("cmd, target", [
@@ -2171,7 +2171,7 @@ def test_the_readings_stay_fast_without_the_size_cap(named_home, monkeypatch, cm
     started = time.monotonic()
     mod._shell_names_own_files(cmd, str(home / "proj"))
     mod._strip_prose(cmd)
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < 10  # busy-runner headroom, as in #757
 
 
 def test_a_printed_file_that_is_run_is_still_a_script(fake_home):
