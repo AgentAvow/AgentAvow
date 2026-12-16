@@ -2322,3 +2322,89 @@ def test_worktrees_and_folders_named_agentavow_dash_something_do_not_ask(worktre
 def test_the_cache_folder_still_asks_from_a_worktree(worktree_home, cmd):
     mod, home = worktree_home
     assert mod._shell_names_own_files(cmd, str(home / "projects" / "AgentAvow-wt-foo")), cmd
+
+
+# A sed that only prints lines of a notes file by number reads it as data, even when
+# the note's text names the cache folder (as the repo's own internal notes do). Before,
+# sed counted as a program that may read any notes file as commands, so the note's text
+# was judged as a script and the plain read asked ("built in a way it can't check").
+
+_REAL_READ = "sed -n 1,50p docs/internal/maker-usage-data-2026-12-14.md | cut -c1-300"
+
+
+@pytest.fixture
+def notes_home(fake_home, monkeypatch):
+    """The fake HOME with a project whose notes name the cache folder."""
+    mod, home = fake_home
+    monkeypatch.setattr(mod, "_account_home", lambda: home)
+    notes = home / "proj" / "docs" / "internal"
+    notes.mkdir(parents=True)
+    text = "- the gate keeps grades in ~/.cache/agentavow/scanned.json\n"
+    (notes / "maker-usage-data-2026-12-14.md").write_text(text)
+    (home / "proj" / "n.md").write_text(text)
+    return mod, home
+
+
+@pytest.mark.parametrize("cmd", [
+    _REAL_READ,
+    "sed -n 1,50p docs/internal/maker-usage-data-2026-12-14.md",
+    "sed -n '5,9p' n.md | head -3",
+    "sed 5q n.md",
+    "sed -n -e 1p -e 3p n.md | cut -c1-80",
+    "sed -nE '1p;4p' n.md",
+    "sed -n 1p {home}/proj/n.md | cut -c1-3",
+    "grep -n cache n.md | head -20",
+    "cut -c1-300 n.md | head",
+])
+def test_a_sed_that_only_prints_lines_of_a_note_does_not_ask(notes_home, monkeypatch,
+                                                              capsys, cmd):
+    mod, home = notes_home
+    cmd = cmd.format(home=home)
+    cwd = str(home / "proj")
+    assert not mod._shell_names_own_files(cmd, cwd), cmd
+    payload = dict(_bash(cmd), cwd=cwd)
+    assert _run(mod, monkeypatch, capsys, payload, lambda *a, **k: None) == {}
+
+
+@pytest.mark.parametrize("cmd", [
+    # writes, or names the folder itself
+    "sed -i '' 1d ~/.cache/agentavow/x",
+    "sed -i 1d {home}/.cache/agentavow/allow.json",
+    "sed -n 1p ~/.cache/agentavow/allow.json | cut -c1-3",
+    "cut -c1 < ~/.cache/agentavow/allow.json",
+    "sed -n 1,5p n.md | tee ~/.cache/agentavow/x",
+    "sed -n 1p n.md > ~/.cache/agentavow/allowed-servers.txt",
+    "sed -n 1p ~/.c?che/agentavow/key",
+    # a target this hook can't follow (a bare `$F` read never asked, and still doesn't)
+    "sed -n 1p \"$(echo ~/.cache/agentavow/k)\"",
+    "sed -n `echo 1p` ~/.cache/agentavow/k",
+    "eval sed -n 1p n.md",
+    # the note's text read as commands, run, or written into a script
+    "sed -n 1e n.md",
+    "sed -n '1e;p' n.md",
+    "sed 's/^//e' n.md",
+    "sed -n $p n.md",
+    "sed -n 1w out n.md",
+    "sed -f n.md x",
+    "sed -n -f n.md x",
+    "sed -nf n.md x",
+    "sed --file=n.md x",
+    "sed -n 1p n.md | sh",
+    "sed -n 1p n.md > s.sh",
+    "sed -n 1,9p n.md | xargs cat",
+    "sed -i 1d n.md",
+    "sed -z -n 1p n.md",
+    "cut -f1 n.md | sh",
+    "cut -c1-3 n.md > s.sh",
+])
+def test_sed_near_misses_still_ask(notes_home, cmd):
+    mod, home = notes_home
+    cmd = cmd.format(home=home)
+    assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+def test_a_printing_sed_through_a_link_into_the_cache_still_asks(notes_home):
+    mod, home = notes_home
+    (home / "proj" / "l").symlink_to(home / ".cache")
+    assert mod._shell_names_own_files("sed -n 1p l/agentavow/key | cut -c1-3",
+                                      str(home / "proj"))
