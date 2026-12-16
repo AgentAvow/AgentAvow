@@ -37,17 +37,17 @@ const SURFACES = [
   { key: 'community', label: 'All on-demand scans' },
 ]
 
-// Every sort column flips both ways (Kenne 12-15). `natural` is the direction a column
-// opens in; clicking the active column flips it. The API's sort keys and `dir` match
+// Every sort key goes both ways (Kenne 12-15). `natural` is the direction a key means
+// when the URL names no `dir`. The API's sort keys and `dir` match
 // (src/api/scan_catalog_router.py SORT_NATURAL_DIR).
 type SortKey = 'answer' | 'name' | 'score' | 'adoption' | 'checked'
 type SortDir = 'asc' | 'desc'
-const SORT_COLUMNS: { key: SortKey; label: string; natural: SortDir; asc: string; desc: string }[] = [
-  { key: 'answer', label: 'Answer', natural: 'asc', asc: 'Safe to connect first', desc: 'Do not connect first' },
-  { key: 'name', label: 'Name', natural: 'asc', asc: 'Name A–Z', desc: 'Name Z–A' },
-  { key: 'score', label: 'Trust score', natural: 'desc', asc: 'Lowest trust score first', desc: 'Highest trust score first' },
-  { key: 'adoption', label: 'Adoption', natural: 'desc', asc: 'Least used first', desc: 'Most used first' },
-  { key: 'checked', label: 'Last checked', natural: 'desc', asc: 'Oldest check first', desc: 'Newest check first' },
+const SORT_COLUMNS: { key: SortKey; natural: SortDir; asc: string; desc: string }[] = [
+  { key: 'answer', natural: 'asc', asc: 'Safe to connect first', desc: 'Do not connect first' },
+  { key: 'name', natural: 'asc', asc: 'Name A–Z', desc: 'Name Z–A' },
+  { key: 'score', natural: 'desc', asc: 'Lowest trust', desc: 'Highest trust' },
+  { key: 'adoption', natural: 'desc', asc: 'Least used', desc: 'Most used' },
+  { key: 'checked', natural: 'desc', asc: 'Oldest checked', desc: 'Newest checked' },
 ]
 const DEFAULT_SORT: SortKey = 'adoption'
 const sortColumn = (key: SortKey) => SORT_COLUMNS.find((c) => c.key === key) ?? SORT_COLUMNS[3]
@@ -72,36 +72,16 @@ function sortParams(key: SortKey, dir: SortDir): { sort: string; dir: string } {
   return { sort: key, dir: dir === sortColumn(key).natural ? '' : dir }
 }
 
-/**
- * The sort columns above the results (desktop). Each label is a button inside a
- * columnheader carrying aria-sort; clicking the active one flips its direction.
- */
-function SortBar({ sortKey, sortDir, onSort }: { sortKey: SortKey; sortDir: SortDir; onSort: (key: SortKey) => void }) {
-  return (
-    <div role="table" aria-label="Sort the tools" className="max-sm:hidden">
-      <div role="row" className="flex items-center gap-1.5 flex-wrap">
-        <span className="text-[12px] text-text-muted mr-0.5" aria-hidden="true">Sort by</span>
-        {SORT_COLUMNS.map((c) => {
-          const active = sortKey === c.key
-          const phrase = active ? c[sortDir] : c[c.natural]
-          return (
-            <div key={c.key} role="columnheader" aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-              <button type="button" onClick={() => onSort(c.key)}
-                title={active ? `${phrase}. Click to reverse.` : `Sort: ${phrase}`}
-                className={`flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-light ${pill(active)}`}>
-                {c.label}
-                <span aria-hidden="true" className={`text-[11px] ${active ? '' : 'opacity-40'}`}>
-                  {active ? (sortDir === 'asc' ? '↑' : '↓') : '↕'}
-                </span>
-                <span className="sr-only">{active ? `, ${phrase}, activate to reverse` : `, sort ${phrase}`}</span>
-              </button>
-            </div>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
+/** The Sort dropdown's options: every key both ways, the default (most used) first.
+ *  An option's value is `<key>:<dir>`. */
+const SORT_ORDER: [SortKey, SortDir][] = [
+  ['adoption', 'desc'], ['adoption', 'asc'],
+  ['score', 'desc'], ['score', 'asc'],
+  ['name', 'asc'], ['name', 'desc'],
+  ['checked', 'desc'], ['checked', 'asc'],
+  ['answer', 'asc'], ['answer', 'desc'],
+]
+const SORTS = SORT_ORDER.map(([k, d]) => ({ key: `${k}:${d}`, label: sortColumn(k)[d] }))
 
 
 const SEVERITIES = [
@@ -493,9 +473,10 @@ export default function RebrandBrowse() {
     const natural = sortColumn(key).natural
     patch({ sort: key === DEFAULT_SORT && dir === natural ? '' : key, dir: dir === natural ? '' : dir })
   }
-  // A column label: the active one flips, another opens in its natural direction.
-  const onSortColumn = (key: SortKey) =>
-    setSort(key, key === sortKey ? (sortDir === 'asc' ? 'desc' : 'asc') : sortColumn(key).natural)
+  // The Sort dropdown's value is `<key>:<dir>`.
+  const sortOpt = `${sortKey}:${sortDir}`
+  const DEFAULT_SORT_OPT = `${DEFAULT_SORT}:${sortColumn(DEFAULT_SORT).natural}`
+  const setSortOpt = (v: string) => { const [k, d] = v.split(':'); setSort(k as SortKey, d as SortDir) }
   const setSeverity = (v: string) => patch({ sev: v })
   const setGrade = (v: string) => patch({ grade: v })
   const setDecision = (v: string) => patch({ dec: v })
@@ -505,8 +486,7 @@ export default function RebrandBrowse() {
   const clearSearch = () => { setQInput(''); patch({ q: '' }) }
   const clearAll = () => setSp(new URLSearchParams(surface !== DEFAULT_SURFACE ? { surface } : {}), { replace: true })
 
-  // The sort sits beside the results (columns, or a select on phones), not in Filters.
-  const activeFilters = (decision ? 1 : 0) + (grade ? 1 : 0) + (severity ? 1 : 0) + (category ? 1 : 0)
+  const activeFilters = (decision ? 1 : 0) + (grade ? 1 : 0) + (severity ? 1 : 0) + (category ? 1 : 0) + (sortIsDefault ? 0 : 1)
 
   // A search should find things anywhere — when q is set we drop the surface
   // filter so search spans the whole catalog, not just the active tab.
@@ -602,6 +582,7 @@ export default function RebrandBrowse() {
               { label: 'Trust score', v: grade, def: '', set: setGrade, opts: GRADES },
               { label: 'Findings', v: severity, def: '', set: setSeverity, opts: SEVERITIES },
               { label: 'Category', v: category, def: '', set: setCategory, opts: CATEGORIES },
+              { label: 'Sort', v: sortOpt, def: DEFAULT_SORT_OPT, set: setSortOpt, opts: SORTS },
             ].map((f) => (
               <select key={f.label} aria-label={f.label} value={f.v} onChange={(e) => f.set(e.target.value)}
                 className={`hidden sm:block text-[13px] rounded-full border px-3 py-1.5 outline-none max-w-[190px] transition-colors ${f.v !== f.def ? 'border-primary-light text-primary-light bg-primary/10' : 'border-border bg-surface text-text-muted hover:border-primary-light'}`}>
@@ -633,7 +614,7 @@ export default function RebrandBrowse() {
               <h2 className="text-[16px] font-bold">Filters</h2>
               <button onClick={() => setSheetOpen(false)} aria-label="Close" className="text-text-muted text-[22px] leading-none">×</button>
             </div>
-            {[{ label: 'Answer', v: decision, set: setDecision, opts: DECISION_OPTS }, { label: 'Trust score', v: grade, set: setGrade, opts: GRADES }, { label: 'Findings', v: severity, set: setSeverity, opts: SEVERITIES }, { label: 'Category', v: category, set: setCategory, opts: CATEGORIES }].map((f) => (
+            {[{ label: 'Answer', v: decision, set: setDecision, opts: DECISION_OPTS }, { label: 'Trust score', v: grade, set: setGrade, opts: GRADES }, { label: 'Findings', v: severity, set: setSeverity, opts: SEVERITIES }, { label: 'Category', v: category, set: setCategory, opts: CATEGORIES }, { label: 'Sort', v: sortOpt, set: setSortOpt, opts: SORTS }].map((f) => (
               <div key={f.label} className="mb-5">
                 <div className="font-mono text-[11px] uppercase tracking-wide text-text-muted mb-2">{f.label}</div>
                 <div className="flex flex-wrap gap-2">
@@ -680,25 +661,14 @@ export default function RebrandBrowse() {
             </div>
           )
         })()}
-        {/* result count + refreshing indicator (from Scans), and the sort: column labels
-            that flip both ways (desktop), one select with the direction (phones) */}
-        <div className="flex items-center justify-between gap-x-4 gap-y-2 flex-wrap mb-4">
-          {!isError && matching != null ? (
-            <div className="text-[13px] text-text-muted">
-              {matching.toLocaleString()} matching {matching === 1 ? 'scan' : 'scans'}
-              {q && <span> for “{q}” · <span className="text-primary-light">all surfaces</span></span>}
-              {isFetching && <span className="text-primary-light"> · refreshing…</span>}
-            </div>
-          ) : <span />}
-          <SortBar sortKey={sortKey} sortDir={sortDir} onSort={onSortColumn} />
-          <select aria-label="Sort" value={`${sortKey}:${sortDir}`}
-            onChange={(e) => { const [k, d] = e.target.value.split(':'); setSort(k as SortKey, d as SortDir) }}
-            className={`sm:hidden text-[13px] rounded-full border px-3 py-1.5 outline-none max-w-[220px] transition-colors ${!sortIsDefault ? 'border-primary-light text-primary-light bg-primary/10' : 'border-border bg-surface text-text-muted'}`}>
-            {SORT_COLUMNS.flatMap((c) => [c.natural, c.natural === 'asc' ? 'desc' : 'asc'].map((d) => (
-              <option key={`${c.key}:${d}`} value={`${c.key}:${d}`}>{`${c[d as SortDir]} ${d === 'asc' ? '↑' : '↓'}`}</option>
-            )))}
-          </select>
-        </div>
+        {/* result count + refreshing indicator (from Scans) */}
+        {!isError && matching != null && (
+          <div className="text-[13px] text-text-muted mb-4">
+            {matching.toLocaleString()} matching {matching === 1 ? 'scan' : 'scans'}
+            {q && <span> for “{q}” · <span className="text-primary-light">all surfaces</span></span>}
+            {isFetching && <span className="text-primary-light"> · refreshing…</span>}
+          </div>
+        )}
         {surface === 'x402' && !q && (
           <p className="text-[13px] text-text-muted mb-4">
             Scored from each endpoint&apos;s public listing; the code behind it isn&apos;t visible.{' '}
