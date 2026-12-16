@@ -12,7 +12,7 @@ import { motion, useReducedMotion } from 'framer-motion'
 import { fetchPublicScan, fetchSkillCollectionLead, fetchBehavioralScan, fetchPackageScan, fetchPackageBehavioral, fetchMcpScan, fetchA2aScan, fetchMcpProbe, fetchSkillScan, fetchSkillBehavioral, publicApi, ScanStillCheckingError } from '../../lib/scanApi'
 import type { PublicScanResponse } from '../../types/scan'
 import { getTrustTier, decisionOf, decisionPhrase, headline as decisionHeadline, coverageGapNotes, worseDecision } from '../../components/trust/gradeSystem'
-import { TrustPill } from '../components/TrustMark'
+import { TrustPill, ADOPTION_THIN_NOTE } from '../components/TrustMark'
 import { ResultPage, ResultTitle, CertifiedChecklist, NextSteps, Section, EmptyPanel, BTN_GHOST, type ResultAdoption, type ResultRecheck, type ResultKind } from '../components/ResultPage'
 import {
   mcpNameFromUrl, cursorInstall, vscodeInstall, gooseInstall, claudeCodeCmd,
@@ -377,11 +377,16 @@ function adoptionFrom(data: AdoptionResp | undefined, none: string): ResultAdopt
   const h = data?.headline
   const has = !!(h && h.count && h.count > 0)
   const rising = data?.badge === 'rising' ? ' · rising' : ''
+  // Too few usage signals: the number stays, with the same note as every surface
+  // (src/adoption_display.py) and no level word.
+  const thin = !!data?.insufficient_data
+  const note = thin ? `, ${ADOPTION_THIN_NOTE}` : rising
   return {
     count: has ? h!.count : 0,
     unit: has ? h!.unit : undefined,
     scorePct: data?.adoption_score_100,
-    sub: has ? `${h!.count.toLocaleString('en-US')} ${unitWords(h!.unit)}${rising}` : none,
+    thin,
+    sub: has ? `${h!.count.toLocaleString('en-US')} ${unitWords(h!.unit)}${note}` : none,
   }
 }
 
@@ -397,12 +402,14 @@ function AdoptionDetail({ data }: { data?: AdoptionResp | null }) {
     return <EmptyPanel title="Adoption detail">No usage data yet: no downloads, dependents, stars or registry listings we can count for this tool. Adoption is a separate score from safety; popular is not the same as safe.</EmptyPanel>
   }
   const score = data.adoption_score_100 ?? 0
-  const badge = data.badge
+  const thin = !!data.insufficient_data
+  // No "insufficient_data" state chip: the plain note under the bar says it instead.
+  const badge = thin ? undefined : data.badge
   return (
     <Reveal>
       <div className="mt-4 glass rounded-2xl p-6 border-l-4 border-accent/50">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <h3 className="text-[13px] font-mono uppercase tracking-wide text-text-muted">Adoption detail{!data.insufficient_data ? ` · score ${score}` : ''}</h3>
+          <h3 className="text-[13px] font-mono uppercase tracking-wide text-text-muted">Adoption detail · score {score}</h3>
           {badge && (
             <span className="font-mono text-[10.5px] uppercase tracking-wide px-2 py-0.5 rounded"
               style={{ background: badge === 'rising' ? 'rgba(56,189,248,.14)' : 'rgba(129,140,248,.14)', color: badge === 'rising' ? '#7dd3fc' : '#a5b4fc' }}>
@@ -411,11 +418,12 @@ function AdoptionDetail({ data }: { data?: AdoptionResp | null }) {
           )}
         </div>
         <p className="text-text-muted text-[13px] mt-1 max-w-[62ch]">Do real, independent parties rely on this? A <span className="text-text">separate</span> score from safety: popular is not the same as safe.</p>
-        {!data.insufficient_data && (
-          <div className="mt-3 flex items-center gap-3">
-            <div className="flex-1 h-2 rounded-full bg-surface-hover overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-primary to-accent" style={{ width: `${score}%` }} /></div>
-            <span className="font-mono text-[12px] text-text-muted tabular-nums">{score}/100</span>
-          </div>
+        <div className="mt-3 flex items-center gap-3">
+          <div className="flex-1 h-2 rounded-full bg-surface-hover overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-primary to-accent" style={{ width: `${score}%` }} /></div>
+          <span className="font-mono text-[12px] text-text-muted tabular-nums">{score}/100</span>
+        </div>
+        {thin && (
+          <p className="mt-2 text-[12.5px] text-text-muted" data-testid="adoption-thin-note">{ADOPTION_THIN_NOTE.charAt(0).toUpperCase() + ADOPTION_THIN_NOTE.slice(1)}: this score rests on too few usage signals, so read it as a first look.</p>
         )}
         <div className="mt-4 flex flex-col gap-2">
           {axes.map((a) => {

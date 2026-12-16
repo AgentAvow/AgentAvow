@@ -2981,7 +2981,8 @@ async def _mcp_badge_svg(endpoint: str, style: str, theme: str) -> Response:
     data = await _mcp_badge_data(url, key)
     score = data.get("trust_score") if data else None
     decision, certified = await _badge_view(data, score)
-    a_pct, count, unit = await surface_adoption_summary("mcp", "mcp", url)
+    summary = await surface_adoption_summary("mcp", "mcp", url)
+    a_pct, count, unit = summary
     host = url.split("://", 1)[-1]
     svg = render_avow_badge(
         style=style, decision=decision if score is not None else None,
@@ -2990,6 +2991,7 @@ async def _mcp_badge_svg(endpoint: str, style: str, theme: str) -> Response:
         brand=settings.badge_brand, theme=theme, coordinate=f"mcp:{host}",
         adoption=count, adoption_unit=unit, adoption_pct=a_pct,
         not_checked=len(_coverage_gap_notes(data or {})),
+        adoption_insufficient=adoption_insufficient(summary),
     )
     return Response(content=svg, media_type="image/svg+xml", headers={
         "Cache-Control": "public, max-age=3600, s-maxage=86400",
@@ -4686,21 +4688,25 @@ async def _card_adoption(
     """(surface, adoption_score_100, headline_count, unit) for every badge and card
     style, so the compact badge, ``badge?style=card`` and ``card.svg`` can never
     disagree. The level comes from the full multi-axis score the report shows when it
-    has data; the headline count and unit come from the surface summary."""
+    has data; the headline count and unit come from the surface summary. Its
+    ``insufficient`` flag (:func:`adoption_insufficient`) is True when too few usage
+    signals back the score, so no card shows a level word for it."""
     a_surface = owner.lower() if owner.lower() in _PKG_BADGE_SURFACES else "github"
     try:
-        a_pct, count, unit = await surface_adoption_summary(a_surface, owner, repo)
+        summary = await surface_adoption_summary(a_surface, owner, repo)
+        a_pct, count, unit = summary
+        thin = adoption_insufficient(summary)
     except Exception:
-        a_pct, count, unit = None, None, None
+        a_pct, count, unit, thin = None, None, None, False
     if db is not None and a_surface == "github":
         try:
             full = await scan_adoption(owner=owner, repo=repo, db=db)
             fs = full.get("adoption_score_100") if full else None
             if fs is not None and not full.get("insufficient_data"):
-                a_pct = fs
+                a_pct, thin = fs, False
         except Exception:
             pass
-    return a_surface, a_pct, count, unit
+    return AdoptionSummary(a_surface, a_pct, count, unit, insufficient=thin)
 
 
 async def _avow_badge_response(
@@ -4712,13 +4718,15 @@ async def _avow_badge_response(
     """The opt-in Avow badge family (``src.api.badge_avow``) — same inputs and the same
     open-CORS, regenerate-per-view headers as the classic badge."""
     from src.api.badge_avow import render_avow_badge
-    a_surface, a_pct, adoption, a_unit = await _card_adoption(owner, repo, db)
+    card = await _card_adoption(owner, repo, db)
+    a_surface, a_pct, adoption, a_unit = card
     coordinate = f"{owner}/{repo}" if a_surface == "github" else f"{owner}:{repo}"
     svg = render_avow_badge(
         style=style, decision=decision, score=int(score) if score is not None else None,
         certified=certified, brand=settings.badge_brand, theme=theme,
         coordinate=coordinate, adoption=adoption, adoption_unit=a_unit,
         adoption_pct=a_pct, not_checked=not_checked,
+        adoption_insufficient=adoption_insufficient(card),
     )
     return Response(
         content=svg,
@@ -5019,7 +5027,9 @@ async def scan_adoption(
     # server with cached Smithery/PulseMCP data.)
 
     result = compute_adoption(axes, first_party_volume_factor=fp_volume)
-    return result.to_public_dict()
+    out = result.to_public_dict()
+    out["note"] = adoption_note(out.get("insufficient_data"))
+    return out
 
 
 async def _surface_adoption_axes(surface: str, owner: str, repo: str):
@@ -5208,25 +5218,54 @@ async def _surface_adoption_axes(surface: str, owner: str, repo: str):
     return axes, headline
 
 
+class AdoptionSummary(tuple):
+    """``(adoption_score_100, headline_count, unit)``, unpacked as a plain 3-tuple by
+    every caller, with ``insufficient`` riding along: True when too few usage signals
+    back the score (the API's ``insufficient_data``). Read it with
+    :func:`adoption_insufficient`, which also takes a plain tuple (False)."""
+
+    insufficient: bool = False
+
+    def __new__(cls, *items: object, insufficient: bool = False) -> AdoptionSummary:
+        obj = super().__new__(cls, items)
+        obj.insufficient = bool(insufficient)
+        return obj
+
+
+def adoption_insufficient(summary: object) -> bool:
+    """The ``insufficient`` flag of a :class:`AdoptionSummary`; False for anything else."""
+    return bool(getattr(summary, "insufficient", False))
+
+
+def adoption_note(insufficient: object) -> str | None:
+    """The public API's plain ``note`` on an adoption answer: one sentence when there
+    isn't enough usage data yet (``src/adoption_display.py``), else None."""
+    from src.adoption_display import THIN_DATA_SENTENCE
+    return THIN_DATA_SENTENCE if insufficient else None
+
+
 async def surface_adoption_summary(
     surface: str, owner: str, repo: str,
 ) -> tuple[int | None, int | None, str | None]:
-    """(adoption_score_100, headline_count, unit) for community_scans persistence.
-    Fail-open → (None, None, None) so a fetch hiccup never blocks a catalog re-scan."""
+    """(adoption_score_100, headline_count, unit) for community_scans persistence, as an
+    :class:`AdoptionSummary` (its ``insufficient`` flag says when too few usage signals
+    back the score). Fail-open → (None, None, None) so a fetch hiccup never blocks a
+    catalog re-scan."""
     try:
         from src.scanner.adoption import compute_adoption
 
         axes, headline = await _surface_adoption_axes(surface, owner, repo)
         if not axes and not headline:
-            return None, None, None
-        score = compute_adoption(axes).to_public_dict().get("adoption_score_100")
-        return (
-            score,
+            return AdoptionSummary(None, None, None)
+        pub = compute_adoption(axes).to_public_dict()
+        return AdoptionSummary(
+            pub.get("adoption_score_100"),
             (headline or {}).get("count"),
             (headline or {}).get("unit"),
+            insufficient=bool(pub.get("insufficient_data")),
         )
     except Exception:
-        return None, None, None
+        return AdoptionSummary(None, None, None)
 
 
 @router.get("/adoption", dependencies=[Depends(rate_limit_reads)])
@@ -5248,6 +5287,7 @@ async def scan_adoption_surface(
     axes, headline = await _surface_adoption_axes(surface, owner, repo)
     out = compute_adoption(axes).to_public_dict()
     out["headline"] = headline
+    out["note"] = adoption_note(out.get("insufficient_data"))
     return out
 
 

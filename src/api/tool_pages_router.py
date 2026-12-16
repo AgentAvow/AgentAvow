@@ -216,7 +216,10 @@ class ToolPage:
     adoption_count: int | None = None
     adoption_unit: str | None = None
     adoption_score: int | None = None    # the stored 0-100 adoption score
-    language: str | None = None          # the row's primary language, when recorded
+    # Too few usage signals behind that score (the API's insufficient_data): the page
+    # says "not enough usage data yet" beside it (src/adoption_display.py).
+    adoption_insufficient: bool = False
+    language: str | None = None         # the row's primary language, when recorded
     snapshot: dict | None = None
     scan_error: str | None = None
     # The other answer for the same repo: the skill on a repo page, the repo on a
@@ -1119,21 +1122,33 @@ def _adoption(page: ToolPage) -> tuple[int, int] | None:
     return max(0, min(100, score)), count
 
 
+def _adoption_thin(page: ToolPage) -> str:
+    """", not enough usage data yet" when too few usage signals back the adoption score
+    (the same note on every surface, ``src/adoption_display.py``), else ""."""
+    from src.adoption_display import THIN_DATA_NOTE
+    return f", {THIN_DATA_NOTE}" if page.adoption_insufficient else ""
+
+
 def _adoption_short(page: ToolPage) -> str:
     a = _adoption(page)
-    return f"{a[0]}/100" if a else "not measured yet"
+    if a is None:
+        return "not measured yet"
+    return f"{a[0]}/100 ({_adoption_thin(page)[2:]})" if page.adoption_insufficient \
+        else f"{a[0]}/100"
 
 
 def _adoption_fact(page: ToolPage) -> str:
-    """"Adoption 72/100 (40.9k GitHub stars)", next to the trust score."""
+    """"Adoption 72/100 (40.9k GitHub stars)", next to the trust score; "Adoption
+    41/100 (29 GitHub stars), not enough usage data yet" on too few usage signals."""
     from src.api.badge_avow import _compact
     a = _adoption(page)
     if a is None:
         return "Adoption not measured yet"
     score, count = a
     unit = _unit_words(page)
-    return f"Adoption {score}/100 ({_compact(count)} {unit})".replace(" )", ")") \
+    fact = f"Adoption {score}/100 ({_compact(count)} {unit})".replace(" )", ")") \
         if count else f"Adoption {score}/100"
+    return fact + _adoption_thin(page)
 
 
 def _og_image(page: ToolPage) -> str:
@@ -1376,7 +1391,8 @@ def _what_it_is(page: ToolPage) -> list[str]:
     else:
         score, count = a
         usage = f" ({count:,} {_unit_words(page)})".replace(" )", ")") if count else ""
-        out.append(f"Its adoption score is {score}/100{usage}. Adoption measures how "
+        out.append(f"Its adoption score is {score}/100{usage}{_adoption_thin(page)}. "
+                   "Adoption measures how "
                    "widely it is used and is a separate score from safety: popular is "
                    "not the same as safe.")
     return out
@@ -1474,8 +1490,8 @@ def _faq(page: ToolPage) -> list[tuple[str, str, str]]:
         adoption = "its adoption score isn't measured yet"
     else:
         usage = f" ({a[1]:,} {_unit_words(page)})".replace(" )", ")") if a[1] else ""
-        adoption = f"adoption score {a[0]}/100{usage}"
-    reason = f": {_sentence(ans.reason)}" if ans.reason else "."
+        adoption = f"adoption score {a[0]}/100{usage}{_adoption_thin(page)}"
+    reason =f": {_sentence(ans.reason)}" if ans.reason else "."
     q1 = (f"AgentAvow's answer is {ans.headline}{reason} Trust score {page.score}/100; "
           f"{adoption}. Checked {_fmt_date(_aware(page.scanned_at))}.")
 
@@ -1716,6 +1732,39 @@ or <a href="/browse">browse the tools we've checked</a>.</p>
 </html>"""
 
 
+_LIVE_ADOPTION_TIMEOUT = 3.0  # seconds; past it the page keeps the stored adoption
+
+
+async def live_adoption(coord: Coord) -> tuple | None:
+    """The adoption summary the API, the badges and the hosted MCP answer read for this
+    tool (``surface_adoption_summary``: score, count, unit, with its ``insufficient``
+    flag). Tests replace this function."""
+    from src.api.public_scan_router import surface_adoption_summary
+    return await asyncio.wait_for(
+        surface_adoption_summary(coord.surface, coord.owner, coord.repo),
+        timeout=_LIVE_ADOPTION_TIMEOUT)
+
+
+async def _apply_live_adoption(page: ToolPage) -> None:
+    """Give the page the same adoption score, and the same "not enough usage data yet"
+    note, as the API and the hosted MCP answer. A stored row can lack the score (the
+    catalog loop fills it later) and never records ``insufficient_data``. Fails open:
+    the stored values stay on any error or timeout."""
+    from src.api.public_scan_router import adoption_insufficient
+    try:
+        summary = await live_adoption(page.coord)
+        score, count, unit = summary
+    except Exception:  # noqa: BLE001 — a slow or failed lookup keeps the stored values
+        logger.debug("live adoption lookup failed for %s", page.coord.path, exc_info=True)
+        return
+    if not isinstance(score, int) or isinstance(score, bool):
+        return
+    page.adoption_score = score
+    if isinstance(count, int) and count > 0:
+        page.adoption_count, page.adoption_unit = count, unit or page.adoption_unit
+    page.adoption_insufficient = adoption_insufficient(summary)
+
+
 async def _respond(db: AsyncSession, coord: Coord | None, path: str,
                    version: str | None = None) -> HTMLResponse:
     page = await load_page(db, coord) if coord is not None else None
@@ -1725,6 +1774,7 @@ async def _respond(db: AsyncSession, coord: Coord | None, path: str,
         return HTMLResponse(render_not_found(path), status_code=404,
                             headers={"X-Robots-Tag": "noindex",
                                      "Cache-Control": "public, max-age=300"})
+    await _apply_live_adoption(page)
     # Any page links its similar tools, always pages the sitemap lists (cached build).
     similar = similar_for(page, (await index_build(db)).similar)
     headers = {"Cache-Control": "public, max-age=600"}
