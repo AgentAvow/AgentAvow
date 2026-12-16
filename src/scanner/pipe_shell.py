@@ -33,6 +33,7 @@ A dev / CI script (``.github/``, ``build-docs.sh``) is handled by the existing
 """
 from __future__ import annotations
 
+import contextvars
 import ipaddress
 import re
 from pathlib import Path
@@ -43,9 +44,23 @@ PIPE_TO_SHELL = "curl/wget piped to shell"
 DROP = "drop"
 OFFICIAL = "official"
 PINNED = "pinned"
+SELF = "self"
+SAME_OWNER = "same_owner"
 CRITICAL = "critical"
 NO_URL = "no_url"
-_RANK = {DROP: 0, NO_URL: 1, OFFICIAL: 2, PINNED: 2, CRITICAL: 3}
+_RANK = {DROP: 0, NO_URL: 1, OFFICIAL: 2, PINNED: 2, SELF: 2, SAME_OWNER: 2, CRITICAL: 3}
+# The classes reported high (Review) instead of critical.
+LOWERED_HIGH = frozenset({OFFICIAL, PINNED, SELF, SAME_OWNER})
+
+# The Agent Skill being graded (skill path only, set by ``skill_scan.analyze_skill``):
+# ``(owner, repo, files read with the skill)``. A pipe-to-shell of a script from that
+# same GitHub repo whose file was read and graded with the skill is SELF; one from
+# another repo of the same GitHub owner is SAME_OWNER. Both are reported high (Review):
+# the publisher's own installer, not a stranger's. Never in an install hook, and every
+# other check (one HTTPS URL, sole fetch, plain arguments) still applies. A same-repo
+# URL whose file is NOT in what was read stays critical (nothing vouches for it).
+SKILL_REPO: contextvars.ContextVar[tuple[str, str, frozenset[str]] | None] = (
+    contextvars.ContextVar("pipe_shell_skill_repo", default=None))
 
 # A raw GitHub file at a full 40-hex commit SHA: the bytes fetched can never change,
 # which is what the rule's own remediation asks for ("pin remote payloads by commit
@@ -120,6 +135,58 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
     # gives `curl -sSL https://install.python-poetry.org | python3 -` (the site root is
     # the installer; the domain belongs to the Poetry project). Exact path.
     ("install.python-poetry.org", "/"),                   # Poetry
+    # Round 8 (2026-12-15), the agent-skill Do-not-connect study: vendor CLIs that
+    # skills tell the agent to install, each the exact URL on the vendor's own install
+    # page or official repo README. All exact paths.
+    # tailscale.com/kb/1031/install-linux: `curl -fsSL https://tailscale.com/install.sh | sh`.
+    ("tailscale.com", "/install.sh"),                     # Tailscale
+    # github.com/nodesource/distributions (DEV_README.md) documents these names on
+    # deb. and rpm.nodesource.com; today it shows download-then-run, older revisions the
+    # pipe form skills copy. Only the documented names, no prefix.
+    ("deb.nodesource.com", "/setup_18.x"),                # NodeSource Node.js repo setup
+    ("deb.nodesource.com", "/setup_20.x"),
+    ("deb.nodesource.com", "/setup_22.x"),
+    ("deb.nodesource.com", "/setup_23.x"),
+    ("deb.nodesource.com", "/setup_lts.x"),
+    ("deb.nodesource.com", "/setup_current.x"),
+    ("rpm.nodesource.com", "/setup_18.x"),
+    ("rpm.nodesource.com", "/setup_20.x"),
+    ("rpm.nodesource.com", "/setup_22.x"),
+    ("rpm.nodesource.com", "/setup_23.x"),
+    ("rpm.nodesource.com", "/setup_lts.x"),
+    ("rpm.nodesource.com", "/setup_current.x"),
+    # github.com/openclaw/openclaw README and docs.openclaw.ai/install.
+    ("openclaw.ai", "/install.sh"),                       # OpenClaw
+    # github.com/anomalyco/opencode README (v1: /install; current docs: /v2/install).
+    ("opencode.ai", "/install"),                          # opencode
+    ("opencode.ai", "/v2/install"),                       # opencode (current docs)
+    # kiro.dev/docs/cli: `curl -fsSL https://cli.kiro.dev/install | bash`.
+    ("cli.kiro.dev", "/install"),                         # Kiro CLI
+    # github.com/apify/apify-cli README and docs.apify.com/cli/docs/installation.
+    ("apify.com", "/install-cli.sh"),                     # Apify CLI
+    # github.com/openai/codex README and developers.openai.com/codex/cli.
+    ("chatgpt.com", "/codex/install.sh"),                 # OpenAI Codex CLI
+    # github.com/coollabsio/coolify-cli README.
+    ("raw.githubusercontent.com", "/coollabsio/coolify-cli/main/scripts/install.sh"),
+    # docs.parallel.ai/integrations/cli (Parallel CLI).
+    ("parallel.ai", "/install.sh"),                       # Parallel CLI
+    # getdial.ai/skills.md and getdial.ai/llms.txt ("CLI Installer"). Lapse risk: a
+    # single-product domain, like cmem.ai above.
+    ("getdial.ai", "/install"),                           # Dial CLI
+    # Round 8b (2026-12-15), a product's own installer on its own domain, as round 6:
+    # each URL is the one the product's own GitHub repo gives, and that repo's GitHub
+    # homepage names the same domain. Lapse risk as cmem.ai above (single-product
+    # domains); re-check whenever this list is reviewed.
+    ("bibigpt.co", "/install.sh"),                        # BibiGPT CLI
+    ("d.officecli.ai", "/install.sh"),                    # OfficeCLI (officecli.ai)
+    ("payram.com", "/setup_payram_agents.sh"),            # PayRam agents setup
+    ("signetai.sh", "/install.sh"),                       # Signet AI
+    ("tma1.ai", "/install.sh"),                           # TMA1
+    ("chatchat.space", "/nutshell/install.sh"),           # nutshell
+    ("fermix.ai", "/install"),                            # Fermix (Linux packages)
+    # Left out this round: starknet-foundry's raw install.sh (its docs no longer give
+    # it; starkup replaced it), the DingTalk workspace CLI (the GitHub org's official
+    # status could not be confirmed) and hermesagent.com (not verified).
 )
 
 # Windows installers whose `.sh` sibling is not a `<name>.sh` file, listed by name:
@@ -128,6 +195,8 @@ VENDOR_INSTALLERS: tuple[tuple[str, str], ...] = (
 _EXTRA_INSTALLERS: tuple[tuple[str, str], ...] = (
     ("bun.sh", "/install.ps1"),
     ("cli.sentry.dev", "/install.ps1"),
+    # Round 8: Kiro CLI docs give `irm 'https://cli.kiro.dev/install.ps1' | iex`.
+    ("cli.kiro.dev", "/install.ps1"),
 )
 
 # The Windows twin of a listed `.sh` installer: the same host and directory, `.ps1` for
@@ -151,6 +220,13 @@ _PS1_TWINS: tuple[tuple[str, str], ...] = (
     ("posthog.com", "/install.ps1"),               # PostHog hog CLI docs (Windows)
     ("pi.dev", "/install.ps1"),                    # Pi coding agent quickstart (Windows)
     ("cli.stripe.com", "/install.ps1"),            # Stripe CLI install docs (Windows)
+    # Round 8 (2026-12-15), each on the vendor's own page beside its `.sh`:
+    ("openclaw.ai", "/install.ps1"),               # OpenClaw README (Windows)
+    ("apify.com", "/install-cli.ps1"),             # Apify CLI README (Windows)
+    ("chatgpt.com", "/codex/install.ps1"),         # OpenAI Codex README (Windows)
+    ("raw.githubusercontent.com", "/coollabsio/coolify-cli/main/scripts/install.ps1"),
+    ("d.officecli.ai", "/install.ps1"),            # OfficeCLI SKILL.md (Windows)
+    ("tma1.ai", "/install.ps1"),                   # TMA1 setup skill (Windows)
 )
 _ALL_INSTALLERS: tuple[tuple[str, str], ...] = (
     VENDOR_INSTALLERS + _EXTRA_INSTALLERS + _PS1_TWINS)
@@ -233,6 +309,12 @@ WHY_NO_URL = ("A pipe-to-shell with nothing to fetch as written: a URL whose hos
 WHY_OFFICIAL = ("Pipes a well-known vendor's official installer (HTTPS) to a shell. It "
                 "runs whatever that host serves at install time, so review it, or pin a "
                 "version / checksum.")
+WHY_SELF = ("Pipes the skill's own installer, from its own GitHub repo, to a shell. That "
+            "script was read and checked with the skill, but the URL follows a branch, so "
+            "what runs later can change. Review it, or pin it to a commit.")
+WHY_SAME_OWNER = ("Pipes an installer from another GitHub repo of the skill's own publisher "
+                  "to a shell. That script was not read with the skill; review it before "
+                  "you run it, or pin it to a commit.")
 
 
 def _is_ip(host: str) -> bool:
@@ -819,7 +901,8 @@ def classify_match(line: str, start: int, end: int, file_path: str,
         return CRITICAL
     if not _sole_fetch(line, start, end, urls[0], target, file_path, fenced):
         return CRITICAL
-    if _is_official(urls[0]):
+    lowered = OFFICIAL if _is_official(urls[0]) else own_repo_class(urls[0])
+    if lowered is not None:
         # The installer must run as published: no environment assignment before the
         # shell / interpreter, and no argument that names a URL, path or host
         # (`| python3 - --git https://…`, `| POETRY_HOME=/x python3 -`).
@@ -835,10 +918,72 @@ def classify_match(line: str, start: int, end: int, file_path: str,
             stage = re.sub(r"""(?<![\w$])["']?\$(?:\{\w+\}|\w+)["']?(?![\w(])""", " ", stage)
             if _STAGE_UNSAFE_RE.search(stage):
                 return CRITICAL
-        return OFFICIAL
+        return lowered
     if _PINNED_RAW_RE.match(urls[0]):
         return PINNED
     return CRITICAL
+
+
+_GH_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_GH_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+def _github_script(url: str) -> tuple[str, str, list[str]] | None:
+    """``(owner, repo, candidate tree paths)`` for a script URL on the skill's GitHub
+    hosts: ``raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`` (also
+    ``.../refs/heads/<ref>/<path>``), ``github.com/<owner>/<repo>/raw/<ref>/<path>``,
+    or a release asset (``github.com/<owner>/<repo>/releases/...``, no tree path).
+    HTTPS only, no port, user info, dot segments or encoded separators."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme.lower() != "https" or port is not None or "@" in parts.netloc
+            or host not in ("raw.githubusercontent.com", "github.com")):
+        return None
+    path = parts.path or ""
+    if re.search(r"(?i)%2e|%2f|%5c|\\", path):
+        return None
+    segs = path.split("/")[1:]
+    if any(s in ("", ".", "..") for s in segs[:-1]) or len(segs) < 3:
+        return None
+    owner, repo = segs[0], segs[1]
+    if not _GH_NAME_RE.match(owner) or not _GH_REPO_RE.match(repo) or repo in (".", ".."):
+        return None
+    rest = segs[2:]
+    if host == "github.com":
+        if rest[0] == "releases":
+            return owner, repo, []
+        if rest[0] != "raw" or len(rest) < 3:
+            return None
+        rest = rest[1:]
+    if rest[:2] in (["refs", "heads"], ["refs", "tags"]):
+        rest = rest[2:]
+    if len(rest) < 2:
+        return None
+    # The ref may hold slashes (a branch `feat/x`): every split is a candidate path.
+    cands = ["/".join(rest[i:]) for i in range(1, len(rest))]
+    return owner, repo, cands
+
+
+def own_repo_class(url: str) -> str | None:
+    """SELF / SAME_OWNER for a script URL from the graded skill's own GitHub repo or
+    owner (``SKILL_REPO``); None otherwise (and always outside the skill path)."""
+    ctx = SKILL_REPO.get()
+    if not ctx:
+        return None
+    owner, repo, read = ctx
+    gh = _github_script(url)
+    if gh is None:
+        return None
+    u_owner, u_repo, cands = gh
+    if u_owner.lower() != owner.lower():
+        return None
+    if u_repo.lower() != repo.lower():
+        return SAME_OWNER
+    return SELF if any(c in read for c in cands) else None
 
 
 # RFC 2606 / RFC 6761 names that never reach a third party: the reserved TLDs never
@@ -887,7 +1032,8 @@ def reserved_hosts_only(line: str, pattern: re.Pattern[str], file_path: str) -> 
 
 def why(cls: str | None) -> str:
     """The remediation text for a lowered class ("" for everything else)."""
-    return {OFFICIAL: WHY_OFFICIAL, PINNED: WHY_PINNED, NO_URL: WHY_NO_URL}.get(cls or "", "")
+    return {OFFICIAL: WHY_OFFICIAL, PINNED: WHY_PINNED, NO_URL: WHY_NO_URL, SELF: WHY_SELF,
+            SAME_OWNER: WHY_SAME_OWNER}.get(cls or "", "")
 
 
 def classify_line(line: str, pattern: re.Pattern[str], file_path: str,

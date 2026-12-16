@@ -14,6 +14,10 @@ name: Static corpus
 # regression can show in one and not the other (vercel and pm2 did, 2026-10-15).
 # A third job runs the adversarial recall sets (tests/adversarial): hand-built packages
 # whose payload is reachable, pinned per case, so a relaxing rule cannot open a hole.
+# A fourth job runs the skill corpus (tests/corpus/skills): Agent Skill repos pinned to
+# a commit, graded through the production skill path, plus known-bad skill fixtures
+# that must read "do not connect". Files are downloaded as bytes at the pinned commit
+# (checked against their git blob ids) and NEVER run.
 
 on:
   # Every PR that touches the scanner, including PRs stacked on another PR's branch.
@@ -24,6 +28,7 @@ on:
       - "tests/corpus/static/**"
       - "tests/fixtures/static/**"
       - "tests/adversarial/**"
+      - "tests/corpus/skills/**"
       - ".github/workflows/static-corpus.yml"
   schedule:
     - cron: "17 6 * * *"   # nightly
@@ -132,6 +137,55 @@ jobs:
         with:
           name: install-check-corpus-report
           path: ${{ runner.temp }}/install-check-corpus-report.md
+          if-no-files-found: ignore
+
+  skill-corpus:
+    name: Skill corpus (agent skills, pinned repos + known-bad fixtures)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DEBUG: "true"
+      # One tree listing per repo (cached after the first run).
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -e ".[prod,dev]"
+
+      - name: Restore download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/agentavow-skill-corpus
+          key: skill-corpus-${{ hashFiles('tests/corpus/skills/manifest.json') }}
+          restore-keys: |
+            skill-corpus-
+
+      - name: Run the skill corpus gate
+        run: >-
+          python -I scripts/corpus/run_skill_corpus.py
+          --workers 4
+          --fail-on-diff
+          --report "$RUNNER_TEMP/skill-corpus-report.md"
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/skill-corpus-report.md" ]; then
+            head -c 900000 "$RUNNER_TEMP/skill-corpus-report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: skill-corpus-report
+          path: ${{ runner.temp }}/skill-corpus-report.md
           if-no-files-found: ignore
 
   adversarial:

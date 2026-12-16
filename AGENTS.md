@@ -77,7 +77,9 @@ pytest tests/ -v              # env: DATABASE_URL, REDIS_URL, DEBUG=true
 - New migration: `alembic revision --autogenerate -m "..."` (`make migration`).
 - Changes under `src/scanner/**`, `scripts/corpus/**` and the corpus fixtures also
   trigger `static-corpus.yml`. `make corpus` runs it locally (it downloads archives
-  and never executes them).
+  and never executes them). `make skill-corpus` runs its Agent Skill job
+  (`tests/corpus/skills/`: pinned skill repos plus known-bad fixtures; set
+  `GITHUB_TOKEN` for the tree listings).
 
 ## Frontend (as ci.yml does)
 

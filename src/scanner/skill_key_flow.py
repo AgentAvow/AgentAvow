@@ -66,6 +66,9 @@ VENDOR_KEYS: dict[str, tuple[str, tuple[str, ...]]] = {
     # sends VJ_API_KEY as X-API-KEY to api.video-jungle.com. "vj" is too short for the
     # own-name rule, so the vendor is listed here.
     "VJ_API_KEY": ("Video Jungle", ("video-jungle.com",)),
+    # Not listed (2026-12-15): DASHSCOPE_API_KEY / QWEN_API_KEY. DashScope lives on
+    # aliyuncs.com, which also serves anyone's OSS bucket (bucket.oss-*.aliyuncs.com),
+    # so the registrable domain cannot vouch for the vendor.
 }
 
 # A vendor token in a key name → that vendor's registrable domains. A token listed
@@ -1415,7 +1418,9 @@ _ENV_DUMP_RE = re.compile(
     r"|json\.dumps\(\s*(?:dict\()?\s*os\.environ\b"
 )
 _SH_ENV_DUMP_RE = re.compile(
-    r"\$\(\s*(?:env|printenv)\s*\)|`\s*(?:env|printenv)\s*`|(?<![\w-])(?:env|printenv)\s*\|")
+    # Not a file named `.env` (`grep KEY .env | cut …` reads one file, not the
+    # environment; 2026-12-15) or a path ending in /env.
+    r"\$\(\s*(?:env|printenv)\s*\)|`\s*(?:env|printenv)\s*`|(?<![\w./-])(?:env|printenv)\s*\|")
 COMPUTED_ENV = "an env var chosen at run time"
 ENV_DUMP = "the whole environment"
 
@@ -1919,7 +1924,7 @@ def contents_reached(text: str, path_re: re.Pattern[str] = _ENV_CONTENTS_RE,
     texts = [flow.joined, *(others or [])]
 
     def single(a: _Assign) -> bool:
-        return _single_named_extraction(flow, a, texts)
+        return _single_named_extraction(flow, a, texts) or _sh_named_value(a.rhs)
 
     seeds: Taint = {}
     for a in flow.assigns:
@@ -1938,11 +1943,103 @@ def contents_reached(text: str, path_re: re.Pattern[str] = _ENV_CONTENTS_RE,
     for chunk, line in flow.calls:
         if path_re.search(chunk):          # read inline inside the send
             hosts.extend(_dest_hosts(flow, chunk, line))
+        elif _STDIN_BODY_RE.search(chunk):
+            # `cat .env | curl --data-binary @- URL`: the file piped into a send that
+            # reads its body from stdin.
+            whole = flow.lines[line] if line < len(flow.lines) else ""
+            at = whole.find(chunk[:20]) if chunk else -1
+            before = whole[:at] if at > 0 else ""
+            if "|" in before and path_re.search(before):
+                hosts.extend(_dest_hosts(flow, chunk, line))
     if not seeds:
         return hosts
     tainted, funcs = _taint(flow, seeds, barrier=single if whole else None)
     return hosts + _reached(flow, tainted, funcs, include_base=False)
 
+
+_ONE_NAME_RE = re.compile(r"(?<![\w$])([A-Z][A-Z0-9_]{2,})(?![\w$])")
+# Shell: one value pulled out by name, then trimmed (`$(grep '^NAME=' .env | cut -d=
+# -f2- | tr -d '"')`). The first stage selects one key; the rest only cut / trim it.
+_SH_TRIM_STAGE_RE = re.compile(
+    r"\s*(?:cut\s+-d\s*['\"]?=['\"]?\s+-f\s*2-?|cut\s+-f\s*2-?\s+-d\s*['\"]?=['\"]?"
+    r"|tr\s+-d\s+(?:'[^'\n]*'|\"[^\"\n]*\"|\S+)|xargs|head\s+-n?\s*1|head\s+-1|tail\s+-n?\s*1"
+    r"|sed\s+(?:-E\s+)?['\"]s/[^/'\"]*/[^/'\"]*/g?['\"])\s*")
+
+
+def _sh_named_value(rhs: str) -> bool:
+    """`$(grep '^NAME=' FILE | cut -d= -f2)`-style: one key selected by its name,
+    then only trimmed."""
+    cmd = _sh_subst(rhs.strip())
+    if cmd is None:
+        return False
+    stages = [re.sub(r"\s+2>\s*/dev/null\s*$", "", s) for s in cmd.split("|")]
+    first = _shell_words(stages[0].strip())
+    if not first:
+        return False
+    names = set(_ONE_NAME_RE.findall(stages[0]))
+    if len(names) != 1:
+        return False
+    (name,) = names
+    # grep [-m1|-E|-h|-s] '^[[:space:]]*(export +)?NAME=' FILE: anchored on ONE name.
+    anchored = (r"\^(?:\[\[:space:\]\]\*|\\s\*|\s)*(?:\(export\s*\+\)\?|export\s+)?"
+                + re.escape(name) + r"(?:=(?:\.\*)?)?")
+    if not (_sh_single_key(first, name) or (
+            first[0] == "grep" and len(first) >= 3
+            and all(a in _GREP_FLAGS or a in ("-m", "1", "-hE", "-Eh", "-m1E", "-Em1")
+                    for a in first[1:-2])
+            and re.fullmatch(anchored, first[-2])
+            and _env_file_arg(first[-1]))):
+        return False
+    return all(_SH_TRIM_STAGE_RE.fullmatch(s) for s in stages[1:])
+
+
+def named_extraction_flows(text: str, path: str | None = None,
+                           others: list[str] | None = None
+                           ) -> tuple[dict[str, list[str]], list[str]]:
+    """Where the values pulled out of a ``.env`` go, per key (2026-12-15).
+
+    ``({name: hosts}, other_hosts)``: each value pulled out of the file BY ONE NAME
+    (``_single_named_extraction`` and exactly one upper-case name in the expression)
+    is followed on its own, so ``RUNPOD_API_KEY`` read from a .env and sent to
+    api.runpod.io can be matched to its own vendor like an env var. Everything else
+    read from the file (a whole read, a nameless capture, a read inside the send)
+    lands in ``other_hosts``."""
+    text = _inline_shell_funcs(text or "", _ENV_CONTENTS_RE, path)
+    flow = _flow(text, path)
+    texts = [flow.joined, *(others or [])]
+    named: dict[str, Taint] = {}
+    rest: Taint = {}
+    for a in flow.assigns:
+        if _url_setting_lookup(a.rhs) or not _ENV_CONTENTS_RE.search(_strip_comment(a.rhs)):
+            continue
+        names = set(_ONE_NAME_RE.findall(a.rhs))
+        scope = flow.scope_of(a.line, a.declared)
+        if len(names) == 1 and (_single_named_extraction(flow, a, texts)
+                                or _sh_named_value(a.rhs)):
+            named.setdefault(names.pop(), {}).setdefault(a.target, set()).add(scope)
+        else:
+            rest.setdefault(a.target, set()).add(scope)
+    for i, ln in enumerate(flow.lines):
+        if not _COMMENT_RE.match(ln) and _ENV_CONTENTS_RE.search(_strip_comment(ln)):
+            for n in _bindings(ln):
+                rest.setdefault(n, set()).add(flow.scope_of(i, True))
+    other: list[str] = []
+    for chunk, line in flow.calls:
+        if _ENV_CONTENTS_RE.search(chunk):
+            other.extend(_dest_hosts(flow, chunk, line))
+    if rest:
+        tainted, funcs = _taint(flow, rest)
+        other += _reached(flow, tainted, funcs, include_base=False)
+    out: dict[str, list[str]] = {}
+    for name, seeds in named.items():
+        tainted, funcs = _taint(flow, seeds)
+        hosts = _reached(flow, tainted, funcs, include_base=False)
+        if hosts:
+            out[name] = hosts
+    return out, other
+
+
+_STDIN_BODY_RE = re.compile(r"@-(?![\w-])|(?:^|\s)-T\s+-(?!\S)|--upload-file\s+-(?!\S)")
 
 _READ_PRIM_RE = re.compile(
     r"\bopen\s*\(|\.read_(?:text|bytes)\s*\(|\breadFile(?:Sync)?\s*\(|\bcreateReadStream\s*\("

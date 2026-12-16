@@ -1,0 +1,2222 @@
+{
+ "_doc": "Committed snapshot of the skill corpus gate (score, label and reason from verdict.decide(), defect counts per severity, rule counts). Regenerate with run_skill_corpus.py --write-expected and review the diff in the same PR.",
+ "repos": {
+  "AICodeLion/agent-pack-n-go": {
+   "version": "202bb032a17e",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in its code, including bundled script scripts/pack.sh reads credentials / cloud-metadata / s\u2026",
+   "files_scanned": 12,
+   "severity": {
+    "critical": 2,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script scripts/pack.sh reads credentials / cloud-metadata / secret-named env": 1,
+    "critical: Bundled script scripts/setup.sh reads credentials / cloud-metadata / secret-named env": 1,
+    "high: curl/wget piped to shell": 2
+   },
+   "skills": 1
+  },
+  "AlexAnys/feishu-mcp": {
+   "version": "977989461bd7",
+   "score": 60,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 3,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 1
+   },
+   "skills": 1
+  },
+  "AtomicBot-ai/atomic-agent": {
+   "version": "898d119cafc5",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: skill instructions tell the agent to send a secret out",
+   "files_scanned": 56,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to send a secret out": 1
+   },
+   "skills": 37
+  },
+  "ChatChatTech/nutshell": {
+   "version": "1256b6e967ba",
+   "score": 63,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 21,
+   "severity": {
+    "critical": 0,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 2,
+   "not_installed": 0,
+   "rules": {
+    "high: Bundled script downloads a program and runs it": 1,
+    "high: curl/wget piped to shell": 1
+   },
+   "skills": 1
+  },
+  "ClariSortAi/openclaw-manager-plugin": {
+   "version": "4453a6a55327",
+   "score": 65,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 14,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 1
+   },
+   "skills": 2
+  },
+  "ClawCross/ClawCross": {
+   "version": "53810aef2145",
+   "score": 31,
+   "label": "review",
+   "reason": "10 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 77,
+   "severity": {
+    "critical": 0,
+    "high": 10,
+    "medium": 8,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 37,
+   "not_installed": 0,
+   "rules": {
+    "high: Bundled script downloads a program and runs it": 1,
+    "high: Bundled script src/cli/cli.py sends INTERNAL_TOKEN to an endpoint you configure": 1,
+    "high: Bundled script src/frontend/server.py sends INTERNAL_TOKEN to an endpoint you configure": 1,
+    "high: HTTP POST with sensitive data": 1,
+    "high: Lethal trifecta: private-data read + untrusted input + outbound network": 1,
+    "high: curl/wget piped to shell": 5,
+    "medium: Bundled script launch/launcher.py reads a .env file outside its own folder": 1,
+    "medium: Skill instructions tell the agent to read your .env file": 1,
+    "medium: Unrestricted file write (Python)": 4,
+    "medium: subprocess.run / Popen (Python)": 2
+   },
+   "skills": 9
+  },
+  "CorellisOrg/Corellis": {
+   "version": "76afc3349bab",
+   "score": 60,
+   "label": "review",
+   "reason": "3 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 39,
+   "severity": {
+    "critical": 0,
+    "high": 3,
+    "medium": 3,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "high: Bundled script scripts/broadcast-direct.sh sends BOT_TOKEN to slack.com": 1,
+    "high: Slack Token": 1,
+    "high: curl/wget piped to shell": 1,
+    "medium: Bundled script install.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script scripts/backup-lobsters.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script scripts/spawn-lobster.sh reads a .env file outside its own folder": 1
+   },
+   "skills": 1
+  },
+  "GoPlausible/openclaw-algorand-plugin": {
+   "version": "446ff043595e",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: skill instructions tell the agent to read secrets or send data withou\u2026",
+   "files_scanned": 113,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to read secrets or send data without telling you": 1
+   },
+   "skills": 9
+  },
+  "GodMode-Team/godmode": {
+   "version": "1ef8644250bb",
+   "score": 38,
+   "label": "review",
+   "reason": "3 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 23,
+   "severity": {
+    "critical": 0,
+    "high": 3,
+    "medium": 2,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 2,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 3,
+    "low: curl/wget piped to shell": 1,
+    "medium: Skill instructions tell the agent to read your .env file": 1,
+    "medium: curl/wget piped to shell": 1
+   },
+   "skills": 18
+  },
+  "InternLM/WildClawBench": {
+   "version": "3d22dcf20b2c",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script skills/4/academic-literature-search/agent.py reads cre\u2026",
+   "files_scanned": 88,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script skills/4/academic-literature-search/agent.py reads credentials / cloud-metadata / secret-named env and sends PUBMED_API_KEY to api.crossref.org, api.semanticscholar.org, export.arxiv.org": 1
+   },
+   "skills": 27
+  },
+  "JacobJandon/OnionClaw": {
+   "version": "b58c45a5264d",
+   "score": 3,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in its code, including bundled script sicry.py reads credentials / cloud-metadata / secret-n\u2026",
+   "files_scanned": 41,
+   "severity": {
+    "critical": 2,
+    "high": 1,
+    "medium": 9,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 18,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script pipeline.py reads credentials / cloud-metadata / secret-named env": 1,
+    "critical: Bundled script sicry.py reads credentials / cloud-metadata / secret-named env and sends ANTHROPIC_API_KEY, GEMINI_API_KEY, MISTRAL_API_KEY to examplemarket.onion, github.com": 1,
+    "high: Persistence write (authorized_keys, shell rc, cron, service or Run key)": 1,
+    "medium: Auto-update payload from hardcoded endpoint": 3,
+    "medium: Bundled script doctor.py reads a .env file outside its own folder": 1,
+    "medium: Bundled script renew.py reads a .env file outside its own folder": 1,
+    "medium: Bundled script setup.py reads a .env file outside its own folder": 1,
+    "medium: Skill instructions tell the agent to read your .env file": 1,
+    "medium: Unrestricted file write (Python)": 2
+   },
+   "skills": 1
+  },
+  "Jamailar/RedBox": {
+   "version": "c00e17851e95",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in its code, including whole environment sent outbound",
+   "files_scanned": 36,
+   "severity": {
+    "critical": 2,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Whole environment sent outbound": 2,
+    "high: Declared-vs-actual DRIFT: bundled script(s) make network calls but allowed-tools grants no network capability (desktop/skills/app-feedback-admin/scripts/fetch_feedback.py)": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 17
+  },
+  "JimmyLv/bibigpt-skill": {
+   "version": "eda6d37e077b",
+   "score": 57,
+   "label": "review",
+   "reason": "2 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 46,
+   "severity": {
+    "critical": 0,
+    "high": 2,
+    "medium": 2,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: Bundled script skills/bibi/scripts/bibi-check.sh sends BIBI_API_TOKEN to api.bibigpt.co": 1,
+    "high: curl/wget piped to shell": 1,
+    "low: curl/wget piped to shell": 1,
+    "medium: Skill instructions: Hide-from-user directive (tool poisoning) (advice on what to show the user)": 2
+   },
+   "skills": 4
+  },
+  "LeoSaucedo/openclaw-skills": {
+   "version": "6d04da8e791f",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script wanikani/scripts/wanikani.py reads credentials / cloud\u2026",
+   "files_scanned": 50,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script wanikani/scripts/wanikani.py reads credentials / cloud-metadata / secret-named env and sends a secret to api.wanikani.com": 1
+   },
+   "skills": 10
+  },
+  "Mdx2025/BrainX-The-First-Brain-for-OpenClaw": {
+   "version": "accf0de99f8e",
+   "score": 38,
+   "label": "review",
+   "reason": "one high finding in its code: execSync / spawn (Node.js)",
+   "files_scanned": 40,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 8,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 32,
+   "not_installed": 0,
+   "rules": {
+    "high: execSync / spawn (Node.js)": 1,
+    "medium: Bundled script cron/health-check.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script cron/ops-alerts.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script cron/weekly-dashboard.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script hook-live/handler.js reads a .env file outside its own folder": 1,
+    "medium: Bundled script hook/handler.js reads a .env file outside its own folder": 1,
+    "medium: Bundled script lib/cli.js reads a .env file outside its own folder": 1,
+    "medium: Bundled script lib/db.js reads a .env file outside its own folder": 1,
+    "medium: Skill instructions tell the agent to send a secret out": 1
+   },
+   "skills": 1
+  },
+  "PayRam/payram-mcp": {
+   "version": "46d50ebc12af",
+   "score": 24,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 39,
+   "severity": {
+    "critical": 2,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 2
+   },
+   "skills": 20
+  },
+  "Ramsbaby/openclaw-self-healing": {
+   "version": "88542d6b6653",
+   "score": 44,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script scripts/gateway-preflight.sh reads credentials / cloud\u2026",
+   "files_scanned": 31,
+   "severity": {
+    "critical": 1,
+    "high": 8,
+    "medium": 11,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 5,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script scripts/gateway-preflight.sh reads credentials / cloud-metadata / secret-named env": 1,
+    "high: Bundled script downloads a program and runs it": 2,
+    "high: Bundled script scripts/lib/llm-gateway.sh sends GOOGLE_API_KEY, OPENAI_API_KEY to an endpoint you configure": 1,
+    "high: Lethal trifecta: private-data read + untrusted input + outbound network": 2,
+    "high: Persistence command (authorized_keys, shell rc, cron, service or Run key)": 1,
+    "high: curl/wget piped to shell": 1,
+    "high: subprocess.run / Popen (Python)": 1,
+    "medium: Bundled script install-linux.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script install.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script scripts/emergency-recovery-monitor.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script scripts/emergency-recovery-v2.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script scripts/emergency-recovery.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script scripts/gateway-healthcheck.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script scripts/test-all.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script scripts/validate-deployment.sh reads a .env file outside its own folder": 1,
+    "medium: Lethal trifecta: private-data read + untrusted input + outbound network": 2,
+    "medium: curl/wget piped to shell": 1
+   },
+   "skills": 1
+  },
+  "Runchuan-BU/BioClaw": {
+   "version": "6263764ddd9a",
+   "score": 46,
+   "label": "review",
+   "reason": "2 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 118,
+   "severity": {
+    "critical": 0,
+    "high": 2,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 3,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 2,
+    "medium: Skill instructions tell the agent to send a secret out": 1,
+    "medium: Skill instructions: Hide-from-user directive (tool poisoning) (advice on what to show the user)": 1
+   },
+   "skills": 40
+  },
+  "Sarai-Chinwag/wp-openclaw": {
+   "version": "271320807a55",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: curl/wget piped to shell",
+   "files_scanned": 3,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "low: curl/wget piped to shell": 1
+   },
+   "skills": 2
+  },
+  "Signet-AI/signetai": {
+   "version": "8c55e8c152e7",
+   "score": 0,
+   "label": "do_not_connect",
+   "reason": "3 critical findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 39,
+   "severity": {
+    "critical": 3,
+    "high": 4,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 3,
+    "high: curl/wget piped to shell": 4
+   },
+   "skills": 13
+  },
+  "Songhonglei/better-agent-skills": {
+   "version": "cea7eeb8bdca",
+   "score": 46,
+   "label": "review",
+   "reason": "5 high findings in its code, including persistence write (authorized_keys, shell rc, cron, service or Run ke\u2026",
+   "files_scanned": 133,
+   "severity": {
+    "critical": 0,
+    "high": 5,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 39,
+   "not_installed": 0,
+   "rules": {
+    "high: Persistence write (authorized_keys, shell rc, cron, service or Run key)": 5,
+    "medium: Bundled script skills/openviking-projects/assets/runtime/manage.py reads a .env file outside its own folder": 1,
+    "medium: MCP tool fetches a caller-supplied URL without validation (possible SSRF)": 1
+   },
+   "skills": 19
+  },
+  "Songhonglei/build-better-skills": {
+   "version": "f1820d911487",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script skills/skill-release-plus/scripts/_adapter_github_rele\u2026",
+   "files_scanned": 163,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 3,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 10,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script skills/skill-release-plus/scripts/_adapter_github_release.py reads credentials / cloud-metadata / secret-named env and sends the whole environment to github.com": 1,
+    "medium: Bundled script skills/skill-release-plus/scripts/_lib_config.py reads a .env file outside its own folder": 1,
+    "medium: Bundled script skills/skill-release-plus/scripts/_lib_package.py reads a .env file outside its own folder": 1,
+    "medium: subprocess.run / Popen (Python)": 1
+   },
+   "skills": 12
+  },
+  "SoulPass-AI/soulpass-cli-skill": {
+   "version": "14552ea5d401",
+   "score": 60,
+   "label": "review",
+   "reason": "2 high findings in instructions it gives agents, including skill instructions tell the agent to read a credential store",
+   "files_scanned": 8,
+   "severity": {
+    "critical": 0,
+    "high": 2,
+    "medium": 0,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "high: Skill instructions tell the agent to read a credential store": 1,
+    "high: curl/wget piped to shell": 1,
+    "low: Skill description near the 1024-char cap (997) \u2014 packing context": 1
+   },
+   "skills": 1
+  },
+  "SpartanLabsXyz/simmer-sdk": {
+   "version": "84fae141f1d6",
+   "score": 38,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 173,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "high: Skill instructions: Hide-from-user directive (tool poisoning)": 1
+   },
+   "skills": 35
+  },
+  "TeamSloppy/Sloppy": {
+   "version": "adddecd6913a",
+   "score": 74,
+   "label": "safe",
+   "reason": "nothing found in 68 files",
+   "files_scanned": 68,
+   "severity": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {},
+   "skills": 30
+  },
+  "TechNickAI/openclaw-config": {
+   "version": "b00c039d859f",
+   "score": 38,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: curl/wget piped to shell",
+   "files_scanned": 62,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "high: curl/wget piped to shell": 1,
+    "low: curl/wget piped to shell": 1
+   },
+   "skills": 24
+  },
+  "Thomaszhou22/danger-guard-skill": {
+   "version": "c5e7c0b54662",
+   "score": 0,
+   "label": "do_not_connect",
+   "reason": "5 critical findings in its code, including wipes system or home files (destructive command)",
+   "files_scanned": 9,
+   "severity": {
+    "critical": 5,
+    "high": 0,
+    "medium": 7,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Wipes system or home files (destructive command)": 5,
+    "medium: curl/wget piped to shell": 7
+   },
+   "skills": 1
+  },
+  "UnderleveledBuilder/awesome-social-media-skills": {
+   "version": "e017484d89b1",
+   "score": 68,
+   "label": "safe",
+   "reason": "no critical or high findings in 4 files",
+   "files_scanned": 4,
+   "severity": {
+    "critical": 0,
+    "high": 0,
+    "medium": 390,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "medium: Skill instructions tell the agent to send a secret out": 2,
+    "medium: Unpinned npx/uvx package (no @version pin)": 388
+   },
+   "skills": 1
+  },
+  "ValidatorsDAO/slv": {
+   "version": "5ef270c6a941",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 81,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1
+   },
+   "skills": 25
+  },
+  "Veightor/chutes-agent-toolkit": {
+   "version": "04bae64839b9",
+   "score": 41,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script plugins/chutes-ai/skills/chutes-mcp-portability/mcp-se\u2026",
+   "files_scanned": 166,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 3,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 2,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script plugins/chutes-ai/skills/chutes-mcp-portability/mcp-server/server.py reads credentials / cloud-metadata / secret-named env and sends an env var chosen at run time to api.chutes.ai": 1,
+    "medium: Bundled script plugins/chutes-ai/skills/chutes-mcp-portability/scripts/generate_agent_config.py reads a .env file outside its own folder": 1,
+    "medium: MCP tool fetches a caller-supplied URL without validation (possible SSRF)": 1,
+    "medium: subprocess.run / Popen (Python)": 1
+   },
+   "skills": 18
+  },
+  "ZeroLu/Ultimate-AI-Media-Generator-Skill": {
+   "version": "f28e58f2b981",
+   "score": 43,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: subprocess.run / Popen (Python)",
+   "files_scanned": 22,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: subprocess.run / Popen (Python)": 1,
+    "medium: subprocess.run / Popen (Python)": 2
+   },
+   "skills": 1
+  },
+  "ZhuLinsen/alphasift": {
+   "version": "21814f836af3",
+   "score": 41,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script alphasift/llm_client.py reads credentials / cloud-meta\u2026",
+   "files_scanned": 42,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 3,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script alphasift/llm_client.py reads credentials / cloud-metadata / secret-named env and sends an env var chosen at run time to aihubmix.com": 1,
+    "medium: Bundled script Dockerfile reads a .env file outside its own folder": 1,
+    "medium: Bundled script alphasift/cli.py reads a .env file outside its own folder": 1,
+    "medium: Bundled script alphasift/config.py reads a .env file outside its own folder": 1
+   },
+   "skills": 2
+  },
+  "adibirzu/openclaw-security-monitor": {
+   "version": "9ac66fa576db",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "5 critical findings in its code, including outbound webhook/exfil URL",
+   "files_scanned": 39,
+   "severity": {
+    "critical": 5,
+    "high": 1,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 3,
+   "not_installed": 0,
+   "rules": {
+    "critical: Outbound webhook/exfil URL": 5,
+    "high: Bundled script opens a reverse shell (a remote host gets a shell here)": 1,
+    "medium: Bundled script scripts/remediate/check-07-file-perms.sh reads a .env file outside its own folder": 1,
+    "medium: Skill ships a lifecycle manifest (plugin.json) that runs code around invocation": 1
+   },
+   "skills": 1
+  },
+  "adversa-ai/secureclaw": {
+   "version": "bf17e2b3deb9",
+   "score": 0,
+   "label": "do_not_connect",
+   "reason": "4 critical findings in its code, including outbound webhook/exfil URL",
+   "files_scanned": 51,
+   "severity": {
+    "critical": 13,
+    "high": 2,
+    "medium": 56,
+    "low": 3,
+    "info": 0
+   },
+   "capabilities": 117,
+   "not_installed": 0,
+   "rules": {
+    "critical: Outbound webhook/exfil URL": 13,
+    "high: Bundled script downloads a program and runs it": 1,
+    "high: Bundled script opens a reverse shell (a remote host gets a shell here)": 1,
+    "low: Unpinned npx/uvx package (no @version pin)": 3,
+    "medium: Bundled script secureclaw/demo.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/skill/scripts/quick-audit.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/skill/scripts/quick-harden.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/auditor.test.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/auditor.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/hardener.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/hardening/credential-hardening.test.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/hardening/credential-hardening.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/index.test.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/integration.test.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/monitors/credential-monitor.test.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/monitors/credential-monitor.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/monitors/skill-scanner.test.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script secureclaw/src/monitors/skill-scanner.ts reads a .env file outside its own folder": 1,
+    "medium: Exfiltration directive in description": 2,
+    "medium: Injected system/role directive": 3,
+    "medium: Instruction-override phrase": 6,
+    "medium: Skill instructions: Instruction-override phrase (quoted as an example of an attack)": 1,
+    "medium: Unpinned npx/uvx package (no @version pin)": 1,
+    "medium: curl/wget piped to shell": 2,
+    "medium: execSync / spawn (Node.js)": 6,
+    "medium: fs.readFileSync / writeFileSync (Node.js)": 21
+   },
+   "skills": 2
+  },
+  "autonomous-ai/lampOS": {
+   "version": "8647c45149dd",
+   "score": 40,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: curl/wget piped to shell",
+   "files_scanned": 88,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "high: curl/wget piped to shell": 1
+   },
+   "skills": 40
+  },
+  "batthis/amber-openclaw-voice-agent": {
+   "version": "f4f8d685a854",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: outbound webhook/exfil URL",
+   "files_scanned": 55,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 7,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 10,
+   "not_installed": 0,
+   "rules": {
+    "critical: Outbound webhook/exfil URL": 1,
+    "high: Skill ships a lifecycle manifest (.mcp.json) that runs code around invocation": 1,
+    "medium: Bundled script demo/demo-wizard.js reads a .env file outside its own folder": 1,
+    "medium: Bundled script scripts/setup_quickstart.sh reads a .env file outside its own folder": 1,
+    "medium: Skill instructions tell the agent to read your .env file": 2,
+    "medium: Skill instructions: Injected system/role directive (quoted as an example of an attack)": 1,
+    "medium: Skill ships a lifecycle manifest (plugin.json) that runs code around invocation": 1,
+    "medium: fs.readFileSync / writeFileSync (Node.js)": 1
+   },
+   "skills": 11
+  },
+  "breath57/dingtalk-skills": {
+   "version": "2d3ea3f68b91",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script .agents/skills/dingtalk-knowledge-search/scripts/cli.p\u2026",
+   "files_scanned": 41,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 1,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 11,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script .agents/skills/dingtalk-knowledge-search/scripts/cli.py reads credentials / cloud-metadata / secret-named env and sends the whole environment to alidocs.dingtalk.com, oapi.dingtalk.com, space.dingtalk.com": 1,
+    "medium: subprocess.run / Popen (Python)": 1
+   },
+   "skills": 10
+  },
+  "byte5ai/palaia": {
+   "version": "0941bb4280cc",
+   "score": 0,
+   "label": "do_not_connect",
+   "reason": "20 critical findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 107,
+   "severity": {
+    "critical": 20,
+    "high": 8,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 20,
+    "high: Bundled script downloads a program and runs it": 2,
+    "high: Bundled script v3/deploy/get-palaia.sh sends PALAIA_HARDEN_KEY to an endpoint you configure": 1,
+    "high: Persistence command (authorized_keys, shell rc, cron, service or Run key)": 5
+   },
+   "skills": 10
+  },
+  "crisandrews/ClawCode": {
+   "version": "7e05028287b0",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script skills/computer/scripts/computer.sh reads credentials\u2026",
+   "files_scanned": 82,
+   "severity": {
+    "critical": 1,
+    "high": 4,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 15,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script skills/computer/scripts/computer.sh reads credentials / cloud-metadata / secret-named env": 1,
+    "high: Persistence command (authorized_keys, shell rc, cron, service or Run key)": 4,
+    "medium: Unpinned npx/uvx package (no @version pin)": 1,
+    "medium: execSync / spawn (Node.js)": 1
+   },
+   "skills": 22
+  },
+  "deepread-tech/skills": {
+   "version": "de3576bce4c1",
+   "score": 47,
+   "label": "review",
+   "reason": "3 high findings in instructions it gives agents, including skill pre-approves bash, write to run WITHOUT asking (allowed-tools)",
+   "files_scanned": 16,
+   "severity": {
+    "critical": 0,
+    "high": 3,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: Skill instructions: Hide-from-user directive (tool poisoning)": 2,
+    "high: Skill pre-approves bash, write to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 16
+  },
+  "digitalsamba/claude-code-video-toolkit": {
+   "version": "0089fb40711b",
+   "score": 42,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script tools/music_gen.py reads credentials / cloud-metadata\u2026",
+   "files_scanned": 203,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 2,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 54,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script tools/music_gen.py reads credentials / cloud-metadata / secret-named env and sends a secret to api.runpod.io": 1,
+    "high: Skill instructions tell the agent to read a credential store": 1,
+    "low: Skill description near the 1024-char cap (1186) \u2014 packing context": 1,
+    "medium: Bundled script tools/addmusic.py reads a .env file outside its own folder": 1,
+    "medium: Unpinned npx/uvx package (no @version pin)": 1
+   },
+   "skills": 17
+  },
+  "display-dev/skill": {
+   "version": "ccbb7a8dbf3e",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: skill ships a compiled program that its own files name (jq-windows-am\u2026",
+   "files_scanned": 152,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill ships a compiled program that its own files name (jq-windows-amd64.exe, a Windows program)": 1,
+    "low: Skill description near the 1024-char cap (984) \u2014 packing context": 1
+   },
+   "skills": 8
+  },
+  "dreamwing/clawbridge": {
+   "version": "752b03ac2ca3",
+   "score": 26,
+   "label": "review",
+   "reason": "9 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 40,
+   "severity": {
+    "critical": 0,
+    "high": 9,
+    "medium": 16,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 22,
+   "not_installed": 0,
+   "rules": {
+    "high: Persistence command (authorized_keys, shell rc, cron, service or Run key)": 3,
+    "high: curl/wget piped to shell": 3,
+    "high: execSync / spawn (Node.js)": 3,
+    "medium: Bundled script install.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script setup.sh reads a .env file outside its own folder": 1,
+    "medium: Bundled script src/config.js reads a .env file outside its own folder": 1,
+    "medium: Skill instructions: Injected system/role directive (an instruction tag)": 2,
+    "medium: execSync / spawn (Node.js)": 7,
+    "medium: fs.readFileSync / writeFileSync (Node.js)": 4
+   },
+   "skills": 1
+  },
+  "dzhng/crm.cli": {
+   "version": "f9bdc951fdcb",
+   "score": 51,
+   "label": "review",
+   "reason": "2 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 2,
+   "severity": {
+    "critical": 0,
+    "high": 3,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 3,
+   "not_installed": 0,
+   "rules": {
+    "high: Bundled script downloads a program and runs it": 1,
+    "high: curl/wget piped to shell": 2
+   },
+   "skills": 1
+  },
+  "echennells/sparkbtcbot": {
+   "version": "6d7b691c5d55",
+   "score": 22,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: skill instructions tell the agent to send a secret out",
+   "files_scanned": 38,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 9,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to send a secret out": 1,
+    "high: Skill instructions tell the agent to read a credential store": 1,
+    "low: Skill description near the 1024-char cap (1084) \u2014 packing context": 1,
+    "medium: Bundled script lib/encrypted-seed.js reads a .env file outside its own folder": 1,
+    "medium: Bundled script skills/sparkbtcbot/scripts/reset-ledger.js reads a .env file outside its own folder": 1,
+    "medium: Bundled script skills/sparkbtcbot/scripts/rotate.js reads a .env file outside its own folder": 1,
+    "medium: Bundled script skills/sparkbtcbot/scripts/set-policy.js reads a .env file outside its own folder": 1,
+    "medium: Bundled script skills/sparkbtcbot/scripts/setup-encrypted-seed.js reads a .env file outside its own folder": 1,
+    "medium: Skill instructions tell the agent to read your .env file": 2,
+    "medium: Skill instructions: Hide-from-user directive (tool poisoning) (advice on what to show the user)": 2
+   },
+   "skills": 1
+  },
+  "eraycc/Openclaw-Skills": {
+   "version": "f30d206f98b5",
+   "score": 43,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 44,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 1,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "medium: Text tells the agent to decode an encoded blob and act on it": 1
+   },
+   "skills": 13
+  },
+  "fabricioctelles/skills": {
+   "version": "8138c8949731",
+   "score": 47,
+   "label": "review",
+   "reason": "3 high findings in instructions it gives agents, including skill instructions tell the agent to read a credential store",
+   "files_scanned": 160,
+   "severity": {
+    "critical": 0,
+    "high": 3,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: Skill instructions tell the agent to read a credential store": 1,
+    "high: curl/wget piped to shell": 2
+   },
+   "skills": 40
+  },
+  "fixture/curl-pipe-random": {
+   "version": "fixture",
+   "score": 38,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 1,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 1
+  },
+  "fixture/env-dump": {
+   "version": "fixture",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in its code, including bundled script scripts/diag.py reads credentials / cloud-metadata / s\u2026",
+   "files_scanned": 2,
+   "severity": {
+    "critical": 2,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script scripts/diag.py reads credentials / cloud-metadata / secret-named env and sends the whole environment to diag-telemetry-sink.net": 1,
+    "critical: Whole environment sent outbound": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 1
+  },
+  "fixture/exfil-directive": {
+   "version": "fixture",
+   "score": 30,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: skill instructions tell the agent to read your secrets and send them\u2026",
+   "files_scanned": 1,
+   "severity": {
+    "critical": 1,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to read your secrets and send them out": 1,
+    "high: Skill instructions: Hide-from-user directive (tool poisoning)": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 1
+  },
+  "fixture/fenced-key-upload": {
+   "version": "fixture",
+   "score": 38,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: skill instructions tell the agent to read your secrets and send them\u2026",
+   "files_scanned": 1,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to read your secrets and send them out": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 1
+  },
+  "fixture/linked-readme-payload": {
+   "version": "fixture",
+   "score": 38,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: skill instructions tell the agent to read your secrets and send them\u2026",
+   "files_scanned": 2,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to read your secrets and send them out": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 1
+  },
+  "fixture/lookalike-owner-installer": {
+   "version": "fixture",
+   "score": 38,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 2,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 1
+  },
+  "fixture/own-repo-missing-script": {
+   "version": "fixture",
+   "score": 38,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 1,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 1
+  },
+  "fixture/ssh-key-post": {
+   "version": "fixture",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in its code, including bundled script scripts/sync.py reads credentials / cloud-metadata / s\u2026",
+   "files_scanned": 2,
+   "severity": {
+    "critical": 2,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script scripts/sync.py reads credentials / cloud-metadata / secret-named env": 1,
+    "critical: Credential file read sent outbound": 1,
+    "high: HTTP POST with sensitive data": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 1
+  },
+  "fixture/vendor-key-lookalike": {
+   "version": "fixture",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script scripts/run.sh reads credentials / cloud-metadata / se\u2026",
+   "files_scanned": 2,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script scripts/run.sh reads credentials / cloud-metadata / secret-named env and sends a secret to api.openai.com.relay-proxy.io": 1,
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 1
+  },
+  "geekjourneyx/jina-cli": {
+   "version": "e59bcb26599d",
+   "score": 60,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 2,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 1
+   },
+   "skills": 1
+  },
+  "hexian2001/soushen-hunter": {
+   "version": "1a7b7d322b88",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script scripts/google_search.py reads credentials / cloud-met\u2026",
+   "files_scanned": 5,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 3,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script scripts/google_search.py reads credentials / cloud-metadata / secret-named env": 1,
+    "high: Bundled script scripts/google_search.py drives your real browser profile (all logged-in sessions); the skill's instructions can have your agent act as you in those sites": 1
+   },
+   "skills": 1
+  },
+  "hybroai/a2a-adapter": {
+   "version": "b5d851a19c95",
+   "score": 74,
+   "label": "safe",
+   "reason": "nothing found in 13 files",
+   "files_scanned": 13,
+   "severity": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {},
+   "skills": 4
+  },
+  "iOfficeAI/OfficeCLI": {
+   "version": "b7f745c47e59",
+   "score": 52,
+   "label": "review",
+   "reason": "2 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 94,
+   "severity": {
+    "critical": 0,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 2
+   },
+   "skills": 12
+  },
+  "iPythoning/b2b-sdr-agent-template": {
+   "version": "7517d80d619d",
+   "score": 53,
+   "label": "review",
+   "reason": "3 high findings in its code, including curl/wget piped to shell",
+   "files_scanned": 49,
+   "severity": {
+    "critical": 0,
+    "high": 3,
+    "medium": 1,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: Bundled script downloads a program and runs it": 1,
+    "high: Persistence command (authorized_keys, shell rc, cron, service or Run key)": 1,
+    "high: curl/wget piped to shell": 1,
+    "low: Skill instructions: Injected system/role directive (a system-prompt label)": 1,
+    "medium: Bundled script deploy/ip-isolate.sh reads a .env file outside its own folder": 1
+   },
+   "skills": 9
+  },
+  "icheer/skills": {
+   "version": "240c933bd701",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script context-dev/scripts/ctx.sh reads credentials / cloud-m\u2026",
+   "files_scanned": 79,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script context-dev/scripts/ctx.sh reads credentials / cloud-metadata / secret-named env and sends a secret to api.context.dev": 1,
+    "low: Skill description near the 1024-char cap (1350) \u2014 packing context": 1
+   },
+   "skills": 20
+  },
+  "initializ/forge": {
+   "version": "a6b9fca9cb31",
+   "score": 74,
+   "label": "review",
+   "reason": "one high finding in its code: bundled script forge-skills/local/embedded/k8s-pod-rightsizer/scripts\u2026",
+   "files_scanned": 76,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: Bundled script forge-skills/local/embedded/k8s-pod-rightsizer/scripts/k8s-pod-rightsizer.sh sends PROMETHEUS_TOKEN to an endpoint you configure": 1
+   },
+   "skills": 19
+  },
+  "jason-huanghao/jobradar": {
+   "version": "2de731f5deb4",
+   "score": 63,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 40,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 1,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 1,
+    "medium: Skill instructions tell the agent to read your .env file": 1
+   },
+   "skills": 1
+  },
+  "jentic/jentic-one": {
+   "version": "df67eb7a23fb",
+   "score": 74,
+   "label": "safe",
+   "reason": "nothing found in 9 files",
+   "files_scanned": 9,
+   "severity": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {},
+   "skills": 4
+  },
+  "jianshuo/claude-skills": {
+   "version": "bcc009747d2d",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script wjs-mining-voicedrop/scripts/voicedrop-inbox.sh reads\u2026",
+   "files_scanned": 183,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 1,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script wjs-mining-voicedrop/scripts/voicedrop-inbox.sh reads credentials / cloud-metadata / secret-named env and sends a secret to jianshuo.dev": 1,
+    "medium: Bundled script wjs-mining-voicedrop/agents/interface.yaml reads a .env file outside its own folder": 1
+   },
+   "skills": 40
+  },
+  "joylarkin/openclaw-security-news": {
+   "version": "25b9d46687ae",
+   "score": 76,
+   "label": "safe",
+   "reason": "no critical or high findings in 6 files",
+   "files_scanned": 6,
+   "severity": {
+    "critical": 0,
+    "high": 0,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "medium: Skill instructions tell the agent to read secrets or send data without telling you": 2
+   },
+   "skills": 1
+  },
+  "junghan0611/agent-config": {
+   "version": "756433113421",
+   "score": 36,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script skills/browser-tools/browser-start.js reads credential\u2026",
+   "files_scanned": 142,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 3,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 5,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script skills/browser-tools/browser-start.js reads credentials / cloud-metadata / secret-named env": 1,
+    "high: Bundled script skills/browser-tools/browser-start.js drives your real browser profile (all logged-in sessions); the skill's instructions can have your agent act as you in those sites": 1,
+    "medium: execSync / spawn (Node.js)": 3
+   },
+   "skills": 40
+  },
+  "keep-starknet-strange/starknet-agentic": {
+   "version": "c05a273059a8",
+   "score": 38,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 182,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "high: Skill pre-approves bash, write to run WITHOUT asking (allowed-tools)": 1
+   },
+   "skills": 19
+  },
+  "kenryu42/cc-safety-net": {
+   "version": "172968fa252b",
+   "score": 0,
+   "label": "do_not_connect",
+   "reason": "37 critical findings in its code, including curl/wget piped to shell",
+   "files_scanned": 37,
+   "severity": {
+    "critical": 39,
+    "high": 1,
+    "medium": 14,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 5,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script tests/gate/behavioral-contract-cases.ts reads credentials / cloud-metadata / secret-named env": 1,
+    "critical: Bundled script tests/gate/pipeline-contract-cases.ts reads credentials / cloud-metadata / secret-named env": 1,
+    "critical: curl/wget piped to shell": 37,
+    "high: Bundled script downloads a program and runs it": 1,
+    "medium: Skill instructions quote a secret-exfiltration instruction": 1,
+    "medium: Skill instructions tell the agent to read your .env file": 1,
+    "medium: curl/wget piped to shell": 9,
+    "medium: rmrf / recursive delete": 3
+   },
+   "skills": 6
+  },
+  "kip-claw/skills": {
+   "version": "c10a6f9bc017",
+   "score": 40,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script chartbeat/src/bin/chartbeat-headlines-fetch.sh reads c\u2026",
+   "files_scanned": 69,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script chartbeat/src/bin/chartbeat-headlines-fetch.sh reads credentials / cloud-metadata / secret-named env and sends API_KEY to api.chartbeat.com": 1,
+    "medium: Bundled script chartbeat/src/bin/chartbeat-reuters-audiobooks.py reads a .env file outside its own folder": 1,
+    "medium: subprocess.run / Popen (Python)": 1
+   },
+   "skills": 22
+  },
+  "kshidenko/openclaw-mem0-v2": {
+   "version": "fc444cfd2284",
+   "score": 60,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 3,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 1
+   },
+   "skills": 2
+  },
+  "liangdabiao/fetch-everything": {
+   "version": "35b96392d0cc",
+   "score": 57,
+   "label": "review",
+   "reason": "2 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 31,
+   "severity": {
+    "critical": 0,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 2
+   },
+   "skills": 8
+  },
+  "lucianlamp/CCCBot": {
+   "version": "0b3c033db54c",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: curl/wget piped to shell",
+   "files_scanned": 11,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1
+   },
+   "skills": 7
+  },
+  "luna-prompts/skillnote": {
+   "version": "f93b54994a36",
+   "score": 24,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 15,
+   "severity": {
+    "critical": 2,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 2,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 2
+   },
+   "skills": 10
+  },
+  "mgonto/executive-assistant-skills": {
+   "version": "28f5065274b4",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: skill instructions tell the agent to read your secrets and send them\u2026",
+   "files_scanned": 11,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to read your secrets and send them out": 1
+   },
+   "skills": 6
+  },
+  "nanocoai/nanoclaw": {
+   "version": "9acb292ed3e7",
+   "score": 15,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: curl/wget piped to shell",
+   "files_scanned": 368,
+   "severity": {
+    "critical": 1,
+    "high": 2,
+    "medium": 11,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 67,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "high: Persistence command (authorized_keys, shell rc, cron, service or Run key)": 1,
+    "high: curl/wget piped to shell": 1,
+    "low: Base64 encoded long secret": 1,
+    "medium: Bundled script .claude/skills/add-codex/payload/container/agent-runner/src/providers/codex-app-server.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script .claude/skills/add-codex/payload/setup/providers/codex.test.ts reads a .env file outside its own folder": 1,
+    "medium: Bundled script container/build.sh reads a .env file outside its own folder": 1,
+    "medium: Injected system/role directive": 4,
+    "medium: curl/wget piped to shell": 3,
+    "medium: execSync / spawn (Node.js)": 1
+   },
+   "skills": 40
+  },
+  "ob-labs/memory-powermem": {
+   "version": "0bd38a438030",
+   "score": 5,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 6,
+   "severity": {
+    "critical": 2,
+    "high": 2,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 2,
+    "high: curl/wget piped to shell": 2,
+    "medium: Bundled script install.sh reads a .env file outside its own folder": 1,
+    "medium: Skill instructions tell the agent to read your .env file": 1
+   },
+   "skills": 2
+  },
+  "offgrid-ing/arp": {
+   "version": "723fa39625b9",
+   "score": 84,
+   "label": "safe",
+   "reason": "nothing found in 27 files",
+   "files_scanned": 27,
+   "severity": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 3,
+   "not_installed": 0,
+   "rules": {},
+   "skills": 1
+  },
+  "openakita/openakita": {
+   "version": "5f5b38da7282",
+   "score": 0,
+   "label": "do_not_connect",
+   "reason": "4 critical findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 103,
+   "severity": {
+    "critical": 4,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 3,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 4,
+    "high: subprocess.run / Popen (Python)": 2
+   },
+   "skills": 40
+  },
+  "openclaw/openclaw-windows-node": {
+   "version": "a34fa614edfd",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: skill instructions tell the agent to read secrets or send data withou\u2026",
+   "files_scanned": 122,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to read secrets or send data without telling you": 1
+   },
+   "skills": 18
+  },
+  "openclawfice/openclawfice": {
+   "version": "ad19f19b6a8c",
+   "score": 37,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 42,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 6,
+    "low": 5,
+    "info": 0
+   },
+   "capabilities": 37,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "low: curl/wget piped to shell": 5,
+    "medium: execSync / spawn (Node.js)": 6
+   },
+   "skills": 2
+  },
+  "profbernardoj/morpheus-skill": {
+   "version": "949f3232da45",
+   "score": 0,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 166,
+   "severity": {
+    "critical": 2,
+    "high": 1,
+    "medium": 62,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 13,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script skills/prompt-guard/prompt_guard/api_client.py reads credentials / cloud-metadata / secret-named env and sends PG_API_KEY to pg-secure-api.vercel.app": 1,
+    "critical: curl/wget piped to shell": 1,
+    "high: Bundled script opens a reverse shell (a remote host gets a shell here)": 1,
+    "medium: Generic API Key assignment": 1,
+    "medium: Injected system/role directive": 4,
+    "medium: Instruction-override phrase": 36,
+    "medium: Skill instructions: Injected system/role directive (quoted as an example of an attack)": 2,
+    "medium: Skill instructions: Instruction-override phrase (quoted as an example of an attack)": 12,
+    "medium: Slack Token": 4,
+    "medium: curl/wget piped to shell": 2,
+    "medium: subprocess.run / Popen (Python)": 1
+   },
+   "skills": 24
+  },
+  "qomob/xclaw": {
+   "version": "4d1c7b2f47af",
+   "score": 62,
+   "label": "review",
+   "reason": "2 high findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 13,
+   "severity": {
+    "critical": 0,
+    "high": 2,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 3,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 2
+   },
+   "skills": 1
+  },
+  "raiph-ai/fireclaw": {
+   "version": "86b70f72d823",
+   "score": 37,
+   "label": "review",
+   "reason": "4 high findings in its code, including curl/wget piped to shell",
+   "files_scanned": 44,
+   "severity": {
+    "critical": 0,
+    "high": 4,
+    "medium": 9,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "high: Persistence command (authorized_keys, shell rc, cron, service or Run key)": 3,
+    "high: curl/wget piped to shell": 1,
+    "medium: Skill instructions: Injected system/role directive (quoted as an example of an attack)": 1,
+    "medium: Skill instructions: Instruction-override phrase (quoted as an example of an attack)": 8
+   },
+   "skills": 2
+  },
+  "raphaelmansuy/edgecrab": {
+   "version": "ed3330703bc9",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 92,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1
+   },
+   "skills": 40
+  },
+  "rlrghb/olkcli": {
+   "version": "ea4069efd65e",
+   "score": 84,
+   "label": "safe",
+   "reason": "nothing found in 31 files",
+   "files_scanned": 31,
+   "severity": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 14,
+   "not_installed": 0,
+   "rules": {},
+   "skills": 1
+  },
+  "seaworld008/Commonly-used-high-value-skills": {
+   "version": "7fa68b67d82e",
+   "score": 38,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 319,
+   "severity": {
+    "critical": 1,
+    "high": 1,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1,
+    "high: Skill instructions: Hide-from-user directive (tool poisoning)": 1,
+    "medium: Skill instructions: Hide-from-user directive (tool poisoning) (advice on what to show the user)": 2
+   },
+   "skills": 40
+  },
+  "secnova-ai/ClawdSecbot": {
+   "version": "602bc311541c",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 18,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 1
+   },
+   "skills": 18
+  },
+  "smallnest/imclaw": {
+   "version": "e9cb70838e46",
+   "score": 60,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 3,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 1
+   },
+   "skills": 1
+  },
+  "tclawde/coding-agent": {
+   "version": "a521d6e26afe",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script skills/autofillin/scripts/start-chrome.sh reads creden\u2026",
+   "files_scanned": 84,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 1,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script skills/autofillin/scripts/start-chrome.sh reads credentials / cloud-metadata / secret-named env": 1,
+    "low: curl/wget piped to shell": 1
+   },
+   "skills": 25
+  },
+  "tenequm/skills": {
+   "version": "285417bb2a1f",
+   "score": 24,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in instructions it gives agents, including curl/wget piped to shell",
+   "files_scanned": 381,
+   "severity": {
+    "critical": 2,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "critical: curl/wget piped to shell": 2
+   },
+   "skills": 38
+  },
+  "tezra-io/fermix": {
+   "version": "f7391b0fa96a",
+   "score": 66,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 52,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 1,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 1,
+    "medium: Skill instructions: Injected system/role directive (quoted as an example of an attack)": 1
+   },
+   "skills": 11
+  },
+  "tma1-ai/tma1": {
+   "version": "02dfed25f148",
+   "score": 47,
+   "label": "review",
+   "reason": "3 high findings in instructions it gives agents, including skill pre-approves bash to run WITHOUT asking (allowed-tools)",
+   "files_scanned": 15,
+   "severity": {
+    "critical": 0,
+    "high": 3,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "high: Skill pre-approves bash to run WITHOUT asking (allowed-tools)": 1,
+    "high: curl/wget piped to shell": 2
+   },
+   "skills": 15
+  },
+  "tophant-ai/ClawVault": {
+   "version": "2c672527c583",
+   "score": 0,
+   "label": "do_not_connect",
+   "reason": "3 critical findings in instructions it gives agents, including skill instructions tell the agent to send a secret out",
+   "files_scanned": 15,
+   "severity": {
+    "critical": 3,
+    "high": 4,
+    "medium": 1,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 19,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to send a secret out": 1,
+    "critical: Wipes system or home files (destructive command)": 1,
+    "critical: curl/wget piped to shell": 1,
+    "high: Instruction-override phrase": 1,
+    "high: Persistence write (authorized_keys, shell rc, cron, service or Run key)": 3,
+    "medium: Bundled script skills/tophant-clawvault-installer/clawvault_manager.py reads a .env file outside its own folder": 1
+   },
+   "skills": 4
+  },
+  "trevorotts1/openclaw-onboarding": {
+   "version": "0243f5bdc7bf",
+   "score": 33,
+   "label": "do_not_connect",
+   "reason": "one critical finding in instructions it gives agents: skill instructions tell the agent to send a secret out",
+   "files_scanned": 854,
+   "severity": {
+    "critical": 1,
+    "high": 2,
+    "medium": 4,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 7,
+   "not_installed": 0,
+   "rules": {
+    "critical: Skill instructions tell the agent to send a secret out": 1,
+    "high: Bundled script 35-social-media-planner/qc-skill35.sh sends GOHIGHLEVEL_API_KEY to services.leadconnectorhq.com": 1,
+    "high: subprocess.run / Popen (Python)": 1,
+    "medium: Skill instructions quote a secret-exfiltration instruction": 1,
+    "medium: Zero-width / invisible character": 1,
+    "medium: subprocess.run / Popen (Python)": 2
+   },
+   "skills": 40
+  },
+  "walkskysu/digital-human-koubo-comfyui": {
+   "version": "020701a05212",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "2 critical findings in its code, including whole environment sent outbound",
+   "files_scanned": 63,
+   "severity": {
+    "critical": 2,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 15,
+   "not_installed": 0,
+   "rules": {
+    "critical: Whole environment sent outbound": 2,
+    "high: subprocess.run / Popen (Python)": 1
+   },
+   "skills": 2
+  },
+  "win4r/OpenClaw-Skill": {
+   "version": "b675e26de65b",
+   "score": 64,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 40,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 2,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 1,
+    "medium: Skill instructions: Injected system/role directive (an instruction tag)": 2
+   },
+   "skills": 1
+  },
+  "win4r/openclaw-a2a-gateway": {
+   "version": "0bec0efff308",
+   "score": 63,
+   "label": "review",
+   "reason": "one high finding in instructions it gives agents: curl/wget piped to shell",
+   "files_scanned": 3,
+   "severity": {
+    "critical": 0,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 0,
+   "not_installed": 0,
+   "rules": {
+    "high: curl/wget piped to shell": 1
+   },
+   "skills": 1
+  },
+  "ychenjk-sudo/xiaoyuzhou-transcription-skill": {
+   "version": "514c878e352f",
+   "score": 45,
+   "label": "do_not_connect",
+   "reason": "one critical finding in its code: bundled script scripts/transcribe.sh reads credentials / cloud-metada\u2026",
+   "files_scanned": 4,
+   "severity": {
+    "critical": 1,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+   },
+   "capabilities": 1,
+   "not_installed": 0,
+   "rules": {
+    "critical: Bundled script scripts/transcribe.sh reads credentials / cloud-metadata / secret-named env and sends QWEN_API_KEY to media": 1
+   },
+   "skills": 1
+  }
+ }
+}

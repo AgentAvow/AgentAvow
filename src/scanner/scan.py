@@ -7478,7 +7478,7 @@ def _scan_content(
                         # Something in the file can route the fetch or rewrite the
                         # elided URL before it runs (#387 review, round 3).
                         pipe_class = pipe_shell.CRITICAL
-                    if pipe_class in (pipe_shell.OFFICIAL, pipe_shell.PINNED):
+                    if pipe_class in pipe_shell.LOWERED_HIGH:
                         effective_severity = "high"
                     elif pipe_class == pipe_shell.NO_URL:
                         effective_severity = "low"
@@ -11623,6 +11623,25 @@ def merge_skill_findings(existing: list, new: list, repo_scanned: set[str] | Non
     return out
 
 
+def _own_repo_url_paths(text: str, owner: str, repo: str, blobs: list[str]) -> list[str]:
+    """Tree paths of files that ``text`` names by a raw GitHub URL of this same repo
+    (``raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>``)."""
+    from src.scanner.pipe_shell import _URL_RE as _PIPE_URL_RE
+    from src.scanner.pipe_shell import _github_script
+
+    blobset = set(blobs)
+    out: list[str] = []
+    for url in _PIPE_URL_RE.findall(text or ""):
+        gh = _github_script(url.rstrip(".,;:"))
+        if not gh or gh[0].lower() != owner.lower() or gh[1].lower() != repo.lower():
+            continue
+        for c in gh[2]:
+            if c in blobset and c not in out:
+                out.append(c)
+                break
+    return out
+
+
 async def _grade_skill_at(
     owner: str, repo: str, token: str | None, ref: str | None, blobs: list[str],
     skill_md_path: str, tree_info: dict | None = None,
@@ -11653,6 +11672,10 @@ async def _grade_skill_at(
         # generic in-dir sweep, so a referenced file (even in a subdir / past the cap)
         # is always scanned.
         referenced = _extract_skill_refs(skill_md_text, skill_dir, blobs)
+        # A script SKILL.md fetches from this same repo by URL (its own installer):
+        # read and graded with the skill, wherever it sits in the tree.
+        referenced += [p for p in _own_repo_url_paths(skill_md_text, owner, repo, blobs)
+                       if p not in referenced]
         in_dir = [p for p in blobs if p != skill_md_path and _in_skill(p)]
         wanted = list(dict.fromkeys(referenced + in_dir))  # dedup, referenced first
         ordered = wanted[:_SKILL_MAX_FILES]
@@ -11705,7 +11728,8 @@ async def _grade_skill_at(
         if info.get("truncated") is True:
             sgaps["tree_truncated"] = True
 
-        skill = analyze_skill(files, skill_md_path=skill_md_path, tree_paths=blobs + big)
+        skill = analyze_skill(files, skill_md_path=skill_md_path, tree_paths=blobs + big,
+                              repo=(owner, repo))
         sgaps.update(skill.coverage_gaps)
 
         # Env vars the skill's scripts read: the behavioral sandbox fills each

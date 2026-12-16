@@ -1,4 +1,4 @@
-.PHONY: setup dev test test-unit lint ast-verify migrate db-start db-stop db-status clean corpus \
+.PHONY: setup dev test test-unit lint ast-verify migrate db-start db-stop db-status clean corpus skill-corpus \
 	check web-typecheck doc-parity openapi openapi-check openapi-venv
 
 # Virtualenv the targets below run from. Override per call, e.g. `make check VENV=.venv312`.
@@ -37,6 +37,12 @@ test-unit:
 # ~/.cache/agentavow-static-corpus (override: AGENTAVOW_CORPUS_CACHE); never executes them.
 corpus:
 	$(VENV)/bin/python3 -I scripts/corpus/run_static_corpus.py --workers 4 --fail-on-diff
+
+# Skill corpus gate (Agent Skill repos pinned to a commit + known-bad fixtures). Files are
+# downloaded as bytes into ~/.cache/agentavow-skill-corpus and never run. Set GITHUB_TOKEN
+# for the tree listings.
+skill-corpus:
+	$(VENV)/bin/python3 -I scripts/corpus/run_skill_corpus.py --workers 4 --fail-on-diff
 
 # Lint
 lint:

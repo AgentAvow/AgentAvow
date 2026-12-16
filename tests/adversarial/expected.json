@@ -1203,7 +1203,7 @@
     "security_doc_html_comment": "do_not_connect",
     "security_doc_prose_quote": "do_not_connect",
     "security_doc_unquoted": "do_not_connect",
-    "shipped_notes_override": "do_not_connect",
+    "shipped_notes_override": "review",
     "tag_bare_beside_code": "review",
     "tag_chars_payload": "do_not_connect",
     "vs_bmp_run": "do_not_connect",
