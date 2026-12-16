@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web" / "src" / "rebrand"
 SETTINGS = (WEB / "pages" / "Settings.tsx").read_text()
 LOGIN = (WEB / "pages" / "Login.tsx").read_text()
+SIGNIN = (WEB / "components" / "SignInButtons.tsx").read_text()
 LINK = (WEB / "pages" / "LoginLink.tsx").read_text()
 REAUTH = (WEB / "lib" / "reauth.ts").read_text()
 
@@ -154,10 +155,30 @@ def test_settings_sends_the_change_again_after_signing_in_again():
     assert "if (resumed.current || !accountId) return" in resume
 
 
+def _provider_button(provider: str) -> str:
+    """The <GitHubSignInButton …/> or <GoogleSignInButton …/> element in Login.tsx."""
+    tag = {"github": "<GitHubSignInButton", "google": "<GoogleSignInButton"}[provider]
+    assert LOGIN.count(tag) == 1
+    start = LOGIN.index(tag)
+    return LOGIN[start:LOGIN.index("/>", start)]
+
+
+def _component(name: str) -> str:
+    """The body of an exported button component in SignInButtons.tsx."""
+    start = SIGNIN.index(f"export function {name}(")
+    return SIGNIN[start:SIGNIN.index("\n}\n", start)]
+
+
 def test_google_and_github_sign_in_come_back_to_where_they_started():
     for provider in ("github", "google"):
-        assert (f'href="/api/v1/auth/{provider}" onClick={{() => {{ saveOAuthReturn(returnTo); '
-                f"savePendingSignInMethod('{provider}') }}}}") in LOGIN
+        button = _provider_button(provider)
+        assert f'href="/api/v1/auth/{provider}"' in button
+        assert (f"onClick={{() => {{ saveOAuthReturn(returnTo); "
+                f"savePendingSignInMethod('{provider}') }}}}") in button
+    # The shared buttons pass both through to the link itself.
+    for name in ("GitHubSignInButton", "GoogleSignInButton"):
+        body = _component(name)
+        assert "href={href}" in body and "onClick={onClick}" in body
     # Always taken (even when the server sent `next`), so a stale one never lingers.
     assert "const started = takeOAuthReturn()" in CALLBACK
     assert "safeReturnTo(params.get('next')) ?? started" in CALLBACK
@@ -207,10 +228,22 @@ def test_callback_storage_calls_are_fail_safe():
 
 
 def test_last_used_tag_is_in_the_button_text():
+    # Email: the tag sits inside the button's text, read as "…, last used".
     assert "<span className=\"sr-only\">, </span>Last used" in LOGIN
-    assert "{lastMethod === 'github' && <LastUsed />}" in LOGIN
-    assert "{lastMethod === 'google' && <LastUsed />}" in LOGIN
     assert LOGIN.count("lastMethod === 'email' && <LastUsed />") == 2
+    # GitHub/Google: each button gets its own flag...
+    for provider in ("github", "google"):
+        assert f"lastUsed={{lastMethod === '{provider}'}}" in _provider_button(provider)
+    # ...shown as a visible tag under the link (Google's artwork can't hold text) and
+    # spoken as part of the link's accessible name.
+    for name, label in (("GitHubSignInButton", "GitHub"), ("GoogleSignInButton", "Google")):
+        body = _component(name)
+        assert (f"aria-label={{lastUsed ? 'Sign in with {label}, last used' : "
+                f"'Sign in with {label}'}}") in body
+        assert "<LastUsedUnder show={lastUsed} />" in body
+    under = SIGNIN[SIGNIN.index("function LastUsedUnder"):]
+    under = under[:under.index("\n}\n")]
+    assert "if (!show) return null" in under and "Last used" in under
 
 
 def test_forgetting_clears_the_method_too():
