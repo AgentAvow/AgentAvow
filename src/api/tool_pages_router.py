@@ -1875,7 +1875,8 @@ def _sitemapindex(locs: list[str]) -> Response:
     return Response(body, media_type="application/xml", headers=_XML_HEADERS)
 
 
-@router.get("/sitemap.xml", include_in_schema=False)
+# Sitemaps answer HEAD too (crawlers and site audits send it first; it was a 405).
+@router.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
 async def tools_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
     """/sitemap-tools.xml: the indexable tool pages at the size in use. Past
     ``tool_pages_sitemap_file_cap`` URLs it is a sitemap index over the numbered files
@@ -1886,7 +1887,7 @@ async def tools_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
     return _urlset(pages)
 
 
-@router.get("/sitemap-{part:int}.xml", include_in_schema=False)
+@router.api_route("/sitemap-{part:int}.xml", methods=["GET", "HEAD"], include_in_schema=False)
 async def tools_sitemap_part(part: int, db: AsyncSession = Depends(get_db)) -> Response:
     """/sitemap-tools-<n>.xml: the n-th ``tool_pages_sitemap_file_cap`` tool pages."""
     pages = await indexed_pages(db)
@@ -1897,7 +1898,7 @@ async def tools_sitemap_part(part: int, db: AsyncSession = Depends(get_db)) -> R
     return _urlset(pages[(part - 1) * cap:part * cap])
 
 
-@router.get("/sitemap-index.xml", include_in_schema=False)
+@router.api_route("/sitemap-index.xml", methods=["GET", "HEAD"], include_in_schema=False)
 async def site_sitemap_index(db: AsyncSession = Depends(get_db)) -> Response:
     """/sitemap.xml: the site's sitemap index, the pages sitemap (built with the web
     app) and every tool sitemap file. nginx falls back to the static
