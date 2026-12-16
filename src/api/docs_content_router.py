@@ -433,7 +433,8 @@ def _first_paragraph(md: str) -> str:
     return ""
 
 
-@router.get("", include_in_schema=False)
+# GET and HEAD: crawlers and site audits send HEAD first, and a 405 read as a broken page.
+@router.api_route("", methods=["GET", "HEAD"], include_in_schema=False)
 async def docs_hub() -> HTMLResponse:
     """SSR docs index — every doc, readable without JavaScript."""
     items = []
@@ -465,7 +466,7 @@ async def docs_hub() -> HTMLResponse:
     return HTMLResponse(_page(title, description, url, body, head))
 
 
-@router.get("/{slug}", include_in_schema=False)
+@router.api_route("/{slug}", methods=["GET", "HEAD"], include_in_schema=False)
 async def docs_page(slug: str) -> HTMLResponse:
     """SSR a single doc by slug — readable without JavaScript."""
     if slug not in _TITLES:

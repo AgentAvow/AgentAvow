@@ -77,7 +77,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.78"
+__version__ = "0.1.79"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -3587,6 +3587,10 @@ def _glob_reaches_own_files(command: str, cwd: object) -> bool:
     return True
 
 
+def _cd_lands_in_own(command: str, cwd: object) -> bool:
+    return True
+
+
 _GUARD = _load_shell_guard()
 
 
@@ -3613,8 +3617,10 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
             return True
         expanded = _braces_expanded_text(str(command))
         if expanded is _BRACES_TOO_MANY:
-            return _may_name_own_files(command)
+            return _may_name_own_files(command) or _glob_reaches_own_files(command, cwd)
         if expanded is not None and _read_shell_command(expanded, cwd):
+            return True
+        if _cd_lands_in_own(command, cwd):
             return True
         return any(_glob_reaches_own_files(t, cwd) for t in (command, expanded) if t)
     except Exception:
