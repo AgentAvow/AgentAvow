@@ -47,8 +47,10 @@ jobs:
             echo "Daily housekeeping (vulnerability watch lane 2, #689). Data only: these entries are now covered by OSV's own MAL- records (which list every version ours did), or expired."
             echo
             echo '```'
-            grep -E '^(COVERED|EXPIRED|Removed)' /tmp/km.txt
+            grep -E '^(COVERED|EXPIRED|WAIT|Removed)' /tmp/km.txt
             echo '```'
+            echo
+            echo "**Before merging:** on the host, run \`python3 scripts/redecide_known_malicious.py --dry-run\`, then \`--apply\`, while these entries are still on the list. A stored answer from a scan that ran before OSV published its record is Do not connect only because of our entry; merging first would let it get better without a re-scan. Entries OSV covered less than 8 days ago are held back (WAIT) so the 7-day scan cache has turned over."
             echo
             echo "Scans keep reading these versions as Do not connect through OSV. Note: a PR opened by GITHUB_TOKEN doesn't start CI by itself; close and reopen it (or push an empty commit) to run checks."
           } > /tmp/body.md

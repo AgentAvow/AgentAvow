@@ -170,6 +170,10 @@ def _entry_lists(entry: dict, version: str | None) -> bool:
 
 
 def _real_mal(vuln: dict) -> bool:
+    """OSV's own malicious-package record (``MAL-``, not one of ours). A withdrawn record
+    counts for nothing: it must neither hide our entry nor let housekeeping drop it."""
+    if vuln.get("withdrawn"):
+        return False
     ids = [str(vuln.get("id", ""))] + [str(a) for a in (vuln.get("aliases") or [])]
     return any(i.upper().startswith("MAL-") and not i.upper().startswith(ID_PREFIX)
                for i in ids)
@@ -208,6 +212,27 @@ def osv_covers(entry: dict, osv_vulns: list[dict]) -> bool:
     if entry["versions"] == "*":
         return any(_osv_lists(v, eco, name, "\0every") for v in mals)
     return all(any(_osv_lists(v, eco, name, ver) for v in mals) for ver in entry["versions"])
+
+
+def covered_since(entry: dict, osv_vulns: list[dict]) -> str | None:
+    """When OSV's ``MAL-`` records came to cover the whole entry: for each version the
+    entry lists, the earliest ``published`` date (YYYY-MM-DD) of a record that lists it,
+    and the latest of those. None when OSV doesn't cover the entry or a covering record
+    has no ``published`` date (unknown counts as too recent)."""
+    if not osv_covers(entry, osv_vulns):
+        return None
+    mals = [v for v in osv_vulns or [] if isinstance(v, dict) and _real_mal(v)]
+    eco, name = entry["ecosystem"], entry["name"]
+    wanted = ["\0every"] if entry["versions"] == "*" else list(entry["versions"])
+    latest = ""
+    for ver in wanted:
+        dates = [str(v.get("published") or "")[:10] for v in mals
+                 if _osv_lists(v, eco, name, ver)]
+        known = [d for d in dates if d]
+        if not known:
+            return None
+        latest = max(latest, min(known))
+    return latest or None
 
 
 def records_for(eco: str | None, name: str, version: str | None = None, *,
