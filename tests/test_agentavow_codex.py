@@ -206,7 +206,7 @@ def test_the_fallback_reader_reads_server_tables_like_tomllib():
 
 def test_a_broken_config_toml_is_silent(tmp_path):
     s = _codex_session(tmp_path, "[mcp_servers.x\nurl = ")
-    assert s.precheck(_start(s)).startswith('{"systemMessage": "AgentAvow: nothing to grade')
+    assert s.precheck(_start(s)).startswith('{"systemMessage": "AgentAvow: nothing to check')
 
 
 def test_project_config_counts_only_when_the_project_is_trusted(tmp_path):
@@ -267,7 +267,8 @@ def test_session_start_in_codex_grades_config_toml_servers(tmp_path):
     # nothing new next time: the once-a-day line for your own (user-scope) servers, then
     # a quiet context; both valid for Codex
     fine = _codex_accepts("SessionStart", s.precheck(_start(s)))
-    assert fine["systemMessage"].startswith("AgentAvow: your 3 tools: 1 Safe, 1 Review")
+    assert fine["systemMessage"].startswith(
+        "AgentAvow: your 3 tools: 1 Safe to connect, 1 Review before you connect")
     quiet = _codex_accepts("SessionStart", s.precheck(_start(s)))
     assert "systemMessage" not in quiet
     assert quiet["hookSpecificOutput"]["additionalContext"].startswith(
@@ -445,7 +446,7 @@ def test_codex_gate_denies_a_do_not_connect_server_with_the_allow_line(tmp_path)
     s = _graded(tmp_path)
     out = _codex_accepts("PreToolUse", s.gate_call(_tool(s, "mcp__bad__do", {"x": 1})))
     reason = out["hookSpecificOutput"]["permissionDecisionReason"]
-    assert reason.startswith("AgentAvow: Do not connect — 1 critical finding(s). MCP 'bad'")
+    assert reason.startswith("AgentAvow: Do not connect · 1 critical finding(s). MCP 'bad'")
     assert "(not Codex)" in reason and "/hooks" in reason and "Claude" not in reason
     # the confirmation code reaches the person only
     assert "bad https://bad.example.com/mcp " in out["systemMessage"]
@@ -475,7 +476,7 @@ def test_codex_gate_denies_a_call_naming_agentavow_files(tmp_path):
 def test_codex_gate_notes_are_one_json_object(tmp_path):
     s = _graded(tmp_path)
     out = _codex_accepts("PreToolUse", s.gate_call(_tool(s, "mcp__newsrv__x", {})))
-    assert out == {"systemMessage": "AgentAvow gate: MCP 'newsrv' has no grade on file, so "
+    assert out == {"systemMessage": "AgentAvow gate: MCP 'newsrv' has no answer on file, so "
                                     "its tools run unchecked. It is checked at your next "
                                     "session start."}
     assert s.gate_call(_tool(s, "mcp__newsrv__x", {})) == ""

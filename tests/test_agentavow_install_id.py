@@ -328,14 +328,14 @@ def test_first_run_discloses_the_install_id_when_there_is_nothing_to_scan(
         tmp_path, monkeypatch, capsys):
     mod = _fresh(tmp_path, monkeypatch, None)
     first = _start(mod, monkeypatch, capsys, [])
-    assert "nothing to grade here yet" in first["systemMessage"] and _says_install_id(first)
+    assert "nothing to check here yet" in first["systemMessage"] and _says_install_id(first)
     assert _start(mod, monkeypatch, capsys, []) == {}  # the intro and the line: once each
 
 
 def test_no_install_id_line_when_it_is_off(tmp_path, monkeypatch, capsys):
     mod = _fresh(tmp_path, monkeypatch, "off")
     first = _start(mod, monkeypatch, capsys, [])
-    assert "nothing to grade here yet" in first["systemMessage"]
+    assert "nothing to check here yet" in first["systemMessage"]
     assert not _says_install_id(first)
 
 

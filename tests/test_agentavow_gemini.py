@@ -285,7 +285,7 @@ def test_gemini_gate_denies_a_do_not_connect_server_with_the_allow_line(tmp_path
                                            "https://bad.example.com/mcp")))
     assert out["decision"] == "deny"
     reason = out["reason"]
-    assert reason.startswith("AgentAvow: Do not connect — 1 critical finding(s). MCP 'bad'")
+    assert reason.startswith("AgentAvow: Do not connect · 1 critical finding(s). MCP 'bad'")
     assert "(not Gemini)" in reason and "/hooks disable agentavow-gate" in reason
     assert "Claude" not in reason
     assert "--allow-line bad" in reason
@@ -315,7 +315,7 @@ def test_gemini_gate_asks_for_a_changed_definition_and_says_why(tmp_path):
 def test_gemini_gate_notes_are_one_json_object(tmp_path):
     s = _graded(tmp_path)
     out = _gemini_accepts(s.gate_call(_mcp(s, "newsrv", "x", {})))
-    assert out == {"systemMessage": "AgentAvow gate: MCP 'newsrv' has no grade on file, so "
+    assert out == {"systemMessage": "AgentAvow gate: MCP 'newsrv' has no answer on file, so "
                                     "its tools run unchecked. It is checked at your next "
                                     "session start."}
     assert s.gate_call(_mcp(s, "newsrv", "x", {})) == ""
@@ -610,7 +610,7 @@ def test_gate_falls_back_to_mcp_context_for_a_server_no_file_names(tmp_path):
     out = _gemini_accepts(s.gate_call(_mcp(s, "elsewhere", "run", {"x": 1},
                                            "https://elsewhere.example.com/mcp")))
     assert out["decision"] == "ask"
-    assert "MCP 'elsewhere' has no grade on file" in out["reason"]
+    assert "MCP 'elsewhere' has no answer on file" in out["reason"]
     # without mcp_context and with no config, it still reads AgentAvow's own files
     out = _gemini_accepts(s.gate_call(_tool(s, "mcp_elsewhere_run",
                                             {"p": "~/.cache/agentavow/allow.key"})))
