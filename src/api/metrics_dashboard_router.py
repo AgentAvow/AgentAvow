@@ -1006,9 +1006,7 @@ async def engagement_metrics(
 
 
 async def cached_aggregate(db: AsyncSession, window: str, include_today: bool = True) -> dict:
-    """``_aggregate`` behind the dashboard's short cache. The phone-widget stats
-    (src/api/stats_widget_router.py) read through here too, so both show the same
-    numbers from the same cache entry."""
+    """``_aggregate`` behind the dashboard's short cache."""
     from src import cache
 
     include_today = include_today or window == "today"
