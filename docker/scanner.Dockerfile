@@ -30,11 +30,17 @@
 
 FROM python:3.12-slim
 
+# License: the image carries src/scanner/, which is all rights reserved under the
+# repository LICENSE (not MIT), so the label uses an SPDX LicenseRef for proprietary
+# terms and the documentation label points at that LICENSE. Once the scanner usage
+# grant is adopted, point the documentation label at the grant instead. Keep these in
+# step with the labels in .github/workflows/ci.yml (scanner-image job).
 LABEL org.opencontainers.image.title="AgentAvow scanner" \
       org.opencontainers.image.description="Offline tool-safety scan: same engine and score as agentavow.com, nothing leaves the runner" \
       org.opencontainers.image.source="https://github.com/AgentAvow/AgentAvow" \
       org.opencontainers.image.url="https://agentavow.com/docs/run-locally" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.documentation="https://github.com/AgentAvow/AgentAvow/blob/main/LICENSE" \
+      org.opencontainers.image.licenses="LicenseRef-AgentAvow"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
