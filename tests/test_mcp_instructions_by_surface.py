@@ -1,11 +1,14 @@
 """Connect-time instructions differ by surface, on purpose.
 
-ChatGPT (and anything unknown) must keep the reviewed, byte-identical base text; the
-Claude surfaces get an addendum that says what to do when a tool question comes up —
-every line conditioned on the user's ask, never an auto-invoke. And a user-invoked
-prompt grades the other connectors in the conversation on request.
+ChatGPT (and anything unknown) gets the base text alone (pinned byte-for-byte by the
+wire fixtures, so a change needs a ChatGPT app Rescan); the Claude surfaces get an
+addendum that says what to do when a tool question comes up — every line conditioned
+on the user's ask, never an auto-invoke. And a user-invoked prompt checks the other
+connectors in the conversation on request.
 """
 from __future__ import annotations
+
+import re
 
 import pytest
 
@@ -18,6 +21,34 @@ def test_claude_surfaces_get_the_base_text_plus_the_addendum(surface):
     assert text.startswith(ms._INSTRUCTIONS)
     assert text.endswith(ms._INSTRUCTIONS_CLAUDE_ADDENDUM)
     assert "agentavow_check_my_connections" in text
+
+
+@pytest.mark.parametrize("surface", ["claude", "claude-code", "cursor", "vscode",
+                                     "chatgpt", "other", ""])
+def test_every_surface_gets_the_current_answer_wording(surface):
+    """AgentAvow checks a tool and gives an answer and two scores, verified offline:
+    no "grade" and no "recompute" in what any client reads on connect."""
+    text = ms._instructions_for(surface)
+    assert text.startswith("AgentAvow checks anything an AI agent connects to")
+    assert "trust score that anyone can verify offline" in text and "adoption score" in text
+    assert not re.search(r"\bgrad(e|es|ed|ing)\b|recomput", text, re.I)
+
+
+def test_result_text_says_check_not_grade():
+    """Tool result text (no Rescan needed) uses the current wording too."""
+    texts = [ms._ABOUT_CLAUDE_TRAILER, ms.RESCAN_NOTE]
+    assert "which you can check right now" in ms._ABOUT_CLAUDE_TRAILER
+    assert "the previous answer" in ms.RESCAN_NOTE
+    for text in texts:
+        assert not re.search(r"\bgrad(e|es|ed|ing)\b", text, re.I)
+
+
+@pytest.mark.asyncio
+async def test_check_my_connections_prompt_description_says_check():
+    prompt = next(p for p in await ms._list_prompts()
+                  if p.name == "agentavow_check_my_connections")
+    assert prompt.description.startswith("Check the other MCP servers")
+    assert not re.search(r"\bgrad(e|es|ed|ing)\b", prompt.description, re.I)
 
 
 @pytest.mark.parametrize("surface", ["chatgpt", "other", ""])

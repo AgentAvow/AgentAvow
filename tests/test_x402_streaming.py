@@ -7,7 +7,10 @@ only small stubs, and scoring reads the file line by line and writes rows as it 
 """
 from __future__ import annotations
 
+import gc
 import json
+import os
+import subprocess
 import sys
 import tracemalloc
 from pathlib import Path
@@ -109,41 +112,67 @@ def _write_listing(tmp_path, tag: str, n: int, pad: int) -> Path:
     return src
 
 
-def _peak_scoring(tmp_path, src: Path) -> int:
-    import gc
+def _peak_scoring(out_dir: Path, src: Path) -> int:
     gc.collect()
     tracemalloc.start()
     try:
         tracemalloc.reset_peak()
-        sx.score_all(sx.iter_targets(src), None, out_path=tmp_path / f"r-{src.stem}.json")
+        sx.score_all(sx.iter_targets(src), None, out_path=out_dir / f"r-{src.stem}.json")
         return tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
 
 
+def _measure(small_src: Path, big_src: Path, out_dir: Path) -> dict:
+    """The scoring peaks for both listings, and what holding the big one costs. Runs in
+    a fresh interpreter (see the test), with the cyclic collector off: each listing's
+    scan leaves reference cycles that only a full collection frees, and when that runs
+    depends on the size of the heap. Off, the peak counts all of them, every time."""
+    gc.disable()
+    try:
+        _peak_scoring(out_dir, big_src)                   # warm-up, same shape as measured
+        small = _peak_scoring(out_dir, small_src)
+        big = _peak_scoring(out_dir, big_src)
+        held: list = []
+        gc.collect()
+        tracemalloc.start()
+        try:
+            held.extend(sx.iter_targets(big_src))
+            holding = tracemalloc.get_traced_memory()[0]
+        finally:
+            tracemalloc.stop()
+    finally:
+        gc.enable()
+    return {"small": small, "big": big, "holding": holding}
+
+
 def test_memory_stays_flat_while_scoring_a_large_listing(tmp_path):
     """Peak allocation does not grow with the number of listings. Holding the listing
     costs two to three times its size on disk (what OOM-killed the 33k-listing run);
-    streaming adds well under one times the extra bytes, however the environment's
-    one-time costs (imports, lazy tables, regex caches) fall. A full-size warm-up run
-    absorbs those before anything is measured."""
+    streaming adds about a third of the extra bytes (cycles awaiting the collector, see
+    _measure), so the bound is one times.
+
+    tracemalloc counts every allocation in the process, from any thread, and a block
+    that existed before tracing started is not subtracted when it is freed. In a test
+    worker that has run thousands of tests, a big shared table (a dict of strings at
+    its resize point, say) can grow inside the window: CI once measured the big run at
+    9.3 MB against the usual 1.6 MB, about the size of a 2^19-slot string-keyed dict
+    table, while the small run beside it was normal. So the measurement runs in a fresh
+    interpreter, where only the scorer allocates."""
     small_src = _write_listing(tmp_path, "small", 100, 3000)
     big_src = _write_listing(tmp_path, "big", 400, 3000)
-    _peak_scoring(tmp_path, big_src)                      # warm-up, same shape as measured
-    small = _peak_scoring(tmp_path, small_src)
-    big = _peak_scoring(tmp_path, big_src)
+    # pytest-cov passes COV_CORE_* to start coverage in subprocesses: keep this one plain
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COV_CORE_")}
+    proc = subprocess.run(
+        [sys.executable, "-I", __file__, str(small_src), str(big_src), str(tmp_path)],
+        env=env, cwd=ROOT, capture_output=True, text=True, timeout=300, check=False)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    m = json.loads(proc.stdout.strip().splitlines()[-1])
     extra = big_src.stat().st_size - small_src.stat().st_size
     assert extra > 900_000
-    assert big - small < 1.0 * extra, (small, big, extra)
+    assert m["big"] - m["small"] < 1.0 * extra, (m, extra)
     # and the measurement does see retention: holding the rows grows by about 2x+ extra
-    held = []
-    tracemalloc.start()
-    try:
-        held.extend(sx.iter_targets(big_src))
-        holding = tracemalloc.get_traced_memory()[0]
-    finally:
-        tracemalloc.stop()
-    assert holding > 1.5 * big_src.stat().st_size * 0.75
+    assert m["holding"] > 1.5 * big_src.stat().st_size * 0.75, m
 
 
 def test_peak_rss_is_reported_and_the_guard_stops_the_run(monkeypatch, capsys):
@@ -154,3 +183,8 @@ def test_peak_rss_is_reported_and_the_guard_stops_the_run(monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         sx.rss_checkpoint("over")
     assert "over --max-rss-mb" in str(e.value)
+
+
+if __name__ == "__main__":  # the fresh interpreter of the memory test
+    sys.path.insert(0, str(ROOT))
+    print(json.dumps(_measure(*(Path(a) for a in sys.argv[1:4]))))

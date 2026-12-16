@@ -23,7 +23,7 @@ const CONTACT = 'hello@agentavow.com'
 const CAPABILITIES: { h: string; p: string; pre?: string }[] = [
   { h: 'Gate CI on the answer', p: 'Fail the build on Do not connect. Works on GitHub, GitLab, Bitbucket and Azure DevOps.', pre: '- uses: AgentAvow/AgentAvow/github-action@main\n  with:\n    fail_on: do_not_connect' },
   { h: 'Get an alert when a tool changes', p: "Watch the tools you depend on. An HMAC-signed webhook fires when a score drops by more than 5 points, the answer gets worse, the Certified mark comes off or a signed tool definition changes, the rug-pull you'd otherwise miss." },
-  { h: 'Verify every result offline', p: "Recompute a result byte for byte and check its Ed25519 signature against our public keys. Your auditors don't have to trust us." },
+  { h: 'Verify every result offline', p: "Check a result's Ed25519 signature offline against our public keys. Your auditors don't have to trust us." },
   { h: 'Scan private code', p: 'Pass a GitHub token for one scan (signed in) and we never store it. Or run the scanner in your own CI, where your code stays on your runner.' },
   { h: 'Use the API', p: 'The answer, the trust score, the findings and the Certified mark come back as JSON (adoption from its own endpoint), so a policy can require any of them.' },
   { h: 'Gate agents at runtime', p: 'Check each tool before the call with npm gates for the Vercel AI SDK, Flue, the Claude Agent SDK and the OpenAI Agents SDK, and Python gates (the MIT package agentavow-gates) for LangChain, Google ADK, the Claude Agent SDK, the OpenAI Agents SDK and LiteLLM. Open Policy Agent and Docker MCP Gateway integrations are in the repo.' },
@@ -178,7 +178,7 @@ export default function RebrandTeams() {
             </div>
             <div className="glass rounded-2xl border border-border/60 p-[22px] flex flex-col gap-[9px]">
               <h3 className="text-[19px] font-bold">A2A</h3>
-              <p className="text-text-muted text-[14.5px]">Grades A2A agent cards (interfaces, auth, skill text, signature) and on-chain ERC-8004 agents on Ethereum, Base and BNB Chain by the tools they list. Signed, recomputable verdicts; the card&apos;s own digest is in the signature.</p>
+              <p className="text-text-muted text-[14.5px]">Checks A2A agent cards (interfaces, auth, skill text, signature) and on-chain ERC-8004 agents on Ethereum, Base and BNB Chain by the tools they list. Signed verdicts anyone can verify offline; the card&apos;s own digest is in the signature.</p>
               <a href="/ext/trust-verdict/v1/" className="mt-auto text-[13.5px] font-semibold text-primary-light hover:underline">Extension spec →</a>
             </div>
             <div className="glass rounded-2xl border border-border/60 p-[22px] flex flex-col gap-[9px]">

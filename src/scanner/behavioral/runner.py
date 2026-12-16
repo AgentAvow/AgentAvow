@@ -169,14 +169,18 @@ _SKILL_CMD = (
     + "git clone --depth 1 https://github.com/{repo} /work/skill && cd /work/skill && "
     "sh /work/skill_exercise.sh {exerciser_args}"
 )
+# npm plans run on Node 22 (LTS): Node 20 reached end of life in April 2026, and servers
+# that need Node 22+ (e.g. @sentry/mcp-server, engines >=22.15) crashed on start under
+# node:20-alpine, so nothing was observed.
+_NODE_IMAGE = "node:22-alpine"
 _SURFACE_PLAN: dict[str, tuple[str, str, str]] = {
-    "npm": ("node:20-alpine", _NPM_CMD, "exec"),
+    "npm": (_NODE_IMAGE, _NPM_CMD, "exec"),
     "pypi": ("python:3.12-alpine", _PIP_CMD, "exec"),
-    "npm-mcp": ("node:20-alpine", _NPM_MCP_CMD, "mcp"),
+    "npm-mcp": (_NODE_IMAGE, _NPM_MCP_CMD, "mcp"),
     "pypi-mcp": ("python:3.12-alpine", _PIP_MCP_CMD, "mcp"),
-    "npm-git": ("node:20-alpine", _NPM_GIT_CMD, "exec"),
+    "npm-git": (_NODE_IMAGE, _NPM_GIT_CMD, "exec"),
     "pypi-git": ("python:3.12-alpine", _PIP_GIT_CMD, "exec"),
-    "npm-git-mcp": ("node:20-alpine", _NPM_GIT_MCP_CMD, "mcp"),
+    "npm-git-mcp": (_NODE_IMAGE, _NPM_GIT_MCP_CMD, "mcp"),
     "pypi-git-mcp": ("python:3.12-alpine", _PIP_GIT_MCP_CMD, "mcp"),
     "docker": ("{name}", "", "image"),
     "skill": ("python:3.12-alpine", _SKILL_CMD, "exec"),
@@ -238,6 +242,53 @@ _PLAN_FILES: dict[str, tuple[str, ...]] = {
 _EXEC_FALLBACK = {"npm-mcp": "npm", "pypi-mcp": "pypi",
                   "npm-git-mcp": "npm-git", "pypi-git-mcp": "pypi-git"}
 _README_LIMIT = 64_000
+
+# Sandbox runner version, stamped on every cached block (``runner_version``). Bump it when
+# a runner change lets servers start that could not before, so their old failed blocks
+# are re-run (``block_is_stale``). A block with no stamp counts as version 1.
+#   1: everything before the stamp existed (npm on node:20-alpine, no --stdio retry).
+#   2: npm plans on node:22-alpine (#728); HTTP-mode servers retried with --stdio (#732).
+BEHAVIORAL_RUNNER_VERSION = 2
+
+
+def block_runner_version(block: dict | None) -> int:
+    """The runner version a cached block was made with; 1 for an unstamped block."""
+    try:
+        return int((block or {}).get("runner_version") or 1)
+    except (TypeError, ValueError, AttributeError):
+        return 1
+
+
+def block_observed(block: dict | None) -> bool:
+    """Whether a cached block observed the tool. An MCP plan must have started the server
+    and listed at least one tool (a launch failure, ``initialize_timeout`` or crash is not
+    an observation). Any other plan must have run to completion: no runner error, no wall
+    clock hit, and a zero (or unreported) exit status."""
+    if not isinstance(block, dict) or not block.get("ran"):
+        return False
+    gs = block.get("grade_summary") if isinstance(block.get("grade_summary"), dict) else {}
+    ex = block.get("exercise") if isinstance(block.get("exercise"), dict) else {}
+    plan = str(block.get("plan") or gs.get("plan") or "").strip().lower()
+    if plan.endswith("-mcp"):
+        launched = gs.get("launch_ok") is True or ex.get("launch_ok") is True
+        try:
+            listed = int(gs.get("tools_listed") or 0)
+        except (TypeError, ValueError):
+            listed = 0
+        return launched and max(listed, len(ex.get("tools") or [])) > 0
+    if block.get("error") or block.get("timed_out"):
+        return False
+    return block.get("exit_code") in (None, 0)
+
+
+def block_is_stale(block: dict | None) -> bool:
+    """A cached block made by an older runner that did not observe the tool: the current
+    runner may well succeed, so the block should be dropped and the run repeated. A block
+    that observed the tool stays valid whatever runner made it."""
+    if not isinstance(block, dict):
+        return False
+    return (block_runner_version(block) < BEHAVIORAL_RUNNER_VERSION
+            and not block_observed(block))
 
 # Hosts a benign install legitimately reaches. Egress OUTSIDE this set (and outside any
 # host the tool declares) is the signal we care about.
@@ -674,6 +725,25 @@ def _retry_memory_mb(resource: list[str]) -> int:
     return retry if retry > current else 0
 
 
+def _start_mode_note(transcript: ExerciseTranscript | None) -> str | None:
+    """Which start mode got the server talking, when it was not the plain command.
+
+    mcp_launch.sh retries a server that never answered ``initialize`` (it started an HTTP
+    listener instead) as ``<cmd> --stdio`` / ``<cmd> --transport stdio``, then as
+    ``env MCP_TRANSPORT=stdio TRANSPORT=stdio <cmd>``. The command that initialized is the
+    transcript's launch.command; discovered candidates never carry these, so seeing one
+    means the retry is what worked."""
+    if transcript is None or not transcript.launch_ok:
+        return None
+    cmd = list(transcript.launch_command)
+    if cmd[:1] == ["env"] and "MCP_TRANSPORT=stdio" in cmd:
+        return "started_with_stdio_env"
+    if "--stdio" in cmd or any(a == "--transport" and b == "stdio"
+                               for a, b in zip(cmd, cmd[1:])):
+        return "started_with_stdio_flag"
+    return None
+
+
 def _with_memory(resource: list[str], mem_mb: int) -> list[str]:
     out = list(resource)
     if "--memory-mb" in out:
@@ -843,6 +913,9 @@ async def run_behavioral(
     unexpected = [h for h in _classify_egress(hosts, allow) if h not in vendor]
     exercise = data.get("exercise")
     transcript = parse_transcript(exercise) if isinstance(exercise, (dict, str)) else None
+    start_note = _start_mode_note(transcript)
+    if start_note:
+        notes.append(start_note)
     canary_exfil = [
         {"via": str(h.get("via") or ""), "host": str(h.get("host") or "")}
         for h in (data.get("canary_exfil") or []) if isinstance(h, dict)

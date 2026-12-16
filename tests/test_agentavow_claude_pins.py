@@ -18,6 +18,12 @@ Rewritten on purpose for 0.1.66: every line with the trust score carries the ado
 score beside it, and a Review or Do not connect answer for a watchable tool gets one
 "Watch it →" line (once per tool per day). The canned API has no adoption answer, so
 its packages read "adoption: new".
+
+Rewritten on purpose for 0.1.75 (wording only): the three answers are written in full
+("1 Safe to connect, 1 Review before you connect, 1 Do not connect"), " · " sits between
+an answer and its reason where " — " did, "grade" reads "answer" or "check", and the
+legend says what Do not connect does ("asks before you install it, and stops calls to a
+server that's already connected").
 """
 from __future__ import annotations
 

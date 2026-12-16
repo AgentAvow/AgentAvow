@@ -794,7 +794,8 @@ async def execute_run(db: AsyncSession, run: GscRun, *,
                             robots_txt_state=r.get("robots_txt_state"),
                             page_fetch_state=r.get("page_fetch_state"),
                             last_crawl_time=r.get("last_crawl_time"), error=r.get("error")))
-    run.counts = {**_counts(listed, rows), tool_sitemap_growth.SIZE_KEY: tool_size}
+    run.counts = {**_counts(listed, rows), tool_sitemap_growth.SIZE_KEY: tool_size,
+                  tool_sitemap_growth.SELECTION_KEY: tool_sitemap_growth.SELECTION_VERSION}
     run.finished_at = datetime.now(timezone.utc)
     await db.flush()
     if run.status == "ok":  # complete runs only: a partial run never steps

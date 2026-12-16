@@ -269,7 +269,7 @@ def test_empty_folder_says_your_tools_are_fine_once_a_day(hook, monkeypatch, cap
     _seed(hook, targets, [("safe",), ("safe",)])
     first = _main(hook, monkeypatch, capsys, targets)
     assert first["systemMessage"].startswith(
-        "AgentAvow: your 2 tools are fine — all Safe to connect.")
+        "AgentAvow: your 2 tools are fine: all Safe to connect.")
     assert "MCP 'a'" in first["hookSpecificOutput"]["additionalContext"]
     second = _main(hook, monkeypatch, capsys, targets)
     assert "systemMessage" not in second  # once a day; Claude still has the list
@@ -280,8 +280,9 @@ def test_your_tools_line_names_the_one_needing_attention(hook, monkeypatch, caps
     targets = [_user_target("a", "https://a.example/mcp"), _user_target("bad", "https://b.example/mcp")]
     _seed(hook, targets, [("safe",), ("do_not_connect", 20, "one critical finding")])
     msg = _main(hook, monkeypatch, capsys, targets)["systemMessage"]
-    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe, 0 Review, 1 Don't connect")
-    assert "'bad' Do not connect — one critical finding" in msg
+    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe to connect, 0 Review before you "
+                          "connect, 1 Do not connect")
+    assert "'bad' Do not connect · one critical finding" in msg
 
 
 def test_no_tools_line_in_a_project_or_with_dependencies(hook, monkeypatch, capsys):
@@ -297,12 +298,12 @@ def test_no_tools_line_in_a_project_or_with_dependencies(hook, monkeypatch, caps
     _write(hook.CACHE, cache)
     assert "systemMessage" not in _main(hook, monkeypatch, capsys, targets)
     one = hook._fine_message(json.loads(hook.CACHE.read_text()), targets)
-    assert one.startswith("AgentAvow: your 1 tool is fine — Safe to connect.")
+    assert one.startswith("AgentAvow: your 1 tool is fine: Safe to connect.")
 
 
 def test_first_session_with_nothing_still_shows_the_intro(hook, monkeypatch, capsys):
     out = _main(hook, monkeypatch, capsys, [])
-    assert "nothing to grade here yet" in out["systemMessage"]
+    assert "nothing to check here yet" in out["systemMessage"]
 
 
 # ── launcher, connector tag ──────────────────────────────────────────────────

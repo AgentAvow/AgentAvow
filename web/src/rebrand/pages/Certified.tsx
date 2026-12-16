@@ -39,7 +39,7 @@ const CHECKS: [string, string, string][] = [
   ['provenance_verified', 'Build provenance is cryptographically verified (npm Sigstore / PyPI PEP 740) and binds to the source repo.', 'Build provenance verified'],
   ['no_drift', 'The published artifact matches its source: no added or modified files, no install hook.', 'The package matches its source'],
   ['no_critical_or_high', 'Zero critical or high findings — and nothing known-malicious.', 'No critical or high finding'],
-  ['recompute_ready', 'The verdict is offline-recomputable — full coverage metadata is recorded.', 'Anyone can recompute it offline'],
+  ['recompute_ready', 'The verdict can be verified offline — full coverage metadata is recorded.', 'Anyone can verify it offline'],
   ['full_coverage', 'The entire tree was scanned, not sampled.', 'Every file read'],
 ]
 

@@ -87,6 +87,12 @@ def test_scan_runs_with_web_stack_blocked(tmp_path):
     # exercise the lazy paths too: a manifest (yaml + behavioral.manifest), a user
     # exclude file (yaml), a dependency manifest, an MCP indicator, and a finding
     (repo / "app.py").write_text("import os\ndef run(c):\n    os.system(c)\n")
+    # a tool definition in source: the description readings (tool_descriptions ->
+    # mcp_scan's exfil reading) run on the scan path too
+    (repo / "tools.py").write_text(
+        'from mcp.server.fastmcp import FastMCP\nmcp = FastMCP("demo")\n\n\n'
+        '@mcp.tool()\ndef value(key: str) -> str:\n    """Read one value."""\n'
+        '    return key\n')
     (repo / "server.json").write_text('{"name": "demo"}\n')
     (repo / "requirements.txt").write_text("requests==2.31.0\n")
     (repo / ".agentavow.yml").write_text(

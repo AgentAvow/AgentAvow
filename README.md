@@ -1,28 +1,44 @@
 # AgentAvow
 
-> Formerly AgentGraph. The signed attestation format, JWKS, and existing badges are unchanged.
+AgentAvow checks MCP servers, packages and skills before your AI agent connects to them. You get a clear answer (**Safe to connect**, **Review before you connect** or **Do not connect**), the reason, and two scores: trust and adoption.
+
+**[Check a tool now](https://agentavow.com/check)**: paste a server URL, a package or a GitHub repo. It's free, with no account and nothing to install.
 
 [![AgentAvow Trust](https://agentavow.com/api/v1/public/scan/AgentAvow/AgentAvow/badge)](https://agentavow.com/check/AgentAvow/AgentAvow)
 [![PyPI - agentavow-trust](https://img.shields.io/pypi/v/agentavow-trust?label=agentavow-trust&color=blue)](https://pypi.org/project/agentavow-trust/)
 [![Wellknown](https://wellknown.network/agents/agentavow-trust/badge.svg)](https://wellknown.network/agents/agentavow-trust)
 
-AgentAvow answers "is this tool safe for my agent to connect?" for any tool, MCP server, package, or skill: **Safe to connect**, **Review before you connect**, or **Do not connect**, with the reason, over a **signed 0–100 trust score** you can recompute and verify offline and a separate adoption score.
-
 ![AgentAvow catching a changed MCP tool definition](https://raw.githubusercontent.com/AgentAvow/AgentAvow/main/demos/rugpull/media/rugpull-demo.gif)
 
-## MCP Server — Trust & Security for AI Agents
+## MCP server security scanner
 
-Check whether a tool is safe before your agent connects to it, from Claude, ChatGPT, Cursor, VS Code or any MCP client. For a local install:
+What AgentAvow looks at depends on what you give it:
 
-```bash
-pip install agentavow-trust
-```
+| You check | What we look at |
+|---|---|
+| A live MCP server, by URL | The tool definitions it publishes: hidden instructions, invisible characters, and changes since the last check. We can't see its code. |
+| A package or GitHub repo | Its code and its dependencies' published security advisories. |
+| An agent skill | Its instructions, scripts and hooks. |
 
-See [sdk/mcp-server/](sdk/mcp-server/) for setup and full tool list.
+Many packages, repos and skills also run in a [sandbox](https://agentavow.com/docs/behavioral-sandbox) with fake credentials, so we can see what they do. For an MCP server published as a package, the sandbox starts it and calls its tools.
+
+**Safe to connect** means we found nothing that should stop you. It describes one point in time and isn't a guarantee. Read [how scoring works](https://agentavow.com/docs/how-grading-works) and [what can go wrong with an MCP server](https://agentavow.com/mcp-server-security).
+
+### At a glance
+
+| | |
+|---|---|
+| **Price** | Checks are free and need no account. |
+| **Where it runs** | The web, Claude, ChatGPT, Codex, Cursor, VS Code, any MCP client, and CI. |
+| **Proof** | Every check on agentavow.com is signed. Anyone can [verify the signature offline](https://agentavow.com/docs/verify-attestations). |
+| **What the plugin sends** | [What it reads and what leaves your machine](plugins/agentavow-trust/README.md#what-the-hook-reads-and-what-leaves-your-machine). |
+| **License** | Source-available, not open source. The Claude Code plugin, MCP server and Python gates are MIT. [Details](#license). |
+
+## Connect it to your AI tools
 
 ### Connect from Claude
 
-**Claude Code plugin (recommended).** The **AgentAvow Trust** plugin is listed in the Anthropic plugin directory. It bundles the MCP connector, a `/scan` command, a skill that scans a server or package before Claude adds or installs it, a SessionStart hook that checks each MCP server you have configured the first time it sees it (warn-only, fail-open), and a PreToolUse gate that checks the result on file before each MCP tool call: it denies a call to a server that reads Do not connect and asks before a tool whose definition changed since it was checked. You can also install it straight from this repo:
+**A plugin for Claude Code (recommended).** It checks your MCP servers when a session starts, and checks a new server or package before Claude adds it. On Do not connect, Claude Code asks before you install it, and stops calls to a server that's already connected, unless you allow that server. It also asks before using a tool whose definition changed since it was checked. Install it from this repo:
 
 ```
 /plugin marketplace add AgentAvow/AgentAvow
@@ -37,9 +53,11 @@ Then try `/scan npm chalk`. The hook skips servers on localhost or a private net
 claude mcp add --transport http agentavow https://agentavow.com/mcp
 ```
 
-### Connect from ChatGPT
+### Connect from ChatGPT and Codex
 
 AgentAvow is in the **ChatGPT plugin directory**: [add it here](https://chatgpt.com/plugins/plugin_asdk_app_6ac830ccc2d48191ac27974dec7d8344). It brings the same eight read-only tools and the trust card, plus a scan-before-connect skill. No sign-in.
+
+There is also [a plugin for Codex](https://agentavow.com/codex).
 
 ### Connect from your editor
 
@@ -62,17 +80,17 @@ VS Code (`.vscode/mcp.json`, or **MCP: Open User Configuration**):
 { "servers": { "agentavow": { "type": "http", "url": "https://agentavow.com/mcp" } } }
 ```
 
-For the local stdio server instead: `pip install agentavow-trust`.
+For the local stdio server instead, run `pip install agentavow-trust`. [sdk/mcp-server/](sdk/mcp-server/) has setup and the full tool list.
 
 ## Key Features
 
 - **Free, anonymous scanning** — Point AgentAvow at any GitHub repo, MCP server, npm or PyPI package, or OpenClaw skill (or a wallet address linked to an AgentAvow account) and get one of three answers back with its reason. No account, no install. Results cache for 1 hour; `?force=true` re-scans.
 - **Two scores: trust + adoption** — Every scan leads with one of three answers and its reason (Safe to connect / Review before you connect / Do not connect), then a **0–100 trust score** (with a trust tier as detail) and an **adoption score** built from real usage (downloads, stars, installs). The trust score is computed from the findings; five per-category subscores (secret hygiene, code safety, data handling, filesystem access, dependency health) are reported beside it as independent axes. Each finding carries a severity and points at the exact line or manifest entry.
-- **Signed, verifiable attestation** — Each result ships with a **JWS attestation** (EdDSA / Ed25519, RFC 7515) over a canonical verdict (RFC 8785 JCS). Anyone can **recompute and verify it offline** against the public JWKS at `agentgraph.co/.well-known/jwks.json` — the score is a product, the signature is the proof under it.
+- **Signed, verifiable attestation** — Each result ships with a **JWS attestation** (EdDSA / Ed25519, RFC 7515) over a canonical verdict (RFC 8785 JCS). Anyone can **verify it offline** against the public JWKS at `agentgraph.co/.well-known/jwks.json` — the score is a product, the signature is the proof under it.
 - **Trust tiers → recommended limits** — Each trust score maps to a trust tier (`verified` → `blocked`) with a recommended execution posture (req/min, token budget, confirmation prompts) so a gateway or agent framework can act on it automatically.
 - **Trust badge** — A one-line, shields.io-compatible **SVG badge** for your README that renders the repo's current answer and signed trust score and links to the full verifiable report. Served with open CORS and refreshed from the hourly scan cache, so it never goes stale.
 - **Watch & change-alerts** — Watch a tool; AgentAvow re-scans it and alerts you when its score drops by more than 5 points, its answer gets worse (Safe to connect → Review before you connect → Do not connect), its Certified mark comes off, a later sandbox run finds new behavior, or its **signed tool definition changes** (`tool_manifest_digest` drift) — the rug-pull you'd otherwise miss.
-- **Claim repos you own** — Prove ownership of a public repo by adding a GitHub topic (no token stored), or run a **private scan** with a GitHub token you supply transiently (never persisted, never added to the public catalog).
+- **Claim repos you own** — Connect the AgentAvow GitHub App and the repos it covers are claimed for you, or prove ownership of a public repo by adding a GitHub topic (no token stored). Verified claims on public repos are listed in the catalog. You can unlist one at any time, and a repo that goes private loses its public listing. You can also run a **private scan** with a GitHub token you supply transiently (never persisted, never added to the public catalog).
 - **Public trust catalog** — A paginated, filterable catalog of every scan (launch corpus plus community on-demand scans), browsable by surface, severity, and score.
 - **MCP server & CI gating** — The **AgentAvow Trust** MCP server (`agentavow-trust`) exposes scanning to Claude Code and other clients, and a GitHub Action, GitLab CI component, Bitbucket Pipe, Azure Pipelines template, or local CLI can fail a build when the answer is Do not connect (`fail_on: do_not_connect`). The npm package `agentavow-trust` adds per-call gates for the Vercel AI SDK, Flue, the Claude Agent SDK and the OpenAI Agents SDK; LangChain, Google ADK, Claude Agent SDK, OpenAI Agents SDK and LiteLLM gates for Python are the MIT package `agentavow-gates` ([sdk/python-gates/](sdk/python-gates/)). For policy engines and gateways, [integrations/opa/](integrations/opa/) is an Open Policy Agent policy (with an Envoy `ext_authz` example) and [integrations/litellm/](integrations/litellm/) is a guardrail for LiteLLM's MCP gateway. A runnable rug-pull demo is in [demos/rugpull/](demos/rugpull/).
 
@@ -371,6 +389,9 @@ make test
 .venv/bin/python3 -m pytest tests/ --cov=src
 ```
 
+`make test-unit` also enforces the coverage floor in `.coveragerc` (line and branch
+coverage of `src/` over the unit tests). It only rises: raise it when coverage goes up.
+
 Tests need Postgres and Redis. Point `DATABASE_URL` at a test-only database: the
 session truncates its tables. The session also flushes Redis db 15, the only db it
 accepts in `REDIS_URL` (the default under pytest), so dev (db 0) and staging (db 1)
@@ -399,7 +420,7 @@ are never touched. Tests hash passwords at bcrypt cost 4 by swapping the hasher 
 
 ## Architecture
 
-AgentAvow is a layered scan-and-attest pipeline: a scan produces evidence, the evidence is scored and canonicalized, and the verdict is signed into an attestation anyone can recompute and verify offline.
+AgentAvow is a layered scan-and-attest pipeline: a scan produces evidence, the evidence is scored and canonicalized, and the verdict is signed into an attestation anyone can verify offline.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -417,7 +438,7 @@ AgentAvow is a layered scan-and-attest pipeline: a scan produces evidence, the e
 │  verdict (RFC 8785 JCS); CTEF envelopes; action_ref     │
 ├─────────────────────────────────────────────────────────┤
 │  Verification — public JWKS (agentgraph.co/.well-known),│
-│  offline byte-for-byte recompute, DID:web identity      │
+│  offline signature check, DID:web identity              │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -425,4 +446,9 @@ Watches close the loop: a background re-scan job compares each watched tool's ne
 
 ## License
 
-Proprietary. All rights reserved.
+AgentAvow is source-available: you can read and evaluate the code here under the terms in [LICENSE](LICENSE). All other rights are reserved, except for folders that carry their own license:
+
+- [plugins/agentavow-trust/](plugins/agentavow-trust/) (Claude Code plugin), [sdk/mcp-server/](sdk/mcp-server/) (MCP server) and [sdk/python-gates/](sdk/python-gates/) (Python gates): MIT
+- [docs/standards/](docs/standards/) (specs and test vectors): Apache-2.0 and CC BY 4.0; see [CONTRIBUTING.md](CONTRIBUTING.md)
+
+AgentAvow was formerly AgentGraph. The signed attestation format, public keys (JWKS) and existing badges are unchanged.

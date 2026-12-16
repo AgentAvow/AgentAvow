@@ -7813,10 +7813,13 @@ def _scan_content(
     # Tool descriptions written in source (a FastMCP `@mcp.tool` docstring, a TS
     # `server.tool("x", "<description>", …)`): read with the metadata scan's tool-poisoning
     # shapes, on the description text only (src/scanner/tool_descriptions.py).
-    if file_lang in ("python", "javascript", "typescript") and not is_metadata \
+    # Go servers (mcp-go / go-sdk) and JSON tool lists (`"description"` beside an
+    # `"inputSchema"`) too; mcp.json / server.json are read whole as metadata above.
+    td_lang = file_lang or ("json" if Path(file_path).suffix.lower() == ".json" else None)
+    if td_lang in ("python", "javascript", "typescript", "go", "json") and not is_metadata \
             and not metadata_text and not is_declaration:
         from src.scanner.tool_descriptions import tool_description_hits
-        for hit in tool_description_hits(content, file_lang):
+        for hit in tool_description_hits(content, td_lang):
             if _is_allowlisted(file_path, hit.name, allowlist):
                 continue
             sev = hit.severity
@@ -7836,6 +7839,34 @@ def _scan_content(
                 remediation=_why("text in an agent tool's description (read by the model "
                                  "that calls the tool)", "prompt_injection", "defect"),
             ))
+
+    # Persistence writes (authorized_keys, shell rc, cron, systemd / launchd, Run keys,
+    # scheduled tasks) and destructive loops / wiping commands: shipped code and
+    # agent-facing text only. Tests, docs and infra (an installer that adds PATH to
+    # ~/.bashrc, a Dockerfile, a CI cleanup step) are left out.
+    if not file_downgraded and not is_declaration:
+        from src.scanner.persistence import WHY as _PERSIST_WHY
+        from src.scanner.persistence import persistence_hits
+        for hit in persistence_hits(content, file_lang):
+            if hit.line_number - 1 in test_lines or _is_allowlisted(
+                    file_path, hit.name, allowlist):
+                continue
+            findings.append(Finding(
+                category="fs_access", name=hit.name, severity=hit.severity,
+                file_path=file_path, line_number=hit.line_number, snippet=hit.snippet,
+                remediation=_PERSIST_WHY))
+        # Ransomware / wiper shapes: a loop over walked files that encrypts, deletes or
+        # overwrites them, and commands that wipe the system or home directory.
+        from src.scanner.destructive import WHY as _DESTRUCT_WHY
+        from src.scanner.destructive import destructive_hits
+        for hit in destructive_hits(content, file_lang):
+            if hit.line_number - 1 in test_lines or _is_allowlisted(
+                    file_path, hit.name, allowlist):
+                continue
+            findings.append(Finding(
+                category="fs_access", name=hit.name, severity=hit.severity,
+                file_path=file_path, line_number=hit.line_number, snippet=hit.snippet,
+                remediation=_DESTRUCT_WHY))
 
     # A SKILL.md body: the skill path's prose grades (see ``skill_prose_lines`` above).
     for line_no, rule_name, sev, why, line in skill_prose_lines:
@@ -11427,7 +11458,7 @@ async def scan_skill(owner: str, repo: str, skill: str | None = None) -> ScanRes
         graded, total = await grade_skills(
             real, lambda md: _grade_skill_at(owner, repo, token, ref, blobs, md, tree_info))
         if not graded:
-            result.error = "Could not grade any of this repo's skills."
+            result.error = "Could not check any of this repo's skills."
             return result
         return build_collection_result(f"skill:{owner}/{repo}", graded, total)
     except Exception as exc:  # noqa: BLE001 — fail-open

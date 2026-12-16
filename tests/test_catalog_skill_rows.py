@@ -30,7 +30,7 @@ def test_miss_kind_reads_only_definitive_errors():
     assert sr.miss_kind("No SKILL.md found — this repo isn't a recognizable Agent Skill.") \
         == sr.NO_SKILL_MD
     assert sr.miss_kind("Repository not found or unreadable") == sr.REPO_GONE
-    assert sr.miss_kind("Could not grade any of this repo's skills.") is None
+    assert sr.miss_kind("Could not check any of this repo's skills.") is None
     assert sr.miss_kind("Skill not found in this repo: pdf") is None
     assert sr.miss_kind(None) is None
 

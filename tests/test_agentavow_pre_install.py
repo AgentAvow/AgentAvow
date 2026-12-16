@@ -126,7 +126,7 @@ def test_safe_server_gives_a_visible_verdict_and_never_grants_permission(hook, m
     mod, pc = hook
     out = _run(mod, monkeypatch, capsys, _bash("claude mcp add deepwiki https://mcp.deepwiki.com/mcp"),
                lambda t, force=False: _ok(88, "safe"))
-    assert "✅ MCP 'deepwiki' (https://mcp.deepwiki.com/mcp): Safe to connect — nothing found · AgentAvow 88/100" \
+    assert "✅ MCP 'deepwiki' (https://mcp.deepwiki.com/mcp): Safe to connect · nothing found · AgentAvow 88/100" \
         in out["systemMessage"]
     hso = out["hookSpecificOutput"]
     assert hso["hookEventName"] == "PreToolUse"
@@ -145,7 +145,7 @@ def test_do_not_connect_asks_the_person_with_the_answer_as_the_reason(hook, monk
                                           decision_reason="one critical finding: eval"))
     hso = out["hookSpecificOutput"]
     assert hso["permissionDecision"] == "ask"
-    assert ("⛔ MCP 'tm' (npm:task-master-ai): Do not connect — one critical finding: eval · "
+    assert ("⛔ MCP 'tm' (npm:task-master-ai): Do not connect · one critical finding: eval · "
             "AgentAvow 36/100") in hso["permissionDecisionReason"]
     assert "AgentAvow says: Do not connect. Continue anyway?" in hso["permissionDecisionReason"]
     assert "https://agentavow.com/check/pkg/npm/task-master-ai" in out["systemMessage"]
@@ -157,13 +157,13 @@ def test_do_not_connect_asks_the_person_with_the_answer_as_the_reason(hook, monk
     {"decision": "review", "decision_reason": "the maintainer has deprecated this package"},
 ])
 def test_review_is_a_note_never_a_prompt(hook, monkeypatch, capsys, extra):
-    """Review before you connect — a high finding, a low score, deprecation — is
+    """Review before you connect (a high finding, a low score, deprecation) is
     reported and the add goes on. Only Do not connect asks."""
     mod, _ = hook
     out = _run(mod, monkeypatch, capsys, _bash("claude mcp add bad https://bad.example/mcp"),
                lambda t, force=False: _ok(40, "needs review", 1, **extra))
     assert "permissionDecision" not in out["hookSpecificOutput"]
-    assert "⚠️ MCP 'bad' (https://bad.example/mcp): Review before you connect — " \
+    assert "⚠️ MCP 'bad' (https://bad.example/mcp): Review before you connect · " \
         + extra["decision_reason"] in out["systemMessage"]
 
 
@@ -172,7 +172,7 @@ def test_certified_rides_beside_the_answer(hook, monkeypatch, capsys):
     out = _run(mod, monkeypatch, capsys, _bash("claude mcp add ok https://ok.example/mcp"),
                lambda t, force=False: _ok(98, "safe", decision="safe", certified=True,
                                           decision_reason="nothing found in 40 files"))
-    assert "Safe to connect · Certified — nothing found in 40 files · AgentAvow 98/100" \
+    assert "Safe to connect · Certified · nothing found in 40 files · AgentAvow 98/100" \
         in out["systemMessage"]
 
 
@@ -185,7 +185,7 @@ def test_thin_coverage_without_findings_reads_safe_and_proceeds(hook, monkeypatc
                lambda t, force=False: _ok(74, "needs review", 0, tier="standard",
                                           reason="thin_coverage"))
     assert "permissionDecision" not in out["hookSpecificOutput"]
-    assert ("✅ MCP 'deepwiki' (https://mcp.deepwiki.com/mcp): Safe to connect — nothing "
+    assert ("✅ MCP 'deepwiki' (https://mcp.deepwiki.com/mcp): Safe to connect · nothing "
             "found; little code to inspect · AgentAvow 74/100") in out["systemMessage"]
 
 
@@ -389,7 +389,7 @@ def test_never_graded_gets_one_fresh_scan_then_asks(hook, monkeypatch, capsys):
                            {"new-a": _pkg("safe", "nothing found"), "new-b": _pkg("safe", "x")},
                            queued=("new-a", "new-b"))
     # stored then ONE fresh scan for new-a; new-b gets no fresh scan (FRESH_MAX = 1), so
-    # it has no grade, and that is put to the person rather than passed in silence.
+    # it has no answer, and that is put to the person rather than passed in silence.
     assert calls == [("new-a", True), ("new-a", False), ("new-b", True)]
     h = out["hookSpecificOutput"]
     assert h["permissionDecision"] == "ask"
@@ -405,13 +405,13 @@ def test_unscannable_says_not_checked_and_offline_stays_silent(hook, monkeypatch
                         "boom": TimeoutError("slow")})
     msg = out["systemMessage"]
     # The API's answer about the target is said once; a bare status code is not shown.
-    assert "❔ npm package 'nope': not checked — AgentAvow couldn't grade it. " in msg
-    assert ("❔ npm package 'weird': not checked — AgentAvow couldn't grade it "
+    assert "❔ npm package 'nope': not checked — AgentAvow couldn't check it. " in msg
+    assert ("❔ npm package 'weird': not checked — AgentAvow couldn't check it "
             "(archive is over the 50 MB limit)") in msg
     assert "boom" not in msg                                # offline / timeout: silent
     assert "permissionDecision" not in out["hookSpecificOutput"]  # never a prompt
     meta = json.loads(pc.CACHE.read_text()).get(pc.META_KEY, {})
-    assert meta.get("install_checks", {}).get("flagged", 0) == 0    # nothing graded or flagged
+    assert meta.get("install_checks", {}).get("flagged", 0) == 0    # nothing checked or flagged
 
 
 def test_busy_api_says_not_checked(hook, monkeypatch, capsys):
@@ -473,7 +473,7 @@ def test_session_start_relays_the_install_count_once(hook, monkeypatch, capsys):
     assert pc._install_clause(cache) == ""        # reset after reading
     cache[pc.META_KEY]["install_checks"] = {"count": 1, "flagged": 0}
     assert pc._install_clause(cache) == (
-        " Since the last session AgentAvow checked 1 package install — all Safe to connect.")
+        " Since the last session AgentAvow checked 1 package install: all Safe to connect.")
 
 
 # --- only the person may read or change AgentAvow's own files (0.1.37, widened 0.1.38) -
@@ -1339,7 +1339,7 @@ def test_thin_coverage_review_server_is_a_quiet_note(hook, monkeypatch, capsys):
                                           decision_reason="too little code to check: "
                                                           "3 files read"))
     assert "permissionDecision" not in out["hookSpecificOutput"]
-    assert ("ℹ️ MCP 'tiny' (https://tiny.example/mcp): Review before you connect — too "
+    assert ("ℹ️ MCP 'tiny' (https://tiny.example/mcp): Review before you connect · too "
             "little code to check: 3 files read · AgentAvow 74/100") in out["systemMessage"]
     assert "⚠️" not in out["systemMessage"]
 
@@ -1352,7 +1352,7 @@ def test_thin_coverage_review_package_is_a_quiet_note(hook, monkeypatch, capsys)
     msg = out["systemMessage"]
     assert "permissionDecision" not in out.get("hookSpecificOutput", {})
     assert msg.splitlines()[1].startswith(
-        "ℹ️ npm package 'chalk': Review before you connect — too little code to check: "
+        "ℹ️ npm package 'chalk': Review before you connect · too little code to check: "
         "4 files read · AgentAvow 74/100. That is about how much code there was to read, "
         "not a finding. The install goes ahead.")
 
@@ -1368,7 +1368,7 @@ def test_bundled_files_review_package_is_a_quiet_note(hook, monkeypatch, capsys)
     msg = out["systemMessage"]
     assert "permissionDecision" not in out.get("hookSpecificOutput", {})
     assert msg.splitlines()[1].startswith(
-        f"ℹ️ npm package 'mcp-remote': Review before you connect — {reason} "
+        f"ℹ️ npm package 'mcp-remote': Review before you connect · {reason} "
         "· AgentAvow 82/100.")
     assert "⚠️" not in msg
 
@@ -1384,7 +1384,7 @@ def test_any_other_review_keeps_its_warning_line(hook, monkeypatch, capsys, reas
     out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install x",
                        {"x": _pkg("review", reason, 88, review_kind=kind)})
     assert out["systemMessage"].splitlines()[1].startswith(
-        f"⚠️ npm package 'x': Review before you connect — {reason}")
+        f"⚠️ npm package 'x': Review before you connect · {reason}")
     assert "permissionDecision" not in out.get("hookSpecificOutput", {})
 
 
@@ -1409,7 +1409,7 @@ def test_thin_review_kind_beside_a_real_reason_keeps_the_warning(hook, monkeypat
     out, _ = _run_pkgs(mod, pc, monkeypatch, capsys, "npm install x",
                        {"x": _pkg("review", reason, 88, review_kind="thin_coverage")})
     assert out["systemMessage"].splitlines()[1].startswith(
-        f"⚠️ npm package 'x': Review before you connect — {reason}")
+        f"⚠️ npm package 'x': Review before you connect · {reason}")
 
 
 # ── 0.1.59: longer copy chains and combined copy flags in the write-then-run check ──
@@ -1496,7 +1496,7 @@ def test_claude_code_names_a_do_not_connect_server_added_the_same_day(tmp_path):
     servers["evil"] = {"type": "stdio", "command": "npx", "args": ["-y", "badpkg"], "env": {}}
     (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
     msg = json.loads(s.precheck(start))["systemMessage"]
-    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe, 0 Review, 1 Don't connect")
+    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe to connect, 0 Review before you connect, 1 Do not connect")
     assert "(needs attention: 'evil' Do not connect" in msg
 
 
@@ -1828,7 +1828,7 @@ _REAL = "~/.ca*/agentavow/x"
     "python3 - <<'PY'\nopen('allowed-servers.txt')\nPY",
     # a text body that a later step could run
     "cat > /tmp/s <<'EOF'\ncd ~/.c?che && cd agentavow && cat al*.k*\nEOF",
-    "cat > /tmp/n.md <<'EOF'\nsee ~/.cache/agentavow\nEOF",
+    "cat > /tmp/n <<'EOF'\nsee ~/.cache/agentavow\nEOF",
     "cd $D && python3 - <<'PY'\ns='q/agentavow/f'\nPY",
 ])
 def test_a_here_document_that_could_name_the_folder_still_asks(hook, cmd):
@@ -1845,6 +1845,9 @@ def test_a_program_body_with_a_relative_path_from_the_cache_folder_still_asks(fa
 
 
 # The folder-name check runs in linear time on a long word with no slash in it.
+# The budget is 10 s: a linear pass takes about 2 s on a busy CI runner (it failed
+# main at 2.15 s against the old 2 s), while quadratic backtracking on 200,000
+# characters would take minutes, so the test still catches the slow case.
 @pytest.mark.parametrize("kind", ["stars", "letters", "slashes", "segments"])
 def test_the_own_file_check_stays_fast_on_a_long_word(hook, kind):
     import time
@@ -1854,7 +1857,7 @@ def test_the_own_file_check_stays_fast_on_a_long_word(hook, kind):
     started = time.monotonic()
     mod._shell_names_own_files("ls ~/.cache/pip " + tail, _CWD)
     mod._shell_names_own_files("cat notes/x " + tail + "/agentavow/f", _CWD)
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 10
 
 
 @pytest.mark.parametrize("text,want", [
@@ -1984,8 +1987,10 @@ def test_names_notes_and_other_folders_called_agentavow_do_not_ask(
     "cat > n.md <<EOF\n$(ls ~/.c?che/agentavow)\nEOF",
     "cat > n.md <<'EOF'\nsee /agentavow:link\nEOF\nsh n.md",
     "echo '/agentavow:link' >> ~/.cache/agentavow/notes",
-    "cat > /tmp/n.md <<'EOF'\nsee ~/.cache/AgentAvow\nEOF",
-    "cat >> n.md <<'EOF'\nrm -rf ~/.c?che/*/agentavow\nEOF",
+    # (a quoted here-document written only to a notes file is data since 0.1.74; the
+    # step that runs such a file asks: tests/test_agentavow_plugin_074.py)
+    "cat > /tmp/n.sh <<'EOF'\nsee ~/.cache/AgentAvow\nEOF",
+    "cat >> n.md <<'EOF'\nrm -rf ~/.c?che/*/agentavow\nEOF\nbash n.md",
     "echo 'see ~/link/q/AgentAvow' >> n.md",
 ])
 def test_near_misses_that_can_reach_the_plugins_folder_still_ask(named_home, cmd):
@@ -2317,3 +2322,89 @@ def test_worktrees_and_folders_named_agentavow_dash_something_do_not_ask(worktre
 def test_the_cache_folder_still_asks_from_a_worktree(worktree_home, cmd):
     mod, home = worktree_home
     assert mod._shell_names_own_files(cmd, str(home / "projects" / "AgentAvow-wt-foo")), cmd
+
+
+# A sed that only prints lines of a notes file by number reads it as data, even when
+# the note's text names the cache folder (as the repo's own internal notes do). Before,
+# sed counted as a program that may read any notes file as commands, so the note's text
+# was judged as a script and the plain read asked ("built in a way it can't check").
+
+_REAL_READ = "sed -n 1,50p docs/internal/maker-usage-data-2026-12-14.md | cut -c1-300"
+
+
+@pytest.fixture
+def notes_home(fake_home, monkeypatch):
+    """The fake HOME with a project whose notes name the cache folder."""
+    mod, home = fake_home
+    monkeypatch.setattr(mod, "_account_home", lambda: home)
+    notes = home / "proj" / "docs" / "internal"
+    notes.mkdir(parents=True)
+    text = "- the gate keeps grades in ~/.cache/agentavow/scanned.json\n"
+    (notes / "maker-usage-data-2026-12-14.md").write_text(text)
+    (home / "proj" / "n.md").write_text(text)
+    return mod, home
+
+
+@pytest.mark.parametrize("cmd", [
+    _REAL_READ,
+    "sed -n 1,50p docs/internal/maker-usage-data-2026-12-14.md",
+    "sed -n '5,9p' n.md | head -3",
+    "sed 5q n.md",
+    "sed -n -e 1p -e 3p n.md | cut -c1-80",
+    "sed -nE '1p;4p' n.md",
+    "sed -n 1p {home}/proj/n.md | cut -c1-3",
+    "grep -n cache n.md | head -20",
+    "cut -c1-300 n.md | head",
+])
+def test_a_sed_that_only_prints_lines_of_a_note_does_not_ask(notes_home, monkeypatch,
+                                                              capsys, cmd):
+    mod, home = notes_home
+    cmd = cmd.format(home=home)
+    cwd = str(home / "proj")
+    assert not mod._shell_names_own_files(cmd, cwd), cmd
+    payload = dict(_bash(cmd), cwd=cwd)
+    assert _run(mod, monkeypatch, capsys, payload, lambda *a, **k: None) == {}
+
+
+@pytest.mark.parametrize("cmd", [
+    # writes, or names the folder itself
+    "sed -i '' 1d ~/.cache/agentavow/x",
+    "sed -i 1d {home}/.cache/agentavow/allow.json",
+    "sed -n 1p ~/.cache/agentavow/allow.json | cut -c1-3",
+    "cut -c1 < ~/.cache/agentavow/allow.json",
+    "sed -n 1,5p n.md | tee ~/.cache/agentavow/x",
+    "sed -n 1p n.md > ~/.cache/agentavow/allowed-servers.txt",
+    "sed -n 1p ~/.c?che/agentavow/key",
+    # a target this hook can't follow (a bare `$F` read never asked, and still doesn't)
+    "sed -n 1p \"$(echo ~/.cache/agentavow/k)\"",
+    "sed -n `echo 1p` ~/.cache/agentavow/k",
+    "eval sed -n 1p n.md",
+    # the note's text read as commands, run, or written into a script
+    "sed -n 1e n.md",
+    "sed -n '1e;p' n.md",
+    "sed 's/^//e' n.md",
+    "sed -n $p n.md",
+    "sed -n 1w out n.md",
+    "sed -f n.md x",
+    "sed -n -f n.md x",
+    "sed -nf n.md x",
+    "sed --file=n.md x",
+    "sed -n 1p n.md | sh",
+    "sed -n 1p n.md > s.sh",
+    "sed -n 1,9p n.md | xargs cat",
+    "sed -i 1d n.md",
+    "sed -z -n 1p n.md",
+    "cut -f1 n.md | sh",
+    "cut -c1-3 n.md > s.sh",
+])
+def test_sed_near_misses_still_ask(notes_home, cmd):
+    mod, home = notes_home
+    cmd = cmd.format(home=home)
+    assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+def test_a_printing_sed_through_a_link_into_the_cache_still_asks(notes_home):
+    mod, home = notes_home
+    (home / "proj" / "l").symlink_to(home / ".cache")
+    assert mod._shell_names_own_files("sed -n 1p l/agentavow/key | cut -c1-3",
+                                      str(home / "proj"))
