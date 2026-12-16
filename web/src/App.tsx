@@ -150,6 +150,7 @@ const RebrandChatGpt = lazyWithReload(() => import('./rebrand/pages/ChatGpt'))
 const RebrandGet = lazyWithReload(() => import('./rebrand/pages/Get'))
 const RebrandTeams = lazyWithReload(() => import('./rebrand/pages/Teams'))
 const RebrandMcpServerSecurity = lazyWithReload(() => import('./rebrand/pages/McpServerSecurity'))
+const RebrandSkillsSecurity = lazyWithReload(() => import('./rebrand/pages/SkillsSecurity'))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -325,6 +326,7 @@ function AppRoutes() {
           <Route path="get" element={<RebrandGet />} />
           <Route path="teams" element={<RebrandTeams />} />
           <Route path="mcp-server-security" element={<RebrandMcpServerSecurity />} />
+          <Route path="skills-security" element={<RebrandSkillsSecurity />} />
           <Route path="legal" element={<RebrandLegal />} />
           <Route path="legal/:section" element={<RebrandLegal />} />
           <Route path="*" element={<RebrandNotFound />} />

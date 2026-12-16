@@ -77,7 +77,7 @@ export const AD_PIXEL_PATHS: ReadonlySet<string> = new Set([
   '/', '/faq', '/state-of-agent-security-q3-2026',
   '/research', '/how-it-works', '/check', '/index', '/for-developers',
   '/certified', '/sandbox', '/claude-code', '/codex', '/chatgpt', '/get',
-  '/teams', '/mcp-server-security', '/for-directories',
+  '/teams', '/mcp-server-security', '/skills-security', '/for-directories',
 ])
 
 /** The only query keys a page with the tags may have: campaign tags and ad click ids, plus
