@@ -2615,6 +2615,40 @@ def test_more_glob_spellings_ask(notes_home, cmd):
     assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
 
 
+# The shell readers live in agentavow_shell_guard.py beside the hook (size limit). The
+# hook binds its own copy; without it every shell step asks.
+
+def test_the_guard_helpers_come_from_the_file_beside_the_hook(hook):
+    mod, _ = hook
+    assert mod._GUARD is not None
+    assert pathlib.Path(mod._GUARD.__file__).resolve().parent == SCRIPT.resolve().parent
+    assert mod._glob_reaches_own_files is mod._GUARD._glob_reaches_own_files
+
+
+def test_without_the_guard_file_every_shell_step_asks(tmp_path, monkeypatch, capsys):
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    for name in ("agentavow_pre_install.py", "agentavow_precheck.py"):
+        (lone / name).write_bytes((SCRIPT.parent / name).read_bytes())
+    spec = importlib.util.spec_from_file_location("pre_install_lone",
+                                                  lone / "agentavow_pre_install.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._GUARD is None
+    assert mod._shell_names_own_files("ls", str(tmp_path))
+    assert mod._find_reaches_own_files("find . -delete", str(tmp_path))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
+        dict(_bash("ls -la"), cwd=str(tmp_path)))))
+    mod.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_every_plugin_script_stays_well_under_the_directory_size_limit():
+    for path in SCRIPT.parent.glob("*.py"):
+        assert path.stat().st_size < 250_000, path.name  # the directory caps at 262,144
+
+
 def test_a_user_home_glob_is_expanded(notes_home, monkeypatch):
     mod, home = notes_home
     real = os.path.expanduser
