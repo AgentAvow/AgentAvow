@@ -2340,6 +2340,126 @@ async def _refresh_package(surface: str, name: str, version: str | None,
         pass  # best-effort; the next stored read serves whatever exists
 
 
+# --- packages checked at install time join the catalog (owner decision 2026-12-16) ---
+# A package the plugin's INSTALL hook checks gets a catalog row (Browse, the sitemap,
+# IndexNow), as a fresh scan would give it. The session-start check, which reads a
+# project's whole dependency list, does not. The row holds the latest release
+# (unpinned), whatever version the hook asked about. It is written in the background,
+# so the hook's answer and its response time do not change. The User-Agent can be
+# spoofed, so this path spends what a fresh scan spends and adds its own limits:
+#   * the same per-IP and global fresh-scan budget (enforce_fresh_scan_limit);
+#   * at most _INSTALL_CATALOG_DAILY_CAP rows added this way per UTC day (Redis);
+#   * one attempt per package an hour (Redis), so a repeated install costs one lookup;
+#   * the refresh queue's pending cap and concurrency (_REFRESH_MAX_PENDING, _refresh_sem).
+# A package that is already in the catalog, is not on the registry or fails to scan
+# gets no new row. Without Redis nothing is added (the daily cap could not be kept).
+_INSTALL_CATALOG_DAILY_CAP = 200
+_INSTALL_CATALOG_DAY_PREFIX = "catalog_install_rows:"
+_INSTALL_CATALOG_SEEN_PREFIX = "catalog_install_seen:"
+_INSTALL_CATALOG_SEEN_TTL = 3600
+_INSTALL_CATALOG_POLL_S = 5
+_INSTALL_CATALOG_WAIT_S = 120
+
+
+def _schedule_install_catalog_capture(surface: str, name: str, request: object) -> None:
+    global _refresh_pending
+    if _refresh_pending >= _REFRESH_MAX_PENDING:
+        return
+    try:
+        asyncio.get_running_loop().create_task(
+            _install_catalog_capture_counted(surface, name, request))
+        _refresh_pending += 1
+    except RuntimeError:
+        pass
+
+
+async def _install_catalog_capture_counted(surface: str, name: str, request: object) -> None:
+    global _refresh_pending
+    try:
+        await _install_catalog_capture(surface, name, request)
+    finally:
+        _refresh_pending = max(0, _refresh_pending - 1)
+
+
+async def _package_row_exists(surface: str, name: str) -> bool:
+    """True when the catalog already has a row for this package (any version)."""
+    from src.database import async_session
+    from src.models import CommunityScan
+
+    repo = canonical_package_name(surface, name)
+    async with async_session() as s:
+        row = (await s.execute(
+            select(CommunityScan.id).where(
+                CommunityScan.surface == surface, CommunityScan.repo == repo,
+            ).limit(1)
+        )).first()
+    return row is not None
+
+
+async def _take_install_catalog_slot() -> bool:
+    """Spend one of today's install-hook catalog rows. False when today's are spent, or
+    when Redis cannot say (fail closed)."""
+    try:
+        from src.redis_client import get_redis
+        r = get_redis()
+        key = f"{_INSTALL_CATALOG_DAY_PREFIX}{datetime.now(timezone.utc).date().isoformat()}"
+        n = await r.incr(key)
+        if n == 1:
+            await r.expire(key, 2 * 24 * 3600)
+        return int(n) <= _INSTALL_CATALOG_DAILY_CAP
+    except Exception:
+        return False
+
+
+async def _install_catalog_capture(surface: str, name: str, request: object) -> None:
+    """Add the unpinned package to the catalog when it is not there yet (see above)."""
+    try:
+        from src.redis_client import get_redis
+
+        canon = canonical_package_name(surface, name)
+        repo = _package_cache_repo(surface, canon, None)
+        try:
+            seen = f"{_INSTALL_CATALOG_SEEN_PREFIX}{surface}/{repo}"
+            if not await get_redis().set(seen, "1", nx=True,
+                                         ex=_INSTALL_CATALOG_SEEN_TTL):
+                return  # tried within the hour
+        except Exception:
+            return
+        if await _package_row_exists(surface, canon):
+            return
+        if await _get_refresh_error(surface, repo):
+            return  # the latest release failed to scan for a reason a retry won't fix
+        from src.api.rate_limit import enforce_fresh_scan_limit
+        try:
+            await enforce_fresh_scan_limit(request)
+        except HTTPException:
+            return  # the fresh-scan budget is spent: a fresh scan would be refused too
+        if not await _take_install_catalog_slot():
+            return
+        data = await _get_cached(surface, repo)
+        if data is None:
+            # The same refresh a stored read queues (one per coordinate across workers).
+            # When another worker holds it, wait for its result.
+            await _refresh_package(surface, name, None, surface, repo)
+            waited = 0
+            while True:
+                data = await _get_cached(surface, repo)
+                if data is not None or waited >= _INSTALL_CATALOG_WAIT_S:
+                    break
+                if await _get_refresh_error(surface, repo):
+                    return  # not on the registry, or not scannable
+                await asyncio.sleep(_INSTALL_CATALOG_POLL_S)
+                waited += _INSTALL_CATALOG_POLL_S
+            if data is None:
+                return
+        from src.database import async_session
+        async with async_session() as s:
+            await _capture_community_scan(surface, name, data, s, surface=surface)
+    except Exception:
+        logger.debug("install-hook catalog capture failed for %s:%s", surface, name,
+                     exc_info=True)
+
+
 # --- slow fresh scans answer "checking" instead of a 503 ----------------------------
 # A first scan can run past any caller's budget (npm claude-mem and hyperframes took
 # ~100 s and hit the old 90 s cap as a 503). Every scan route (package, repo, skill, MCP
@@ -2753,6 +2873,10 @@ async def scan_package_endpoint(
         # Serve what we have, instantly: the fresh (1h) copy, else the stale (7d) copy
         # while a background refresh runs, else queue a scan and say so. Never a fresh
         # scan inline, never the fresh-scan budget.
+        if _tool_checks.is_install_hook(request):
+            # The install hook (not the session-start dependency read) also adds the
+            # package to the catalog, in the background; this answer is unchanged.
+            _schedule_install_catalog_capture(surface, name, request)
         cached = await _get_cached(cache_owner, cache_repo)
         if cached:
             return await _signed_response(cached, cached=True)
