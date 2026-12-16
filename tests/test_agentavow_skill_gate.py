@@ -159,7 +159,7 @@ def test_do_not_connect_server_skill_is_denied_like_its_tools(gate, monkeypatch,
     skill = _run(gate, monkeypatch, capsys, _skill_call("docs:pdf"))
     decision, reason = _decision(skill)
     assert decision == "deny"
-    assert reason.startswith("AgentAvow: Do not connect — one critical finding")
+    assert reason.startswith("AgentAvow: Do not connect · one critical finding")
     assert "MCP 'docs' scored 20/100 (tier restricted), adoption n/a (hosted server); its " \
            "skill 'docs:pdf' was not loaded." in reason
     assert REPORT in reason
@@ -314,7 +314,7 @@ def test_unscannable_or_pending_entry_behaves_like_the_tool_gate(gate, monkeypat
             # Both allow (no decision) with one person-only note per session.
             assert "hookSpecificOutput" not in skill and "hookSpecificOutput" not in tool
             assert set(skill) == set(tool) == {"systemMessage"}
-            assert "has no grade on file" in skill["systemMessage"]
+            assert "has no answer on file" in skill["systemMessage"]
             if "pending_since" in entry:
                 assert "still checking" in skill["systemMessage"]
 
@@ -693,7 +693,7 @@ def test_no_record_asks_in_both_gates(gate, monkeypatch, capsys, prefix):
     skill = _decision(_run(gate, monkeypatch, capsys, _skill_call(f"{prefix}:pdf")))
     tool = _decision(_run(gate, monkeypatch, capsys, _mcp_call("docs")))
     assert skill[0] == tool[0] == "ask"
-    assert "has no grade on file" in skill[1] and f"{prefix}:pdf" in skill[1]
+    assert "has no answer on file" in skill[1] and f"{prefix}:pdf" in skill[1]
 
 
 def test_no_record_for_an_ungradable_server_stays_silent(gate, monkeypatch, capsys):

@@ -246,7 +246,7 @@ def test_unknown_server_with_no_record_asks(gate, monkeypatch, capsys):
     monkeypatch.setattr(gate, "_server_config",
                         lambda name: {"type": "http", "url": "https://mcp.other.com/mcp"})
     decision, reason = _decision(_run(gate, monkeypatch, capsys, _call("other")))
-    assert decision == "ask" and "no grade on file" in reason and "not yet graded" in reason
+    assert decision == "ask" and "no answer on file" in reason and "not yet checked" in reason
 
 
 @pytest.mark.parametrize("marker", [
@@ -265,7 +265,7 @@ def test_server_agentavow_could_not_grade_allows_and_notes_once_per_session(
     first = _run(gate, monkeypatch, capsys, _call("other"))
     second = _run(gate, monkeypatch, capsys, _call("other"))
     third = _run(gate, monkeypatch, capsys, _call("other", session="s2"))
-    assert "no grade on file" in first["systemMessage"] and "hookSpecificOutput" not in first
+    assert "no answer on file" in first["systemMessage"] and "hookSpecificOutput" not in first
     assert second == {}
     assert "systemMessage" in third
 
@@ -294,7 +294,7 @@ def test_placeholder_not_in_the_precheck_shape_asks(gate, monkeypatch, capsys, m
     gate.CACHE.write_text(json.dumps({"other": {"id": OTHER, **marker(time.time())}}))
     out = _run(gate, monkeypatch, capsys, _call("other"))
     decision, reason = _decision(out)
-    assert decision == "ask" and "not yet graded" in reason
+    assert decision == "ask" and "not yet checked" in reason
     assert "systemMessage" not in out
 
 
@@ -381,7 +381,7 @@ def test_deleting_the_grade_keeps_denying_and_deleting_both_asks(gate, monkeypat
     assert _decision(_run(gate, monkeypatch, capsys, _call("other", session="s2")))[0] == "deny"
     gate.denied_file().unlink()
     decision, reason = _decision(_run(gate, monkeypatch, capsys, _call("other", session="s3")))
-    assert decision == "ask" and "not yet graded" in reason  # never a silent allow
+    assert decision == "ask" and "not yet checked" in reason  # never a silent allow
 
 
 def test_the_allow_line_still_allows_a_remembered_deny(gate, monkeypatch, capsys):
@@ -471,7 +471,7 @@ def test_do_not_connect_denies_and_leads_with_the_answer(gate, monkeypatch, caps
         decision_reason="a planted credential left the sandbox")}))
     decision, reason = _decision(_run(gate, monkeypatch, capsys, _call()))
     assert decision == "deny"
-    assert reason.startswith("AgentAvow: Do not connect — a planted credential left the sandbox.")
+    assert reason.startswith("AgentAvow: Do not connect · a planted credential left the sandbox.")
     assert "88/100" in reason and REPORT in reason
 
 
@@ -533,7 +533,7 @@ def test_config_pointing_at_a_different_url_than_the_grade_asks(gate, monkeypatc
     monkeypatch.setattr(gate, "_server_config",
                         lambda name: {"type": "http", "url": "https://elsewhere.example/mcp"})
     decision, reason = _decision(_run(gate, monkeypatch, capsys, _call()))
-    assert decision == "ask" and "different URL" in reason and "not yet graded" in reason
+    assert decision == "ask" and "different URL" in reason and "not yet checked" in reason
     monkeypatch.setattr(gate, "_server_config",
                         lambda name: {"type": "http", "url": "http://localhost:9/mcp"})
     assert _run(gate, monkeypatch, capsys, _call()) == {}  # never graded: as before
@@ -790,7 +790,7 @@ def test_refusal_tells_claude_how_the_person_allows_it_without_the_code(
     out = _run(gate, monkeypatch, capsys, _call())
     decision, reason = _decision(out)
     assert decision == "deny"
-    assert reason.startswith("AgentAvow: Do not connect — one critical finding.")
+    assert reason.startswith("AgentAvow: Do not connect · one critical finding.")
     assert "the user (not Claude)" in reason and "do not edit that file yourself" in reason
     code = _code(gate)
     # The code reaches the person (systemMessage) and never Claude (the reason).
@@ -866,7 +866,7 @@ def test_allow_line_for_an_unknown_server_is_a_clear_error(gate, monkeypatch, ca
     gate.CACHE.write_text(json.dumps({"srv": _dnc()}))
     code, out, err = _cli(gate, monkeypatch, capsys, ["nope"])
     assert code == 2 and out == ""
-    assert "no grade on file for an MCP server named 'nope'" in err
+    assert "no answer on file for an MCP server named 'nope'" in err
 
 
 @pytest.mark.parametrize("args", [[], ["a", "b"], ["  "]])
