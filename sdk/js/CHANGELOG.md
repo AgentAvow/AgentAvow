@@ -21,6 +21,7 @@ A minor version because the CLI's output and exit codes changed. The library exp
 - Exit codes are documented in the README: 0 an answer below `--fail-on`, 1 the answer matches `--fail-on`, 2 couldn't run, 3 still checking (only with `--fail-on` set). `npx agentavow-trust` with no arguments still prints the usage and exits 0.
 - The CLI sends `User-Agent: agentavow-trust-cli/<version> (js)`. Its logic moved to `src/cli.js` (tested in `test/cli.test.js`); `bin/cli.js` only runs it.
 - The User-Agent / `clientInfo` version now reads 0.5.0.
+- `gate`: when the API can't answer, the reason now says "AgentAvow could not check {server}" (was "could not grade"), as the Python gates do. A target with no result says "AgentAvow has not checked {server} yet" (was "has no grade for"). A script that matched the old text needs updating.
 
 ## 0.4.7 (released)
 

@@ -851,7 +851,7 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
 
   if (grade.error) {
     d.outcome = 'api_error';
-    d.reason = `AgentAvow could not grade ${server} (${grade.error}). ${report}`;
+    d.reason = `AgentAvow could not check ${server} (${grade.error}). ${report}`;
     return softened(d, policy.onApiError === 'block' ? 'block' : 'allow', policy);
   }
   if (policy.verifySignature && grade.signature !== 'verified') {
@@ -861,7 +861,7 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
   }
   if (grade.score === null) {
     d.outcome = 'unscanned';
-    d.reason = `AgentAvow has no grade for ${server}. ${report}`;
+    d.reason = `AgentAvow has not checked ${server} yet. ${report}`;
     return softened(d, policy.onUnscanned, policy);
   }
 
@@ -1048,7 +1048,7 @@ export function evaluate(
     toolName, server, grade, servedDigest: null, signedDigest: null, warnings: [] as string[],
   };
   if (grade.error) {
-    const reason = `AgentAvow could not grade ${server} (${grade.error}); '${toolName}' was ` +
+    const reason = `AgentAvow could not check ${server} (${grade.error}); '${toolName}' was ` +
       `${failClosed ? 'not run' : 'run unchecked'}. Report: ${report}`;
     const d: GateDecision = { ...b, allow: !failClosed, outcome: 'api_error', reason };
     if (!failClosed) d.warnings.push(reason);
