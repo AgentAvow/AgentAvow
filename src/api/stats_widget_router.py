@@ -17,7 +17,11 @@ Keys (``stats_widget_keys``, migration t56):
 The stats call:
 
 * Only the ``Authorization: Bearer`` header is read, never a query string. A missing,
-  wrong or revoked key gets the same 401.
+  wrong or revoked key, or one whose owner is no longer an active admin, gets the same
+  401. Ending all of an account's sessions (sign out everywhere, password reset,
+  deactivation, suspension: ``account_matching.end_all_sessions``) revokes its keys.
+* Creating a key locks the owner's ``entities`` row first, so the cap holds under
+  concurrent creates.
 * Rate-limited per client IP (``RATE_LIMIT_PER_MINUTE``), checked before the key.
 * ``last_used_at`` is written at most once a minute per key; every successful read is
   audited (``stats_widget.read``) with the key's prefix, never the token.
@@ -149,6 +153,11 @@ async def create_stats_widget_key(
     """Create a phone-widget key. Admin only. The answer is the only place the key
     appears: store it in the widget, then close the page."""
     require_admin(current_entity)
+    # Lock the owner's row so concurrent creates count one after another and the cap
+    # holds (released at commit).
+    await db.execute(
+        select(Entity.id).where(Entity.id == current_entity.id).with_for_update()
+    )
     active = await db.scalar(
         select(func.count()).select_from(StatsWidgetKey).where(
             StatsWidgetKey.entity_id == current_entity.id,
@@ -211,6 +220,7 @@ async def list_stats_widget_keys(
 async def revoke_stats_widget_key(
     key_id: uuid.UUID,
     request: Request,
+    response: Response,
     current_entity: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -233,6 +243,7 @@ async def revoke_stats_widget_key(
             details={"key_prefix": row.key_prefix},
             ip_address=_get_client_ip(request),
         )
+    response.headers.update(_NO_STORE)
     return _item(row)
 
 
@@ -301,10 +312,16 @@ async def widget_stats(
     token = (credentials.credentials or "").strip() if credentials else ""
     if not token.startswith(TOKEN_PREFIX):
         raise _unauthorized()
+    # The key reads admin metrics, so it works only while its owner is an active admin:
+    # a demoted, deactivated or suspended owner's keys get the same 401.
     key = await db.scalar(
-        select(StatsWidgetKey).where(
+        select(StatsWidgetKey)
+        .join(Entity, Entity.id == StatsWidgetKey.entity_id)
+        .where(
             StatsWidgetKey.key_hash == hash_token(token),
             StatsWidgetKey.revoked_at.is_(None),
+            Entity.is_active.is_(True),
+            Entity.is_admin.is_(True),
         )
     )
     if key is None:

@@ -290,6 +290,86 @@ async def test_missing_wrong_and_revoked_keys_get_the_same_401(client, db, fake_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["demoted", "deactivated"])
+async def test_owner_no_longer_an_active_admin_gets_401(client, db, fake_compute, change):
+    jwt, admin = await _user(client, db, "admin", admin=True)
+    token = (await _create(client, jwt)).json()["token"]
+    assert (await client.get(WIDGET, headers=_auth(token))).status_code == 200
+    missing = await client.get(WIDGET)
+    if change == "demoted":
+        admin.is_admin = False
+    else:
+        admin.is_active = False
+    await db.flush()
+    r = await client.get(WIDGET, headers=_auth(token))
+    assert r.status_code == 401
+    assert _generic(r.json()) == _generic(missing.json())
+
+
+@pytest.mark.asyncio
+async def test_ending_all_sessions_revokes_widget_keys(client, db, fake_compute):
+    from src.api.account_matching import end_all_sessions
+
+    jwt, admin = await _user(client, db, "admin", admin=True)
+    token = (await _create(client, jwt)).json()["token"]
+    await end_all_sessions(db, admin.id)
+    row = await db.scalar(select(StatsWidgetKey).where(StatsWidgetKey.entity_id == admin.id))
+    await db.refresh(row)
+    assert row.revoked_at is not None
+    assert (await client.get(WIDGET, headers=_auth(token))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_create_locks_the_owner_row():
+    """The cap holds under concurrent creates: a create holds a row lock on the owner's
+    entities row until its transaction ends, so a second create waits for the first."""
+    from sqlalchemy import delete
+    from sqlalchemy.exc import DBAPIError
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    from src.models import EntityType
+    from tests.conftest import DB_URL
+
+    engine = create_async_engine(DB_URL)
+    eid = uuid.uuid4()
+    try:
+        async with AsyncSession(engine) as setup:
+            setup.add(Entity(id=eid, type=EntityType.HUMAN, display_name="Lock",
+                             email=f"lock-{eid.hex[:8]}@example.com", is_admin=True,
+                             did_web=f"did:web:agentgraph.co:users:{eid}"))
+            await setup.commit()
+        async with AsyncSession(engine) as a, AsyncSession(engine) as b:
+            owner = await a.get(Entity, eid)
+            req = Request({"type": "http", "method": "POST", "path": KEYS, "headers": [],
+                           "client": ("203.0.113.9", 1)})
+            await sw.create_stats_widget_key(
+                sw.StatsWidgetKeyCreate(label="one"), req, Response(), owner, a)
+            # FOR NO KEY UPDATE: the key row's foreign key alone takes only FOR KEY
+            # SHARE, which this does not conflict with; the create's FOR UPDATE does.
+            with pytest.raises(DBAPIError):
+                await b.execute(select(Entity.id).where(Entity.id == eid)
+                                .with_for_update(nowait=True, key_share=True))
+            await b.rollback()
+            await a.rollback()
+    finally:
+        async with AsyncSession(engine) as cleanup:
+            await cleanup.execute(delete(Entity).where(Entity.id == eid))
+            await cleanup.commit()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_revoke_answer_is_no_store(client, db):
+    jwt, _ = await _user(client, db, "admin", admin=True)
+    created = (await _create(client, jwt)).json()
+    r = await client.delete(f"{KEYS}/{created['id']}", headers=_auth(jwt))
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
 async def test_no_token_in_logs_or_audit(client, db, fake_compute, caplog):
     caplog.set_level(logging.DEBUG)
     jwt, _ = await _user(client, db, "admin", admin=True)
