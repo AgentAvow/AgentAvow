@@ -243,11 +243,32 @@ def select_approved(pending: list[dict], spec: str) -> tuple[list[dict], list[di
             [e for i, e in enumerate(pending) if i not in picks])
 
 
+def pending_pair(e: dict) -> tuple[str, str]:
+    """What identifies a pending entry: the stored answer and the advisory."""
+    return (str(e.get("full_name") or ""), str(e.get("advisory") or ""))
+
+
+async def remove_pending(redis, pairs: set[tuple[str, str]]) -> list[dict]:
+    """Take ``pairs`` off the pending list and return what remains. Re-reads the list
+    right before writing, so entries the watch pass added meanwhile (an approval run
+    re-scans for minutes) are kept: never write back a copy read earlier."""
+    raw = await redis.get(PENDING_KEY)
+    current = json.loads(raw) if raw else []
+    rest = [e for e in current if pending_pair(e) not in pairs]
+    if len(rest) != len(current):
+        await redis.set(PENDING_KEY, json.dumps(rest))
+    return rest
+
+
 _DECISION_RANK = {"safe": 0, "review": 1, "do_not_connect": 2}
 
 
 def got_worse(before: str | None, after: str | None) -> bool:
     return _DECISION_RANK.get(after or "", -1) > _DECISION_RANK.get(before or "", 99)
+
+
+def got_better(before: str | None, after: str | None) -> bool:
+    return _DECISION_RANK.get(after or "", 99) < _DECISION_RANK.get(before or "", -1)
 
 
 def digest_html(found: list[Candidate]) -> str:

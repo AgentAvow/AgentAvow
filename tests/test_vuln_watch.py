@@ -148,3 +148,69 @@ async def test_match_normalizes_pypi_names_and_holds_back_daily_go(db):
     assert await vw.match_record(db, GO, "Go", set()) == []          # daily: held back
     crit = {**GO, "database_specific": {"severity": "CRITICAL"}}
     assert [c.full_name for c in await vw.match_record(db, crit, "Go", set())] == ["o/go"]
+
+
+def _approve_mod():
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parent.parent / "scripts" / "vuln_watch_approve.py"
+    spec = importlib.util.spec_from_file_location("vw_approve", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _p(name, adv, prio="now"):
+    return {"full_name": name, "advisory": adv, "priority": prio}
+
+
+@pytest.mark.asyncio
+async def test_remove_pending_keeps_entries_added_during_the_run():
+    redis = FakeRedis()
+    redis.d[vw.PENDING_KEY] = json.dumps([_p("a", "X"), _p("b", "Y")])
+    # the watch pass adds an entry while the approval run is re-scanning
+    redis.d[vw.PENDING_KEY] = json.dumps([_p("a", "X"), _p("b", "Y"), _p("c", "Z")])
+    rest = await vw.remove_pending(redis, {("a", "X")})
+    assert [e["full_name"] for e in rest] == ["b", "c"]
+    assert json.loads(redis.d[vw.PENDING_KEY]) == rest
+
+
+@pytest.mark.asyncio
+async def test_approve_rescans_each_tool_once_and_keeps_unscanned_rows():
+    mod = _approve_mod()
+    calls = []
+
+    async def rescan_one(name):
+        calls.append(name)
+        return {"a": ("safe", "review", True),       # really re-scanned, worse
+                "b": ("review", "review", False),    # cached / still running
+                "c": ("do_not_connect", "safe", True)}[name]
+
+    chosen = [_p("a", "X"), _p("a", "X2"), _p("b", "Y"), _p("c", "Z")]
+    done, report = await mod.approve_entries(chosen, rescan_one)
+    assert calls == ["a", "b", "c"]                       # "a" once for two advisories
+    assert done == {("a", "X"), ("a", "X2"), ("c", "Z")}  # "b" stays pending
+    lines = dict(report)
+    assert lines["a"].endswith("WORSE")
+    assert lines["b"].startswith("NOT RE-SCANNED")
+    assert "BETTER (unconfirmed)" in lines["c"]
+
+
+@pytest.mark.asyncio
+async def test_approve_failure_and_missing_row():
+    mod = _approve_mod()
+
+    async def rescan_one(name):
+        if name == "boom":
+            raise RuntimeError("down")
+        return None
+
+    done, report = await mod.approve_entries([_p("boom", "X"), _p("gone", "Y")], rescan_one)
+    assert done == {("gone", "Y")}
+    assert dict(report)["boom"].startswith("FAILED")
+
+
+def test_got_better():
+    assert vw.got_better("review", "safe") and vw.got_better("do_not_connect", "review")
+    assert not vw.got_better("safe", "review") and not vw.got_better("safe", "safe")
+    assert not vw.got_better(None, "safe") and not vw.got_better("review", None)
