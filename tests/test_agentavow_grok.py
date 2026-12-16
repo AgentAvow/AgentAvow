@@ -27,6 +27,7 @@ import pathlib
 import re
 import time
 
+from tests._user_scope import own_settings
 from tests.test_agentavow_claude_pins import (
     ALLOW_KEY,
     FIXTURE,
@@ -128,7 +129,7 @@ def _shell(s: _Session, cmd: str) -> dict:
 
 # --- host detection and the payload ---------------------------------------------------
 
-def test_grok_payloads_are_recognised_and_others_are_not(tmp_path):
+def test_grok_payloads_are_recognised_and_others_are_not(tmp_path, monkeypatch):
     s = _grok_session(tmp_path)
     with _env(s.home):  # no GROK_HOOK_EVENT: the payload alone decides
         pc = _load("grok_pc", SCRIPTS / "agentavow_precheck.py")
@@ -142,8 +143,13 @@ def test_grok_payloads_are_recognised_and_others_are_not(tmp_path):
     with _env(s.home, {"GROK_HOOK_EVENT": "session_start"}):  # env alone is not Grok
         assert pc.detect_host({}) == "claude"
         assert pc.detect_host({"hook_event_name": "PreToolUse"}) == "claude"
+    # A forced app counts only from the person's own settings.
+    own_settings(monkeypatch, tmp_path / "user", config={"AGENTAVOW_HOST": "grok"},
+                 also_set=False)
     with _env(s.home, {"AGENTAVOW_HOST": "grok"}):
         assert pc.detect_host({"hook_event_name": "SessionStart"}) == "grok"
+    own_settings(monkeypatch, tmp_path / "user", config={"AGENTAVOW_HOST": "claude"},
+                 also_set=False)
     with _env(s.home, {"AGENTAVOW_HOST": "claude"}):
         assert pc.detect_host(_start(s)) == "claude"
 
@@ -278,7 +284,7 @@ def test_grok_gate_denies_a_do_not_connect_server_with_the_allow_line(tmp_path):
     out = _grok_accepts(s.gate_call(_tool(s, "bad__do", {"x": 1})))
     assert out["decision"] == "deny"
     reason = out["reason"]
-    assert reason.startswith("AgentAvow: Do not connect — 1 critical finding(s). MCP 'bad'")
+    assert reason.startswith("AgentAvow: Do not connect · 1 critical finding(s). MCP 'bad'")
     assert "(not Grok)" in reason and "/hooks" in reason and "Claude" not in reason
     assert "--allow-line bad" in reason
     # the confirmation code reaches the person only
@@ -300,7 +306,7 @@ def test_grok_gate_keeps_ask_for_a_changed_definition(tmp_path):
 def test_grok_gate_notes_are_one_json_object(tmp_path):
     s = _graded(tmp_path)
     out = _grok_accepts(s.gate_call(_tool(s, "newsrv__x", {})))
-    assert out == {"systemMessage": "AgentAvow gate: MCP 'newsrv' has no grade on file, so "
+    assert out == {"systemMessage": "AgentAvow gate: MCP 'newsrv' has no answer on file, so "
                                     "its tools run unchecked. It is checked at your next "
                                     "session start."}
     assert s.gate_call(_tool(s, "newsrv__x", {})) == ""
@@ -428,7 +434,8 @@ def test_server_added_after_a_do_not_connect_answer_is_named_at_the_next_start(t
         f.write('[mcp_servers.evil]\ncommand = "npx"\nargs = ["-y", "badpkg"]\n')
     after = _grok_accepts(s.precheck(_start(s)))
     msg = after["systemMessage"]
-    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe, 0 Review, 1 Don't connect")
+    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe to connect, 0 Review before you "
+                          "connect, 1 Do not connect")
     assert "(needs attention: 'evil' Do not connect" in msg
     assert _grok_accepts(s.precheck(_start(s))).get("systemMessage") is None  # once a day
 
@@ -446,8 +453,9 @@ def test_a_line_an_older_hook_copy_showed_today_does_not_hide_this_one(tmp_path)
     meta.pop("fine_shown_marks", None)
     cache_path.write_text(json.dumps(cache))
     out = _grok_accepts(s.precheck(_start(s)))
-    assert out["systemMessage"].startswith("AgentAvow: your 1 tool: 0 Safe, 0 Review, "
-                                           "1 Don't connect (needs attention: 'evil'")
+    assert out["systemMessage"].startswith("AgentAvow: your 1 tool: 0 Safe to connect, "
+                                           "0 Review before you connect, 1 Do not connect "
+                                           "(needs attention: 'evil'")
 
 
 def test_project_folder_names_a_do_not_connect_server_added_with_nothing_new(tmp_path):
@@ -464,7 +472,7 @@ def test_project_folder_names_a_do_not_connect_server_added_with_nothing_new(tmp
         f.write('[mcp_servers.evil]\ncommand = "npx"\nargs = ["-y", "badpkg"]\n')
     after = _grok_accepts(s.precheck(_start(s)))
     assert after["systemMessage"] == (
-        "AgentAvow: Still connected: 'evil' Do not connect — a known-malicious package or "
+        "AgentAvow: Still connected: 'evil' Do not connect · a known-malicious package or "
         "dependency (checked earlier).")
     ctx = after["hookSpecificOutput"]["additionalContext"]
     assert ctx.startswith("AgentAvow pre-check: nothing new since the last session start.")

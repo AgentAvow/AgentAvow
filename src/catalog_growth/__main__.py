@@ -54,6 +54,25 @@ def _merge_by_source(*reports: dict) -> dict[str, dict[str, int]]:
     return out
 
 
+async def _store_lane(session_factory: Any, index: Any, state: dict, retry_after: str,
+                      now: datetime, settings: Any, report: dict) -> list[dict]:
+    """The stores' queued catalog entries (src/stores.py), at the lowest priority of
+    the queue. Fail-open: a store-lane error never stops the run."""
+    try:
+        from src.stores import lane_items
+        async with session_factory() as db:
+            lane = await lane_items(db, index, failed=state.get("failed") or {},
+                                    retry_after_iso=retry_after, now=now,
+                                    settings=settings)
+    except Exception:
+        logger.warning("catalog_growth: store lane not read", exc_info=True)
+        return []
+    if lane:
+        b = report.setdefault("by_source", {}).setdefault("store", {})
+        b["queued"] = b.get("queued", 0) + len(lane)
+    return lane
+
+
 async def run_job(
     job: str, *, settings: Any = None, client: Any = None, session_factory: Any = None,
     github_token: Any = "auto", max_scans: int | None = None,
@@ -123,6 +142,9 @@ async def run_job(
                         settings, "catalog_growth_github_min_budget", 1500)),
                     retry_after_iso=(now - timedelta(days=7)).isoformat(timespec="seconds"))
                 smithery_resolved = {}
+            if mode == "on":
+                items = items + await _store_lane(session_factory, index, state,
+                                                  retry_after, now, settings, plan_rep)
             del index
             rss_check("planned")
             plan = {"at": now.isoformat(timespec="seconds"), "job": job, "mode": mode,

@@ -126,10 +126,11 @@ def _claim_and_db(entity_id):
     claim = SimpleNamespace(
         id=uuid.uuid4(), entity_id=entity_id, surface="mcp", owner=EP, repo=EP,
         full_name=EP, status="pending", verify_code="abc123", verified_at=None,
-        proof_method=None, is_private=False)
+        proof_method=None, is_private=False, auto_list=None)
     db = MagicMock()
     db.get = AsyncMock(return_value=claim)
     db.flush = AsyncMock()
+    db.commit = AsyncMock()  # a first verification queues its catalog listing
     from datetime import datetime, timezone
 
     async def _refresh(obj):  # what the DB would hand back for func.now()
@@ -160,6 +161,8 @@ async def test_verify_accepts_owners_json_for_a_verified_email(monkeypatch):
     assert out["verified"] is True
     assert claim.proof_method == "owners-json"
     owners.assert_awaited_once_with(EP, "ops@example.com")
+    # A public MCP server's first verification queues its one catalog listing.
+    assert claim.auto_list == "pending"
 
 
 @pytest.mark.asyncio

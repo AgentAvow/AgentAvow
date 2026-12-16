@@ -117,7 +117,7 @@ def test_marker_over_a_deny_with_the_memory_deleted_asks(gate, pc, monkeypatch, 
     gate.denied_file().unlink()
     out = _run(gate, monkeypatch, capsys, session="s2")
     assert _decision(out) == "ask" and "systemMessage" not in out
-    # The session start grades it again instead of honouring the marker.
+    # The session start checks it again instead of honouring the marker.
     assert not pc._is_cached(marker, URL, time.time())
 
 
@@ -254,7 +254,7 @@ def test_a_fresh_unreachable_marker_from_the_session_start_notes_and_allows(
     assert "unreachable_at" in entry and "mac" in entry
     assert gate._denied_state()["intact"]
     out = _run(gate, monkeypatch, capsys)
-    assert _decision(out) is None and "no grade on file" in out["systemMessage"]
+    assert _decision(out) is None and "no answer on file" in out["systemMessage"]
 
 
 def test_the_session_start_marker_shapes_carry_a_mac_the_gate_accepts(gate, pc):

@@ -1,6 +1,6 @@
 # Gate on the answer
 
-A score you don't act on is trivia. AgentAvow is built so a **machine** can read the answer and decide — block a risky tool, throttle an unproven one, or wave a Certified one through — in CI and at your agent's runtime. Every path below reads the same signed result you can recompute offline.
+A score you don't act on is trivia. AgentAvow is built so a **machine** can read the answer and decide — block a risky tool, throttle an unproven one, or wave a Certified one through — in CI and at your agent's runtime. Every path below reads the same signed result anyone can verify offline.
 
 ## The answer to gate on
 
@@ -309,7 +309,7 @@ GET /api/v1/public/scan/skill/{owner}/{repo}                 # OpenClaw skill
 GET /api/v1/public/scan/{owner}/{repo}/adoption              # the second score
 ```
 
-Read `effective_decision` / `effective_reason` to decide, falling back to `decision` / `decision_reason` when they are absent (`trust_score` / `trust_tier` underneath for throttling). For a repo that holds agent skills, `effective_decision` is the worse of the repo's own answer and its skills' answer; `decision` stays the repo's own signed answer. Read `jws` (the signed attestation) to prove the decision later. The scan response also carries `tool_description` (what the tool is), `package_coordinate` (the registry name a repo maps to), and `coverage{}` (surface, scan depth, artifact digest, DB snapshots). The **adoption** endpoint returns the independent-reliance headline separately — it never moves the trust score. Results cache for an hour; add `?force=true` to re-scan. Don't trust our word for it — **recompute the verdict** from `coverage{}` and check the signature against our public JWKS (see **Verify an attestation**).
+Read `effective_decision` / `effective_reason` to decide, falling back to `decision` / `decision_reason` when they are absent (`trust_score` / `trust_tier` underneath for throttling). For a repo that holds agent skills, `effective_decision` is the worse of the repo's own answer and its skills' answer; `decision` stays the repo's own signed answer. Read `jws` (the signed attestation) to prove the decision later. The scan response also carries `tool_description` (what the tool is), `package_coordinate` (the registry name a repo maps to), and `coverage{}` (surface, scan depth, artifact digest, DB snapshots). The **adoption** endpoint returns the independent-reliance headline separately — it never moves the trust score. Results cache for an hour; add `?force=true` to re-scan. Don't trust our word for it — **verify the verdict offline**: check the signature against our public keys (the JWKS) and read `coverage{}` for what was measured (see **Verify an attestation**).
 
 ## Catch the rug-pull after you've shipped
 
@@ -375,4 +375,4 @@ Reject a delivery whose timestamp is more than a few minutes old. Rotating the s
 2. **Runtime:** your gate refuses a tool that reads **Do not connect**, asks a person on **Review before you connect**, and throttles the ones it admits by tier.
 3. **Ongoing:** a watch alerts you (wire the signed webhook to pull the tool) when a tool you already trust regresses or redefines itself.
 
-Same answer, on the same signed score, enforced at every layer, recomputable by anyone.
+Same answer, on the same signed score, enforced at every layer, verifiable offline by anyone.

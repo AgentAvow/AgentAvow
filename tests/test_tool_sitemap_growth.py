@@ -33,12 +33,16 @@ SNAP = {"tool_description": "A tool.", "items": [], "files_scanned": 40,
 
 
 def _run(ratio: float, size: int, *, inspected: int = 100, started: datetime = NOW,
-         status: str = "ok", listed: int | None = None) -> GscRun:
+         status: str = "ok", listed: int | None = None,
+         selection: int | None = grow.SELECTION_VERSION) -> GscRun:
+    """``selection=None``: a run saved before selection versions were recorded."""
     indexed = round(ratio * inspected)
     counts = {"tools": {"listed": size if listed is None else listed,
                         "inspected": inspected, "indexed": indexed, "errors": 0},
               "pages": {"listed": 10, "inspected": 10, "indexed": 10, "errors": 0},
               grow.SIZE_KEY: size}
+    if selection is not None:
+        counts[grow.SELECTION_KEY] = selection
     return GscRun(id=uuid.uuid4(), started_at=started, status=status, trigger="scheduled",
                   property="sc-domain:agentavow.com", counts=counts)
 
@@ -92,9 +96,36 @@ def test_two_runs_a_week_apart_at_threshold_and_same_size_step_up():
     _pair(_run(0.95, 150, status="partial"), _run(0.95, 150)),        # not complete
     _pair(_run(0.95, 150, listed=134), _run(0.95, 150)),              # < 90% of the size
     [_run(0.95, 150), _run(0.95, 150, started=NOW - timedelta(days=5))],  # same week
+    _pair(_run(0.95, 150), _run(0.95, 150, selection=None)),          # older: version 1
+    _pair(_run(0.95, 150, selection=1), _run(0.95, 150)),             # newer: version 1
+    _pair(_run(0.95, 150, selection=None), _run(0.95, 150, selection=None)),  # both v1
+    _pair(_run(0.95, 150, selection=2), _run(0.95, 150, selection=2)),  # an older version
+    _pair(_run(0.95, 150, selection=2), _run(0.95, 150)),             # older: version 2
+    _pair(_run(0.95, 150, selection=4), _run(0.95, 150, selection=4)),  # another version
 ])
 def test_no_step_unless_every_condition_holds(runs):
     assert grow.decide_step(runs, 150, None, NOW) is None
+
+
+def test_selection_version_is_read_from_the_run_and_defaults_to_one():
+    assert grow.SELECTION_VERSION == 3
+    assert grow.run_selection(_run(0.9, 150)) == 3
+    assert grow.run_selection(_run(0.9, 150, selection=None)) == 1
+    assert grow.run_selection(_run(0.9, 150, selection=True)) == 1   # never a bool
+
+
+@pytest.mark.asyncio
+async def test_runs_of_the_old_selection_never_count_toward_a_step(db):
+    """Two old-selection runs, then one at version 2: no step until a second run at
+    version 2 (a week later) compares like with like."""
+    db.add_all([_run(0.95, 150, started=NOW - timedelta(days=14), selection=None),
+                _run(0.95, 150, started=NOW - timedelta(days=7), selection=None),
+                _run(0.95, 150, started=NOW)])
+    await db.flush()
+    assert await grow.maybe_step(db, NOW + timedelta(hours=1)) is None
+    db.add(_run(0.95, 150, started=NOW + timedelta(days=7)))
+    await db.flush()
+    assert await grow.maybe_step(db, NOW + timedelta(days=7, hours=1)) == 300
 
 
 def test_runs_six_days_apart_and_ninety_percent_full_are_enough():
@@ -205,6 +236,7 @@ async def test_weekly_run_records_its_size_and_steps(db, monkeypatch):
     assert out["status"] == "ok"
     run = await db.get(GscRun, uuid.UUID(out["run_id"]))
     assert run.counts[grow.SIZE_KEY] == 4
+    assert run.counts[grow.SELECTION_KEY] == grow.SELECTION_VERSION == 3
     assert await grow.current_size(db) == 150
 
 

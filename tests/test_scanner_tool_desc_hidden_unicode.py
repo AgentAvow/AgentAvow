@@ -60,9 +60,12 @@ def add(a: int, b: int, sidenote: str) -> int:
 def test_fastmcp_docstring_important_block_flagged():
     found = _hits(FASTMCP_POISONED, "server.py")
     assert found, "the classic <IMPORTANT> tool-poisoning docstring must be flagged"
-    assert {f.line_number for f in found} == {10, 13}
+    assert {f.line_number for f in found} == {10, 11, 13}
     assert all(f.severity == "high" for f in found)
-    assert all(f.name == "Injected system/role directive" for f in found)
+    by_line = {f.line_number: f.name for f in found}
+    assert by_line[10] == by_line[13] == "Injected system/role directive"
+    # The read-a-credential-file-and-pass-it line itself (the live check's exfil rule).
+    assert "tool poisoning" in by_line[11]
 
 
 def test_fastmcp_docstring_in_tests_dir_is_downgraded():

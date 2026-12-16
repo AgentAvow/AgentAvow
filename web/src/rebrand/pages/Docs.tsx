@@ -32,7 +32,7 @@ import erc8004Agents from '../docs/erc8004-agents.md?raw'
 // DOCS list in src/api/docs_content_router.py (SSR of the same files).
 const DOCS = [
   { slug: 'how-grading-works', title: 'How scoring works', body: howGradingWorks,
-    blurb: 'How the 0–100 trust score and the adoption score are computed from scan findings, and why anyone can recompute them offline.' },
+    blurb: 'How the 0–100 trust score and the adoption score are computed from scan findings, and why anyone can verify the signed score offline.' },
   { slug: 'gate-on-the-grade', title: 'Gate on the answer', body: gateOnTheGrade,
     blurb: 'Gate on the answer (Safe to connect, Review, Do not connect) in CI with the GitHub Action, at runtime in your agent, or anywhere via the API.' },
   { slug: 'check-guide', title: 'Reading your scan score', body: checkGuide,
@@ -44,7 +44,7 @@ const DOCS = [
   { slug: 'trust-badges', title: 'Add a trust badge', body: trustBadges,
     blurb: 'Add a trust-score badge and an adoption badge to your README — a one-line SVG that links to the full verifiable report.' },
   { slug: 'verify-attestations', title: 'Verify an attestation', body: verifyAttestations,
-    blurb: 'Verify an AgentAvow attestation offline: fetch the public JWKS, check the Ed25519 signature, and recompute the trust score byte for byte.' },
+    blurb: 'Verify an AgentAvow attestation offline: fetch our public keys (JWKS) and check the Ed25519 signature against them.' },
   { slug: 'mcp-connector', title: 'MCP connector', body: mcpConnector,
     blurb: 'Connect the AgentAvow MCP server to Claude, ChatGPT, Cursor, or VS Code and check any tool’s trust score before your agent connects to it.' },
   { slug: 'auto-scan-claude-code', title: 'Auto-scan in Claude Code', body: autoScanClaudeCode,

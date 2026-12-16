@@ -1,6 +1,6 @@
 """Security scan service — runs scans and stores results.
 
-Bridges the standalone mcp-security-scan engine with the AgentGraph
+Bridges the scanner engine (in src/scanner) with the AgentGraph
 database. Used by bot onboarding, re-scan triggers, and the scheduler.
 """
 from __future__ import annotations

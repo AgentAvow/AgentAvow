@@ -249,10 +249,10 @@ __WATCH_CSS__</style>
                blocking_findings:(sc.critical||0)+" critical · "+(sc.high||0)+" high — review these before you connect.",
                thin_coverage:"No risks found; score capped by limited coverage, not detected risk.",
                low_signals:"No risks found; below the bar on non-finding signals, not detected risk." };
-    if(lead){ whys.clean="Signed and recomputable offline."; whys.blocking_findings=(sc.critical||0)+" critical · "+(sc.high||0)+" high."; }
+    if(lead){ whys.clean="Signed. Anyone can verify it offline."; whys.blocking_findings=(sc.critical||0)+" critical · "+(sc.high||0)+" high."; }
     var why=whys[reason]||"";__PARTIAL_WHY__
-    // The Certified line already says "signed & recomputable"; don't repeat it.
-    if(certified) why="Certified — artifact scanned, provenance verified, no drift, signed & recomputable."+(reason==="clean"&&lead?"":" "+why);
+    // The Certified line already says "signed & verifiable offline"; don't repeat it.
+    if(certified) why="Certified — artifact scanned, provenance verified, no drift, signed & verifiable offline."+(reason==="clean"&&lead?"":" "+why);
     document.getElementById("why").textContent = why;
     // Incident history banner (context only — never part of the score). Red if the
     // current version is flagged malicious, amber for a past-and-cleaned compromise.

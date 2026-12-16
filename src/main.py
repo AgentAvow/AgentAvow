@@ -104,6 +104,7 @@ from src.api.semantic_search_router import router as semantic_search_router
 from src.api.send_setup_router import router as send_setup_router
 from src.api.social_router import router as social_router
 from src.api.sso_router import router as sso_router
+from src.api.store_router import router as store_router
 from src.api.submolt_router import router as submolt_router
 from src.api.subscription_router import router as subscription_router
 from src.api.token_router import router as token_router
@@ -824,6 +825,8 @@ app.include_router(sandbox_stats_router, prefix=settings.api_v1_prefix)
 app.include_router(erc8004_router, prefix=settings.api_v1_prefix)
 # Bulk answer lookup for stores and directories (cache-only).
 app.include_router(directory_lookup_router, prefix=settings.api_v1_prefix)
+# Stores send their whole catalog (store key) and read their coverage.
+app.include_router(store_router, prefix=settings.api_v1_prefix)
 app.include_router(public_scan_router, prefix=settings.api_v1_prefix)
 app.include_router(send_setup_router, prefix=settings.api_v1_prefix)
 app.include_router(watch_email_router, prefix=settings.api_v1_prefix)

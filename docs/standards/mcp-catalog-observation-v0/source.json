@@ -1,0 +1,114 @@
+{
+  "note": "The live capture behind mcp-catalog-observation-v0-packet.json, written by make_packet.py: the unsigned scan payload the production builder made, and the raw bytes of two separate tools/list exchanges (UTF-8 text). generate.mjs builds the packet from this file alone. Not a production attestation.",
+  "url": "https://mcp.deepwiki.com/mcp",
+  "payload": {
+    "@context": "https://schema.agentgraph.co/attestation/security/v1",
+    "expiresAt": "2026-10-22T16:07:23.570Z",
+    "issuedAt": "2026-10-21T16:07:23.570Z",
+    "issuer": {
+      "id": "did:web:agentgraph.co",
+      "name": "AgentAvow",
+      "url": "https://agentgraph.co"
+    },
+    "recommendedLimits": {
+      "max_tokens_per_call": 4096,
+      "requests_per_minute": 30,
+      "require_user_confirmation": false
+    },
+    "scan": {
+      "categoryScores": {
+        "code_safety": 100,
+        "data_handling": 100,
+        "dependency_health": 100,
+        "filesystem_access": 100,
+        "secret_hygiene": 100
+      },
+      "coverage": {
+        "db_snapshots": {},
+        "live_observed": true,
+        "point_in_time": "2026-10-21T16:07:23.567535Z",
+        "provenance_binding": "n/a",
+        "scan_depth": "artifact+live",
+        "surface": "mcp"
+      },
+      "filesScanned": 3,
+      "filesTotal": 3,
+      "findings": {
+        "categories": {},
+        "critical": 0,
+        "critical_all": 0,
+        "high": 0,
+        "high_all": 0,
+        "items": [],
+        "medium": 0,
+        "suppressed_lines": 0,
+        "total": 0
+      },
+      "observation": {
+        "capturedFrom": "2026-10-21T16:07:23.351Z",
+        "capturedUntil": "2026-10-21T16:07:23.411Z",
+        "limits": "One observer's capture claim, signed by the scanning service; not a server signature over tools/list. A TLS-terminating proxy is the authenticated peer and identifies no backend code or runtime. Re-validating later needs the capture's trust policy, time and certificate status material.",
+        "observationId": "57cac7fc0f624005a828bafe732ab8ae",
+        "profile": "agentavow.mcp-catalog-observation.v0",
+        "redirectsFollowed": false,
+        "request": {
+          "host": "mcp.deepwiki.com",
+          "path": "/mcp",
+          "port": 443,
+          "scheme": "https"
+        },
+        "sameConnectionFacts": true,
+        "toolManifestDigest": "sha256:9d4a7d42e2b6c025099570b6dfff977f9e58ea3fce98f727c58454e936025e84",
+        "toolsList": {
+          "complete": true,
+          "pages": [
+            {
+              "cursorSha256": null,
+              "itemCount": 3,
+              "leafCertificateSha256": "7dfd8b4382c84f650804008f65f9eaa29e184ed719e24b6c8ae3ff2a2061fca2",
+              "nextCursorSha256": null,
+              "requestId": 2,
+              "responseSha256": "14a2ed85bf229914988357ab1587056d7bbb5206a8e03d42b396eeac938b0d55",
+              "spkiSha256": "8c01aeb2bb551da2e309f8cc608007d6f5265bc71c88b7f69ad0f5f07d318024"
+            }
+          ]
+        },
+        "transport": {
+          "certificatePathValidated": true,
+          "cipher": "TLS_AES_128_GCM_SHA256",
+          "identityMatched": true,
+          "leafCertificateSha256": "7dfd8b4382c84f650804008f65f9eaa29e184ed719e24b6c8ae3ff2a2061fca2",
+          "referenceIdentity": "mcp.deepwiki.com",
+          "spkiSha256": "8c01aeb2bb551da2e309f8cc608007d6f5265bc71c88b7f69ad0f5f07d318024",
+          "tlsVersion": "TLSv1.3"
+        }
+      },
+      "positiveSignals": [
+        "3 tools enumerated · no lethal trifecta"
+      ],
+      "primaryLanguage": "MCP",
+      "result": "warnings",
+      "sampled": false,
+      "toolDigests": {
+        "tool:ask_wiki_question": "sha256:171a53c9725874258b0b1125bc1d1c517e1b02f91a236096a37f53cc3a763dc9",
+        "tool:read_wiki_contents": "sha256:3582a81089d120634d681ccf94e9ab7f15f471ddd48f4a82e06b05d10905d9c4",
+        "tool:read_wiki_structure": "sha256:9bd57ff3e9534bbed54167ef1a74b2bc0e4b46128db28218767f0eed6e8f79a8"
+      },
+      "toolManifestDigest": "sha256:9d4a7d42e2b6c025099570b6dfff977f9e58ea3fce98f727c58454e936025e84",
+      "trustScore": 74,
+      "trustTier": "standard"
+    },
+    "scannedAt": "2026-10-21T16:07:23.570Z",
+    "subject": {
+      "id": "mcp:https://mcp.deepwiki.com/mcp",
+      "repo": "mcp:https://mcp.deepwiki.com/mcp"
+    },
+    "type": "SecurityPostureAttestation"
+  },
+  "rawPages": [
+    "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ask_wiki_question\",\"description\":\"Ask any question about a GitHub repository's codebase and get an AI-powered answer\\ngrounded in its DeepWiki.\",\"inputSchema\":{\"properties\":{\"repoName\":{\"anyOf\":[{\"type\":\"string\"},{\"items\":{\"type\":\"string\"},\"type\":\"array\"}],\"description\":\"GitHub repository or list of repositories (max 10) in owner/repo format.\"},\"question\":{\"description\":\"The question to ask about the repository.\",\"type\":\"string\"}},\"required\":[\"repoName\",\"question\"],\"type\":\"object\"},\"outputSchema\":{\"properties\":{\"result\":{\"type\":\"string\"}},\"required\":[\"result\"],\"type\":\"object\",\"x-fastmcp-wrap-result\":true},\"_meta\":{\"_fastmcp\":{\"tags\":[]}}},{\"name\":\"read_wiki_contents\",\"description\":\"View documentation about a GitHub repository.\",\"inputSchema\":{\"properties\":{\"repoName\":{\"description\":\"GitHub repository in owner/repo format (e.g. \\\"facebook/react\\\").\",\"type\":\"string\"}},\"required\":[\"repoName\"],\"type\":\"object\"},\"outputSchema\":{\"properties\":{\"result\":{\"type\":\"string\"}},\"required\":[\"result\"],\"type\":\"object\",\"x-fastmcp-wrap-result\":true},\"_meta\":{\"_fastmcp\":{\"tags\":[]}}},{\"name\":\"read_wiki_structure\",\"description\":\"Get a list of documentation topics for a GitHub repository.\",\"inputSchema\":{\"properties\":{\"repoName\":{\"description\":\"GitHub repository in owner/repo format (e.g. \\\"facebook/react\\\").\",\"type\":\"string\"}},\"required\":[\"repoName\"],\"type\":\"object\"},\"outputSchema\":{\"properties\":{\"result\":{\"type\":\"string\"}},\"required\":[\"result\"],\"type\":\"object\",\"x-fastmcp-wrap-result\":true},\"_meta\":{\"_fastmcp\":{\"tags\":[]}}}]}}\r\n\r\n"
+  ],
+  "copiedRawPages": [
+    "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":41,\"result\":{\"tools\":[{\"name\":\"ask_wiki_question\",\"description\":\"Ask any question about a GitHub repository's codebase and get an AI-powered answer\\ngrounded in its DeepWiki.\",\"inputSchema\":{\"properties\":{\"repoName\":{\"anyOf\":[{\"type\":\"string\"},{\"items\":{\"type\":\"string\"},\"type\":\"array\"}],\"description\":\"GitHub repository or list of repositories (max 10) in owner/repo format.\"},\"question\":{\"description\":\"The question to ask about the repository.\",\"type\":\"string\"}},\"required\":[\"repoName\",\"question\"],\"type\":\"object\"},\"outputSchema\":{\"properties\":{\"result\":{\"type\":\"string\"}},\"required\":[\"result\"],\"type\":\"object\",\"x-fastmcp-wrap-result\":true},\"_meta\":{\"_fastmcp\":{\"tags\":[]}}},{\"name\":\"read_wiki_contents\",\"description\":\"View documentation about a GitHub repository.\",\"inputSchema\":{\"properties\":{\"repoName\":{\"description\":\"GitHub repository in owner/repo format (e.g. \\\"facebook/react\\\").\",\"type\":\"string\"}},\"required\":[\"repoName\"],\"type\":\"object\"},\"outputSchema\":{\"properties\":{\"result\":{\"type\":\"string\"}},\"required\":[\"result\"],\"type\":\"object\",\"x-fastmcp-wrap-result\":true},\"_meta\":{\"_fastmcp\":{\"tags\":[]}}},{\"name\":\"read_wiki_structure\",\"description\":\"Get a list of documentation topics for a GitHub repository.\",\"inputSchema\":{\"properties\":{\"repoName\":{\"description\":\"GitHub repository in owner/repo format (e.g. \\\"facebook/react\\\").\",\"type\":\"string\"}},\"required\":[\"repoName\"],\"type\":\"object\"},\"outputSchema\":{\"properties\":{\"result\":{\"type\":\"string\"}},\"required\":[\"result\"],\"type\":\"object\",\"x-fastmcp-wrap-result\":true},\"_meta\":{\"_fastmcp\":{\"tags\":[]}}}]}}\r\n\r\n"
+  ]
+}

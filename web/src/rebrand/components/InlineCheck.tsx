@@ -71,7 +71,7 @@ function errorText(error: unknown): string {
   return 'We couldn’t check that just now.'
 }
 
-export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_code_hero', chips = CLAUDE_CODE_CHIPS, app = 'claude_code', bare = false, offer }: {
+export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_code_hero', chips = CLAUDE_CODE_CHIPS, app = 'claude_code', bare = false, offer, heading = 'See it work on a server you use', placeholder = 'URL, package or repo', skillRepos = false }: {
   /** the install offer's counted copy (the page's ad pixel) */
   onCopied?: () => void
   onSelectionCopy?: () => void
@@ -85,6 +85,13 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
    * the box alone, no heading or examples. The install offer still follows an answer, so
    * its copy counts where the visitor is looking. */
   bare?: boolean
+  /** The box's heading and placeholder (not the bare box). /skills-security asks for a
+   * skill's repo instead of a server. */
+  heading?: string
+  placeholder?: string
+  /** A bare GitHub repo (owner/name or its github.com link) is checked as agent skills
+   * (`skill:owner/name`), so the answer is the skills' answer the report page leads with. */
+  skillRepos?: boolean
   /** Shown under an answer in place of the Claude Code install offer (/chatgpt shows its
    * ChatGPT group here). */
   offer?: ReactNode
@@ -98,10 +105,12 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
   const outRef = useRef<HTMLDivElement>(null)
 
   const submit = (input: string) => {
-    const v = input.trim()
+    const typed = input.trim()
+    const repo = skillRepos ? typed.match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/i) : null
+    const v = repo ? `skill:${repo[1]}` : typed
     setMessage(null)
     if (!v) {
-      setMessage({ text: 'Paste an MCP server URL, an npm or PyPI package, or a GitHub repo.' })
+      setMessage({ text: skillRepos ? 'Paste the GitHub repo that holds the skill, as owner/name.' : 'Paste an MCP server URL, an npm or PyPI package, or a GitHub repo.' })
       return
     }
     const route = routeCheckInput(v)
@@ -161,7 +170,7 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
         <h2 id={`${inputId}-h`} className="sr-only">Check another server or package</h2>
       ) : (
         <>
-          <h2 id={`${inputId}-h`} className="text-[16px] font-bold tracking-tight">See it work on a server you use</h2>
+          <h2 id={`${inputId}-h`} className="text-[16px] font-bold tracking-tight">{heading}</h2>
           <p className="mt-0.5 text-[13.5px] text-text-muted">Free, no account. The answer shows right here.</p>
         </>
       )}
@@ -171,16 +180,16 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
           id={inputId}
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          placeholder={bare ? 'Check another server or package' : 'URL, package or repo'}
+          placeholder={bare ? 'Check another server or package' : placeholder}
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
-          className={`flex-1 min-w-0 rounded-xl border border-border bg-background font-mono text-text placeholder:font-sans placeholder:text-text-muted outline-none focus:border-primary-light ${bare ? 'px-3.5 md:px-4 py-3 text-[14.5px] md:text-[15px]' : 'px-3.5 py-[10px] text-[14.5px]'}`}
+          className={`flex-1 min-w-0 rounded-xl border border-border bg-background font-mono text-text placeholder:font-sans placeholder:text-text-muted outline-none focus:border-primary-light ${bare ? 'px-3.5 md:px-4 py-3 text-[14.5px] md:text-[15px]' : 'min-h-[44px] px-3.5 py-[10px] text-[14.5px]'}`}
         />
         <button type="submit" disabled={isFetching}
           className={bare
             ? 'shrink-0 font-semibold text-[15px] px-4 md:px-5 py-3 rounded-xl border border-border text-text hover:border-primary-light hover:text-primary-light transition-colors whitespace-nowrap disabled:opacity-70'
-            : 'shrink-0 font-semibold text-[15px] px-4 md:px-5 py-[10px] rounded-xl border border-primary-light text-primary-light hover:bg-primary/10 transition-colors whitespace-nowrap disabled:opacity-70'}>
+            : 'shrink-0 min-h-[44px] font-semibold text-[15px] px-4 md:px-5 py-[10px] rounded-xl border border-primary-light text-primary-light hover:bg-primary/10 transition-colors whitespace-nowrap disabled:opacity-70'}>
           {bare ? 'Check' : 'Check it'}
         </button>
       </form>
@@ -189,7 +198,7 @@ export function InlineCheck({ onCopied, onSelectionCopy, placement = 'claude_cod
         {chips.map((c) => (
           <button key={c.label} type="button" title={c.input}
             onClick={() => { setValue(c.input); submit(c.input) }}
-            className="rounded-full border border-border px-2.5 py-[3px] text-[13px] text-text hover:border-primary-light hover:text-primary-light transition-colors">
+            className="relative rounded-full border border-border px-2.5 py-[3px] text-[13px] after:absolute after:-inset-y-[9px] after:inset-x-0 after:content-[''] text-text hover:border-primary-light hover:text-primary-light transition-colors">
             {c.label}
           </button>
         ))}

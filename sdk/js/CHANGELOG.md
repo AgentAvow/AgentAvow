@@ -21,6 +21,7 @@ A minor version because the CLI's output and exit codes changed. The library exp
 - Exit codes are documented in the README: 0 an answer below `--fail-on`, 1 the answer matches `--fail-on`, 2 couldn't run, 3 still checking (only with `--fail-on` set). `npx agentavow-trust` with no arguments still prints the usage and exits 0.
 - The CLI sends `User-Agent: agentavow-trust-cli/<version> (js)`. Its logic moved to `src/cli.js` (tested in `test/cli.test.js`); `bin/cli.js` only runs it.
 - The User-Agent / `clientInfo` version now reads 0.5.0.
+- `gate`: the reasons and warnings say "check" and "answer", not "grade", with the same wording as the Python gates (`agentavow-gates`). When the API can't answer: "AgentAvow could not check {server}" (was "could not grade"). No result: "AgentAvow has not checked {server} yet" (was "has no grade for"). Allowed: "AgentAvow checked {server} (72/100, …)" (was "{server} graded 72/100"). Below the floor: "its trust score is below the floor of 51 (40/100, …)" (was "graded 40/100, below the floor of 51"). "the grade (…) carries" is now "the answer (…) carries", "the tools AgentAvow graded" / "since AgentAvow graded this server" now say "checked", "maps to no graded server" is now "maps to no server for AgentAvow to check", and the drift warning starts "the answer for {server} carries no signed tool digests". Identifiers (`Grade`, `verifyGrade`, `gradeUrl`, …) are unchanged. A script that matched the old text needs updating.
 
 ## 0.4.7 (released)
 

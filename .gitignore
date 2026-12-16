@@ -54,11 +54,12 @@ logs/
 .task-master/
 .taskmaster/
 
-# Claude Code: only the shared project settings are tracked.
+# Claude Code: only the shared project settings and project skills are tracked.
 # settings.local.json (personal permissions, may hold operational details),
 # worktrees and lock files stay local.
 .claude/*
 !.claude/settings.json
+!.claude/skills/
 .playwright-mcp/
 
 # Root-level screenshots (audit artifacts, not source)
