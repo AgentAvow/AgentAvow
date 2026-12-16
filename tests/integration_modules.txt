@@ -26,3 +26,5 @@ tests/test_redis_pool_per_test.py
 tests/test_cascade_deactivate_race.py
 # Commits an entity through its own engine and checks the create's row lock.
 tests/test_stats_widget.py::test_create_locks_the_owner_row
+# Writes and reads the mcp_health job's state keys in Redis.
+tests/test_stats_widget.py::test_mcp_health_states_reads_the_job_state
