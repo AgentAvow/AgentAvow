@@ -1001,18 +1001,25 @@ async def engagement_metrics(
     personal data masked.
     """
     viewer = require_admin_or_viewer(current_entity)
+    result = await cached_aggregate(db, window, include_today)
+    return viewer_safe(result, viewer)
 
+
+async def cached_aggregate(db: AsyncSession, window: str, include_today: bool = True) -> dict:
+    """``_aggregate`` behind the dashboard's short cache. The phone-widget stats
+    (src/api/stats_widget_router.py) read through here too, so both show the same
+    numbers from the same cache entry."""
     from src import cache
 
     include_today = include_today or window == "today"
     cache_key = f"admin:metrics:{window}" + ("" if include_today else ":complete")
     cached = await cache.get(cache_key)
     if cached is not None:
-        return viewer_safe(cached, viewer)
+        return cached
 
     result = await _aggregate(db, window, include_today)
     await cache.set(cache_key, result, ttl=cache.TTL_SHORT)
-    return viewer_safe(result, viewer)
+    return result
 
 
 # ---------------------------------------------------------------------------

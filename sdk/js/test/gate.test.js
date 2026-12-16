@@ -612,7 +612,7 @@ test('onReview: confirm asks the hook; warnings reach onWarn', { skip }, async (
   const open = mod.createGate({ baseUrl: API, fetch: fakeNet({ status: 500 }).fetch, onApiError: 'allow', onWarn: (m) => warnings.push(m) });
   assert.equal((await open.check(SERVER)).allowed, true);
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /could not grade/);
+  assert.match(warnings[0], /could not check/);
 });
 
 test('the Certified mark rides next to the decision, never inside it', { skip }, () => {

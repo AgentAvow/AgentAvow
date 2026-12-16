@@ -25,6 +25,7 @@ import AdminEmailsTab, { EmailHealthTile } from './AdminEmails'
 import PostStudioTab from './AdminPostStudio'
 import { SearchConsoleTile } from './AdminSearchConsole'
 import { AdminAccessPanel, useAdminAccess, ViewOnlyNotice } from './adminAccess'
+import { WidgetKeysPanel } from './AdminWidgetKeys'
 import { BarList, Section, Stat, TrendChart, WindowBar } from './adminMetricsKit'
 import type { TrendLine } from './adminMetricsKit'
 import {
@@ -1102,6 +1103,7 @@ function MetricsBody() {
       </Section>
 
       {isAdmin && <AdminAccessPanel />}
+      {isAdmin && <WidgetKeysPanel />}
 
       <details className="mt-12 glass rounded-2xl px-5 py-4">
         <summary className="cursor-pointer text-[14px] font-semibold select-none">For engineering <span className="font-normal text-[12.5px] text-text-muted">· who is calling, counting rules, scan requests by kind, the behavioral sandbox and its eval, x402 listings</span></summary>

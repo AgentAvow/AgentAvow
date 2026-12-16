@@ -104,6 +104,7 @@ from src.api.semantic_search_router import router as semantic_search_router
 from src.api.send_setup_router import router as send_setup_router
 from src.api.social_router import router as social_router
 from src.api.sso_router import router as sso_router
+from src.api.stats_widget_router import router as stats_widget_router
 from src.api.store_router import router as store_router
 from src.api.submolt_router import router as submolt_router
 from src.api.subscription_router import router as subscription_router
@@ -730,6 +731,7 @@ app.include_router(activity_router, prefix=settings.api_v1_prefix)
 app.include_router(aggregation_router, prefix=settings.api_v1_prefix)
 app.include_router(admin_router, prefix=settings.api_v1_prefix)
 app.include_router(metrics_dashboard_router, prefix=settings.api_v1_prefix)
+app.include_router(stats_widget_router, prefix=settings.api_v1_prefix)
 # Before ad_spend_router: its DELETE /admin/ad-spend/{row_id} would catch /reddit.
 app.include_router(ad_platform_router, prefix=settings.api_v1_prefix)
 app.include_router(reddit_ads_router, prefix=settings.api_v1_prefix)

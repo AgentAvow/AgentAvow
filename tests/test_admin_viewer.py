@@ -45,6 +45,9 @@ VIEWER_GETS = {
     "/api/v1/admin/metrics/behavioral",
     "/api/v1/admin/metrics/traffic",
     "/api/v1/admin/metrics/growth",
+    # The viewer's own phone-widget keys (labels and prefixes only; a viewer cannot
+    # create one, so the list is empty).
+    "/api/v1/admin/stats-widget-keys",
     "/api/v1/admin/ad-spend/cost-per-action",
     "/api/v1/analytics/conversion/daily",
     "/api/v1/analytics/page-actions",
@@ -176,8 +179,10 @@ def test_viewer_gate_only_on_reviewed_metrics_gets():
     assert {p for _, p in viewer_routes} == VIEWER_GETS, (
         "the viewer-readable routes changed: review the new route (read-only metrics "
         "only, response through viewer_safe) and update VIEWER_GETS")
-    for _m, p, s in routes:
-        if p in VIEWER_GETS:
+    for m, p, s in routes:
+        # A write may share a viewer GET's path (POST /admin/stats-widget-keys); it
+        # keeps require_admin, so only the GET handler needs the mask.
+        if p in VIEWER_GETS and m == "GET":
             assert "viewer_safe(" in s, f"{p} must mask its response for viewers"
 
 

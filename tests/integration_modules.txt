@@ -24,3 +24,5 @@ tests/test_security_redis.py::test_incr_with_ttl_sets_ttl_once_atomically
 tests/test_redis_pool_per_test.py
 # Commits through its own engine on DATABASE_URL (a ban racing a fleet enable).
 tests/test_cascade_deactivate_race.py
+# Commits an entity through its own engine and checks the create's row lock.
+tests/test_stats_widget.py::test_create_locks_the_owner_row

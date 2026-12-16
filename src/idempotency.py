@@ -126,6 +126,7 @@ SECRET_ROUTES: tuple[tuple[str, str], ...] = (
     (f"/api/v1/marketplace/capabilities/{_SEG}/adopt", "returns a Stripe client_secret"),
     ("/api/v1/stores", "returns a new store key (store_key)"),
     (f"/api/v1/stores/{_SEG}/rotate-key", "returns a new store key (store_key)"),
+    ("/api/v1/admin/stats-widget-keys", "returns a new phone-widget stats key (token)"),
 )
 _SECRET_ROUTE_RE = re.compile(
     "^(?:" + "|".join(pattern for pattern, _ in SECRET_ROUTES) + ")/?$",

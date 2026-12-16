@@ -1845,6 +1845,9 @@ def test_a_program_body_with_a_relative_path_from_the_cache_folder_still_asks(fa
 
 
 # The folder-name check runs in linear time on a long word with no slash in it.
+# The budget is 10 s: a linear pass takes about 2 s on a busy CI runner (it failed
+# main at 2.15 s against the old 2 s), while quadratic backtracking on 200,000
+# characters would take minutes, so the test still catches the slow case.
 @pytest.mark.parametrize("kind", ["stars", "letters", "slashes", "segments"])
 def test_the_own_file_check_stays_fast_on_a_long_word(hook, kind):
     import time
@@ -1854,7 +1857,7 @@ def test_the_own_file_check_stays_fast_on_a_long_word(hook, kind):
     started = time.monotonic()
     mod._shell_names_own_files("ls ~/.cache/pip " + tail, _CWD)
     mod._shell_names_own_files("cat notes/x " + tail + "/agentavow/f", _CWD)
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 10
 
 
 @pytest.mark.parametrize("text,want", [
