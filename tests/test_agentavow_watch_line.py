@@ -149,10 +149,11 @@ def test_adoption_without_data_is_new_and_a_failure_stops_asking(pc, monkeypatch
 
 
 @pytest.mark.parametrize("body,want", [
-    # A widely used CLI: one axis (downloads, no dependents) is still a real count.
+    # A widely used CLI: one axis (downloads, no dependents) is still a real count,
+    # flagged thin so the message adds "not enough usage data yet" (#766).
     ({"adoption_score_100": 44, "insufficient_data": True,
       "headline": {"count": 609815, "unit": "downloads/wk"}},
-     {"score": 44, "count": 609815, "unit": "downloads/wk"}),
+     {"score": 44, "count": 609815, "unit": "downloads/wk", "thin": True}),
     ({"adoption_score_100": 61, "insufficient_data": False,
       "headline": {"count": 291153095, "unit": "downloads/wk"}},
      {"score": 61, "count": 291153095, "unit": "downloads/wk"}),

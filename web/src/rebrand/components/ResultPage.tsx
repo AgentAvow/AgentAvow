@@ -67,6 +67,8 @@ export interface ResultAdoption {
   unit?: string
   /** the 0–100 adoption score, when the API has one */
   scorePct?: number
+  /** too few usage signals back the score (the API's insufficient_data) */
+  thin?: boolean
   /** one plain line under the needle */
   sub: string
 }
@@ -269,7 +271,7 @@ export function AnswerCard({ scan, kind, adoption, share, reason: reasonOverride
           </div>
           <div className="px-3 py-5 sm:p-6 text-center flex flex-col items-center min-w-0 border-l border-border/60">
             <div className="min-h-[96px] sm:min-h-[124px] flex items-center justify-center">
-              <AdoptionNeedle count={adoption?.count ?? 0} unit={adoption?.count ? adoption.unit : undefined} scorePct={adoption?.scorePct} scale={big} />
+              <AdoptionNeedle count={adoption?.count ?? 0} unit={adoption?.count ? adoption.unit : undefined} scorePct={adoption?.scorePct} thin={!!adoption?.thin} hideLevel={d.decision === 'do_not_connect'} scale={big} />
             </div>
             <div className="mt-3 font-mono text-[11px] font-bold uppercase tracking-[0.16em] gradient-text">Adoption score</div>
             <div className="mt-0.5 text-[11.5px] text-text-muted">{adoption?.sub || 'No usage data'}</div>
