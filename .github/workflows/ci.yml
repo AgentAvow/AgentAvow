@@ -170,6 +170,33 @@ jobs:
           git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
           python scripts/openapi/breaking.py --base-ref "origin/${BASE_REF}"
 
+  # Banned brand words in user-facing copy (docs/brand, v1). Existing copy only warns;
+  # a new hit in a file the PR changes fails. Stdlib only, a few seconds.
+  brand-copy:
+    name: Brand copy check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Banned words in site copy, public docs and llms.txt
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python scripts/ci/brand_copy_lint.py --base "origin/$BASE_REF"
+          else
+            python scripts/ci/brand_copy_lint.py --base HEAD~1
+          fi
+
   frontend:
     name: Frontend (typecheck + build)
     runs-on: ubuntu-latest
