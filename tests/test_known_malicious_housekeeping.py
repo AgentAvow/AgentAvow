@@ -87,3 +87,11 @@ def test_withdrawn_osv_record_neither_covers_nor_hides_our_entry():
 
 def test_uncovered_entry_is_kept():
     assert km_check.classify(_entry(["1.0.0", "3.0"]), [_mal()], TODAY) == "KEEP"
+
+
+def test_version_added_to_an_old_record_counts_from_modified():
+    # MAL-X published 11-01 for 1.0.0; OSV added 1.0.1 to it on 12-14.
+    rec = _mal(versions=["1.0.0", "1.0.1"], published="2026-11-01T00:00:00Z",
+               modified="2026-12-14T08:00:00Z")
+    assert km.covered_since(_entry(["1.0.0", "1.0.1"]), [rec]) == "2026-12-14"
+    assert km_check.classify(_entry(["1.0.0", "1.0.1"]), [rec], TODAY) == "WAIT"

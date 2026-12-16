@@ -216,9 +216,10 @@ def osv_covers(entry: dict, osv_vulns: list[dict]) -> bool:
 
 def covered_since(entry: dict, osv_vulns: list[dict]) -> str | None:
     """When OSV's ``MAL-`` records came to cover the whole entry: for each version the
-    entry lists, the earliest ``published`` date (YYYY-MM-DD) of a record that lists it,
-    and the latest of those. None when OSV doesn't cover the entry or a covering record
-    has no ``published`` date (unknown counts as too recent)."""
+    entry lists, the earliest date (YYYY-MM-DD) of a record that lists it, taking each
+    record's later of ``published`` and ``modified``; then the latest of those. None when
+    OSV doesn't cover the entry or no covering record has a date (unknown counts as too
+    recent)."""
     if not osv_covers(entry, osv_vulns):
         return None
     mals = [v for v in osv_vulns or [] if isinstance(v, dict) and _real_mal(v)]
@@ -226,8 +227,10 @@ def covered_since(entry: dict, osv_vulns: list[dict]) -> str | None:
     wanted = ["\0every"] if entry["versions"] == "*" else list(entry["versions"])
     latest = ""
     for ver in wanted:
-        dates = [str(v.get("published") or "")[:10] for v in mals
-                 if _osv_lists(v, eco, name, ver)]
+        # The later of published and modified: OSV often adds a version to an existing
+        # MAL- record later, which moves ``modified`` but not ``published`` (Kenne, #711).
+        dates = [max(str(v.get("published") or "")[:10], str(v.get("modified") or "")[:10])
+                 for v in mals if _osv_lists(v, eco, name, ver)]
         known = [d for d in dates if d]
         if not known:
             return None

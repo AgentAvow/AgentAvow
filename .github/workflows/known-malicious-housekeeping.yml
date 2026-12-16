@@ -50,7 +50,7 @@ jobs:
             grep -E '^(COVERED|EXPIRED|WAIT|Removed)' /tmp/km.txt
             echo '```'
             echo
-            echo "**Before merging:** on the host, run \`python3 scripts/redecide_known_malicious.py --dry-run\`, then \`--apply\`, while these entries are still on the list. A stored answer from a scan that ran before OSV published its record is Do not connect only because of our entry; merging first would let it get better without a re-scan. Entries OSV covered less than 8 days ago are held back (WAIT) so the 7-day scan cache has turned over."
+            echo "**Before merging:** on the host, run \`python3 scripts/redecide_known_malicious.py --dry-run\`, then \`--apply\`, while these entries are still on the list. A stored answer from a scan that ran before OSV published its record is Do not connect only because of our entry; merging first would let it get better without a re-scan. Entries OSV covered less than 8 days ago are held back (WAIT) so the 7-day scan cache has turned over. For entries that list every version (\`\"*\"\`), re-scan any rows the dry run lists as unresolved before merging too: they read Do not connect only from our list."
             echo
             echo "Scans keep reading these versions as Do not connect through OSV. Note: a PR opened by GITHUB_TOKEN doesn't start CI by itself; close and reopen it (or push an empty commit) to run checks."
           } > /tmp/body.md
