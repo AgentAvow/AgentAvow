@@ -214,7 +214,7 @@ async def test_no_audit_when_nothing_was_listed(db, same_session, scans):
     assert await _state(db, there) == "listed"
     # Still checking (a 202; 503 when called without a request): no row yet, so the
     # claim goes back in the queue (tests/test_claim_auto_list_followups.py).
-    scans["repo"].side_effect = HTTPException(503, "still checking")
+    scans["repo"].side_effect = HTTPException(503, psr._STILL_RUNNING)
     checking = await _claim(db, me, "github", "acme", "slow")
     assert await cr.auto_list_claim(checking.id) is False
     assert await _state(db, checking) == "pending"
