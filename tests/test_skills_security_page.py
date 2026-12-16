@@ -62,8 +62,9 @@ def test_check_box_checks_skills() -> None:
 def test_examples_are_real_checks_not_placeholders() -> None:
     lower = PAGE.lower()
     assert "example:" not in lower
-    for name in ("obra/superpowers", "anthropics/skills"):
-        assert f"to: '/rebrand/check/skill/{name}'" in PAGE, name
+    assert "to: '/rebrand/check/skill/obra/superpowers'" in PAGE
+    assert "to: '/rebrand/check/skill/paperclipai/paperclip/.agents/skills/check-pr'" in PAGE
+    assert "anthropics" not in lower
 
 
 def test_copy_rules() -> None:

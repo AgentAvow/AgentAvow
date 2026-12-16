@@ -29,8 +29,8 @@ const code = 'font-mono text-[13px]'
 const arrowLink = 'inline-flex items-center min-h-[44px] text-primary-light hover:underline'
 
 const SKILL_CHIPS = [
-  { label: 'anthropics/skills', input: 'anthropics/skills' },
   { label: 'obra/superpowers', input: 'obra/superpowers' },
+  { label: 'paperclipai/paperclip', input: 'paperclipai/paperclip' },
 ]
 
 type Example = { answer: 'safe' | 'review'; name: string; to: string; score: number; why: string }
@@ -50,13 +50,6 @@ const EXAMPLES: Example[] = [
     to: '/rebrand/check/skill/paperclipai/paperclip/.agents/skills/check-pr',
     score: 63,
     why: 'Its check-pr skill’s allowed-tools line lets the agent run git, gh, glab and p4 commands in Bash without asking you first.',
-  },
-  {
-    answer: 'review',
-    name: 'anthropics/skills',
-    to: '/rebrand/check/skill/anthropics/skills',
-    score: 71,
-    why: 'Its claude-api skill points to a file we could not read, so we can’t call it safe yet.',
   },
 ]
 
@@ -122,7 +115,7 @@ type QA = { q: string; a: string }
 const FAQ: QA[] = [
   { q: 'What is an agent skill?', a: 'A folder your agent loads to learn a task: a SKILL.md with instructions, often with scripts and reference files. Claude, Claude Code, OpenClaw and other agents use them. The agent follows the instructions and runs the scripts with your permissions.' },
   { q: 'Can a skill run code on my machine?', a: 'Yes. Bundled scripts run as you, and a skill’s allowed-tools list can let the agent use tools such as Bash without asking you first. That’s why we read every script and the allowed-tools list, not just the description.' },
-  { q: 'Are most skills safe?', a: 'More than half of the 2,000 skills in our catalog read Safe to connect, and about 1 in 20 reads Do not connect (December 2026). Check the one you’re about to install, because one skill in a repo can differ from the rest.' },
+  { q: 'Are most skills safe?', a: 'Most skills we check read Safe to connect. Still, check each one before you install it, because one skill in a repo can differ from the rest, and a skill can change after you approve it.' },
   { q: 'Do you check OpenClaw skills?', a: 'Yes. Paste the GitHub repo that holds the skill. For OpenClaw skills, the adoption score uses ClawHub installs when we can match the skill to its owner.' },
   { q: 'Do you run the skill?', a: 'We read every file it ships. Our sandbox can also run its hooks, bundled MCP servers and scripts in an isolated container with fake credentials, and flags any credential that leaves the machine. We never run its instructions through an agent.' },
   { q: 'What if a skill changes after I install it?', a: 'We sign the skills we checked. Watch the repo and we check it again every day, and alert you when a skill’s definition changes, its answer gets worse or its trust score drops by more than 5 points.' },
