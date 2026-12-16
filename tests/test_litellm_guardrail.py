@@ -159,7 +159,7 @@ def test_api_error_fails_closed_then_open():
     net = FakeNet(api_status=503)
     with pytest.raises(Exception) as e:
         call(guard(net), "ask_wiki_question")
-    assert "could not grade" in blocked_detail(e.value)
+    assert "could not check" in blocked_detail(e.value)
     assert call(guard(FakeNet(api_status=503), fail_closed=False), "ask_wiki_question")
 
 
