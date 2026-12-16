@@ -11,7 +11,7 @@ git ls-files '*.py' '*.ts' '*.tsx' '*.js' | xargs wc -l | awk '$1 > 1500 && $2 !
 | Lines | File | Suggested split |
 | ---: | --- | --- |
 | 12,710 | `src/scanner/scan.py` | Follow the approved plan in #415: a `src/scanner/static/` package split by detection category (exec, exfiltration, secrets, install hooks, prompt injection, dependencies), with `scan.py` kept as the orchestrator and compatibility re-exports. |
-| 5,363 | `src/api/public_scan_router.py` | Split by surface: repo scans, package scans (`/package/...`), MCP endpoint scans, badges/cards/verdict views, and the capture/history helpers (`_capture_community_scan`, `_record_scan_history`, `_record_scan_dependencies`) into a `public_scan/` package with one router per file. |
+| 5,363 | `src/api/public_scan_router.py` | Split by surface: repo scans, package scans (`/package/...`), MCP endpoint scans, badges/cards/verdict views, and the capture/history helpers (`_capture_community_scan`, `_record_scan_history`) into a `public_scan/` package with one router per file. |
 | 4,679 | `plugins/agentavow-trust/scripts/agentavow_pre_install.py` | Split into a package beside the script: MCP-add parsing (claude/codex/gemini/grok), package-install parsing, own-files guard (the shell reader), and the dev-server warning; keep the hook entry point thin. Must keep `integrations/claude-code/` byte-identical, so move both copies together. |
 | 4,679 | `integrations/claude-code/agentavow_pre_install.py` | Byte-identical copy of the plugin script; follows its split (or becomes a generated copy). |
 | 4,266 | `plugins/agentavow-trust/scripts/agentavow_precheck.py` | Split target resolution (MCP config readers), the scan client and response reducer (`_scan`, `_verdict`), the signed-grade cache, and the session-start summary into modules. |
@@ -33,7 +33,7 @@ git ls-files '*.py' '*.ts' '*.tsx' '*.js' | xargs wc -l | awk '$1 > 1500 && $2 !
 | 1,971 | `src/scanner/skill_key_flow.py` | Split the SKILL.md readers from the key-flow analysis, as `credential_flow.py` would be. |
 | 1,957 | `src/scanner/npm_scripts.py` | Split lifecycle-hook analysis, the known-tool tables, and the host allowlist parsing. |
 | 1,926 | `src/api/marketplace_router.py` | Separate listings/search from payments (Stripe checkout, payment status, webhooks). |
-| 1,836 | `src/api/jwks_router.py` | Separate key publication (JWKS) from attestation verification helpers. |
+| 1,836 | `src/api/jwks_router.py` | Most of the file is large inline conformance vectors (webhook, CTE, action-ref near-miss, CTEF error codes, interop harness), not key handling. Move the vector endpoints and their data out of the key routes (`/.well-known/jwks.json` and key revocations). |
 | 1,778 | `src/scanner/artifact_scan.py` | Split per artifact type (npm tarball, wheel/sdist, crate) behind a shared file-selection core. |
 | 1,763 | `scripts/seed_staging.py` | Move the fixture data to JSON/YAML files and keep the script to loading them. |
 | 1,733 | `src/scanner/artifact_fetch.py` | Split per registry (npm, PyPI, crates, Docker) behind a shared download/size-cap core. |
