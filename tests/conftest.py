@@ -1088,6 +1088,19 @@ def _no_live_kev_lookup(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_live_tool_page_adoption(monkeypatch):
+    """A tool page reads the live adoption summary (``tool_pages_router.live_adoption``)
+    so it says what the API says. Off in tests (the stored values stay), so no page
+    render reaches GitHub or a registry; tests/test_adoption_display.py turns it on."""
+    from src.api import tool_pages_router
+
+    async def _none(_coord):
+        return None
+
+    monkeypatch.setattr(tool_pages_router, "live_adoption", _none)
+
+
+@pytest.fixture(autouse=True)
 def _plugin_hooks_use_the_test_home(monkeypatch, tmp_path_factory):
     """The plugin hooks find the account's home folder through ``pwd`` (not $HOME). In
     tests it follows the test's own home (a patched Path.home or $HOME), so no hook

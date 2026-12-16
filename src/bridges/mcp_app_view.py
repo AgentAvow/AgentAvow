@@ -164,8 +164,8 @@ __WATCH_CSS__</style>
       +'<div class="num tnum"'+(certified?' ><span class="grad">'+score+'</span>':' style="color:'+numColor+'">'+score)+'<span class="unit">/100</span></div>'
       +'<div class="tw">'+label+'</div></div></div>';
   }
-  function renderAdopt(ad){
-    var c=ad?(ad.count||0):0, pct=ad?(ad.score_0_100!=null?ad.score_0_100:adoptionPct(c)):0, has=(pct>0||c>0);
+  function renderAdopt(ad__ADOPT_ARG__){
+    var c=ad?(ad.count||0):0, pct=ad?(ad.score_0_100!=null?ad.score_0_100:adoptionPct(c)):0, has=(pct>0||c>0);__ADOPT_WORD_V14__
     // The heavier dial (the badge card's arc, close to the trust segments' weight).
     var cx=100,cy=88,r=72,a0=180,a1=360, ang=a0+pct/100*180, n=P(cx,cy,r-22,ang), ticks="";
     for(var i=0;i<9;i++){ var ta=a0+180*((i+1)/10),mid=(i+1===5),p0=P(cx,cy,r-13,ta),p1=P(cx,cy,r-13-(mid?8:4),ta);
@@ -178,7 +178,7 @@ __WATCH_CSS__</style>
       '<div class="pair"><svg class="dial" width="64" viewBox="0 0 200 94" style="overflow:visible" aria-hidden="true"><defs><linearGradient id="agrad" gradientUnits="userSpaceOnUse" x1="26" y1="0" x2="174" y2="0"><stop stop-color="#2dd4bf"/><stop offset="1" stop-color="#e879f9"/></linearGradient></defs>'+tr+fill+ticks+nd+'</svg>'
       +'<div class="ptxt"><div class="caplabel">Adoption</div>'
       +'<div class="num anum"'+(has&&ad&&ad.unit?' title="'+esc(compact(c)+' '+ad.unit)+'"':'')+'>'+(has?compact(c):'<span class="mut">New</span>')+(has&&ad&&ad.unit?'<span class="unit">'+esc(shortUnit(ad.unit))+'</span>':'')+'</div>'
-      +'<div class="tw atw">'+(has?'<span class="grad">'+adoptTier(pct)+'</span>':'<span class="mut">no signal yet</span>')+'</div></div></div>';
+      +'<div class="tw atw">'+(has?__ADOPT_WORD__:'<span class="mut">no signal yet</span>')+'</div></div></div>';
   }
   function renderFinds(list, mode){
     var el=document.getElementById("finds"); el.innerHTML="";
@@ -244,7 +244,7 @@ __WATCH_CSS__</style>
     else if(lead){ pill.style.display="none"; }
     else { pill.className="pill"; pill.textContent=conf.label; pill.style.color=conf.color; pill.style.background=conf.color+"22"; }
     document.getElementById("posture").textContent = (certified||mode==="safe") ? ("Posture: "+t.posture) : "";
-    renderTrust(score, certified); renderAdopt(sc.adoption); renderFinds(sc.top_findings, mode); renderSubs(sc.subscores);
+    renderTrust(score, certified); renderAdopt(sc.adoption__ADOPT_CALL_ARG__); renderFinds(sc.top_findings, mode); renderSubs(sc.subscores);
     var whys={ clean:"No blocking issues found — signed and safe to connect.",
                blocking_findings:(sc.critical||0)+" critical · "+(sc.high||0)+" high — review these before you connect.",
                thin_coverage:"No risks found; score capped by limited coverage, not detected risk.",
@@ -341,6 +341,19 @@ def _decisions_js() -> str:
 # partial read (verdict_reason "clean_partial") and a Review caused only by a coverage gap
 # (decision review, no blocking findings, a not_checked note) both showed nothing or "No
 # risks found" there. textContent assignment, so the note is never parsed as HTML.
+# v14 adoption word (2026-12-16): one rule on every surface (src/adoption_display.py).
+# Too few usage signals (structuredContent adoption.insufficient_data) reads "not enough
+# data yet" (THIN_DATA_SHORT), and a Do not connect answer shows no level word. v13 keeps
+# the approved bytes: the level word from the score alone.
+_ADOPT_ARG_V14 = ", decision"
+_ADOPT_CALL_ARG_V14 = ", sc.decision"
+_ADOPT_WORD_V14 = (
+    '\n    // One rule on every surface (src/adoption_display.py): too few usage signals reads'
+    '\n    // "not enough data yet"; neither that nor a Do not connect answer shows a level word.'
+    "\n    var word=(ad&&ad.insufficient_data)?'<span class=\"mut\">not enough data yet</span>'"
+    ":(decision===\"do_not_connect\"?'':'<span class=\"grad\">'+adoptTier(pct)+'</span>');"
+)
+_ADOPT_WORD_V13 = "'<span class=\"grad\">'+adoptTier(pct)+'</span>'"
 _PARTIAL_WHY_V14 = (
     'var nc=(sc.not_checked&&sc.not_checked.length)?String(sc.not_checked[0]):"";'
     'if(reason==="clean_partial"){why=nc?("Not everything was read: "+nc+"."):'
@@ -415,6 +428,10 @@ def trust_card_html(headline_follows_decision: bool = True, card_version: int = 
             .replace("__HEADLINE_FOLLOWS_DECISION__",
                      "true" if headline_follows_decision else "false")
             .replace("__PARTIAL_WHY__", _PARTIAL_WHY_V14 if v14 else "")
+            .replace("__ADOPT_ARG__", _ADOPT_ARG_V14 if v14 else "")
+            .replace("__ADOPT_CALL_ARG__", _ADOPT_CALL_ARG_V14 if v14 else "")
+            .replace("__ADOPT_WORD_V14__", _ADOPT_WORD_V14 if v14 else "")
+            .replace("__ADOPT_WORD__", "word" if v14 else _ADOPT_WORD_V13)
             .replace("__WATCH_CSS__", _WATCH_CSS_V14 if w else "")
             .replace("__WATCH_BTN__", _WATCH_BTN_V14 if w else "")
             .replace("__WATCH_RENDER__", _WATCH_RENDER_V14 if w else "")
