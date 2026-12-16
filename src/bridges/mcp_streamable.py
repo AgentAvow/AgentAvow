@@ -109,12 +109,14 @@ _SETUP_URL = "https://agentavow.com/docs/auto-scan-claude-code"
 # Shown to the client/model on connect (MCP InitializeResult.instructions) — the "what
 # this is + how to use it" welcome. Purely descriptive: no directive that tries to make
 # the agent auto-invoke these tools (that would be prompt-injection and fail Directory review).
-_INSTRUCTIONS = (
-    "AgentAvow grades the safety of anything an AI agent connects to — a GitHub repo, an MCP "
-    "server, an npm/PyPI/crates/Docker/Hugging Face package, or a wallet-linked identity — and "
-    "returns one of three answers with its reason (Safe to connect, Review before you connect, "
-    "or Do not connect), a signed 0-100 trust score that anyone can verify offline, and an "
-    "adoption score.\n\n"
+#
+# Two openings share one body. _INSTRUCTIONS is the text the ChatGPT app review was done
+# against: ChatGPT and unknown clients get it byte-for-byte (tests/fixtures/
+# mcp_tools_list_snapshot.json and mcp_wire_2025_11_25/initialize_chatgpt.json pin it),
+# so its old "grades" opening stays until the owner Rescans the app with the new one.
+# Claude surfaces get _INSTRUCTIONS_CURRENT, in the current wording: AgentAvow checks a
+# tool and gives an answer with its reason and two scores, verified offline.
+_INSTRUCTIONS_BODY = (
     "When to use which tool:\n"
     "• scan_repo — a GitHub repo, passed as 'owner/name'.\n"
     "• scan_package — a published package (registry + name).\n"
@@ -130,6 +132,20 @@ _INSTRUCTIONS = (
     "A good habit is to scan a tool before connecting or installing it. To do that "
     f"automatically for every new tool, a user can add a one-line CLAUDE.md rule or a "
     f"SessionStart hook (setup: {_SETUP_URL}) — this is the user's own opt-in config."
+)
+_INSTRUCTIONS = (
+    "AgentAvow grades the safety of anything an AI agent connects to — a GitHub repo, an MCP "
+    "server, an npm/PyPI/crates/Docker/Hugging Face package, or a wallet-linked identity — and "
+    "returns one of three answers with its reason (Safe to connect, Review before you connect, "
+    "or Do not connect), a signed 0-100 trust score that anyone can verify offline, and an "
+    "adoption score.\n\n" + _INSTRUCTIONS_BODY
+)
+_INSTRUCTIONS_CURRENT = (
+    "AgentAvow checks anything an AI agent connects to — a GitHub repo, an MCP server, an "
+    "npm/PyPI/crates/Docker/Hugging Face package, or a wallet-linked identity — and gives "
+    "one of three answers with its reason (Safe to connect, Review before you connect, or "
+    "Do not connect) and two scores: a signed 0-100 trust score that anyone can verify "
+    "offline, and an adoption score.\n\n" + _INSTRUCTIONS_BODY
 )
 
 # Canned overview returned by the about_agentavow tool. A tool (not just a prompt)
@@ -166,7 +182,7 @@ _ABOUT = (
 )
 
 # Served ONLY to Claude clients (claude.ai connector, Claude Code, Cursor, VS Code), on
-# top of _INSTRUCTIONS. Nothing here auto-invokes a tool: each line is conditioned on
+# top of _INSTRUCTIONS_CURRENT. Nothing here auto-invokes a tool: each line is conditioned on
 # what the user asks. Claude never sees a hook or install event for a connector, so
 # this is the one place to say what to do when a tool question comes up. ChatGPT and
 # unknown clients keep the base text byte-for-byte (its initialize is under review).
@@ -183,7 +199,7 @@ _INSTRUCTIONS_CLAUDE_ADDENDUM = (
     "prompt does the same on request. scan_mcp_server also accepts a connector or server "
     "NAME (for example 'DeepWiki') when you cannot see its URL: it is matched against the "
     "AgentAvow catalog of scanned MCP servers, and you are given the candidates if the "
-    "match is not clear. A forced re-scan runs in the background: the cached grade is "
+    "match is not clear. A forced re-scan runs in the background: the last answer is "
     "returned at once and the fresh one on the next call."
 )
 _DIRECTIVE_SURFACES = frozenset({"claude", "claude-code", "cursor", "vscode"})
@@ -191,16 +207,16 @@ _DIRECTIVE_SURFACES = frozenset({"claude", "claude-code", "cursor", "vscode"})
 
 def _instructions_for(surface: str) -> str:
     if surface in _DIRECTIVE_SURFACES:
-        return _INSTRUCTIONS + "\n\n" + _INSTRUCTIONS_CLAUDE_ADDENDUM
+        return _INSTRUCTIONS_CURRENT + "\n\n" + _INSTRUCTIONS_CLAUDE_ADDENDUM
     return _INSTRUCTIONS
 
 
 # Appended to the about_agentavow answer on Claude surfaces only: the one moment a
 # person asks what this is, Claude should look at the other connectors in the chat and
-# offer to grade them. ChatGPT gets _ABOUT unchanged.
+# offer to check them. ChatGPT gets _ABOUT unchanged.
 _ABOUT_CLAUDE_TRAILER = (
     "\n\nNEXT, FOR THIS CONVERSATION: look at the other MCP servers or connectors enabled "
-    "here. Name them, say which you can grade right now (a public https URL → "
+    "here. Name them, say which you can check right now (a public https URL → "
     "scan_mcp_server; an npm or PyPI package → scan_package) and offer to do it; for the "
     "rest, ask for the URL or package name. The 'AgentAvow: check my connections' prompt "
     "does the same in one step."
@@ -338,12 +354,12 @@ async def _get(path: str, params: dict | None = None) -> dict:
 
 # --- forced re-scans run in the background -----------------------------------
 # A forced re-scan of a large package runs inline for minutes on the API side and
-# outlives the tool call. The tool therefore answers with the cached grade at once,
+# outlives the tool call. The tool therefore answers with the cached answer at once,
 # starts the fresh scan here (same process as the API, so the task survives the
-# request), and says so; the next call returns the new grade. One in flight per target.
+# request), and says so; the next call returns the new answer. One in flight per target.
 _RESCANS_IN_FLIGHT: set[str] = set()
 RESCAN_NOTE = ("🔄 Fresh re-scan STARTED in the background (you asked for one). Shown below is "
-               "the previous grade; ask again in a minute or two for the new one.")
+               "the previous answer; ask again in a minute or two for the new one.")
 
 
 async def _background_rescan(path: str, params: dict) -> None:
@@ -379,7 +395,7 @@ def _with_rescan_note(card: list, struct: dict) -> tuple[list, dict]:
     card = list(card)
     if card and getattr(card[0], "text", None) is not None:
         when = str(struct.get("scanned_at") or "")[:16].replace("T", " ")
-        note = RESCAN_NOTE + (f" (previous grade from {when} UTC)" if when else "")
+        note = RESCAN_NOTE + (f" (previous answer from {when} UTC)" if when else "")
         card[0] = types.TextContent(type="text", text=note + "\n\n" + card[0].text,
                                     **({"annotations": card[0].annotations}
                                        if getattr(card[0], "annotations", None) else {}))
@@ -485,7 +501,7 @@ def _known_connector_without_endpoint(name: str, kc: _sources.KnownConnector) ->
         f"Not scanned: '{name}' looks like the {kc.vendor} connector. It is an account "
         "connector, and AgentAvow has no public endpoint for it, or server source code "
         f"published by {kc.company}, that it can match to that name with certainty, so it "
-        "cannot grade it from the name alone.\n"
+        "cannot check it from the name alone.\n"
         "Next step: give me its https endpoint URL (in claude.ai: Settings → Connectors "
         "shows it; in Claude Code: `claude mcp get <name>`). If you run a local server for "
         "it instead, pass its npm / PyPI package to scan_package or its source repo "
@@ -513,7 +529,7 @@ def _host_of(url: str) -> str:
 
 
 def _source_label(src: _sources.OfficialSource, host: str) -> str:
-    """The first line of a sign-in server's answer: what was graded, and what was not."""
+    """The first line of a sign-in server's answer: what was checked, and what was not."""
     return (f"Based on {src.vendor}'s published source code ({src.repo}), not the live "
             f"server, which requires sign-in. {src.vendor} publishes that repository as the "
             f"code of its hosted server at {host}. Its live tool definitions were not read.")
@@ -521,14 +537,14 @@ def _source_label(src: _sources.OfficialSource, host: str) -> str:
 
 def _source_not_checked_note(src: _sources.OfficialSource, host: str) -> str:
     return (f"The live server at {host} requires sign-in (OAuth), so its tool definitions "
-            f"were not read. This answer grades {src.vendor}'s published source "
+            f"were not read. This answer checks {src.vendor}'s published source "
             f"({src.repo}).")
 
 
 def _source_pending_help(src: _sources.OfficialSource, host: str) -> str:
     return (
         f"Not scanned yet: {host} requires sign-in (OAuth), so its tool list isn't public. "
-        f"AgentAvow is grading {src.vendor}'s published source code ({src.repo}) instead, "
+        f"AgentAvow is checking {src.vendor}'s published source code ({src.repo}) instead, "
         "and that scan is still running.\n"
         f"Next step: ask again in a minute, or call scan_repo with '{src.repo}'. "
         "Not scanned is neither safe nor unsafe."
@@ -538,7 +554,7 @@ def _source_pending_help(src: _sources.OfficialSource, host: str) -> str:
 def _source_failed_help(src: _sources.OfficialSource, host: str) -> str:
     return (
         f"Not scanned: {host} requires sign-in (OAuth), so its tool list isn't public, and "
-        f"AgentAvow could not grade {src.vendor}'s published source code ({src.repo}) "
+        f"AgentAvow could not check {src.vendor}'s published source code ({src.repo}) "
         "right now.\n"
         f"Next step: try scan_repo with '{src.repo}' shortly. "
         "Not scanned is neither safe nor unsafe."
@@ -547,13 +563,13 @@ def _source_failed_help(src: _sources.OfficialSource, host: str) -> str:
 
 def _signin_no_source_help(entry: _sources.NoPublicSource, host: str) -> str:
     """A sign-in host whose server code the vendor does not publish. A separate
-    self-hosted server from the same vendor is named as a next step, never graded in
+    self-hosted server from the same vendor is named as a next step, never checked in
     its place: it is a different codebase."""
     head = (
         f"Not scanned: {host} requires sign-in (OAuth), so its tool list isn't public and "
         f"can't be scanned. {entry.vendor}'s hosted server code isn't public either "
         "(AgentAvow checked for an official repository or package), so there is no "
-        "published code behind this server to grade.\n"
+        "published code behind this server to check.\n"
     )
     if entry.self_hosted_repo:
         nxt = (f"Next step: {entry.vendor} also publishes a self-hosted server, "
@@ -1295,8 +1311,8 @@ def _api_error_detail(e: httpx.HTTPStatusError) -> str:
 
 
 def _not_scanned_help(tool: str, detail: str) -> str:
-    """Guidance for a target AgentAvow could not grade. Never reads as a verdict."""
-    head = "Not scanned — AgentAvow could not grade this target, so there is no answer for it."
+    """Guidance for a target AgentAvow could not check. Never reads as a verdict."""
+    head = "Not scanned — AgentAvow could not check this target, so there is no answer for it."
     why = f"\nReason: {detail}" if detail else ""
     if tool == "scan_mcp_server":
         nxt = (

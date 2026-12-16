@@ -276,6 +276,7 @@ def test_struct_carries_scanned_at_and_rescan_note_leads_the_card():
     card = ms._card_text("◍ Clean — x, 74/100.")
     card2, struct2 = ms._with_rescan_note(card, struct)
     assert card2[0].text.startswith("🔄 Fresh re-scan STARTED in the background")
-    assert "(previous grade from 2026-10-07 18:02 UTC)" in card2[0].text
+    assert "(previous answer from 2026-10-07 18:02 UTC)" in card2[0].text
+    assert "grade" not in card2[0].text.lower()
     assert card2[0].text.endswith("◍ Clean — x, 74/100.")
     assert struct2["rescan_pending"] is True

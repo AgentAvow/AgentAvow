@@ -339,6 +339,13 @@ def test_no_banned_words_in_the_about_text():
     assert not _BANNED.search(srv._ABOUT)
 
 
+def test_about_text_uses_the_current_answer_wording():
+    """The about text doubles as the initialize instructions: AgentAvow checks a tool
+    and the signed result is verified offline, never graded or recomputed."""
+    assert not re.search(r"\bgrad(e|es|ed|ing)\b|recomput", srv._ABOUT, re.I)
+    assert "verify it offline" in srv._ABOUT
+
+
 # ── the watch line ──────────────────────────────────────────────────────────────
 
 LEAD = "Get an email if this tool changes or its answer moves: Watch it → "
