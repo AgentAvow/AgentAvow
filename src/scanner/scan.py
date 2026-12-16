@@ -11458,7 +11458,7 @@ async def scan_skill(owner: str, repo: str, skill: str | None = None) -> ScanRes
         graded, total = await grade_skills(
             real, lambda md: _grade_skill_at(owner, repo, token, ref, blobs, md, tree_info))
         if not graded:
-            result.error = "Could not grade any of this repo's skills."
+            result.error = "Could not check any of this repo's skills."
             return result
         return build_collection_result(f"skill:{owner}/{repo}", graded, total)
     except Exception as exc:  # noqa: BLE001 — fail-open
