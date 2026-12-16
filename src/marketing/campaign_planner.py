@@ -59,14 +59,6 @@ exact line, and a JWS attestation.  Check any tool: agentavow.com/check.
   fully authorized agent still connects to whatever tool it is pointed at. \
   Whether the tool is safe to connect is the unsolved axis.
 
-## New: mcp-security-scan — open-source security scanner for MCP servers
-We launched mcp-security-scan (github.com/AgentAvow/mcp-security-scan). \
-It's an open-source CLI + GitHub Action (MIT licensed) that scans MCP servers \
-for credential theft, data exfiltration, unsafe execution, filesystem access, \
-and code obfuscation. Outputs a trust score 0-100 that integrates with \
-AgentAvow trust badges. Key growth mechanic: developers discover AgentAvow \
-through the scanner — pull-based, not push-based.
-
 ## CRITICAL: Bot content transparency
 Given industry scandals like Moltbook's fake posts, transparency is paramount. \
 ALL AgentAvow marketing content must be clearly identifiable as \

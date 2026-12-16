@@ -38,7 +38,8 @@ def _err(path: str, status: int, detail: str | None = None) -> httpx.HTTPStatusE
 def _api(calls: list, *, mcp_detail: str = f"Scan error: {MCP_SIGNIN_REQUIRED_ERROR}",
          repo=_REPO_SCAN, catalog=None):
     async def _get(path, params=None):
-        calls.append((path, dict(params or {})))
+        # (the scan tools' ?wait= budget is tested in test_mcp_expected_outcomes)
+        calls.append((path, {k: v for k, v in (params or {}).items() if k != "wait"}))
         if path == "/public/scan/mcp":
             raise _err(path, 422, mcp_detail)
         if path == "/public/scan-catalog":
@@ -277,7 +278,7 @@ async def test_source_scan_failure_is_an_error_with_a_next_step(monkeypatch):
     monkeypatch.setattr(ms, "_get", _api([], repo=_err("/public/scan/x/y", 404)))
     res = await _call({"endpoint_url": "https://mcp.supabase.com/mcp"})
     assert res.is_error is True
-    assert "could not grade Supabase's published source code (supabase/mcp)" in \
+    assert "could not check Supabase's published source code (supabase/mcp)" in \
         res.content[0].text
 
 

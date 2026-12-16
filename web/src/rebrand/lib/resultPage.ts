@@ -85,7 +85,7 @@ const ROW_ANSWER = 'Answer: Safe to connect at 81+'
 const ROW_PROVENANCE = 'Published package matches its source'
 const ROW_FILES = 'Every file read, nothing changed'
 const ROW_SEVERE = 'No critical or high finding'
-const ROW_SANDBOX = 'Sandbox result is in, anyone can recompute'
+const ROW_SANDBOX = 'Sandbox result is in, anyone can verify it'
 
 const PHRASE_SHORT = { safe: 'Safe', review: 'Review', do_not_connect: 'Do not connect' } as const
 
@@ -170,7 +170,7 @@ export function certifiedRows(scan: unknown, kind: ResultKind, d: Decision = dec
   }
   rows[rows.length - 1].keys = ['no_critical_or_high']
 
-  // 4 · the sandbox ran it, and the signed result recomputes
+  // 4 · the sandbox ran it, and the signed result verifies offline
   const why = gaps.sandbox_not_observed
   if (b?.pending === true) {
     rows.push({ label: ROW_SANDBOX, state: 'wait', evidence: b.state === 'queued' ? 'waiting for a sandbox slot' : 'running now · usually under a minute' })
@@ -179,7 +179,7 @@ export function certifiedRows(scan: unknown, kind: ResultKind, d: Decision = dec
   } else if (typeof why === 'string' && why) {
     rows.push({ label: ROW_SANDBOX, state: 'fail', evidence: `the sandbox couldn't start it (${why.replace(/_/g, ' ')})` })
   } else if (checks.recompute_ready === false) {
-    rows.push({ label: ROW_SANDBOX, state: 'fail', evidence: "the signed result can't be recomputed offline yet" })
+    rows.push({ label: ROW_SANDBOX, state: 'fail', evidence: "the signed result can't be verified offline yet" })
   } else if (b?.ran === true) {
     const listed = typeof gs.tools_listed === 'number' ? gs.tools_listed : 0
     const calls = typeof gs.calls_total === 'number' ? gs.calls_total : 0
@@ -193,7 +193,7 @@ export function certifiedRows(scan: unknown, kind: ResultKind, d: Decision = dec
   } else if (kind === 'a2a') {
     rows.push({ label: ROW_SANDBOX, state: 'fail', evidence: "an agent card is read, not run: the agent's code is not in the sandbox" })
   } else if (mark) {
-    rows.push({ label: ROW_SANDBOX, state: 'na', evidence: "the sandbox doesn't run this kind of tool; the signed result recomputes offline" })
+    rows.push({ label: ROW_SANDBOX, state: 'na', evidence: "the sandbox doesn't run this kind of tool; anyone can verify the signed result offline" })
   } else {
     rows.push({ label: ROW_SANDBOX, state: 'fail', evidence: 'no finished run' })
   }

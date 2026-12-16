@@ -1547,11 +1547,14 @@ class ToolSitemapStep(Base):
 
 
 class AdPlatformConnection(Base):
-    """An ad platform API connection made from the admin dashboard (today only
-    ``reddit``): the app id and secret the admin pasted, the refresh token from the
-    OAuth consent and the chosen ad account. Every credential column holds Fernet
-    ciphertext (src/encryption.py, WEBHOOK_ENCRYPTION_KEY), never plaintext, and none
-    is ever sent back to the browser. One row per platform."""
+    """An API connection made from the admin dashboard: ``reddit`` (the app id and
+    secret the admin pasted, the refresh token from the OAuth consent and the chosen ad
+    account) or ``google_search_console`` (the read-only refresh token from the admin's
+    Google consent; the client is GSC_OAUTH_CLIENT_ID / _SECRET from settings, so
+    ``client_secret_enc`` seals an empty string and ``account_name`` holds the Google
+    email when Google tells us). Every credential column holds Fernet ciphertext
+    (src/encryption.py, WEBHOOK_ENCRYPTION_KEY), never plaintext, and none is ever sent
+    back to the browser. One row per platform."""
 
     __tablename__ = "ad_platform_connections"
 
@@ -2824,11 +2827,53 @@ class RepoClaim(Base):
     is_private = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     verified_at = Column(DateTime(timezone=True), nullable=True)
+    # GitHub's numeric repo id, when a GitHub App path saw it. It survives a rename,
+    # so a removed claim's opt-out (RepoClaimOptOut) follows the repo, not its name.
+    github_repo_id = Column(BigInteger, nullable=True)
+    # Listing a PUBLIC tool in the catalog by itself, once, on its FIRST verification
+    # (src/api/account_claims_router.py auto_list_claim): NULL = never queued ·
+    # pending · listing · listed · not_listed (the listing didn't list it) ·
+    # owner_unlisted (the owner pressed Unlist; set in every state, and it cancels a
+    # queued or running listing). Never reset, so a tool its owner unlisted is not
+    # listed again when the claim is verified again.
+    auto_list = Column(String(16), nullable=True)
+    # When the listing last started (pending → listing). The drain retries a listing
+    # stuck in ``listing`` past AUTO_LIST_STUCK_AFTER; NULL there counts as stuck.
+    auto_list_at = Column(DateTime(timezone=True), nullable=True)
+    # When the listing first started: a scan still checking is retried for
+    # AUTO_LIST_RETRY_FOR from here.
+    auto_list_first_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         # surface is part of the key: a github repo and an openclaw skill can share
         # owner/repo coordinates without colliding (same lesson as ToolWatch/t16).
         UniqueConstraint("entity_id", "surface", "owner", "repo", name="uq_repo_claim_target"),
+    )
+
+
+class RepoClaimOptOut(Base):
+    """A GitHub repo whose claim its owner removed: connecting the GitHub App and the
+    daily App re-scan don't claim it again by themselves (they claim every repo an
+    installation covers otherwise). Cleared when the owner claims it again by hand
+    (/claim-repo, or POST /claims). Matched by GitHub's numeric repo id when it is
+    known (it survives a rename), else by ``full_name_lc``, the lower-cased
+    owner/repo (GitHub names are case-insensitive), which is also kept for display."""
+
+    __tablename__ = "repo_claim_optouts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    entity_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("entities.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    github_repo_id = Column(BigInteger, nullable=True)
+    full_name_lc = Column(String(512), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("entity_id", "full_name_lc", name="uq_repo_claim_optout"),
     )
 
 
@@ -2935,11 +2980,19 @@ class CommunityScan(Base):
     # (src/api/tool_pages_router.py). Null on rows not re-scanned since t51: read
     # last_scanned_at instead.
     answer_changed_at = Column(DateTime(timezone=True), nullable=True)
+    # What kind of agent tool the row is, so the tool sitemap can rank agent tools
+    # first from light columns (src/tool_sitemap_selection.py, t52): "mcp" (an
+    # endpoint, or a repo or package the scan read as an MCP server, or a package
+    # named for MCP), "skill" (an OpenClaw skill or a GitHub repo holding skills),
+    # "framework" (an agent framework, by name), else NULL. Set by every capture;
+    # rows before t52 were backfilled from page_snapshot and the name.
+    tool_kind = Column(String(16), nullable=True)
 
     __table_args__ = (
         # surface in the key so a github repo and an openclaw skill sharing
         # owner/repo don't collide (same lesson as t16/t17).
         UniqueConstraint("surface", "owner", "repo", name="uq_community_scan_target"),
+        Index("ix_community_scans_surface_tool_kind", "surface", "tool_kind"),
     )
 
 
@@ -3083,6 +3136,72 @@ class ToolCheckDaily(Base):
     __table_args__ = (
         UniqueConstraint("day", "client", "page_key", name="uq_tool_check_daily_day_client_key"),
         Index("ix_tool_check_daily_tool", "surface", "owner", "repo", "day"),
+    )
+
+
+class Store(Base):
+    """A directory, registry or AI app store that sends us its catalog
+    (``src/api/store_router.py``). Owned by one signed-in account. The store key is
+    shown once and only its SHA-256 is kept; it is not an ``APIKey`` row, so it can only
+    sync this store's catalog and read its coverage, never act as the account."""
+
+    __tablename__ = "stores"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_entity_id = Column(
+        UUID(as_uuid=True), ForeignKey("entities.id", ondelete="CASCADE"), nullable=False,
+    )
+    name = Column(String(100), nullable=False)
+    website = Column(String(512), nullable=False)
+    key_hash = Column(String(64), unique=True, nullable=False)  # SHA-256 hex
+    feed_url = Column(String(2048), nullable=True)
+    last_sync_at = Column(DateTime(timezone=True), nullable=True)
+    last_feed_at = Column(DateTime(timezone=True), nullable=True)
+    last_feed_error = Column(String(200), nullable=True)
+    # The daily queue budget (src/stores.py promote): entries queued on queue_day (UTC).
+    queue_day = Column(Date, nullable=True)
+    queue_day_count = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_stores_owner", "owner_entity_id"),
+    )
+
+
+class StoreCatalogEntry(Base):
+    """One tool in a store's catalog, keyed per store by the lookup's own match key
+    (``directory_lookup_router.parse_tool_id``), so ``Owner/Repo`` and
+    ``https://github.com/owner/repo`` are one entry. ``queued_at`` is set when the entry
+    joins the low-priority store lane of the catalog-growth scan queue (at most
+    ``store_catalog_queue_per_day`` per store per UTC day); ``checked_at`` once the
+    tool has an answer. ``kind`` is NULL for an id we could not read (unsupported)."""
+
+    __tablename__ = "store_catalog_entries"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    store_id = Column(
+        UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False,
+    )
+    match_key = Column(String(1100), nullable=False)
+    seq = Column(BigInteger, nullable=False, default=0, server_default="0")  # first-sent order
+    raw_id = Column(String(512), nullable=False)
+    kind = Column(String(16), nullable=True)
+    coordinate = Column(String(1100), nullable=True)
+    # The catalog-growth work item (scan_catalog_router.page_key / _rescan_target).
+    page_key = Column(String(1100), nullable=True)
+    scan_surface = Column(String(16), nullable=True)
+    scan_owner = Column(String(255), nullable=True)
+    scan_repo = Column(String(1024), nullable=True)
+    queued_at = Column(DateTime(timezone=True), nullable=True)
+    checked_at = Column(DateTime(timezone=True), nullable=True)
+    lane_at = Column(DateTime(timezone=True), nullable=True)  # last handed to the queue
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("store_id", "match_key", name="uq_store_catalog_store_key"),
+        Index("ix_store_catalog_queued", "store_id", "queued_at"),
+        Index("ix_store_catalog_seq", "store_id", "seq"),
     )
 
 

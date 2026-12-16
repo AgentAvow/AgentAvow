@@ -2598,6 +2598,44 @@
         "title": "CapabilitySummary",
         "type": "object"
       },
+      "CatalogCounts": {
+        "properties": {
+          "checked": {
+            "title": "Checked",
+            "type": "integer"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "integer"
+          },
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "unsupported": {
+            "title": "Unsupported",
+            "type": "integer"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "checked",
+          "queued",
+          "paused",
+          "waiting",
+          "unsupported"
+        ],
+        "title": "CatalogCounts",
+        "type": "object"
+      },
       "CatalogFinding": {
         "properties": {
           "name": {
@@ -2614,6 +2652,66 @@
           "name"
         ],
         "title": "CatalogFinding",
+        "type": "object"
+      },
+      "CatalogItem": {
+        "properties": {
+          "coordinate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coordinate"
+          },
+          "id": {
+            "description": "The id as the store sent it.",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "report_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Url"
+          },
+          "status": {
+            "description": "checked: we have an answer. queued: in the scan queue. paused: in the scan queue, which is paused right now. waiting: joins the queue on a later day (per-store daily cap). unsupported: not an id we can check.",
+            "enum": [
+              "checked",
+              "queued",
+              "paused",
+              "waiting",
+              "unsupported"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "CatalogItem",
         "type": "object"
       },
       "CatalogOtherAnswer": {
@@ -2655,6 +2753,41 @@
           "page_path"
         ],
         "title": "CatalogOtherAnswer",
+        "type": "object"
+      },
+      "CatalogPage": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/CatalogCounts"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "store_id",
+          "counts",
+          "page",
+          "page_size",
+          "items"
+        ],
+        "title": "CatalogPage",
         "type": "object"
       },
       "CatalogResponse": {
@@ -3208,6 +3341,107 @@
           "x402_compliant"
         ],
         "title": "CatalogSummary",
+        "type": "object"
+      },
+      "CatalogSyncReport": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/CatalogCounts"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "received": {
+            "description": "Ids in this sync, before dedupe.",
+            "title": "Received",
+            "type": "integer"
+          },
+          "removed": {
+            "default": 0,
+            "description": "Entries dropped (replace or feed).",
+            "title": "Removed",
+            "type": "integer"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          },
+          "synced_at": {
+            "format": "date-time",
+            "title": "Synced At",
+            "type": "string"
+          },
+          "unique": {
+            "description": "Distinct tools in this sync.",
+            "title": "Unique",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "store_id",
+          "counts",
+          "page",
+          "page_size",
+          "items",
+          "synced_at",
+          "received",
+          "unique"
+        ],
+        "title": "CatalogSyncReport",
+        "type": "object"
+      },
+      "CatalogSyncRequest": {
+        "properties": {
+          "feed_url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A public https URL on port 443 that answers the catalog uncompressed (a JSON list of ids, {\"ids\": [...]}, or one id per line). Read now and saved for the daily re-read; a feed is always the whole catalog.",
+            "title": "Feed Url"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                "maxItems": 50000,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool ids in the lookup's formats: 'owner/repo', 'npm/chalk', 'pypi/requests', 'crates/serde', 'hf/org/model', 'docker/nginx', or an MCP server's https URL.",
+            "title": "Ids"
+          },
+          "replace": {
+            "default": false,
+            "description": "Drop catalog entries this sync did not send. Always true for a feed_url.",
+            "title": "Replace",
+            "type": "boolean"
+          }
+        },
+        "title": "CatalogSyncRequest",
         "type": "object"
       },
       "ChangeEmailRequest": {
@@ -4481,6 +4715,111 @@
         "title": "CorpusEdit",
         "type": "object"
       },
+      "CoverageOut": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/CatalogCounts"
+          },
+          "eta_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta At"
+          },
+          "eta_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta Days"
+          },
+          "eta_kind": {
+            "const": "best_case",
+            "default": "best_case",
+            "description": "The ETA is a best case: it assumes every queued tool is scanned in the run it is handed to. Store tools wait behind catalog work, so it can take longer.",
+            "title": "Eta Kind",
+            "type": "string"
+          },
+          "eta_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta Note"
+          },
+          "lane_per_day": {
+            "description": "Tools a day the scan queue checks for this store now: its share of the store lane, at most queue_per_day.",
+            "title": "Lane Per Day",
+            "type": "number"
+          },
+          "last_sync_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync At"
+          },
+          "percent_covered": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Checked tools over the tools we can check, 0-100.",
+            "title": "Percent Covered"
+          },
+          "queue_per_day": {
+            "description": "Tools this store may queue per day.",
+            "title": "Queue Per Day",
+            "type": "integer"
+          },
+          "remaining": {
+            "description": "Queued, paused and waiting.",
+            "title": "Remaining",
+            "type": "integer"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "store_id",
+          "counts",
+          "supported",
+          "remaining",
+          "queue_per_day",
+          "lane_per_day"
+        ],
+        "title": "CoverageOut",
+        "type": "object"
+      },
       "CreateAdIn": {
         "properties": {
           "ad_group_id": {
@@ -5306,6 +5645,29 @@
           "rating"
         ],
         "title": "CreateReviewRequest",
+        "type": "object"
+      },
+      "CreateStoreRequest": {
+        "properties": {
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "website": {
+            "description": "The store's public https:// site.",
+            "maxLength": 512,
+            "minLength": 8,
+            "title": "Website",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "website"
+        ],
+        "title": "CreateStoreRequest",
         "type": "object"
       },
       "CreateSubmoltRequest": {
@@ -8566,6 +8928,105 @@
         "title": "GrowthTrendsResponse",
         "type": "object"
       },
+      "GscConnectStart": {
+        "properties": {
+          "authorize_url": {
+            "title": "Authorize Url",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "authorize_url",
+          "expires_in"
+        ],
+        "title": "GscConnectStart",
+        "type": "object"
+      },
+      "GscConnection": {
+        "description": "The connected Google account (never a token).",
+        "properties": {
+          "account_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Email"
+          },
+          "can_connect": {
+            "title": "Can Connect",
+            "type": "boolean"
+          },
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "oauth_client_configured": {
+            "title": "Oauth Client Configured",
+            "type": "boolean"
+          },
+          "service_account": {
+            "title": "Service Account",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "connected",
+          "service_account",
+          "oauth_client_configured",
+          "can_connect"
+        ],
+        "title": "GscConnection",
+        "type": "object"
+      },
+      "GscDisconnect": {
+        "properties": {
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "revoked"
+        ],
+        "title": "GscDisconnect",
+        "type": "object"
+      },
       "GscDropped": {
         "properties": {
           "coverage_state": {
@@ -8797,6 +9258,16 @@
           "budget": {
             "title": "Budget",
             "type": "integer"
+          },
+          "connection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GscConnection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "enabled": {
             "title": "Enabled",
@@ -16960,6 +17431,209 @@
         "title": "StepStatus",
         "type": "object"
       },
+      "StoreCreated": {
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "feed_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feed Url"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_feed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Feed At"
+          },
+          "last_feed_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Feed Error"
+          },
+          "last_sync_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "store_key": {
+            "description": "Shown once. Send it as X-Store-Key.",
+            "title": "Store Key",
+            "type": "string"
+          },
+          "website": {
+            "title": "Website",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "website",
+          "store_key"
+        ],
+        "title": "StoreCreated",
+        "type": "object"
+      },
+      "StoreKeyRotated": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "store_key": {
+            "description": "Shown once; the old key stops working.",
+            "title": "Store Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "store_key"
+        ],
+        "title": "StoreKeyRotated",
+        "type": "object"
+      },
+      "StoreList": {
+        "properties": {
+          "stores": {
+            "items": {
+              "$ref": "#/components/schemas/StoreOut"
+            },
+            "title": "Stores",
+            "type": "array"
+          }
+        },
+        "required": [
+          "stores"
+        ],
+        "title": "StoreList",
+        "type": "object"
+      },
+      "StoreOut": {
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "feed_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feed Url"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_feed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Feed At"
+          },
+          "last_feed_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Feed Error"
+          },
+          "last_sync_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "website": {
+            "title": "Website",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "website"
+        ],
+        "title": "StoreOut",
+        "type": "object"
+      },
       "SubmitAttestationRequest": {
         "properties": {
           "attestation_type": {
@@ -23263,7 +23937,7 @@
     },
     "/api/v1/account/claims/{claim_id}/publish": {
       "post": {
-        "description": "Publish a verified NON-GitHub claim (npm/pypi/mcp/skill) into the public\nbrowse catalog under its real surface. GitHub public repos are auto-listed on\nclaim; private GitHub repos use /private-report/.../publish.",
+        "description": "List a verified NON-GitHub claim (npm/pypi/mcp/skill) in the public browse\ncatalog under its real surface. A claim lists itself when it becomes\nverified; this is the owner's way to list it again after Unlist,\nor when the automatic listing's scan failed. GitHub public repos are listed on\nclaim; private GitHub repos use /private-report/.../publish.",
         "operationId": "publish_claim_api_v1_account_claims__claim_id__publish_post",
         "parameters": [
           {
@@ -23337,7 +24011,7 @@
     },
     "/api/v1/account/claims/{claim_id}/unpublish": {
       "post": {
-        "description": "Withdraw a claimed non-GitHub tool from the public catalog (delete its\ncommunity_scans row). Idempotent. The claim + its watch stay.",
+        "description": "Withdraw a claimed non-GitHub tool from the public catalog (delete its\ncommunity_scans row). Idempotent. The claim + its watch stay. Unlist always wins\nover the automatic listing: a queued one is cancelled, one already running\nremoves its row when it sees this (``auto_list_claim``), and a claim verified\nlater is never listed by itself.",
         "operationId": "unpublish_claim_api_v1_account_claims__claim_id__unpublish_post",
         "parameters": [
           {
@@ -23411,7 +24085,7 @@
     },
     "/api/v1/account/claims/{claim_id}/verify": {
       "post": {
-        "description": "Verify a claim via its surface's proof:\ngithub/openclaw → GitHub topic (or, for a private repo, a token with push or\n                  admin access to it)\nnpm/pypi        → repo-link (provenance/declared) or the published keyword\nmcp             → the endpoint returns the challenge (header / serverInfo).",
+        "description": "Verify a claim via its surface's proof:\n  github/openclaw → GitHub topic (or, for a private repo, a token with push or\n                    admin access to it)\n  npm/pypi        → repo-link (provenance/declared) or the published keyword\n  mcp             → the endpoint returns the challenge (header / serverInfo).\nA claim of a public tool that becomes verified lists itself in the public\ncatalog; a private repo's never does.",
         "operationId": "verify_claim_api_v1_account_claims__claim_id__verify_post",
         "parameters": [
           {
@@ -24095,7 +24769,7 @@
     },
     "/api/v1/account/github-app/claim-repo": {
       "post": {
-        "description": "Claim ONE repo the owner reaches through a connected App installation. The\ninstall proves ownership, so we verify-claim it immediately (fast → shows in\n'Your repos' now) and scan it in the background (result populates shortly).",
+        "description": "Claim ONE repo the owner reaches through a connected App installation. The\ninstall proves ownership, so we verify-claim it immediately (fast → shows in\n'Your repos' now) and scan it in the background (result populates shortly).\nConnecting and the daily re-scan claim covered repos by themselves; this is for\none past the per-installation cap, or one added since. A public repo is listed\nin the catalog; a private one's report stays private.\n\nAlso My Tools' Retry for a private repo whose scan didn't finish: on a claim\nthat's already verified it proves access again and queues a fresh scan of just\nthat repo. Names match GitHub's without regard to case; the claim takes\nGitHub's spelling.",
         "operationId": "claim_repo_api_v1_account_github_app_claim_repo_post",
         "parameters": [
           {
@@ -24783,7 +25457,7 @@
     },
     "/api/v1/account/private-report/{owner}/{repo}/publish": {
       "post": {
-        "description": "Owner opt-in: publish a connected private repo's stored grade to the public\ncatalog + search. Unlike a one-time token check (which keeps nothing and re-scans\nwith a token), this publishes the ALREADY-STORED App scan result — no token\nneeded. Makes the repo's grade + name public; the owner's explicit choice.\nNeeds a verified claim on the repo.",
+        "description": "Owner opt-in (\"Make this report public\"): publish a connected private repo's\nstored answer and findings to the public catalog + search. Unlike a one-time\ntoken check (which keeps nothing and re-scans with a token), this publishes the\nALREADY-STORED App scan result — no token needed. Makes the repo's grade + name\npublic; the owner's explicit choice, and the ONLY way a private repo's report is\never listed (no claim or scan path publishes one by itself). Needs a verified\nclaim on the repo.",
         "operationId": "publish_private_report_api_v1_account_private_report__owner___repo__publish_post",
         "parameters": [
           {
@@ -34215,6 +34889,199 @@
           }
         ],
         "summary": "Search Console Report",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/search-console/google": {
+      "delete": {
+        "description": "Disconnect the Google account: ask Google to revoke the refresh token (best\neffort) and delete it here. Runs already stored stay. With GSC_SERVICE_ACCOUNT_JSON\nset, the report goes back to the service account.",
+        "operationId": "search_console_disconnect_api_v1_admin_search_console_google_delete",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GscDisconnect"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Search Console Disconnect",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/search-console/google/callback": {
+      "get": {
+        "description": "Google sends the browser here after Allow (or Cancel). Not behind a bearer token:\n``state`` (single use, 10 minutes, bound to the admin who started the connect and,\nby a cookie, to the browser that started it) is the guard. Always answers a\nredirect to /admin-dashboard.",
+        "operationId": "search_console_callback_api_v1_admin_search_console_google_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 256,
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Console Callback",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/search-console/google/connect": {
+      "post": {
+        "description": "The Google consent URL the browser opens to connect the admin's Google account\nto the Search Console report (read-only). Connecting again replaces the stored\naccount once Google sends the browser back. Sets a 10-minute cookie, sent only to\nthe callback, that binds the consent to this browser.",
+        "operationId": "search_console_connect_api_v1_admin_search_console_google_connect_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GscConnectStart"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Search Console Connect",
         "tags": [
           "admin"
         ]
@@ -59153,14 +60020,35 @@
             }
           },
           {
+            "description": "Sort key. name (A-Z first), adoption (most used first), checked (newest first), answer (Safe to connect first), score (highest first); score-desc / score-asc are the score key with its direction. default is the Browse rank and ignores dir.",
             "in": "query",
             "name": "sort",
             "required": false,
             "schema": {
               "default": "default",
-              "pattern": "^(default|score-asc|score-desc|name|adoption)$",
+              "description": "Sort key. name (A-Z first), adoption (most used first), checked (newest first), answer (Safe to connect first), score (highest first); score-desc / score-asc are the score key with its direction. default is the Browse rank and ignores dir.",
+              "pattern": "^(default|score-desc|score-asc|name|adoption|checked|answer|score)$",
               "title": "Sort",
               "type": "string"
+            }
+          },
+          {
+            "description": "Flip a sort key: asc or desc. Omitted, each key takes its natural direction (see sort). Rows with no value for the key sort last either way.",
+            "in": "query",
+            "name": "dir",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(asc|desc)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Flip a sort key: asc or desc. Omitted, each key takes its natural direction (see sort). Rows with no value for the key sort last either way.",
+              "title": "Dir"
             }
           },
           {
@@ -63817,6 +64705,495 @@
         "summary": "Saml Metadata",
         "tags": [
           "sso"
+        ]
+      }
+    },
+    "/api/v1/stores": {
+      "get": {
+        "description": "The caller's stores (never their keys).",
+        "operationId": "list_stores_api_v1_stores_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Stores",
+        "tags": [
+          "stores"
+        ]
+      },
+      "post": {
+        "description": "Create a store and get its store key. The key is shown once: store it. Needs a\nperson signed in on the site with a verified email.",
+        "operationId": "create_store_api_v1_stores_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateStoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Store",
+        "tags": [
+          "stores"
+        ]
+      }
+    },
+    "/api/v1/stores/{store_id}/catalog": {
+      "get": {
+        "description": "The store's catalog with each tool's status, in the order the store first sent\nit, a page at a time.",
+        "operationId": "get_catalog_api_v1_stores__store_id__catalog_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "title": "Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "checked",
+                    "queued",
+                    "paused",
+                    "waiting",
+                    "unsupported"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-store-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Store-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Catalog",
+        "tags": [
+          "stores"
+        ]
+      },
+      "post": {
+        "description": "Send the store's catalog (ids, or a feed_url). Answers the coverage at once: counts over the whole catalog, and this sync's tools with their status, a page at a time. Unchecked tools join the scan queue, a daily share per store. Idempotency-Key is ignored for a caller that sends only X-Store-Key: a retry runs the sync again, which is safe because a sync is an upsert.",
+        "operationId": "sync_catalog_api_v1_stores__store_id__catalog_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "title": "Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-store-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Store-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSyncReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sync Catalog",
+        "tags": [
+          "stores"
+        ]
+      }
+    },
+    "/api/v1/stores/{store_id}/coverage": {
+      "get": {
+        "description": "How much of the store's catalog has an answer, what is queued, a best-case ETA\nfor the rest (from the store lane's throughput; see eta_kind), and the last sync\ntime.",
+        "operationId": "get_coverage_api_v1_stores__store_id__coverage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "title": "Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-store-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Store-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoverageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Coverage",
+        "tags": [
+          "stores"
+        ]
+      }
+    },
+    "/api/v1/stores/{store_id}/rotate-key": {
+      "post": {
+        "description": "A new store key, shown once. The old key stops working at once. Needs the\nowner signed in on the site.",
+        "operationId": "rotate_store_key_api_v1_stores__store_id__rotate_key_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "title": "Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreKeyRotated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rotate Store Key",
+        "tags": [
+          "stores"
         ]
       }
     },

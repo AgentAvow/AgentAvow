@@ -114,9 +114,9 @@ def test_two_never_graded_packages_the_second_is_put_to_the_person(
     first, second = order
     # the first takes the one fresh scan; the second is named as not checked yet
     assert (first, False) in calls and (second, False) not in calls
-    assert f"❔ {pi.NOT_YET}: {second} — AgentAvow has no grade for it" in reason
+    assert f"❔ {pi.NOT_YET}: {second} — AgentAvow has no answer for it" in reason
     if first == "target":
-        assert "Do not connect" in reason  # graded bad itself
+        assert "Do not connect" in reason  # checked bad itself
 
 
 @pytest.mark.parametrize("order", [("slow", "target"), ("target", "slow")])
@@ -124,7 +124,7 @@ def test_a_slow_package_does_not_let_the_next_one_through(hook, monkeypatch, cap
     pi, pc, calls, plan = hook
     plan.update(slow="new-slow", target="stored-safe")
     if order == ("target", "slow"):
-        # target first: graded from its stored grade; the slow one is not checked yet
+        # target first: checked from its stored answer; the slow one is not checked yet
         out = _run(pi, monkeypatch, capsys, "npm i target slow")
         assert _decision(out) == "ask"
         assert f"❔ {pi.NOT_YET}: slow" in out["hookSpecificOutput"]["permissionDecisionReason"]
@@ -197,7 +197,7 @@ def test_codex_still_checking_gives_a_way_forward(hook, monkeypatch, capsys, how
     assert _decision(out) == "deny"
     reason = out["hookSpecificOutput"]["permissionDecisionReason"]
     assert ("AgentAvow is checking pkg@1.0.15 now; run the same command again in a minute "
-            "or two and it will have a grade.") in reason
+            "or two and it will have an answer.") in reason
     assert "switch AgentAvow's hooks off in Codex (/hooks) for this session" in reason
     assert f"AgentAvow says: {pi.NOT_YET_SAID}" in reason
 

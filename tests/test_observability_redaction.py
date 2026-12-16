@@ -22,6 +22,7 @@ from src.observability.redaction import (
 
 _A = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"  # 36 alnum chars
 _UP = "ABCDEFGHIJ234567"  # 16 upper/digit chars
+_AGW = "Xy9_-Qr7Zt2-Kp4_Lm8Wn5Vb3Hc6Jd1Fg0Ss_Ee-Aa"  # urlsafe base64, like a widget key
 
 # (label, secret value, the part that must never appear)
 SECRETS = [
@@ -39,6 +40,7 @@ SECRETS = [
     ("agentavow api key", "ag_live_" + "0123456789abcdef" * 3, "0123456789abcdef" * 3),
     ("agentavow org key", "ag_org_" + "fedcba9876543210" * 3, "fedcba9876543210" * 3),
     ("webhook secret", "whsec_" + _A, _A),
+    ("stats widget key", "agw_" + _AGW, _AGW),
     ("slack token", "xoxb-1234567890-" + _A, _A),
     (
         "jwt",

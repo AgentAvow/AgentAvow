@@ -39,6 +39,7 @@ logged or put in a URL, and neither is the ``code``. A raw installation id on
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -57,10 +58,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import get_current_entity
-from src.api.rate_limit import rate_limit_reads, rate_limit_writes
+from src.api.rate_limit import rate_limit_reads, rate_limit_scans, rate_limit_writes
 from src.config import settings
 from src.database import get_db
-from src.models import Entity, GitHubAppInstallation
+from src.models import Entity, GitHubAppInstallation, RepoClaim
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,8 @@ _COOKIE_PATH = "/api/v1/account/github-app"
 # Bodies read from GitHub during a connect are capped; a larger one is a refusal.
 MAX_GH_BODY_BYTES = 1_000_000
 _TIMEOUT = 10.0
+# The most one background scan of a just-claimed (or retried) repo may take.
+BACKGROUND_SCAN_TIMEOUT_SECONDS = 300
 RECONNECT_DETAIL = (
     "Reconnect through GitHub: start from My Tools so GitHub can confirm you can "
     "access this installation."
@@ -349,25 +352,6 @@ async def prove_installations(code: str) -> dict:
     }
 
 
-async def _scan_installation_bg(installation_pk: uuid.UUID) -> None:
-    """Best-effort: scan a freshly-connected installation in its own session so
-    connecting immediately scans + verified-claims the owner's repos. Fire-and-
-    forget — any failure is swallowed (a connect must never fail because the scan
-    did). Runs after the response, so the installation row is already committed."""
-    try:
-        from src.database import async_session
-        from src.jobs.app_scan import scan_installation
-
-        async with async_session() as db:
-            inst = await db.get(GitHubAppInstallation, installation_pk)
-            if inst is None or inst.revoked_at is not None:
-                return
-            await scan_installation(db, inst)
-            await db.commit()
-    except Exception:
-        logger.debug("connect auto-scan failed for %s", installation_pk, exc_info=True)
-
-
 def _serialize(i: GitHubAppInstallation) -> dict:
     return {
         "id": str(i.id),
@@ -379,28 +363,49 @@ def _serialize(i: GitHubAppInstallation) -> dict:
     }
 
 
-async def _installation_repos(installation_id: str) -> list[dict]:
-    """List the repos an installation can access (via a freshly-minted token)."""
-    import httpx
+_REPOS_PER_PAGE = 100
+# 10 pages = 1,000 repos per installation; past that the list is cut short (logged).
+_MAX_REPO_PAGES = 10
 
+
+async def _installation_repos(installation_id: str) -> list[dict]:
+    """List the repos an installation can access (via a freshly-minted token),
+    following GitHub's pages up to ``_MAX_REPO_PAGES``. A page GitHub refuses ends
+    the list there."""
     from src.github_auth import mint_installation_token
 
     token = await mint_installation_token(installation_id)
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            "https://api.github.com/installation/repositories?per_page=100",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-    if resp.status_code != 200:
-        return []
-    return [
-        {"full_name": r["full_name"], "private": r.get("private", False)}
-        for r in resp.json().get("repositories", [])
-    ]
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    out: list[dict] = []
+    async with _client() as client:
+        for page in range(1, _MAX_REPO_PAGES + 1):
+            resp = await client.get(
+                "https://api.github.com/installation/repositories",
+                params={"per_page": _REPOS_PER_PAGE, "page": page},
+                headers=headers,
+            )
+            if resp.status_code != 200:
+                break
+            body = resp.json()
+            batch = body.get("repositories", []) or []
+            out.extend(
+                {"full_name": r["full_name"], "private": r.get("private", False),
+                 "id": r.get("id")}
+                for r in batch
+            )
+            total = body.get("total_count")
+            if len(batch) < _REPOS_PER_PAGE or (isinstance(total, int) and len(out) >= total):
+                break
+        else:
+            logger.warning(
+                "GitHub App installation %s: repo list stopped at the %d-page cap (%d repos)",
+                installation_id, _MAX_REPO_PAGES, len(out),
+            )
+    return out
 
 
 def _nonce_hash(nonce: str) -> str:
@@ -658,9 +663,147 @@ async def connect(
     await db.flush()
     for row in linked:
         await db.refresh(row)
-    # Connecting grants access only — the owner claims each repo explicitly
-    # (POST /claim-repo), which is when it's verified + scanned + listed.
-    return {"installations": [_serialize(r) for r in linked]}
+    # Installing the App on a repo proves admin access to it, so connecting claims
+    # every repo these installations cover (owner decision 12-15): claims the owner
+    # already made that sit at pending (the reconnect migration reset them) are
+    # verified again, and covered repos with no claim yet get a verified one. Public
+    # ones are then listed in the catalog; a private repo's report stays private
+    # until its owner makes it public.
+    out = {"installations": [_serialize(r) for r in linked]}
+    result = await _claim_installation_repos(db, entity.id, linked)
+    out["reverified"] = result.reverified
+    out["claimed"] = result.claimed
+    if result.to_scan or result.to_list or result.claimed or result.reverified:
+        # Commit first so the background scans and listings (own sessions) see the
+        # verified claims, and the claim rows aren't held locked while they run (as
+        # /claim-repo does).
+        await db.commit()
+        for inst_id, owner, repo in result.to_scan:
+            background.add_task(_scan_one_repo_bg, inst_id, entity.id, owner, repo)
+        # Each listing is a public scan: this request runs a few, and the rest stay
+        # queued for the scheduler's drain_auto_list.
+        from src.api.account_claims_router import AUTO_LIST_INLINE
+
+        for claim_id in result.to_list[:AUTO_LIST_INLINE]:
+            background.add_task(_auto_list_bg, claim_id)
+    return out
+
+
+async def _auto_list_bg(claim_id: uuid.UUID) -> None:
+    """List a just-claimed PUBLIC repo in the catalog (own session, best-effort).
+    ``auto_list_claim`` re-reads the claim and never lists a private one."""
+    from src.api.account_claims_router import auto_list_claim
+
+    await auto_list_claim(claim_id)
+
+
+class _ClaimedRepos:
+    """What one pass of :func:`_claim_installation_repos` did."""
+
+    def __init__(self) -> None:
+        self.reverified: list[str] = []   # pending claims verified again
+        self.claimed: list[str] = []      # covered repos claimed for the first time
+        # (installation id, owner, repo) per newly verified PRIVATE repo with no
+        # stored result yet, to scan now rather than wait for the daily re-scan.
+        self.to_scan: list[tuple[str, str, str]] = []
+        # Claim ids of PUBLIC repos queued for their one catalog listing (first
+        # verification only).
+        self.to_list: list[uuid.UUID] = []
+
+
+async def _claim_installation_repos(
+    db: AsyncSession, entity_id: uuid.UUID, installations: list[GitHubAppInstallation]
+) -> _ClaimedRepos:
+    """Claim, for ``entity_id``, the repos the just-linked installations cover (an
+    installation's repo list is the proof, as on /claim-repo): verify the account's
+    own PENDING github claims on them, and make a verified claim for each covered
+    repo it has no claim on yet, up to ``_MAX_REPOS_PER_INSTALL`` of each
+    installation's repos (the same cap as its scans; the daily re-scan claims the
+    same ones). Never touches another account's claims or a verified one.
+    Best-effort: a repo list GitHub won't give, or a claim that fails to update,
+    just leaves those repos as they were; the connect itself never fails here."""
+    from src.jobs.app_scan import _MAX_REPOS_PER_INSTALL, _ensure_verified_claim
+    from src.models import PrivateScanResult
+
+    out = _ClaimedRepos()
+    # Lower-cased name -> status of every github/openclaw claim the account holds.
+    # Plain values up front: a rolled-back savepoint must not leave us reading
+    # expired ORM attributes on the next claim.
+    held: dict[str, set[tuple[str, str]]] = {}
+    for surface, owner, repo, status in (await db.execute(
+        select(RepoClaim.surface, RepoClaim.owner, RepoClaim.repo, RepoClaim.status).where(
+            RepoClaim.entity_id == entity_id,
+            RepoClaim.surface.in_(("github", "openclaw")),
+        )
+    )).all():
+        held.setdefault(f"{owner}/{repo}".lower(), set()).add((surface, status))
+    # Repos whose claim the owner removed: never claimed again by themselves.
+    from src.api.account_claims_router import opted_out
+
+    removed = await opted_out(db, entity_id)
+
+    # lower-cased full name -> (GitHub's spelling, private, installation id, new claim
+    # ok, GitHub's numeric repo id)
+    reachable: dict[str, tuple[str, bool, str, bool, int | None]] = {}
+    for inst in installations:
+        try:
+            repos = await _installation_repos(inst.installation_id)
+        except Exception:
+            logger.warning("connect auto-claim: repo list unavailable for an installation")
+            continue
+        for i, r in enumerate(repos):
+            canonical = str((r or {}).get("full_name") or "")
+            name = canonical.lower()
+            if "/" in name and name not in reachable:
+                rid = r.get("id")
+                reachable[name] = (canonical, bool(r.get("private", False)),
+                                   inst.installation_id, i < _MAX_REPOS_PER_INSTALL,
+                                   rid if isinstance(rid, int) else None)
+
+    private_done: list[tuple[str, str, str]] = []
+    for key, (full_name, is_private, inst_id, may_create, repo_id) in reachable.items():
+        mine = held.get(key, set())
+        if ("github", "verified") in mine:
+            continue
+        if ("github", "pending") in mine:
+            bucket = out.reverified
+        elif not mine and may_create and not removed.covers(full_name, repo_id):
+            bucket = out.claimed
+        else:
+            # Only a skill claim on these coordinates, past the cap, or a repo whose
+            # claim the owner removed.
+            continue
+        # From here on the claim uses GitHub's spelling, which is the name its scan
+        # result is stored under and the one My Tools matches it by.
+        owner, repo = full_name.split("/", 1)
+        try:
+            # A savepoint per claim: one that fails rolls back alone.
+            async with db.begin_nested():
+                claim_id = await _ensure_verified_claim(
+                    db, entity_id, owner, repo, full_name, is_private=is_private,
+                    from_github=True, github_repo_id=repo_id)
+        except Exception:
+            logger.warning("connect auto-claim: a claim could not be verified; left as is",
+                           exc_info=True)
+            continue
+        bucket.append(full_name)
+        if is_private:
+            private_done.append((inst_id, owner, repo))
+        elif claim_id is not None:
+            out.to_list.append(claim_id)
+    if private_done:
+        stored = {
+            (o.lower(), r.lower()) for o, r in (await db.execute(
+                select(PrivateScanResult.owner, PrivateScanResult.repo).where(
+                    PrivateScanResult.entity_id == entity_id)
+            )).all()
+        }
+        out.to_scan = [t for t in private_done if (t[1].lower(), t[2].lower()) not in stored]
+    if out.reverified or out.claimed:
+        logger.info("connect auto-claim: %d claim(s) verified again, %d new, "
+                    "%d private scan(s) queued", len(out.reverified), len(out.claimed),
+                    len(out.to_scan))
+    return out
 
 
 class ClaimRepoRequest(BaseModel):
@@ -675,14 +818,25 @@ async def claim_repo(
     entity: Entity = Depends(get_current_entity),
     db: AsyncSession = Depends(get_db),
     _: None = Depends(rate_limit_writes),
+    # Every call (a claim or a Retry) starts a scan of up to 5 minutes: the scan
+    # limit applies too.
+    __: None = Depends(rate_limit_scans),
 ):
     """Claim ONE repo the owner reaches through a connected App installation. The
     install proves ownership, so we verify-claim it immediately (fast → shows in
-    'Your repos' now) and scan it in the background (result populates shortly)."""
+    'Your repos' now) and scan it in the background (result populates shortly).
+    Connecting and the daily re-scan claim covered repos by themselves; this is for
+    one past the per-installation cap, or one added since. A public repo is listed
+    in the catalog; a private one's report stays private.
+
+    Also My Tools' Retry for a private repo whose scan didn't finish: on a claim
+    that's already verified it proves access again and queues a fresh scan of just
+    that repo. Names match GitHub's without regard to case; the claim takes
+    GitHub's spelling."""
     from src.jobs.app_scan import _ensure_verified_claim
 
     owner, repo = body.owner.strip(), body.repo.strip()
-    full_name = f"{owner}/{repo}"
+    wanted = f"{owner}/{repo}".lower()
 
     # Find a live installation of the caller that can actually reach this repo.
     rows = (await db.execute(
@@ -698,7 +852,8 @@ async def claim_repo(
             repos = await _installation_repos(i.installation_id)
         except Exception:
             repos = []
-        hit = next((r for r in repos if (r or {}).get("full_name") == full_name), None)
+        hit = next((r for r in repos
+                    if str((r or {}).get("full_name") or "").lower() == wanted), None)
         if hit is not None:
             match = i
             is_private = bool(hit.get("private", False))
@@ -706,27 +861,56 @@ async def claim_repo(
     if match is None:
         raise HTTPException(status_code=404, detail="No connected installation can reach that repo")
 
-    await _ensure_verified_claim(db, entity.id, owner, repo, full_name, is_private=is_private)
+    full_name = str(hit["full_name"])
+    owner, repo = full_name.split("/", 1)
+    # Claimed by hand: a removal the owner made before no longer holds, so the App's
+    # automatic claiming covers this repo again.
+    from src.api.account_claims_router import clear_optout
+
+    repo_id = hit.get("id") if isinstance(hit.get("id"), int) else None
+    await clear_optout(db, entity.id, full_name, repo_id)
+    claim_id = await _ensure_verified_claim(db, entity.id, owner, repo, full_name,
+                                            is_private=is_private, from_github=True,
+                                            github_repo_id=repo_id)
     # Commit NOW so the repo_claims row lock releases immediately. Otherwise the
     # request transaction stays open (idle-in-transaction) for the whole slow
     # background scan, blocking every other claim write (they pile up on the lock).
     await db.commit()
     # Scan ONLY this repo in the background — never the whole installation.
     background.add_task(_scan_one_repo_bg, match.installation_id, entity.id, owner, repo)
+    if claim_id is not None:
+        # A public repo claimed for the first time is listed in the catalog, once.
+        background.add_task(_auto_list_bg, claim_id)
     return {"claimed": True, "full_name": full_name}
 
 
 async def _scan_one_repo_bg(installation_id: str, entity_id, owner: str, repo: str) -> None:
-    """Best-effort background scan of a single just-claimed repo (own session)."""
+    """Best-effort background scan of a single just-claimed repo (own session).
+    Logs its start and finish, and any failure at WARNING (names only, never a
+    token), so a scan that never lands shows up in the logs."""
+    full_name = f"{owner}/{repo}"
+    logger.info("scan_one_repo: starting background scan of %s", full_name)
     try:
         from src.database import async_session
         from src.jobs.app_scan import scan_one_repo
 
-        async with async_session() as db:
-            await scan_one_repo(db, installation_id, entity_id, owner, repo)
-            await db.commit()
-    except Exception:
-        logger.debug("claim scan failed for %s/%s", owner, repo, exc_info=True)
+        async def _run() -> None:
+            async with async_session() as db:
+                await scan_one_repo(db, installation_id, entity_id, owner, repo)
+                await db.commit()
+
+        # A hard cap on the whole scan: one that stalls is cut off and logged, and
+        # My Tools shows Retry once SCAN_STUCK_AFTER passes with no result.
+        await asyncio.wait_for(_run(), timeout=BACKGROUND_SCAN_TIMEOUT_SECONDS)
+    except TimeoutError:
+        logger.warning("scan_one_repo: background scan of %s timed out after %ds",
+                       full_name, BACKGROUND_SCAN_TIMEOUT_SECONDS)
+        return
+    except Exception as exc:
+        logger.warning("scan_one_repo: background scan of %s failed (%s)",
+                       full_name, type(exc).__name__)
+        return
+    logger.info("scan_one_repo: background scan of %s finished", full_name)
 
 
 @router.get("/status")
@@ -771,6 +955,7 @@ async def disconnect(
     from sqlalchemy import delete as sa_delete
     from sqlalchemy import func as safunc
 
+    from src.api.account_claims_router import _private_result_where
     from src.models import PrivateScanResult, RepoClaim
 
     inst = await db.get(GitHubAppInstallation, installation_pk)
@@ -787,15 +972,13 @@ async def disconnect(
             if not fn or "/" not in fn:
                 continue
             owner, repo = fn.split("/", 1)
+            # In any case: a claim or result may be spelled differently from GitHub.
             await db.execute(sa_delete(PrivateScanResult).where(
-                PrivateScanResult.entity_id == entity.id,
-                PrivateScanResult.owner == owner,
-                PrivateScanResult.repo == repo,
-            ))
+                *_private_result_where(entity.id, owner, repo)))
             await db.execute(sa_delete(RepoClaim).where(
                 RepoClaim.entity_id == entity.id,
-                RepoClaim.owner == owner,
-                RepoClaim.repo == repo,
+                safunc.lower(RepoClaim.owner) == owner.lower(),
+                safunc.lower(RepoClaim.repo) == repo.lower(),
             ))
     except Exception:
         logger.debug(

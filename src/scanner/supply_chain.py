@@ -48,6 +48,10 @@ KEV_URL = (
 )
 _KEV_TTL_S = 6 * 3600
 _kev_cache: tuple[float, frozenset[str]] | None = None
+# A failed fetch is remembered this long, so with cisa.gov down and nothing cached
+# each scan doesn't wait out the full HTTP timeout again (a negative cache).
+_KEV_FAIL_TTL_S = 5 * 60
+_kev_failed_at: float | None = None
 DEPSDEV_VERSION_URL = (
     "https://api.deps.dev/v3/systems/{system}/packages/{name}/versions/{version}"
 )
@@ -450,11 +454,16 @@ def dev_toolchain_kev_findings(
 
 
 async def fetch_kev_ids(client: httpx.AsyncClient) -> frozenset[str] | None:
-    """CVE ids on CISA's KEV catalog, cached for a few hours. None when unreachable."""
-    global _kev_cache
+    """CVE ids on CISA's KEV catalog, cached for a few hours. None when unreachable.
+
+    A failure is remembered for ``_KEV_FAIL_TTL_S``: until then the last good catalog
+    (or None) comes back at once instead of another fetch."""
+    global _kev_cache, _kev_failed_at
     now = time.monotonic()
     if _kev_cache and now - _kev_cache[0] < _KEV_TTL_S:
         return _kev_cache[1]
+    if _kev_failed_at is not None and now - _kev_failed_at < _KEV_FAIL_TTL_S:
+        return _kev_cache[1] if _kev_cache else None
     try:
         resp = await client.get(KEV_URL, timeout=_HTTP_TIMEOUT)
         resp.raise_for_status()
@@ -464,8 +473,10 @@ async def fetch_kev_ids(client: httpx.AsyncClient) -> frozenset[str] | None:
             if isinstance(v, dict) and v.get("cveID")
         )
     except (httpx.HTTPError, ValueError, AttributeError):
+        _kev_failed_at = now
         return _kev_cache[1] if _kev_cache else None
     _kev_cache = (now, ids)
+    _kev_failed_at = None
     return ids
 
 

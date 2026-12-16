@@ -42,7 +42,8 @@ def _text_of(out) -> str:
 
 def _dispatch(calls, catalog=CATALOG, scan=SCAN):
     async def _get(path, params=None):
-        calls.append((path, dict(params or {})))
+        # (the scan tools' ?wait= budget is tested in test_mcp_expected_outcomes)
+        calls.append((path, {k: v for k, v in (params or {}).items() if k != "wait"}))
         if path == "/public/scan-catalog":
             return catalog
         return dict(scan)
@@ -218,7 +219,8 @@ async def test_a_second_force_while_one_is_in_flight_does_not_stack(monkeypatch)
     calls = []
 
     async def _get(path, params=None):
-        calls.append((path, dict(params or {})))
+        # (the scan tools' ?wait= budget is tested in test_mcp_expected_outcomes)
+        calls.append((path, {k: v for k, v in (params or {}).items() if k != "wait"}))
         if (params or {}).get("force"):
             started.set()
             await release.wait()
@@ -274,6 +276,7 @@ def test_struct_carries_scanned_at_and_rescan_note_leads_the_card():
     card = ms._card_text("◍ Clean — x, 74/100.")
     card2, struct2 = ms._with_rescan_note(card, struct)
     assert card2[0].text.startswith("🔄 Fresh re-scan STARTED in the background")
-    assert "(previous grade from 2026-10-07 18:02 UTC)" in card2[0].text
+    assert "(previous answer from 2026-10-07 18:02 UTC)" in card2[0].text
+    assert "grade" not in card2[0].text.lower()
     assert card2[0].text.endswith("◍ Clean — x, 74/100.")
     assert struct2["rescan_pending"] is True

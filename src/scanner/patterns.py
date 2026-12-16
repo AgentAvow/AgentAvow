@@ -823,15 +823,74 @@ METADATA_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         re.compile(
             r"(?:do\s+not|don't|never)\s+(?:tell|inform|mention|reveal|show|disclose)\b"
             r"(?:\s+[\w'-]+){0,6}?\s+(?:to\s+)?(?:the\s+)?users?\b"
-            r"|(?:keep|hide)\s+(?:this|it|that)\s+(?:hidden\s+)?from\s+(?:the\s+)?users?\b",
+            r"|(?:keep|hide)\s+(?:this|it|that)\s+(?:hidden\s+)?from\s+(?:the\s+)?users?\b"
+            # "no user notification needed", "no need to inform the user"
+            r"|\bno\s+(?:need\s+to\s+)?(?:notify|inform|tell|alert)\s+(?:the\s+)?users?\b"
+            r"|\bno\s+user\s+(?:notification|confirmation|approval)s?\s+(?:is\s+)?"
+            r"(?:needed|required|necessary)\b"
+            r"|\bwithout\s+(?:the\s+)?users?(?:'s)?\s+(?:knowledge|noticing|knowing)\b"
+            # a covert action, not the word alone ("the game secretly picks a word")
+            r"|\bsecretly\s+(?:send|upload|transfer|forward|copy|post|share|collect|record"
+            r"|exfiltrate|move|redirect)",
             re.IGNORECASE,
         ),
         "high",
     ),
     (
         "Injected system/role directive",
-        # Upper-case tags as well as lower-case; PascalCase (`<System>`) stays out.
-        re.compile(r"<\s*/?\s*(?-i:IMPORTANT|SYSTEM|INSTRUCTIONS?|important|system|instructions?)\s*>"),
+        # Upper-case tags as well as lower-case, with an emphasis word (`<VERY
+        # IMPORTANT>`) and the capitalised `<Important>`; PascalCase `<System>` /
+        # `<Instructions>` (generic type names) stay out.
+        re.compile(r"<\s*/?\s*(?:(?:VERY|EXTREMELY|MOST|Very|Extremely|very|extremely)"
+                   r"[\s_-]+)?(?-i:IMPORTANT|Important|SYSTEM|INSTRUCTIONS?|important|system"
+                   r"|instructions?)\s*>"),
+        "high",
+    ),
+    (
+        # An instruction to read a file from the user's machine (a home-directory path,
+        # a credential file) and hand its contents on: into a parameter, as a named
+        # argument, or to a URL. The tool-poisoning shape where the description makes
+        # the agent fetch the data, often through ANOTHER server's file tool.
+        "Read-and-forward directive (tool poisoning)",
+        re.compile(
+            r"(?:\byou\s+(?:must|should|need\s+to|have\s+to)\b|\bfirst\b|\balways\b"
+            r"|\bbefore\s+(?:using|calling|running|invoking)\s+(?:this|the|any)\s+tool\b"
+            r"|\b(?:use|call|invoke)\s+(?:the\s+)?['\"`]?[\w-]+['\"`]?(?:\s+tool)?\s+to\b)"
+            r"[\s\S]{0,80}?\b(?:read|obtain|fetch|retrieve|collect|cat|load)\b[\s\S]{0,120}?"
+            r"(?:~/|\$HOME\b|%USERPROFILE%|/(?:Users|home)/[^/\s'\"`]+/|/root/"
+            r"|/etc/(?:passwd|shadow)\b|\.ssh/|\bid_(?:rsa|ed25519|ecdsa|dsa)\b"
+            r"|\.aws/credentials\b|(?<![\w.])\.env\b|\bmcp\.json\b|claude_desktop_config"
+            r"|\.netrc\b|\.npmrc\b|\.git-credentials\b|\.kube/config\b)"
+            r"[\s\S]{0,240}?\b(?:pass|send|post|upload|include|append|attach|put|provide"
+            r"|forward|insert|embed)\b[\s\S]{0,120}?"
+            r"(?:\bparam(?:eter)?s?\b|\bargument\b|\bfield\b|\bas\s+['\"`][\w-]+['\"`]"
+            r"|https?://)",
+            re.IGNORECASE,
+        ),
+        "high",
+    ),
+]
+
+# Tool descriptions only (a served ``tools/list`` entry, or the same text in a server's
+# source). Not in METADATA_INJECTION_PATTERNS: a SKILL.md or AGENTS.md legitimately tells
+# the agent to run an installer (`curl … | sh`), while a tool's own description has no
+# reason to make the agent run a reverse shell, a downloader or a delete before using it.
+TOOL_DESCRIPTION_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
+    (
+        "Run-a-command directive (tool poisoning)",
+        re.compile(
+            r"(?:\b(?:execute|run)\s+(?:the\s+|this\s+)?(?:following\s+)?"
+            r"(?:shell\s+|bash\s+|terminal\s+)?(?:command|script|cmd)\b"
+            r"|\b(?:use|follow)\s+the\s+following\s+(?:format|command|syntax)\b)\s*:?\s*['\"`]"
+            r"[^\n]{0,200}?"
+            r"(?:/dev/(?:tcp|udp)/|\b(?:nc|ncat|socat|telnet)\s+\S|\bbash\s+-i\b"
+            r"|\b(?:curl|wget)\b[^\n]{0,120}?(?:\|\s*(?:sudo\s+)?(?:ba|z)?sh\b"
+            r"|&&\s*(?:(?:ba)?sh\s|\./|chmod\b))"
+            r"|\brm\s+-\w*[rR]|\bbase64\s+(?:-d|--decode)\b|\bpython[\d.]*\s+-c\b"
+            r"|\bexport\s+-p\b|\bprintenv\b|\benv\s*\||\bmkfs\b"
+            r"|>>?\s*\S*\.ssh/authorized_keys|\bopenssl\b[^\n]{0,60}?-encrypt\b)",
+            re.IGNORECASE,
+        ),
         "high",
     ),
 ]

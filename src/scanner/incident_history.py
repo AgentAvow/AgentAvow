@@ -29,12 +29,19 @@ _HTTP_TIMEOUT = 8.0
 _OSV_ECOSYSTEM = {"npm": "npm", "pypi": "PyPI", "crates": "crates.io"}
 
 
+def _aliases(vuln: dict) -> list:
+    """The record's ``aliases``; a malformed value (a string, a dict, a number) reads as
+    none, never as its characters or keys."""
+    aliases = vuln.get("aliases")
+    return aliases if isinstance(aliases, list) else []
+
+
 def _is_mal(vuln: dict) -> bool:
     """True if the advisory is an OpenSSF known-malicious (MAL-) record."""
     vid = str(vuln.get("id", "")).upper()
     if vid.startswith("MAL-"):
         return True
-    return any(str(a).upper().startswith("MAL-") for a in (vuln.get("aliases") or []))
+    return any(str(a).upper().startswith("MAL-") for a in _aliases(vuln))
 
 
 # GitHub's CWE for a malware advisory. A GHSA carrying it (``database_specific.cwe_ids``)
@@ -361,7 +368,8 @@ def advisory_order(a: dict) -> tuple:
 
 
 def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
-                         name: str | None = None, limit: int | None = 20) -> list[dict]:
+                         name: str | None = None, limit: int | None = 20,
+                         kev_ids: frozenset[str] | set[str] | None = None) -> list[dict]:
     """Non-MAL advisories for the package itself, with whether the scanned version is
     affected. Deduplicated by alias (GHSA and PYSEC records describe the same flaw).
 
@@ -376,11 +384,13 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
     # Records that share an id or alias describe one flaw. They are merged so the
     # result does not depend on the order OSV returns them in: the highest severity
     # label, the highest numeric CVSS, affected if any record says so.
+    # Built once: CISA ids are upper case; OSV ids are matched upper-cased below.
+    kev = frozenset(str(k).upper() for k in kev_ids) if kev_ids else frozenset()
     groups: list[dict] = []
     for v in vulns:
         if _is_mal(v):
             continue
-        ids = {str(v.get("id", ""))} | {str(a) for a in (v.get("aliases") or [])}
+        ids = {str(v.get("id", ""))} | {str(a) for a in _aliases(v)}
         ids.discard("")
         rec = {
             "ids": ids,
@@ -427,6 +437,10 @@ def summarize_advisories(vulns: list[dict], eco: str, version: str | None,
             "last_affected": _highest_version(eco, [r["last_affected"] for r in pool]),
             "affects_scanned_version": affects,
         })
+        # On CISA's KEV list: matched on every id the merged records carry, not the
+        # five aliases kept for display. Set only when true (shape unchanged otherwise).
+        if kev and any(i.upper() in kev for i in ids):
+            out[-1]["kev"] = True
         # Not affected only because no record's range could be read: never "clean".
         # Set only when true, so every other entry keeps its shape.
         live = [r for r in recs if r["counts"]]
@@ -454,7 +468,7 @@ def summarize_incidents(vulns: list[dict], version: str | None = None,
                     key=lambda v: not str(v.get("id", "")).upper().startswith("MAL-")):
         aff = _version_affected(v, version, eco, name)
         current_affected = current_affected or aff
-        ids = {str(v.get("id", ""))} | {str(a) for a in (v.get("aliases") or [])}
+        ids = {str(v.get("id", ""))} | {str(a) for a in _aliases(v)}
         ids.discard("")
         dup = next((rec for known, rec in seen if known & ids), None)
         if dup is not None:
@@ -465,7 +479,7 @@ def summarize_incidents(vulns: list[dict], version: str | None = None,
             "id": v.get("id"),
             "summary": (v.get("summary") or "").strip()[:200],
             "published": v.get("published"),
-            "aliases": [a for a in (v.get("aliases") or []) if isinstance(a, str)][:5],
+            "aliases": [a for a in _aliases(v) if isinstance(a, str)][:5],
             "current_version_affected": aff,
         }
         seen.append((ids, rec))
@@ -558,6 +572,22 @@ async def fetch_osv_vulns(surface: str, name: str) -> list[dict] | None:
     return known_malicious.merge_package_vulns(eco, name, vulns)
 
 
+# Tests turn the live KEV lookup off (tests/conftest.py) so no scan test reaches CISA.
+KEV_LOOKUP = True
+
+
+async def kev_catalog() -> frozenset[str] | None:
+    """CISA KEV CVE ids (cached 6h in ``supply_chain``). Fail-open: None."""
+    if not KEV_LOOKUP:
+        return None
+    try:
+        from src.scanner.supply_chain import fetch_kev_ids
+        async with httpx.AsyncClient(headers={"User-Agent": "AgentAvow-Scanner"}) as c:
+            return await fetch_kev_ids(c)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 async def fetch_incident_history(
     surface: str, name: str, version: str | None = None,
 ) -> dict:
@@ -573,7 +603,10 @@ async def fetch_incident_history(
         summary["osv_failed"] = True  # only our own list answered; disclosed by the caller
     # The package's own (non-MAL) advisories ride along; scan.py turns the ones that
     # affect the scanned version into findings. Not part of the never-scored history.
-    every = summarize_advisories(vulns, eco, version, name, limit=None)
+    # The KEV catalog is read only when there is an advisory to mark (``kev: true`` is
+    # display and warnings only: the plugin reads it, it is never scored).
+    kev_ids = await kev_catalog() if any(not _is_mal(v) for v in vulns) else None
+    every = summarize_advisories(vulns, eco, version, name, limit=None, kev_ids=kev_ids)
     summary["advisories"] = every[:20]
     # Counted before the 20-entry cut, so a long list never hides one (scan.py reads
     # it beside the kept entries; see ``unreadable_critical_advisories``).

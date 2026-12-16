@@ -238,6 +238,38 @@ def test_example_packet_verifies():
     assert "all checks passed" in out.stdout
 
 
+def test_example_packet_regenerates_byte_for_byte():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    here = Path(__file__).resolve().parents[1] / "docs/standards/mcp-catalog-observation-v0"
+    out = subprocess.run([node, "generate.mjs", "--check"], cwd=here, capture_output=True,
+                         text=True, timeout=60)
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-2000:]
+
+
+def test_example_packet_manifest_fold_matches_production():
+    """The verifier's fold is the scanner's: same bytes, same digest."""
+    import base64
+    from pathlib import Path
+
+    from src.scanner.scan import _compute_manifest_digest
+
+    pkt = json.loads((Path(__file__).resolve().parents[1] /
+                      "docs/standards/mcp-catalog-observation-v0/"
+                      "mcp-catalog-observation-v0-packet.json").read_text())
+    payload_b64 = pkt["reference"]["jws"].split(".")[1]
+    scan_block = json.loads(base64.urlsafe_b64decode(
+        payload_b64 + "=" * (-len(payload_b64) % 4)))["scan"]
+    assert _compute_manifest_digest(scan_block["toolDigests"]) == scan_block[
+        "toolManifestDigest"] == (
+        "sha256:9d4a7d42e2b6c025099570b6dfff977f9e58ea3fce98f727c58454e936025e84")
+
+
 def test_example_packet_signs_rfc8785_bytes_like_production():
     import base64
     from pathlib import Path
@@ -247,6 +279,9 @@ def test_example_packet_signs_rfc8785_bytes_like_production():
     pkt = json.loads((Path(__file__).resolve().parents[1] /
                       "docs/standards/mcp-catalog-observation-v0/"
                       "mcp-catalog-observation-v0-packet.json").read_text())
-    payload_b64 = pkt["reference"]["jws"].split(".")[1]
-    raw = base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4))
-    assert rfc8785.dumps(json.loads(raw)) == raw
+    jwses = [pkt["reference"]["jws"]] + [c["jws"] for c in pkt["cases"]
+                                         if c["jws"] != "reference"]
+    for jws in jwses:
+        payload_b64 = jws.split(".")[1]
+        raw = base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4))
+        assert rfc8785.dumps(json.loads(raw)) == raw

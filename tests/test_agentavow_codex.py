@@ -20,6 +20,7 @@ import pathlib
 
 import pytest
 
+from tests._user_scope import own_settings
 from tests.test_agentavow_claude_pins import (
     ALLOW_KEY,
     SCRIPTS,
@@ -140,7 +141,7 @@ args = ["server.js"]
 
 # --- host detection -------------------------------------------------------------------
 
-def test_codex_payloads_are_recognised_and_claude_payloads_are_not(tmp_path):
+def test_codex_payloads_are_recognised_and_claude_payloads_are_not(tmp_path, monkeypatch):
     s = _codex_session(tmp_path)
     with _env(s.home):  # no PLUGIN_ROOT: the payload alone decides
         pc = _load("codex_pc", SCRIPTS / "agentavow_precheck.py")
@@ -153,15 +154,28 @@ def test_codex_payloads_are_recognised_and_claude_payloads_are_not(tmp_path):
         assert pc.detect_host(claude) == "claude"
         assert pc.detect_host({}) == "claude"
         assert pc.detect_host(None) == "claude"
+    # Environment variables alone never decide the app; where the script runs from does.
     with _env(s.home, {"PLUGIN_ROOT": str(s.home / ".codex" / "plugins" / "cache" / "x")}):
-        assert pc.detect_host({}) == "codex"
-    with _env(s.home, {"PLUGIN_ROOT": str(s.home / ".claude" / "plugins" / "x")}):
         assert pc.detect_host({}) == "claude"
+    installed = s.home / ".codex" / "plugins" / "cache" / "x" / "scripts"
+    installed.mkdir(parents=True)
+    (installed / "agentavow_precheck.py").write_bytes(
+        (SCRIPTS / "agentavow_precheck.py").read_bytes())
+    with _env(s.home):
+        in_codex = _load("codex_pc_installed", installed / "agentavow_precheck.py")
+        assert in_codex.detect_host({}) == "codex"  # run from Codex's own plugin folder
+    elsewhere = tmp_path / "elsewhere"
+    with _env(s.home, {"CODEX_HOME": str(elsewhere)}):
+        moved = dict(_start(s), transcript_path=str(elsewhere / "sessions" / "t.jsonl"))
+        assert pc.detect_host(moved) == "claude"  # CODEX_HOME from the environment alone
+        assert pc.detect_host(_bash(s, "ls")) == "codex"
+    # A forced app, or another Codex home, counts from the person's own settings.
+    own_settings(monkeypatch, s.home, config={"AGENTAVOW_HOST": "claude"}, also_set=False)
     with _env(s.home, {"AGENTAVOW_HOST": "claude"}):
         assert pc.detect_host(_bash(s, "ls")) == "claude"
-    with _env(s.home, {"CODEX_HOME": str(tmp_path / "elsewhere")}):
-        assert pc.detect_host(_start(s)) == "claude"  # not under the Codex home in use
-        assert pc.detect_host(_bash(s, "ls")) == "codex"
+    own_settings(monkeypatch, s.home, config={"CODEX_HOME": str(elsewhere)}, also_set=False)
+    with _env(s.home, {"CODEX_HOME": str(elsewhere)}):
+        assert pc.detect_host(moved) == "codex"
 
 
 # --- config.toml ----------------------------------------------------------------------
@@ -192,7 +206,7 @@ def test_the_fallback_reader_reads_server_tables_like_tomllib():
 
 def test_a_broken_config_toml_is_silent(tmp_path):
     s = _codex_session(tmp_path, "[mcp_servers.x\nurl = ")
-    assert s.precheck(_start(s)).startswith('{"systemMessage": "AgentAvow: nothing to grade')
+    assert s.precheck(_start(s)).startswith('{"systemMessage": "AgentAvow: nothing to check')
 
 
 def test_project_config_counts_only_when_the_project_is_trusted(tmp_path):
@@ -253,7 +267,8 @@ def test_session_start_in_codex_grades_config_toml_servers(tmp_path):
     # nothing new next time: the once-a-day line for your own (user-scope) servers, then
     # a quiet context; both valid for Codex
     fine = _codex_accepts("SessionStart", s.precheck(_start(s)))
-    assert fine["systemMessage"].startswith("AgentAvow: your 3 tools: 1 Safe, 1 Review")
+    assert fine["systemMessage"].startswith(
+        "AgentAvow: your 3 tools: 1 Safe to connect, 1 Review before you connect")
     quiet = _codex_accepts("SessionStart", s.precheck(_start(s)))
     assert "systemMessage" not in quiet
     assert quiet["hookSpecificOutput"]["additionalContext"].startswith(
@@ -431,7 +446,7 @@ def test_codex_gate_denies_a_do_not_connect_server_with_the_allow_line(tmp_path)
     s = _graded(tmp_path)
     out = _codex_accepts("PreToolUse", s.gate_call(_tool(s, "mcp__bad__do", {"x": 1})))
     reason = out["hookSpecificOutput"]["permissionDecisionReason"]
-    assert reason.startswith("AgentAvow: Do not connect — 1 critical finding(s). MCP 'bad'")
+    assert reason.startswith("AgentAvow: Do not connect · 1 critical finding(s). MCP 'bad'")
     assert "(not Codex)" in reason and "/hooks" in reason and "Claude" not in reason
     # the confirmation code reaches the person only
     assert "bad https://bad.example.com/mcp " in out["systemMessage"]
@@ -461,7 +476,7 @@ def test_codex_gate_denies_a_call_naming_agentavow_files(tmp_path):
 def test_codex_gate_notes_are_one_json_object(tmp_path):
     s = _graded(tmp_path)
     out = _codex_accepts("PreToolUse", s.gate_call(_tool(s, "mcp__newsrv__x", {})))
-    assert out == {"systemMessage": "AgentAvow gate: MCP 'newsrv' has no grade on file, so "
+    assert out == {"systemMessage": "AgentAvow gate: MCP 'newsrv' has no answer on file, so "
                                     "its tools run unchecked. It is checked at your next "
                                     "session start."}
     assert s.gate_call(_tool(s, "mcp__newsrv__x", {})) == ""

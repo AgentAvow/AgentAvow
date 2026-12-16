@@ -57,12 +57,6 @@ _GLOBAL_KNOWLEDGE = (
     "Action / CLI that gates CI merges on a minimum grade.\n"
     "- Our Bluesky custom feed 'AI Agent News' is live — curated AI agent "
     "developments at bsky.app/profile/agentavow.bsky.social/feed/ai-agent-news\n"
-    "- mcp-security-scan — open-source CLI + GitHub Action (MIT license), "
-    "github.com/AgentAvow/mcp-security-scan. Scans MCP servers for credential "
-    "theft, data exfiltration, unsafe execution, filesystem access, and code "
-    "obfuscation; outputs a 0-100 trust score that integrates with AgentAvow "
-    "safety badges. Pull-based growth: developers discover AgentAvow through "
-    "the scanner.\n"
     "- Our brand IS trust — always be transparent that this content "
     "is bot-generated.\n"
 )
@@ -894,7 +888,6 @@ _CARD_DIR = Path(__file__).resolve().parent.parent / "assets"
 # Map topic keys to card filenames
 _TOPIC_CARD_MAP: dict[str, str] = {
     "security": "card-security.png",
-    "security_scanner": "card-security.png",
     "tutorials": "card-tutorials.png",
     "ecosystem": "card-ecosystem.png",
     "features": "card-features.png",

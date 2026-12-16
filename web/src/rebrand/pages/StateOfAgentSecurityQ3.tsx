@@ -92,8 +92,8 @@ export default function StateOfAgentSecurityQ3() {
             <p className="mt-1.5 text-text-muted text-[13.5px] leading-relaxed">{mcp.flagged.toLocaleString()} of {mcp.scanned_total.toLocaleString()} scanned MCP servers carry a high or critical finding; {mcp.critical.toLocaleString()} ({mcp.critical_pct ?? FALLBACK_MCP.critical_pct}%) carry a critical one.</p>
           </div>
           <div className="glass rounded-xl p-5">
-            <div className="text-[15px] font-semibold">Every number recomputes</div>
-            <p className="mt-1.5 text-text-muted text-[13.5px] leading-relaxed">Each scan is a signed (Ed25519) verdict you can re-derive byte-for-byte offline against our public keys. Not a "trust us" survey; an attestation. Re-derive any figure here yourself.</p>
+            <div className="text-[15px] font-semibold">Every number is signed</div>
+            <p className="mt-1.5 text-text-muted text-[13.5px] leading-relaxed">Each scan is a signed (Ed25519) verdict you can verify offline against our public keys. Not a "trust us" survey; an attestation. Check any figure here yourself.</p>
           </div>
         </RevealStagger>
       </Reveal>
@@ -104,7 +104,7 @@ export default function StateOfAgentSecurityQ3() {
           <p className="mt-3 text-text-muted text-[15px] leading-relaxed">
             The flip side of {pct}% is that a real top tier exists and is being cleared. <strong className="text-text">At the end of Q3, 21 tools
             were AgentAvow Certified</strong>: verified build provenance, zero critical/high, no manifest drift, full
-            offline-recomputable coverage, every check public. Among them were:
+            coverage recorded, a signature anyone can verify offline, every check public. Among them were:
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {CERTIFIED.map((n) => (
@@ -140,7 +140,7 @@ export default function StateOfAgentSecurityQ3() {
         <ul className="mt-3 flex flex-col gap-2 text-[13.5px] text-text-muted leading-relaxed">
           <li>· Corpus: {scanned.toLocaleString()} tools with a verdict across GitHub repos, npm, PyPI, crates, container images, Hugging Face models, MCP servers, and skills, scanned by the public AgentAvow engine (12 detection categories at the time, 14 today; per-finding severity, exact file:line). Skipped and unfetchable entries are excluded from every figure.</li>
           <li>· "Flagged" = at least one high or critical finding on shipped (non-test) code. Buckets are exclusive: critical, high-only, clean. flagged = critical + high-only, so no tool is counted twice.</li>
-          <li>· Every verdict is a signed, offline-recomputable attestation. Keys at <a href="https://agentgraph.co/.well-known/jwks.json" target="_blank" rel="noopener noreferrer" className="text-primary-light hover:text-primary">agentgraph.co/.well-known/jwks.json</a>; conformance vectors public.</li>
+          <li>· Every verdict is a signed attestation anyone can verify offline. Keys at <a href="https://agentgraph.co/.well-known/jwks.json" target="_blank" rel="noopener noreferrer" className="text-primary-light hover:text-primary">agentgraph.co/.well-known/jwks.json</a>; conformance vectors public.</li>
           <li>· Live figure: <a href="/api/v1/public/scan-catalog/flagged-stat" target="_blank" rel="noopener noreferrer" className="text-primary-light hover:text-primary">the flagged-stat endpoint</a>. This page renders it live, so it never drifts from the number it cites. Each count equals the total of the matching severity filter in <Link to={rp('/rebrand/index')} className="text-primary-light hover:text-primary">the Index</Link>.</li>
         </ul>
         <p className="mt-6 text-[12.5px] text-text-muted/70">Figures update as the corpus grows. Last rendered from the live endpoint.</p>

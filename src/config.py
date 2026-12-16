@@ -497,6 +497,19 @@ class Settings(BaseSettings):
     catalog_growth_smithery_detail_max: int = 300    # Smithery detail lookups per run
     catalog_growth_retry_failed_days: int = 30       # a failed new tool is retried after
 
+    # --- Stores: catalog sync (src/stores.py, src/api/store_router.py) -------------
+    # A store sends its whole catalog; unchecked tools join a low-priority lane of the
+    # catalog-growth queue above (so they are scanned only when CATALOG_DISCOVERY or
+    # CATALOG_REFRESH is on), at most store_catalog_queue_per_day per store per UTC day.
+    store_catalog_max_items: int = 10_000          # entries one store's catalog may hold
+    store_catalog_queue_per_day: int = 200         # entries one store may queue per day
+    store_lane_max_items_per_run: int = 50         # store entries one catalog run takes
+    store_max_per_account: int = 5                 # stores one account may create
+    store_feed_max_bytes: int = 2_000_000          # a feed_url answer larger is refused
+    store_feed_timeout_seconds: float = 10.0       # one feed fetch, whole request
+    store_feed_concurrency: int = 2                # feed fetches at once, per process
+    store_feed_sync_enabled: bool = False          # daily re-read of every store's feed_url
+
     # --- Real-time GitHub rate-limit protection for the PUBLIC scan path -------
     # The daily re-scan job (Job 19) only probes GitHub's budget once/24h. Under
     # live user traffic the public scan API can drain or 429 the 5000/hr GitHub
@@ -684,14 +697,32 @@ class Settings(BaseSettings):
 
     # Weekly Google Search Console report on /admin-dashboard (src/gsc_report.py): how
     # many sitemap pages Google has indexed, why the rest aren't, top searches. Off
-    # unless GSC_SERVICE_ACCOUNT_JSON is set: a Google service account's JSON key, raw
-    # or base64 (prod: .env.secrets). The service account must be a user (Restricted is
+    # until an admin connects their Google account on the tile (read-only OAuth with
+    # its own client, GSC_OAUTH_CLIENT_ID / GSC_OAUTH_CLIENT_SECRET), or the fallback
+    # GSC_SERVICE_ACCOUNT_JSON is set: a Google service account's JSON key, raw or
+    # base64 (prod: .env.secrets). The service account must be a user (Restricted is
     # enough) on the Search Console property. Never logged.
     gsc_service_account_json: str | None = None
+    # The OAuth client for Connect Google Search Console. Its own client, never the
+    # Google sign-in one: every sign-in mints a refresh token on that client, and
+    # Google keeps only about 100 per account per client, so sign-ins would push the
+    # stored Search Console token out. The secret goes in .env.secrets.
+    gsc_oauth_client_id: str | None = None
+    gsc_oauth_client_secret: str | None = None
+    # Where Google sends the admin back after Allow on the Search Console consent. Must
+    # be an authorized redirect URI on that client. Unset:
+    # {BASE_URL}/api/v1/admin/search-console/google/callback.
+    gsc_oauth_redirect_uri: str | None = None
     gsc_property: str = "sc-domain:agentavow.com"
     # Most URLs one run inspects (URL Inspection allows 2,000 a day per property). With
     # more sitemap URLs than this, a run inspects a sample, the same one all week.
     gsc_inspect_budget: int = 1500
+    # Longest one run may take, in seconds. 0 (default): derived from the budget,
+    # max(1800, GSC_INSPECT_BUDGET * 3 + 600), so a full run fits. Else 60 to 21600, an
+    # override. Past it the run ends failed ("timed out during <stage>"), or partial
+    # with the URLs inspected so far. A "running" row older than the deadline plus 30
+    # minutes counts as dead and stops blocking.
+    gsc_run_timeout_seconds: int = 0
 
     # Email rate limiting & retry
     email_rate_limit_per_minute: int = 30
@@ -890,6 +921,14 @@ class Settings(BaseSettings):
         # URL Inspection allows 2,000 calls a day per property.
         if not 1 <= v <= 2000:
             raise ValueError("must be between 1 and 2000 (URL inspections per run)")
+        return v
+
+    @field_validator("gsc_run_timeout_seconds")
+    @classmethod
+    def _check_gsc_run_timeout(cls, v: int) -> int:
+        if v != 0 and not 60 <= v <= 21600:
+            raise ValueError("must be 0 (derived from the budget) or between 60 and 21600 "
+                             "(seconds one run may take)")
         return v
 
     @field_validator("digest_max_items")

@@ -53,7 +53,7 @@ def pc(tmp_path, monkeypatch):
     monkeypatch.delenv("AGENTAVOW_ANON_ID", raising=False)
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
-    monkeypatch.chdir(tmp_path)  # no manifests: nothing to grade
+    monkeypatch.chdir(tmp_path)  # no manifests: nothing to check
     monkeypatch.setattr(mod, "_targets", lambda: [])
     monkeypatch.setattr(mod, "_dependency_targets", lambda: [])
     sent: list = []
@@ -134,9 +134,9 @@ def test_keeps_other_hook_state(pc):
 
 
 def test_intro_line_keeps_the_day_so_it_does_not_resend(pc, capsys):
-    pc.main()  # nothing to grade: shows the intro once and writes intro_shown
+    pc.main()  # nothing to check: shows the intro once and writes intro_shown
     out = capsys.readouterr().out
-    assert "nothing to grade" in out
+    assert "nothing to check" in out
     meta = _meta(pc)
     assert meta.get("intro_shown") and meta.get(pc.ACTIVE_DAY_KEY)
     pc.main()
@@ -198,6 +198,9 @@ def test_output_with_a_graded_server_is_unchanged_and_names_no_id(pc, monkeypatc
     monkeypatch.setattr(baseline, "_targets", lambda: target)
     monkeypatch.setattr(baseline, "_dependency_targets", lambda: [])
     monkeypatch.setattr(baseline, "_start_active", lambda: None)
+    # The one-time install ID line is tested in test_agentavow_install_id.py.
+    for mod in (baseline, pc):
+        monkeypatch.setattr(mod, "_with_install_id_notice", lambda out: out)
     monkeypatch.setattr(baseline.urllib.request, "urlopen", lambda req, timeout=None: _Resp(SCAN))
     baseline.main()
     expected = capsys.readouterr()

@@ -27,7 +27,8 @@ Runs multiple jobs on the same interval (default 6 hours):
 22. IndexNow flush — send queued tool-page URLs to api.indexnow.org every few
     minutes (off until INDEXNOW_KEY is set in production; src/indexnow.py)
 24. Search Console report — weekly: sitemap pages indexed, why not, top searches
-    (off until GSC_SERVICE_ACCOUNT_JSON; src/gsc_report.py)
+    (off until an admin connects Google on the tile or GSC_SERVICE_ACCOUNT_JSON is
+    set; src/gsc_report.py)
 
 Started via a startup hook in ``src/main.py`` when the ``ENABLE_SCHEDULER``
 config flag is set.
@@ -1772,7 +1773,7 @@ async def _run_app_rescan(limit: int = 100) -> None:
     from sqlalchemy import select
 
     from src.database import async_session
-    from src.jobs.app_scan import scan_installation
+    from src.jobs.app_scan import list_claimed, scan_installation
     from src.models import GitHubAppInstallation
 
     async with async_session() as db:
@@ -1789,12 +1790,48 @@ async def _run_app_rescan(limit: int = 100) -> None:
             try:
                 summary = await scan_installation(db, inst)
                 await db.commit()
+                # Repos added to the installation were claimed on this pass: the
+                # public ones are listed now that the claims are committed.
+                await list_claimed(summary)
                 if summary.get("scanned"):
                     logger.info("App re-scan: %s", summary)
             except Exception:
                 logger.exception(
                     "App re-scan failed for installation %s", inst.installation_id
                 )
+
+
+# Automatic catalog listings of just-claimed public tools that a request didn't run
+# itself (a connect runs only the first few): a few per tick.
+AUTO_LIST_INTERVAL = 10 * 60
+
+
+async def _auto_list_loop(interval: int = AUTO_LIST_INTERVAL) -> None:
+    from src.api.account_claims_router import drain_auto_list
+
+    logger.info("Auto-list loop started (interval=%ds)", interval)
+    while True:
+        try:
+            await drain_auto_list()
+        except Exception:
+            logger.exception("Auto-list loop iteration failed")
+        await asyncio.sleep(interval)
+
+
+# Store feeds: daily, re-read every store's feed_url and sync it as the store's whole
+# catalog (src/stores.py). Off unless STORE_FEED_SYNC_ENABLED.
+STORE_FEED_INTERVAL = 24 * 60 * 60
+
+
+async def _store_feed_loop(interval: int = STORE_FEED_INTERVAL) -> None:
+    logger.info("Store feed loop started (interval=%ds)", interval)
+    while True:
+        try:
+            from src.stores import run_daily_feeds
+            await run_daily_feeds()
+        except Exception:
+            logger.exception("Store feed loop iteration failed")
+        await asyncio.sleep(interval)
 
 
 async def _app_rescan_loop(interval: int = APP_RESCAN_INTERVAL) -> None:
@@ -2390,7 +2427,7 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
     )
 
     # Weekly Search Console report for the admin dashboard (src/gsc_report.py). Does
-    # nothing until GSC_SERVICE_ACCOUNT_JSON is set.
+    # nothing until a Google account is connected or GSC_SERVICE_ACCOUNT_JSON is set.
     from src.gsc_report import weekly_loop as _gsc_weekly_loop
 
     asyncio.create_task(
@@ -2403,6 +2440,18 @@ async def start_scheduler(interval: int | None = None) -> asyncio.Task | None:
         _app_rescan_loop(),
         name="app-rescan",
     )
+    # The queued automatic catalog listings of just-claimed public tools
+    asyncio.create_task(
+        _auto_list_loop(),
+        name="auto-list",
+    )
+
+    # Store feeds (daily re-read of each store's feed_url). Off by default.
+    if getattr(_sched_settings, "store_feed_sync_enabled", False):
+        asyncio.create_task(
+            _store_feed_loop(),
+            name="store-feeds",
+        )
 
     # Catalog re-scan + growth (keep community_scans fresh + backfill the launch-corpus)
     if getattr(_sched_settings, "scheduler_catalog_rescan", True):
