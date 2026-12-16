@@ -122,6 +122,12 @@ publishes `ghcr.io/agentavow/scanner`.
 
 - **Tests wipe their database.** See the warning under "Backend": a dedicated test
   database per agent, never dev, staging or prod.
+- **Brand.** User-facing copy and design follow `docs/brand/` (v1, 15 Dec 2026); it
+  overrides older pages. Run copy through the no-AI-slop checklist there
+  (`docs/brand/voice-and-words.md`). Agents load the `agentavow-brand` skill
+  (`.claude/skills/agentavow-brand/SKILL.md`) first. CI runs
+  `scripts/ci/brand_copy_lint.py`: existing hits warn, a new banned word in a changed
+  file fails.
 - **Logging goes through `src/observability/`.** Log with `logging.getLogger(__name__)`;
   don't call `logging.basicConfig` or import a tracing library elsewhere (CLI entry
   points call `src.observability.setup_logging()`). The formatter adds request and

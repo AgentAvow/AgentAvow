@@ -1,14 +1,21 @@
 .PHONY: setup dev test test-unit lint ast-verify migrate db-start db-stop db-status clean corpus \
-	check web-typecheck doc-parity openapi openapi-check openapi-venv
+	check web-typecheck doc-parity openapi openapi-check openapi-venv brand-lint
 
 # Virtualenv the targets below run from. Override per call, e.g. `make check VENV=.venv312`.
 VENV ?= .venv
 
-# Fast gates in one command: lint, AST verify, the AGENTS.md doc-parity test and the web
-# typecheck. Needs no database, Redis or network. The full suite stays `make test`.
-check: lint ast-verify doc-parity web-typecheck
+# Fast gates in one command: lint, AST verify, the AGENTS.md doc-parity test, the brand
+# copy lint and the web typecheck. Needs no database, Redis or network. The full suite
+# stays `make test`.
+check: lint ast-verify doc-parity brand-lint web-typecheck
 	@echo ""
 	@echo "make check: all fast gates passed"
+
+# Banned brand words (docs/brand) in site copy, public docs and llms.txt. Existing hits
+# warn; a new hit in a file changed since BRAND_BASE fails. Uses the local ref, no fetch.
+BRAND_BASE ?= origin/main
+brand-lint:
+	@python3 scripts/ci/brand_copy_lint.py --quiet --base $(BRAND_BASE)
 
 # Development setup
 setup: db-start
