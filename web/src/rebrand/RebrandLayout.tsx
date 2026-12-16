@@ -333,6 +333,10 @@ function SiteFooter() {
           </div>
         ))}
       </div>
+      {/* Trademark owners, named once (Anthropic asks for no ™ on its marks). */}
+      <p className="max-w-[1080px] mx-auto px-6 pb-8 text-[11.5px] leading-relaxed text-text-muted/70">
+        Claude and Claude Code are trademarks of Anthropic. ChatGPT and Codex are trademarks of OpenAI. npm is a registered trademark of npm, Inc.
+      </p>
     </footer>
   )
 }
