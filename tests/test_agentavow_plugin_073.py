@@ -27,7 +27,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "plugins" / "agentavow-trust"
 SCRIPTS = PLUGIN_DIR / "scripts"
 MANUAL = ROOT / "integrations" / "claude-code"
-NAMES = ("agentavow_precheck", "agentavow_pretool_gate", "agentavow_pre_install")
+NAMES = ("agentavow_precheck", "agentavow_pretool_gate", "agentavow_pre_install",
+         "agentavow_shell_guard")
 
 
 def _load(path: pathlib.Path, alias: str):

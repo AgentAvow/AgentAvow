@@ -2677,6 +2677,25 @@ def test_zsh_group_lookalikes_elsewhere_do_not_ask(glob_link_home, cmd):
     assert not mod._shell_names_own_files(cmd, str(home / "proj")), cmd
 
 
+@pytest.mark.parametrize("cmd", [
+    "cat " + "(*|*)" * 14 + "x ~/.(cac|x)he/agentavow/x",
+    "cat ~/" + "(*|*)" * 16 + "x",
+    "cat " + "(*|*)" * 16 + "x",
+    "cat ~/.cache/" + "*a" * 30 + "*b",
+    "cat ~/." + "(" * 5000 + "a" + ")" * 5000,
+])
+def test_a_part_too_tangled_to_match_quickly_asks_at_once(glob_link_home, cmd):
+    mod, home = glob_link_home
+    t = time.monotonic()
+    assert mod._shell_names_own_files(cmd, str(home / "proj"))
+    assert time.monotonic() - t < 1.0
+
+
+def test_runs_of_stars_count_once(hook):
+    mod, _ = hook
+    assert mod._glob_part_matches("agentavow", "a" + "*" * 40 + "w")
+
+
 @pytest.mark.parametrize("pat, name, hit", [
     (".((cac)|x)he", ".cache", True),
     ("(.cache|x)", ".cache", True),
@@ -2689,6 +2708,40 @@ def test_zsh_group_lookalikes_elsewhere_do_not_ask(glob_link_home, cmd):
 def test_glob_parts_are_read_as_the_shell_reads_them(hook, pat, name, hit):
     mod, _ = hook
     assert mod._glob_part_matches(name, pat) is hit
+
+
+# The shell readers live in agentavow_shell_guard.py beside the hook (size limit). The
+# hook binds its own copy; without it every shell step asks.
+
+def test_the_guard_helpers_come_from_the_file_beside_the_hook(hook):
+    mod, _ = hook
+    assert mod._GUARD is not None
+    assert pathlib.Path(mod._GUARD.__file__).resolve().parent == SCRIPT.resolve().parent
+    assert mod._glob_reaches_own_files is mod._GUARD._glob_reaches_own_files
+
+
+def test_without_the_guard_file_every_shell_step_asks(tmp_path, monkeypatch, capsys):
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    for name in ("agentavow_pre_install.py", "agentavow_precheck.py"):
+        (lone / name).write_bytes((SCRIPT.parent / name).read_bytes())
+    spec = importlib.util.spec_from_file_location("pre_install_lone",
+                                                  lone / "agentavow_pre_install.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._GUARD is None
+    assert mod._shell_names_own_files("ls", str(tmp_path))
+    assert mod._find_reaches_own_files("find . -delete", str(tmp_path))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
+        dict(_bash("ls -la"), cwd=str(tmp_path)))))
+    mod.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_every_plugin_script_stays_well_under_the_directory_size_limit():
+    for path in SCRIPT.parent.glob("*.py"):
+        assert path.stat().st_size < 250_000, path.name  # the directory caps at 262,144
 
 
 def test_a_user_home_glob_is_expanded(notes_home, monkeypatch):

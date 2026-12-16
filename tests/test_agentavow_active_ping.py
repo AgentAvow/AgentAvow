@@ -267,6 +267,6 @@ def test_install_time_hook_never_sends_it(tmp_path, monkeypatch, capsys):
 
 def test_plugin_and_manual_copies_are_identical():
     for name in ("agentavow_precheck.py", "agentavow_pre_install.py",
-                 "agentavow_pretool_gate.py"):
+                 "agentavow_pretool_gate.py", "agentavow_shell_guard.py"):
         assert (SCRIPTS / name).read_bytes() == (
             ROOT / "integrations" / "claude-code" / name).read_bytes(), name

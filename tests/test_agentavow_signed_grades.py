@@ -31,7 +31,8 @@ from tests._signed_grades import (
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "plugins" / "agentavow-trust" / "scripts"
 COPIES = ROOT / "integrations" / "claude-code"
-NAMES = ("agentavow_precheck.py", "agentavow_pretool_gate.py", "agentavow_pre_install.py")
+NAMES = ("agentavow_precheck.py", "agentavow_pretool_gate.py", "agentavow_pre_install.py",
+         "agentavow_shell_guard.py")
 PRODUCTION_FIXTURE = ROOT / "docs" / "standards" / "tool-manifest-digest-vectors-v0" / "source.json"
 
 URL = "https://mcp.example.com/mcp"
