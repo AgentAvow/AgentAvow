@@ -2408,3 +2408,142 @@ def test_a_printing_sed_through_a_link_into_the_cache_still_asks(notes_home):
     (home / "proj" / "l").symlink_to(home / ".cache")
     assert mod._shell_names_own_files("sed -n 1p l/agentavow/key | cut -c1-3",
                                       str(home / "proj"))
+
+
+# 0.1.78: a `<` or `>` inside closed quotes (a grep pattern, a PR title) is text, not a
+# redirect. Before, `grep -n "a<b>c" page.html` read `>c` as a write into a file, so a
+# notes or HTML file it searched was judged as a script and the guard asked.
+
+_ADOPT_GREP = ('grep -n "function renderAdopt(ad)\\|adoptTier(pct)+\'</span>\':\'<span '
+               'class=\\"mut\\">no signal yet\\|renderAdopt(sc.adoption)" '
+               'tests/fixtures/card.html | cut -c1-120')
+_PAGE_CHAIN = ('cd /tmp && curl -s "https://agentavow.com/check/qduijvh04/MCP-Server-Lighter"'
+               ' -o {home}/scratch/page.html; grep -o "[^.>\\"]*adoption[^<\\"]*" '
+               '{home}/scratch/page.html | head; grep -o \'noindex[^"]*\\|robots" '
+               'content="[^"]*\' {home}/scratch/page.html | head -3')
+
+
+@pytest.fixture
+def quoted_home(notes_home):
+    """notes_home plus an HTML fixture, a fetched page and a PR body that all mention
+    the cache folder in their text."""
+    mod, home = notes_home
+    text = "<p>keeps grades in ~/.cache/agentavow/scanned.json</p>\n"
+    (home / "proj" / "tests" / "fixtures").mkdir(parents=True)
+    (home / "proj" / "tests" / "fixtures" / "card.html").write_text(text)
+    (home / "proj" / "tests" / "fixtures" / "x.html").write_text(text)
+    (home / "scratch").mkdir()
+    (home / "scratch" / "page.html").write_text(text)
+    (home / "scratch" / "pr-body.md").write_text("Reads ~/.cache/agentavow/allow.json.\n")
+    return mod, home
+
+
+@pytest.mark.parametrize("cmd", [
+    'grep -n "a<b>c" tests/fixtures/x.html',
+    "grep -n 'a>run.sh' tests/fixtures/x.html",
+    _ADOPT_GREP,
+    _PAGE_CHAIN,
+    "curl -s https://agentavow.com/check/a/b.html -o {home}/scratch/page.html",
+    "wget -O {home}/scratch/page.html https://example.com/x",
+    'gh pr create --base main --head feat/x --title "Catalog: 202 -> checking" '
+    "--body-file {home}/scratch/pr-body.md",
+    'gh pr create --title "Plugin 0.1.78: quoted < and > no longer ask" '
+    "--body-file {home}/scratch/pr-body.md",
+])
+def test_quoted_angle_brackets_do_not_ask(quoted_home, monkeypatch, capsys, cmd):
+    mod, home = quoted_home
+    cmd = cmd.replace("{home}", str(home))
+    cwd = str(home / "proj")
+    assert not mod._shell_names_own_files(cmd, cwd), cmd
+    payload = dict(_bash(cmd), cwd=cwd)
+    assert _run(mod, monkeypatch, capsys, payload, lambda *a, **k: None) == {}
+
+
+@pytest.mark.parametrize("cmd", [
+    # real redirects, unquoted, into the folder or from it
+    "grep x <~/.cache/agentavow/k",
+    "grep x < ~/.cache/agentavow/k",
+    'grep "a<b" n.md > ~/.cache/agentavow/k',
+    'grep x "a>b" n.md 2> ~/.cache/agentavow/k',
+    "echo x >> ~/.cache/agentavow/k",
+    "diff <(cat ~/.cache/agentavow/k) n.md",
+    'cat <<< "x" > ~/.cache/agentavow/k',
+    'grep x "$(cat ~/.cache/agentavow/k)"',
+    # a note written into a script by a real redirect
+    'grep -n "a" tests/fixtures/x.html > run',
+    'grep -n "a<b" tests/fixtures/x.html >run.sh',
+    # an unclosed quote: nothing in it is trusted
+    'grep -n "a<b>c tests/fixtures/x.html',
+    # quoted text that runs as code
+    'bash -c "cat tests/fixtures/x.html > run"',
+    'e"v"al "cat tests/fixtures/x.html > run"',
+    "awk '{print > \"run.sh\"}' tests/fixtures/x.html",
+    # a downloader still reads a notes file given as its settings
+    "curl -K tests/fixtures/x.html https://example.com",
+    "curl --config=tests/fixtures/x.html -o out.html https://example.com",
+    "curl -o page.html https://example.com < tests/fixtures/x.html",
+])
+def test_quoted_angle_near_misses_still_ask(quoted_home, cmd):
+    mod, home = quoted_home
+    assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+@pytest.mark.parametrize("cmd, masked", [
+    ('grep "a<b>c" f', 'grep "a_b_c" f'),
+    ("grep 'x>y' f > out", "grep 'x_y' f > out"),
+    ('grep "a<b" f', 'grep "a_b" f'),
+])
+def test_quoted_angles_are_masked(hook, cmd, masked):
+    mod, _ = hook
+    assert mod._quoted_angles_masked(cmd) == masked
+
+
+@pytest.mark.parametrize("cmd", [
+    'grep "a<b>c f',               # unclosed
+    'grep "$X<b" f',               # a variable inside the quotes
+    'grep "a<b" $F',               # a variable outside them
+    "grep `x` 'a<b' f",            # a substitution
+    'bash -c "cat > f"',           # code
+    "/usr/bin/env sh -c 'cat > f'",
+    "python3 -c 'print(1>2)'",
+    "cat <<EOF\n\"a>b\"\nEOF",       # a here-document
+    "# it's 'a>b'",                # a comment
+])
+def test_quotes_that_may_not_be_text_are_left_alone(hook, cmd):
+    mod, _ = hook
+    assert mod._quoted_angles_masked(cmd) == cmd
+
+
+@pytest.mark.parametrize("cmd, why", [
+    ('python3 -c "import os"', "inline Python code"),
+    ("python3 - <<'EOF'\nprint(1)\nEOF", "inline Python code"),
+    ("node -e 'x'", "inline JavaScript code"),
+    ('bash -c "ls"', "a command handed to a shell as text"),
+    ('eval "$X"', "eval and a variable"),
+    ("cat $F", "a variable"),
+    ("echo $(cat x)", "command substitution"),
+    ("diff <(ls) x", "process substitution"),
+    ("f() { cat x; }; f", "a shell function"),
+    ("find ~ -name key -delete", "a find that may search ~/.cache"),
+    ("cd - && cat k", "a folder change it can't follow"),
+    ('grep "a<b" x > out 2>&1', "a redirect it can't resolve"),
+    ("cat */key", "a wildcard"),
+    ("echo " + "$(" * 70 + "x" + ")" * 70, "command substitution nested too deep to read"),
+    ("ls 2>&1 >/dev/null", ""),
+])
+def test_cant_follow_names_what_it_could_not_follow(hook, cmd, why):
+    mod, _ = hook
+    assert mod._cant_follow(cmd) == why
+
+
+def test_the_question_names_what_it_could_not_follow(hook, monkeypatch, capsys):
+    mod, _ = hook
+    monkeypatch.setattr(mod, "_touches_own_files", lambda p: True)
+    monkeypatch.setattr(mod, "_own_files_named", lambda t, c=None: False)
+    out = _run(mod, monkeypatch, capsys, _bash('python3 -c "print(1)"'),
+               lambda *a, **k: pytest.fail("no scan"))
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert reason.startswith("AgentAvow: this command is built in a way it can't check "
+                             "(it uses inline Python code), so it might reach AgentAvow's "
+                             "own files (~/.cache/agentavow")
+    assert "—" not in reason

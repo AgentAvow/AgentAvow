@@ -77,7 +77,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.76"
+__version__ = "0.1.78"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -3529,15 +3529,86 @@ def _nesting_depth(command: str) -> int:
     return deepest
 
 
+# Words that read a quoted argument as code (a shell, an interpreter, eval, an editor or
+# tool with its own redirects): in a command holding one, a quoted `<` or `>` may still
+# redirect, so the quotes are not trusted.
+_CODE_RUNNERS = re.compile(
+    r"^(?:sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|python[\d.]*|pypy[\d.]*|node|nodejs|deno|"
+    r"bun|perl|ruby|php|lua|tclsh|osascript|R|Rscript|pwsh|powershell|eval|exec|source|\.|"
+    r"env|xargs|parallel|find|awk|gawk|mawk|nawk|sed|gsed|ssh|su|sudo|doas|watch|trap|"
+    r"alias|flock|script|tmux|screen|coproc|vi|vim|nvim|view|ex|ed|git|make|time|nice|"
+    r"nohup|timeout|command|builtin|-c|--command|--eval|-exec|-execdir|-ok|-okdir)$")
+
+
+def _quoted_angles_masked(command: str) -> str:
+    """The command with each `<` and `>` that sits inside a properly closed pair of
+    quotes turned into `_`, so a search pattern like `grep "a<b>c"` is not read as a
+    redirect. The shell never redirects there. Same length, so offsets still line up.
+    Left as written whenever the quotes might not be literal text or can't be paired
+    for sure: a `$` or backtick outside single quotes (a variable, a substitution, `$'`),
+    a here-document, a `#` comment, an unclosed quote, or a word that runs its
+    arguments as code (`bash -c`, `eval`, `python`, `awk`, `find -exec`, ...)."""
+    if ("<" not in command and ">" not in command) or "<<" in command or "`" in command:
+        return command
+    spans: list[tuple[int, int]] = []
+    words: list[str] = []
+    word: list[str] = []
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if c in "\"'":
+            j = i + 1
+            while j < n and command[j] != c:
+                if c == '"':
+                    if command[j] == "$":
+                        return command
+                    if command[j] == "\\":
+                        j += 1
+                j += 1
+            if j >= n:  # never closed: the shell would read on, so nothing is trusted
+                return command
+            spans.append((i + 1, j))
+            word.append(command[i + 1:j].replace("\\", ""))  # `"ev"al` is still eval
+            i = j + 1
+            continue
+        if c == "\\":
+            word.append(command[i + 1:i + 2])
+            i += 2
+            continue
+        if c == "$":
+            return command
+        if c == "#" and not word:
+            return command
+        if c.isspace() or c in ";&|()<>{}":
+            if word:
+                words.append("".join(word))
+                word = []
+        else:
+            word.append(c)
+        i += 1
+    if word:
+        words.append("".join(word))
+    if not spans or any(_CODE_RUNNERS.match(w.rsplit("/", 1)[-1]) for w in words):
+        return command
+    out = list(command)
+    for a, b in spans:
+        for k in range(a, b):
+            if out[k] in "<>":
+                out[k] = "_"
+    return "".join(out)
+
+
 def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     """:func:`_read_shell_command`, failing safe: a command whose `$(` nests deeper than
     _MAX_NESTING is asked about at once, and if reading the command breaks it is asked
     about whenever it mentions the name, a cache folder or a glob that could stand for
     either. A command with brace lists (`.ca{c,}he`, `agent{av,}ow`, `{a..z}`) is read
-    a second time with them expanded, as the shell expands them; either reading asks."""
+    a second time with them expanded, as the shell expands them; either reading asks.
+    A `<` or `>` inside closed quotes is text, not a redirect (:func:`_quoted_angles_masked`)."""
     try:
         if _nesting_depth(str(command)) > _MAX_NESTING:
             return True
+        command = _quoted_angles_masked(str(command))
         if _read_shell_command(command, cwd):
             return True
         expanded = _braces_expanded_text(str(command))
@@ -3974,6 +4045,9 @@ def _note_fed_as_config(seg: str) -> bool:
     clean = re.sub(r"[\"'\\]", "", seg)
     if any(_is_note(f) for f in _STDIN_FROM.findall(clean)):
         return True
+    if name in _DOWNLOADERS:  # where a download is saved, and its URL, are not settings
+        clean = _DOWNLOAD_TO.sub(" ", clean)
+        words = [words[0]] + _DOWNLOAD_TO.sub(" ", " ".join(words[1:])).split()
     if name in _NOTE_READERS and _NOTE_END.search(clean):
         return True
     for i, w in enumerate(words[1:], 1):
@@ -3982,6 +4056,14 @@ def _note_fed_as_config(seg: str) -> bool:
         if _is_note(w) and words[i - 1].startswith("-"):
             return True
     return False
+
+
+# `curl -o page.html` / `wget -O page.html`: the file the download is written to, and
+# an https:// URL. A notes file there is output, never read as settings (`curl -K n.txt`
+# and `curl -d @n.md` still count).
+_DOWNLOADERS = frozenset({"curl", "wget"})
+_DOWNLOAD_TO = re.compile(r"(?<!\S)(?:(?:-o|--output|-O|--output-document)(?:[ \t]+|=)"
+                          r"[^\s;&|]+|https?://[^\s;&|]+)")
 
 
 def _runs_note_naming_own_files(command: str, cwd: object) -> bool:
@@ -5010,13 +5092,65 @@ def _own_files_named(text: str, cwd: object = None) -> bool:
     return False
 
 
+# What the guard could not follow, in plain words, for the "can't check" wording. Read in
+# this order; the first two found are named.
+_INLINE_CODE = (
+    (re.compile(r"(?:^|[\s;&|(/])python[\d.]*\s+(?:-\w+\s+)*-c\b|(?:^|[\s;&|(/])python[\d.]*"
+                r"\b[^\n|;&]*<<"), "inline Python code"),
+    (re.compile(r"(?:^|[\s;&|(/])(?:node|nodejs|deno|bun)\s+(?:-\w+\s+)*(?:-e|-p|--eval)\b"),
+     "inline JavaScript code"),
+    (re.compile(r"(?:^|[\s;&|(/])perl\s+(?:-\w+\s+)*-[a-zA-Z]*[eE]\b"), "inline Perl code"),
+    (re.compile(r"(?:^|[\s;&|(/])ruby\s+(?:-\w+\s+)*-e\b"), "inline Ruby code"),
+    (re.compile(r"(?:^|[\s;&|(/])(?:sh|bash|zsh|dash|ksh|fish)\s+(?:-\w+\s+)*-c\b"),
+     "a command handed to a shell as text"),
+)
+_CANT_FOLLOW = (
+    (re.compile(r"(?:^|[\s;&|(])eval\b"), "eval"),
+    (re.compile(r"\$\(|`"), "command substitution"),
+    (re.compile(r"[<>]\("), "process substitution"),
+    (re.compile(r"\$(?:\{|[A-Za-z_\d@*#?!-])"), "a variable"),
+    (re.compile(r"(?:^|[\s;&|])(?:function\s+\w+|\w[\w-]*\s*\(\s*\))"), "a shell function"),
+    (re.compile(r"(?:^|[\s;&|(])find\s"), "a find that may search ~/.cache"),
+    (re.compile(r"(?:^|[\s;&|(])(?:cd\s+-(?:\s|$|[;&|])|pushd|popd)"),
+     "a folder change it can't follow"),
+    (re.compile(r"<<"), "a here-document"),
+    (re.compile(r"[<>](?!\()"), "a redirect it can't resolve"),
+    (re.compile(r"[*?\[]"), "a wildcard"),
+)
+
+
+def _cant_follow(text: str) -> str:
+    """What made the guard unable to follow a command, in plain words ("inline Python
+    code", "a variable and command substitution"), or "" when it can't be told. Only
+    picks the wording of the question: it never decides whether to ask."""
+    try:
+        text = str(text)
+        if _nesting_depth(text) > _MAX_NESTING:
+            return "command substitution nested too deep to read"
+        # `2>&1` and `> /dev/null` lead nowhere this guard cares about: not named.
+        masked = re.sub(r"\d*[<>]&[\d-]|&?[<>]+\s*/dev/null\b", " ",
+                        _quoted_angles_masked(text))
+        found = [w for p, w in _INLINE_CODE if p.search(text)]
+        for p, w in _CANT_FOLLOW:
+            if w == "a here-document" and found:
+                continue  # the code it feeds is already named
+            if p.search(masked) and not (
+                    w == "a redirect it can't resolve" and "<<" in masked):
+                found.append(w)
+        return " and ".join(found[:2])
+    except Exception:
+        return ""
+
+
 def _ask_about_allow_list(codex: bool = False, grok: bool = False,
-                          named: bool = True) -> None:
+                          named: bool = True, why: str = "") -> None:
     """Put the step to the person (Codex: stop it). ``named``: the step names the files
     (or a path to them); otherwise it is built in a way the guard can't follow, and the
-    reason says so instead of claiming it touches them."""
+    reason says so instead of claiming it touches them. ``why``: what the guard could
+    not follow, in plain words (:func:`_cant_follow`), named in that reason."""
     what = ("this reads or changes " + _OWN_FILES_WHAT if named else
-            "this command is built in a way it can't check, so it might reach "
+            "this command is built in a way it can't check"
+            + (f" (it uses {why})" if why else "") + ", so it might reach "
             + _OWN_FILES_WHAT)
     reason = f"AgentAvow: {what}. Only approve it if you asked for this yourself."
     if codex:  # Codex cannot ask: stop it, and say how the person does it themselves
@@ -5317,7 +5451,8 @@ def main() -> None:
                 named = _own_files_named(_own_files_text(payload), payload.get("cwd"))
             except Exception:
                 named = True
-        _ask_about_allow_list(codex, grok=host in ("grok", "gemini"), named=named)
+        why = "" if named else _cant_follow(_own_files_text(payload))
+        _ask_about_allow_list(codex, grok=host in ("grok", "gemini"), named=named, why=why)
         return
     try:
         pc = _precheck()
