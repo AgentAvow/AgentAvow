@@ -686,14 +686,14 @@ def evaluate(
     if grade.score is None or grade.score < min_score:
         return GateDecision(
             False, "low_score",
-            f"AgentAvow blocked '{tool_name}' on {label}: graded {_score_text(grade)}, "
-            f"below the floor of {min_score}. Not run. Report: {report}",
+            f"AgentAvow blocked '{tool_name}' on {label}: its trust score is below the floor "
+            f"of {min_score} ({_score_text(grade)}). Not run. Report: {report}",
             tool_name, server, grade)
     hits = grade.blocking_findings(block_on)
     if hits:
         return GateDecision(
             False, "finding",
-            f"AgentAvow blocked '{tool_name}' on {label}: the grade "
+            f"AgentAvow blocked '{tool_name}' on {label}: the answer "
             f"({_score_text(grade)}) carries {' and '.join(hits)} findings. Not run. "
             f"Report: {report}",
             tool_name, server, grade)
@@ -713,7 +713,7 @@ def evaluate(
             f"Not run. Report: {report}",
             tool_name, server, grade)
 
-    decision = GateDecision(True, "allow", f"AgentAvow: {label} graded {_score_text(grade)}; "
+    decision = GateDecision(True, "allow", f"AgentAvow checked {label} ({_score_text(grade)}); "
                             f"'{tool_name}' allowed.", tool_name, server, grade)
     signed_map = grade.tool_digests
     if served_definition is None:
@@ -723,7 +723,7 @@ def evaluate(
         return decision
     if not signed_map:
         decision.warnings.append(
-            f"the grade for {label} carries no signed tool digests; drift not checked")
+            f"the answer for {label} carries no signed tool digests; drift not checked")
         return decision
     if len(signed_map) > _MAX_TOOL_DIGESTS:
         decision.warnings.append("the signed digest map is folded (too many tools); "
@@ -743,7 +743,7 @@ def evaluate(
         return GateDecision(
             False, "unknown_tool",
             f"AgentAvow blocked '{tool_name}' on {label}: it was not among the tools "
-            f"AgentAvow graded ({_score_text(grade)}); the server added it since. Not run. "
+            f"AgentAvow checked ({_score_text(grade)}); the server added it since. Not run. "
             f"Report: {report}",
             tool_name, server, grade, served, None)
     if served == UNBOUND_DIGEST:
@@ -757,7 +757,7 @@ def evaluate(
         return GateDecision(
             False, "drift",
             f"AgentAvow blocked '{tool_name}' on {label}: its definition changed since "
-            f"AgentAvow graded this server ({_score_text(grade)}) — signed {signed[:19]}…, "
+            f"AgentAvow checked this server ({_score_text(grade)}) — signed {signed[:19]}…, "
             f"served {served[:19]}…. Not run. Report: {report}",
             tool_name, server, grade, served, signed)
     decision.reason += " Definition matches the signed digest."
@@ -1183,8 +1183,8 @@ class ToolGate:
     def unmapped_decision(self, tool_name: str) -> GateDecision:
         if self.unmapped == "block":
             return GateDecision(False, "unmapped",
-                                f"AgentAvow blocked '{tool_name}': it maps to no graded "
-                                "server (unmapped='block'). Not run.", tool_name, None)
+                                f"AgentAvow blocked '{tool_name}': it maps to no server for "
+                                "AgentAvow to check (unmapped='block'). Not run.", tool_name, None)
         return GateDecision(True, "unmapped",
                             f"'{tool_name}' maps to no server; not gated.", tool_name, None)
 

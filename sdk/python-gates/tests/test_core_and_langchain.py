@@ -329,7 +329,7 @@ def test_evaluate_drift_and_unknown_tool():
     d = tg.evaluate("ask_wiki_question", SERVER, g, served_definition=DRIFTED)
     assert not d.allow and d.outcome == "drift"
     assert d.signed_digest == tg.tool_digest(TOOL) and d.served_digest == tg.tool_digest(DRIFTED)
-    assert "changed since AgentAvow graded" in d.reason
+    assert "changed since AgentAvow checked" in d.reason
     new = {"name": "delete_wiki_page", "inputSchema": {"type": "object"}}
     d2 = tg.evaluate("delete_wiki_page", SERVER, g, served_definition=new)
     assert not d2.allow and d2.outcome == "unknown_tool" and d2.signed_digest is None

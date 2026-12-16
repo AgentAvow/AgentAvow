@@ -234,7 +234,7 @@ test('drift: a server that serves the gate the graded definition and the agent a
   const net = fakeNet({ grade: await signed(scanJson()), served: [TOOL, OTHER] });
   const out = await run(mod.wrapTools(makeTools([DRIFTED]), opts(net)));
   assert.equal(out.agentavow.outcome, 'drift');
-  assert.match(out.error, /served AgentAvow's check the graded definition and this agent a different one/);
+  assert.match(out.error, /served AgentAvow's check one definition and this agent a different one/);
 });
 
 test('drift: a tool the grade never saw is blocked', { skip }, async () => {
@@ -284,7 +284,7 @@ test('do_not_connect: a critical finding blocks whatever the floor; review: unde
   const r = await run(mod.wrapTools(makeTools(), opts(low)));
   assert.equal(r.agentavow.decision, 'review');
   assert.equal(r.agentavow.outcome, 'low_score');
-  assert.match(r.error, /^Review before you connect — 'ask_wiki_question' was not run\. AgentAvow: 'ask_wiki_question' on .*graded 40\/100.*below the floor of 51/);
+  assert.match(r.error, /^Review before you connect — 'ask_wiki_question' was not run\. AgentAvow: 'ask_wiki_question' on .*its trust score is below the floor of 51 \(40\/100/);
   // the new default floor is 51: a 74 runs
   const std = fakeNet({ grade: await signed(scanJson({ score: 74 })) });
   assert.match(await run(mod.wrapTools(makeTools(), opts(std))), /^ran/);
