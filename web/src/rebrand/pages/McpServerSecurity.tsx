@@ -120,7 +120,8 @@ export default function RebrandMcpServerSecurity() {
           <h2 className={H2_CLASS}>What can go wrong with an MCP server</h2>
           <p className="mt-2.5 text-text-muted max-w-[62ch]">
             An MCP server gives your agent new tools, and the agent trusts what those tools say about themselves.
-            These are the five problems we see most. Each example is from our own public data.
+            These are the five problems we see most. Each example is from our own public data. Some servers also ship
+            skills, which we check too: <Link to={rp('/rebrand/skills-security')} className={textLink}>agent skills security</Link>.
           </p>
           <div className="mt-6 grid gap-3 md:grid-cols-2">
             {RISKS.map((r) => (
