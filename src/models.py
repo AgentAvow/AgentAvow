@@ -2832,9 +2832,17 @@ class RepoClaim(Base):
     github_repo_id = Column(BigInteger, nullable=True)
     # Listing a PUBLIC tool in the catalog by itself, once, on its FIRST verification
     # (src/api/account_claims_router.py auto_list_claim): NULL = never queued ·
-    # pending · listing · listed · not_listed. Never reset, so a tool its owner
-    # unlisted is not listed again when the claim is verified again.
+    # pending · listing · listed · not_listed (the listing didn't list it) ·
+    # owner_unlisted (the owner pressed Unlist; set in every state, and it cancels a
+    # queued or running listing). Never reset, so a tool its owner unlisted is not
+    # listed again when the claim is verified again.
     auto_list = Column(String(16), nullable=True)
+    # When the listing last started (pending → listing). The drain retries a listing
+    # stuck in ``listing`` past AUTO_LIST_STUCK_AFTER; NULL there counts as stuck.
+    auto_list_at = Column(DateTime(timezone=True), nullable=True)
+    # When the listing first started: a scan still checking is retried for
+    # AUTO_LIST_RETRY_FOR from here.
+    auto_list_first_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         # surface is part of the key: a github repo and an openclaw skill can share
