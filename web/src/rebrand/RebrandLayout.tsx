@@ -284,7 +284,7 @@ const SOCIAL: [string, string, string][] = [
 type FooterLink = [label: string, to: string]
 
 const FOOTER: [heading: string, links: FooterLink[]][] = [
-  ['Explore', [['Browse', '/rebrand/browse'], ['MCP server security', '/rebrand/mcp-server-security'], ['Trust Index', '/rebrand/index'], ['Certified', '/rebrand/certified'], ['API sandbox', '/rebrand/sandbox']]],
+  ['Explore', [['Browse', '/rebrand/browse'], ['MCP server security', '/rebrand/mcp-server-security'], ['Agent skills security', '/rebrand/skills-security'],['Trust Index', '/rebrand/index'], ['Certified', '/rebrand/certified'], ['API sandbox', '/rebrand/sandbox']]],
   ['Build', [['For developers', '/rebrand/for-developers'], ['Badges', '/rebrand/for-developers#badge'], ['Check a private repo', '/rebrand/for-developers#private'], ['Preflight', '/rebrand/preflight'], ['API', '/api/v1/redoc'], ['Verify a result', '/rebrand/docs/verify-attestations'], ['Verify keys', '/.well-known/jwks.json']]],
   ['About', [['How it works', '/rebrand/how-it-works'], ['Research', '/rebrand/research'], ['FAQ', '/rebrand/faq'], ['Feedback', 'https://github.com/AgentAvow/AgentAvow/issues/new'], ['Terms', '/rebrand/legal/terms'], ['Privacy', '/rebrand/legal/privacy']]],
 ]
@@ -333,6 +333,10 @@ function SiteFooter() {
           </div>
         ))}
       </div>
+      {/* Trademark owners, named once (Anthropic asks for no ™ on its marks). */}
+      <p className="max-w-[1080px] mx-auto px-6 pb-8 text-[11.5px] leading-relaxed text-text-muted/70">
+        Claude and Claude Code are trademarks of Anthropic. ChatGPT and Codex are trademarks of OpenAI. npm is a registered trademark of npm, Inc.
+      </p>
     </footer>
   )
 }

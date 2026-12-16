@@ -170,6 +170,33 @@ jobs:
           git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
           python scripts/openapi/breaking.py --base-ref "origin/${BASE_REF}"
 
+  # Banned brand words in user-facing copy (docs/brand, v1). Existing copy only warns;
+  # a new hit in a file the PR changes fails. Stdlib only, a few seconds.
+  brand-copy:
+    name: Brand copy check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Banned words in site copy, public docs and llms.txt
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python scripts/ci/brand_copy_lint.py --base "origin/$BASE_REF"
+          else
+            python scripts/ci/brand_copy_lint.py --base HEAD~1
+          fi
+
   frontend:
     name: Frontend (typecheck + build)
     runs-on: ubuntu-latest
@@ -490,10 +517,15 @@ jobs:
             ghcr.io/agentavow/scanner:0.1
             ghcr.io/agentavow/scanner:latest
             ghcr.io/agentavow/scanner:sha-${{ github.sha }}
+          # The scanner (src/scanner/) is all rights reserved under the repository
+          # LICENSE, not MIT: LicenseRef-AgentAvow is the SPDX form for proprietary
+          # terms. Once the scanner usage grant is adopted, point the documentation
+          # label at the grant. Same labels as docker/scanner.Dockerfile.
           labels: |
             org.opencontainers.image.source=https://github.com/AgentAvow/AgentAvow
             org.opencontainers.image.description=AgentAvow slim scanner (agentavow scan) for CI
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.documentation=https://github.com/AgentAvow/AgentAvow/blob/main/LICENSE
+            org.opencontainers.image.licenses=LicenseRef-AgentAvow
       # The Bitbucket pipe (bitbucket/pipe.yml): the scanner image plus an entrypoint.
       # Published as tags of the same public package so it pulls anonymously.
       - name: Build and push Bitbucket pipe
@@ -507,7 +539,9 @@ jobs:
           tags: |
             ghcr.io/agentavow/scanner:pipe-0.1
             ghcr.io/agentavow/scanner:pipe-sha-${{ github.sha }}
+          # Built on the scanner image, so the same license labels apply (see above).
           labels: |
             org.opencontainers.image.source=https://github.com/AgentAvow/AgentAvow
             org.opencontainers.image.description=AgentAvow scan as a Bitbucket Pipe
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.documentation=https://github.com/AgentAvow/AgentAvow/blob/main/LICENSE
+            org.opencontainers.image.licenses=LicenseRef-AgentAvow

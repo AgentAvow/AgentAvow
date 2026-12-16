@@ -170,12 +170,13 @@ export function trackResultView(placement?: CtaPlacement): void {
  * one place for the same action (the result page's offer under the answer, and its
  * next-steps chooser). The event's page path already says which page it was.
  */
-export type CtaPlacement = 'answer_offer' | 'next_steps' | 'claude_code_hero' | 'codex_hero' | 'mcp_security_hero' | 'chatgpt_hero' | 'home_ad_hero' | 'codex_hero_claude'
+export type CtaPlacement = 'answer_offer' | 'next_steps' | 'claude_code_hero' | 'codex_hero' | 'mcp_security_hero' | 'skills_security_hero' | 'chatgpt_hero' | 'home_ad_hero' | 'codex_hero_claude'
 
 export function trackCta(destination: CtaDestination, placement?: CtaPlacement): void {
   trackEvent('cta_click', currentPath(), destination, placement ? { placement } : undefined)
-  // The same two actions count as ad conversions (lib/adPixels.ts; public pages only).
+  // The same three actions count as ad conversions (lib/adPixels.ts; public pages only).
   if (destination === 'copy_plugin_cmd') trackAdConversion('install_copy')
+  else if (destination === 'add_claude') trackAdConversion('add_claude')
   else if (destination === 'add_chatgpt') trackAdConversion('add_chatgpt')
 }
 

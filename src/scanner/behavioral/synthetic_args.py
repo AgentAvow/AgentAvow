@@ -16,7 +16,7 @@ Rules, in order, at every schema node:
   6; anything unknown → ``"agentavow"``.
 
 STDLIB ONLY and importable standalone: the exerciser copies this file next to itself inside
-the container (``node:20-alpine`` / ``python:3.12-alpine`` have no third-party packages).
+the container (``node:22-alpine`` / ``python:3.12-alpine`` have no third-party packages).
 """
 from __future__ import annotations
 

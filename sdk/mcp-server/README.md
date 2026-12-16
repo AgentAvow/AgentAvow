@@ -120,8 +120,8 @@ when it is a known one, else `pypi-mcp`. Set `AGENTAVOW_NO_WATCH_LINE=1` to turn
 
 ## Signed attestations
 
-Scan results are cryptographically signed (Ed25519, JWS per RFC 7515) and recomputable
-offline. Verify signatures against the public JWKS endpoint:
+Scan results are cryptographically signed (Ed25519, JWS per RFC 7515), so anyone can
+verify them offline. Check signatures against the public JWKS endpoint:
 
 ```
 https://agentgraph.co/.well-known/jwks.json

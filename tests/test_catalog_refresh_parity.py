@@ -172,8 +172,9 @@ async def test_package_route_called_directly_uses_real_defaults(monkeypatch):
     async def fake_capture(owner, repo, data, db, surface="github"):
         seen["captured"] = (owner, repo, surface)
 
-    async def fake_block(data, force=False):
+    async def fake_block(data, force=False, rerun_failed=False):
         seen["behavioral_force"] = force
+        seen["rerun_failed"] = rerun_failed
         return None
 
     async def _noop(*a, **k):
@@ -193,6 +194,8 @@ async def test_package_route_called_directly_uses_real_defaults(monkeypatch):
     assert seen["version"] is None
     assert seen["captured"] == ("npm", "left-pad", "npm")
     assert seen["behavioral_force"] is False
+    # an internal caller (no request) never re-runs a failed sandbox block
+    assert seen["rerun_failed"] is False
 
 
 async def test_skill_routes_called_directly_pass_real_bools(monkeypatch):

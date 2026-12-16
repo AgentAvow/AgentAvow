@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web" / "src" / "rebrand"
 SETTINGS = (WEB / "pages" / "Settings.tsx").read_text()
 LOGIN = (WEB / "pages" / "Login.tsx").read_text()
+SIGNIN = (WEB / "components" / "SignInButtons.tsx").read_text()
 LINK = (WEB / "pages" / "LoginLink.tsx").read_text()
 REAUTH = (WEB / "lib" / "reauth.ts").read_text()
 
@@ -154,12 +155,99 @@ def test_settings_sends_the_change_again_after_signing_in_again():
     assert "if (resumed.current || !accountId) return" in resume
 
 
+def _provider_button(provider: str) -> str:
+    """The <GitHubSignInButton …/> or <GoogleSignInButton …/> element in Login.tsx."""
+    tag = {"github": "<GitHubSignInButton", "google": "<GoogleSignInButton"}[provider]
+    assert LOGIN.count(tag) == 1
+    start = LOGIN.index(tag)
+    return LOGIN[start:LOGIN.index("/>", start)]
+
+
+def _component(name: str) -> str:
+    """The body of an exported button component in SignInButtons.tsx."""
+    start = SIGNIN.index(f"export function {name}(")
+    return SIGNIN[start:SIGNIN.index("\n}\n", start)]
+
+
 def test_google_and_github_sign_in_come_back_to_where_they_started():
     for provider in ("github", "google"):
-        assert f'href="/api/v1/auth/{provider}" onClick={{() => saveOAuthReturn(returnTo)}}' in LOGIN
+        button = _provider_button(provider)
+        assert f'href="/api/v1/auth/{provider}"' in button
+        assert (f"onClick={{() => {{ saveOAuthReturn(returnTo); "
+                f"savePendingSignInMethod('{provider}') }}}}") in button
+    # The shared buttons pass both through to the link itself.
+    for name in ("GitHubSignInButton", "GoogleSignInButton"):
+        body = _component(name)
+        assert "href={href}" in body and "onClick={onClick}" in body
     # Always taken (even when the server sent `next`), so a stale one never lingers.
     assert "const started = takeOAuthReturn()" in CALLBACK
     assert "safeReturnTo(params.get('next')) ?? started" in CALLBACK
     assert CALLBACK.index("takeOAuthReturn()") < CALLBACK.index("if (accessToken && refreshToken)")
     # Only a same-site path comes back out.
     assert "return safeReturnTo(raw)" in RETURN_TO
+
+
+# ---- 12-15: the sign-in method used last on this device is marked ----
+
+
+def test_last_method_is_remembered_only_after_a_sign_in_that_worked():
+    assert "const METHOD_KEY = 'agentavow-last-sign-in-method'" in REMEMBER
+    assert "localStorage.setItem(METHOD_KEY, method)" in REMEMBER
+    # Email: link and code, only once the profile loaded.
+    for page in (LOGIN, LINK):
+        assert page.count("rememberSignInMethod(") == 1
+        assert "if (me) rememberSignInMethod('email')" in page
+    # GitHub/Google: the button clicked rides in sessionStorage to the callback, which
+    # always takes it and stores it (and the address) only after loginWithToken worked.
+    assert "sessionStorage.setItem(PENDING_METHOD_KEY, method)" in REMEMBER
+    assert "sessionStorage.removeItem(PENDING_METHOD_KEY)" in REMEMBER
+    taken = CALLBACK.index("takePendingSignInMethod()")
+    assert taken < CALLBACK.index("if (accessToken && refreshToken)")
+    ok = CALLBACK[CALLBACK.index(".then((me) => {"):]
+    assert "if (me && method) {" in ok
+    assert ok.index("rememberSignInMethod(method)") < ok.index("navigate(")
+    # Only the method: "Continue as" (an email link) stays for email sign-ins only.
+    assert "rememberEmail" not in CALLBACK
+    # Never sent anywhere: no request carries it.
+    assert "api." not in REMEMBER and "fetch(" not in REMEMBER
+
+
+def test_callback_storage_calls_are_fail_safe():
+    # A storage error (Safari private mode, storage off) never blocks or redirects the
+    # sign-in: each new storage call in the callback sits in its own try/catch.
+    assert "try { method = takePendingSignInMethod() } catch { method = '' }" in CALLBACK
+    assert "try { rememberSignInMethod(method) } catch {" in CALLBACK
+    for call in ("takePendingSignInMethod()", "rememberSignInMethod("):
+        line = next(ln for ln in CALLBACK.splitlines() if call in ln and "import" not in ln)
+        assert "try {" in line and "catch" in line
+    # The helpers themselves also swallow storage errors.
+    for fn in ("rememberSignInMethod", "takePendingSignInMethod"):
+        body = REMEMBER[REMEMBER.index(f"export function {fn}"):]
+        body = body[:body.index("\n}\n")]
+        assert "try {" in body and "catch" in body
+
+
+def test_last_used_tag_is_in_the_button_text():
+    # Email: the tag sits inside the button's text, read as "…, last used".
+    assert "<span className=\"sr-only\">, </span>Last used" in LOGIN
+    assert LOGIN.count("lastMethod === 'email' && <LastUsed />") == 2
+    # GitHub/Google: each button gets its own flag...
+    for provider in ("github", "google"):
+        assert f"lastUsed={{lastMethod === '{provider}'}}" in _provider_button(provider)
+    # ...shown as a visible tag under the link (Google's artwork can't hold text) and
+    # spoken as part of the link's accessible name.
+    for name, label in (("GitHubSignInButton", "GitHub"), ("GoogleSignInButton", "Google")):
+        body = _component(name)
+        assert (f"aria-label={{lastUsed ? 'Sign in with {label}, last used' : "
+                f"'Sign in with {label}'}}") in body
+        assert "<LastUsedUnder show={lastUsed} />" in body
+    under = SIGNIN[SIGNIN.index("function LastUsedUnder"):]
+    under = under[:under.index("\n}\n")]
+    assert "if (!show) return null" in under and "Last used" in under
+
+
+def test_forgetting_clears_the_method_too():
+    forget = REMEMBER[REMEMBER.index("export function forgetEmail"):]
+    assert "localStorage.removeItem(KEY)" in forget
+    assert "localStorage.removeItem(METHOD_KEY)" in forget
+    assert "forgetEmail(); setRemembered(''); setLastMethod('')" in LOGIN

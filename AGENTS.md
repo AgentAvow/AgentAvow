@@ -64,6 +64,11 @@ pytest tests/ -v              # env: DATABASE_URL, REDIS_URL, DEBUG=true
   listed in `tests/integration_modules.txt`. When a test fails in the unit run only
   because it reaches the database or Redis another way, add its module or node id to
   that file. Don't move it out of its file. `REDIS_URL`, if set, must still name Redis db 15.
+- **Coverage floor** (`.coveragerc`, #413): `make test-unit` measures line and branch
+  coverage of `src/` and fails below `fail_under`. The floor only rises: when coverage
+  goes up, raise it (rounded down to one decimal) in the same PR; never lower it. Code
+  that should not count is excluded by a pattern in `.coveragerc` with its reason, not by
+  lowering the floor.
 - The Makefile wraps these with a `.venv` (`make setup`, `make lint`, `make test`,
   `make migrate`); pass `VENV=.venv312` (or any other venv) to use a different one.
   Its `db-start` target uses Homebrew services, so it is macOS-only.
@@ -117,6 +122,12 @@ publishes `ghcr.io/agentavow/scanner`.
 
 - **Tests wipe their database.** See the warning under "Backend": a dedicated test
   database per agent, never dev, staging or prod.
+- **Brand.** User-facing copy and design follow `docs/brand/` (v1, 15 Dec 2026); it
+  overrides older pages. Run copy through the no-AI-slop checklist there
+  (`docs/brand/voice-and-words.md`). Agents load the `agentavow-brand` skill
+  (`.claude/skills/agentavow-brand/SKILL.md`) first. CI runs
+  `scripts/ci/brand_copy_lint.py`: existing hits warn, a new banned word in a changed
+  file fails.
 - **Logging goes through `src/observability/`.** Log with `logging.getLogger(__name__)`;
   don't call `logging.basicConfig` or import a tracing library elsewhere (CLI entry
   points call `src.observability.setup_logging()`). The formatter adds request and

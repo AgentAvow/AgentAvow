@@ -97,7 +97,7 @@ connect.
 **Certified** is not a score band and not one of the three answers. It rides beside the answer ("Safe to
 connect · Certified") and is a separate set of checks the response reports under
 `certified.checks` — the published artifact was scanned, build provenance is verified, no drift, no
-critical or high finding, the verdict recomputes offline, and the whole tree was read — and every check must
+critical or high finding, the verdict can be verified offline, and the whole tree was read — and every check must
 pass. The mark itself shows only beside Safe to connect, at a score of 81 or above, once the sandbox result is
 in and with 8 or more files inspected; the response carries that display value as `certified_mark` (see
 [How scoring works](./how-grading-works.md)).
@@ -133,7 +133,7 @@ minute, max tokens per call, whether to confirm first) — so a gateway or frame
 
 Each finding lists a **severity** (critical / high / medium / low), the category, and where it was found.
 A finding is evidence, not an opinion — it points at the exact line or manifest entry. This is the "review"
-of a tool: recomputable scan evidence, not a star rating.
+of a tool: signed scan evidence anyone can verify offline, not a star rating.
 
 **Deprecated packages.** If the maintainer has retired an npm or PyPI package (npm `deprecated`, a yanked
 PyPI release, or the `Development Status :: 7 - Inactive` classifier), you'll see a **medium maintenance
@@ -168,7 +168,7 @@ See [Behavioral sandbox](./behavioral-sandbox.md) for what the sandbox runs, obs
 
 Every result lives at a shareable URL — `agentavow.com/check/{owner}/{repo}` — and ships with a **signed JWS
 attestation** (EdDSA) anyone can verify offline against our public keys. You don't have to trust the number;
-you can recompute it. See [Verify an AgentAvow attestation](./verify-attestations.md).
+you can check the signature yourself. See [Verify an AgentAvow attestation](./verify-attestations.md).
 
 ## Stay safe over time
 

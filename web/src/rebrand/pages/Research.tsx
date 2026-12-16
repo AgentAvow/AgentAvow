@@ -36,15 +36,15 @@ export default function RebrandResearch() {
     <div className="max-w-[880px] mx-auto px-6 py-16">
       <SEOHead
         title="Research & standards"
-        description="Quarterly reports and open specifications on agent-tool safety — every number backed by signed, reproducible scan evidence you can recompute yourself."
+        description="Quarterly reports and open specifications on agent-tool safety — every number backed by signed scan evidence you can verify offline yourself."
         path="/research"
       />
       <Reveal>
         <div className="max-w-[62ch]">
           <Eyebrow>Research</Eyebrow>
           <h1 className="mt-3 text-3xl md:text-4xl font-extrabold tracking-tight">What we're learning about agent-tool safety.</h1>
-          <p className="mt-3 text-text-muted text-[15.5px] leading-relaxed">Quarterly reports and open specifications — every number backed by signed, reproducible scan evidence you can recompute yourself. We publish the methodology, not just the conclusions.</p>
-          <p className="mt-3 text-text-muted text-[15.5px] leading-relaxed">Our reports count findings in real agent tools, such as MCP servers, npm and PyPI packages, and agent skills. Every figure comes from the same public scan engine as the check page, and every scan is a signed result that anyone can recompute and verify offline against our public keys. The Q3 2026 report reads its headline figure live, so it moves as the catalog grows. The specifications below are the formats behind those results, published so you can check your own implementation against ours.</p>
+          <p className="mt-3 text-text-muted text-[15.5px] leading-relaxed">Quarterly reports and open specifications — every number backed by signed scan evidence you can verify offline yourself. We publish the methodology, not just the conclusions.</p>
+          <p className="mt-3 text-text-muted text-[15.5px] leading-relaxed">Our reports count findings in real agent tools, such as MCP servers, npm and PyPI packages, and agent skills. Every figure comes from the same public scan engine as the check page, and every scan is a signed result that anyone can verify offline against our public keys. The Q3 2026 report reads its headline figure live, so it moves as the catalog grows. The specifications below are the formats behind those results, published so you can check your own implementation against ours.</p>
         </div>
       </Reveal>
 

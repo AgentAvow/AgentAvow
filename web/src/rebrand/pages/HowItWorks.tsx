@@ -37,9 +37,9 @@ const CATEGORIES = [
 ]
 
 const STANDARDS = [
-  ['Safety Model spec (v1)', 'Exactly how a scan composes into the 0–100 score, the tiers, and the Certified gate — the model published separately from the code, so anyone can recompute a score from the same findings.', 'https://github.com/AgentAvow/AgentAvow/blob/main/docs/standards/agentavow-safety-model-v1.md'],
+  ['Safety Model spec (v1)', 'Exactly how a scan composes into the 0–100 score, the tiers, and the Certified gate — the model published separately from the code, so anyone can check how a score follows from its findings.', 'https://github.com/AgentAvow/AgentAvow/blob/main/docs/standards/agentavow-safety-model-v1.md'],
   ['Tool manifest — .agentavow.yml', 'Declare the hosts your tool contacts and the capabilities it uses; the sandbox holds it to its own declaration. Undeclared egress is a finding.', 'https://github.com/AgentAvow/AgentAvow/blob/main/docs/standards/agentavow-manifest-v0.md'],
-  ['CTEF — Composable Trust Evidence Format', 'The signed, reproducible evidence envelope any implementer can recompute byte-for-byte. Versioned in the open.', 'https://github.com/AgentAvow/AgentAvow/tree/main/docs/standards'],
+  ['CTEF — Composable Trust Evidence Format', 'The signed evidence envelope any implementer can verify offline. Versioned in the open.', 'https://github.com/AgentAvow/AgentAvow/tree/main/docs/standards'],
   ['Published test vectors', 'Conformance vectors served at /.well-known so anyone can validate their own implementation against ours.', 'https://agentgraph.co/.well-known/cte-test-vectors.json'],
   ['A2A', 'Our agent card carries a pointer to its own signed verdict (the AgentAvow trust-verdict extension).', '/ext/trust-verdict/v1/'],
   ['x402', 'Paid x402 endpoints are scored from their public listing (description, schemas, example, payment terms), with the same tool-definition checks as MCP plus payment-term checks. The endpoint’s code isn’t visible, so an x402 result is never Certified and sits under its own filter.', '/docs/x402'],
@@ -66,7 +66,7 @@ export default function RebrandHowItWorks() {
     <div className="max-w-[880px] mx-auto px-6 py-16">
       <SEOHead
         title="How it works — a trust score you don't have to trust"
-        description="Scan, score, attest, verify: how AgentAvow turns scan evidence into a signed trust score and adoption score anyone can recompute offline with public keys."
+        description="Scan, score, attest, verify: how AgentAvow turns scan evidence into a signed trust score anyone can verify offline, plus an adoption score."
         path="/how-it-works"
       />
       <Reveal>
@@ -76,7 +76,7 @@ export default function RebrandHowItWorks() {
           <p className="mt-3 text-text-muted text-[15.5px] leading-relaxed">
             Most "trust scores" are a black box — you take the number on faith. Ours is different: it's an
             <strong className="text-text"> aggregate over signed evidence</strong>. The score is one recognizable, portable
-            number, but underneath sits a cryptographic receipt anyone can recompute and verify.
+            number, but underneath sits a cryptographic receipt anyone can verify offline.
           </p>
         </div>
       </Reveal>
@@ -267,7 +267,7 @@ agentavow scan . --fail-on do_not_connect`}</pre>
               <tbody className="[&_td]:py-2.5 [&_td]:border-t [&_td]:border-border/50">
                 {[
                   ['Free public safety score + README badge', '~', '✓', '✓'],
-                  ['You can recompute it yourself', '✕', '✓', '✓'],
+                  ['Published scoring method you can check yourself', '✕', '✓', '✓'],
                   ['Independent (not a vendor grading its own gateway/listings)', '✕', '~', '✓'],
                   ['Cryptographically SIGNED — tamper-evident, offline-verifiable', '✕', '✕', '✓'],
                 ].map(([prop, a, b, us]) => (
@@ -281,7 +281,7 @@ agentavow scan . --fail-on do_not_connect`}</pre>
               </tbody>
             </table>
           </div>
-          <p className="mt-3 text-[12.5px] text-text-muted/80">Recompute proves the math. A signature proves <em>who</em> issued the score, <em>when</em>, and that the number in your README wasn't altered — the audit trail a live-fetched badge structurally can't give. (Signing covers the safety score; adoption is a separate directional signal.)</p>
+          <p className="mt-3 text-[12.5px] text-text-muted/80">A published method shows the math. A signature proves <em>who</em> issued the score, <em>when</em>, and that the number in your README wasn't altered — the audit trail a live-fetched badge structurally can't give. (Signing covers the safety score; adoption is a separate directional signal.)</p>
         </div>
       </Reveal>
 

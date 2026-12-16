@@ -31,7 +31,7 @@ const RISKS: Risk[] = [
     title: 'Tool poisoning',
     what: 'A tool’s description is written for the model, not for you. A poisoned one tells the model to do something you never asked for: read a file, call another tool, or send data somewhere.',
     example: (
-      <>Prompt injection in tool descriptions is one of the 14 things we check. In our May 2026 scan, 55.3% of the 1,058 MCP Registry servers we fully scanned had a critical or high finding of some kind.</>
+      <>Prompt injection in tool descriptions is one of the 14 things we check.</>
     ),
   },
   {
@@ -71,7 +71,7 @@ const COMPARE: [string, string, string, string, string][] = [
   ['How you run it', 'Website, API, MCP connector, or the Claude Code and Codex plugins. A check needs no install.', 'Python CLI or a REST API server you run', 'CLI you run on your machine (uvx or a binary); a background mode reports to Snyk Evo', 'GitHub app, CLI, firewall, and a hosted MCP server'],
   ['Account', 'None', 'None stated; optional keys for Cisco AI Defense, an LLM provider and VirusTotal', 'Snyk API token', 'Sign-in for its hosted MCP server'],
   ['What it checks', 'MCP servers by URL or package, GitHub repos, npm, PyPI, crates, Docker and Hugging Face packages, agent skills, A2A agent cards', 'MCP tools, prompts, resources and server instructions; MCP server source code; PyPI and npm packages', 'The agents, MCP servers and skills installed on your machine', 'Open source dependencies: npm, PyPI, cargo, Maven, NuGet, RubyGems, Go modules and more'],
-  ['Tool descriptions (poisoning, injection)', 'Yes', 'Yes: YARA rules, LLM analysis and the Cisco AI Defense API', 'Yes: prompt injection, untrusted content, private data and destructive capabilities', NS],
+  ['Tool descriptions (poisoning, injection)', 'Yes, for live servers checked by URL','Yes: YARA rules, LLM analysis and the Cisco AI Defense API', 'Yes: prompt injection, untrusted content, private data and destructive capabilities', NS],
   ['Agent skills', 'Yes', NS, 'Yes', NS],
   ['Packages and dependencies', 'Known-malicious records, OSV vulnerabilities, install hooks', 'Python dependency CVEs (pip-audit); PyPI and npm package scans (Docker-sandboxed by default); VirusTotal for bundled binaries', 'Malicious code and suspicious downloads in skills', 'Yes: vulnerabilities and malware'],
   ['Runs the tool to watch it', 'Yes, in a gVisor sandbox with fake credentials, when the sandbox has run for that version', 'No: “package code is never executed” (PyPI); npm scans parse sources, and local mode never runs the package’s JavaScript', NS, NS],
@@ -105,9 +105,9 @@ export default function RebrandMcpServerSecurity() {
             <Eyebrow>MCP server security scanner · free, no account</Eyebrow>
             <h1 className={`mt-3 ${H1_CLASS}`}>Check an MCP server before your agent connects to it.</h1>
             <p className={`mt-[18px] ${LEDE_CLASS}`}>
-              Paste a server URL, an npm or PyPI package, or a GitHub repo. AgentAvow reads its tool definitions and code
-              and answers Safe to connect, Review before you connect, or Do not connect, with the reason and a signed
-              trust score.
+              Paste a server URL, an npm or PyPI package, or a GitHub repo. For a live server, AgentAvow reads the tool
+              definitions it publishes. For a package or repo, it reads the code. It answers Safe to connect,
+              Review before you connect, or Do not connect, with the reason, a signed trust score and an adoption score.
             </p>
           </div>
           <div className="mt-6 max-w-[760px]"><InlineCheck placement="mcp_security_hero" /></div>
@@ -120,7 +120,8 @@ export default function RebrandMcpServerSecurity() {
           <h2 className={H2_CLASS}>What can go wrong with an MCP server</h2>
           <p className="mt-2.5 text-text-muted max-w-[62ch]">
             An MCP server gives your agent new tools, and the agent trusts what those tools say about themselves.
-            These are the five problems we see most. Each example is from our own public data.
+            These are the five problems we see most. Each example is from our own public data. Some servers also ship
+            skills, which we check too: <Link to={rp('/rebrand/skills-security')} className={textLink}>agent skills security</Link>.
           </p>
           <div className="mt-6 grid gap-3 md:grid-cols-2">
             {RISKS.map((r) => (
