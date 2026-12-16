@@ -24,7 +24,7 @@ The servers your other plugins bring are checked too. In a folder with nothing o
 for example "AgentAvow: your 3 tools are fine: all Safe to connect." If that line
 changes during the day (say you add a server that reads Do not connect), it is shown
 again. A connected server that reads Do not connect is never left out: when a session
-start reports something else, its line ends "Still connected: '<name>' Do not connect,
+start reports something else, its line ends "Still connected: '<name>' Do not connect ·
 <reason>", and in a project folder where nothing is new that line is shown on its own,
 once a day.
 
@@ -90,8 +90,8 @@ that server and:
   answer, gives the score and the report link, and says how to allow that one server.
 - **asks** before a tool on a remote server whose definition no longer matches the one
   AgentAvow checked, or that the check never saw. The gate fetches `tools/list` from the
-  server itself, at most once per server per 15 minutes, and works out the per-tool
-  digest the signed attestation carries again. That is done offline, with no call to
+  server itself, at most once per server per 15 minutes, and works out each tool's digest
+  again and compares it with the one the signed attestation carries. That is done offline, with no call to
   AgentAvow. A server whose definitions changed is checked again at your next session
   start.
 - **asks** before a tool on a server the session-start hook checks when no verified
