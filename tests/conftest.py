@@ -1088,6 +1088,22 @@ def _no_live_kev_lookup(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_background_install_catalog_capture(request, monkeypatch):
+    """A stored package read from the install hook schedules a background task that adds
+    the package to the catalog (``public_scan_router._schedule_install_catalog_capture``,
+    #767). That task opens its own session and commits, so a row written after a test
+    ended landed in another test's database (one extra listed tool page in
+    tests/test_tool_sitemap_growth.py under -n auto). Off in tests;
+    tests/test_catalog_install_capture.py tests it on purpose and keeps it."""
+    if request.module.__name__.endswith("test_catalog_install_capture"):
+        return
+    from src.api import public_scan_router
+
+    monkeypatch.setattr(public_scan_router, "_schedule_install_catalog_capture",
+                        lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_tool_page_adoption(monkeypatch):
     """A tool page reads the live adoption summary (``tool_pages_router.live_adoption``)
     so it says what the API says. Off in tests (the stored values stay), so no page
