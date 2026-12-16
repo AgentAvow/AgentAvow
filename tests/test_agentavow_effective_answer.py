@@ -216,7 +216,7 @@ def test_gate_denies_a_signed_safe_repo_whose_skill_is_do_not_connect(gate):
                                             effective_reason=SKILL_WHY))
     assert out is not None and out[0] == "deny"
     reason = out[1]
-    assert reason.startswith(f"AgentAvow: Do not connect — {SKILL_WHY}.")
+    assert reason.startswith(f"AgentAvow: Do not connect · {SKILL_WHY}.")
     # The repo's signed score is labelled as the repository's, never shown as the skill's.
     assert "MCP 'srv' scored 90/100" not in reason
     assert "that answer is for a skill it holds; its own score is 90/100" in reason
@@ -241,7 +241,7 @@ def test_gate_keeps_a_signed_do_not_connect_with_its_signed_reason(gate):
                                             effective_decision="safe",
                                             effective_reason="skills are fine"))
     assert out is not None and out[0] == "deny"
-    assert out[1].startswith("AgentAvow: Do not connect — a planted credential left the "
+    assert out[1].startswith("AgentAvow: Do not connect · a planted credential left the "
                              "sandbox.")
     assert "MCP 'srv' scored 30/100 (tier restricted)" in out[1]
     assert "skills are fine" not in out[1] and "skill it holds" not in out[1]
@@ -309,7 +309,7 @@ def test_install_check_uses_the_effective_answer_fresh_and_cached(tmp_path, monk
         hso = _install(mod, monkeypatch, capsys)["hookSpecificOutput"]
         assert hso["permissionDecision"] == "ask"
         msg = hso["permissionDecisionReason"]
-        assert f"⛔ npm package 'skilly': Do not connect — {SKILL_WHY}" in msg
+        assert f"⛔ npm package 'skilly': Do not connect · {SKILL_WHY}" in msg
         assert "its own score is 90/100" in msg
         assert "AgentAvow 90/100" not in msg
     assert len(calls) == 1  # the second answer came from the signed cached grade
@@ -333,7 +333,7 @@ def test_install_check_never_loosens_a_signed_do_not_connect(tmp_path, monkeypat
         hso = _install(mod, monkeypatch, capsys)["hookSpecificOutput"]
         assert hso["permissionDecision"] == "ask"
         msg = hso["permissionDecisionReason"]
-        assert "Do not connect — a known-malicious package · AgentAvow 5/100" in msg
+        assert "Do not connect · a known-malicious package · AgentAvow 5/100" in msg
         assert "skills are fine" not in msg
 
 
@@ -378,7 +378,7 @@ def test_denied_memory_keeps_a_skill_deny_and_its_label(gate, tmp_path, monkeypa
     # and labels the score as the repository's.
     out = gate._remembered_deny("srv", "ask", {URL}, None)
     assert out[0] == "deny"
-    assert out[1].startswith(f"AgentAvow: Do not connect — {SKILL_WHY}.")
+    assert out[1].startswith(f"AgentAvow: Do not connect · {SKILL_WHY}.")
     assert "its own score is 90/100" in out[1]
 
     # A later signed grade that is safe with no stricter effective answer clears it.

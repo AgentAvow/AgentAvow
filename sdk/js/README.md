@@ -184,7 +184,7 @@ How it decides, in order:
 
 1. AgentAvow could not answer, or the attestation did not verify: `onApiError`
    (default `block`, fail closed).
-2. No grade for the target: `onUnscanned` (default `block`).
+2. No answer for the target: `onUnscanned` (default `block`).
 3. A `blockOn` trigger fired: `do_not_connect`. Defaults: a critical finding, a
    sandbox canary credential exfiltrated, a known-malicious dependency, the
    blocked tier (score 0 to 10). Add `'high'` to block on high findings too.
@@ -202,7 +202,7 @@ reader can show it next to the decision.
 Then, for a tool call, the drift step: the served definition's digest
 (`sha256` over JCS of `{profile, tool}`, profile `agentavow.mcp-tool-definition.v1`)
 must equal the digest in the signed `tool_digests` map, or in your `pins` for
-that server if you set any. A mismatch, or a tool the grade never saw, follows
+that server if you set any. A mismatch, or a tool the check never saw, follows
 `onDrift` (`block` | `review` | `allow`).
 
 The policy is one JSON-able object:
@@ -213,10 +213,10 @@ The policy is one JSON-able object:
 | `blockOn` | `['critical', 'sandbox_canary', 'malicious_dependency', 'blocked_tier']` | Hard stops, regardless of score. `'high'` is available. |
 | `onReview` | `'block'` | `block` / `warn` / `confirm`. |
 | `onDrift` | `'block'` | `block` / `review` / `allow` for a changed or unknown tool definition. |
-| `onUnscanned` | `'block'` | `block` / `review` / `allow` when there is no grade. |
+| `onUnscanned` | `'block'` | `block` / `review` / `allow` when there is no answer. |
 | `onApiError` | `'block'` | `block` (fail closed) / `allow` (run with a warning). Headless agents should keep the default. |
 | `maxStaleMs` | 30 days | Older analysis is `review`. |
-| `cacheTtlMs` | 1 hour | In-memory grade cache; a stale entry is served while one refresh runs. |
+| `cacheTtlMs` | 1 hour | In-memory answer cache; a stale entry is served while one refresh runs. |
 | `pins` | `{}` | `{ server: { toolName: 'sha256:…' } }`: expected digests you reviewed; they replace the signed map for that server. |
 | `verifySignature` | `true` | Verify the JWS and decide on signed fields only. See below. |
 | `requirePq` | `false` | Also require the post-quantum `jws_pq` (ML-DSA-87) to be present and verified. See below. |
@@ -244,7 +244,7 @@ is unavailable.
 (FIPS 204), alongside Ed25519: `jws_pq`, a detached-payload JWS
 (`<protected>..<signature>`) over the same payload as `jws`, with the `AKP` key
 `agentgraph-security-mldsa87-v1` in the same JWKS. Ed25519 stays required. When
-`jws_pq` is present it must verify too, or the grade is `invalid`. When it is
+`jws_pq` is present it must verify too, or the answer is `invalid`. When it is
 absent (older responses; a relay can also strip it) the gate decides on Ed25519
 alone unless `requirePq: true`. Web Crypto has no ML-DSA yet, so the check uses
 [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum), an
@@ -323,7 +323,7 @@ export function Assistant() {
 `fetch` wrapped (a field Flue's definition validator accepts, so it works with
 `useMcpConnection` and `defineMcpConnection` unchanged). Flue hands that `fetch`
 to the MCP transport, which POSTs every JSON-RPC message through it. On
-`initialize` the wrapper fetches the server's grade and, on `do_not_connect`,
+`initialize` the wrapper fetches the server's answer and, on `do_not_connect`,
 throws: the connect fails, and with `optional: true` Flue mounts no tools from
 that server and announces the reason to the model as a `resources` signal.
 Without `optional`, the submission fails with that reason. On `tools/list` the
@@ -345,12 +345,12 @@ call to a changed tool is denied.
 
 Notes:
 
-- Nothing runs at module scope; the grade is fetched inside the connect, which
+- Nothing runs at module scope; the answer is fetched inside the connect, which
   Flue performs in request context, so the Cloudflare Workers target works
   (the gate needs only `fetch` and WebCrypto).
 - `onReview: 'confirm'` needs your `confirm` hook; Flue has no built-in approval
   pause, so without one `confirm` blocks.
-- A server you proxy or grade under a package coordinate: `coordinates: { deepwiki: 'npm:@scope/server' }`.
+- A server you proxy or check under a package coordinate: `coordinates: { deepwiki: 'npm:@scope/server' }`.
 - An `mcp__` tool from a connection you did not wrap with `gate.connection` is
   not gated (`unmapped: 'block'` to refuse it).
 - Legacy `transport: 'sse'`: replies arrive on the GET stream, so the connect
@@ -372,7 +372,7 @@ const { servers, disallowedTools, refused } = await gate.mcpServers({
 for await (const m of query({ prompt, options: { mcpServers: servers, disallowedTools, hooks: gate.hooks() } })) { /* … */ }
 ```
 
-- `mcpServers(config)` grades each server (its https URL, or `coordinates: { name: 'npm:…' }`) and returns only the ones that pass. For an https server it also reads the server's `tools/list` and puts any tool whose definition drifted from the signed digest into `disallowedTools` (`mcp__<server>__<tool>`).
+- `mcpServers(config)` checks each server (its https URL, or `coordinates: { name: 'npm:…' }`) and returns only the ones that pass. For an https server it also reads the server's `tools/list` and puts any tool whose definition drifted from the signed digest into `disallowedTools` (`mcp__<server>__<tool>`).
 - `hooks()` is a `PreToolUse` hook on `mcp__.*`. A call that fails returns `permissionDecision: 'deny'` with the reason (the model gets it as the tool result); it holds in every permission mode, including `bypassPermissions`. Review under `onReview: 'confirm'` with no `confirm` hook returns `'ask'`, the SDK's own approval flow.
 - `canUseTool` gives the same decision in the `canUseTool` shape, for code that already routes approvals through it (auto-approved tools never reach it, so prefer the hook).
 - Non-`mcp__` tools (Bash, Edit, your own tools) are not gated; an `mcp__` tool from a server the gate wasn't given follows `unmapped`.
@@ -438,7 +438,7 @@ What a call does:
   with `· Certified` after the phrase when the tool carries the mark), and
   `agentavow` is the `Decision` (`decision`, `allowed`, `outcome`, `score`,
   `tier`, `certified`, `reportUrl`, `servedDigest`, `signedDigest`, `attestation`)
-  without the raw grade and attestation payload. Nothing throws unless you set
+  without the raw answer and attestation payload. Nothing throws unless you set
   `onBlock: 'throw'` (a `GateError` whose `decision` is the same object).
 - **Review before you connect**: per `onReview`. `block` (default) as above;
   `warn` runs and calls `onWarn`; `confirm` sets the tool's `needsApproval`, so
@@ -489,7 +489,7 @@ or other fields the AI SDK drops and the server cannot be fetched, pass
 
 What changes for a 0.2.x caller:
 
-- **The default floor is 51, not 81.** A tool graded 51 to 80 now runs. Pass
+- **The default floor is 51, not 81.** A tool with a trust score of 51 to 80 now runs. Pass
   `allowFloor: 81` (or keep `minScore: 81`) for the old floor.
 - **A high finding is review, not a block,** unless `blockOn` includes `'high'`
   (the 0.2.x default `blockOn` did; passing it explicitly keeps that).

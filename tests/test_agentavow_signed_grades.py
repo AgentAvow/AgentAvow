@@ -219,7 +219,7 @@ def test_a_tampered_signed_decision_is_not_a_grade(gate):
 def test_a_grade_signed_for_another_server_is_not_a_grade(gate):
     rec = sign_record(_rec("safe", 95, "trusted"), targetId="https://other.example.com/mcp")
     decision, reason = _decide(gate, {"srv": rec})
-    assert decision == "ask" and "not yet graded" in reason
+    assert decision == "ask" and "not yet checked" in reason
 
 
 def test_a_record_moved_to_another_server_is_not_a_grade(gate, monkeypatch):
@@ -261,7 +261,7 @@ def test_the_minimum_forged_record_is_not_a_grade(gate):
 
 def test_a_deleted_record_is_not_a_silent_allow(gate):
     decision, reason = _decide(gate, {})
-    assert decision == "ask" and "no grade on file" in reason
+    assert decision == "ask" and "no answer on file" in reason
 
 
 @pytest.mark.parametrize("overrides", [{"payload_type": "SomethingElse"},

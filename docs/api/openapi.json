@@ -60414,14 +60414,35 @@
             }
           },
           {
+            "description": "Sort key. name (A-Z first), adoption (most used first), checked (newest first), answer (Safe to connect first), score (highest first); score-desc / score-asc are the score key with its direction. default is the Browse rank and ignores dir.",
             "in": "query",
             "name": "sort",
             "required": false,
             "schema": {
               "default": "default",
-              "pattern": "^(default|score-asc|score-desc|name|adoption)$",
+              "description": "Sort key. name (A-Z first), adoption (most used first), checked (newest first), answer (Safe to connect first), score (highest first); score-desc / score-asc are the score key with its direction. default is the Browse rank and ignores dir.",
+              "pattern": "^(default|score-desc|score-asc|name|adoption|checked|answer|score)$",
               "title": "Sort",
               "type": "string"
+            }
+          },
+          {
+            "description": "Flip a sort key: asc or desc. Omitted, each key takes its natural direction (see sort). Rows with no value for the key sort last either way.",
+            "in": "query",
+            "name": "dir",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(asc|desc)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Flip a sort key: asc or desc. Omitted, each key takes its natural direction (see sort). Rows with no value for the key sort last either way.",
+              "title": "Dir"
             }
           },
           {

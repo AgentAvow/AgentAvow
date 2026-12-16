@@ -851,7 +851,7 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
 
   if (grade.error) {
     d.outcome = 'api_error';
-    d.reason = `AgentAvow could not grade ${server} (${grade.error}). ${report}`;
+    d.reason = `AgentAvow could not check ${server} (${grade.error}). ${report}`;
     return softened(d, policy.onApiError === 'block' ? 'block' : 'allow', policy);
   }
   if (policy.verifySignature && grade.signature !== 'verified') {
@@ -861,7 +861,7 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
   }
   if (grade.score === null) {
     d.outcome = 'unscanned';
-    d.reason = `AgentAvow has no grade for ${server}. ${report}`;
+    d.reason = `AgentAvow has not checked ${server} yet. ${report}`;
     return softened(d, policy.onUnscanned, policy);
   }
 
@@ -893,7 +893,7 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
     d.decision = 'do_not_connect';
     d.allowed = false;
     d.outcome = tierOnly ? 'blocked' : 'finding';
-    d.reason = `AgentAvow: do not connect ${what}: ${hits.join('; ')} (graded ${scoreText(grade)}). ${report}`;
+    d.reason = `AgentAvow: do not connect ${what}: ${hits.join('; ')} (trust score ${scoreText(grade)}). ${report}`;
     return d;
   }
 
@@ -902,28 +902,28 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
   const stale = Number.isFinite(scanned) && (Date.now() - scanned) > policy.maxStaleMs;
   if (grade.score < policy.allowFloor) {
     d.outcome = 'low_score';
-    d.reason = `AgentAvow: review ${what}: graded ${scoreText(grade)}, below the floor of ${policy.allowFloor}. ${report}`;
+    d.reason = `AgentAvow: review ${what}: its trust score is below the floor of ${policy.allowFloor} (${scoreText(grade)}). ${report}`;
   } else if (grade.criticalReview > 0 && !signedAnswer) {
     d.outcome = 'finding';
-    d.reason = `AgentAvow: review ${what}: the grade (${scoreText(grade)}) carries ${grade.criticalReview} critical finding${grade.criticalReview > 1 ? 's' : ''} AgentAvow reads as review (a hardcoded credential or a published advisory). ${report}`;
+    d.reason = `AgentAvow: review ${what}: the answer (${scoreText(grade)}) carries ${grade.criticalReview} critical finding${grade.criticalReview > 1 ? 's' : ''} AgentAvow reads as review (a hardcoded credential or a published advisory). ${report}`;
   } else if (grade.high > 0 && !policy.blockOn.includes('high')) {
     d.outcome = 'finding';
-    d.reason = `AgentAvow: review ${what}: the grade (${scoreText(grade)}) carries ${grade.high} high finding${grade.high > 1 ? 's' : ''}. ${report}`;
+    d.reason = `AgentAvow: review ${what}: the answer (${scoreText(grade)}) carries ${grade.high} high finding${grade.high > 1 ? 's' : ''}. ${report}`;
   } else if (stale) {
     d.outcome = 'stale';
-    d.reason = `AgentAvow: review ${what}: the grade (${scoreText(grade)}) is from ${grade.scannedAt}, older than ${Math.round(policy.maxStaleMs / 86_400_000)} days. ${report}`;
+    d.reason = `AgentAvow: review ${what}: the answer (${scoreText(grade)}) is from ${grade.scannedAt}, older than ${Math.round(policy.maxStaleMs / 86_400_000)} days. ${report}`;
   } else if (grade.apiDecision === 'review') {
     d.outcome = 'finding';
-    d.reason = `AgentAvow: review ${what}: AgentAvow labels it review (graded ${scoreText(grade)}). ${report}`;
+    d.reason = `AgentAvow: review ${what}: AgentAvow labels it review (trust score ${scoreText(grade)}). ${report}`;
   } else if (grade.effectiveDecision === 'review') {
     d.outcome = 'finding';
-    d.reason = `AgentAvow: review ${what}: ${grade.effectiveReason ?? 'its skills say review'} (repo graded ${scoreText(grade)}). ${report}`;
+    d.reason = `AgentAvow: review ${what}: ${grade.effectiveReason ?? 'its skills say review'} (repo trust score ${scoreText(grade)}). ${report}`;
   } else {
     d.decision = 'safe';
     d.allowed = true;
     d.outcome = 'allow';
-    d.reason = `AgentAvow: ${server} graded ${scoreText(grade)}${grade.certified ? ', Certified' : ''}` +
-      `${grade.signature === 'verified' ? ', attestation verified' : ''}; ${toolName ? `'${toolName}' allowed` : 'safe to connect'}.`;
+    d.reason = `AgentAvow checked ${server} (${scoreText(grade)}${grade.certified ? ', Certified' : ''}` +
+      `${grade.signature === 'verified' ? ', attestation verified' : ''});${toolName ? `'${toolName}' allowed` : 'safe to connect'}.`;
     return d;
   }
   d.decision = 'review';
@@ -950,7 +950,7 @@ export function applyDrift(
   const expectedMap = pins && Object.keys(pins).length ? pins : grade.toolDigests;
   const source = expectedMap === grade.toolDigests ? 'signed' : 'pinned';
   if (!Object.keys(expectedMap).length) {
-    d.warnings.push(`the grade for ${server} carries no signed tool digests; drift not checked`);
+    d.warnings.push(`the answer for ${server} carries no signed tool digests; drift not checked`);
     return d;
   }
   if (Object.keys(expectedMap).length > MAX_TOOL_DIGESTS) {
@@ -965,7 +965,7 @@ export function applyDrift(
   const report = `Report: ${d.reportUrl}`;
   if (expected === undefined) {
     d.outcome = 'unknown_tool';
-    d.reason = `AgentAvow: '${d.toolName}' on ${server} is not among the tools ${source === 'signed' ? 'AgentAvow graded' : 'you pinned'} (${scoreText(grade)}); the server added it since. ${report}`;
+    d.reason = `AgentAvow: '${d.toolName}' on ${server} is not among the tools ${source === 'signed' ? 'AgentAvow checked' : 'you pinned'} (${scoreText(grade)}); the server added it since. ${report}`;
     return softened(d, policy.onDrift, policy);
   }
   // Fail closed: a definition the gate cannot digest, or one bound only to the
@@ -1048,7 +1048,7 @@ export function evaluate(
     toolName, server, grade, servedDigest: null, signedDigest: null, warnings: [] as string[],
   };
   if (grade.error) {
-    const reason = `AgentAvow could not grade ${server} (${grade.error}); '${toolName}' was ` +
+    const reason = `AgentAvow could not check ${server} (${grade.error}); '${toolName}' was ` +
       `${failClosed ? 'not run' : 'run unchecked'}. Report: ${report}`;
     const d: GateDecision = { ...b, allow: !failClosed, outcome: 'api_error', reason };
     if (!failClosed) d.warnings.push(reason);
@@ -1057,21 +1057,21 @@ export function evaluate(
   if (grade.score === null || grade.score < minScore) {
     return {
       ...b, allow: false, outcome: 'low_score',
-      reason: `AgentAvow blocked '${toolName}' on ${server}: graded ${scoreText(grade)}, ` +
-        `below the floor of ${minScore}. Not run. Report: ${report}`,
+      reason: `AgentAvow blocked '${toolName}' on ${server}: its trust score is below the floor ` +
+        `of ${minScore} (${scoreText(grade)}). Not run. Report: ${report}`,
     };
   }
   const hits = blockingFindings(grade, blockOn);
   if (hits.length) {
     return {
       ...b, allow: false, outcome: 'finding',
-      reason: `AgentAvow blocked '${toolName}' on ${server}: the grade (${scoreText(grade)}) ` +
+      reason: `AgentAvow blocked '${toolName}' on ${server}: the answer (${scoreText(grade)}) ` +
         `carries ${hits.join(' and ')} findings. Not run. Report: ${report}`,
     };
   }
   const decision: GateDecision = {
     ...b, allow: true, outcome: 'allow',
-    reason: `AgentAvow: ${server} graded ${scoreText(grade)}; '${toolName}' allowed.`,
+    reason: `AgentAvow checked ${server} (${scoreText(grade)}); '${toolName}' allowed.`,
   };
   const signedMap = grade.toolDigests;
   const served = opts.servedDefinition ?? null;
@@ -1082,7 +1082,7 @@ export function evaluate(
     return decision;
   }
   if (!signedCount) {
-    decision.warnings.push(`the grade for ${server} carries no signed tool digests; drift not checked`);
+    decision.warnings.push(`the answer for ${server} carries no signed tool digests; drift not checked`);
     return decision;
   }
   if (signedCount > MAX_TOOL_DIGESTS) {
@@ -1098,7 +1098,7 @@ export function evaluate(
     return {
       ...decision, allow: false, outcome: 'unknown_tool',
       reason: `AgentAvow blocked '${toolName}' on ${server}: it was not among the tools AgentAvow ` +
-        `graded (${scoreText(grade)}); the server added it since. Not run. Report: ${report}`,
+        `checked (${scoreText(grade)}); the server added it since. Not run. Report: ${report}`,
     };
   }
   if (servedDigest === null || servedDigest === UNBOUND_DIGEST || signed === UNBOUND_DIGEST) {
@@ -1113,7 +1113,7 @@ export function evaluate(
     return {
       ...decision, allow: false, outcome: 'drift',
       reason: `AgentAvow blocked '${toolName}' on ${server}: its definition changed since AgentAvow ` +
-        `graded this server (${scoreText(grade)}) — signed ${signed.slice(0, 19)}…, served ` +
+        `checked this server (${scoreText(grade)}) — signed ${signed.slice(0, 19)}…, served ` +
         `${servedDigest.slice(0, 19)}…. Not run. Report: ${report}`,
     };
   }
@@ -1583,7 +1583,7 @@ export function createGate(options: GatePolicy & GateHooks = {}): Gate {
       return {
         decision: block ? 'do_not_connect' : 'safe', allowed: !block, outcome: 'unmapped',
         reason: block
-          ? `AgentAvow: '${toolName}' maps to no graded server (unmapped: 'block'). Not run.`
+          ? `AgentAvow: '${toolName}' maps to no server for AgentAvow to check (unmapped: 'block'). Not run.`
           : `'${toolName}' maps to no server; not gated.`,
         score: null, tier: null, certified: false, reportUrl: `${WEB}/check`, attestation: null, server: null, toolName,
         servedDigest: null, signedDigest: null, warnings: [], grade: null,

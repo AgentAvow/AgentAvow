@@ -95,12 +95,12 @@ def test_adoption_text(pc, rec, want):
 def test_answer_carries_both_scores(pc):
     r = {"decision": "review", "decision_reason": "a high finding", "score": 66,
          "adoption": {"score": 59}}
-    assert pc._answer(r) == ("Review before you connect — a high finding · AgentAvow 66/100"
+    assert pc._answer(r) == ("Review before you connect · a high finding · AgentAvow 66/100"
                              " · adoption 59/100")
     r["decision_from_skills"] = True
     assert pc._answer(r).endswith("its own score is 66/100 · adoption 59/100")
     assert pc._answer({"decision": "safe", "decision_reason": "x", "score": 90}) \
-        == "Safe to connect — x · AgentAvow 90/100"
+        == "Safe to connect · x · AgentAvow 90/100"
 
 
 class _Resp(io.BytesIO):
