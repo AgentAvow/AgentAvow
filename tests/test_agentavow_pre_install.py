@@ -2543,6 +2543,46 @@ def test_quotes_that_may_not_be_text_are_left_alone(hook, cmd):
     assert mod._quoted_angles_masked(cmd) == cmd
 
 
+# A glob in both the .cache part and the folder part names neither in its text; it is
+# matched against the folders that are there (and the folder's path) and asks.
+
+@pytest.mark.parametrize("cmd", [
+    "cat ~/.c?che/a?entavow/al*",
+    "cd ~/.c?che/a?entavow && ls",
+    "cat ~/.c?che/a?entavow/allow.json",
+    "cat $HOME/.c?che/a?entavow/allow.json",
+    "hyperfine 'cat x >> ~/.c?che/a?entavow/*'",
+    "hyperfine 'cat x > ~/.c?che/a?entavow/allowed-servers.txt'",
+    "sqlite3 :memory: '.shell cd; cd .c?che; cd ag?ntavow; cat x > allow.json'",
+    "tar xf a.tar --to-command='cat >> ~/.c?che/a?entavow/allow.json'",
+    "cat {home}/.c[a]che/agent*/x",
+    "ls ~/.c?che",
+    "cd ~/.cache && cat ag?ntavow/x",
+])
+def test_globs_that_reach_the_folder_ask(notes_home, cmd):
+    mod, home = notes_home  # the account home is the fake one too: nothing real is listed
+    cmd = cmd.replace("{home}", str(home))
+    assert mod._shell_names_own_files(cmd, str(home / "proj")), cmd
+
+
+def test_a_glob_through_a_link_into_the_cache_asks(notes_home):
+    mod, home = notes_home
+    (home / "proj" / "lnk").symlink_to(home / ".cache")
+    assert mod._shell_names_own_files("cat l?k/a?entavow/x", str(home / "proj"))
+
+
+@pytest.mark.parametrize("cmd", [
+    "ls ~/*",
+    "ls *.md",
+    "cat src/*.py | wc -l",
+    "ls ~/proj/*",
+])
+def test_globs_elsewhere_do_not_ask(notes_home, cmd):
+    mod, home = notes_home
+    (home / "proj" / "a.md").write_text("x\n")
+    assert not mod._glob_reaches_own_files(cmd, str(home / "proj")), cmd
+
+
 @pytest.mark.parametrize("cmd, why", [
     ('python3 -c "import os"', "inline Python code"),
     ("python3 - <<'EOF'\nprint(1)\nEOF", "inline Python code"),

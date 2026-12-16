@@ -4329,6 +4329,91 @@ def _find_reaches_own_files(command: str, cwd: object) -> bool:
     return False
 
 
+# A word with a glob in it (`~/.c?che/a?entavow/al*`) names no folder in its text, so
+# each glob part is matched against the path of ~/.cache and AgentAvow's folder, and
+# expanded against the folders that are there now (for links): a match at ~/.cache, at
+# AgentAvow's folder or inside it asks. Past _GLOB_MAX_WORDS glob words the command
+# asks; past _GLOB_MAX_HITS matches for one part, the rest of that part is not walked.
+_GLOB_WORD_SPLIT = re.compile(r"[\s;&|<>()=,{}]+")
+_GLOB_MAX_WORDS = 64
+_GLOB_MAX_HITS = 2000
+
+
+def _glob_reaches_own_files(command: str, cwd: object) -> bool:
+    """Whether a glob word in the command, expanded as the shell would against the
+    folders that are there now, reaches ~/.cache or AgentAvow's folder. A relative word
+    is expanded from the working directory and every folder a `cd` leads to; when a
+    `cd` can't be followed, from the home folder and ~/.cache too."""
+    import glob as _glob
+
+    raw = re.sub(r"[\"'`\\]", "", str(command))
+    words = [w for w in _GLOB_WORD_SPLIT.split(raw) if _GLOB_CHAR.search(w)]
+    if not words:
+        return False
+    if len(words) > _GLOB_MAX_WORDS:
+        return True
+    own = os.path.realpath(_own_dir()).lower()
+    cache = os.path.dirname(own)
+    # The folder as spelled and as its real path: a glob part is matched against both.
+    own_spellings = list(dict.fromkeys(
+        [own, os.path.abspath(str(_own_dir())).lower()]))
+    homes = list(dict.fromkeys(
+        os.path.realpath(str(h))
+        for h in (_account_home(), pathlib.Path(os.path.expanduser("~"))) if h))
+    bases: list[str] = ([os.path.realpath(os.path.expanduser(cwd))]
+                        if isinstance(cwd, str) and cwd else [])
+    if re.search(r"(?<![\w-])(?:cd|pushd|chdir)(?![\w-])", raw):
+        tracked = None
+        with contextlib.suppress(Exception):
+            tracked = _tracked_bases(command, cwd)
+        bases += tracked if tracked else homes + [cache]
+    bases = list(dict.fromkeys(bases))
+
+    def hits(path: str) -> bool:
+        real = os.path.realpath(path).lower()
+        return real == cache or real == own or real.startswith(own + "/")
+
+    def pattern_hits(parts: list[str]) -> bool:
+        """The glob parts, as text, can match ~/.cache, the folder or a path in it."""
+        for spelled in own_spellings:
+            target = spelled.split("/")
+            if len(parts) < len(target) - 1:
+                continue
+            # As the shell: a leading dot is only matched by a dot (`*` skips .cache).
+            if all(fnmatch.fnmatchcase(t, p.lower()) and (t[:1] != "." or p[:1] == ".")
+                   for t, p in zip(target, parts[:len(target)])):
+                return True
+        return False
+
+    for w in dict.fromkeys(words):
+        if len(w) > _MAX_PATH:
+            return True
+        w = re.sub(r"^\$(?:HOME\b|\{HOME\})", "~", w)
+        if w.startswith("~"):
+            if not (w == "~" or w.startswith("~/")):
+                continue
+            starts = [h + w[1:] for h in homes]
+        elif w.startswith("/"):
+            starts = [w]
+        else:
+            starts = [os.path.join(b, w) for b in bases]
+        for start in starts:
+            parts = os.path.normpath(start).split("/")
+            if pattern_hits(parts):
+                return True
+            # Expanded up to its last glob part, as the shell would: what is after it is
+            # spelled out, and a path already in the folder asks whatever it adds.
+            last = max((k for k, p in enumerate(parts) if _GLOB_CHAR.search(p)), default=0)
+            if not last:
+                continue
+            for n, m in enumerate(_glob.iglob("/".join(parts[:last + 1]))):
+                if n >= _GLOB_MAX_HITS:
+                    break
+                if hits(m):
+                    return True
+    return False
+
+
 def _read_shell_command(command: str, cwd: object = None) -> bool:
     """Whether a shell command names AgentAvow's cache folder as a path or one of its
     files by name, in any of the spellings a person or a script would use: ~ / $HOME /
@@ -4343,6 +4428,8 @@ def _read_shell_command(command: str, cwd: object = None) -> bool:
     if _NAMED_FILE.search(raw.lower()):
         return True
     if _find_reaches_own_files(command, cwd) or _runs_note_naming_own_files(command, cwd):
+        return True
+    if _glob_reaches_own_files(command, cwd):
         return True
     try:
         if _out_of_reach(command, cwd):  # no way to ~/.cache: the name alone never asks
