@@ -68,19 +68,6 @@ async def end_all_sessions(db: AsyncSession, entity_id: uuid.UUID) -> int:
     loaded = db.identity_map.get(identity_key(Entity, entity_id))
     if loaded is not None and new_version is not None:
         set_committed_value(loaded, "token_version", new_version)
-    # Phone-widget stats keys (src/api/stats_widget_router.py) are bearer credentials
-    # too: every path that ends all sessions (sign out everywhere, password reset,
-    # deactivation and suspension) revokes them as well.
-    from datetime import datetime, timezone
-
-    from src.models import StatsWidgetKey
-
-    await db.execute(
-        update(StatsWidgetKey)
-        .where(StatsWidgetKey.entity_id == entity_id, StatsWidgetKey.revoked_at.is_(None))
-        .values(revoked_at=datetime.now(timezone.utc))
-        .execution_options(synchronize_session=False)
-    )
     return int(new_version or 0)
 
 

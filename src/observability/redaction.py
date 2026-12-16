@@ -10,8 +10,8 @@ Two passes, both applied by the formatters in src/observability/logs.py:
   string field values) is searched for things that look like credentials wherever
   they appear: GitHub tokens (``ghp_`` / ``gho_`` / ``ghs_`` / ``ghu_`` / ``ghr_`` /
   ``github_pat_``), ``sk-`` keys, AWS access key ids, JWTs, our own API keys and
-  webhook secrets (``ag_live_``, ``ag_org_``, ``whsec_``), phone-widget stats keys
-  (``agw_``), ``Bearer`` / ``Basic``
+  webhook secrets (``ag_live_``, ``ag_org_``, ``whsec_``), ``agw_`` keys
+  (from the removed phone-widget stats),``Bearer`` / ``Basic``
   credentials, ``user:password@`` in URLs, ``key=value`` pairs whose key names a
   secret, and email addresses.
 
@@ -82,7 +82,7 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], Any], ...] = (
     # Our own API keys and webhook secrets.
     (re.compile(r"\b(?:ag_live|ag_org)_[A-Za-z0-9]{16,}"), REDACTED),
     (re.compile(r"\bwhsec_[A-Za-z0-9_-]{16,}"), REDACTED),
-    # Phone-widget stats keys (src/api/stats_widget_router.py): agw_ + urlsafe base64.
+    # agw_ + urlsafe base64: keys of the removed phone-widget stats (kept as a defence).
     (re.compile(r"\bagw_[A-Za-z0-9_-]{20,}"), REDACTED),
     # Slack tokens.
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"), REDACTED),

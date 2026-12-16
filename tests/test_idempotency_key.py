@@ -635,7 +635,6 @@ def test_openapi_documents_the_optional_header():
     "/api/v1/marketplace/purchases/t1/cancel", "/api/v1/marketplace/purchases/t1/refund",
     "/api/v1/marketplace/capabilities/l1/adopt",
     "/api/v1/stores", "/api/v1/stores/s1/rotate-key",
-    "/api/v1/admin/stats-widget-keys",
 ])
 def test_routes_that_mint_secrets_are_excluded(path):
     assert not is_covered("POST", path) and not is_covered("PATCH", path)

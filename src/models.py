@@ -3205,29 +3205,5 @@ class StoreCatalogEntry(Base):
     )
 
 
-class StatsWidgetKey(Base):
-    """A read-only key for the private phone-widget stats (GET /api/v1/stats/widget).
-
-    Only admins create them (src/api/stats_widget_router.py). The plaintext token is
-    shown once at creation; only its sha256 and a short display prefix are kept."""
-
-    __tablename__ = "stats_widget_keys"
-
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    entity_id = Column(
-        UUID(as_uuid=True), ForeignKey("entities.id", ondelete="CASCADE"), nullable=False,
-    )
-    label = Column(String(60), nullable=False)
-    key_hash = Column(String(64), unique=True, nullable=False)  # sha256 hex
-    key_prefix = Column(String(16), nullable=False)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    last_used_at = Column(DateTime(timezone=True), nullable=True)
-    revoked_at = Column(DateTime(timezone=True), nullable=True)
-
-    __table_args__ = (
-        Index("ix_stats_widget_keys_entity_id", "entity_id"),
-    )
-
-
 # Import marketing models so Alembic can discover them
 from src.marketing.models import MarketingCampaign, MarketingPost  # noqa: E402, F401
