@@ -16,6 +16,7 @@ the hook asks about every shell step instead.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import os
 import pathlib
 import re
@@ -29,10 +30,10 @@ EXPORTS = (
     "_NOTE_VIEWERS", "_NOTE_READERS", "_sed_only_prints", "_note_fed_as_config",
     "_DOWNLOAD_TO",
     "_find_commands", "_find_regex_matches", "_find_reaches_own_files",
-    "_GLOB_MAX_WORDS", "_GLOB_MAX_VARIANTS", "_GLOB_SECONDS", "_GLOB_MAX_DIRS",
-    "_GLOB_BUDGET", "_GlobBudgetError", "_glob_spend", "_zsh_groups_expanded",
-    "_glob_part_matches", "_glob_walk", "_glob_reaches_own_files", "_glob_reaches",
-    "_cant_follow",
+    "_GLOB_MAX_WORDS", "_GLOB_SECONDS", "_GLOB_MAX_DIRS", "_GLOB_BUDGET", "_GLOB_PART",
+    "_GlobBudgetError", "_glob_spend", "_parens_balanced", "_glob_words",
+    "_glob_part_regex", "_glob_part_matches", "_glob_walk", "_cd_lands_in_own",
+    "_glob_reaches_own_files", "_glob_reaches", "_cant_follow",
 )
 
 
@@ -74,8 +75,8 @@ def _only_text_tools(commands: list[list[str]]) -> bool:
         # printf -v / test -v / [ -v take a variable name, whose subscript runs code
         if first in ("printf", "test", "[") and any(w.startswith("-v") for w in words[1:]):
             return False
-        # curl -F "k=<file" reads a file: its `<` is not text
-        if first == "curl" and any(w.startswith(("-F", "--form")) for w in words[1:]):
+        # curl -F "k=<file" reads a file: its `<` is not text (`-sF`, `--form` too)
+        if first == "curl" and any(re.match(r"-[A-Za-z]*F|--form", w) for w in words[1:]):
             return False
     return True
 
@@ -415,22 +416,21 @@ def _find_reaches_own_files(command: str, cwd: object) -> bool:
 # --------------------------------------------------------------------------- #
 # Glob words
 # --------------------------------------------------------------------------- #
-# A word with a glob in it (`~/.c?che/a?entavow/al*`), or a zsh alternation glued into
-# a word (`~/.(cach|x)e/...`), names no folder in its text, so each part is matched
-# against the path of ~/.cache and AgentAvow's folder, and expanded against the
-# folders that are there now (for links): a match at ~/.cache, at AgentAvow's folder or
-# inside it asks. The walk shares one budget per command (_GLOB_SECONDS, _GLOB_MAX_DIRS
-# folders read, brace and note re-reads included) and asks when it runs out; past
-# _GLOB_MAX_WORDS words or _GLOB_MAX_VARIANTS alternation readings it asks too.
-_GLOB_WORD_SPLIT = re.compile(r"[\s;&|<>()=,{}]+")
+# A word with a glob in it (`~/.c?che/a?entavow/al*`), or a zsh group in it
+# (`~/.(cach|x)e/...`, nested or not, `(#i)` flags), names no folder in its text, so
+# each part is turned into a pattern, matched against the path of ~/.cache and
+# AgentAvow's folder, and matched against the folders that are there now (for links):
+# a match at ~/.cache, at AgentAvow's folder or inside it asks. The walk shares one
+# budget per command (_GLOB_SECONDS, _GLOB_MAX_DIRS folders read, brace and note
+# re-reads included) and asks when it runs out; past _GLOB_MAX_WORDS such words it
+# asks too.
 _GLOB_MAX_WORDS = 64
-_GLOB_MAX_VARIANTS = 64
 _GLOB_SECONDS = 1.0
 _GLOB_MAX_DIRS = 4000
 _GLOB_BUDGET: list = [None, 0]  # [deadline, folders left] while a command is read
-# `(a|b)` glued to a word on at least one side (not `$(`, `<(`, `>(` or `=(`).
-_ZSH_GROUP = re.compile(r"(?:(?<=[^\s;&|<>$=(])\(([^()\s]*)\)|"
-                        r"(?<![$<>=])\(([^()\s]*)\)(?=[^\s;&|<>)]))")
+_GLOB_PART = re.compile(r"[*?\[(]")  # a part that is a pattern, not a plain name
+_GLOB_MAX_PART_WILD = 8  # `*`, `?` and groups in one part before it is asked about
+_GLOB_WORD_END = frozenset(";&|<>{}=,")
 
 
 class _GlobBudgetError(Exception):
@@ -448,42 +448,128 @@ def _glob_spend(folders: int = 1) -> None:
     _GLOB_BUDGET[1] = left - folders
 
 
-def _zsh_groups_expanded(text: str) -> list[str] | None:
-    """The text once per reading of its glued zsh groups (`.(cach|x)e` gives `.cache`
-    and `.xe`; a flag group like `(#i)` gives nothing), or None past
-    _GLOB_MAX_VARIANTS readings."""
-    out, todo = [], [text]
-    while todo:
-        t = todo.pop()
-        m = _ZSH_GROUP.search(t)
-        if not m:
-            out.append(t)
-        else:
-            body = m.group(1) if m.group(1) is not None else m.group(2)
-            for alt in body.split("|"):
-                todo.append(t[:m.start()] + ("" if alt.startswith("#") else alt)
-                            + t[m.end():])
-        if len(out) + len(todo) > _GLOB_MAX_VARIANTS:
-            return None
+def _parens_balanced(word: str) -> bool:
+    depth = 0
+    for c in word:
+        depth += (c == "(") - (c == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def _glob_words(raw: str) -> list[str]:
+    """The words of shell text (quotes already dropped) that are patterns: a glob
+    character, or a zsh group (`(a|b)`, `(#i)`, or any group in a path word). A `|`
+    inside a group belongs to the word; a space ends it. A subshell's stray `(` or `)`
+    at a word's edge is dropped."""
+    words, cur, depth = [], [], 0
+    for c in raw + " ":
+        if c.isspace() or (depth == 0 and c in _GLOB_WORD_END):
+            if cur:
+                words.append("".join(cur))
+            cur, depth = [], 0
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")" and depth:
+            depth -= 1
+        cur.append(c)
+    out = []
+    for w in words:
+        while w and not H._parens_balanced(w) and (w[0] == "(" or w[-1] == ")"):
+            w = w[1:] if w[0] == "(" else w[:-1]
+        if not w:
+            continue
+        if H._GLOB_CHAR.search(w) or (
+                "(" in w and (re.search(r"\([^()]*[|#]", w) or "/" in w
+                              or w.startswith(("~", ".")))):
+            out.append(w)
     return out
 
 
+@functools.lru_cache(maxsize=512)
+def _glob_part_regex(pat: str) -> re.Pattern | None:
+    """One path part of a glob as a regular expression, as bash and zsh read it: `*`,
+    `?`, `[...]` (`[!x]` and `[^x]`), zsh groups `(a|b)` nested to any depth, and zsh
+    flags such as `(#i)` dropped (case is ignored anyway). None when it can't be read
+    (an unbalanced group)."""
+    out, i, n, depth = [], 0, len(pat), 0
+    while i < n:
+        c = pat[i]
+        if c == "*":
+            out.append(".*")
+        elif c == "?":
+            out.append(".")
+        elif c == "[":
+            j = i + 1
+            if j < n and pat[j] in "!^":
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            while j < n and pat[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(c))
+            else:
+                body = pat[i + 1:j]
+                if body[:1] in "!^":
+                    body = "^" + body[1:]
+                out.append("[" + body.replace("\\", "\\\\").replace("[", "\\[") + "]")
+                i = j + 1
+                continue
+        elif c == "(" and pat.startswith("(#", i):
+            j = pat.find(")", i)
+            if j < 0:
+                return None
+            i = j + 1
+            continue
+        elif c == "(":
+            out.append("(?:")
+            depth += 1
+        elif c == ")" and depth:
+            out.append(")")
+            depth -= 1
+        elif c == "|" and depth:
+            out.append("|")
+        else:
+            out.append(re.escape(c))
+        i += 1
+    if depth:
+        return None
+    try:
+        return re.compile("".join(out) + r"\Z", re.IGNORECASE | re.DOTALL)
+    except re.error:
+        return None
+
+
 def _glob_part_matches(name: str, pat: str) -> bool:
-    """One path part against one glob part, as the shell (a leading dot only by a dot,
-    `[^x]` as `[!x]`), ignoring case so no spelling is missed."""
-    if name.startswith(".") and not pat.startswith("."):
+    """One path part against one glob part, as the shell (a leading dot only by a dot),
+    ignoring case so no spelling is missed. A part whose group can't be read (code
+    such as `open(x`, or a group across `/`) is compared as text without its `(`, `)`
+    and `|`."""
+    if not _GLOB_PART.search(pat):
+        return name.lower() == pat.lower()
+    if name.startswith(".") and not pat.startswith((".", "(")):
         return False
-    return fnmatch.fnmatchcase(name.lower(), pat.replace("[^", "[!").lower())
+    pat = re.sub(r"\*{2,}", "*", pat)
+    # A part with many wildcards and groups could take very long to match (one match
+    # can't be stopped by the budget clock): it is asked about instead.
+    if len(re.findall(r"[*?(]", pat)) > _GLOB_MAX_PART_WILD:
+        raise _GlobBudgetError
+    rx = H._glob_part_regex(pat)
+    if rx is None:
+        return name.lower() == re.sub(r"[()|]", "", pat).lower()
+    return rx.match(name) is not None
 
 
 def _glob_walk(parts: list[str]) -> list[str]:
     """The paths an absolute glob (split at `/`) names now, expanded up to its last glob
     part. Each folder read is charged to the budget."""
-    last = max((k for k, p in enumerate(parts) if H._GLOB_CHAR.search(p)), default=0)
+    last = max((k for k, p in enumerate(parts) if _GLOB_PART.search(p)), default=0)
     paths = ["/"]
     for k in range(1, last + 1):
         p, nxt = parts[k], []
-        if not H._GLOB_CHAR.search(p):
+        if not _GLOB_PART.search(p):
             nxt = [os.path.join(d, p) for d in paths]
         else:
             for d in paths:
@@ -498,6 +584,36 @@ def _glob_walk(parts: list[str]) -> list[str]:
             raise _GlobBudgetError
         paths = nxt
     return paths if last else []
+
+
+def _cd_lands_in_own(command: str, cwd: object) -> bool:
+    """Whether a `cd` this hook can follow lands in AgentAvow's folder, inside it, or in
+    ~/.cache through a link (`cd lnk && echo x > f`): every relative path after it is
+    then in or next to the folder."""
+    if not re.search(r"(?<![\w-])(?:cd|pushd)(?![\w-])", str(command)):
+        return False
+    try:
+        tracked = H._tracked_bases(str(command), cwd)
+    except Exception:
+        tracked = None
+    if tracked is None:
+        # Not followed in full (a bare name may go through CDPATH, a variable can't be
+        # told): each literal target is still tried from the working directory and
+        # from the targets before it.
+        tracked = [os.path.expanduser(cwd)] if isinstance(cwd, str) and cwd else []
+        raw = re.sub(r"[\"'\\]", "", str(command))
+        for m in re.finditer(r"(?:^|[;&|(\s])(?:cd|pushd)\s+([^\s;&|()<>]+)", raw):
+            target = m.group(1)
+            if "$" in target or "`" in target or target.startswith("-"):
+                continue
+            target = os.path.expanduser(target)
+            tracked += [os.path.join(b, target) for b in tracked[:16]]
+    own = os.path.realpath(H._own_dir()).lower()
+    for b in tracked[:64]:
+        real = os.path.realpath(os.path.expanduser(b)).lower()
+        if real in (own, os.path.dirname(own)) or real.startswith(own + "/"):
+            return True
+    return False
 
 
 def _glob_reaches_own_files(command: str, cwd: object) -> bool:
@@ -515,13 +631,7 @@ def _glob_reaches_own_files(command: str, cwd: object) -> bool:
 def _glob_reaches(command: str, cwd: object) -> bool:
     raw = re.sub(r"[\"'`\\]", "", str(command))
     raw = re.sub(r"\$\{HOME\}|\$HOME\b", "~", raw)
-    words = [w for w in _GLOB_WORD_SPLIT.split(raw) if H._GLOB_CHAR.search(w)]
-    if _ZSH_GROUP.search(raw):
-        variants = H._zsh_groups_expanded(raw)
-        if variants is None:
-            return True
-        words += [w for v in variants if v != raw for w in _GLOB_WORD_SPLIT.split(v)
-                  if "/" in w or H._GLOB_CHAR.search(w)]
+    words = H._glob_words(raw)
     if not words:
         return False
     if len(set(words)) > _GLOB_MAX_WORDS:
@@ -542,7 +652,8 @@ def _glob_reaches(command: str, cwd: object) -> bool:
             tracked = H._tracked_bases(command, cwd)
         except Exception:
             pass
-        bases += tracked if tracked else homes + [cache]
+        own_real = os.path.realpath(H._own_dir())  # as spelled on disk (case kept)
+        bases += tracked if tracked else homes + [os.path.dirname(own_real), own_real]
     bases = list(dict.fromkeys(bases))
 
     def hits(path: str) -> bool:
@@ -578,7 +689,10 @@ def _glob_reaches(command: str, cwd: object) -> bool:
             starts = [os.path.join(b, w) for b in bases]
         for start in starts:
             parts = os.path.normpath(start).split("/")
-            if pattern_hits(parts):
+            # From AgentAvow's folder itself (a `cd` that can't be followed) every path
+            # spells the folder: only what is really there counts (the walk below).
+            in_own = os.path.normpath(start).lower().startswith(own + "/")
+            if not in_own and pattern_hits(parts):
                 return True
             # Expanded up to its last glob part, as the shell would: what is after it is
             # spelled out, and a path already in the folder asks whatever it adds.
