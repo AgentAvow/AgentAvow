@@ -3529,15 +3529,32 @@ def _nesting_depth(command: str) -> int:
     return deepest
 
 
-# Words that read a quoted argument as code (a shell, an interpreter, eval, an editor or
-# tool with its own redirects): in a command holding one, a quoted `<` or `>` may still
-# redirect, so the quotes are not trusted.
-_CODE_RUNNERS = re.compile(
-    r"^(?:sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|python[\d.]*|pypy[\d.]*|node|nodejs|deno|"
-    r"bun|perl|ruby|php|lua|tclsh|osascript|R|Rscript|pwsh|powershell|eval|exec|source|\.|"
-    r"env|xargs|parallel|find|awk|gawk|mawk|nawk|sed|gsed|ssh|su|sudo|doas|watch|trap|"
-    r"alias|flock|script|tmux|screen|coproc|vi|vim|nvim|view|ex|ed|git|make|time|nice|"
-    r"nohup|timeout|command|builtin|-c|--command|--eval|-exec|-execdir|-ok|-okdir)$")
+# Programs that only show, search or fetch text and never run an argument as code: a
+# quoted `<` or `>` given to one of them is a character, not a redirect. Any other
+# program might hand its quoted text to a shell, so quotes are trusted only when every
+# simple command starts with one of these, written as a bare name.
+_TEXT_TOOLS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "echo", "printf", "cat",
+                         "head", "tail", "cut", "tr", "uniq", "wc", "jq", "ls", "test",
+                         "[", "cd", "curl"})
+# `gh` only for these subcommands (a title or body is text): `gh pr create --title ...`.
+_GH_TEXT = ({"pr", "issue"}, {"create", "comment", "edit", "view", "list"})
+
+
+def _only_text_tools(commands: list[list[str]]) -> bool:
+    """Whether every simple command (its words, quotes resolved) is a text tool from
+    _TEXT_TOOLS or a `gh pr|issue` text subcommand, with no option that runs a program."""
+    for words in commands:
+        if not words:
+            continue
+        first = words[0]
+        if first == "gh":
+            if len(words) < 3 or words[1] not in _GH_TEXT[0] or words[2] not in _GH_TEXT[1]:
+                return False
+        elif first not in _TEXT_TOOLS:
+            return False
+        if any(w.startswith("--pre") for w in words[1:]):  # rg --pre runs a program
+            return False
+    return True
 
 
 def _quoted_angles_masked(command: str) -> str:
@@ -3546,12 +3563,12 @@ def _quoted_angles_masked(command: str) -> str:
     redirect. The shell never redirects there. Same length, so offsets still line up.
     Left as written whenever the quotes might not be literal text or can't be paired
     for sure: a `$` or backtick outside single quotes (a variable, a substitution, `$'`),
-    a here-document, a `#` comment, an unclosed quote, or a word that runs its
-    arguments as code (`bash -c`, `eval`, `python`, `awk`, `find -exec`, ...)."""
+    a here-document, a `#` comment, an unclosed quote, or any simple command that does
+    not start with a known text tool (:func:`_only_text_tools`)."""
     if ("<" not in command and ">" not in command) or "<<" in command or "`" in command:
         return command
     spans: list[tuple[int, int]] = []
-    words: list[str] = []
+    commands: list[list[str]] = [[]]
     word: list[str] = []
     i, n = 0, len(command)
     while i < n:
@@ -3568,7 +3585,7 @@ def _quoted_angles_masked(command: str) -> str:
             if j >= n:  # never closed: the shell would read on, so nothing is trusted
                 return command
             spans.append((i + 1, j))
-            word.append(command[i + 1:j].replace("\\", ""))  # `"ev"al` is still eval
+            word.append(command[i + 1:j].replace("\\", ""))  # `"gr"ep` is still grep
             i = j + 1
             continue
         if c == "\\":
@@ -3581,14 +3598,18 @@ def _quoted_angles_masked(command: str) -> str:
             return command
         if c.isspace() or c in ";&|()<>{}":
             if word:
-                words.append("".join(word))
+                commands[-1].append("".join(word))
                 word = []
+            if c in ";&|()\n":
+                commands.append([])
+            elif c in "{}":  # a group or brace word: not read here
+                return command
         else:
             word.append(c)
         i += 1
     if word:
-        words.append("".join(word))
-    if not spans or any(_CODE_RUNNERS.match(w.rsplit("/", 1)[-1]) for w in words):
+        commands[-1].append("".join(word))
+    if not spans or not _only_text_tools(commands):
         return command
     out = list(command)
     for a, b in spans:
@@ -4045,9 +4066,9 @@ def _note_fed_as_config(seg: str) -> bool:
     clean = re.sub(r"[\"'\\]", "", seg)
     if any(_is_note(f) for f in _STDIN_FROM.findall(clean)):
         return True
-    if name in _DOWNLOADERS:  # where a download is saved, and its URL, are not settings
-        clean = _DOWNLOAD_TO.sub(" ", clean)
-        words = [words[0]] + _DOWNLOAD_TO.sub(" ", " ".join(words[1:])).split()
+    if name in _DOWNLOAD_TO:  # where a download is saved, and its URL, are not settings
+        clean = _DOWNLOAD_TO[name].sub(" ", clean)
+        words = [words[0]] + _DOWNLOAD_TO[name].sub(" ", " ".join(words[1:])).split()
     if name in _NOTE_READERS and _NOTE_END.search(clean):
         return True
     for i, w in enumerate(words[1:], 1):
@@ -4060,10 +4081,13 @@ def _note_fed_as_config(seg: str) -> bool:
 
 # `curl -o page.html` / `wget -O page.html`: the file the download is written to, and
 # an https:// URL. A notes file there is output, never read as settings (`curl -K n.txt`
-# and `curl -d @n.md` still count).
-_DOWNLOADERS = frozenset({"curl", "wget"})
-_DOWNLOAD_TO = re.compile(r"(?<!\S)(?:(?:-o|--output|-O|--output-document)(?:[ \t]+|=)"
-                          r"[^\s;&|]+|https?://[^\s;&|]+)")
+# still counts). Each tool's own output option only: curl's `-O` takes no value.
+_DOWNLOAD_TO = {
+    "curl": re.compile(r"(?<!\S)(?:(?:-o|--output)(?:[ \t]+|=)(?!-)[^\s;&|]+|"
+                       r"https?://[^\s;&|]+)"),
+    "wget": re.compile(r"(?<!\S)(?:(?:-O|--output-document)(?:[ \t]+|=)(?!-)[^\s;&|]+|"
+                       r"https?://[^\s;&|]+)"),
+}
 
 
 def _runs_note_naming_own_files(command: str, cwd: object) -> bool:

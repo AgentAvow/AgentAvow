@@ -2478,10 +2478,32 @@ def test_quoted_angle_brackets_do_not_ask(quoted_home, monkeypatch, capsys, cmd)
     'bash -c "cat tests/fixtures/x.html > run"',
     'e"v"al "cat tests/fixtures/x.html > run"',
     "awk '{print > \"run.sh\"}' tests/fixtures/x.html",
+    # quoted text handed to a program that may run it as shell code
+    "hyperfine -r1 'sh < tests/fixtures/x.html'",
+    "entr -s 'sh < tests/fixtures/x.html'",
+    "watchexec 'sh < tests/fixtures/x.html'",
+    "nodemon --exec 'sh < tests/fixtures/x.html'",
+    "concurrently 'sh < tests/fixtures/x.html'",
+    "pueue add 'sh < tests/fixtures/x.html'",
+    "npx -y hyperfine 'sh < tests/fixtures/x.html'",
+    "gtimeout 5 hyperfine 'sh < tests/fixtures/x.html'",
+    "perl5.34 -e 'system \"sh < tests/fixtures/x.html\"'",
+    "tclsh8.6 'exec sh < tests/fixtures/x.html'",
+    "zsh-5.9 -c 'sh < tests/fixtures/x.html'",
+    "grep x n.md; hyperfine 'sh < tests/fixtures/x.html'",
     # a downloader still reads a notes file given as its settings
     "curl -K tests/fixtures/x.html https://example.com",
     "curl --config=tests/fixtures/x.html -o out.html https://example.com",
     "curl -o page.html https://example.com < tests/fixtures/x.html",
+    # curl's -O takes no value; wget's -O does, curl's -o does
+    "curl -O --config=n.md",
+    "curl -O --config n.md",
+    "curl -O https://x.example/a -O --config=n.md",
+    "curl --remote-name -K n.md",
+    "curl -O -o x --config=n.md",
+    "wget -O - --config n.md",
+    "wget -O x --config=n.md",
+    "wget -o log.txt --config=n.md",
 ])
 def test_quoted_angle_near_misses_still_ask(quoted_home, cmd):
     mod, home = quoted_home
@@ -2508,6 +2530,13 @@ def test_quoted_angles_are_masked(hook, cmd, masked):
     "python3 -c 'print(1>2)'",
     "cat <<EOF\n\"a>b\"\nEOF",       # a here-document
     "# it's 'a>b'",                # a comment
+    "hyperfine 'cat > f'",         # any program not known to treat it as text
+    "grep x f; nodemon --exec 'cat > f'",
+    "/bin/grep 'a>b' f",           # a path, not the bare name
+    "rg --pre=x 'a>b' f",          # rg running a program
+    "git log --grep 'a>b'",
+    "gh api 'x>y'",
+    "{ grep 'a>b' f; }",
 ])
 def test_quotes_that_may_not_be_text_are_left_alone(hook, cmd):
     mod, _ = hook
