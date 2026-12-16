@@ -5,7 +5,9 @@ change. Re-scans start approval-first (Kenne, #690): this script is that approva
 
     python3 scripts/vuln_watch_approve.py                 # print the pending list
     python3 scripts/vuln_watch_approve.py --approve now   # every KEV / malware / critical
-    python3 scripts/vuln_watch_approve.py --approve 1,3   # by position in the list
+    python3 scripts/vuln_watch_approve.py --approve GHSA-xxxx-xxxx-xxxx,MAL-2026-1  # by advisory
+    python3 scripts/vuln_watch_approve.py --approve 1,3   # by position (can shift if the
+                                                          # watch pass adds entries meanwhile)
     python3 scripts/vuln_watch_approve.py --approve all
     python3 scripts/vuln_watch_approve.py --drop 2,4      # take off the list, no re-scan
 
@@ -46,11 +48,6 @@ async def _load(redis) -> list[dict]:
     from src.jobs.vuln_watch import PENDING_KEY
     raw = await redis.get(PENDING_KEY)
     return json.loads(raw) if raw else []
-
-
-async def _save(redis, pending: list[dict]) -> None:
-    from src.jobs.vuln_watch import PENDING_KEY
-    await redis.set(PENDING_KEY, json.dumps(pending))
 
 
 def _print(pending: list[dict]) -> None:
@@ -164,7 +161,7 @@ async def run(approve: str | None, drop: str | None) -> int:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--approve", metavar="SPEC", help="all | now | 1,3,5")
+    p.add_argument("--approve", metavar="SPEC", help="all | now | ADVISORY-ID,... | 1,3,5")
     p.add_argument("--drop", metavar="SPEC", help="remove from the list without re-scanning")
     a = p.parse_args()
     return asyncio.run(run(a.approve, a.drop))

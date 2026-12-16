@@ -227,7 +227,9 @@ async def run_tick(db, redis, client: httpx.AsyncClient, *, max_pending: int = 5
 
 def select_approved(pending: list[dict], spec: str) -> tuple[list[dict], list[dict]]:
     """(approved, still pending) for an approval spec: ``all``, ``now`` (every ``now``
-    entry), or 1-based positions ``1,3,5`` as the list prints them."""
+    entry), advisory ids ``GHSA-…,MAL-…`` (every entry for that advisory), or 1-based
+    positions ``1,3,5`` as the list prints them. Prefer ids: positions refer to the list
+    at run time, and a watch pass in between can shift them."""
     spec = (spec or "").strip().lower()
     if spec == "all":
         return list(pending), []
@@ -237,8 +239,12 @@ def select_approved(pending: list[dict], spec: str) -> tuple[list[dict], list[di
     picks: set[int] = set()
     for part in spec.split(","):
         part = part.strip()
-        if part.isdigit() and 1 <= int(part) <= len(pending):
-            picks.add(int(part) - 1)
+        if part.isdigit():
+            if 1 <= int(part) <= len(pending):
+                picks.add(int(part) - 1)
+        elif part:
+            picks.update(i for i, e in enumerate(pending)
+                         if str(e.get("advisory") or "").lower() == part)
     return ([e for i, e in enumerate(pending) if i in picks],
             [e for i, e in enumerate(pending) if i not in picks])
 

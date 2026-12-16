@@ -214,3 +214,12 @@ def test_got_better():
     assert vw.got_better("review", "safe") and vw.got_better("do_not_connect", "review")
     assert not vw.got_better("safe", "review") and not vw.got_better("safe", "safe")
     assert not vw.got_better(None, "safe") and not vw.got_better("review", None)
+
+
+def test_select_approved_by_advisory_id_survives_a_shifted_list():
+    pending = [_p("a", "GHSA-1111"), _p("b", "MAL-2026-7"), _p("c", "GHSA-1111")]
+    ok, rest = vw.select_approved(pending, "ghsa-1111")
+    assert [e["full_name"] for e in ok] == ["a", "c"] and rest == [pending[1]]
+    shifted = [_p("new", "GHSA-9")] + pending
+    ok, _ = vw.select_approved(shifted, "MAL-2026-7")
+    assert [e["full_name"] for e in ok] == ["b"]
