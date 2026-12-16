@@ -57,3 +57,44 @@ def test_every_server_in_a_script_is_checked():
     two = exposed_dev_server_findings(_pkg(dev="vite --host & astro dev --host"),
                                       "package.json")
     assert len(two) == 2
+
+
+# Kenne's review of 12-15 (points 1-4).
+
+def test_location_is_searched_from_the_scripts_key():
+    content = json.dumps({"name": "app", "keywords": ["dev"],
+                          "scripts": {"dev": "vite --host"}}, indent=2)
+    (f,) = exposed_dev_server_findings(content, "package.json")
+    assert content.splitlines()[f["line_number"] - 1].strip().startswith('"dev": "vite')
+
+
+def test_escaped_script_name_still_gets_its_line():
+    content = json.dumps({"scripts": {"build": "tsc", 'de"v': "vite --host"}}, indent=2)
+    (f,) = exposed_dev_server_findings(content, "package.json")
+    assert "vite --host" in content.splitlines()[f["line_number"] - 1]
+
+
+def test_minified_file_points_at_the_scripts_line():
+    content = json.dumps({"keywords": ["dev"], "scripts": {"dev": "vite --host"}})
+    (f,) = exposed_dev_server_findings(content, "package.json")
+    assert f["line_number"] == 1
+
+
+def test_findings_are_capped_per_file_and_stay_fast():
+    import time
+    content = _pkg(**{f"dev{i}": "vite --host" for i in range(5000)})
+    t = time.perf_counter()
+    out = exposed_dev_server_findings(content, "package.json")
+    assert len(out) == 5
+    assert time.perf_counter() - t < 1.0
+    assert [f["line_number"] for f in out] == [4, 5, 6, 7, 8]
+
+
+def test_long_script_name_is_truncated():
+    (f,) = exposed_dev_server_findings(_pkg(**{"d" * 5000: "vite --host"}), "package.json")
+    assert len(f["name"]) < 200 and "..." in f["name"]
+
+
+def test_deeply_nested_json_does_not_raise():
+    content = '{"scripts": {"dev": "vite --host"}, "x": ' + "[" * 100000 + "]" * 100000 + "}"
+    assert exposed_dev_server_findings(content, "package.json") == []

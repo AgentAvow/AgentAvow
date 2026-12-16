@@ -110,29 +110,63 @@ def _servers_in(seg: str, depth: int = 0) -> list[str]:
     return found
 
 
+_KEY_RE = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s*:')
+_MAX_PER_FILE = 5  # bounds the work and the report on a pathological package.json
+_NAME_MAX = 60
+
+
+def _script_lines(lines: list[str]) -> dict[str, int]:
+    """Line number (1-based) of each key from the ``"scripts"`` key onward, built in one
+    pass, so a ``"keywords": ["dev"]`` above ``scripts`` is never reported as the
+    location. Keys are decoded like JSON so escaped names still match."""
+    start = next((i for i, ln in enumerate(lines) if _KEY_RE.match(ln)
+                  and _KEY_RE.match(ln).group(1) == "scripts"), None)
+    if start is None:
+        return {}
+    index: dict[str, int] = {"\0scripts": start + 1}
+    for i in range(start + 1, len(lines)):
+        m = _KEY_RE.match(lines[i])
+        if not m:
+            continue
+        try:
+            key = json.loads(f'"{m.group(1)}"')
+        except ValueError:
+            key = m.group(1)
+        index.setdefault(key, i + 1)
+    return index
+
+
 def exposed_dev_server_findings(content: str, file_path: str) -> list[dict]:
     """Finding dicts (scanner ``Finding`` fields) for package.json scripts that start a
-    known dev server bound beyond loopback. Never raises."""
+    known dev server bound beyond loopback. At most ``_MAX_PER_FILE`` findings. Never
+    raises."""
     try:
         data = json.loads(content)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return []
     scripts = data.get("scripts") if isinstance(data, dict) else None
     if not isinstance(scripts, dict):
         return []
-    lines = content.splitlines()
+    index: dict[str, int] | None = None
     out: list[dict] = []
     for name, cmd in scripts.items():
+        if len(out) >= _MAX_PER_FILE:
+            break
         if not isinstance(cmd, str):
             continue
         servers: list[str] = []
         for seg in _SEG_RE.split(cmd):
             servers += [x for x in _servers_in(seg) if x not in servers]
         for server in servers:
-            line = next((i for i, ln in enumerate(lines, 1) if f'"{name}"' in ln), 1)
+            if len(out) >= _MAX_PER_FILE:
+                break
+            if index is None:
+                index = _script_lines(content.splitlines())
+            line = index.get(name, index.get("\0scripts", 1))
+            short = name if len(name) <= _NAME_MAX else name[:_NAME_MAX - 3] + "..."
             out.append({
                 "category": "maintenance",
-                "name": f"{NAME}: the '{name}' script runs {server} on every interface",
+                "name": f"{NAME}: the '{short}' script runs {server} on every interface",
                 "severity": "info",
                 "file_path": file_path,
                 "line_number": line,
