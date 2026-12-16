@@ -32,6 +32,15 @@ def test_claude_surfaces_get_the_current_answer_wording(surface):
     assert not re.search(r"\bgrad(e|es|ed|ing)\b|recomput", text, re.I)
 
 
+def test_result_text_says_check_not_grade():
+    """Tool result text (no Rescan needed) uses the current wording too."""
+    texts = [ms._ABOUT_CLAUDE_TRAILER, ms.RESCAN_NOTE]
+    assert "which you can check right now" in ms._ABOUT_CLAUDE_TRAILER
+    assert "the previous answer" in ms.RESCAN_NOTE
+    for text in texts:
+        assert not re.search(r"\bgrad(e|es|ed|ing)\b", text, re.I)
+
+
 def test_both_openings_share_one_body():
     assert ms._INSTRUCTIONS.endswith(ms._INSTRUCTIONS_BODY)
     assert ms._INSTRUCTIONS_CURRENT.endswith(ms._INSTRUCTIONS_BODY)

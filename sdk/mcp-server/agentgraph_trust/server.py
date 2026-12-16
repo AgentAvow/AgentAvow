@@ -651,7 +651,7 @@ def _known_connector_without_endpoint(name: str, kc: tuple[str, str | None, str]
         f"Not scanned: '{name}' looks like the {vendor} connector. It is an account "
         "connector, and AgentAvow has no public endpoint for it, or server source code "
         f"published by {company}, that it can match to that name with certainty, so it "
-        "cannot grade it from the name alone.\n"
+        "cannot check it from the name alone.\n"
         "Next step: give me its https endpoint URL (in claude.ai: Settings → Connectors "
         "shows it; in Claude Code: `claude mcp get <name>`). If you run a local server for "
         "it instead, pass its npm / PyPI package to scan_package or its source repo "
