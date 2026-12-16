@@ -81,21 +81,24 @@ def _bash(cmd, cwd, **extra):
 
 # ── 1. the question says what the guard knows ──────────────────────────────────
 
-CANT_CHECK = ("AgentAvow: this command is built in a way it can't check, so it might "
-              "reach AgentAvow's own files (~/.cache/agentavow")
+# 0.1.78: the "can't check" wording names what it couldn't follow, in brackets after
+# "can't check" (see _cant_follow); the rest of the sentence is unchanged.
+CANT_CHECK = "AgentAvow: this command is built in a way it can't check"
+CANT_CHECK_REST = ", so it might reach AgentAvow's own files (~/.cache/agentavow"
 NAMED = "AgentAvow: this reads or changes AgentAvow's own files (~/.cache/agentavow"
 
 
-@pytest.mark.parametrize("cmd", [
-    "find ~ -name key -delete",
-    "echo " + "$(" * 70 + "x" + ")" * 70,
+@pytest.mark.parametrize("cmd, why", [
+    ("find ~ -name key -delete", "a find that may search ~/.cache"),
+    ("echo " + "$(" * 70 + "x" + ")" * 70, "command substitution nested too deep to read"),
 ])
 def test_an_ask_on_a_command_that_names_nothing_says_it_cannot_check(
-        pi, home, monkeypatch, capsys, cmd):
+        pi, home, monkeypatch, capsys, cmd, why):
     out = _hook(pi, monkeypatch, capsys, _bash(cmd, str(home / "scratch")))
     h = out["hookSpecificOutput"]
     assert h["permissionDecision"] == "ask"
-    assert h["permissionDecisionReason"].startswith(CANT_CHECK)
+    assert h["permissionDecisionReason"].startswith(
+        f"{CANT_CHECK} (it uses {why}){CANT_CHECK_REST}")
     assert h["permissionDecisionReason"].endswith(
         "Only approve it if you asked for this yourself.")
     assert out["systemMessage"] == h["permissionDecisionReason"]
@@ -122,6 +125,7 @@ def test_codex_gets_the_cannot_check_wording_in_its_deny(pi, home, monkeypatch, 
     h = out["hookSpecificOutput"]
     assert h["permissionDecision"] == "deny"
     assert h["permissionDecisionReason"].startswith(CANT_CHECK)
+    assert CANT_CHECK_REST in h["permissionDecisionReason"]
     assert "Codex cannot ask you first" in h["permissionDecisionReason"]
 
 

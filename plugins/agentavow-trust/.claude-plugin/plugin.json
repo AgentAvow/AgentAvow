@@ -1,7 +1,7 @@
 {
   "name": "agentavow-trust",
   "displayName": "AgentAvow Trust",
-  "version": "0.1.77",
+  "version": "0.1.78",
   "description": "AgentAvow checks MCP servers, packages and skills before your AI agent connects to them. You get a clear answer (Safe to connect, Review before you connect or Do not connect), the reason, and two scores: trust and adoption. Add a server with `claude mcp add`, or install a package with npm, pnpm, yarn, bun, pip, uv, pipx or poetry, and it is checked first: Do not connect asks you, Review before you connect or deprecated is a one-line note, Safe to connect stays silent. The 0-100 trust score is signed, and anyone can verify it offline. Also bundles the AgentAvow connector (scan any MCP server, package, or repo on demand), an /agentavow-trust:scan command, and a per-call gate that stops calls to a server that reads Do not connect, unless you allow that one server, and asks before a tool whose definition changed since it was checked. Fail-open. What leaves your machine: the server URL or package name being checked. The session-start and install checks also send a random install ID (not tied to you), plus one daily ping with the plugin version and app type, used only to count active installs and how often checks fail per install; the per-call gate never sends it. Turn it off with AGENTAVOW_ANON_ID=off.",
   "author": {
     "name": "AgentAvow",
