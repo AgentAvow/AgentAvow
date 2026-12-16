@@ -7,6 +7,8 @@ prompt grades the other connectors in the conversation on request.
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from src.bridges import mcp_streamable as ms
@@ -15,9 +17,24 @@ from src.bridges import mcp_streamable as ms
 @pytest.mark.parametrize("surface", ["claude", "claude-code", "cursor", "vscode"])
 def test_claude_surfaces_get_the_base_text_plus_the_addendum(surface):
     text = ms._instructions_for(surface)
-    assert text.startswith(ms._INSTRUCTIONS)
+    assert text.startswith(ms._INSTRUCTIONS_CURRENT)
     assert text.endswith(ms._INSTRUCTIONS_CLAUDE_ADDENDUM)
     assert "agentavow_check_my_connections" in text
+
+
+@pytest.mark.parametrize("surface", ["claude", "claude-code", "cursor", "vscode"])
+def test_claude_surfaces_get_the_current_answer_wording(surface):
+    """AgentAvow checks a tool and gives an answer and two scores, verified offline:
+    no "grade" and no "recompute" in what Claude reads on connect."""
+    text = ms._instructions_for(surface)
+    assert text.startswith("AgentAvow checks anything an AI agent connects to")
+    assert "trust score that anyone can verify offline" in text and "adoption score" in text
+    assert not re.search(r"\bgrad(e|es|ed|ing)\b|recomput", text, re.I)
+
+
+def test_both_openings_share_one_body():
+    assert ms._INSTRUCTIONS.endswith(ms._INSTRUCTIONS_BODY)
+    assert ms._INSTRUCTIONS_CURRENT.endswith(ms._INSTRUCTIONS_BODY)
 
 
 @pytest.mark.parametrize("surface", ["chatgpt", "other", ""])

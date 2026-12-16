@@ -999,7 +999,7 @@ _ABOUT = (
     "scan_mcp_server also takes a connector or server NAME (for example 'DeepWiki') "
     "when you cannot see its URL: it is matched against the AgentAvow catalog of "
     "scanned MCP servers, and you get the candidates when the match is not clear. "
-    "Every result is Ed25519/JWS-signed and recomputable offline. Read-only, no "
+    "Every result is Ed25519/JWS-signed, and anyone can verify it offline. Read-only, no "
     "account. This is the local/stdio build of the same service as the remote "
     "connector at https://agentavow.com/mcp."
 )

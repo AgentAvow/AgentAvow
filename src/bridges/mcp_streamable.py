@@ -109,12 +109,14 @@ _SETUP_URL = "https://agentavow.com/docs/auto-scan-claude-code"
 # Shown to the client/model on connect (MCP InitializeResult.instructions) — the "what
 # this is + how to use it" welcome. Purely descriptive: no directive that tries to make
 # the agent auto-invoke these tools (that would be prompt-injection and fail Directory review).
-_INSTRUCTIONS = (
-    "AgentAvow grades the safety of anything an AI agent connects to — a GitHub repo, an MCP "
-    "server, an npm/PyPI/crates/Docker/Hugging Face package, or a wallet-linked identity — and "
-    "returns one of three answers with its reason (Safe to connect, Review before you connect, "
-    "or Do not connect), a signed 0-100 trust score that anyone can verify offline, and an "
-    "adoption score.\n\n"
+#
+# Two openings share one body. _INSTRUCTIONS is the text the ChatGPT app review was done
+# against: ChatGPT and unknown clients get it byte-for-byte (tests/fixtures/
+# mcp_tools_list_snapshot.json and mcp_wire_2025_11_25/initialize_chatgpt.json pin it),
+# so its old "grades" opening stays until the owner Rescans the app with the new one.
+# Claude surfaces get _INSTRUCTIONS_CURRENT, in the current wording: AgentAvow checks a
+# tool and gives an answer with its reason and two scores, verified offline.
+_INSTRUCTIONS_BODY = (
     "When to use which tool:\n"
     "• scan_repo — a GitHub repo, passed as 'owner/name'.\n"
     "• scan_package — a published package (registry + name).\n"
@@ -130,6 +132,20 @@ _INSTRUCTIONS = (
     "A good habit is to scan a tool before connecting or installing it. To do that "
     f"automatically for every new tool, a user can add a one-line CLAUDE.md rule or a "
     f"SessionStart hook (setup: {_SETUP_URL}) — this is the user's own opt-in config."
+)
+_INSTRUCTIONS = (
+    "AgentAvow grades the safety of anything an AI agent connects to — a GitHub repo, an MCP "
+    "server, an npm/PyPI/crates/Docker/Hugging Face package, or a wallet-linked identity — and "
+    "returns one of three answers with its reason (Safe to connect, Review before you connect, "
+    "or Do not connect), a signed 0-100 trust score that anyone can verify offline, and an "
+    "adoption score.\n\n" + _INSTRUCTIONS_BODY
+)
+_INSTRUCTIONS_CURRENT = (
+    "AgentAvow checks anything an AI agent connects to — a GitHub repo, an MCP server, an "
+    "npm/PyPI/crates/Docker/Hugging Face package, or a wallet-linked identity — and gives "
+    "one of three answers with its reason (Safe to connect, Review before you connect, or "
+    "Do not connect) and two scores: a signed 0-100 trust score that anyone can verify "
+    "offline, and an adoption score.\n\n" + _INSTRUCTIONS_BODY
 )
 
 # Canned overview returned by the about_agentavow tool. A tool (not just a prompt)
@@ -166,7 +182,7 @@ _ABOUT = (
 )
 
 # Served ONLY to Claude clients (claude.ai connector, Claude Code, Cursor, VS Code), on
-# top of _INSTRUCTIONS. Nothing here auto-invokes a tool: each line is conditioned on
+# top of _INSTRUCTIONS_CURRENT. Nothing here auto-invokes a tool: each line is conditioned on
 # what the user asks. Claude never sees a hook or install event for a connector, so
 # this is the one place to say what to do when a tool question comes up. ChatGPT and
 # unknown clients keep the base text byte-for-byte (its initialize is under review).
@@ -183,7 +199,7 @@ _INSTRUCTIONS_CLAUDE_ADDENDUM = (
     "prompt does the same on request. scan_mcp_server also accepts a connector or server "
     "NAME (for example 'DeepWiki') when you cannot see its URL: it is matched against the "
     "AgentAvow catalog of scanned MCP servers, and you are given the candidates if the "
-    "match is not clear. A forced re-scan runs in the background: the cached grade is "
+    "match is not clear. A forced re-scan runs in the background: the last answer is "
     "returned at once and the fresh one on the next call."
 )
 _DIRECTIVE_SURFACES = frozenset({"claude", "claude-code", "cursor", "vscode"})
@@ -191,7 +207,7 @@ _DIRECTIVE_SURFACES = frozenset({"claude", "claude-code", "cursor", "vscode"})
 
 def _instructions_for(surface: str) -> str:
     if surface in _DIRECTIVE_SURFACES:
-        return _INSTRUCTIONS + "\n\n" + _INSTRUCTIONS_CLAUDE_ADDENDUM
+        return _INSTRUCTIONS_CURRENT + "\n\n" + _INSTRUCTIONS_CLAUDE_ADDENDUM
     return _INSTRUCTIONS
 
 
