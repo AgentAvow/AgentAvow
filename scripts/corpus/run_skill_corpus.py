@@ -4,20 +4,22 @@ Every repo in ``tests/corpus/skills/manifest.json`` is graded through the SAME c
 production runs for ``/public/scan/skill/<owner>/<repo>`` (``scan.scan_skill``: tree,
 SKILL.md, referenced and in-folder files, ``analyze_skill``, the multi-skill
 collection, the trust score), labelled with the real three-phrase
-``verdict.decide()`` over the public API dict, and checked against the row's class:
+``verdict.decide()`` over the public API dict, and checked against the row's
+``expect``:
 
-* ``fp``, ``fixed``, ``installer_self``, ``installer_vendor``: never ``do_not_connect``
-  (a reviewed ``known_dnc`` entry, an open class left for a later change, is reported
-  instead while it keeps exactly that label);
-* ``tp``: never ``safe`` (a true positive keeps a blocking or Review finding);
-* ``unclear``: no label rule (snapshot only);
-* an ``expect`` label, when a human recorded one, must match.
+* ``not_do_not_connect``: safe or review (a row marked ``pending_precision`` is
+  skipped by this check and counted instead);
+* ``review_or_worse``: never safe;
+* no ``expect``: snapshot only.
 
 The known-bad fixtures in ``tests/corpus/skills/fixtures.py`` (built in memory) must
-read ``do_not_connect``: the gate proves a relaxing rule did not lose them.
-``--fail-on-diff`` fails when any score / label / count differs from the committed
-``tests/corpus/skills/expected.json`` (update it with ``--write-expected`` in the same
-PR so the drift is reviewed).
+read ``do_not_connect``. ``--fail-on-diff`` fails when any repo's result differs from
+the committed ``tests/corpus/skills/expected.json`` (update it with
+``--write-expected`` in the same PR so the drift is reviewed).
+
+Public output stays neutral: the snapshot keeps one digest per real repo, and the
+report, the log and gate messages name a repo's expectation, never its answer.
+``--detail`` (local runs) prints each repo's answer and findings.
 
 Repo content is UNTRUSTED DATA. Nothing is cloned, installed, imported or run: the
 runner downloads the git tree listing at the pinned commit and the raw bytes of the
@@ -32,7 +34,7 @@ sandbox block.
 
     python -I scripts/corpus/run_skill_corpus.py [--cache DIR] [--workers 4]
         [--only owner/repo,...] [--offline] [--report report.md]
-        [--write-expected] [--fail-on-diff]
+        [--write-expected] [--fail-on-diff] [--detail]
 
 The tree listing uses the GitHub API (one call per repo, cached): set ``GITHUB_TOKEN``
 (or ``GH_TOKEN``) to lift the anonymous rate limit.
@@ -61,7 +63,8 @@ MANIFEST_PATH = SKILL_CORPUS_DIR / "manifest.json"
 EXPECTED_PATH = SKILL_CORPUS_DIR / "expected.json"
 
 LABELS = ("safe", "review", "do_not_connect")
-NEVER_DNC = ("fp", "fixed", "installer_self", "installer_vendor")
+EXPECT_OK = {"not_do_not_connect": ("safe", "review"),
+             "review_or_worse": ("review", "do_not_connect")}
 MAX_FILE_BYTES = 500_000          # production's per-file read cap (scan._MAX_FILE_SIZE)
 MAX_TREE_BYTES = 40 * 1024 * 1024
 _ALLOWED_HOSTS = frozenset({"api.github.com", "raw.githubusercontent.com"})
@@ -303,51 +306,74 @@ def scan_entry(entry: dict, cache_dir: str, offline: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 def gate(entries: list[dict], results: dict[str, dict]) -> list[str]:
+    """Failures, worded by expectation (a real repo's answer is never printed)."""
     failures: list[str] = []
     for e in entries:
         r = results.get(e["id"])
         if r is None or r["label"] not in LABELS:
             continue
-        why = "; ".join(r.get("_reasons", [])[:3])
         if e.get("fixture"):
             if r["label"] != "do_not_connect":
+                why = "; ".join(r.get("_reasons", [])[:3])
                 failures.append(f"{e['id']}: known-bad fixture reads {r['label']} ({why})")
             continue
-        if (e.get("known_dnc") or {}).get("label") == r["label"]:
-            continue
-        cls = e.get("class")
-        if cls in NEVER_DNC and r["label"] == "do_not_connect":
-            failures.append(f"{e['id']}: {cls} row reads do_not_connect ({why})")
-        if cls == "tp" and r["label"] == "safe":
-            failures.append(f"{e['id']}: true positive lost its finding (reads safe)")
         exp = e.get("expect")
-        if exp and exp != r["label"]:
-            failures.append(f"{e['id']}: expected {exp}, got {r['label']} ({why})")
+        if not exp or (exp == "not_do_not_connect" and e.get("pending_precision")):
+            continue
+        if r["label"] not in EXPECT_OK[exp]:
+            failures.append(f"{e['id']}: expectation {exp} not met")
     return failures
 
 
+def digest(r: dict) -> str:
+    """One digest over a repo's public result (score, answer, counts, rules)."""
+    from scripts.corpus.run_static_corpus import public
+
+    blob = json.dumps(public(r), sort_keys=True).encode()
+    return "sha256:" + hashlib.sha256(blob).hexdigest()[:24]
+
+
+def snapshot(entries: list[dict], results: dict[str, dict]) -> dict[str, dict]:
+    """The committed form: fixtures in full, real repos as a digest only."""
+    from scripts.corpus.run_static_corpus import public
+
+    fixture = {e["id"] for e in entries if e.get("fixture")}
+    return {rid: (public(r) if rid in fixture else {"digest": digest(r)})
+            for rid, r in results.items() if r["label"] not in ("error", "missing")}
+
+
+def diff_snapshot(old: dict[str, dict], new: dict[str, dict]) -> list[str]:
+    lines = []
+    for rid in sorted(set(old) | set(new)):
+        if old.get(rid) == new.get(rid):
+            continue
+        what = "new" if rid not in old else "not run" if rid not in new else "result changed"
+        lines.append(f"~ {rid}: {what}")
+    return lines
+
+
 def report(entries: list[dict], results: dict[str, dict], failures: list[str],
-           diff_lines: list[str]) -> str:
+           diff_lines: list[str], detail: bool = False) -> str:
     from scripts.corpus.run_static_corpus import _sev_short
 
     rows = [(e, results[e["id"]]) for e in entries if e["id"] in results]
-    by_label = Counter(r["label"] for _e, r in rows if not _e.get("fixture"))
+    real = [(e, r) for e, r in rows if not e.get("fixture")]
+    by_label = Counter(r["label"] for _e, r in real)
     out = ["# Skill corpus report", ""]
-    out.append(f"Repos: {sum(1 for e, _r in rows if not e.get('fixture'))} · " + " · ".join(
+    out.append(f"Repos: {len(real)} · " + " · ".join(
         f"{k}: {by_label.get(k, 0)}" for k in (*LABELS, "unscannable", "missing")))
+    out.append(f"Pending precision work: {sum(1 for e, _r in real if e.get('pending_precision'))}")
     fx = [(e, r) for e, r in rows if e.get("fixture")]
     out.append(f"Known-bad fixtures: {len(fx)} · do_not_connect: "
                f"{sum(1 for _e, r in fx if r['label'] == 'do_not_connect')}")
     out.append("")
     out.append("## Gate failures" if failures else "## Gate: pass")
     out += [f"- {f}" for f in failures]
-    out += ["", "## Rows", "", "| Repo | Class | Score | Label | crit/high/med/low | Reason |",
-            "|---|---|---|---|---|---|"]
-    for e, r in rows:
-        cls = "fixture" if e.get("fixture") else e.get("class", "")
-        if e.get("known_dnc"):
-            cls += " (known)"
-        out.append(f"| {e['id']} | {cls} | {r.get('score', '')} | {r['label']} | "
+    shown = rows if detail else fx
+    out += ["", "## Rows" if detail else "## Fixtures", "",
+            "| Id | Score | Label | crit/high/med/low | Reason |", "|---|---|---|---|---|"]
+    for e, r in shown:
+        out.append(f"| {e['id']} | {r.get('score', '')} | {r['label']} | "
                    f"{_sev_short(r.get('severity'))} | "
                    f"{'<br>'.join(x.replace('|', '/') for x in r.get('_reasons', [])[:3])} |")
     out += ["", "## Diff vs expected.json", "", "```"] + (diff_lines or ["(no changes)"]) + ["```"]
@@ -357,14 +383,12 @@ def report(entries: list[dict], results: dict[str, dict], failures: list[str],
 def load_entries(manifest_path: Path) -> list[dict]:
     manifest = json.loads(manifest_path.read_text())
     entries = list(manifest["repos"])
-    entries += [{"id": f"fixture/{name}", "fixture": name, "class": "fixture"}
+    entries += [{"id": f"fixture/{name}", "fixture": name}
                 for name in sorted(load_fixtures())]
     return entries
 
 
 def main() -> int:
-    from scripts.corpus.run_static_corpus import diff, public
-
     ap = argparse.ArgumentParser(description="Skill corpus gate")
     ap.add_argument("--cache", type=Path, default=default_cache_dir())
     ap.add_argument("--manifest", type=Path, default=MANIFEST_PATH)
@@ -377,6 +401,8 @@ def main() -> int:
     ap.add_argument("--json-out", type=Path, help="write full per-repo results here")
     ap.add_argument("--write-expected", action="store_true")
     ap.add_argument("--fail-on-diff", action="store_true")
+    ap.add_argument("--detail", action="store_true",
+                    help="local runs: print each repo's answer and findings")
     args = ap.parse_args()
 
     entries = load_entries(args.manifest)
@@ -396,9 +422,9 @@ def main() -> int:
                 results[rid] = {"id": rid, "label": "error", "error": repr(exc)[:200]}
 
     expected = json.loads(args.expected.read_text()) if args.expected.exists() else {}
-    exp_scope = {**expected, "packages": {k: v for k, v in (expected.get("repos") or {}).items()
-                                          if k in results}}
-    diff_lines = diff(exp_scope, results)
+    snap = snapshot(entries, results)
+    old = {k: v for k, v in (expected.get("repos") or {}).items() if k in results}
+    diff_lines = diff_snapshot(old, snap)
     failures = gate(entries, results)
     errors = [r for r in results.values() if r["label"] in ("error", "missing", "unscannable")]
 
@@ -410,31 +436,33 @@ def main() -> int:
     print(f"known-bad fixtures: {len(fx)} · do_not_connect "
           f"{sum(1 for r in fx if r['label'] == 'do_not_connect')}")
     print(f"diff vs {args.expected.name}: {len(diff_lines)} changed")
+    print(f"pending precision work: "
+          f"{sum(1 for e in entries if e.get('pending_precision'))}")
     for line in diff_lines[:200]:
         print("  " + line)
-    for e in entries:
-        k = e.get("known_dnc")
-        if k and results.get(e["id"], {}).get("label") == k["label"]:
-            print(f"KNOWN {e['id']}: {k['label']} - {k['class']}")
+    if args.detail:
+        for e in entries:
+            r = results.get(e["id"], {})
+            print(f"DETAIL {e['id']}: {r.get('label')} {r.get('score')} "
+                  f"{'; '.join(r.get('_reasons', [])[:2])}")
     for f in failures:
         print("FAIL " + f)
     for r in errors:
         print(f"ERROR {r['id']}: {r['label']} {r.get('error', '')}")
 
     if args.report:
-        args.report.write_text(report(entries, results, failures, diff_lines))
+        args.report.write_text(report(entries, results, failures, diff_lines, args.detail))
         print(f"report: {args.report}")
     if args.json_out:
         args.json_out.write_text(json.dumps(results, indent=1, sort_keys=True))
     if args.write_expected:
         merged = dict(expected.get("repos") or {})
-        merged.update({rid: public(r) for rid, r in results.items()
-                       if r["label"] not in ("error", "missing")})
+        merged.update(snap)
         args.expected.write_text(json.dumps({
-            "_doc": "Committed snapshot of the skill corpus gate (score, label and reason "
-                    "from verdict.decide(), defect counts per severity, rule counts). "
-                    "Regenerate with run_skill_corpus.py --write-expected and review the "
-                    "diff in the same PR.",
+            "_doc": "Committed snapshot of the skill corpus gate: known-bad fixtures in "
+                    "full, each pinned repo as one digest of its result. Regenerate with "
+                    "run_skill_corpus.py --write-expected (use --detail locally to see "
+                    "what moved) and review the diff in the same PR.",
             "repos": dict(sorted(merged.items())),
         }, indent=1, sort_keys=False) + "\n")
         print(f"wrote {args.expected}")
