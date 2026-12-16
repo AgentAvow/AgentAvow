@@ -37,12 +37,71 @@ const SURFACES = [
   { key: 'community', label: 'All on-demand scans' },
 ]
 
-const SORTS = [
-  { key: 'adoption', label: 'Widely relied upon' },
-  { key: 'score-desc', label: 'Highest trust' },
-  { key: 'score-asc', label: 'Lowest trust' },
-  { key: 'name', label: 'Name (A–Z)' },
+// Every sort column flips both ways (Kenne 12-15). `natural` is the direction a column
+// opens in; clicking the active column flips it. The API's sort keys and `dir` match
+// (src/api/scan_catalog_router.py SORT_NATURAL_DIR).
+type SortKey = 'answer' | 'name' | 'score' | 'adoption' | 'checked'
+type SortDir = 'asc' | 'desc'
+const SORT_COLUMNS: { key: SortKey; label: string; natural: SortDir; asc: string; desc: string }[] = [
+  { key: 'answer', label: 'Answer', natural: 'asc', asc: 'Safe to connect first', desc: 'Do not connect first' },
+  { key: 'name', label: 'Name', natural: 'asc', asc: 'Name A–Z', desc: 'Name Z–A' },
+  { key: 'score', label: 'Trust score', natural: 'desc', asc: 'Lowest trust score first', desc: 'Highest trust score first' },
+  { key: 'adoption', label: 'Adoption', natural: 'desc', asc: 'Least used first', desc: 'Most used first' },
+  { key: 'checked', label: 'Last checked', natural: 'desc', asc: 'Oldest check first', desc: 'Newest check first' },
 ]
+const DEFAULT_SORT: SortKey = 'adoption'
+const sortColumn = (key: SortKey) => SORT_COLUMNS.find((c) => c.key === key) ?? SORT_COLUMNS[3]
+
+/** The sort the URL asks for. Old links carry sort=score-desc / score-asc. */
+function readSort(sortParam: string | null, dirParam: string | null): { key: SortKey; dir: SortDir } {
+  let key: SortKey = DEFAULT_SORT
+  let dir: SortDir | null = dirParam === 'asc' || dirParam === 'desc' ? dirParam : null
+  if (sortParam === 'score-desc' || sortParam === 'score-asc') {
+    key = 'score'
+    dir = dir ?? (sortParam === 'score-asc' ? 'asc' : 'desc')
+  } else if (SORT_COLUMNS.some((c) => c.key === sortParam)) {
+    key = sortParam as SortKey
+  }
+  return { key, dir: dir ?? sortColumn(key).natural }
+}
+
+/** The API params for a sort: the score keeps its old spelling and every column's
+ *  natural direction sends no `dir`, so the default views stay cached server-side. */
+function sortParams(key: SortKey, dir: SortDir): { sort: string; dir: string } {
+  if (key === 'score') return { sort: `score-${dir}`, dir: '' }
+  return { sort: key, dir: dir === sortColumn(key).natural ? '' : dir }
+}
+
+/**
+ * The sort columns above the results (desktop). Each label is a button inside a
+ * columnheader carrying aria-sort; clicking the active one flips its direction.
+ */
+function SortBar({ sortKey, sortDir, onSort }: { sortKey: SortKey; sortDir: SortDir; onSort: (key: SortKey) => void }) {
+  return (
+    <div role="table" aria-label="Sort the tools" className="max-sm:hidden">
+      <div role="row" className="flex items-center gap-1.5 flex-wrap">
+        <span className="text-[12px] text-text-muted mr-0.5" aria-hidden="true">Sort by</span>
+        {SORT_COLUMNS.map((c) => {
+          const active = sortKey === c.key
+          const phrase = active ? c[sortDir] : c[c.natural]
+          return (
+            <div key={c.key} role="columnheader" aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+              <button type="button" onClick={() => onSort(c.key)}
+                title={active ? `${phrase}. Click to reverse.` : `Sort: ${phrase}`}
+                className={`flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-light ${pill(active)}`}>
+                {c.label}
+                <span aria-hidden="true" className={`text-[11px] ${active ? '' : 'opacity-40'}`}>
+                  {active ? (sortDir === 'asc' ? '↑' : '↓') : '↕'}
+                </span>
+                <span className="sr-only">{active ? `, ${phrase}, activate to reverse` : `, sort ${phrase}`}</span>
+              </button>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
 
 
 const SEVERITIES = [
@@ -288,7 +347,7 @@ function ToolCard({ row }: { row: CatalogRow }) {
 /** The page_action each Browse URL parameter counts as when it is set (see patch). */
 const BROWSE_ACTION: Record<string, string> = {
   q: 'search', surface: 'filter_kind', dec: 'filter_answer', grade: 'filter_score',
-  sev: 'filter_findings', cat: 'filter_category', sort: 'sort',
+  sev: 'filter_findings', cat: 'filter_category', sort: 'sort', dir: 'sort',
 }
 
 /** Pill look for the one filter row: teal outline when selected. */
@@ -389,14 +448,15 @@ function CatalogGraphic({ mix, decision, certifiedOn, onDecision, onCertified, r
 }
 
 const DEFAULT_SURFACE = 'mcp'
-const DEFAULT_SORT = 'adoption'
 
 export default function RebrandBrowse() {
   // URL is the source of truth for every filter — so navigating into a tool and
   // hitting back restores the exact view, and any filtered view is shareable.
   const [sp, setSp] = useSearchParams()
   const surface = sp.get('surface') || DEFAULT_SURFACE
-  const sort = sp.get('sort') || DEFAULT_SORT
+  const { key: sortKey, dir: sortDir } = readSort(sp.get('sort'), sp.get('dir'))
+  const sortIsDefault = sortKey === DEFAULT_SORT && sortDir === sortColumn(DEFAULT_SORT).natural
+  const api = sortParams(sortKey, sortDir)
   const severity = sp.get('sev') || ''
   const grade = sp.get('grade') || ''
   const decision = sp.get('dec') || ''
@@ -416,8 +476,8 @@ export default function RebrandBrowse() {
   // Any change other than `page` resets to page 0.
   const patch = (changes: Record<string, string>, opts?: { push?: boolean }) => {
     // Count the search or filter that was set (never the search text); clearing one is not counted.
-    const key = Object.keys(changes).find((k) => k !== 'page')
-    if (key && changes[key] && BROWSE_ACTION[key]) trackPageAction('browse', BROWSE_ACTION[key])
+    const key = Object.keys(changes).find((k) => k !== 'page' && changes[k] && BROWSE_ACTION[k])
+    if (key) trackPageAction('browse', BROWSE_ACTION[key])
     const next = new URLSearchParams(sp)
     if (!('page' in changes)) next.delete('page')
     for (const [k, v] of Object.entries(changes)) {
@@ -427,7 +487,15 @@ export default function RebrandBrowse() {
     setSp(next, { replace: !opts?.push })
   }
   const setTab = (i: number) => patch({ surface: SURFACES[i].key === DEFAULT_SURFACE ? '' : SURFACES[i].key })
-  const setSort = (v: string) => patch({ sort: v === DEFAULT_SORT ? '' : v })
+  // The URL keeps the sort (shareable): sort=<column>, and dir only when it is not the
+  // column's natural direction. The default (most used first) leaves both out.
+  const setSort = (key: SortKey, dir: SortDir) => {
+    const natural = sortColumn(key).natural
+    patch({ sort: key === DEFAULT_SORT && dir === natural ? '' : key, dir: dir === natural ? '' : dir })
+  }
+  // A column label: the active one flips, another opens in its natural direction.
+  const onSortColumn = (key: SortKey) =>
+    setSort(key, key === sortKey ? (sortDir === 'asc' ? 'desc' : 'asc') : sortColumn(key).natural)
   const setSeverity = (v: string) => patch({ sev: v })
   const setGrade = (v: string) => patch({ grade: v })
   const setDecision = (v: string) => patch({ dec: v })
@@ -437,13 +505,14 @@ export default function RebrandBrowse() {
   const clearSearch = () => { setQInput(''); patch({ q: '' }) }
   const clearAll = () => setSp(new URLSearchParams(surface !== DEFAULT_SURFACE ? { surface } : {}), { replace: true })
 
-  const activeFilters = (decision ? 1 : 0) + (grade ? 1 : 0) + (severity ? 1 : 0) + (category ? 1 : 0) + (sort !== DEFAULT_SORT ? 1 : 0)
+  // The sort sits beside the results (columns, or a select on phones), not in Filters.
+  const activeFilters = (decision ? 1 : 0) + (grade ? 1 : 0) + (severity ? 1 : 0) + (category ? 1 : 0)
 
   // A search should find things anywhere — when q is set we drop the surface
   // filter so search spans the whole catalog, not just the active tab.
   const { data, isLoading, isError, isFetching } = useQuery({
-    queryKey: ['rebrand-catalog', surface, sort, severity, grade, decision, category, q, page],
-    queryFn: () => fetchCatalog({ surface: q || surface === 'all' ? '' : surface, sort, severity, grade, decision, category, q, limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
+    queryKey: ['rebrand-catalog', surface, api.sort, api.dir, severity, grade, decision, category, q, page],
+    queryFn: () => fetchCatalog({ surface: q || surface === 'all' ? '' : surface, sort: api.sort, dir: api.dir, severity, grade, decision, category, q, limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
     placeholderData: keepPreviousData,
   })
   // Category options come from the catalog's own breakdown (stable across filters).
@@ -533,7 +602,6 @@ export default function RebrandBrowse() {
               { label: 'Trust score', v: grade, def: '', set: setGrade, opts: GRADES },
               { label: 'Findings', v: severity, def: '', set: setSeverity, opts: SEVERITIES },
               { label: 'Category', v: category, def: '', set: setCategory, opts: CATEGORIES },
-              { label: 'Sort', v: sort, def: DEFAULT_SORT, set: setSort, opts: SORTS },
             ].map((f) => (
               <select key={f.label} aria-label={f.label} value={f.v} onChange={(e) => f.set(e.target.value)}
                 className={`hidden sm:block text-[13px] rounded-full border px-3 py-1.5 outline-none max-w-[190px] transition-colors ${f.v !== f.def ? 'border-primary-light text-primary-light bg-primary/10' : 'border-border bg-surface text-text-muted hover:border-primary-light'}`}>
@@ -565,7 +633,7 @@ export default function RebrandBrowse() {
               <h2 className="text-[16px] font-bold">Filters</h2>
               <button onClick={() => setSheetOpen(false)} aria-label="Close" className="text-text-muted text-[22px] leading-none">×</button>
             </div>
-            {[{ label: 'Answer', v: decision, set: setDecision, opts: DECISION_OPTS }, { label: 'Trust score', v: grade, set: setGrade, opts: GRADES }, { label: 'Findings', v: severity, set: setSeverity, opts: SEVERITIES }, { label: 'Category', v: category, set: setCategory, opts: CATEGORIES }, { label: 'Sort', v: sort, set: setSort, opts: SORTS }].map((f) => (
+            {[{ label: 'Answer', v: decision, set: setDecision, opts: DECISION_OPTS }, { label: 'Trust score', v: grade, set: setGrade, opts: GRADES }, { label: 'Findings', v: severity, set: setSeverity, opts: SEVERITIES }, { label: 'Category', v: category, set: setCategory, opts: CATEGORIES }].map((f) => (
               <div key={f.label} className="mb-5">
                 <div className="font-mono text-[11px] uppercase tracking-wide text-text-muted mb-2">{f.label}</div>
                 <div className="flex flex-wrap gap-2">
@@ -596,7 +664,7 @@ export default function RebrandBrowse() {
           if (decision) chips.push({ key: 'dec', label: DECISION_OPTS.find((x) => x.key === decision)?.label ?? decision, onClear: () => setDecision('') })
           if (grade) chips.push({ key: 'grade', label: GRADES.find((x) => x.key === grade)?.label ?? grade, onClear: () => setGrade('') })
           if (severity) chips.push({ key: 'sev', label: SEVERITIES.find((x) => x.key === severity)?.label ?? severity, onClear: () => setSeverity('') })
-          if (sort !== DEFAULT_SORT) chips.push({ key: 'sort', label: SORTS.find((x) => x.key === sort)?.label ?? sort, onClear: () => setSort(DEFAULT_SORT) })
+          if (!sortIsDefault) chips.push({ key: 'sort', label: sortColumn(sortKey)[sortDir], onClear: () => setSort(DEFAULT_SORT, sortColumn(DEFAULT_SORT).natural) })
           if (!chips.length) return null
           return (
             <div className="flex items-center gap-2 flex-wrap mb-4">
@@ -612,14 +680,25 @@ export default function RebrandBrowse() {
             </div>
           )
         })()}
-        {/* result count + refreshing indicator (from Scans) */}
-        {!isError && matching != null && (
-          <div className="text-[13px] text-text-muted mb-4">
-            {matching.toLocaleString()} matching {matching === 1 ? 'scan' : 'scans'}
-            {q && <span> for “{q}” · <span className="text-primary-light">all surfaces</span></span>}
-            {isFetching && <span className="text-primary-light"> · refreshing…</span>}
-          </div>
-        )}
+        {/* result count + refreshing indicator (from Scans), and the sort: column labels
+            that flip both ways (desktop), one select with the direction (phones) */}
+        <div className="flex items-center justify-between gap-x-4 gap-y-2 flex-wrap mb-4">
+          {!isError && matching != null ? (
+            <div className="text-[13px] text-text-muted">
+              {matching.toLocaleString()} matching {matching === 1 ? 'scan' : 'scans'}
+              {q && <span> for “{q}” · <span className="text-primary-light">all surfaces</span></span>}
+              {isFetching && <span className="text-primary-light"> · refreshing…</span>}
+            </div>
+          ) : <span />}
+          <SortBar sortKey={sortKey} sortDir={sortDir} onSort={onSortColumn} />
+          <select aria-label="Sort" value={`${sortKey}:${sortDir}`}
+            onChange={(e) => { const [k, d] = e.target.value.split(':'); setSort(k as SortKey, d as SortDir) }}
+            className={`sm:hidden text-[13px] rounded-full border px-3 py-1.5 outline-none max-w-[220px] transition-colors ${!sortIsDefault ? 'border-primary-light text-primary-light bg-primary/10' : 'border-border bg-surface text-text-muted'}`}>
+            {SORT_COLUMNS.flatMap((c) => [c.natural, c.natural === 'asc' ? 'desc' : 'asc'].map((d) => (
+              <option key={`${c.key}:${d}`} value={`${c.key}:${d}`}>{`${c[d as SortDir]} ${d === 'asc' ? '↑' : '↓'}`}</option>
+            )))}
+          </select>
+        </div>
         {surface === 'x402' && !q && (
           <p className="text-[13px] text-text-muted mb-4">
             Scored from each endpoint&apos;s public listing; the code behind it isn&apos;t visible.{' '}
@@ -633,7 +712,7 @@ export default function RebrandBrowse() {
             {Array.from({ length: 9 }).map((_, i) => <div key={i} className="glass rounded-xl p-[18px] animate-pulse h-[128px]" />)}
           </div>
         ) : (
-          <RevealStagger key={[surface, sort, severity, grade, decision, category, q, page].join('|')} className="grid grid-cols-1 md:grid-cols-3 gap-3.5" stagger={0.035}>
+          <RevealStagger key={[surface, sortKey, sortDir, severity, grade, decision, category, q, page].join('|')} className="grid grid-cols-1 md:grid-cols-3 gap-3.5" stagger={0.035}>
             {rows.map((row) => <ToolCard key={row.full_name || row.name} row={row} />)}
           </RevealStagger>
         )}
