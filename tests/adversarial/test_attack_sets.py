@@ -50,6 +50,9 @@ production package path (npm_result_from_tarball -> apply_artifact_scan -> trust
   lazy-import, own-version and template loaders as controls (wheel path)
 * ``cases_attack_samples`` - attack samples in test data, curl routing flags against
   a reserved host, host-elided (no-URL) pipes and the ``.sh`` TLD (#387 review)
+* ``cases_skill_precision_twins`` - agent-skill precision rules: own-repo installers,
+  example scopes, credential reads, fenced commands, people's docs and environment
+  pipes (2026-12-15; skill path)
 
 Every case's label is pinned in ``expected.json``, decided with the thin-coverage rule
 set aside (see ``_findings_only``). A scanner change that moves one fails
@@ -75,7 +78,8 @@ SETS = ("cases_npm_scripts", "cases_printed_hint", "cases_trifecta", "cases_exfi
         "cases_a2a_cards", "cases_rule_exemptions", "cases_skill_secret_flow",
         "cases_shown_cmd", "cases_subpackage_scripts", "cases_skill_pipe_shell",
         "cases_pipe_shell_forms", "cases_skill_directives", "cases_repo_skill_prose",
-        "cases_conftest_exec", "cases_split_payload", "cases_attack_samples")
+        "cases_conftest_exec", "cases_split_payload", "cases_attack_samples",
+        "cases_skill_precision_twins")
 
 # Attacks that still read safe today, with the label they should read.
 KNOWN_GAPS: dict[tuple[str, str], str] = {

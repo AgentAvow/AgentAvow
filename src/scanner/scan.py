@@ -11623,22 +11623,21 @@ def merge_skill_findings(existing: list, new: list, repo_scanned: set[str] | Non
     return out
 
 
-def _own_repo_url_paths(text: str, owner: str, repo: str, blobs: list[str]) -> list[str]:
-    """Tree paths of files that ``text`` names by a raw GitHub URL of this same repo
-    (``raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>``)."""
+def _own_repo_url_paths(text: str, owner: str, repo: str, ref: str | None,
+                        blobs: list[str]) -> list[str]:
+    """Tree paths of files that ``text`` names by a raw GitHub URL of this same repo at
+    the scanned ref (``raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>``)."""
     from src.scanner.pipe_shell import _URL_RE as _PIPE_URL_RE
-    from src.scanner.pipe_shell import _github_script
+    from src.scanner.pipe_shell import own_repo_path
 
+    if not ref:
+        return []
     blobset = set(blobs)
     out: list[str] = []
     for url in _PIPE_URL_RE.findall(text or ""):
-        gh = _github_script(url.rstrip(".,;:"))
-        if not gh or gh[0].lower() != owner.lower() or gh[1].lower() != repo.lower():
-            continue
-        for c in gh[2]:
-            if c in blobset and c not in out:
-                out.append(c)
-                break
+        p = own_repo_path(url.rstrip(".,;:"), owner, repo, ref)
+        if p in blobset and p not in out:
+            out.append(p)
     return out
 
 
@@ -11674,7 +11673,7 @@ async def _grade_skill_at(
         referenced = _extract_skill_refs(skill_md_text, skill_dir, blobs)
         # A script SKILL.md fetches from this same repo by URL (its own installer):
         # read and graded with the skill, wherever it sits in the tree.
-        referenced += [p for p in _own_repo_url_paths(skill_md_text, owner, repo, blobs)
+        referenced += [p for p in _own_repo_url_paths(skill_md_text, owner, repo, ref, blobs)
                        if p not in referenced]
         in_dir = [p for p in blobs if p != skill_md_path and _in_skill(p)]
         wanted = list(dict.fromkeys(referenced + in_dir))  # dedup, referenced first
@@ -11729,7 +11728,7 @@ async def _grade_skill_at(
             sgaps["tree_truncated"] = True
 
         skill = analyze_skill(files, skill_md_path=skill_md_path, tree_paths=blobs + big,
-                              repo=(owner, repo))
+                              repo=(owner, repo, ref or ""))
         sgaps.update(skill.coverage_gaps)
 
         # Env vars the skill's scripts read: the behavioral sandbox fills each

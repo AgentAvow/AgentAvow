@@ -196,6 +196,26 @@ class RepoSnapshot:
                     if it.get("type") == "blob" and it.get("path")}
         return True
 
+    def branch(self) -> str:
+        """The repo's default branch name: production passes it as the scan ref (a
+        skill's own installer URL is matched against it). Cached; the commit pins the
+        content either way."""
+        p = self.cache / "trees" / f"{self.owner}__{self.repo}__branch.txt"
+        if p.is_file():
+            return p.read_text().strip() or "main"
+        if self.offline:
+            return "main"
+        hdr = {"Accept": "application/vnd.github+json"}
+        tok = _token()
+        if tok:
+            hdr["Authorization"] = f"Bearer {tok}"
+        status, raw = _get(f"https://api.github.com/repos/{self.owner}/{self.repo}",
+                           max_bytes=2_000_000, headers=hdr)
+        name = str(json.loads(raw).get("default_branch") or "main") if status == 200 else "main"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(name)
+        return name
+
     def read(self, path: str) -> str | None:
         blob = self.ids.get(path)
         if not blob:
@@ -239,6 +259,9 @@ class MemorySnapshot:
     def load_tree(self) -> bool:
         return True
 
+    def branch(self) -> str:
+        return "main"
+
     def read(self, path: str) -> str | None:
         return self.files.get(path)
 
@@ -263,8 +286,7 @@ def _grade(snap, owner: str, repo: str):
             meta_out.update(description=None, stars=0, private=False)
             meta_out["submodules"] = sum(1 for it in snap.tree if it.get("type") == "commit")
         over = meta_out.setdefault("oversized", []) if meta_out is not None else None
-        return (scan_mod._tree_blobs(snap.tree, over), snap.truncated, True,
-                getattr(snap, "commit", "main"))
+        return scan_mod._tree_blobs(snap.tree, over), snap.truncated, True, snap.branch()
 
     async def _file(o, r, path, token=None, ref=None):
         # In a thread: a multi-skill repo's skills are graded concurrently, as in

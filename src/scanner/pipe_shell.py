@@ -45,21 +45,19 @@ DROP = "drop"
 OFFICIAL = "official"
 PINNED = "pinned"
 SELF = "self"
-SAME_OWNER = "same_owner"
 CRITICAL = "critical"
 NO_URL = "no_url"
-_RANK = {DROP: 0, NO_URL: 1, OFFICIAL: 2, PINNED: 2, SELF: 2, SAME_OWNER: 2, CRITICAL: 3}
+_RANK = {DROP: 0, NO_URL: 1, OFFICIAL: 2, PINNED: 2, SELF: 2, CRITICAL: 3}
 # The classes reported high (Review) instead of critical.
-LOWERED_HIGH = frozenset({OFFICIAL, PINNED, SELF, SAME_OWNER})
+LOWERED_HIGH = frozenset({OFFICIAL, PINNED, SELF})
 
 # The Agent Skill being graded (skill path only, set by ``skill_scan.analyze_skill``):
-# ``(owner, repo, files read with the skill)``. A pipe-to-shell of a script from that
-# same GitHub repo whose file was read and graded with the skill is SELF; one from
-# another repo of the same GitHub owner is SAME_OWNER. Both are reported high (Review):
-# the publisher's own installer, not a stranger's. Never in an install hook, and every
-# other check (one HTTPS URL, sole fetch, plain arguments) still applies. A same-repo
-# URL whose file is NOT in what was read stays critical (nothing vouches for it).
-SKILL_REPO: contextvars.ContextVar[tuple[str, str, frozenset[str]] | None] = (
+# ``(owner, repo, ref, clean files)``. A pipe-to-shell of a script from that same
+# GitHub repo, at the ref that was scanned (or HEAD), whose file was read with the
+# skill and graded clean at full severity, is SELF: reported high (Review). Any other
+# repo, ref or file stays critical. Never in an install hook; every other check (one
+# HTTPS URL, sole fetch, plain arguments) still applies.
+SKILL_REPO: contextvars.ContextVar[tuple[str, str, str, frozenset[str]] | None] = (
     contextvars.ContextVar("pipe_shell_skill_repo", default=None))
 
 # A raw GitHub file at a full 40-hex commit SHA: the bytes fetched can never change,
@@ -312,9 +310,6 @@ WHY_OFFICIAL = ("Pipes a well-known vendor's official installer (HTTPS) to a she
 WHY_SELF = ("Pipes the skill's own installer, from its own GitHub repo, to a shell. That "
             "script was read and checked with the skill, but the URL follows a branch, so "
             "what runs later can change. Review it, or pin it to a commit.")
-WHY_SAME_OWNER = ("Pipes an installer from another GitHub repo of the skill's own publisher "
-                  "to a shell. That script was not read with the skill; review it before "
-                  "you run it, or pin it to a commit.")
 
 
 def _is_ip(host: str) -> bool:
@@ -928,12 +923,12 @@ _GH_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _GH_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 
 
-def _github_script(url: str) -> tuple[str, str, list[str]] | None:
-    """``(owner, repo, candidate tree paths)`` for a script URL on the skill's GitHub
+def _github_script(url: str) -> tuple[str, str, list[tuple[str, str]]] | None:
+    """``(owner, repo, [(ref, tree path), ...])`` for a script URL on the skill's GitHub
     hosts: ``raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`` (also
     ``.../refs/heads/<ref>/<path>``), ``github.com/<owner>/<repo>/raw/<ref>/<path>``,
     or a release asset (``github.com/<owner>/<repo>/releases/...``, no tree path).
-    HTTPS only, no port, user info, dot segments or encoded separators."""
+    HTTPS only, no port, query, user info, dot segments or encoded separators."""
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
@@ -941,6 +936,7 @@ def _github_script(url: str) -> tuple[str, str, list[str]] | None:
     except ValueError:
         return None
     if (parts.scheme.lower() != "https" or port is not None or "@" in parts.netloc
+            or parts.query or parts.fragment
             or host not in ("raw.githubusercontent.com", "github.com")):
         return None
     path = parts.path or ""
@@ -963,27 +959,32 @@ def _github_script(url: str) -> tuple[str, str, list[str]] | None:
         rest = rest[2:]
     if len(rest) < 2:
         return None
-    # The ref may hold slashes (a branch `feat/x`): every split is a candidate path.
-    cands = ["/".join(rest[i:]) for i in range(1, len(rest))]
+    # The ref may hold slashes (a branch `feat/x`): every split is a candidate.
+    cands = [("/".join(rest[:i]), "/".join(rest[i:])) for i in range(1, len(rest))]
     return owner, repo, cands
 
 
+def own_repo_path(url: str, owner: str, repo: str, ref: str) -> str | None:
+    """The tree path a script URL names in the repo ``owner/repo`` at ``ref`` (or
+    ``HEAD``); None for any other repo or ref."""
+    gh = _github_script(url)
+    if gh is None or gh[0].lower() != owner.lower() or gh[1].lower() != repo.lower():
+        return None
+    for r, p in gh[2]:
+        if r == ref or r == "HEAD":
+            return p
+    return None
+
+
 def own_repo_class(url: str) -> str | None:
-    """SELF / SAME_OWNER for a script URL from the graded skill's own GitHub repo or
-    owner (``SKILL_REPO``); None otherwise (and always outside the skill path)."""
+    """SELF for a script URL from the graded skill's own GitHub repo at the scanned
+    ref whose file graded clean (``SKILL_REPO``); None otherwise."""
     ctx = SKILL_REPO.get()
     if not ctx:
         return None
-    owner, repo, read = ctx
-    gh = _github_script(url)
-    if gh is None:
-        return None
-    u_owner, u_repo, cands = gh
-    if u_owner.lower() != owner.lower():
-        return None
-    if u_repo.lower() != repo.lower():
-        return SAME_OWNER
-    return SELF if any(c in read for c in cands) else None
+    owner, repo, ref, clean = ctx
+    p = own_repo_path(url, owner, repo, ref)
+    return SELF if p is not None and p in clean else None
 
 
 # RFC 2606 / RFC 6761 names that never reach a third party: the reserved TLDs never
@@ -1032,8 +1033,8 @@ def reserved_hosts_only(line: str, pattern: re.Pattern[str], file_path: str) -> 
 
 def why(cls: str | None) -> str:
     """The remediation text for a lowered class ("" for everything else)."""
-    return {OFFICIAL: WHY_OFFICIAL, PINNED: WHY_PINNED, NO_URL: WHY_NO_URL, SELF: WHY_SELF,
-            SAME_OWNER: WHY_SAME_OWNER}.get(cls or "", "")
+    return {OFFICIAL: WHY_OFFICIAL, PINNED: WHY_PINNED, NO_URL: WHY_NO_URL,
+            SELF: WHY_SELF}.get(cls or "", "")
 
 
 def classify_line(line: str, pattern: re.Pattern[str], file_path: str,

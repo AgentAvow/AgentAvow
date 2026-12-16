@@ -26,7 +26,7 @@
    "digest": "sha256:61db8820f282904f2eff680f"
   },
   "GodMode-Team/godmode": {
-   "digest": "sha256:c2b7ebb47a05ffbb6d3f2356"
+   "digest": "sha256:3d63114db43073221c27e270"
   },
   "InternLM/WildClawBench": {
    "digest": "sha256:60edf1879185d0603e1d8fa4"
@@ -38,7 +38,7 @@
    "digest": "sha256:d8dd0abbba16a30d5f1c2823"
   },
   "JimmyLv/bibigpt-skill": {
-   "digest": "sha256:4e85f928a786583f35f7f344"
+   "digest": "sha256:f4a263c07777c5a8dc1d0367"
   },
   "LeoSaucedo/openclaw-skills": {
    "digest": "sha256:01e8e453c05c74c5f1e29ad9"
@@ -50,10 +50,10 @@
    "digest": "sha256:54acbcb629bfbb43b36eecd7"
   },
   "Ramsbaby/openclaw-self-healing": {
-   "digest": "sha256:cb759e017116c015a69e8233"
+   "digest": "sha256:87049703ec258b44e8b93bd4"
   },
   "Runchuan-BU/BioClaw": {
-   "digest": "sha256:279289f0c90a1aabca1ba2f2"
+   "digest": "sha256:b1885767caebe66371fe793d"
   },
   "Sarai-Chinwag/wp-openclaw": {
    "digest": "sha256:c30e4119114b72f6d17b8362"
@@ -62,19 +62,19 @@
    "digest": "sha256:e3f9de613e6c20a297944e47"
   },
   "Songhonglei/better-agent-skills": {
-   "digest": "sha256:f2daa29fca3310f810614bf6"
+   "digest": "sha256:88687bf9708a3b7e39278880"
   },
   "Songhonglei/build-better-skills": {
    "digest": "sha256:fbc03b01f326dc0cad54ae79"
   },
   "SoulPass-AI/soulpass-cli-skill": {
-   "digest": "sha256:783316acb11a828c95c3df33"
+   "digest": "sha256:e85261e10ddca7b21142aa10"
   },
   "SpartanLabsXyz/simmer-sdk": {
    "digest": "sha256:c814b87facfa210b435604cb"
   },
   "TeamSloppy/Sloppy": {
-   "digest": "sha256:7840634448f35a7a02160683"
+   "digest": "sha256:218aacb9da565454f2264aba"
   },
   "TechNickAI/openclaw-config": {
    "digest": "sha256:aebeecc83c3c834688ec80b2"
@@ -83,10 +83,10 @@
    "digest": "sha256:cf7c6fa2b94270da32f398ac"
   },
   "UnderleveledBuilder/awesome-social-media-skills": {
-   "digest": "sha256:000bb87e34a0b26093078f15"
+   "digest": "sha256:8a391a037703ffa152ddc42e"
   },
   "ValidatorsDAO/slv": {
-   "digest": "sha256:add842201170e2f91bab51a8"
+   "digest": "sha256:646db9073d30ec6b3dfd8c72"
   },
   "Veightor/chutes-agent-toolkit": {
    "digest": "sha256:0893e988e8612c4a1378f8b9"
@@ -104,7 +104,7 @@
    "digest": "sha256:c0d6e1d22821c2b655d5e064"
   },
   "autonomous-ai/lampOS": {
-   "digest": "sha256:acfea2bbf313962f5a9b664d"
+   "digest": "sha256:7ed752cb3623e84b0c7b5d18"
   },
   "batthis/amber-openclaw-voice-agent": {
    "digest": "sha256:8420e15f12efae49729f9d0e"
@@ -131,7 +131,7 @@
    "digest": "sha256:36b72dfdaacc263612382c7d"
   },
   "dzhng/crm.cli": {
-   "digest": "sha256:7773d151c77d1026d4e8da1a"
+   "digest": "sha256:4ec3ff2ef1ae5c9a307fee11"
   },
   "echennells/sparkbtcbot": {
    "digest": "sha256:1ee149bfd836245e6787028e"
@@ -360,13 +360,13 @@
    "digest": "sha256:a4fc683167e607894ae17dc5"
   },
   "jentic/jentic-one": {
-   "digest": "sha256:4b27526e5f6bc60d804fae06"
+   "digest": "sha256:24553f46415ef001ee34b00f"
   },
   "jianshuo/claude-skills": {
    "digest": "sha256:55974b0698b32ef38ecde16d"
   },
   "joylarkin/openclaw-security-news": {
-   "digest": "sha256:285e2e0deac8550e03059d38"
+   "digest": "sha256:6889b92d02bc05e0575a8196"
   },
   "junghan0611/agent-config": {
    "digest": "sha256:b75cae379cdc9f7e7d4cf3cc"
@@ -417,7 +417,7 @@
    "digest": "sha256:d9d1731751059d34dd534b2c"
   },
   "qomob/xclaw": {
-   "digest": "sha256:4ef2c0c754d1610b26054aae"
+   "digest": "sha256:c36f9d15e3480a86cefa3113"
   },
   "raiph-ai/fireclaw": {
    "digest": "sha256:508096f516d7de5017035efe"
@@ -426,7 +426,7 @@
    "digest": "sha256:e96d79f795e2442e0804da46"
   },
   "rlrghb/olkcli": {
-   "digest": "sha256:0ce0b31483355facc9e0aaf2"
+   "digest": "sha256:06646dbef5d5da4482eca98e"
   },
   "seaworld008/Commonly-used-high-value-skills": {
    "digest": "sha256:3fe6f48890836ef8aed8eb0c"
@@ -435,7 +435,7 @@
    "digest": "sha256:b87804364b0b176dbaaaaae8"
   },
   "smallnest/imclaw": {
-   "digest": "sha256:238fc92d3b3c7326b3b56e0f"
+   "digest": "sha256:f138836385557d765c965bc8"
   },
   "tclawde/coding-agent": {
    "digest": "sha256:ce4a8a8e6113bdfea737f45a"
@@ -453,7 +453,7 @@
    "digest": "sha256:65ae0c115d9e76404f695678"
   },
   "trevorotts1/openclaw-onboarding": {
-   "digest": "sha256:bf21914413df20e02750b76f"
+   "digest": "sha256:1ca5db1613c166fc57bb912d"
   },
   "walkskysu/digital-human-koubo-comfyui": {
    "digest": "sha256:03deeb9ca44f9033cd6b2581"

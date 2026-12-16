@@ -1418,9 +1418,9 @@ _ENV_DUMP_RE = re.compile(
     r"|json\.dumps\(\s*(?:dict\()?\s*os\.environ\b"
 )
 _SH_ENV_DUMP_RE = re.compile(
-    # Not a file named `.env` (`grep KEY .env | cut …` reads one file, not the
-    # environment; 2026-12-15) or a path ending in /env.
-    r"\$\(\s*(?:env|printenv)\s*\)|`\s*(?:env|printenv)\s*`|(?<![\w./-])(?:env|printenv)\s*\|")
+    # Not a dot-file named `.env` (one file, not the environment); `/usr/bin/env` is.
+    r"\$\(\s*(?:/usr)?(?:/bin/)?(?:env|printenv)\s*\)|`\s*(?:/usr)?(?:/bin/)?(?:env|printenv)\s*`"
+    r"|(?:(?<![\w./-])|(?<=/bin/))(?:env|printenv)\s*\|")
 COMPUTED_ENV = "an env var chosen at run time"
 ENV_DUMP = "the whole environment"
 

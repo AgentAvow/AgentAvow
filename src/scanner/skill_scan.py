@@ -458,23 +458,36 @@ _GRADING_FAILED: contextvars.ContextVar[set | None] = contextvars.ContextVar(
 def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
                   tree_paths: list[str] | None = None,
                   check_native: bool = True,
-                  repo: tuple[str, str] | None = None) -> SkillScanResult:
+                  repo: tuple[str, ...] | None = None) -> SkillScanResult:
     """``_analyze_skill`` plus ``grading_failed``: the files (real paths) the shared
     engine raised on, which got no engine findings. ``check_native``: False when the
     caller grades compiled programs over the whole tree itself (``scan_repo``).
-    ``repo``: the skill's GitHub ``(owner, repo)`` when known: a pipe-to-shell of the
-    skill's own installer (read here) or of its owner's other repo reads Review
-    (``pipe_shell.SKILL_REPO``)."""
+    ``repo``: the skill's GitHub ``(owner, repo, ref)`` when known. A file of that repo
+    that the skill pipes to a shell is graded at full severity wherever it sits, and a
+    pipe of it reads Review only when it graded clean (``pipe_shell.SKILL_REPO``)."""
     from src.scanner import pipe_shell as _pipe_shell
+    extra: list = []
+    ctx = None
+    if repo:
+        owner, name, ref = (tuple(repo) + ("", ""))[:3]
+        clean = set()
+        for p in _own_pipe_targets(files, owner, name, ref):
+            full = _full_severity(p, files[p])
+            extra.extend(full)
+            if not any(f.severity in ("critical", "high")
+                       and getattr(f, "kind", "defect") != "capability" for f in full):
+                clean.add(p)
+        ctx = (owner, name, ref, frozenset(clean))
     token = _GRADING_FAILED.set(set())
-    repo_token = _pipe_shell.SKILL_REPO.set(
-        (repo[0], repo[1], frozenset(p for p, t in files.items() if t)) if repo else None)
+    repo_token = _pipe_shell.SKILL_REPO.set(ctx)
     try:
         result = _analyze_skill(files, skill_md_path, tree_paths, check_native)
         failed = _GRADING_FAILED.get() or set()
     finally:
         _GRADING_FAILED.reset(token)
         _pipe_shell.SKILL_REPO.reset(repo_token)
+    if extra:
+        result.findings = _merge_full_severity(result.findings, extra)
     real: set[str] = set()
     for where in failed:
         if where in files:
@@ -484,6 +497,60 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
         real.add(max(owners, key=len) if owners else where)
     result.grading_failed = real
     return result
+
+
+def _own_pipe_targets(files: dict[str, str], owner: str, name: str, ref: str) -> list[str]:
+    """Files of this repo (at the scanned ref) that any skill file pipes to a shell."""
+    from src.scanner.pipe_shell import _URL_RE as _PIPE_URL_RE
+    from src.scanner.pipe_shell import own_repo_path
+
+    if not ref:
+        return []
+    out: list[str] = []
+    for text in files.values():
+        if not text or "|" not in text and "<(" not in text:
+            continue
+        for url in _PIPE_URL_RE.findall(text):
+            p = own_repo_path(url.rstrip(".,;:"), owner, name, ref)
+            if p and files.get(p) and p not in out:
+                out.append(p)
+    return out
+
+
+def _full_severity(path: str, text: str) -> list:
+    """A file run as a script, graded with no test / docs / examples discount."""
+    from src.scanner.scan import _scan_content
+    try:
+        found, _pos, _sup = _scan_content(text, path, not_test=True)
+    except Exception:  # noqa: BLE001 - fail closed: treat as unclean
+        found = [_finding("dynamic_remote_load", "Piped script could not be graded",
+                          "high", path)]
+    found = list(found) + _script_danger(path, text) + _credential_findings(path, text)
+    for f in found:
+        f.file_path = path
+    return found
+
+
+_SEV_ORDER = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
+
+
+def _merge_full_severity(findings: list, extra: list) -> list:
+    """``findings`` with the full-severity critical / high findings of piped files
+    added; a lower copy of the same finding (file, line, name) is dropped."""
+    keep = [f for f in extra if f.severity in ("critical", "high")
+            and getattr(f, "kind", "defect") != "capability"]
+    if not keep:
+        return findings
+    top = {}
+    for f in keep:
+        k = (f.file_path, f.line_number, f.name)
+        if _SEV_ORDER[f.severity] > _SEV_ORDER.get(getattr(top.get(k), "severity", ""), -1):
+            top[k] = f
+    out = [f for f in findings if not (
+        (f.file_path, f.line_number, f.name) in top
+        and _SEV_ORDER.get(f.severity, 0) <= _SEV_ORDER[top[(f.file_path, f.line_number,
+                                                             f.name)].severity])]
+    return out + list(top.values())
 
 
 def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
@@ -605,11 +672,11 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     # (src/scanner/skill_directives.py), over the whole SKILL.md and every prose file.
     from src.scanner.skill_directives import scan_directives as _scan_directives
     purpose = f"{result.skill_name or ''}\n{desc}" if skill_md else ""
-    loaded = _loaded_prose(files, skill_md_key, skill_md_path)
+    unnamed_docs = _unnamed_people_docs(files)
     for path in sorted(files):
         if files[path] and path.lower().endswith(_PROSE_EXT):
             found = _scan_directives(files[path], path, purpose=purpose)
-            if path not in loaded:
+            if path in unnamed_docs:
                 # A doc the skill ships but never points the agent at (README,
                 # CHANGELOG, EXAMPLES): written for people, read by the agent only if
                 # asked. Reported, capped at medium (2026-12-15).
@@ -774,51 +841,29 @@ def _analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     return result
 
 
-_WHY_UNLOADED_DOC = ("A document in the skill's folder that SKILL.md never links: the "
-                     "agent reads it only if asked, so it is not graded as instructions.")
-# A markdown link target, or an explicit relative path (`./x.md`, `../x.md`).
-_MD_LINK_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s>#]+)|(?<![\w/.])(\.\.?/[\w./-]+)")
+_WHY_UNLOADED_DOC = ("A README / CHANGELOG-type document that neither SKILL.md nor a "
+                     "bundled script names: written for people, so it is not graded as "
+                     "instructions.")
 _HUMAN_DOC_RE = re.compile(
     r"(?i)(?:readme|changelog|changes|history|examples?|contributing|code_of_conduct|"
     r"security|license|licence)(?:[._-][\w-]+)*\.(?:md|markdown|mdx|txt)$")
-# Files an agent is given as instructions by name, wherever they sit.
-_AGENT_DOC_NAMES = frozenset({"skill.md", "agents.md", "claude.md", "gemini.md"})
 
 
-def _loaded_prose(files: dict[str, str], skill_md_key: str | None,
-                  skill_md_path: str) -> set[str]:
-    """The prose files the agent loads with the skill: every SKILL.md (and AGENTS.md /
-    CLAUDE.md-type file), the files SKILL.md links or names by path, followed through
-    linked prose (two hops), and anything under a ``references/`` folder (the Agent
-    Skills progressive-disclosure convention)."""
-    from src.scanner.scan import _extract_skill_refs
-
-    paths = [p for p, t in files.items() if t]
-    out = {p for p in paths if p.rsplit("/", 1)[-1].lower() in _AGENT_DOC_NAMES
-           or "/references/" in f"/{p.lower()}"}
-    frontier = [skill_md_key] if skill_md_key else []
-    folder = skill_md_path.rsplit("/", 1)[0] if "/" in skill_md_path else ""
-    for _hop in range(3):
-        nxt: list[str] = []
-        for src in frontier:
-            text = files.get(src) or ""
-            here = src.rsplit("/", 1)[0] if "/" in src else ""
-            # A path resolved inside the skill's own folder, or a markdown link /
-            # explicit relative path (`./`, `../`) wherever it points. A bare name
-            # that only resolves at the repo root ("update README.md" in a nested
-            # skill) is a mention, not a load.
-            linked = set(_extract_skill_refs(
-                " ".join(f" {a}{b}" for a, b in _MD_LINK_TARGET_RE.findall(text)), here,
-                paths))
-            # A people's doc (README, CHANGELOG, EXAMPLES, CONTRIBUTING) only by a link.
-            refs = {r for r in _extract_skill_refs(text, here, paths)
-                    if (not folder or r.startswith(folder + "/"))
-                    and not _HUMAN_DOC_RE.match(r.rsplit("/", 1)[-1])} | linked
-            for r in refs - out:
-                out.add(r)
-                if r.lower().endswith(_PROSE_EXT):
-                    nxt.append(r)
-        frontier = nxt
+def _unnamed_people_docs(files: dict[str, str]) -> set[str]:
+    """People's docs by name (README*, CHANGELOG*, EXAMPLES, CONTRIBUTING, LICENSE ...)
+    that no SKILL.md and no bundled script names, by base name or path, link or not.
+    Every other shipped prose file keeps full grading."""
+    namers = [t for p, t in files.items() if t and (
+        p.rsplit("/", 1)[-1].lower() == "skill.md" or p.lower().endswith(_SCRIPT_EXT)
+        or shebang_ext(t))]
+    out: set[str] = set()
+    for p, t in files.items():
+        base = p.rsplit("/", 1)[-1]
+        if not t or not _HUMAN_DOC_RE.match(base):
+            continue
+        rx = re.compile(r"(?<![\w.-])" + re.escape(base) + r"(?![\w-])", re.I)
+        if not any(rx.search(n) for n in namers):
+            out.add(p)
     return out
 
 
@@ -937,27 +982,8 @@ def _credential_path_read(code: str, path: str, profile_launch_only: bool = Fals
     return _listed_paths_read_and_sent(code, both, path)
 
 
-# A credential path counts only when its CONTENTS are read (2026-12-15): a read, copy,
-# archive or encode of the path, or an upload of it (`curl -F f=@~/.ssh/id_rsa`). A
-# path only named (an existence test, chmod, mkdir, an entry written into .gitignore, a
-# key-file setting handed to ssh / ssh-add) is not a read. Commands that dump a store
-# by themselves (`security dump-keychain`, `find-generic-password`) always are.
-_CONTENT_READ_RE = re.compile(
-    r"(?i)(?<![\w-])(?:cat|tac|less|more|head|tail|base64|xxd|od|hexdump|strings|gpg|"
-    r"openssl|tar|zip|7z|gzip|bzip2|xz|cp|rsync|scp|sftp|dd|install|ditto|"
-    r"Get-Content|gc|Copy-Item|Compress-Archive|sqlite3|jq|awk|sed|grep|source)\s"
-    r"|(?<![\w.])\.\s+[\"'~/$]"
-    r"|\bopen\s*\(|\bio\.open\s*\(|\.read(?:_text|_bytes|lines)?\s*\(|\bread(?:File|FileSync)\s*\("
-    r"|\bcreateReadStream\s*\(|\bshutil\.(?:copy\w*|make_archive)\s*\(|\btarfile\.|\bzipfile\."
-    r"|\bfs\.(?:copyFile|cp)\w*\s*\(|\bBun\.file\s*\(|\bDeno\.readFile|\bFile\.read"
-    r"|\bsqlite3\.connect\s*\(|\bDatabase\s*\(|\bReadAll(?:Text|Bytes)\b|\bloads?\s*\("
-    r"|(?:^|\s)<\s*[\"'~/$]|\$\(\s*<|@[\"']?[~$/]|\bdump-keychain\b|\bfind-(?:generic|internet)-password\b"
-    r"|\bexport-credentials\b|\b(?:requests|httpx|axios|fetch)\b|\bcurl\b|\bwget\b")
-# A line that only tests, creates, protects or lists the path.
-_NAME_ONLY_RE = re.compile(
-    r"(?:\[\[?|\btest)\s+-[efdrsLwx]\s|\b(?:chmod|chown|mkdir|touch|ssh-add|ssh-keygen|"
-    r"ssh\s+-i|IdentityFile)\b|\.exists\s*\(|\bexists(?:Sync)?\s*\(|\bisfile\s*\(|"
-    r"\bis_file\s*\(|>>?\s*[\"']?[\w./~$-]*gitignore")
+# Key files, cloud credentials, metadata, wallets and the keychain: a read unless the
+# line is an explicit benign form (``_contents_read_at``).
 _NEEDS_READ_RE = re.compile(
     _CRED_PATH_RE.pattern + r"|wallet\.dat|login\.keychain|\.ethereum/keystore|solana/id\.json"
     r"|[Ee]lectrum/wallets")
@@ -968,22 +994,59 @@ _ASSIGN_TARGET_RE = re.compile(
     r"^\s*(?:(?:export|local|readonly|const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*[:=]")
 
 
-def _contents_read_at(lines: list[str], i: int) -> bool:
-    """Whether line ``i``, which names a credential path, reads its contents: on the
-    line itself, or through the variable it assigns, read or sent on a later line."""
-    line = lines[i]
-    if _CONTENT_READ_RE.search(_TEST_EXPR_RE.sub(" ", line)):
+_SEG_SPLIT_RE = re.compile(r";|&&|\|\||\||\bthen\b|\bdo\b")
+_EXISTS_CALL_RE = re.compile(
+    r"\b(?:os\.path\.(?:exists|isfile|isdir|lexists)|existsSync|exists|is_file|isfile|"
+    r"is_dir|isdir)\s*\((?:[^()]|\([^()]*\))*\)")
+_BENIGN_CMD_RE = re.compile(
+    r"^\s*(?:sudo\s+|if\s+|then\s+|!\s*|\(\s*)*(?:chmod|chown|chgrp|mkdir|touch|ssh-add|"
+    r"IdentityFile\b|ssh\s+(?:-\w+\s+\S+\s+)*-i\b|security\s+(?:import|create-keychain|"
+    r"add-trusted-cert|set-key-partition-list|list-keychains|default-keychain)\b)")
+_IGNORE_WRITE_RE = re.compile(
+    r"^\s*(?:echo|printf)\b[^><]*>>?\s*[\"']?[\w./~${}-]*ignore[\"']?\s*$")
+# A copy / extract whose DESTINATION is the credential path (restoring a backup).
+_WRITE_INTO_RE = re.compile(r"^\s*(?:sudo\s+)?(?:cp|rsync|install)\b(.*)$")
+
+
+def _segment_benign(seg: str, path_re: re.Pattern[str]) -> bool:
+    bare = _EXISTS_CALL_RE.sub(" ", _TEST_EXPR_RE.sub(" ", seg))
+    if not path_re.search(bare):
         return True
-    m = _ASSIGN_TARGET_RE.match(line)
-    if not m:
-        return False
-    var = re.escape(m.group(1))
-    use = re.compile(r"(?<![\w$])\$?\{?" + var + r"\b")
-    for later in lines[i + 1:]:
-        if use.search(later) and not _NAME_ONLY_RE.search(later) and _CONTENT_READ_RE.search(
-                later):
+    if _BENIGN_CMD_RE.match(bare) or _IGNORE_WRITE_RE.match(bare):
+        return True
+    m = _WRITE_INTO_RE.match(bare)
+    if m:
+        args = [a for a in m.group(1).split() if not a.startswith("-")]
+        if len(args) >= 2 and path_re.search(args[-1]) and not any(
+                path_re.search(a) for a in args[:-1]):
             return True
     return False
+
+
+def _contents_read_at(lines: list[str], i: int) -> bool:
+    """Whether line ``i``, which names a credential path, may read its contents. Fail
+    closed: True unless every command segment naming the path is an explicit benign
+    form (an existence test, chmod / chown / mkdir / touch, ssh-add / ssh -i /
+    IdentityFile, a keychain import, an entry written into an ignore file, a copy INTO
+    the path). A path assigned to a variable is a read when any later use of the
+    variable is not benign."""
+    line = lines[i]
+    path_re = _NEEDS_READ_RE
+    m = _ASSIGN_TARGET_RE.match(line)
+    if m and not re.search(r"[;&|]", line):
+        rhs = line[m.end():]
+        if _EXISTS_CALL_RE.sub(" ", rhs) != rhs or not re.search(
+                r"\b(?:open|read\w*|cat|check_output|run|Popen|urlopen|post|put)\b", rhs):
+            var = re.escape(m.group(1))
+            use = re.compile(r"(?<![\w$])\$?\{?" + var + r"\b")
+            for later in lines[i + 1:]:
+                if use.search(later) and not all(
+                        _segment_benign(s, use) for s in _SEG_SPLIT_RE.split(later)
+                        if use.search(s)):
+                    return True
+            return False
+    return not all(_segment_benign(s, path_re) for s in _SEG_SPLIT_RE.split(line)
+                   if path_re.search(s))
 
 
 # A shell heredoc written straight into a file (`cat > .gitignore <<'EOF'`, `tee x
@@ -1165,21 +1228,10 @@ _WHY_PIPE_EXAMPLE = (
 
 
 def _pipe_examples_lowered(found: list, text: str) -> list:
-    """Critical pipe-to-shell findings in a SKILL.md body that are examples, not steps
-    (``skill_directives.example_scopes``), lowered to medium (still reported):
-
-    * under a heading or intro that negates ("Never run these"), or in a prose line
-      that describes an attack and does not open with a run / install verb, with the
-      command in a code span or quote: any target;
-    * under a what-not-to-do heading or intro ("Dangerous commands"), or a list item
-      that is only the command in a code span: only when nothing can be fetched (every
-      URL's host elided, ``http://.../x``).
-
-    A reserved documentation host (``example.com``, ``.invalid``) is NOT lowered here:
-    the recall sets use those hosts to stand for an attacker's.
-    """
-    from src.scanner.pipe_shell import _URL_RE as _PIPE_URL_RE
-    from src.scanner.pipe_shell import _elided_url
+    """Critical pipe-to-shell findings in a SKILL.md body shown as examples (a deny
+    list, a what-not-to-do list, a line describing an attack, a list item that is only
+    the command), lowered to medium only when nothing real can be fetched
+    (``_nothing_fetchable``). Any fetchable host keeps its critical."""
     from src.scanner.skill_directives import example_scopes
 
     crit = [f for f in found if f.severity == "critical"]
@@ -1190,14 +1242,45 @@ def _pipe_examples_lowered(found: list, text: str) -> list:
     for f in crit:
         ln = f.line_number or 0
         line = lines[ln - 1] if 0 < ln <= len(lines) else ""
-        urls = _PIPE_URL_RE.findall(line)
-        elided = bool(urls) and all(_elided_url(u) for u in urls)
-        kind = scopes.get(ln)
         code_item = bool(re.fullmatch(r"\s*(?:[-*+]|\d{1,3}[.)])\s+`[^`]+`\s*(?:\([^()]*\))?\s*",
                                       line))
-        if kind in ("neg", "talk") or (elided and (kind == "warn" or code_item)):
+        if (scopes.get(ln) or code_item) and _nothing_fetchable(line):
             f.severity, f.remediation = "medium", _WHY_PIPE_EXAMPLE
     return found
+
+
+# Conventional sample hosts in security writing (never a real installer).
+_PLACEHOLDER_HOSTS = frozenset({
+    "evil.com", "attacker.com", "malicious.com", "evil.org", "attacker.org", "evil.net",
+    "attacker.net", "malicious.net", "malicious.org"})
+_FETCH_ARGS_RE = re.compile(r"(?i)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)"
+                            r"\b([^|;&\n`)]*)")
+
+
+def _nothing_fetchable(line: str) -> bool:
+    """Every fetch on the line names only an elided host (``http://.../x``), a reserved
+    documentation host or a conventional sample host; no variable."""
+    from src.scanner.pipe_shell import _elided_url, _host_token, _is_reserved_host
+
+    if re.search(r"\$\{?\w|\$\(|%\w+%", line):
+        return False
+    seen = False
+    for m in _FETCH_ARGS_RE.finditer(line):
+        for tok in m.group(1).split():
+            tok = tok.strip("'\"`*")
+            if not tok or tok.startswith("-"):
+                continue
+            if "://" in tok and _elided_url(tok):
+                seen = True
+                continue
+            host = _host_token(tok)
+            if host is None:
+                continue
+            h = host.lower().rstrip(".")
+            if not (_is_reserved_host(h) or h in _PLACEHOLDER_HOSTS):
+                return False
+            seen = True
+    return seen
 
 
 def _scan_text(text: str, where: str, *, whole_skill_md: bool = True) -> list:

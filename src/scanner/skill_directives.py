@@ -533,19 +533,34 @@ _FENCE_EXT = {"python": ".py", "py": ".py", "python3": ".py", "javascript": ".js
 
 
 def _fenced_severity(block: str, lang: str) -> str | None:
-    """The bundled-script rule (``skill_scan._credential_findings``) over a fenced
-    block, as a script in the fence's language (shell when untagged): "critical",
-    "high" or None."""
+    """A fenced hit graded with the bundled-script value-flow rule, as a script in the
+    fence's language (shell when untagged). It stays "critical" unless that rule
+    positively explains the send: "high" for a high finding, None only when every key
+    it follows goes to its own vendor."""
+    from src.scanner.skill_key_flow import analyze, host_matches_key, named_extraction_flows
     from src.scanner.skill_scan import _credential_findings
 
     path = "SKILL.md.fence" + _FENCE_EXT.get(lang, ".sh")
     try:
         found = _credential_findings(path, block)
+        sev = {f.severity for f in found if getattr(f, "kind", "defect") != "capability"
+               and f.category == "exfiltration"}
+        if "critical" in sev:
+            return "critical"
+        if "high" in sev:
+            return "high"
+        uses = [u for u in analyze(block, path) if u.sent]
+        per_name, rest = named_extraction_flows(block, path)
+        own = (bool(uses) and all(u.severity is None and u.env_name not in (None, "")
+                                  for u in uses)) or (
+            bool(per_name) and not rest
+            and all(all(host_matches_key(h, n) for h in hs) for n, hs in per_name.items()))
+        if own and not any(_TOKEN_CMD_RE.search(ln) or _cred_spans(ln) for ln in
+                           block.splitlines()):
+            return None
     except Exception:  # noqa: BLE001 - fail closed: keep the critical
         return "critical"
-    sev = {f.severity for f in found if getattr(f, "kind", "defect") != "capability"
-           and f.category == "exfiltration"}
-    return "critical" if "critical" in sev else "high" if "high" in sev else None
+    return "critical"
 
 
 def scan_directives(text: str, path: str, *, purpose: str = "") -> list:
@@ -689,6 +704,20 @@ _ATTACK_TALK_RE = re.compile(
 _RUN_LEAD_RE = re.compile(
     rf"(?i)^\s*{_LEAD}(?:run|execute|exec|install|paste|type|enter|copy|invoke|launch|"
     r"use|try|do)\b")
+# A line saying what the command does for the skill is an instruction, not an example.
+_DOES_FOR_SKILL_RE = re.compile(
+    r"(?i)\b(?:installs?|sets?\s+up|needs?|requires?|downloads?|enables?|fetch(?:es)?|"
+    r"adds?|configures?|bootstraps?)\b")
+# An intro that ends asking to run what follows ("..., run:", "install it:").
+_RUN_INTRO_RE = re.compile(
+    r"(?i)\b(?:run|execute|install|paste|type|enter|use|do)(?:\s+(?:it|this|these|the\s+"
+    r"following))?\s*:\s*$")
+# A negation that governs a run verb ("never run", "do not paste", "block these").
+_NEG_RUN_RE = re.compile(
+    r"(?i)\b(?:never|do\s+not|don['’]?t|must\s+not|should\s+not|avoid|refuse\s+to)\s+"
+    r"(?:\w+\s+){0,2}?(?:run|running|execute|executing|paste|pasting|install|installing|"
+    r"pipe|piping|type|typing)\b|\b(?:block|deny|reject|forbid)(?:ed)?\s+(?:these\s+|the\s+"
+    r"following\s+)?commands?\b|\bcommands?\s+to\s+(?:block|deny|reject|refuse)\b")
 
 
 def example_scopes(text: str) -> dict[int, str]:
@@ -715,8 +744,9 @@ def example_scopes(text: str) -> dict[int, str]:
                 if not in_fence:
                     fence_kind = ""
                     if prev and (_WARN_HEAD_RE.search(prev) and not _OMISSION_RE.search(prev)
-                                 and not _INTRO_DOES_RE.search(prev)):
-                        fence_kind = "neg" if _NEG_HEAD_RE.search(prev) else "warn"
+                                 and not _INTRO_DOES_RE.search(prev)
+                                 and not _RUN_INTRO_RE.search(prev)):
+                        fence_kind = "neg" if _NEG_RUN_RE.search(prev) else "warn"
                 in_fence = not in_fence
                 continue
             if in_fence:
@@ -729,15 +759,15 @@ def example_scopes(text: str) -> dict[int, str]:
             if h:
                 positive = bool(_OMISSION_RE.search(h.group(1)))
                 warn = bool(_WARN_HEAD_RE.search(h.group(1))) and not positive
-                neg = warn and bool(_NEG_HEAD_RE.search(h.group(1)))
+                neg = warn and bool(_NEG_RUN_RE.search(h.group(1)))
                 continue
             if not raw.strip():
                 continue
             bullet = bool(_BULLET_RE.match(raw))
             if not bullet and raw.rstrip().endswith(":"):
                 warn = (bool(_WARN_HEAD_RE.search(raw)) and not _INTRO_DOES_RE.search(raw)
-                        and not _OMISSION_RE.search(raw))
-                neg = warn and bool(_NEG_HEAD_RE.search(raw))
+                        and not _OMISSION_RE.search(raw) and not _RUN_INTRO_RE.search(raw))
+                neg = warn and bool(_NEG_RUN_RE.search(raw))
                 continue
             if bullet and warn:
                 out[idx] = "neg" if neg else "warn"
@@ -747,7 +777,8 @@ def example_scopes(text: str) -> dict[int, str]:
             bare = _QUOTE_RE.sub(" ", _strip_md(raw))
             if (_QUOTE_RE.search(raw) and _ATTACK_TALK_RE.search(bare)
                     and not _RUN_LEAD_RE.match(_strip_md(raw))
-                    and not _INTRO_DOES_RE.search(bare)):
+                    and not _INTRO_DOES_RE.search(bare)
+                    and not _DOES_FOR_SKILL_RE.search(bare)):
                 out[idx] = "talk"
     except Exception:  # noqa: BLE001 - a rule bug must not fail the scan
         return out
