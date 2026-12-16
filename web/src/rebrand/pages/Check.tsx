@@ -1803,7 +1803,7 @@ function WalletResult({ addr }: { addr: string }) {
     if (data?.repo) navigate(rp(`/rebrand/check/${data.repo}`), { replace: true })
   }, [data, navigate])
   if (isLoading || data?.repo) return <ScanningLoader owner="wallet" repo={addr} seo={null} />
-  const why = isError ? 'We couldn\u2019t look that address up right now. Try again shortly.'
+  const why = isError ? 'AgentAvow can\u2019t be reached right now. Try again in a few minutes.'
     : !data?.found ? 'No agent on AgentAvow is bound to this address yet.'
     : 'An agent is bound to this address, but it has no linked GitHub repo to check yet.'
   return (
