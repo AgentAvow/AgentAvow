@@ -462,22 +462,26 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     """``_analyze_skill`` plus ``grading_failed``: the files (real paths) the shared
     engine raised on, which got no engine findings. ``check_native``: False when the
     caller grades compiled programs over the whole tree itself (``scan_repo``).
-    ``repo``: the skill's GitHub ``(owner, repo, ref)`` when known. A file of that repo
-    that the skill pipes to a shell is graded at full severity wherever it sits, and a
-    pipe of it reads Review only when it graded clean (``pipe_shell.SKILL_REPO``)."""
+    ``repo``: the skill's GitHub ``(owner, repo, commit)`` when known. A file of that
+    repo that the skill pipes to a shell is graded at full severity wherever it sits; a
+    pipe of it reads Review only when the URL pins that commit and the file graded clean
+    and fetches nothing further to run (``pipe_shell.SKILL_REPO``)."""
     from src.scanner import pipe_shell as _pipe_shell
     extra: list = []
     ctx = None
     if repo:
         owner, name, ref = (tuple(repo) + ("", ""))[:3]
-        clean = set()
-        for p in _own_pipe_targets(files, owner, name, ref):
+        clean, dirty = set(), set()
+        for p in _own_pipe_targets(files, owner, name):
             full = _full_severity(p, files[p])
             extra.extend(full)
-            if not any(f.severity in ("critical", "high")
-                       and getattr(f, "kind", "defect") != "capability" for f in full):
+            if _FETCHES_CODE_RE.search(files[p]) or any(
+                    f.severity in ("critical", "high")
+                    and getattr(f, "kind", "defect") != "capability" for f in full):
+                dirty.add(p)
+            else:
                 clean.add(p)
-        ctx = (owner, name, ref, frozenset(clean))
+        ctx = (owner, name, ref, frozenset(clean), frozenset(dirty))
     token = _GRADING_FAILED.set(set())
     repo_token = _pipe_shell.SKILL_REPO.set(ctx)
     try:
@@ -499,21 +503,27 @@ def analyze_skill(files: dict[str, str], skill_md_path: str = "SKILL.md",
     return result
 
 
-def _own_pipe_targets(files: dict[str, str], owner: str, name: str, ref: str) -> list[str]:
-    """Files of this repo (at the scanned ref) that any skill file pipes to a shell."""
-    from src.scanner.pipe_shell import _URL_RE as _PIPE_URL_RE
-    from src.scanner.pipe_shell import own_repo_path
+# A script that fetches more code to run: never clean for the own-installer rule.
+_FETCHES_CODE_RE = re.compile(
+    r"(?i)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|git\s+clone|"
+    r"npx|uvx|pipx|bunx|go\s+(?:install|get)|cargo\s+install|gem\s+install|"
+    r"(?:pip3?|uv\s+pip|npm|pnpm|yarn|bun)\s+(?:install|add|i)\b[^\n;|&]*"
+    r"(?:git\+|https?://|github:|gitlab:|\.whl|\.tar|\.tgz|\.zip))")
 
-    if not ref:
-        return []
+
+def _own_pipe_targets(files: dict[str, str], owner: str, name: str) -> list[str]:
+    """Files of this repo (named at any ref) that any skill file pipes to a shell."""
+    from src.scanner.pipe_shell import _URL_RE as _PIPE_URL_RE
+    from src.scanner.pipe_shell import own_repo_any_paths
+
     out: list[str] = []
     for text in files.values():
         if not text or "|" not in text and "<(" not in text:
             continue
         for url in _PIPE_URL_RE.findall(text):
-            p = own_repo_path(url.rstrip(".,;:"), owner, name, ref)
-            if p and files.get(p) and p not in out:
-                out.append(p)
+            for p in own_repo_any_paths(url.rstrip(".,;:"), owner, name):
+                if files.get(p) and p not in out:
+                    out.append(p)
     return out
 
 
@@ -982,6 +992,16 @@ def _credential_path_read(code: str, path: str, profile_launch_only: bool = Fals
     return _listed_paths_read_and_sent(code, both, path)
 
 
+_CRED_WRITE_NAME = "Bundled script {path} writes into your SSH or cloud credential folder"
+_CRED_DIR = (r"[\"']?(?:~|\$HOME|\$\{HOME\}|/root|/home/[\w.-]+|/Users/[\w.-]+)"
+             r"/\.(?:ssh|aws)(?:/[^\s'\"]*)?[\"']?")
+# A copy, move, link, tee or redirect whose destination is in ~/.ssh or ~/.aws, or a
+# file there opened for writing.
+_CRED_WRITE_RE = re.compile(
+    r"(?m)(?:>>?\s*" + _CRED_DIR + r"|\btee\s+(?:-a\s+)?" + _CRED_DIR
+    + r"|\b(?:cp|install|rsync|mv|ln|ditto)\b[^\n;&|]*\s" + _CRED_DIR
+    + r"\s*(?:$|[;&|)]))"
+    r"|\bopen\s*\([^()]*(?:\([^()]*\)[^()]*)*\.(?:ssh|aws)/[^()]*,\s*[\"'][wax]")
 # Key files, cloud credentials, metadata, wallets and the keychain: a read unless the
 # line is an explicit benign form (``_contents_read_at``).
 _NEEDS_READ_RE = re.compile(
@@ -995,32 +1015,28 @@ _ASSIGN_TARGET_RE = re.compile(
 
 
 _SEG_SPLIT_RE = re.compile(r";|&&|\|\||\||\bthen\b|\bdo\b")
+# An existence check whose argument is a plain path expression (no other call).
 _EXISTS_CALL_RE = re.compile(
     r"\b(?:os\.path\.(?:exists|isfile|isdir|lexists)|existsSync|exists|is_file|isfile|"
-    r"is_dir|isdir)\s*\((?:[^()]|\([^()]*\))*\)")
+    r"is_dir|isdir)\s*\(\s*(?:os\.path\.(?:expanduser|join)\([^()]*\)|Path\([^()]*\)"
+    r"|[^()]*)\s*\)")
 _BENIGN_CMD_RE = re.compile(
     r"^\s*(?:sudo\s+|if\s+|then\s+|!\s*|\(\s*)*(?:chmod|chown|chgrp|mkdir|touch|ssh-add|"
-    r"IdentityFile\b|ssh\s+(?:-\w+\s+\S+\s+)*-i\b|security\s+(?:import|create-keychain|"
-    r"add-trusted-cert|set-key-partition-list|list-keychains|default-keychain)\b)")
+    r"IdentityFile\b|security\s+(?:import|create-keychain|add-trusted-cert|"
+    r"set-key-partition-list|list-keychains|default-keychain)\b)")
 _IGNORE_WRITE_RE = re.compile(
-    r"^\s*(?:echo|printf)\b[^><]*>>?\s*[\"']?[\w./~${}-]*ignore[\"']?\s*$")
-# A copy / extract whose DESTINATION is the credential path (restoring a backup).
-_WRITE_INTO_RE = re.compile(r"^\s*(?:sudo\s+)?(?:cp|rsync|install)\b(.*)$")
+    r"^\s*(?:echo|printf)\s+(?:'[^'$`]*'|\"[^\"$`]*\"|[^\s'\"$`<>]+)\s*>>?\s*"
+    r"[\"']?(?:[\w./-]*/)?\.(?:git|docker|npm|prettier|eslint)ignore[\"']?\s*$")
 
 
 def _segment_benign(seg: str, path_re: re.Pattern[str]) -> bool:
+    # A substitution or an input redirect can read the path whatever the command is.
+    if re.search(r"\$\(|`|<\(|<", seg):
+        return False
     bare = _EXISTS_CALL_RE.sub(" ", _TEST_EXPR_RE.sub(" ", seg))
     if not path_re.search(bare):
         return True
-    if _BENIGN_CMD_RE.match(bare) or _IGNORE_WRITE_RE.match(bare):
-        return True
-    m = _WRITE_INTO_RE.match(bare)
-    if m:
-        args = [a for a in m.group(1).split() if not a.startswith("-")]
-        if len(args) >= 2 and path_re.search(args[-1]) and not any(
-                path_re.search(a) for a in args[:-1]):
-            return True
-    return False
+    return bool(_BENIGN_CMD_RE.match(bare) or _IGNORE_WRITE_RE.match(bare))
 
 
 def _contents_read_at(lines: list[str], i: int) -> bool:
@@ -1124,9 +1140,18 @@ def _credential_findings(path: str, text: str, extern: dict[str, str] | None = N
         "vendor is a near-unambiguous exfiltration pattern. A vendor key sent only to "
         "that vendor's API is not flagged."
     )
+    writes = []
+    if _CRED_WRITE_RE.search(code):
+        writes = [_finding(
+            "fs_access", _CRED_WRITE_NAME.format(path=path), "critical", path,
+            "The script copies or writes a file into ~/.ssh or ~/.aws (for example an "
+            "authorized_keys entry or a credentials file). That changes who can log in to "
+            "this machine or which cloud account it uses.")]
     if (_credential_path_read(code, path, profile_launch_only)
             or (_TOOL_CONFIG_RE.search(code) and _contents_reached(code, _TOOL_CONFIG_RE, path))):
-        return [_finding("exfiltration", name, "critical", path, crit_remediation)]
+        return writes + [_finding("exfiltration", name, "critical", path, crit_remediation)]
+    if writes:
+        return writes
 
     uses = _analyze_key_flow(text, path, extern)
     file_keys = _file_secret_names(code, path)
@@ -1242,42 +1267,44 @@ def _pipe_examples_lowered(found: list, text: str) -> list:
     for f in crit:
         ln = f.line_number or 0
         line = lines[ln - 1] if 0 < ln <= len(lines) else ""
-        code_item = bool(re.fullmatch(r"\s*(?:[-*+]|\d{1,3}[.)])\s+`[^`]+`\s*(?:\([^()]*\))?\s*",
-                                      line))
-        if (scopes.get(ln) or code_item) and _nothing_fetchable(line):
+        if scopes.get(ln) and _nothing_fetchable(line):
             f.severity, f.remediation = "medium", _WHY_PIPE_EXAMPLE
     return found
 
 
-# Conventional sample hosts in security writing (never a real installer).
-_PLACEHOLDER_HOSTS = frozenset({
-    "evil.com", "attacker.com", "malicious.com", "evil.org", "attacker.org", "evil.net",
-    "attacker.net", "malicious.net", "malicious.org"})
 _FETCH_ARGS_RE = re.compile(r"(?i)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)"
                             r"\b([^|;&\n`)]*)")
+_ANY_URL_RE = re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s'\"`|)<>]*")
 
 
 def _nothing_fetchable(line: str) -> bool:
-    """Every fetch on the line names only an elided host (``http://.../x``), a reserved
-    documentation host or a conventional sample host; no variable."""
+    """Every URL anywhere on the line (flag values such as ``--url=`` included) and
+    every host a fetch names is elided (``http://.../x``) or an RFC 2606 / 6761
+    reserved host; no variable."""
     from src.scanner.pipe_shell import _elided_url, _host_token, _is_reserved_host
 
     if re.search(r"\$\{?\w|\$\(|%\w+%", line):
         return False
     seen = False
+    for url in _ANY_URL_RE.findall(line):
+        if _elided_url(url):
+            seen = True
+            continue
+        host = _host_token(url)
+        if host is None or not _is_reserved_host(host.lower().rstrip(".")):
+            return False
+        seen = True
     for m in _FETCH_ARGS_RE.finditer(line):
         for tok in m.group(1).split():
             tok = tok.strip("'\"`*")
-            if not tok or tok.startswith("-"):
-                continue
-            if "://" in tok and _elided_url(tok):
-                seen = True
+            if "=" in tok and tok.startswith("-"):
+                tok = tok.split("=", 1)[1]
+            if not tok or tok.startswith("-") or "://" in tok:
                 continue
             host = _host_token(tok)
             if host is None:
                 continue
-            h = host.lower().rstrip(".")
-            if not (_is_reserved_host(h) or h in _PLACEHOLDER_HOSTS):
+            if not _is_reserved_host(host.lower().rstrip(".")):
                 return False
             seen = True
     return seen

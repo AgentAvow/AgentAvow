@@ -2,10 +2,10 @@
  "_doc": "Committed snapshot of the skill corpus gate: known-bad fixtures in full, each pinned repo as one digest of its result. Regenerate with run_skill_corpus.py --write-expected (use --detail locally to see what moved) and review the diff in the same PR.",
  "repos": {
   "AICodeLion/agent-pack-n-go": {
-   "digest": "sha256:bb1674adf6560b31b35c466a"
+   "digest": "sha256:f0257cc04c4e62c8c87fbecc"
   },
   "AlexAnys/feishu-mcp": {
-   "digest": "sha256:3237be459cbe5b2f52ce765d"
+   "digest": "sha256:efa5dca87e4b9ff9904fc95c"
   },
   "AtomicBot-ai/atomic-agent": {
    "digest": "sha256:e100e9cf54723bd726660793"
@@ -20,13 +20,13 @@
    "digest": "sha256:83cf1b8ce77a19bec0190605"
   },
   "CorellisOrg/Corellis": {
-   "digest": "sha256:5a178512f5f72515e549c89b"
+   "digest": "sha256:2c746fb856383cf1239dd0df"
   },
   "GoPlausible/openclaw-algorand-plugin": {
    "digest": "sha256:61db8820f282904f2eff680f"
   },
   "GodMode-Team/godmode": {
-   "digest": "sha256:3d63114db43073221c27e270"
+   "digest": "sha256:d8f5babf9597dbc4e31881d5"
   },
   "InternLM/WildClawBench": {
    "digest": "sha256:60edf1879185d0603e1d8fa4"
@@ -80,7 +80,7 @@
    "digest": "sha256:aebeecc83c3c834688ec80b2"
   },
   "Thomaszhou22/danger-guard-skill": {
-   "digest": "sha256:cf7c6fa2b94270da32f398ac"
+   "digest": "sha256:808293dc6bb289676c7484ec"
   },
   "UnderleveledBuilder/awesome-social-media-skills": {
    "digest": "sha256:8a391a037703ffa152ddc42e"
@@ -104,7 +104,7 @@
    "digest": "sha256:c0d6e1d22821c2b655d5e064"
   },
   "autonomous-ai/lampOS": {
-   "digest": "sha256:7ed752cb3623e84b0c7b5d18"
+   "digest": "sha256:68e8ff71ab0cc816541b1ab8"
   },
   "batthis/amber-openclaw-voice-agent": {
    "digest": "sha256:8420e15f12efae49729f9d0e"
@@ -128,7 +128,7 @@
    "digest": "sha256:0fb6483f2d1d29896d94d1db"
   },
   "dreamwing/clawbridge": {
-   "digest": "sha256:36b72dfdaacc263612382c7d"
+   "digest": "sha256:b79dfcac08f90bda5854e0ec"
   },
   "dzhng/crm.cli": {
    "digest": "sha256:4ec3ff2ef1ae5c9a307fee11"
@@ -336,7 +336,7 @@
    "skills": 1
   },
   "geekjourneyx/jina-cli": {
-   "digest": "sha256:eb869efe2576f7b4e6e7e689"
+   "digest": "sha256:1b94686b78404a47a5b7fef1"
   },
   "hexian2001/soushen-hunter": {
    "digest": "sha256:836a8e571923f31bf847d84b"
@@ -357,7 +357,7 @@
    "digest": "sha256:4e29429f527219705ffe73bb"
   },
   "jason-huanghao/jobradar": {
-   "digest": "sha256:a4fc683167e607894ae17dc5"
+   "digest": "sha256:99b1e7e23f32b43846149d20"
   },
   "jentic/jentic-one": {
    "digest": "sha256:24553f46415ef001ee34b00f"
@@ -381,7 +381,7 @@
    "digest": "sha256:875f3ba187cebcb097bb2068"
   },
   "kshidenko/openclaw-mem0-v2": {
-   "digest": "sha256:4715e4b1b927b60e1beefc3d"
+   "digest": "sha256:6cb7ea5199b9459a0a2c6df3"
   },
   "liangdabiao/fetch-everything": {
    "digest": "sha256:9cd9e6d5167086f3aa684c74"
@@ -399,7 +399,7 @@
    "digest": "sha256:0f94519ef0834a85ef0b4220"
   },
   "ob-labs/memory-powermem": {
-   "digest": "sha256:9bb74a4edf67405c1be74989"
+   "digest": "sha256:f8bf1b124965ffac0d3d19f0"
   },
   "offgrid-ing/arp": {
    "digest": "sha256:9f3b7d637e7e52ad35b827c9"
@@ -414,7 +414,7 @@
    "digest": "sha256:9146b483ab33858e7929daaf"
   },
   "profbernardoj/morpheus-skill": {
-   "digest": "sha256:d9d1731751059d34dd534b2c"
+   "digest": "sha256:8e923a9ae021677531e39a88"
   },
   "qomob/xclaw": {
    "digest": "sha256:c36f9d15e3480a86cefa3113"
@@ -435,7 +435,7 @@
    "digest": "sha256:b87804364b0b176dbaaaaae8"
   },
   "smallnest/imclaw": {
-   "digest": "sha256:f138836385557d765c965bc8"
+   "digest": "sha256:5c40462d633208d0198e9139"
   },
   "tclawde/coding-agent": {
    "digest": "sha256:ce4a8a8e6113bdfea737f45a"

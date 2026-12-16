@@ -52,12 +52,13 @@ _RANK = {DROP: 0, NO_URL: 1, OFFICIAL: 2, PINNED: 2, SELF: 2, CRITICAL: 3}
 LOWERED_HIGH = frozenset({OFFICIAL, PINNED, SELF})
 
 # The Agent Skill being graded (skill path only, set by ``skill_scan.analyze_skill``):
-# ``(owner, repo, ref, clean files)``. A pipe-to-shell of a script from that same
-# GitHub repo, at the ref that was scanned (or HEAD), whose file was read with the
-# skill and graded clean at full severity, is SELF: reported high (Review). Any other
-# repo, ref or file stays critical. Never in an install hook; every other check (one
-# HTTPS URL, sole fetch, plain arguments) still applies.
-SKILL_REPO: contextvars.ContextVar[tuple[str, str, str, frozenset[str]] | None] = (
+# ``(owner, repo, scanned commit, clean files, unclean files)``. A pipe-to-shell of a
+# script from that same GitHub repo pinned to the exact scanned commit SHA, whose file
+# was read with the skill and graded clean, is SELF: reported high (Review). A pipe of
+# an own-repo file that graded unclean stays critical even when pinned. Anything else
+# is classified as before. Never in an install hook; every other check still applies.
+SKILL_REPO: contextvars.ContextVar[
+    tuple[str, str, str, frozenset[str], frozenset[str]] | None] = (
     contextvars.ContextVar("pipe_shell_skill_repo", default=None))
 
 # A raw GitHub file at a full 40-hex commit SHA: the bytes fetched can never change,
@@ -896,6 +897,8 @@ def classify_match(line: str, start: int, end: int, file_path: str,
         return CRITICAL
     if not _sole_fetch(line, start, end, urls[0], target, file_path, fenced):
         return CRITICAL
+    if own_repo_unclean(urls[0]):
+        return CRITICAL
     lowered = OFFICIAL if _is_official(urls[0]) else own_repo_class(urls[0])
     if lowered is not None:
         # The installer must run as published: no environment assignment before the
@@ -955,8 +958,6 @@ def _github_script(url: str) -> tuple[str, str, list[tuple[str, str]]] | None:
         if rest[0] != "raw" or len(rest) < 3:
             return None
         rest = rest[1:]
-    if rest[:2] in (["refs", "heads"], ["refs", "tags"]):
-        rest = rest[2:]
     if len(rest) < 2:
         return None
     # The ref may hold slashes (a branch `feat/x`): every split is a candidate.
@@ -964,27 +965,50 @@ def _github_script(url: str) -> tuple[str, str, list[tuple[str, str]]] | None:
     return owner, repo, cands
 
 
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
 def own_repo_path(url: str, owner: str, repo: str, ref: str) -> str | None:
-    """The tree path a script URL names in the repo ``owner/repo`` at ``ref`` (or
-    ``HEAD``); None for any other repo or ref."""
+    """The tree path a script URL names in ``owner/repo`` when the URL pins exactly
+    ``ref``, a 40-hex commit SHA; None for anything else (a branch or tag name,
+    ``refs/...``, HEAD, another repo)."""
+    if not _SHA_RE.match(ref or ""):
+        return None
     gh = _github_script(url)
     if gh is None or gh[0].lower() != owner.lower() or gh[1].lower() != repo.lower():
         return None
     for r, p in gh[2]:
-        if r == ref or r == "HEAD":
+        if r == ref:
             return p
     return None
 
 
+def own_repo_any_paths(url: str, owner: str, repo: str) -> list[str]:
+    """Every tree path a script URL could name in ``owner/repo``, at any ref."""
+    gh = _github_script(url)
+    if gh is None or gh[0].lower() != owner.lower() or gh[1].lower() != repo.lower():
+        return []
+    return [p for _r, p in gh[2]]
+
+
 def own_repo_class(url: str) -> str | None:
-    """SELF for a script URL from the graded skill's own GitHub repo at the scanned
-    ref whose file graded clean (``SKILL_REPO``); None otherwise."""
+    """SELF for a script URL pinned to the scanned commit of the graded skill's own
+    GitHub repo whose file graded clean (``SKILL_REPO``); None otherwise."""
     ctx = SKILL_REPO.get()
     if not ctx:
         return None
-    owner, repo, ref, clean = ctx
+    owner, repo, ref, clean, _dirty = ctx
     p = own_repo_path(url, owner, repo, ref)
     return SELF if p is not None and p in clean else None
+
+
+def own_repo_unclean(url: str) -> bool:
+    """The URL names a file of the graded skill's own repo that graded unclean."""
+    ctx = SKILL_REPO.get()
+    if not ctx:
+        return False
+    owner, repo, _ref, _clean, dirty = ctx
+    return any(p in dirty for p in own_repo_any_paths(url, owner, repo))
 
 
 # RFC 2606 / RFC 6761 names that never reach a third party: the reserved TLDs never

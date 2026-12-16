@@ -11625,19 +11625,17 @@ def merge_skill_findings(existing: list, new: list, repo_scanned: set[str] | Non
 
 def _own_repo_url_paths(text: str, owner: str, repo: str, ref: str | None,
                         blobs: list[str]) -> list[str]:
-    """Tree paths of files that ``text`` names by a raw GitHub URL of this same repo at
-    the scanned ref (``raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>``)."""
+    """Tree paths of files that ``text`` names by a raw GitHub URL of this same repo
+    (any ref): read with the skill so they are graded at full severity."""
     from src.scanner.pipe_shell import _URL_RE as _PIPE_URL_RE
-    from src.scanner.pipe_shell import own_repo_path
+    from src.scanner.pipe_shell import own_repo_any_paths
 
-    if not ref:
-        return []
     blobset = set(blobs)
     out: list[str] = []
     for url in _PIPE_URL_RE.findall(text or ""):
-        p = own_repo_path(url.rstrip(".,;:"), owner, repo, ref)
-        if p in blobset and p not in out:
-            out.append(p)
+        for p in own_repo_any_paths(url.rstrip(".,;:"), owner, repo):
+            if p in blobset and p not in out:
+                out.append(p)
     return out
 
 

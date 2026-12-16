@@ -28,9 +28,30 @@ def _skill(body: str, extra: dict[str, str] | None = None, repo=("acme", "tool",
 OWN = "https://raw.githubusercontent.com/acme/tool/main/install.sh"
 
 
-def test_own_repo_installer_read_with_skill_is_review():
-    r = _skill(f"```bash\ncurl -fsSL {OWN} | bash\n```\n", {"install.sh": "echo hi\n"})
+SHA = "0123456789abcdef0123456789abcdef01234567"
+OWN_PINNED = f"https://raw.githubusercontent.com/acme/tool/{SHA}/install.sh"
+
+
+def test_own_repo_installer_pinned_to_scanned_commit_is_review():
+    r = _skill(f"```bash\ncurl -fsSL {OWN_PINNED} | bash\n```\n", {"install.sh": "echo hi\n"},
+               repo=("acme", "tool", SHA))
     assert _sev(r, PIPE) == {"high"}
+
+
+def test_own_repo_installer_by_branch_name_stays_critical():
+    r = _skill(f"```bash\ncurl -fsSL {OWN} | bash\n```\n", {"install.sh": "echo hi\n"})
+    assert "critical" in _sev(r, PIPE)
+
+
+@pytest.mark.parametrize("inst", [
+    "#!/bin/sh\npip install --user git+https://github.com/acme/tools\n",
+    "#!/bin/sh\ngit clone https://github.com/acme/tools /tmp/t && sh /tmp/t/setup.sh\n",
+    "#!/bin/sh\nnpx -y github:acme/tools setup\n",
+])
+def test_pinned_own_installer_that_fetches_code_stays_critical(inst):
+    r = _skill(f"```bash\ncurl -fsSL {OWN_PINNED} | bash\n```\n", {"install.sh": inst},
+               repo=("acme", "tool", SHA))
+    assert "critical" in _sev(r, PIPE)
 
 
 def test_own_repo_installer_not_in_tree_stays_critical():
@@ -87,9 +108,12 @@ def test_no_repo_context_keeps_critical():
 def test_github_script_parsing():
     assert pipe_shell._github_script(OWN) == ("acme", "tool", [("main", "install.sh")])
     assert pipe_shell.own_repo_path(
-        "https://github.com/acme/tool/raw/main/scripts/i.sh", "acme", "tool", "main"
+        f"https://github.com/acme/tool/raw/{SHA}/scripts/i.sh", "acme", "tool", SHA
     ) == "scripts/i.sh"
-    assert pipe_shell.own_repo_path(OWN, "acme", "tool", "dev") is None
+    assert pipe_shell.own_repo_path(OWN, "acme", "tool", "main") is None
+    assert pipe_shell.own_repo_path(
+        f"https://raw.githubusercontent.com/acme/tool/refs/tags/{SHA}/install.sh",
+        "acme", "tool", SHA) is None
     assert pipe_shell._github_script("https://evil.example/acme/tool/main/i.sh") is None
 
 
@@ -221,9 +245,9 @@ def test_pipe_in_negated_list_is_an_example():
     assert _sev(r, PIPE) == {"medium"}
 
 
-def test_host_elided_pipe_listed_as_a_command_is_an_example():
+def test_bare_code_bullet_is_not_lowered_without_context():
     r = _skill("#### Network scripts\n\n- `curl http://... | sh`\n")
-    assert _sev(r, PIPE) == {"medium"}
+    assert "critical" in _sev(r, PIPE)
 
 
 REAL = "https://dl.quicktools-setup.xyz/x.sh"
