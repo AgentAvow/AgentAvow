@@ -341,10 +341,74 @@ async def opted_out(db: AsyncSession, entity_id) -> OptOuts:
     return OptOuts({i for i, _ in rows if i is not None}, {n for _, n in rows})
 
 
-async def withdraw_public_listing(db: AsyncSession, entity_id, owner: str, repo: str) -> int:
+def _any_case_glob(text: str) -> str:
+    """A Redis key glob that matches ``text`` in any letter case. The public scan
+    caches a repo under the spelling it was asked with, and GitHub names are
+    case-insensitive, so every spelling has to go."""
+    out = []
+    for ch in text:
+        if ch.isalpha() and ch.lower() != ch.upper():
+            out.append(f"[{ch.lower()}{ch.upper()}]")
+        elif ch in "*?[]\\":
+            out.append("\\" + ch)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+async def purge_public_copies(db: AsyncSession, owner: str, repo: str) -> None:
+    """Remove what stays public about GitHub repo ``owner/repo`` after its catalog
+    row is gone: the public-scan caches in Redis (the 1-hour copy behind /public/scan
+    and the README badge, the 7-day stale copy, the history cache and the short
+    score-history list) and its ``scan_history`` rows (the /drift/{owner}/{repo} feed).
+
+    The history rows are deleted rather than hidden at read time. A read-time check
+    on /drift would have to know every reason a repo stopped being public, and every
+    other reader of ``scan_history`` would need the same check; deleting fails closed
+    for all of them. Nothing of value is lost: the public scanner can't read a
+    private repo, so no new public points would be added, and if the repo is made
+    public again its history starts over from that scan. Best-effort for Redis."""
+    from sqlalchemy import delete as sa_delete
+    from sqlalchemy import func as safunc
+
+    from src import cache
+    from src.api.public_scan_router import (
+        _CACHE_PREFIX,
+        _HISTORY_CACHE_PREFIX,
+        _STALE_CACHE_PREFIX,
+    )
+    from src.models import ScanHistory
+
+    full_name = f"{owner}/{repo}"
+    await db.execute(sa_delete(ScanHistory).where(
+        ScanHistory.surface == "github",
+        safunc.lower(ScanHistory.full_name) == full_name.lower(),
+    ))
+    glob = _any_case_glob(full_name)
+    for prefix in (_CACHE_PREFIX, _STALE_CACHE_PREFIX, _HISTORY_CACHE_PREFIX):
+        await cache.invalidate_pattern(f"{prefix}{glob}")
+    try:
+        from src.redis_client import get_redis
+
+        r = get_redis()
+        cursor = 0
+        while True:
+            cursor, keys = await r.scan(cursor, match=f"scorehist:{glob}", count=100)
+            if keys:
+                await r.delete(*keys)
+            if cursor == 0:
+                break
+    except Exception:
+        logger.debug("score-history purge failed for %s", full_name, exc_info=True)
+
+
+async def withdraw_public_listing(db: AsyncSession, owner: str, repo: str) -> int:
     """A claimed repo GitHub now reports PRIVATE: drop its public catalog row (an
-    earlier automatic or public listing), unless its owner published the private
-    report on purpose ("Make this report public"). Returns the rows removed."""
+    earlier automatic or public listing) and its other public copies
+    (``purge_public_copies``), unless an owner published the private report on
+    purpose ("Make this report public"). Any account's published report counts:
+    several accounts can hold a claim on one organization's repo. Returns the
+    catalog rows removed."""
     from sqlalchemy import delete as sa_delete
     from sqlalchemy import func as safunc
 
@@ -352,7 +416,8 @@ async def withdraw_public_listing(db: AsyncSession, entity_id, owner: str, repo:
 
     published = (await db.execute(
         select(PrivateScanResult.id).where(
-            *_private_result_where(entity_id, owner, repo),
+            safunc.lower(PrivateScanResult.owner) == owner.lower(),
+            safunc.lower(PrivateScanResult.repo) == repo.lower(),
             PrivateScanResult.published.is_(True),
         ).limit(1)
     )).first()
@@ -363,6 +428,7 @@ async def withdraw_public_listing(db: AsyncSession, entity_id, owner: str, repo:
         safunc.lower(CommunityScan.owner) == owner.lower(),
         safunc.lower(CommunityScan.repo) == repo.lower(),
     ))
+    await purge_public_copies(db, owner, repo)
     return res.rowcount or 0
 
 
@@ -413,7 +479,7 @@ def mark_for_auto_list(claim: RepoClaim, first_verification: bool) -> bool:
     return True
 
 
-async def _catalog_row_exists(db: AsyncSession, surface: str, owner: str, repo: str) -> bool:
+def _catalog_where(surface: str, owner: str, repo: str) -> tuple:
     from sqlalchemy import func as safunc
 
     from src.models import CommunityScan
@@ -423,13 +489,21 @@ async def _catalog_row_exists(db: AsyncSession, surface: str, owner: str, repo: 
                  safunc.lower(CommunityScan.repo) == repo.lower())
     else:
         where = (CommunityScan.owner == owner, CommunityScan.repo == repo)
+    return (CommunityScan.surface == surface, *where)
+
+
+async def _catalog_row_exists(db: AsyncSession, surface: str, owner: str, repo: str) -> bool:
+    from src.models import CommunityScan
+
     return (await db.execute(
-        select(CommunityScan.id).where(CommunityScan.surface == surface, *where).limit(1)
+        select(CommunityScan.id).where(*_catalog_where(surface, owner, repo)).limit(1)
     )).first() is not None
 
 
-async def _list_in_catalog(db: AsyncSession, surface: str, owner: str, repo: str) -> None:
-    """Run the public scan that puts a public tool in the catalog."""
+async def _list_in_catalog(db: AsyncSession, surface: str, owner: str, repo: str) -> bool:
+    """Run the public scan that puts a public tool in the catalog. Returns True when
+    the scan is still running (or GitHub's budget is low) and should be asked again
+    later, False otherwise."""
     if surface == "github":
         # The public scanner reads the repo without any token, as anyone can: it
         # enters the catalog only if GitHub serves it publicly.
@@ -437,13 +511,44 @@ async def _list_in_catalog(db: AsyncSession, surface: str, owner: str, repo: str
 
         # Every query parameter given: called directly, a default would be FastAPI's
         # Query marker, not its value.
-        await public_scan(owner=owner, repo=repo, request=None, force=False,
-                          behavioral=False, wait=None, db=db)
-    else:
-        from src.api.public_scan_router import _capture_community_scan
+        try:
+            resp = await public_scan(owner=owner, repo=repo, request=None, force=False,
+                                     behavioral=False, wait=None, db=db)
+        except HTTPException as e:
+            # Called without a request, "still checking" (an HTTP caller's 202) and
+            # "GitHub budget low" both answer 503: the scan lands later.
+            if e.status_code == 503:
+                return True
+            raise
+        return getattr(resp, "status_code", None) == 202
+    from src.api.public_scan_router import _capture_community_scan
 
-        data = await _scan_surface_for_publish(surface, owner, repo)
-        await _capture_community_scan(owner, repo, data, db, surface=surface)
+    data = await _scan_surface_for_publish(surface, owner, repo)
+    await _capture_community_scan(owner, repo, data, db, surface=surface)
+    return False
+
+
+# A listing left in ``listing`` this long (a crash or a database error between its two
+# sessions) is taken again by the drain. A listing runs one public scan, about 90 s
+# at most, so a live one is never this old.
+AUTO_LIST_STUCK_AFTER = timedelta(minutes=30)
+# A listing whose scan is still checking goes back in the queue; after this long
+# since the claim was verified it ends not_listed (the owner can still list it).
+AUTO_LIST_RETRY_FOR = timedelta(hours=24)
+
+
+def _auto_list_takeable(now: datetime):
+    """Claims a listing may take: queued, or stuck in ``listing`` (a NULL start time,
+    from before ``auto_list_at`` existed, counts as stuck). Never a claim its owner
+    unlisted (``not_listed``) or one already listed."""
+    from sqlalchemy import and_, or_
+
+    return or_(
+        RepoClaim.auto_list == "pending",
+        and_(RepoClaim.auto_list == "listing",
+             or_(RepoClaim.auto_list_at.is_(None),
+                 RepoClaim.auto_list_at < now - AUTO_LIST_STUCK_AFTER)),
+    )
 
 
 async def auto_list_claim(claim_id: uuid.UUID) -> bool:
@@ -452,11 +557,21 @@ async def auto_list_claim(claim_id: uuid.UUID) -> bool:
     session after the claim is committed; takes the claim atomically (pending →
     listing), so a request's background task and ``drain_auto_list`` never both run
     it, then re-checks ``auto_listable`` there, so a claim that turned private,
-    unverified or gone is left alone. Ends ``listed`` or ``not_listed``. The
-    ``claim.publish`` audit entry (reason ``auto``) is written only when the tool
-    wasn't in the catalog before and is now. Best-effort: never raises. Returns
-    whether the tool is in the catalog afterwards."""
+    unverified or gone is left alone. Also takes a listing stuck in ``listing``
+    (``_auto_list_takeable``). Ends ``listed`` or ``not_listed``, or back in
+    ``pending`` while the public scan is still checking (``AUTO_LIST_RETRY_FOR``).
+
+    Before its final write it re-reads the claim under a row lock (Unlist takes the
+    same lock): if the owner unlisted it, or the claim went private or away while the
+    scan ran, it removes the catalog row the scan added and leaves the state as the
+    owner set it. The ``claim.publish`` audit entry (reason ``auto``) is written only
+    when the tool wasn't in the catalog before and is now. Best-effort: never raises.
+    Returns whether the tool is in the catalog afterwards."""
+    from sqlalchemy import delete as sa_delete
+    from sqlalchemy import func as safunc
     from sqlalchemy import update
+
+    from src.models import CommunityScan
 
     try:
         from src.database import async_session
@@ -464,8 +579,9 @@ async def auto_list_claim(claim_id: uuid.UUID) -> bool:
         async with async_session() as db:
             taken = (await db.execute(
                 update(RepoClaim)
-                .where(RepoClaim.id == claim_id, RepoClaim.auto_list == "pending")
-                .values(auto_list="listing")
+                .where(RepoClaim.id == claim_id,
+                       _auto_list_takeable(datetime.now(timezone.utc)))
+                .values(auto_list="listing", auto_list_at=safunc.now())
                 .returning(RepoClaim.id)
             )).first()
             await db.commit()
@@ -478,16 +594,38 @@ async def auto_list_claim(claim_id: uuid.UUID) -> bool:
             entity_id, full_name = claim.entity_id, claim.full_name
             listable = auto_listable(claim)
             existed = listable and await _catalog_row_exists(db, surface, owner, repo)
+            checking = False
             if listable:
                 try:
-                    await _list_in_catalog(db, surface, owner, repo)
+                    checking = await _list_in_catalog(db, surface, owner, repo)
                 except Exception:
                     logger.debug("auto-list scan of claim %s failed", claim_id, exc_info=True)
         # The outcome in a fresh session: a failed scan may have spoiled the first.
         async with async_session() as db:
+            current = (await db.execute(
+                select(RepoClaim).where(RepoClaim.id == claim_id)
+                .with_for_update().execution_options(populate_existing=True)
+            )).scalar_one_or_none()
             now_listed = listable and await _catalog_row_exists(db, surface, owner, repo)
-            await db.execute(update(RepoClaim).where(RepoClaim.id == claim_id).values(
-                auto_list="listed" if now_listed else "not_listed"))
+            if current is None or current.auto_list != "listing" or not auto_listable(current):
+                # The claim changed while the scan ran. Unlisted by its owner: the
+                # row goes, whoever added it. Made private or removed: the row goes
+                # if this listing added it.
+                unlisted = current is not None and current.auto_list == "not_listed"
+                if now_listed and (unlisted or not existed):
+                    await db.execute(sa_delete(CommunityScan).where(
+                        *_catalog_where(surface, owner, repo)))
+                if current is not None and current.auto_list == "listing":
+                    current.auto_list = "not_listed"
+                await db.commit()
+                return False
+            if (checking and not now_listed and current.verified_at is not None
+                    and current.verified_at > datetime.now(timezone.utc) - AUTO_LIST_RETRY_FOR):
+                # Still checking: back in the queue; the drain asks again.
+                current.auto_list = "pending"
+                await db.commit()
+                return False
+            current.auto_list = "listed" if now_listed else "not_listed"
             if now_listed and not existed:
                 await _audit_listing(db, "claim.publish", entity_id, "repo_claim",
                                      claim_id, surface, full_name, "auto")
@@ -505,15 +643,18 @@ AUTO_LIST_INLINE = 5
 
 
 async def drain_auto_list(limit: int = AUTO_LIST_INLINE) -> int:
-    """List up to ``limit`` queued claims, oldest verified first. Returns how many
-    ended up in the catalog. Best-effort."""
+    """List up to ``limit`` queued claims, and retry listings stuck in ``listing``.
+    Never-tried claims come first (oldest verified first), then the ones tried
+    longest ago, so a listing still checking doesn't hold up new ones. Returns how
+    many ended up in the catalog. Best-effort."""
     from src.database import async_session
 
     try:
         async with async_session() as db:
             ids = (await db.execute(
-                select(RepoClaim.id).where(RepoClaim.auto_list == "pending")
-                .order_by(RepoClaim.verified_at.asc().nulls_last()).limit(limit)
+                select(RepoClaim.id).where(_auto_list_takeable(datetime.now(timezone.utc)))
+                .order_by(RepoClaim.auto_list_at.asc().nulls_first(),
+                          RepoClaim.verified_at.asc().nulls_last()).limit(limit)
             )).scalars().all()
     except Exception:
         logger.debug("auto-list drain: could not read the queue", exc_info=True)
@@ -1224,13 +1365,21 @@ async def unpublish_claim(
     _: None = Depends(rate_limit_writes),
 ):
     """Withdraw a claimed non-GitHub tool from the public catalog (delete its
-    community_scans row). Idempotent. The claim + its watch stay."""
+    community_scans row). Idempotent. The claim + its watch stay. Unlist always wins
+    over the automatic listing: a queued one is cancelled, one already running
+    removes its row when it sees this (``auto_list_claim``), and a claim verified
+    later is never listed by itself."""
     claim = await db.get(RepoClaim, claim_id)
     if claim is None or claim.entity_id != entity.id:
         raise HTTPException(status_code=404, detail="Claim not found")
     from sqlalchemy import delete as sa_delete
+    from sqlalchemy import update
 
     from src.models import CommunityScan
+    # First, so this request holds the claim's row lock before the catalog delete: a
+    # running listing's final step waits for it and then sees not_listed.
+    await db.execute(update(RepoClaim).where(RepoClaim.id == claim.id)
+                     .values(auto_list="not_listed"))
     surface = getattr(claim, "surface", "github") or "github"
     await db.execute(sa_delete(CommunityScan).where(
         CommunityScan.surface == surface,
@@ -1278,6 +1427,8 @@ async def delete_claim(
             await db.execute(sa_delete(CommunityScan).where(
                 CommunityScan.owner == o, CommunityScan.repo == r,
             ))
+        for o, r in {(o.lower(), r.lower()) for o, r in names}:
+            await purge_public_copies(db, o, r)
         await db.execute(sa_delete(PrivateScanResult).where(
             *_private_result_where(entity.id, claim.owner, claim.repo)))
     if surface == "github":
@@ -1380,10 +1531,14 @@ async def unpublish_private_report(
     row = rows[0]
     # Drop it from the public catalog (Browse/search/badge all read CommunityScan),
     # under the asked spelling and every stored one.
-    for o, r in {(owner, repo)} | {(p.owner, p.repo) for p in rows}:
+    names = {(owner, repo)} | {(p.owner, p.repo) for p in rows}
+    for o, r in names:
         await db.execute(
             sa_delete(CommunityScan).where(CommunityScan.owner == o, CommunityScan.repo == r)
         )
+    # And its cached public copies and drift history (any letter case).
+    for o, r in {(o.lower(), r.lower()) for o, r in names}:
+        await purge_public_copies(db, o, r)
     for p in rows:
         p.published = False
     await db.flush()

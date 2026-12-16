@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
@@ -211,12 +212,12 @@ async def test_no_audit_when_nothing_was_listed(db, same_session, scans):
     there = await _claim(db, me, "github", "acme", "already")
     assert await cr.auto_list_claim(there.id) is True
     assert await _state(db, there) == "listed"
-    # Still checking (a 202): no row yet.
-    scans["repo"].side_effect = None
-    scans["repo"].return_value = {"state": "checking"}
+    # Still checking (a 202; 503 when called without a request): no row yet, so the
+    # claim goes back in the queue (tests/test_claim_auto_list_followups.py).
+    scans["repo"].side_effect = HTTPException(503, "still checking")
     checking = await _claim(db, me, "github", "acme", "slow")
     assert await cr.auto_list_claim(checking.id) is False
-    assert await _state(db, checking) == "not_listed"
+    assert await _state(db, checking) == "pending"
     # A scan that fails.
     scans["surface"].side_effect = RuntimeError("registry down")
     failed = await _claim(db, me, "pypi", "pypi", "requests", proof="keyword")
@@ -239,13 +240,13 @@ async def test_drain_lists_queued_claims_a_few_at_a_time(db, same_session, scans
 async def test_withdraw_drops_the_public_row_unless_the_owner_published(db):
     me = await _person(db)
     await _catalog_row(db, "github", "acme", "went-private")
-    assert await cr.withdraw_public_listing(db, me.id, "Acme", "went-private") == 1
+    assert await cr.withdraw_public_listing(db, "Acme", "went-private") == 1
     await _catalog_row(db, "github", "acme", "on-purpose")
     db.add(PrivateScanResult(entity_id=me.id, owner="acme", repo="on-purpose",
                              full_name="acme/on-purpose", trust_score=80,
                              result_json={}, source="app", published=True))
     await db.flush()
-    assert await cr.withdraw_public_listing(db, me.id, "acme", "on-purpose") == 0
+    assert await cr.withdraw_public_listing(db, "acme", "on-purpose") == 0
 
 
 # --- the routes ----------------------------------------------------------------------

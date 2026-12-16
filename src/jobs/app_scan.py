@@ -393,7 +393,7 @@ async def _ensure_verified_claim(
         if went_private:
             # Public → private: its public catalog row goes, unless the owner made
             # the private report public on purpose.
-            await withdraw_public_listing(db, entity_id, owner, repo)
+            await withdraw_public_listing(db, owner, repo)
         # Only when this call knows the visibility: a stored is_private may be stale.
         if newly_verified and is_private is not None:
             await _ensure_watch(db, entity_id, claim.surface or "github", owner, repo,
