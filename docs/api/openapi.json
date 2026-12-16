@@ -6252,6 +6252,49 @@
         "title": "DailyConversion",
         "type": "object"
       },
+      "DailyMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "avg_7d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean per day over the 7 complete UTC days ending yesterday.",
+            "title": "Avg 7D"
+          },
+          "delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "(today - avg_7d) / avg_7d * 100. Null when the average is 0 or either number is unknown.",
+            "title": "Delta Pct"
+          },
+          "today": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Today so far (UTC). Null when unknown.",
+            "title": "Today"
+          }
+        },
+        "title": "DailyMetric",
+        "type": "object"
+      },
       "DataDeletionRequestResponse": {
         "properties": {
           "created_at": {
@@ -21188,10 +21231,132 @@
         "title": "WeeklyDigestResponse",
         "type": "object"
       },
+      "WidgetFunnel30": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "title": "Checks",
+            "type": "integer"
+          },
+          "claims": {
+            "title": "Claims",
+            "type": "integer"
+          },
+          "installs": {
+            "title": "Installs",
+            "type": "integer"
+          },
+          "watches": {
+            "title": "Watches",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "checks",
+          "installs",
+          "watches",
+          "claims"
+        ],
+        "title": "WidgetFunnel30",
+        "type": "object"
+      },
+      "WidgetHealthDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "api": {
+            "description": "Redis reachable from the API.",
+            "enum": [
+              "ok",
+              "error"
+            ],
+            "title": "Api",
+            "type": "string"
+          },
+          "mcp_alerts_open": {
+            "description": "MCP health checks the mcp_health job has alerted on and that have not recovered.",
+            "title": "Mcp Alerts Open",
+            "type": "integer"
+          },
+          "mcp_checks_failing": {
+            "description": "MCP health checks failing but not (yet) alerted on.",
+            "title": "Mcp Checks Failing",
+            "type": "integer"
+          },
+          "mcp_failure_rate_today": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of today's /mcp tool calls that failed (failures, not \"can't answer that\"), 0..1. Null below the minimum call count.",
+            "title": "Mcp Failure Rate Today"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "api",
+          "mcp_alerts_open",
+          "mcp_checks_failing",
+          "reasons"
+        ],
+        "title": "WidgetHealthDetail",
+        "type": "object"
+      },
+      "WidgetMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "$ref": "#/components/schemas/DailyMetric"
+          },
+          "claims": {
+            "$ref": "#/components/schemas/DailyMetric"
+          },
+          "installs": {
+            "$ref": "#/components/schemas/DailyMetric",
+            "description": "New plugin installs (install IDs)."
+          },
+          "mcp_calls": {
+            "$ref": "#/components/schemas/DailyMetric"
+          },
+          "watches": {
+            "$ref": "#/components/schemas/DailyMetric"
+          }
+        },
+        "required": [
+          "checks",
+          "installs",
+          "claims",
+          "watches",
+          "mcp_calls"
+        ],
+        "title": "WidgetMetrics",
+        "type": "object"
+      },
       "WidgetStats": {
         "additionalProperties": false,
-        "description": "Counts only. Days are UTC; ``trend_7d`` is oldest first and ends today.",
+        "description": "Counts only. Days are UTC; ``trend_7d`` is oldest first and ends today. Schema 1\nfields are unchanged; schema 2 adds the rest (see the module docstring).",
         "properties": {
+          "active_installs_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Distinct plugin installs that sent the daily active signal in the 7 days to yesterday. Null before counting began.",
+            "title": "Active Installs Total"
+          },
           "as_of": {
             "format": "date-time",
             "title": "As Of",
@@ -21205,9 +21370,32 @@
             "title": "Checks Today",
             "type": "integer"
           },
+          "do_not_connect_today": {
+            "description": "Tools checked today whose stored answer is Do not connect.",
+            "title": "Do Not Connect Today",
+            "type": "integer"
+          },
+          "funnel_30d": {
+            "$ref": "#/components/schemas/WidgetFunnel30"
+          },
+          "health": {
+            "enum": [
+              "green",
+              "amber",
+              "red"
+            ],
+            "title": "Health",
+            "type": "string"
+          },
+          "health_detail": {
+            "$ref": "#/components/schemas/WidgetHealthDetail"
+          },
           "mcp_calls_today": {
             "title": "Mcp Calls Today",
             "type": "integer"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/WidgetMetrics"
           },
           "new_claims_today": {
             "title": "New Claims Today",
@@ -21229,6 +21417,15 @@
             "title": "New Watches Today",
             "type": "integer"
           },
+          "schema": {
+            "default": 2,
+            "description": "Payload version. 2 adds every field below trend_7d; the schema-1 fields are unchanged.",
+            "title": "Schema",
+            "type": "integer"
+          },
+          "trend_30d": {
+            "$ref": "#/components/schemas/WidgetTrend30"
+          },
           "trend_7d": {
             "items": {
               "type": "integer"
@@ -21244,9 +21441,55 @@
           "new_watches_today",
           "mcp_calls_today",
           "trend_7d",
+          "metrics",
+          "health",
+          "health_detail",
+          "do_not_connect_today",
+          "trend_30d",
+          "funnel_30d",
           "as_of"
         ],
         "title": "WidgetStats",
+        "type": "object"
+      },
+      "WidgetTrend30": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "days": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "installs": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Installs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "days",
+          "checks",
+          "installs"
+        ],
+        "title": "WidgetTrend30",
         "type": "object"
       },
       "X402ExplorerEntry": {

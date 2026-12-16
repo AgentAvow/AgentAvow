@@ -33,15 +33,33 @@ KEYS = f"{V1}/admin/stats-widget-keys"
 WIDGET = f"{V1}/stats/widget"
 PW = "Str0ngP@ss"
 
-ALLOWED_FIELDS = {
+# Schema 1 fields: every one stays, unchanged, in schema 2 (old widgets keep working).
+V1_FIELDS = {
     "checks_today", "checks_7d", "new_plugin_installs_today", "new_claims_today",
     "new_watches_today", "mcp_calls_today", "trend_7d", "as_of",
 }
+ALLOWED_FIELDS = V1_FIELDS | {
+    "schema", "metrics", "health", "health_detail", "active_installs_total",
+    "do_not_connect_today", "trend_30d", "funnel_30d",
+}
 
+_M = {"today": 1, "avg_7d": 1.0, "delta_pct": 0.0}
 FAKE_PAYLOAD = {
+    "schema": 2,
     "checks_today": 4, "checks_7d": 20, "new_plugin_installs_today": 2,
     "new_claims_today": 1, "new_watches_today": 3, "mcp_calls_today": 9,
-    "trend_7d": [1, 2, 3, 4, 3, 3, 4], "as_of": "2026-12-15T12:00:00+00:00",
+    "trend_7d": [1, 2, 3, 4, 3, 3, 4],
+    "metrics": {k: dict(_M) for k in ("checks", "installs", "claims", "watches",
+                                      "mcp_calls")},
+    "health": "green",
+    "health_detail": {"api": "ok", "mcp_alerts_open": 0, "mcp_checks_failing": 0,
+                      "mcp_failure_rate_today": None, "reasons": []},
+    "active_installs_total": 5, "do_not_connect_today": 0,
+    "trend_30d": {"days": [f"2026-11-{d:02d}" for d in range(16, 31)]
+                  + [f"2026-12-{d:02d}" for d in range(1, 16)],
+                  "checks": [1] * 30, "installs": [None] * 30},
+    "funnel_30d": {"checks": 30, "installs": 0, "watches": 0, "claims": 0},
+    "as_of": "2026-12-15T12:00:00+00:00",
 }
 
 
@@ -220,38 +238,247 @@ async def test_response_has_only_the_allowed_fields_from_real_numbers(client, db
     assert all(isinstance(n, int) for n in body["trend_7d"])
     assert body["checks_7d"] == sum(body["trend_7d"])
     assert body["checks_today"] == body["trend_7d"][-1]
-    for k in ALLOWED_FIELDS - {"trend_7d", "as_of", "new_plugin_installs_today"}:
+    for k in V1_FIELDS - {"trend_7d", "as_of", "new_plugin_installs_today"}:
         assert isinstance(body[k], int), k
+    # Schema 2, with exact nested key sets.
+    assert body["schema"] == 2
+    assert set(body["metrics"]) == {"checks", "installs", "claims", "watches", "mcp_calls"}
+    for m in body["metrics"].values():
+        assert set(m) == {"today", "avg_7d", "delta_pct"}
+    assert body["metrics"]["checks"]["today"] == body["checks_today"]
+    assert body["metrics"]["claims"]["today"] == body["new_claims_today"]
+    assert body["metrics"]["watches"]["today"] == body["new_watches_today"]
+    assert body["metrics"]["mcp_calls"]["today"] == body["mcp_calls_today"]
+    assert body["metrics"]["installs"]["today"] == body["new_plugin_installs_today"]
+    assert body["health"] in {"green", "amber", "red"}
+    assert set(body["health_detail"]) == {
+        "api", "mcp_alerts_open", "mcp_checks_failing", "mcp_failure_rate_today", "reasons"}
+    assert set(body["trend_30d"]) == {"days", "checks", "installs"}
+    assert len(body["trend_30d"]["days"]) == len(body["trend_30d"]["checks"]) == 30
+    assert len(body["trend_30d"]["installs"]) == 30
+    assert body["trend_30d"]["days"] == sorted(body["trend_30d"]["days"])
+    assert body["trend_30d"]["days"][-1] == datetime.now(timezone.utc).date().isoformat()
+    assert body["trend_30d"]["checks"][-1] == body["checks_today"]
+    assert set(body["funnel_30d"]) == {"checks", "installs", "watches", "claims"}
+    assert isinstance(body["do_not_connect_today"], int)
 
 
-@pytest.mark.asyncio
-async def test_numbers_match_the_admin_dashboard(db, monkeypatch):
+def _dashboard_fakes(monkeypatch, *, week_done_mcp_calls=70, installs=None):
+    """Stub the dashboard aggregation (all four windows the widget reads), the install
+    and active-install counters and the health inputs. Returns the requested windows."""
     from src.api import metrics_dashboard_router as md
     from src.scan_kind import CHECK_KINDS
 
-    today = {"scan_kinds": {"checks": {"repo": 2, "package": 1}},
+    today = {"days": ["t"], "scan_kinds": {"checks": {"repo": 2, "package": 1}},
+             "series": {f"scan_kind:{k}": [0] for k in CHECK_KINDS},
              "claims": {"created_window": 5}, "watches": {"created_window": 6},
-             "mcp": {"calls_window": 7}}
+             "mcp": {"calls_window": 7, "failures_window": 0}}
     week = {"days": [f"d{i}" for i in range(7)],
             "scan_kinds": {"checks": {"repo": 10, "package": 4}},
             "series": {f"scan_kind:{k}": [0] * 7 for k in CHECK_KINDS}}
     week["series"]["scan_kind:repo"] = [1, 1, 1, 1, 2, 2, 2]
     week["series"]["scan_kind:package"] = [0, 0, 1, 1, 0, 1, 1]
+    # 7 complete days: 14 checks (avg 2), 7 claims (avg 1), 0 watches (avg 0 -> null).
+    week_done = {"days": [f"w{i}" for i in range(7)],
+                 "scan_kinds": {"checks": {"repo": 10, "package": 4}},
+                 "series": {f"scan_kind:{k}": [0] * 7 for k in CHECK_KINDS},
+                 "claims": {"created_window": 7}, "watches": {"created_window": 0},
+                 "mcp": {"calls_window": week_done_mcp_calls}}
+    month_series = {f"scan_kind:{k}": [0] * 30 for k in CHECK_KINDS}
+    month_series["scan_kind:repo"] = list(range(1, 31))  # day i has i checks
+    month_done = {"days": [f"m{i}" for i in range(30)],
+                  "scan_kinds": {"checks": {"repo": 465, "package": 0}},
+                  "series": month_series,
+                  "funnel": {"scanned": 99, "watched": 12, "claimed": 4, "installs": 50}}
+    windows = {("today", True): today, ("7d", True): week,
+               ("7d", False): week_done, ("30d", False): month_done}
+    asked = []
 
     async def _agg(_db, window, include_today=True):
-        assert include_today is True
-        return today if window == "today" else week
+        asked.append((window, include_today))
+        return windows[(window, include_today)]
 
     async def _installs(days):
-        return {"installs_new": [8]}
+        assert len(days) == 31 and days == sorted(days)
+        # today-30 .. today: 1 per day, the 7 complete days 2 each, today 8.
+        vals = installs if installs is not None else [1] * 23 + [2] * 7 + [8]
+        return {"installs_new": vals}
+
+    async def _active(days):
+        return {"series": {"active_installs_7d": [42]}}
+
+    async def _redis_ok():
+        return True
+
+    async def _states():
+        return 0, 0
 
     monkeypatch.setattr(md, "cached_aggregate", _agg)
     monkeypatch.setattr("src.install_activity.install_series", _installs)
+    monkeypatch.setattr("src.install_activity.active_ping_series", _active)
+    monkeypatch.setattr("src.redis_client.check_redis", _redis_ok)
+    monkeypatch.setattr(sw, "_mcp_health_states", _states)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_numbers_match_the_admin_dashboard(db, monkeypatch):
+    asked = _dashboard_fakes(monkeypatch)
     out = await sw._compute(db)
+    # Schema 1 fields, unchanged.
     assert out["checks_today"] == 3 and out["checks_7d"] == 14
     assert out["trend_7d"] == [1, 1, 2, 2, 2, 3, 3]
     assert (out["new_claims_today"], out["new_watches_today"], out["mcp_calls_today"]) == (5, 6, 7)
     assert out["new_plugin_installs_today"] == 8
+    # Read through the dashboard's own cache entries (its default complete-day views).
+    assert set(asked) == {("today", True), ("7d", True), ("7d", False), ("30d", False)}
+    # Funnel: the dashboard's 30-day numbers (checks panel, funnel watched / claimed) and
+    # the 30 complete days of new plugin installs (23 * 1 + 7 * 2).
+    assert out["funnel_30d"] == {"checks": 465, "installs": 37, "watches": 12, "claims": 4}
+    assert out["active_installs_total"] == 42
+    assert out["schema"] == 2
+    # Validates against the response model (exact keys, types).
+    assert sw.WidgetStats.model_validate(out).model_dump(by_alias=True)["schema"] == 2
+
+
+@pytest.mark.asyncio
+async def test_deltas_against_the_7_day_average(db, monkeypatch):
+    _dashboard_fakes(monkeypatch)
+    m = (await sw._compute(db))["metrics"]
+    # 3 today vs 14/7 = 2 a day -> +50%.
+    assert m["checks"] == {"today": 3, "avg_7d": 2.0, "delta_pct": 50.0}
+    # 8 today vs 2 a day over the 7 complete days -> +300%.
+    assert m["installs"] == {"today": 8, "avg_7d": 2.0, "delta_pct": 300.0}
+    # 5 today vs 7/7 = 1 -> +400%.
+    assert m["claims"] == {"today": 5, "avg_7d": 1.0, "delta_pct": 400.0}
+    # Zero average -> null delta, not a division error or infinity.
+    assert m["watches"] == {"today": 6, "avg_7d": 0.0, "delta_pct": None}
+    # 7 today vs 70/7 = 10 -> -30%.
+    assert m["mcp_calls"] == {"today": 7, "avg_7d": 10.0, "delta_pct": -30.0}
+
+
+@pytest.mark.asyncio
+async def test_unknown_installs_give_null_not_zero(db, monkeypatch):
+    _dashboard_fakes(monkeypatch, installs=[None] * 31)
+    out = await sw._compute(db)
+    assert out["metrics"]["installs"] == {"today": None, "avg_7d": None, "delta_pct": None}
+    assert out["new_plugin_installs_today"] is None
+    assert out["trend_30d"]["installs"] == [None] * 30
+    assert out["funnel_30d"]["installs"] == 0
+
+
+def test_delta_helper():
+    assert sw.delta(3, 2.0) == 50.0
+    assert sw.delta(0, 4.0) == -100.0
+    assert sw.delta(5, 0) is None
+    assert sw.delta(5, 0.0) is None
+    assert sw.delta(None, 2.0) is None
+    assert sw.delta(2, None) is None
+    assert sw.delta(1, 3.0) == -66.7
+
+
+@pytest.mark.asyncio
+async def test_trend_30d_ends_today_oldest_first(db, monkeypatch):
+    _dashboard_fakes(monkeypatch)
+    t = (await sw._compute(db))["trend_30d"]
+    today = datetime.now(timezone.utc).date()
+    assert t["days"] == [(today - timedelta(days=i)).isoformat() for i in range(29, -1, -1)]
+    # The 29 complete days ending yesterday (2..30 checks), then today's 3.
+    assert t["checks"] == list(range(2, 31)) + [3]
+    # Installs: today-29 .. today from the counter.
+    assert t["installs"] == [1] * 22 + [2] * 7 + [8]
+
+
+@pytest.mark.parametrize("kw, expected", [
+    # Green: everything fine.
+    ({}, "green"),
+    # Below the minimum call count the rate is not judged, however bad.
+    ({"mcp_failures": 29, "mcp_calls": 29}, "green"),
+    # 4.9% -> green; 5% -> amber; 9.9% -> amber; 10% -> red (100 calls).
+    ({"mcp_failures": 4, "mcp_calls": 100}, "green"),
+    ({"mcp_failures": 5, "mcp_calls": 100}, "amber"),
+    ({"mcp_failures": 9, "mcp_calls": 100}, "amber"),
+    ({"mcp_failures": 10, "mcp_calls": 100}, "red"),
+    # A failing check not yet alerted -> amber; an open alert -> red.
+    ({"checks_failing": 1}, "amber"),
+    ({"alerts_open": 1}, "red"),
+    # Redis unreachable -> red.
+    ({"redis_ok": False}, "red"),
+    # Red wins over amber.
+    ({"checks_failing": 2, "mcp_failures": 50, "mcp_calls": 100}, "red"),
+])
+def test_health_thresholds(kw, expected):
+    args = {"redis_ok": True, "alerts_open": 0, "checks_failing": 0, "mcp_failures": 0,
+            "mcp_calls": 0, "red_ratio": 0.10, "min_calls": 30, **kw}
+    status_, rate, reasons = sw.health_status(**args)
+    assert status_ == expected
+    assert (reasons == []) == (expected == "green")
+    if args["mcp_calls"] >= 30:
+        assert rate == args["mcp_failures"] / args["mcp_calls"]
+    else:
+        assert rate is None
+
+
+@pytest.mark.asyncio
+async def test_health_uses_settings_thresholds_and_job_state(db, monkeypatch):
+    from src.config import settings
+
+    _dashboard_fakes(monkeypatch)
+
+    async def _states():
+        return 0, 1
+
+    monkeypatch.setattr(sw, "_mcp_health_states", _states)
+    monkeypatch.setattr(settings, "mcp_health_reject_error_ratio", 0.5)
+    out = await sw._compute(db)
+    assert out["health"] == "amber"
+    assert out["health_detail"]["mcp_checks_failing"] == 1
+    assert out["health_detail"]["mcp_failure_rate_today"] is None  # 7 calls < 30
+
+
+@pytest.mark.asyncio
+async def test_mcp_health_states_reads_the_job_state():
+    import json
+
+    from src.jobs.mcp_health import STATE_PREFIX
+    from src.redis_client import get_redis
+
+    r = get_redis()
+    keys = [f"{STATE_PREFIX}widgettest-{i}" for i in range(3)]
+    try:
+        await r.set(keys[0], json.dumps({"alerted": True, "fails": 3}))
+        await r.set(keys[1], json.dumps({"alerted": False, "fails": 1}))
+        await r.set(keys[2], "not json")
+        alerted, failing = await sw._mcp_health_states()
+        assert alerted >= 1 and failing >= 1
+    finally:
+        for k in keys:
+            await r.delete(k)
+
+
+@pytest.mark.asyncio
+async def test_do_not_connect_today_counts_stored_answers(db):
+    from src.models import CommunityScan
+
+    now = datetime.now(timezone.utc)
+    before = await sw._do_not_connect_today(db)
+    tag = uuid.uuid4().hex[:8]
+
+    def row(name, *, decision=None, critical=0, score=40, when=now):
+        return CommunityScan(owner="o", repo=f"{name}-{tag}", full_name=f"o/{name}-{tag}",
+                             trust_score=score, critical=critical, high=0,
+                             decision=decision, first_scanned_at=when, last_scanned_at=when)
+
+    db.add_all([
+        row("stored-dnc", decision="do_not_connect"),
+        row("legacy-critical", critical=1),            # pre-t24 row: critical -> DNC
+        row("safe", decision="safe", score=90),
+        row("review", decision="review", score=60),
+        row("yesterday-dnc", decision="do_not_connect", when=now - timedelta(days=2)),
+        row("unscored", decision="do_not_connect", score=None),
+    ])
+    await db.flush()
+    assert await sw._do_not_connect_today(db) == before + 2
 
 
 @pytest.mark.asyncio
