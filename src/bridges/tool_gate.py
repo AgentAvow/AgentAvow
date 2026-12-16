@@ -524,7 +524,7 @@ def evaluate(
     """Pure policy: grade + optional served definition -> decision. No I/O."""
     report = grade.report_url or report_url(server)
     if grade.error:
-        reason = (f"AgentAvow could not grade {server} ({grade.error}); "
+        reason = (f"AgentAvow could not check {server} ({grade.error}); "
                   f"'{tool_name}' was {'not run' if fail_closed else 'run unchecked'}. "
                   f"Report: {report}")
         d = GateDecision(not fail_closed, "api_error", reason, tool_name, server, grade)
