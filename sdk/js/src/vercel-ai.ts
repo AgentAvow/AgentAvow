@@ -395,7 +395,7 @@ export function createVercelGate(options: VercelGateOptions = {}): VercelGate {
     if (!hits.length) return d;
     return {
       ...d, decision: 'do_not_connect', allowed: false, outcome: 'finding',
-      reason: `AgentAvow: do not connect '${d.toolName}' on ${d.server}: the grade carries ${hits.join(' and ')} ` +
+      reason: `AgentAvow: do not connect '${d.toolName}' on ${d.server}: the answer carries ${hits.join(' and ')} ` +
         `findings (blockOn). Report: ${d.reportUrl}`,
     };
   };
@@ -404,7 +404,7 @@ export function createVercelGate(options: VercelGateOptions = {}): VercelGate {
     const { def, cloaked } = await servedFor(server, toolName, tool);
     const d = tighten(await core.checkToolCall({ server, toolName, servedDefinition: def }));
     if (cloaked && (d.outcome === 'drift' || d.outcome === 'unknown_tool')) {
-      d.reason += ' The server served AgentAvow\'s check the graded definition and this agent a different one.';
+      d.reason += ' The server served AgentAvow\'s check one definition and this agent a different one.';
     }
     return d;
   };
