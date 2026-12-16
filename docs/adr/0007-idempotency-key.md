@@ -102,7 +102,8 @@ whole API, the public scan included.
      token; the email-change confirm and undo (they answer fresh session tokens); the
      marketplace purchase routes that return a Stripe `client_secret`; and store
      create and `rotate-key` (`POST /api/v1/stores`, `/api/v1/stores/{id}/rotate-key`:
-     a store key). A catalog sync (`POST /api/v1/stores/{id}/catalog`) sent with only
+     a store key); and an admin's phone-widget stats key
+     (`POST /api/v1/admin/stats-widget-keys`: its `token`). A catalog sync (`POST /api/v1/stores/{id}/catalog`) sent with only
      `X-Store-Key` has no account, so the header is ignored for it and a retry runs
      again (safe: a sync is an upsert).
    - **Backstop:** an answer whose JSON has a secret-named member (`SECRET_FIELD_RE`:

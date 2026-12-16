@@ -17375,6 +17375,156 @@
         "title": "StakeResponse",
         "type": "object"
       },
+      "StatsWidgetKeyCreate": {
+        "properties": {
+          "label": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "StatsWidgetKeyCreate",
+        "type": "object"
+      },
+      "StatsWidgetKeyCreated": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "prefix": {
+            "title": "Prefix",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "token": {
+            "description": "The key itself. Shown once; only its hash is kept.",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "prefix",
+          "created_at",
+          "token"
+        ],
+        "title": "StatsWidgetKeyCreated",
+        "type": "object"
+      },
+      "StatsWidgetKeyItem": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "prefix": {
+            "title": "Prefix",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "prefix",
+          "created_at"
+        ],
+        "title": "StatsWidgetKeyItem",
+        "type": "object"
+      },
+      "StatsWidgetKeyList": {
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/StatsWidgetKeyItem"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "max_active": {
+            "title": "Max Active",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "keys",
+          "max_active"
+        ],
+        "title": "StatsWidgetKeyList",
+        "type": "object"
+      },
       "StatusIn": {
         "properties": {
           "status": {
@@ -21036,6 +21186,67 @@
           "top_posts"
         ],
         "title": "WeeklyDigestResponse",
+        "type": "object"
+      },
+      "WidgetStats": {
+        "additionalProperties": false,
+        "description": "Counts only. Days are UTC; ``trend_7d`` is oldest first and ends today.",
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "title": "As Of",
+            "type": "string"
+          },
+          "checks_7d": {
+            "title": "Checks 7D",
+            "type": "integer"
+          },
+          "checks_today": {
+            "title": "Checks Today",
+            "type": "integer"
+          },
+          "mcp_calls_today": {
+            "title": "Mcp Calls Today",
+            "type": "integer"
+          },
+          "new_claims_today": {
+            "title": "New Claims Today",
+            "type": "integer"
+          },
+          "new_plugin_installs_today": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the install counter could not be read.",
+            "title": "New Plugin Installs Today"
+          },
+          "new_watches_today": {
+            "title": "New Watches Today",
+            "type": "integer"
+          },
+          "trend_7d": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Trend 7D",
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks_today",
+          "checks_7d",
+          "new_claims_today",
+          "new_watches_today",
+          "mcp_calls_today",
+          "trend_7d",
+          "as_of"
+        ],
+        "title": "WidgetStats",
         "type": "object"
       },
       "X402ExplorerEntry": {
@@ -35417,6 +35628,189 @@
           }
         ],
         "summary": "Platform Stats",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/stats-widget-keys": {
+      "get": {
+        "description": "Your own phone-widget keys, newest first: label, prefix, created, last used and\nrevoked. Never the key itself. A read-only admin viewer may read it (they cannot\ncreate keys, so theirs is empty).",
+        "operationId": "list_stats_widget_keys_api_v1_admin_stats_widget_keys_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatsWidgetKeyList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Stats Widget Keys",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "description": "Create a phone-widget key. Admin only. The answer is the only place the key\nappears: store it in the widget, then close the page.",
+        "operationId": "create_stats_widget_key_api_v1_admin_stats_widget_keys_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatsWidgetKeyCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatsWidgetKeyCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Stats Widget Key",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/stats-widget-keys/{key_id}": {
+      "delete": {
+        "description": "Revoke one of your own phone-widget keys. It stops working at once. Revoking a\nrevoked key changes nothing; another admin's key answers 404.",
+        "operationId": "revoke_stats_widget_key_api_v1_admin_stats_widget_keys__key_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Key Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatsWidgetKeyItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Stats Widget Key",
         "tags": [
           "admin"
         ]
@@ -64684,6 +65078,39 @@
         "summary": "Saml Metadata",
         "tags": [
           "sso"
+        ]
+      }
+    },
+    "/api/v1/stats/widget": {
+      "get": {
+        "description": "Headline counts for a private phone widget. Send ``Authorization: Bearer <key>``\nwith a key an admin created in the admin dashboard. Counts only; UTC days.",
+        "operationId": "widget_stats_api_v1_stats_widget_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WidgetStats"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing, wrong or revoked key"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Widget Stats",
+        "tags": [
+          "admin"
         ]
       }
     },
