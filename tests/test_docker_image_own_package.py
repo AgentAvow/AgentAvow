@@ -598,3 +598,21 @@ def test_registry_package_advisories_carry_kev_marks(monkeypatch):
 
 async def _none():
     return None
+
+
+def test_slow_kev_catalog_does_not_lose_the_osv_answer(monkeypatch):
+    """KEV marks are display only: a CISA fetch slower than the own-package deadline
+    must not turn the OSV advisories we already have into ``{"checked": False}``."""
+    from src.scanner import incident_history as ih
+    _fake_net(monkeypatch)
+
+    async def slow_catalog():
+        await asyncio.sleep(5)
+        return frozenset({"CVE-0000-0000"})
+    monkeypatch.setattr(ih, "kev_catalog", slow_catalog)
+    monkeypatch.setattr(di, "KEV_WAIT", 0.05)
+    monkeypatch.setattr(di, "_kev_task", None)
+    reg = OwnPackage("npm", FS, "0.6.2", "registry", None)
+    [h] = asyncio.run(di.own_packages_history([reg], {}, deadline=1.0))
+    assert h["checked"] is True and h["advisories"]
+    assert not any(a.get("kev") for a in h["advisories"])

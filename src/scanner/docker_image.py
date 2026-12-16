@@ -1178,6 +1178,27 @@ def date_rule(vulns: list, eco: str, name: str, commit_at: datetime,
     return out
 
 
+# KEV marks are display only, so the own-package lookup waits at most this long for
+# the CISA catalog. A slow fetch keeps running in the background (shielded), so it can
+# still fill the 6h cache for the next scan instead of being cancelled every time.
+KEV_WAIT = 2.5
+_kev_task: asyncio.Future | None = None
+
+
+async def _kev_marks() -> frozenset[str] | None:
+    """The KEV catalog, or None if it isn't ready within ``KEV_WAIT``. Never raises."""
+    from src.scanner.incident_history import kev_catalog
+
+    global _kev_task
+    loop = asyncio.get_running_loop()
+    if _kev_task is None or _kev_task.done() or _kev_task.get_loop() is not loop:
+        _kev_task = asyncio.ensure_future(kev_catalog())
+    try:
+        return await asyncio.wait_for(asyncio.shield(_kev_task), KEV_WAIT)
+    except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+        return None
+
+
 async def own_package_history(pkg: OwnPackage, labels: dict,
                               client: httpx.AsyncClient) -> dict:
     """incident_history-shaped dict for one own package: ``{"checked": bool, ...}``.
@@ -1185,7 +1206,6 @@ async def own_package_history(pkg: OwnPackage, labels: dict,
     from src.scanner.incident_history import (
         _OSV_ECOSYSTEM,
         _is_mal,
-        kev_catalog,
         summarize_advisories,
         summarize_incidents,
         unreadable_critical_ids,
@@ -1198,8 +1218,8 @@ async def own_package_history(pkg: OwnPackage, labels: dict,
             return {"checked": False}
         summary = summarize_incidents(vulns, pkg.version, eco, pkg.name)
         # KEV marks as in a package scan (display only; read only when there's an
-        # advisory to mark).
-        kev_ids = await kev_catalog() if any(not _is_mal(v) for v in vulns) else None
+        # advisory to mark, and never long enough to lose the OSV answer).
+        kev_ids = await _kev_marks() if any(not _is_mal(v) for v in vulns) else None
         every = summarize_advisories(vulns, eco, pkg.version, pkg.name, limit=None,
                                      kev_ids=kev_ids)
         summary["advisories"] = every[:20]
