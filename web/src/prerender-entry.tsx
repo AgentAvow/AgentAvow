@@ -26,6 +26,7 @@ import Home from './rebrand/pages/Home'
 import HowItWorks from './rebrand/pages/HowItWorks'
 import McpServerSecurity from './rebrand/pages/McpServerSecurity'
 import Preflight from './rebrand/pages/Preflight'
+import SkillsSecurity from './rebrand/pages/SkillsSecurity'
 import Research from './rebrand/pages/Research'
 import Sandbox from './rebrand/pages/Sandbox'
 import StateOfAgentSecurityQ3 from './rebrand/pages/StateOfAgentSecurityQ3'
@@ -59,6 +60,7 @@ const PAGES: Record<string, ReactNode> = {
   '/get': <Get />,
   '/teams': <Teams />,
   '/mcp-server-security': <McpServerSecurity />,
+  '/skills-security': <SkillsSecurity />,
 }
 
 export const ROUTES = Object.keys(PAGES)
