@@ -26,7 +26,7 @@ The rule, in the order it is checked (the first match wins):
 
 Adoption is never an input. Advisory results never count either: a live probe of a remote server, a sandbox that did not run, needed credentials or timed out adds no finding. While the sandbox is still running, the answer comes from the static scan, says "sandbox still running", and carries `decision_final: false`; it can move to Review when the run lands, shown as an update.
 
-The answer is unsigned and sits beside the signed verdict; the score, tier and findings it reads are the signed ones. Certified is a separate axis: a Certified tool reads **Safe to connect · Certified**, and the mark never sits beside any other answer.
+The answer is signed, together with the trust score, the trust tier and the findings. See [verify a result offline](./verify-attestations.md). The adoption score is shown beside them and is not signed. Certified is a separate axis: a Certified tool reads **Safe to connect · Certified**, and the mark never sits beside any other answer.
 
 ## Two separate scores
 
