@@ -69,6 +69,12 @@
       ]
     },
     {
+      "path": "/skills-security",
+      "sources": [
+        "web/src/rebrand/pages/SkillsSecurity.tsx"
+      ]
+    },
+    {
       "path": "/teams",
       "sources": [
         "web/src/rebrand/pages/Teams.tsx"
