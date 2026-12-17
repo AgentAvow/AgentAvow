@@ -33,12 +33,14 @@ start of each session, and surfaces the verdict. No need to remember.
 **Install:**
 ```bash
 mkdir -p ~/.claude/hooks
-cp agentavow_precheck.py agentavow_pretool_gate.py agentavow_pre_install.py ~/.claude/hooks/
+cp agentavow_precheck.py agentavow_pretool_gate.py agentavow_pre_install.py agentavow_shell_guard.py ~/.claude/hooks/
 chmod +x ~/.claude/hooks/agentavow_precheck.py ~/.claude/hooks/agentavow_pretool_gate.py ~/.claude/hooks/agentavow_pre_install.py
 ```
 Then merge the contents of `settings.hooks.json` into `~/.claude/settings.json`
 (under the `hooks` key — keep any hooks you already have). Its `PreToolUse` block is
 the per-call gate (below); leave it out for session-start verdicts only.
+`agentavow_shell_guard.py` is not a hook of its own: `agentavow_pre_install.py` reads
+it from the same folder (without it, every shell step is asked about).
 
 **Test it:**
 1. Direct run (no Claude needed) — after you've added at least one HTTP MCP server:

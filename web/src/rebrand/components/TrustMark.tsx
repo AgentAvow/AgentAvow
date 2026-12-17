@@ -35,6 +35,11 @@ export function adoptionPct(count?: number | null): number {
 export function adoptionTierWord(pct: number): string {
   return pct >= 88 ? 'Load-bearing' : pct >= 65 ? 'Widely relied' : pct >= 40 ? 'Established' : pct >= 15 ? 'Rising' : 'New'
 }
+/** The note every surface shows when too few usage signals back the adoption score
+ * (the API's insufficient_data): src/adoption_display.py THIN_DATA_NOTE / THIN_DATA_SHORT,
+ * kept equal by tests/test_adoption_display.py. */
+export const ADOPTION_THIN_NOTE = 'not enough usage data yet'
+export const ADOPTION_THIN_SHORT = 'not enough data yet'
 // eslint-disable-next-line react-refresh/only-export-components -- pure helper co-located with the component it serves; HMR falls back to a full reload here
 export function compactNum(n: number): string {
   return n >= 1e9 ? (n / 1e9).toFixed(1).replace(/\.0$/, '') + 'B'
@@ -98,13 +103,19 @@ function PairText({ scale, num, unit, word, lead = true }: {
 /** Adoption — the badge card's VU dial (the heavier arc) that fills to level, with the
  * compact count + unit and the level word to its RIGHT (option C). Prefer the
  * backend's 0–100 adoption score (`scorePct`) for the fill + level so the dial agrees
- * with the adoption detail panel; fall back to a count-derived estimate. */
-export function AdoptionNeedle({ count, unit, scorePct, tier, scale = 1 }: { count?: number | null; unit?: string; scorePct?: number | null; tier?: string | null; scale?: number }) {
+ * with the adoption detail panel; fall back to a count-derived estimate.
+ * One rule on every surface (src/adoption_display.py): `thin` (too few usage signals,
+ * the API's insufficient_data) shows "not enough data yet" in place of the level word,
+ * and `hideLevel` (a Do not connect answer) shows no level word. */
+export function AdoptionNeedle({ count, unit, scorePct, tier, thin = false, hideLevel = false, scale = 1 }: { count?: number | null; unit?: string; scorePct?: number | null; tier?: string | null; thin?: boolean; hideLevel?: boolean; scale?: number }) {
   const gid = useId()
   const c = count || 0
   const pct = scorePct != null ? scorePct : adoptionPct(c)
   const has = pct > 0 || c > 0
   const tierWord = tier || adoptionTierWord(pct)
+  const levelWord = thin
+    ? <span className="text-text-muted font-semibold">{ADOPTION_THIN_SHORT}</span>
+    : hideLevel ? null : <span style={GRAD_TEXT}>{tierWord}</span>
   const cx = 100, cy = 88, r = 72, a0 = 180, a1 = 360
   const ang = a0 + (pct / 100) * 180
   const [nx, ny] = P(cx, cy, r - 22, ang)
@@ -134,7 +145,7 @@ export function AdoptionNeedle({ count, unit, scorePct, tier, scale = 1 }: { cou
       <PairText scale={scale} lead={false}
         num={has ? <span className="text-text">{compactNum(c)}</span> : <span className="text-text-muted/70">New</span>}
         unit={has && unit ? shortUnit(unit) || undefined : undefined}
-        word={has ? <span style={GRAD_TEXT}>{tierWord}</span> : <span className="text-text-muted font-semibold">no signal yet</span>} />
+        word={has ? levelWord : <span className="text-text-muted font-semibold">no signal yet</span>} />
     </div>
   )
 }

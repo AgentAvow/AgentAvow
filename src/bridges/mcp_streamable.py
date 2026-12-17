@@ -1241,19 +1241,29 @@ def _compact_int(n: int | None) -> str:
     return str(n)
 
 
-async def _adoption(surface: str, owner: str, repo: str) -> tuple[int, str, int] | None:
-    """Real adoption signal (downloads/wk, stars) for a target. Best-effort: a short
-    timeout and fail-open so a slow registry lookup never delays or breaks a scan."""
+async def _adoption(
+    surface: str, owner: str, repo: str,
+) -> tuple[int, str, int, bool] | None:
+    """Real adoption signal for a target: (count, unit, score 0-100, insufficient), the
+    last True when too few usage signals back the score (the API's insufficient_data).
+    Best-effort: a short timeout and fail-open so a slow registry lookup never delays or
+    breaks a scan."""
     try:
-        from src.api.public_scan_router import surface_adoption_summary
-        score, count, unit = await asyncio.wait_for(
+        from src.api.public_scan_router import adoption_insufficient, surface_adoption_summary
+        summary = await asyncio.wait_for(
             surface_adoption_summary(surface, owner, repo), timeout=6.0
         )
+        score, count, unit = summary
         if count:
-            return (int(count), unit or "", int(score or 0))
+            return (int(count), unit or "", int(score or 0), adoption_insufficient(summary))
     except Exception:
         pass
     return None
+
+
+def _adoption_thin(adoption: tuple | None) -> bool:
+    """True when the adoption tuple says too few usage signals back its score."""
+    return bool(adoption) and len(adoption) > 3 and bool(adoption[3])
 
 
 def _trust_band(score: float) -> str:
@@ -1385,7 +1395,7 @@ def _scan_block(
     verb: str,
     report_path: str,
     target: str,
-    adoption: tuple[int, str, int] | None = None,
+    adoption: tuple | None = None,
     install_hint: str = "",
     hosted: bool = False,
 ) -> str:
@@ -1489,9 +1499,14 @@ def _scan_block(
     # Trust and adoption always travel together (as on the site's dual mark). When
     # there's no established adoption signal (bare endpoint / brand-new package), say
     # "new" rather than dropping the pairing.
+    # Too few usage signals behind the adoption score: the same plain note as every
+    # other surface (src/adoption_display.py), never a level word.
+    from src.adoption_display import THIN_DATA_NOTE, THIN_DATA_SHORT
+    thin = _adoption_thin(adoption)
     if adoption:
-        count, unit, _ = adoption
-        adopt_clause = f" Adoption: {_compact_int(count)} {unit}."
+        count, unit = adoption[0], adoption[1]
+        adopt_clause = (f" Adoption: {_compact_int(count)} {unit}"
+                        + (f", {THIN_DATA_NOTE}." if thin else "."))
     elif hosted:
         # A hosted MCP endpoint has no registry downloads or stars to count. Say that,
         # not "new": a widely used server would otherwise read as unproven.
@@ -1521,8 +1536,9 @@ def _scan_block(
         f"  TRUST     {_trust_bar(score)}  {score:>3}/100  {glyph}",
     ]
     if adoption:
-        count, unit, ascore = adoption
-        card.append(f"  ADOPTION  {_trust_bar(ascore)}  {_compact_int(count)} {unit}".rstrip())
+        count, unit, ascore = adoption[0], adoption[1], adoption[2]
+        card.append(f"  ADOPTION  {_trust_bar(ascore)}  {_compact_int(count)} {unit}".rstrip()
+                    + (f" · {THIN_DATA_SHORT}" if thin else ""))
     elif hosted:
         card.append(f"  ADOPTION  {_trust_bar(0)}  n/a (hosted endpoint)")
     else:
@@ -2333,7 +2349,7 @@ def _scan_struct(
     target_type: str,
     report_path: str,
     api_path: str,
-    adoption: tuple[int, str, int] | None,
+    adoption: tuple | None,
 ) -> dict:
     """Stable machine-readable contract returned as structuredContent alongside the
     human text. Keep these keys STABLE — tools/CI consume this; the prose block is free
@@ -2434,8 +2450,11 @@ def _scan_struct(
             if crit + high == 0 and not alarm and not dep
             and _decision_of(data).decision != "do_not_connect" else None
         ),
+        # insufficient_data appears (True) only when too few usage signals back the
+        # score; the card then shows "not enough data yet" and no level word.
         "adoption": (
-            {"count": adoption[0], "unit": adoption[1], "score_0_100": adoption[2]}
+            {"count": adoption[0], "unit": adoption[1], "score_0_100": adoption[2],
+             **({"insufficient_data": True} if _adoption_thin(adoption) else {})}
             if adoption else None
         ),
         "signed": bool(data.get("jws")),

@@ -2340,6 +2340,126 @@ async def _refresh_package(surface: str, name: str, version: str | None,
         pass  # best-effort; the next stored read serves whatever exists
 
 
+# --- packages checked at install time join the catalog (owner decision 2026-12-16) ---
+# A package the plugin's INSTALL hook checks gets a catalog row (Browse, the sitemap,
+# IndexNow), as a fresh scan would give it. The session-start check, which reads a
+# project's whole dependency list, does not. The row holds the latest release
+# (unpinned), whatever version the hook asked about. It is written in the background,
+# so the hook's answer and its response time do not change. The User-Agent can be
+# spoofed, so this path spends what a fresh scan spends and adds its own limits:
+#   * the same per-IP and global fresh-scan budget (enforce_fresh_scan_limit);
+#   * at most _INSTALL_CATALOG_DAILY_CAP rows added this way per UTC day (Redis);
+#   * one attempt per package an hour (Redis), so a repeated install costs one lookup;
+#   * the refresh queue's pending cap and concurrency (_REFRESH_MAX_PENDING, _refresh_sem).
+# A package that is already in the catalog, is not on the registry or fails to scan
+# gets no new row. Without Redis nothing is added (the daily cap could not be kept).
+_INSTALL_CATALOG_DAILY_CAP = 200
+_INSTALL_CATALOG_DAY_PREFIX = "catalog_install_rows:"
+_INSTALL_CATALOG_SEEN_PREFIX = "catalog_install_seen:"
+_INSTALL_CATALOG_SEEN_TTL = 3600
+_INSTALL_CATALOG_POLL_S = 5
+_INSTALL_CATALOG_WAIT_S = 120
+
+
+def _schedule_install_catalog_capture(surface: str, name: str, request: object) -> None:
+    global _refresh_pending
+    if _refresh_pending >= _REFRESH_MAX_PENDING:
+        return
+    try:
+        asyncio.get_running_loop().create_task(
+            _install_catalog_capture_counted(surface, name, request))
+        _refresh_pending += 1
+    except RuntimeError:
+        pass
+
+
+async def _install_catalog_capture_counted(surface: str, name: str, request: object) -> None:
+    global _refresh_pending
+    try:
+        await _install_catalog_capture(surface, name, request)
+    finally:
+        _refresh_pending = max(0, _refresh_pending - 1)
+
+
+async def _package_row_exists(surface: str, name: str) -> bool:
+    """True when the catalog already has a row for this package (any version)."""
+    from src.database import async_session
+    from src.models import CommunityScan
+
+    repo = canonical_package_name(surface, name)
+    async with async_session() as s:
+        row = (await s.execute(
+            select(CommunityScan.id).where(
+                CommunityScan.surface == surface, CommunityScan.repo == repo,
+            ).limit(1)
+        )).first()
+    return row is not None
+
+
+async def _take_install_catalog_slot() -> bool:
+    """Spend one of today's install-hook catalog rows. False when today's are spent, or
+    when Redis cannot say (fail closed)."""
+    try:
+        from src.redis_client import get_redis
+        r = get_redis()
+        key = f"{_INSTALL_CATALOG_DAY_PREFIX}{datetime.now(timezone.utc).date().isoformat()}"
+        n = await r.incr(key)
+        if n == 1:
+            await r.expire(key, 2 * 24 * 3600)
+        return int(n) <= _INSTALL_CATALOG_DAILY_CAP
+    except Exception:
+        return False
+
+
+async def _install_catalog_capture(surface: str, name: str, request: object) -> None:
+    """Add the unpinned package to the catalog when it is not there yet (see above)."""
+    try:
+        from src.redis_client import get_redis
+
+        canon = canonical_package_name(surface, name)
+        repo = _package_cache_repo(surface, canon, None)
+        try:
+            seen = f"{_INSTALL_CATALOG_SEEN_PREFIX}{surface}/{repo}"
+            if not await get_redis().set(seen, "1", nx=True,
+                                         ex=_INSTALL_CATALOG_SEEN_TTL):
+                return  # tried within the hour
+        except Exception:
+            return
+        if await _package_row_exists(surface, canon):
+            return
+        if await _get_refresh_error(surface, repo):
+            return  # the latest release failed to scan for a reason a retry won't fix
+        from src.api.rate_limit import enforce_fresh_scan_limit
+        try:
+            await enforce_fresh_scan_limit(request)
+        except HTTPException:
+            return  # the fresh-scan budget is spent: a fresh scan would be refused too
+        if not await _take_install_catalog_slot():
+            return
+        data = await _get_cached(surface, repo)
+        if data is None:
+            # The same refresh a stored read queues (one per coordinate across workers).
+            # When another worker holds it, wait for its result.
+            await _refresh_package(surface, name, None, surface, repo)
+            waited = 0
+            while True:
+                data = await _get_cached(surface, repo)
+                if data is not None or waited >= _INSTALL_CATALOG_WAIT_S:
+                    break
+                if await _get_refresh_error(surface, repo):
+                    return  # not on the registry, or not scannable
+                await asyncio.sleep(_INSTALL_CATALOG_POLL_S)
+                waited += _INSTALL_CATALOG_POLL_S
+            if data is None:
+                return
+        from src.database import async_session
+        async with async_session() as s:
+            await _capture_community_scan(surface, name, data, s, surface=surface)
+    except Exception:
+        logger.debug("install-hook catalog capture failed for %s:%s", surface, name,
+                     exc_info=True)
+
+
 # --- slow fresh scans answer "checking" instead of a 503 ----------------------------
 # A first scan can run past any caller's budget (npm claude-mem and hyperframes took
 # ~100 s and hit the old 90 s cap as a 503). Every scan route (package, repo, skill, MCP
@@ -2753,6 +2873,10 @@ async def scan_package_endpoint(
         # Serve what we have, instantly: the fresh (1h) copy, else the stale (7d) copy
         # while a background refresh runs, else queue a scan and say so. Never a fresh
         # scan inline, never the fresh-scan budget.
+        if _tool_checks.is_install_hook(request):
+            # The install hook (not the session-start dependency read) also adds the
+            # package to the catalog, in the background; this answer is unchanged.
+            _schedule_install_catalog_capture(surface, name, request)
         cached = await _get_cached(cache_owner, cache_repo)
         if cached:
             return await _signed_response(cached, cached=True)
@@ -2981,7 +3105,8 @@ async def _mcp_badge_svg(endpoint: str, style: str, theme: str) -> Response:
     data = await _mcp_badge_data(url, key)
     score = data.get("trust_score") if data else None
     decision, certified = await _badge_view(data, score)
-    a_pct, count, unit = await surface_adoption_summary("mcp", "mcp", url)
+    summary = await surface_adoption_summary("mcp", "mcp", url)
+    a_pct, count, unit = summary
     host = url.split("://", 1)[-1]
     svg = render_avow_badge(
         style=style, decision=decision if score is not None else None,
@@ -2990,6 +3115,7 @@ async def _mcp_badge_svg(endpoint: str, style: str, theme: str) -> Response:
         brand=settings.badge_brand, theme=theme, coordinate=f"mcp:{host}",
         adoption=count, adoption_unit=unit, adoption_pct=a_pct,
         not_checked=len(_coverage_gap_notes(data or {})),
+        adoption_insufficient=adoption_insufficient(summary),
     )
     return Response(content=svg, media_type="image/svg+xml", headers={
         "Cache-Control": "public, max-age=3600, s-maxage=86400",
@@ -4686,21 +4812,25 @@ async def _card_adoption(
     """(surface, adoption_score_100, headline_count, unit) for every badge and card
     style, so the compact badge, ``badge?style=card`` and ``card.svg`` can never
     disagree. The level comes from the full multi-axis score the report shows when it
-    has data; the headline count and unit come from the surface summary."""
+    has data; the headline count and unit come from the surface summary. Its
+    ``insufficient`` flag (:func:`adoption_insufficient`) is True when too few usage
+    signals back the score, so no card shows a level word for it."""
     a_surface = owner.lower() if owner.lower() in _PKG_BADGE_SURFACES else "github"
     try:
-        a_pct, count, unit = await surface_adoption_summary(a_surface, owner, repo)
+        summary = await surface_adoption_summary(a_surface, owner, repo)
+        a_pct, count, unit = summary
+        thin = adoption_insufficient(summary)
     except Exception:
-        a_pct, count, unit = None, None, None
+        a_pct, count, unit, thin = None, None, None, False
     if db is not None and a_surface == "github":
         try:
             full = await scan_adoption(owner=owner, repo=repo, db=db)
             fs = full.get("adoption_score_100") if full else None
             if fs is not None and not full.get("insufficient_data"):
-                a_pct = fs
+                a_pct, thin = fs, False
         except Exception:
             pass
-    return a_surface, a_pct, count, unit
+    return AdoptionSummary(a_surface, a_pct, count, unit, insufficient=thin)
 
 
 async def _avow_badge_response(
@@ -4712,13 +4842,15 @@ async def _avow_badge_response(
     """The opt-in Avow badge family (``src.api.badge_avow``) — same inputs and the same
     open-CORS, regenerate-per-view headers as the classic badge."""
     from src.api.badge_avow import render_avow_badge
-    a_surface, a_pct, adoption, a_unit = await _card_adoption(owner, repo, db)
+    card = await _card_adoption(owner, repo, db)
+    a_surface, a_pct, adoption, a_unit = card
     coordinate = f"{owner}/{repo}" if a_surface == "github" else f"{owner}:{repo}"
     svg = render_avow_badge(
         style=style, decision=decision, score=int(score) if score is not None else None,
         certified=certified, brand=settings.badge_brand, theme=theme,
         coordinate=coordinate, adoption=adoption, adoption_unit=a_unit,
         adoption_pct=a_pct, not_checked=not_checked,
+        adoption_insufficient=adoption_insufficient(card),
     )
     return Response(
         content=svg,
@@ -5019,7 +5151,9 @@ async def scan_adoption(
     # server with cached Smithery/PulseMCP data.)
 
     result = compute_adoption(axes, first_party_volume_factor=fp_volume)
-    return result.to_public_dict()
+    out = result.to_public_dict()
+    out["note"] = adoption_note(out.get("insufficient_data"))
+    return out
 
 
 async def _surface_adoption_axes(surface: str, owner: str, repo: str):
@@ -5208,25 +5342,54 @@ async def _surface_adoption_axes(surface: str, owner: str, repo: str):
     return axes, headline
 
 
+class AdoptionSummary(tuple):
+    """``(adoption_score_100, headline_count, unit)``, unpacked as a plain 3-tuple by
+    every caller, with ``insufficient`` riding along: True when too few usage signals
+    back the score (the API's ``insufficient_data``). Read it with
+    :func:`adoption_insufficient`, which also takes a plain tuple (False)."""
+
+    insufficient: bool = False
+
+    def __new__(cls, *items: object, insufficient: bool = False) -> AdoptionSummary:
+        obj = super().__new__(cls, items)
+        obj.insufficient = bool(insufficient)
+        return obj
+
+
+def adoption_insufficient(summary: object) -> bool:
+    """The ``insufficient`` flag of a :class:`AdoptionSummary`; False for anything else."""
+    return bool(getattr(summary, "insufficient", False))
+
+
+def adoption_note(insufficient: object) -> str | None:
+    """The public API's plain ``note`` on an adoption answer: one sentence when there
+    isn't enough usage data yet (``src/adoption_display.py``), else None."""
+    from src.adoption_display import THIN_DATA_SENTENCE
+    return THIN_DATA_SENTENCE if insufficient else None
+
+
 async def surface_adoption_summary(
     surface: str, owner: str, repo: str,
 ) -> tuple[int | None, int | None, str | None]:
-    """(adoption_score_100, headline_count, unit) for community_scans persistence.
-    Fail-open → (None, None, None) so a fetch hiccup never blocks a catalog re-scan."""
+    """(adoption_score_100, headline_count, unit) for community_scans persistence, as an
+    :class:`AdoptionSummary` (its ``insufficient`` flag says when too few usage signals
+    back the score). Fail-open → (None, None, None) so a fetch hiccup never blocks a
+    catalog re-scan."""
     try:
         from src.scanner.adoption import compute_adoption
 
         axes, headline = await _surface_adoption_axes(surface, owner, repo)
         if not axes and not headline:
-            return None, None, None
-        score = compute_adoption(axes).to_public_dict().get("adoption_score_100")
-        return (
-            score,
+            return AdoptionSummary(None, None, None)
+        pub = compute_adoption(axes).to_public_dict()
+        return AdoptionSummary(
+            pub.get("adoption_score_100"),
             (headline or {}).get("count"),
             (headline or {}).get("unit"),
+            insufficient=bool(pub.get("insufficient_data")),
         )
     except Exception:
-        return None, None, None
+        return AdoptionSummary(None, None, None)
 
 
 @router.get("/adoption", dependencies=[Depends(rate_limit_reads)])
@@ -5248,6 +5411,7 @@ async def scan_adoption_surface(
     axes, headline = await _surface_adoption_axes(surface, owner, repo)
     out = compute_adoption(axes).to_public_dict()
     out["headline"] = headline
+    out["note"] = adoption_note(out.get("insufficient_data"))
     return out
 
 
