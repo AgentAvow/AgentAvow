@@ -84,8 +84,9 @@ def _ok(score: int, verdict: str, blocking: int, **extra) -> dict:
 def test_both_copies_are_identical():
     assert PLUGIN_COPY.read_text() == MANUAL_COPY.read_text()
     assert GATE_COPY.read_text() == GATE_MANUAL_COPY.read_text()
-    assert ((PLUGIN_DIR / "scripts" / "agentavow_pre_install.py").read_text()
-            == (ROOT / "integrations" / "claude-code" / "agentavow_pre_install.py").read_text())
+    for name in ("agentavow_pre_install.py", "agentavow_shell_guard.py"):
+        assert ((PLUGIN_DIR / "scripts" / name).read_text()
+                == (ROOT / "integrations" / "claude-code" / name).read_text()), name
 
 
 def test_versions_agree():

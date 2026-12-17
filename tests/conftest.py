@@ -1088,6 +1088,35 @@ def _no_live_kev_lookup(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_background_install_catalog_capture(request, monkeypatch):
+    """A stored package read from the install hook schedules a background task that adds
+    the package to the catalog (``public_scan_router._schedule_install_catalog_capture``,
+    #767). That task opens its own session and commits, so a row written after a test
+    ended landed in another test's database (one extra listed tool page in
+    tests/test_tool_sitemap_growth.py under -n auto). Off in tests;
+    tests/test_catalog_install_capture.py tests it on purpose and keeps it."""
+    if request.module.__name__.endswith("test_catalog_install_capture"):
+        return
+    from src.api import public_scan_router
+
+    monkeypatch.setattr(public_scan_router, "_schedule_install_catalog_capture",
+                        lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_tool_page_adoption(monkeypatch):
+    """A tool page reads the live adoption summary (``tool_pages_router.live_adoption``)
+    so it says what the API says. Off in tests (the stored values stay), so no page
+    render reaches GitHub or a registry; tests/test_adoption_display.py turns it on."""
+    from src.api import tool_pages_router
+
+    async def _none(_coord):
+        return None
+
+    monkeypatch.setattr(tool_pages_router, "live_adoption", _none)
+
+
+@pytest.fixture(autouse=True)
 def _plugin_hooks_use_the_test_home(monkeypatch, tmp_path_factory):
     """The plugin hooks find the account's home folder through ``pwd`` (not $HOME). In
     tests it follows the test's own home (a patched Path.home or $HOME), so no hook

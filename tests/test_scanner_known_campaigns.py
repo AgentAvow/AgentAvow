@@ -230,7 +230,9 @@ def test_long_line_of_mentions_stays_fast():
     line = "# " + " ".join(f"https://{HOST}/a{i}" for i in range(16000)) + "\n"
     t0 = time.perf_counter()
     findings, _, _ = _scan_content(line, "pkg/notes.py")
-    assert time.perf_counter() - t0 < 1.0
+    # A runaway (quadratic) regex takes minutes here; 5 s leaves headroom for a busy
+    # CI runner (it took 1.05 s once on 12-16) and still catches that.
+    assert time.perf_counter() - t0 < 5.0
     assert not [f for f in findings if f.name == NAME]
 
 
