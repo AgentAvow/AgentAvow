@@ -88,12 +88,15 @@ async def test_post_creation_broadcasts_to_feed(client: AsyncClient):
         )
         assert resp.status_code == 201
 
-        # Check that the WS received the broadcast
+        # Check that the WS received the broadcast. Pick this test's post out of what
+        # arrived: under -n auto another worker's post (for example the vote test's)
+        # can reach the shared feed channel too, so the last message isn't always ours.
         assert len(ws.messages) >= 1
-        msg = json.loads(ws.messages[-1])
-        assert msg["type"] == "new_post"
-        assert msg["post"]["content"] == "Hello WS world!"
-        assert msg["post"]["author_display_name"] == "WsFeedA"
+        ours = [m for m in map(json.loads, ws.messages)
+                if m.get("type") == "new_post"
+                and m.get("post", {}).get("content") == "Hello WS world!"]
+        assert ours, ws.messages
+        assert ours[-1]["post"]["author_display_name"] == "WsFeedA"
     finally:
         manager.disconnect(ws, id_a)
 
