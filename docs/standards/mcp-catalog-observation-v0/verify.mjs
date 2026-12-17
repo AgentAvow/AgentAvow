@@ -36,6 +36,14 @@ function toolKey(name) {
 }
 const digestMap = (tools) => Object.fromEntries(tools.map(t => [toolKey(t.name), toolDigest(t)]));
 const sameMap = (a, b) => jcs(a) === jcs(b);
+// The manifest digest, derived rather than read: the sorted `key=digest` lines joined
+// with LF (no trailing LF), SHA-256. This is AgentAvow's fold, byte for byte what
+// src/scanner/scan.py _compute_manifest_digest signs. It adds no prefix of its own; the
+// domain label sits inside every per-tool digest (agentavow.mcp-tool-definition.v1), so
+// it is a different construction from TRACE's labelled fold and its values are not
+// interchangeable with TRACE's.
+const manifestFold = (map) =>
+  'sha256:' + sha256(Object.keys(map).sort().map(k => `${k}=${map[k]}`).join('\n'));
 
 // A tools/list response body: JSON, or Streamable-HTTP SSE whose data lines hold it.
 function parseBody(bytes) {
@@ -72,10 +80,14 @@ function axes(c) {
     && edVerify(null, Buffer.from(`${h}.${p}`, 'ascii'), key, b64u(s));
   const observer_enrolled = policy.enrolledObservers.includes(header.kid);
 
-  // The catalog the consumer holds is the one the signed digests describe, and the
-  // observation binds to the same manifest digest.
-  const catalog_binds = sameMap(digestMap(catalog), scan.toolDigests ?? {})
-    && (!obs || obs.toolManifestDigest === scan.toolManifestDigest);
+  // The catalog the consumer holds is the one the signed digests describe, the signed
+  // manifest digest is the fold of those digests (recomputed here, not trusted), and
+  // the observation binds to that same manifest digest.
+  const toolDigests = scan.toolDigests ?? {};
+  const fold = manifestFold(toolDigests);
+  const catalog_binds = sameMap(digestMap(catalog), toolDigests)
+    && scan.toolManifestDigest === fold
+    && (!obs || obs.toolManifestDigest === fold);
 
   let exchange_binds = 'not_evaluated', endpoint_binds = 'not_evaluated', key_trusted = 'not_evaluated';
   if (obs) {
@@ -90,11 +102,16 @@ function axes(c) {
       endpoint_binds = key_trusted = 'unavailable';
     } else {
       // The endpoint the consumer configured, reached with no redirect, on a connection
-      // whose certificate validated and matched that host, the same on every page.
+      // whose certificate validated and matched that host. "The same on every page" is
+      // checked, not taken from sameConnectionFacts alone: each page's recorded leaf and
+      // SPKI hashes must equal the top-level transport facts the verdict uses (key_trusted
+      // reads t.spkiSha256), so a page that contradicts them fails this axis.
       const e = policy.expectedEndpoint;
+      const pagesAgree = pages.length > 0 && pages.every(pg =>
+        pg.spkiSha256 === t.spkiSha256 && pg.leafCertificateSha256 === t.leafCertificateSha256);
       endpoint_binds = obs.request.scheme === e.scheme && obs.request.host === e.host
         && obs.request.port === e.port && obs.request.path === e.path
-        && obs.redirectsFollowed === false && obs.sameConnectionFacts === true
+        && obs.redirectsFollowed === false && obs.sameConnectionFacts === true && pagesAgree
         && t.referenceIdentity === e.host && t.certificatePathValidated === true
         && t.identityMatched === true;
       // The key is one the consumer trusts, or reached by a rotation its policy allows.
@@ -105,7 +122,7 @@ function axes(c) {
   const at = instant(policy.evaluationTime);
   const fresh = at >= instant(payload.issuedAt) && at < instant(payload.expiresAt);
   const all = { signature_valid, observer_enrolled, catalog_binds, exchange_binds, endpoint_binds, key_trusted, fresh };
-  return { ...all, rely: Object.values(all).every(v => v === true) };
+  return { ...all, rely: Object.values(all).every(v => v === true), fold, jws };
 }
 
 let failures = 0;
@@ -128,9 +145,21 @@ check('the valid control relies', byName['endpoint-expected'].rely, 'true');
 check('an authorized rotation relies where the same key without it does not',
   byName['key-rotation-authorized'].rely && !byName['key-unexpected'].rely, 'true');
 const ONE_AXIS = ['endpoint-other-name', 'key-unexpected', 'exchange-copied', 'catalog-altered',
-  'observer-unenrolled', 'past-expiry', 'tampered-payload'];
+  'observer-unenrolled', 'past-expiry', 'tampered-payload', 'manifest-fold-wrong',
+  'page-spki-contradicts'];
 check('every negative fails exactly one axis',
   ONE_AXIS.every(n => Object.entries(byName[n]).filter(([k, v]) => k !== 'rely' && v === false).length === 1), 'true');
+const refFold = byName['endpoint-expected'].fold;
+console.log(`  the reference toolDigests fold to ${refFold}`);
+check('the declared manifest digest is the recomputed fold',
+  refFold === JSON.parse(b64u(set.reference.jws.split('.')[1]).toString('utf8')).scan.toolManifestDigest, 'true');
+check('a wrong fold is refused where its recomputed twin relies',
+  byName['manifest-fold-recomputed'].rely && !byName['manifest-fold-wrong'].rely, 'true');
+check('a page whose SPKI contradicts the transport facts is refused where its consistent twin relies',
+  byName['page-facts-consistent'].rely && !byName['page-spki-contradicts'].rely, 'true');
+check('both twins, re-signed with the test key, reproduce the reference JWS',
+  byName['manifest-fold-recomputed'].jws === set.reference.jws
+    && byName['page-facts-consistent'].jws === set.reference.jws, 'true');
 check('missing transport facts read unavailable, never false',
   byName['transport-unavailable'].endpoint_binds === 'unavailable'
     && byName['transport-unavailable'].key_trusted === 'unavailable', 'true');

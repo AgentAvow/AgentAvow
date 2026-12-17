@@ -25,21 +25,28 @@ Rules:
   does. This module never decides an answer of its own.
 
 ``/sitemap-tools.xml`` lists the first N indexable pages (the MCP servers people search
-for first, then by adoption), N being the larger of ``settings.tool_pages_sitemap_size``
+for first, then by tier and adoption), N being the larger of ``settings.tool_pages_sitemap_size``
 and the size the weekly Search Console run stepped up to (``src/tool_sitemap_growth.py``).
 Past ``settings.tool_pages_sitemap_file_cap`` URLs it becomes a sitemap index over
 ``/sitemap-tools-<n>.xml``; ``/sitemap.xml`` is served from here too, listing every
-file. A Do not connect page is listed only after a person confirmed its finding
-(``dnc_reviews``, owner rule 2026-11-11); it can still be indexed when found through a
-link. Browse links to the first ``settings.tool_pages_browse_links`` of them through
+file. A Do not connect page is listed, and indexable, only after a person confirmed its
+answer (``dnc_reviews``, owner rule 2026-11-11); until then it carries noindex. Browse
+links to the first ``settings.tool_pages_browse_links`` of them through
 ``GET /api/v1/public/scan-catalog/tool-pages``. A URL's ``<lastmod>`` is when its
 answer, reason or score last changed (``community_scans.answer_changed_at``: a scan,
 a sandbox refresh or a re-decide script that changes it), capped at now; a re-scan with
 the same answer doesn't move it. NULL (not re-scanned since t51) reads the scan date.
 
-Every page ends with up to ``SIMILAR_LINKS`` "Similar tools": listed pages only, the
-same surface group (and MCP servers with MCP servers) first, nearest in rank, picked
-from the cached build (``SimilarIndex``) so the links are stable and cost no query.
+Which pages the sitemap lists first is ``src/tool_sitemap_selection.py``: MCP servers
+and other agent tools, then the other packages, repos and images, then a capped share
+of crates (selection version 2).
+
+Every page ends with up to ``SIMILAR_LINKS`` "Similar tools": listed pages only, MCP
+servers with MCP servers on any surface, else the same surface group first, nearest in
+rank, picked from the cached build (``SimilarIndex``) so the links are stable and cost
+no query. Then a line linking the tool directory
+(``/api/v1/public/scan-catalog/tool-pages/<surface>``), which links every checked tool
+with a Safe or Review answer, so a page outside the sitemap is still reachable.
 """
 from __future__ import annotations
 
@@ -209,7 +216,10 @@ class ToolPage:
     adoption_count: int | None = None
     adoption_unit: str | None = None
     adoption_score: int | None = None    # the stored 0-100 adoption score
-    language: str | None = None          # the row's primary language, when recorded
+    # Too few usage signals behind that score (the API's insufficient_data): the page
+    # says "not enough usage data yet" beside it (src/adoption_display.py).
+    adoption_insufficient: bool = False
+    language: str | None = None         # the row's primary language, when recorded
     snapshot: dict | None = None
     scan_error: str | None = None
     # The other answer for the same repo: the skill on a repo page, the repo on a
@@ -583,6 +593,15 @@ async def load_page(db: AsyncSession, coord: Coord) -> ToolPage | None:
             page.sibling = await _page_from_row(sib, other, with_snapshot=False)
         await _apply_skill_collection(page, other)
     page.gate_failures = gate(page)
+    if not page.gate_failures and page.answer is not None \
+            and page.answer.decision == "do_not_connect":
+        # A Do not connect page is indexable only once a person confirmed that answer
+        # (as the sitemap lists it): a page found through a link, say the directory, whose
+        # cached view turned Do not connect since, carries noindex until reviewed.
+        key = coord.page_key
+        confirmed = await _confirmed_dnc(db, [key])
+        if key not in confirmed or (confirmed[key] or "") != (page.answer.reason or ""):
+            page.gate_failures.append("do-not-connect-unconfirmed")
     return page
 
 
@@ -722,28 +741,33 @@ def similar_group(surface: str) -> str:
 
 
 class SimilarIndex:
-    """Built once per index build: the listed pages' positions (their rank: priority
-    pages, then adoption) per surface group and per (group, kind), so a page's picks are
-    a few bisects and steps, never a query or a scan of the whole list."""
+    """Built once per index build: the listed pages' positions (their rank in the
+    sitemap order) per surface group, per (group, kind) and, for MCP servers, across
+    groups, so a page's picks are a few bisects and steps, never a query or a scan of
+    the whole list."""
 
     def __init__(self, pages: list[IndexedPage]) -> None:
         self.pages = pages
         self.rank: dict[str, int] = {}
         self.by_group: dict[str, list[int]] = {}
         self.by_kind: dict[tuple[str, str], list[int]] = {}
+        self.mcp: list[int] = []
         for i, p in enumerate(pages):
             self.rank.setdefault(p.path.lower(), i)
             g = similar_group(p.surface)
             self.by_group.setdefault(g, []).append(i)
             self.by_kind.setdefault((g, p.kind), []).append(i)
+            if p.kind == "mcp":
+                self.mcp.append(i)
         self.everyone = list(range(len(pages)))
 
     def pick(self, path: str, surface: str, kind: str = "", *,
              exclude: tuple[str, ...] = (), n: int = SIMILAR_LINKS) -> list[IndexedPage]:
-        """Up to ``n`` listed pages like this one, nearest in rank: the same group and
-        kind first, then the same group, then any listed page. Never ``path`` itself or
-        a path in ``exclude``. A page not in the list gets a rank seeded by its path, so
-        its picks are stable too."""
+        """Up to ``n`` listed pages like this one, nearest in rank. An MCP server gets
+        MCP servers on any surface first (a repo, a package or an endpoint); any other
+        page the same group and kind first. Then the same group, then any listed page.
+        Never ``path`` itself or a path in ``exclude``. A page not in the list gets a
+        rank seeded by its path, so its picks are stable too."""
         if not self.pages or n <= 0:
             return []
         import zlib
@@ -756,8 +780,8 @@ class SimilarIndex:
         g = similar_group(surface)
         out: list[int] = []
         taken: set[int] = set()
-        for pool in (self.by_kind.get((g, kind)) or [], self.by_group.get(g) or [],
-                     self.everyone):
+        first = self.mcp if kind == "mcp" else (self.by_kind.get((g, kind)) or [])
+        for pool in (first, self.by_group.get(g) or [], self.everyone):
             for i in _nearest(pool, rank):
                 if len(out) >= n:
                     break
@@ -788,21 +812,8 @@ def _nearest(pool: list[int], rank: int):
 
 async def _confirmed_dnc(db: AsyncSession, keys: list[str]) -> dict[str, str | None]:
     """{page_key: reason a person confirmed} for Do not connect reviews still standing."""
-    if not keys:
-        return {}
-    from src.models import DncReview
-    try:
-        rows = (await db.execute(
-            select(DncReview.page_key, DncReview.reason_at_review).where(
-                DncReview.page_key.in_(keys),
-                DncReview.verdict == "confirmed",
-                DncReview.decision_at_review == "do_not_connect",
-            )
-        )).all()
-    except Exception:  # noqa: BLE001
-        logger.warning("dnc review lookup failed", exc_info=True)
-        return {}
-    return {k: r for k, r in rows}
+    from src.tool_sitemap_selection import _confirmed_dnc as confirmed
+    return await confirmed(db, keys)
 
 
 def _coord_of(row: Any) -> Coord:
@@ -934,142 +945,36 @@ def index_stats() -> dict:
     return {"index_built_at": b.built_at, "index_build_seconds": round(b.seconds, 2)}
 
 
-# Rows read in one go when walking the ranking; only these carry page_snapshot.
-_INDEX_CHUNK = 250
-# The ranking reads at most this many rows per listed page (rejects included).
-_INDEX_READ_FACTOR = 4
-
-
-def _light_columns() -> tuple:
-    """The ranking's columns: enough to order, dedupe and pick rows, never the
-    snapshot (``test_index_ranking_reads_light_columns``)."""
-    from src.models import CommunityScan
-    return (CommunityScan.id, CommunityScan.surface, CommunityScan.owner, CommunityScan.repo,
-            CommunityScan.decision)
-
-
-async def _full_rows(db: AsyncSession, ids: list[Any]) -> dict[Any, Any]:
-    from src.models import CommunityScan
-    if not ids:
-        return {}
-    rows = (await db.execute(select(CommunityScan).options(undefer(CommunityScan.page_snapshot))
-                             .where(CommunityScan.id.in_(ids)))).scalars().all()
-    return {r.id: r for r in rows}
-
-
-async def _repo_rows_for(db: AsyncSession, coords: list[Coord]) -> set[tuple[str, str]]:
-    """(owner, repo), lowercased, of the GitHub rows behind these skill coords."""
-    from src.models import CommunityScan
-    if not coords:
-        return set()
-    owners = {c.owner.lower() for c in coords}
-    repos = {c.repo.lower() for c in coords}
-    rows = (await db.execute(select(CommunityScan.owner, CommunityScan.repo).where(
-        CommunityScan.surface == "github",
-        func.lower(CommunityScan.owner).in_(owners),
-        func.lower(CommunityScan.repo).in_(repos),
-    ))).all()
-    return {(o.lower(), r.lower()) for o, r in rows}
-
-
 class IndexReadError(Exception):
     """The ranking query failed (a DB blip): no list could be built."""
 
 
 async def _indexed_pages(db: AsyncSession, limit: int | None = None, *,
                          raise_on_read_error: bool = False) -> list[IndexedPage]:
-    """The pages the sitemap lists: indexable (``gate``), priority pages first, then by
-    adoption; one per tool (a repo's skill row yields to its repo row); a Do not connect
-    page only once a person confirmed its finding. ``index_build`` caches it per process
-    for 10 minutes.
+    """The pages the sitemap lists: indexable (``gate``), priority pages first, then
+    MCP servers and other agent tools, then the other packages, repos and images, then
+    a capped share of crates (``src/tool_sitemap_selection.py``, selection version 2);
+    one per tool (a repo's skill row yields to its repo row); a Do not connect page only
+    once a person confirmed its finding. ``index_build`` caches it per process for 10
+    minutes.
 
     Cost stays bounded as the size grows (at most ``settings.tool_pages_sitemap_max``):
-    the ranking reads light columns only, for at most ``size * 4`` rows; full rows (with
-    ``page_snapshot``) are read in chunks of ``_INDEX_CHUNK`` only until ``size`` pages
-    pass the gate. Each candidate still costs a few Redis reads (its cached scan), which
-    is why the size has a ceiling until build times are measured."""
-    from src.models import CommunityScan
+    each surface's ranking query reads light columns only, for at most ``size * 4``
+    rows, and a tier is read only when the tiers above didn't fill the list; full rows
+    (with ``page_snapshot``) are read in chunks only until ``size`` pages pass the gate.
+    Each candidate still costs a few Redis reads (its cached scan), which is why the
+    size has a ceiling until build times are measured."""
+    from src import tool_sitemap_selection as selection
 
-    size = max(0, int(limit or 0))
     try:
-        ranked = (await db.execute(
-            select(*_light_columns()).where(
-                CommunityScan.trust_score.is_not(None),
-                CommunityScan.last_scanned_at >= min_scanned_at(),
-                CommunityScan.surface.in_(("github", "openclaw", "mcp", *_PKG_SURFACES)),
-            ).order_by(CommunityScan.adoption_count.desc().nulls_last(),
-                       CommunityScan.last_scanned_at.desc())
-            .limit(max(size * _INDEX_READ_FACTOR, 100))
-        )).all()
-    except Exception:  # noqa: BLE001
-        logger.warning("tool page index read failed", exc_info=True)
+        picked = await selection.select_pages(db, limit)
+    except selection.SelectionReadError:
         if raise_on_read_error:
             raise IndexReadError from None
         return []
-    priority = {p.lower(): i for i, p in enumerate(PRIORITY_PAGES)}
-    seeds: list[Any] = []
-    for p in PRIORITY_PAGES:
-        coord = _coord_for_path(p)
-        if coord is not None:
-            r = await _community_row(db, coord)
-            if r is not None and r.trust_score is not None:
-                seeds.append(r)
-    seeds.sort(key=lambda r: priority.get(_coord_of(r).path.lower(), 99))
-    rows = seeds + list(ranked)
-
-    # A skill row whose repo also has a row: the repo page leads.
-    repo_names = {(r.owner.lower(), r.repo.lower()) for r in rows if r.surface == "github"}
-    candidates: list[tuple[Any, Coord]] = []
-    seen: set[str] = set()
-    for r in rows:
-        coord = _coord_of(r)
-        if coord.surface == "openclaw" and (coord.owner.lower(), coord.repo.lower()) in repo_names:
-            continue
-        k = coord.page_key
-        if k in seen:
-            continue
-        seen.add(k)
-        candidates.append((r, coord))
-
-    out: list[IndexedPage] = []
-    for i in range(0, len(candidates), _INDEX_CHUNK):
-        if len(out) >= size:
-            break
-        chunk = candidates[i:i + _INDEX_CHUNK]
-        full = await _full_rows(db, [r.id for r, _ in chunk
-                                     if not isinstance(r, CommunityScan)])
-        skill_repos = await _repo_rows_for(db, [c for _, c in chunk if c.surface == "openclaw"])
-        dnc_keys = [c.page_key for r, c in chunk if (r.decision or "") == "do_not_connect"]
-        confirmed = await _confirmed_dnc(db, dnc_keys)
-        for r, coord in chunk:
-            if len(out) >= size:
-                break
-            row = r if isinstance(r, CommunityScan) else full.get(r.id)
-            if row is None:
-                continue  # deleted since the ranking read
-            if coord.surface == "openclaw" and (coord.owner.lower(),
-                                                coord.repo.lower()) in skill_repos:
-                continue  # its repo page leads (and this page carries noindex)
-            page = await _page_from_row(row, coord)
-            if coord.surface == "github":
-                # The sitemap lists the answer the page leads with (option A).
-                await _apply_skill_collection(
-                    page, Coord("openclaw", page.coord.owner, page.coord.repo))
-            if gate(page):
-                continue
-            if page.answer and page.answer.decision == "do_not_connect":
-                k = coord.page_key
-                if k not in confirmed or (confirmed[k] or "") != (page.answer.reason or ""):
-                    continue
-            scanned = _aware(page.scanned_at) or min_scanned_at()
-            is_mcp = coord.surface == "mcp" or bool((page.snapshot or {}).get("is_mcp_server"))
-            out.append(IndexedPage(page.coord.path, page.coord.short, page.coord.surface,
-                                   page.answer.decision if page.answer else "",
-                                   scanned,
-                                   lastmod=_lastmod(getattr(row, "answer_changed_at", None),
-                                                    scanned),
-                                   kind="mcp" if is_mcp else ""))
-    return out[:size]
+    return [IndexedPage(p.path, p.name, p.surface, p.decision, p.scanned_at,
+                        lastmod=p.lastmod, kind="mcp" if p.kind == "mcp" else "")
+            for p in picked]
 
 
 def reset_index_cache() -> None:
@@ -1217,21 +1122,33 @@ def _adoption(page: ToolPage) -> tuple[int, int] | None:
     return max(0, min(100, score)), count
 
 
+def _adoption_thin(page: ToolPage) -> str:
+    """", not enough usage data yet" when too few usage signals back the adoption score
+    (the same note on every surface, ``src/adoption_display.py``), else ""."""
+    from src.adoption_display import THIN_DATA_NOTE
+    return f", {THIN_DATA_NOTE}" if page.adoption_insufficient else ""
+
+
 def _adoption_short(page: ToolPage) -> str:
     a = _adoption(page)
-    return f"{a[0]}/100" if a else "not measured yet"
+    if a is None:
+        return "not measured yet"
+    return f"{a[0]}/100 ({_adoption_thin(page)[2:]})" if page.adoption_insufficient \
+        else f"{a[0]}/100"
 
 
 def _adoption_fact(page: ToolPage) -> str:
-    """"Adoption 72/100 (40.9k GitHub stars)", next to the trust score."""
+    """"Adoption 72/100 (40.9k GitHub stars)", next to the trust score; "Adoption
+    41/100 (29 GitHub stars), not enough usage data yet" on too few usage signals."""
     from src.api.badge_avow import _compact
     a = _adoption(page)
     if a is None:
         return "Adoption not measured yet"
     score, count = a
     unit = _unit_words(page)
-    return f"Adoption {score}/100 ({_compact(count)} {unit})".replace(" )", ")") \
+    fact = f"Adoption {score}/100 ({_compact(count)} {unit})".replace(" )", ")") \
         if count else f"Adoption {score}/100"
+    return fact + _adoption_thin(page)
 
 
 def _og_image(page: ToolPage) -> str:
@@ -1474,7 +1391,8 @@ def _what_it_is(page: ToolPage) -> list[str]:
     else:
         score, count = a
         usage = f" ({count:,} {_unit_words(page)})".replace(" )", ")") if count else ""
-        out.append(f"Its adoption score is {score}/100{usage}. Adoption measures how "
+        out.append(f"Its adoption score is {score}/100{usage}{_adoption_thin(page)}. "
+                   "Adoption measures how "
                    "widely it is used and is a separate score from safety: popular is "
                    "not the same as safe.")
     return out
@@ -1572,8 +1490,8 @@ def _faq(page: ToolPage) -> list[tuple[str, str, str]]:
         adoption = "its adoption score isn't measured yet"
     else:
         usage = f" ({a[1]:,} {_unit_words(page)})".replace(" )", ")") if a[1] else ""
-        adoption = f"adoption score {a[0]}/100{usage}"
-    reason = f": {_sentence(ans.reason)}" if ans.reason else "."
+        adoption = f"adoption score {a[0]}/100{usage}{_adoption_thin(page)}"
+    reason =f": {_sentence(ans.reason)}" if ans.reason else "."
     q1 = (f"AgentAvow's answer is {ans.headline}{reason} Trust score {page.score}/100; "
           f"{adoption}. Checked {_fmt_date(_aware(page.scanned_at))}.")
 
@@ -1626,9 +1544,11 @@ def _sibling_html(page: ToolPage) -> str:
 def similar_for(page: ToolPage, index: SimilarIndex) -> list[IndexedPage]:
     """The Similar tools links for ``page``: listed pages only, never the page itself or
     its repo/skill twin."""
+    from src.tool_sitemap_selection import tool_kind_of_snapshot
+
     sib = page.sibling.coord.path if page.sibling is not None else ""
-    kind = "mcp" if (page.coord.surface == "mcp"
-                     or (page.snapshot or {}).get("is_mcp_server")) else ""
+    kind = "mcp" if tool_kind_of_snapshot(page.coord.surface, page.coord.repo,
+                                          page.snapshot) == "mcp" else ""
     return index.pick(page.coord.path, page.coord.surface, kind,
                       exclude=(sib, page.skill_link))
 
@@ -1729,6 +1649,8 @@ def render_page(page: ToolPage, similar: list[IndexedPage] | None = None) -> str
         're-check</a>: claim this tool to re-check it, get alerts when its answer changes, '
         'and respond to a finding. <a href="/docs/check-guide">Reading your result</a>.</div>')
     parts.append(_similar_html(page, similar or []))
+    # The directory reaches every checked tool, listed in the sitemap or not.
+    parts.append(_directory_nav())
 
     robots = "" if page.indexable else '<meta name="robots" content="noindex">'
     nodes = [
@@ -1810,6 +1732,39 @@ or <a href="/browse">browse the tools we've checked</a>.</p>
 </html>"""
 
 
+_LIVE_ADOPTION_TIMEOUT = 3.0  # seconds; past it the page keeps the stored adoption
+
+
+async def live_adoption(coord: Coord) -> tuple | None:
+    """The adoption summary the API, the badges and the hosted MCP answer read for this
+    tool (``surface_adoption_summary``: score, count, unit, with its ``insufficient``
+    flag). Tests replace this function."""
+    from src.api.public_scan_router import surface_adoption_summary
+    return await asyncio.wait_for(
+        surface_adoption_summary(coord.surface, coord.owner, coord.repo),
+        timeout=_LIVE_ADOPTION_TIMEOUT)
+
+
+async def _apply_live_adoption(page: ToolPage) -> None:
+    """Give the page the same adoption score, and the same "not enough usage data yet"
+    note, as the API and the hosted MCP answer. A stored row can lack the score (the
+    catalog loop fills it later) and never records ``insufficient_data``. Fails open:
+    the stored values stay on any error or timeout."""
+    from src.api.public_scan_router import adoption_insufficient
+    try:
+        summary = await live_adoption(page.coord)
+        score, count, unit = summary
+    except Exception:  # noqa: BLE001 — a slow or failed lookup keeps the stored values
+        logger.debug("live adoption lookup failed for %s", page.coord.path, exc_info=True)
+        return
+    if not isinstance(score, int) or isinstance(score, bool):
+        return
+    page.adoption_score = score
+    if isinstance(count, int) and count > 0:
+        page.adoption_count, page.adoption_unit = count, unit or page.adoption_unit
+    page.adoption_insufficient = adoption_insufficient(summary)
+
+
 async def _respond(db: AsyncSession, coord: Coord | None, path: str,
                    version: str | None = None) -> HTMLResponse:
     page = await load_page(db, coord) if coord is not None else None
@@ -1819,6 +1774,7 @@ async def _respond(db: AsyncSession, coord: Coord | None, path: str,
         return HTMLResponse(render_not_found(path), status_code=404,
                             headers={"X-Robots-Tag": "noindex",
                                      "Cache-Control": "public, max-age=300"})
+    await _apply_live_adoption(page)
     # Any page links its similar tools, always pages the sitemap lists (cached build).
     similar = similar_for(page, (await index_build(db)).similar)
     headers = {"Cache-Control": "public, max-age=600"}
@@ -1919,7 +1875,8 @@ def _sitemapindex(locs: list[str]) -> Response:
     return Response(body, media_type="application/xml", headers=_XML_HEADERS)
 
 
-@router.get("/sitemap.xml", include_in_schema=False)
+# Sitemaps answer HEAD too (crawlers and site audits send it first; it was a 405).
+@router.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
 async def tools_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
     """/sitemap-tools.xml: the indexable tool pages at the size in use. Past
     ``tool_pages_sitemap_file_cap`` URLs it is a sitemap index over the numbered files
@@ -1930,7 +1887,7 @@ async def tools_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
     return _urlset(pages)
 
 
-@router.get("/sitemap-{part:int}.xml", include_in_schema=False)
+@router.api_route("/sitemap-{part:int}.xml", methods=["GET", "HEAD"], include_in_schema=False)
 async def tools_sitemap_part(part: int, db: AsyncSession = Depends(get_db)) -> Response:
     """/sitemap-tools-<n>.xml: the n-th ``tool_pages_sitemap_file_cap`` tool pages."""
     pages = await indexed_pages(db)
@@ -1941,7 +1898,7 @@ async def tools_sitemap_part(part: int, db: AsyncSession = Depends(get_db)) -> R
     return _urlset(pages[(part - 1) * cap:part * cap])
 
 
-@router.get("/sitemap-index.xml", include_in_schema=False)
+@router.api_route("/sitemap-index.xml", methods=["GET", "HEAD"], include_in_schema=False)
 async def site_sitemap_index(db: AsyncSession = Depends(get_db)) -> Response:
     """/sitemap.xml: the site's sitemap index, the pages sitemap (built with the web
     app) and every tool sitemap file. nginx falls back to the static
@@ -1972,3 +1929,152 @@ async def tool_page_links(db: AsyncSession = Depends(get_db)) -> ToolPageLinks:
         ToolPageLink(path=p.path, name=p.name, surface=p.surface)
         for p in pages
     ])
+
+
+# --- the tool directory: every checked tool, crawlable -----------------------------------
+# The sitemap lists only the first N pages (agent tools first since selection version 2),
+# and Similar tools only links listed pages, so a page outside the sitemap (a crate that
+# dropped out, say) would have no link pointing at it. The directory links every tool
+# with a final Safe or Review answer, per surface, in adoption order, 200 to a page with
+# plain previous/next links. It is a list of links, not content: noindex, follow. It sits
+# under /api/v1/public/scan-catalog because robots.txt allows that path (as Browse's
+# tool-pages list), so no nginx route is needed. Every tool page links it.
+# No gate here (it would cost a full build per surface): a page that fails the gate
+# still says noindex itself. Do not connect pages are left out (the sitemap lists one
+# only after a person confirmed it).
+
+DIRECTORY_PAGE_SIZE = 200
+DIRECTORY_SURFACES: dict[str, str] = {
+    "mcp": "MCP servers (hosted)",
+    "github": "GitHub repositories",
+    "openclaw": "Agent skills",
+    "npm": "npm packages",
+    "pypi": "PyPI packages",
+    "docker": "Docker images",
+    "huggingface": "Hugging Face",
+    "crates": "Rust crates",
+}
+_DIRECTORY_TTL_SECONDS = 600
+# Most directory pages kept per process; past it the oldest goes.
+_DIRECTORY_CACHE_MAX = 256
+_directory_cache: dict[tuple[str, int], tuple[float, list[Coord], bool]] = {}
+
+
+def directory_path(surface: str, page: int = 1) -> str:
+    base = f"/api/v1/public/scan-catalog/tool-pages/{surface}"
+    return base if page <= 1 else f"{base}?page={page}"
+
+
+async def directory_rows(db: AsyncSession, surface: str, page: int) -> tuple[list[Coord], bool]:
+    """(the tools on this directory page, whether a next page exists). Light columns
+    only; cached per process for 10 minutes."""
+    from sqlalchemy import exists
+    from sqlalchemy.orm import aliased
+
+    from src.models import CommunityScan
+    from src.scanner.verdict import PENDING_SUFFIX, QUEUED_SUFFIX
+
+    cs = CommunityScan
+    key = (surface, page)
+    hit = _directory_cache.get(key)
+    if hit is not None and hit[0] > time.monotonic():
+        return hit[1], hit[2]
+    q = select(cs.surface, cs.owner, cs.repo).where(
+        cs.surface == surface,
+        cs.trust_score.is_not(None),
+        cs.last_scanned_at >= min_scanned_at(),
+        cs.decision.in_(("safe", "review")),
+        func.coalesce(cs.decision_reason, "").not_like(f"%{PENDING_SUFFIX}"),
+        func.coalesce(cs.decision_reason, "").not_like(f"%{QUEUED_SUFFIX}"),
+    )
+    if surface == "openclaw":
+        gh = aliased(cs)
+        q = q.where(~exists().where(gh.surface == "github",
+                                    func.lower(gh.owner) == func.lower(cs.owner),
+                                    func.lower(gh.repo) == func.lower(cs.repo)))
+    rows = (await db.execute(
+        q.order_by(cs.adoption_count.desc().nulls_last(), cs.owner, cs.repo)
+        .offset((page - 1) * DIRECTORY_PAGE_SIZE).limit(DIRECTORY_PAGE_SIZE + 1))).all()
+    more = len(rows) > DIRECTORY_PAGE_SIZE
+    coords: list[Coord] = []
+    seen: set[str] = set()
+    for r in rows[:DIRECTORY_PAGE_SIZE]:
+        c = _coord_of(r)
+        if c.path.lower() not in seen:
+            seen.add(c.path.lower())
+            coords.append(c)
+    if coords:  # an empty page (past the end, junk ?page=) is never kept
+        _directory_cache.pop(key, None)
+        while len(_directory_cache) >= _DIRECTORY_CACHE_MAX:
+            _directory_cache.pop(next(iter(_directory_cache)))  # the oldest entry
+        _directory_cache[key] = (time.monotonic() + _DIRECTORY_TTL_SECONDS, coords, more)
+    return coords, more
+
+
+def _directory_nav(current: str = "") -> str:
+    links = " · ".join(
+        _esc(label) if s == current else f'<a href="{_esc(directory_path(s))}">{_esc(label)}</a>'
+        for s, label in DIRECTORY_SURFACES.items())
+    return f'<p class="sub">Every checked tool: {links}</p>'
+
+
+def render_directory(surface: str, page: int, coords: list[Coord], more: bool) -> str:
+    from src.api.docs_content_router import _STYLE
+
+    label = DIRECTORY_SURFACES[surface]
+    title = f"Checked {label}, page {page} · AgentAvow"
+    items = "".join(f'<li><a href="{_esc(c.path)}">Is {_esc(c.short)} safe?</a></li>'
+                    for c in coords)
+    pager = []
+    if page > 1:
+        pager.append(f'<a href="{_esc(directory_path(surface, page - 1))}" rel="prev">'
+                     "Previous page</a>")
+    if more:
+        pager.append(f'<a href="{_esc(directory_path(surface, page + 1))}" rel="next">'
+                     "Next page</a>")
+    body = (f"<h1>Checked {_esc(label)}</h1>\n"
+            f"<p>Every {_esc(label.split(' (')[0])} AgentAvow has a stored Safe to connect "
+            "or Review before you connect answer for, most adopted first. Page "
+            f"{page}.</p>\n{_directory_nav(surface)}\n"
+            + (f"<ul>{items}</ul>" if items else "<p>None yet.</p>")
+            + (f"\n<p>{' · '.join(pager)}</p>" if pager else "")
+            + '\n<p><a href="/browse">Browse and search every checked tool</a></p>')
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_esc(title)}</title>
+<meta name="robots" content="noindex, follow">
+<link rel="canonical" href="{_esc(SITE + directory_path(surface, page))}">
+<style>{_STYLE}</style>
+</head>
+<body>
+{_HEADER}
+  <main class="wrap">
+{body}
+  </main>
+</body>
+</html>"""
+
+
+@list_router.api_route("/tool-pages/{surface}", methods=["GET", "HEAD"],
+                       include_in_schema=False, dependencies=[Depends(rate_limit_reads)])
+async def tool_directory(surface: str, page: int = Query(1, ge=1, le=10_000),
+                         db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    """The tool directory: plain links to every checked tool on ``surface``."""
+    s = (surface or "").lower()
+    headers = {"Cache-Control": "public, max-age=3600", "X-Robots-Tag": "noindex, follow"}
+    if s not in DIRECTORY_SURFACES:
+        return HTMLResponse(render_not_found(f"/browse/{surface}"), status_code=404,
+                            headers=headers)
+    try:
+        coords, more = await directory_rows(db, s, page)
+    except Exception:  # noqa: BLE001 - a DB blip: try again later, never a broken list
+        logger.warning("tool directory read failed for %s", s, exc_info=True)
+        return HTMLResponse("Try again shortly.", status_code=503,
+                            headers={"Retry-After": "60", "Cache-Control": "no-store"})
+    if page > 1 and not coords:
+        return HTMLResponse(render_not_found(directory_path(s, page)), status_code=404,
+                            headers=headers)
+    return HTMLResponse(render_directory(s, page, coords, more), headers=headers)

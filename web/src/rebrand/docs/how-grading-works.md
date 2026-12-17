@@ -2,7 +2,7 @@
 
 AgentAvow answers one question: **is this tool safe for your agent to connect to?** We point a scanner at a tool — a GitHub repo, a package (npm, PyPI, crates), a Hugging Face model, a container image, a live MCP server, or an Agent Skill — and answer with one of three phrases and the one reason behind it. Under the answer sit the evidence: a **signed, offline-verifiable 0–100 trust score**, the adoption score, and the findings.
 
-**The signature under it is the proof.** Anyone can recompute the verdict byte-for-byte and check it against our public keys, without trusting us.
+**The signature under it is the proof.** Anyone can verify it offline: check the signature against our public keys, without trusting us.
 
 ## The answer: three phrases
 
@@ -26,7 +26,7 @@ The rule, in the order it is checked (the first match wins):
 
 Adoption is never an input. Advisory results never count either: a live probe of a remote server, a sandbox that did not run, needed credentials or timed out adds no finding. While the sandbox is still running, the answer comes from the static scan, says "sandbox still running", and carries `decision_final: false`; it can move to Review when the run lands, shown as an update.
 
-The answer is unsigned and sits beside the signed verdict; the score, tier and findings it reads are the signed ones. Certified is a separate axis: a Certified tool reads **Safe to connect · Certified**, and the mark never sits beside any other answer.
+The answer is signed, together with the trust score, the trust tier and the findings. See [verify a result offline](./verify-attestations.md). The adoption score is shown beside them and is not signed. Certified is a separate axis: a Certified tool reads **Safe to connect · Certified**, and the mark never sits beside any other answer.
 
 ## Two separate scores
 
@@ -64,7 +64,7 @@ A shell command is a **high** finding only when it is a real risk: untrusted inp
 2. **Build provenance is verified** and cryptographically bound to the source (Sigstore / PEP-740).
 3. **No drift** — the artifact matches its source; no install-time hooks.
 4. **Zero critical/high** findings, and no known-malicious dependency.
-5. The signed verdict **recomputes offline** against its pinned snapshots.
+5. The signed verdict **can be verified offline** and records its pinned snapshots.
 6. **Complete scan** — the whole tree was read, not sampled or truncated.
 
 The **Certified mark** shows only when all six pass **and** the answer is **Safe to connect** at a trust score of **81 or above**, the sandbox result is in, and there was enough code to inspect (8 or more files), and nothing an attacker could cheaply hide from the scan went unread (a failed fetch, an MCP tool list read only in part, a skill file not read, an agent instruction file over 500 KB, or an oversized file padded with filler; a large bundled file that was read at its head and tail keeps the mark). A tool that passes the six checks but reads Review (a deprecation, an advisory against this version, a high finding, a sandbox catch) shows "Certified checks pass" on its page with the reason, not the mark. The API carries both: `certified.eligible` (the six checks, signed) and `certified_mark` (what every surface displays). Gate on `certified_mark`.
@@ -92,9 +92,9 @@ Every finding falls into one of 14 detection categories. The first 13 come from 
 13. **Artifact integrity**: a published package that differs from its source repo, and agent cards whose signature does not verify.
 14. **Runtime robustness (sandbox only)**: a tool call that crashes the server or a read-only tool that fails on a read, seen only when the behavioral sandbox runs the tool.
 
-## Coverage & offline recompute
+## Coverage & offline verification
 
-Every verdict carries a **coverage block** stating exactly what was measured: the surface, the scan depth (`repo-only` / `artifact` / `artifact+live`), the exact artifact digest, the provenance binding, and the dated snapshot of every external database consulted (OSV export, registry timestamp, Rekor index). That's what makes the score **recomputable** — pin the bytes and the DB dates, and any verifier re-derives the identical verdict and checks the signature against our public JWKS. See **Verify an attestation**.
+Every verdict carries a **coverage block** stating exactly what was measured: the surface, the scan depth (`repo-only` / `artifact` / `artifact+live`), the exact artifact digest, the provenance binding, and the dated snapshot of every external database consulted (OSV export, registry timestamp, Rekor index). The coverage block is inside the signed verdict, so anyone can **verify it offline** by checking the signature against our public keys (the JWKS), and see exactly which bytes and database dates the score was based on. See **Verify an attestation**.
 
 ## Supply-chain scoring
 
@@ -111,7 +111,7 @@ The finding lowers the score like any medium finding, and the answer reads **Rev
 
 ## The behavioral sandbox
 
-Static analysis reads a tool. For packages, GitHub repos, skills and MCP servers published as packages we also **run** it: a fresh gVisor container installs it, starts an MCP server and calls each tool (up to 25) with synthetic arguments, and plants canary credentials in the environment variables it reads. The result (hosts contacted, files written, tool calls, findings) is signed as a separate **BehavioralObservation** with the same key as the score, and shown beside the score on the result page. The signed observation is also an input to the trust score by fixed rules: a leaked canary credential or critical behavioral finding caps the score at 45, a high finding costs 10 and caps it at 70, mediums cost 5, and a clean full exercise adds 3. The attestation records the evidence so the number stays recomputable. Details, and what a clean run does and does not prove, are in [Behavioral sandbox](./behavioral-sandbox.md#how-the-sandbox-moves-the-score).
+Static analysis reads a tool. For packages, GitHub repos, skills and MCP servers published as packages we also **run** it: a fresh gVisor container installs it, starts an MCP server and calls each tool (up to 25) with synthetic arguments, and plants canary credentials in the environment variables it reads. The result (hosts contacted, files written, tool calls, findings) is signed as a separate **BehavioralObservation** with the same key as the score, and shown beside the score on the result page. The signed observation is also an input to the trust score by fixed rules: a leaked canary credential or critical behavioral finding caps the score at 45, a high finding costs 10 and caps it at 70, mediums cost 5, and a clean full exercise adds 3. The attestation records the evidence, so anyone can check how the number was reached. Details, and what a clean run does and does not prove, are in [Behavioral sandbox](./behavioral-sandbox.md#how-the-sandbox-moves-the-score).
 
 ## The surfaces we score
 
@@ -127,7 +127,7 @@ Point AgentAvow at anything your agent connects to — a repo, a package (npm, P
 - **A2A Agent Card** (`https://…/.well-known/agent-card.json`) — the card only, not the agent's code: interface URLs, auth schemes, skill text, and the card's own signature.
 - **Agent Skill (OpenClaw)** (`owner/repo`) — the capability manifest: the `allowed-tools` **auto-exec grant**, always-loaded-description injection, lifecycle-hook escalation, credential-exfil in bundled scripts, and, when SKILL.md declares an `allowed-tools` grant, bundled scripts that make network calls or run processes the grant does not allow. A skill that declares no grant pre-approves nothing (your agent asks before each tool use), so that last check does not apply to it. Whatever the grant says, a bundled script that opens a reverse shell, downloads a program and runs it, or uploads a whole folder of your files is a high finding.
 
-Every published surface is scanned on the **real artifact bytes** (`scan_depth = artifact`), so its score recomputes offline against the exact digest. Today **Certified** (verified provenance) is reachable for **npm & PyPI** packages (and GitHub repos that publish one) — the ecosystems that publish Sigstore / PEP-740 provenance we can cryptographically bind to source — and for a container whose image carries a cosign signature from a hosted CI build bound to its source repo. crates and Hugging Face are artifact-scored and can reach a top score, but can't be Certified yet — only because there's no provenance to verify, not because of any finding.
+Every published surface is scanned on the **real artifact bytes** (`scan_depth = artifact`), and its signed score names the exact digest it was based on. Today **Certified** (verified provenance) is reachable for **npm & PyPI** packages (and GitHub repos that publish one) — the ecosystems that publish Sigstore / PEP-740 provenance we can cryptographically bind to source — and for a container whose image carries a cosign signature from a hosted CI build bound to its source repo. crates and Hugging Face are artifact-scored and can reach a top score, but can't be Certified yet — only because there's no provenance to verify, not because of any finding.
 
 ## Add it to your agent
 

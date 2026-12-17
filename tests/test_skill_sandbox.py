@@ -231,7 +231,7 @@ def test_skill_endpoint_passes_the_marker_and_folds_the_block_in(monkeypatch):
     calls: list[tuple[dict, bool]] = []
     block = {"ran": True, "plan": "skill", "findings": [], "egress_hosts": []}
 
-    async def fake_block(data, force=False):
+    async def fake_block(data, force=False, rerun_failed=False):
         calls.append((data, force))
         return block
 

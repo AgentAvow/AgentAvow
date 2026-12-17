@@ -84,6 +84,23 @@ _VIEW_CACHE: dict[tuple[Any, ...], tuple[dict[str, Any], tuple[Any, ...], Any, f
 # bare request (sort=default). Every other query takes the uncached path.
 _DEFAULT_VIEWS = frozenset({("mcp", "score-desc"), ("mcp", "adoption"), (None, "default")})
 
+# The list's sort keys (a whitelist: the Query pattern 422s anything else). Each key's
+# natural direction is the one Browse opens it in; ``dir`` flips it.
+SORT_NATURAL_DIR: dict[str, str] = {
+    "name": "asc",       # A-Z
+    "adoption": "desc",  # most used first
+    "checked": "desc",   # newest check first
+    "answer": "asc",     # Safe to connect first
+    "score": "desc",     # highest trust first
+}
+# Legacy spellings of the score key with its direction (links and callers in the wild).
+_SORT_ALIASES: dict[str, tuple[str, str]] = {
+    "score-desc": ("score", "desc"),
+    "score-asc": ("score", "asc"),
+}
+SORT_PATTERN = "^(default|" + "|".join([*_SORT_ALIASES, *SORT_NATURAL_DIR]) + ")$"
+_ANSWER_RANK = {"safe": 0, "review": 1, "do_not_connect": 2}
+
 # /flagged-stat is refreshed off the request path: a request that finds it stale serves
 # the cached value and starts one background refresh; a lifespan timer also refreshes it
 # every FLAGGED_STAT_REFRESH_SECONDS so steady-state requests never compute.
@@ -1372,7 +1389,22 @@ async def scan_catalog(
     ),
     category: str | None = Query(None, max_length=40),
     decision: str | None = Query(None, pattern="^(safe|review|do_not_connect)$"),
-    sort: str = Query("default", pattern="^(default|score-asc|score-desc|name|adoption)$"),
+    sort: str = Query(
+        "default", pattern=SORT_PATTERN,
+        description=(
+            "Sort key. name (A-Z first), adoption (most used first), checked (newest "
+            "first), answer (Safe to connect first), score (highest first); "
+            "score-desc / score-asc are the score key with its direction. default is "
+            "the Browse rank and ignores dir."
+        ),
+    ),
+    direction: str | None = Query(
+        None, alias="dir", pattern="^(asc|desc)$",
+        description=(
+            "Flip a sort key: asc or desc. Omitted, each key takes its natural "
+            "direction (see sort). Rows with no value for the key sort last either way."
+        ),
+    ),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
@@ -1382,24 +1414,25 @@ async def scan_catalog(
     corpus plus community (on-demand) scans that grow the dataset over time."""
     if response is not None:
         response.headers["Cache-Control"] = CATALOG_CACHE_CONTROL
-    key = _default_view_key(surface, q, severity, grade, category, decision, sort, limit, offset)
+    key = _default_view_key(surface, q, severity, grade, category, decision, sort, limit, offset,
+                            direction)
     if key is not None:
         return await _cached_default_view(key, db)
     return await _catalog_view(surface, q, severity, grade, category, decision, sort, limit,
-                               offset, db)
+                               offset, db, direction=direction)
 
 
 def _default_view_key(
     surface: Any, q: Any, severity: Any, grade: Any, category: Any, decision: Any,
-    sort: Any, limit: Any, offset: Any,
+    sort: Any, limit: Any, offset: Any, direction: Any = None,
 ) -> tuple[Any, ...] | None:
     """(surface, sort, limit) for a default view's first page, else None. A direct call
     passes Query() objects for omitted params; anything that is not a plain value
-    takes the uncached path."""
+    takes the uncached path. An explicit ``dir`` is never cached."""
     def _val(v: Any) -> str | None:
         return v if isinstance(v, str) and v else None
 
-    if any(_val(v) for v in (q, severity, grade, category, decision)):
+    if any(_val(v) for v in (q, severity, grade, category, decision, direction)):
         return None
     if not isinstance(limit, int) or not isinstance(offset, int) or offset != 0:
         return None
@@ -1686,10 +1719,72 @@ async def _repo_leads_skill_collections(
     return out
 
 
+def _resolve_sort(sort: Any, direction: Any) -> tuple[str, str] | None:
+    """(key, "asc"|"desc") for an explicit sort, or None for the default rank. A legacy
+    score-asc / score-desc names its own direction; an explicit ``dir`` wins over it."""
+    if not isinstance(sort, str):
+        return None
+    if sort in _SORT_ALIASES:
+        key, natural = _SORT_ALIASES[sort]
+    elif sort in SORT_NATURAL_DIR:
+        key, natural = sort, SORT_NATURAL_DIR[sort]
+    else:
+        return None
+    if isinstance(direction, str) and direction in ("asc", "desc"):
+        return key, direction
+    return key, natural
+
+
+def _row_identity(r: CatalogRow) -> tuple[str, ...]:
+    """The stable tiebreaker: one row per page, so the page path (then the names) tell
+    rows apart and equal sort values always come back in the same order."""
+    return (r.surface or "", r.page_path or "", r.full_name or "", r.name or "",
+            r.endpoint_url or "")
+
+
+def _sort_value(r: CatalogRow, key: str) -> Any:
+    """The row's value for one sort key, or None when it has none (sorts last)."""
+    if key == "name":
+        return (r.name or r.full_name or "").lower() or None
+    if key == "adoption":
+        return r.adoption_count
+    if key == "score":
+        return r.trust_score
+    if key == "checked":
+        when = r.last_scanned_at
+        if when is None:
+            return None
+        return when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
+    if key == "answer":
+        rank = _ANSWER_RANK.get(r.decision or "")
+        if rank is None:
+            return None
+        # Within one answer the stronger score leads Safe-first, the weaker leads
+        # Do-not-connect-first (the flip reverses both).
+        score = r.trust_score if r.trust_score is not None else -1
+        return (rank, -score)
+    raise ValueError(f"unknown sort key {key!r}")
+
+
+def _sort_rows(rows: list[CatalogRow], key: str, direction: str) -> list[CatalogRow]:
+    """Sort by one whitelisted key either way. Rows with no value sort last in both
+    directions; ties keep the identity order (Python's sort is stable)."""
+    known: list[tuple[Any, CatalogRow]] = []
+    unknown: list[CatalogRow] = []
+    for r in sorted(rows, key=_row_identity):
+        v = _sort_value(r, key)
+        if v is None:
+            unknown.append(r)
+        else:
+            known.append((v, r))
+    known.sort(key=lambda vr: vr[0], reverse=direction == "desc")
+    return [r for _, r in known] + unknown
+
+
 async def _catalog_view(
     surface: str | None, q: str | None, severity: str | None, grade: str | None,
     category: str | None, decision: Any, sort: str, limit: int, offset: int,
-    db: AsyncSession,
+    db: AsyncSession, direction: Any = None,
 ) -> CatalogResponse:
     """Filter, sort and page the catalog for one query (the uncached path)."""
     catalog = _get_catalog()
@@ -1806,19 +1901,9 @@ async def _catalog_view(
     if isinstance(decision, str) and decision:  # (a direct call passes the Query default)
         filtered = [r for r in filtered if r.decision == decision]
 
-    if sort == "score-desc":
-        filtered = sorted(filtered, key=lambda r: r.trust_score or -1, reverse=True)
-    elif sort == "score-asc":
-        filtered = sorted(
-            filtered,
-            key=lambda r: r.trust_score if r.trust_score is not None else 999,
-        )
-    elif sort == "name":
-        filtered = sorted(filtered, key=lambda r: (r.name or "").lower())
-    elif sort == "adoption":
-        # "Widely relied upon" — most-adopted first (only community rows carry adoption
-        # today; unknown adoption sorts last).
-        filtered = sorted(filtered, key=lambda r: (r.adoption_count or -1), reverse=True)
+    resolved = _resolve_sort(sort, direction)
+    if resolved is not None:
+        filtered = _sort_rows(filtered, *resolved)
     else:
         # DEFAULT rank (no explicit sort): "widely relied upon" first — the most-adopted
         # tools lead (stars for repos, downloads for packages/community rows), which

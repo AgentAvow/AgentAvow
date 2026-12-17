@@ -131,11 +131,11 @@ guardrails:
       mode: pre_mcp_call
       default_on: true
       fail_on: do_not_connect          # or: review
-      servers:                         # stdio servers: grade them as their package
+      servers:                         # stdio servers: check them as their package
         local_files: "npm:@modelcontextprotocol/server-filesystem"
 ```
 
-https servers are graded by the URL in your `mcp_servers` config. A refused call goes back
+https servers are checked by the URL in your `mcp_servers` config. A refused call goes back
 to the caller as an MCP tool error with the reason.
 
 ## Any other framework: the core

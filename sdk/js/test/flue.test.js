@@ -170,7 +170,7 @@ test('seam (a): a drifted or unknown tool refuses the connect; the allowlist nar
   const strict = flue.createFlueGate({ ...quiet, fetch: added.fetch });
   const sf = strict.connection({ name: 'deepwiki', url: SERVER, fetch: added.fetch }).fetch;
   await sf(SERVER, post(INIT));
-  await assert.rejects(sf(SERVER, post(LIST)), /not among the tools AgentAvow graded/);
+  await assert.rejects(sf(SERVER, post(LIST)), /not among the tools AgentAvow checked/);
 
   // With `tools: [...]` only the mounted tools are judged.
   const narrowed = flue.createFlueGate({ ...quiet, fetch: added.fetch });
@@ -247,7 +247,7 @@ test('seam (b): an mcp__ tool from a connection the gate did not wrap follows `u
   assert.equal(ran, 2);
   assert.equal(warnings.length, 1, 'warned once');
   const strict = flue.createFlueGate({ ...quiet, unmapped: 'block' }).instrumentation();
-  await assert.rejects(strict.interceptor({ type: 'tool', toolCallId: 'c', toolName: 'mcp__other__x' }, {}, next), /maps to no graded server/);
+  await assert.rejects(strict.interceptor({ type: 'tool', toolCallId: 'c', toolName: 'mcp__other__x' }, {}, next), /maps to no server for AgentAvow to check/);
 });
 
 // ── against the real @flue/runtime (opt-in) ──────────────────────────────────

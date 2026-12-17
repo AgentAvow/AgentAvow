@@ -124,6 +124,8 @@ SECRET_ROUTES: tuple[tuple[str, str], ...] = (
     (f"/api/v1/marketplace/purchases/{_SEG}/cancel", "returns a Stripe client_secret"),
     (f"/api/v1/marketplace/purchases/{_SEG}/refund", "returns a Stripe client_secret"),
     (f"/api/v1/marketplace/capabilities/{_SEG}/adopt", "returns a Stripe client_secret"),
+    ("/api/v1/stores", "returns a new store key (store_key)"),
+    (f"/api/v1/stores/{_SEG}/rotate-key", "returns a new store key (store_key)"),
 )
 _SECRET_ROUTE_RE = re.compile(
     "^(?:" + "|".join(pattern for pattern, _ in SECRET_ROUTES) + ")/?$",
@@ -135,7 +137,7 @@ _SECRET_ROUTE_RE = re.compile(
 # A bare "key" is too common an identifier (onboarding step keys) to match here; the
 # one route that answers a raw key under that name is in SECRET_ROUTES.
 SECRET_FIELD_RE = re.compile(
-    r"^(?:.*_)?(?:secret|api_?key|private_?key|signing_?key|secret_?key|access_?key"
+    r"^(?:.*_)?(?:secret|api_?key|private_?key|signing_?key|secret_?key|access_?key|store_?key"
     r"|token|password|passphrase|credentials?)$",
     re.IGNORECASE,
 )

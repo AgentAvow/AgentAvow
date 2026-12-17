@@ -31,7 +31,8 @@ from tests._signed_grades import (
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "plugins" / "agentavow-trust" / "scripts"
 COPIES = ROOT / "integrations" / "claude-code"
-NAMES = ("agentavow_precheck.py", "agentavow_pretool_gate.py", "agentavow_pre_install.py")
+NAMES = ("agentavow_precheck.py", "agentavow_pretool_gate.py", "agentavow_pre_install.py",
+         "agentavow_shell_guard.py")
 PRODUCTION_FIXTURE = ROOT / "docs" / "standards" / "tool-manifest-digest-vectors-v0" / "source.json"
 
 URL = "https://mcp.example.com/mcp"
@@ -219,7 +220,7 @@ def test_a_tampered_signed_decision_is_not_a_grade(gate):
 def test_a_grade_signed_for_another_server_is_not_a_grade(gate):
     rec = sign_record(_rec("safe", 95, "trusted"), targetId="https://other.example.com/mcp")
     decision, reason = _decide(gate, {"srv": rec})
-    assert decision == "ask" and "not yet graded" in reason
+    assert decision == "ask" and "not yet checked" in reason
 
 
 def test_a_record_moved_to_another_server_is_not_a_grade(gate, monkeypatch):
@@ -261,7 +262,7 @@ def test_the_minimum_forged_record_is_not_a_grade(gate):
 
 def test_a_deleted_record_is_not_a_silent_allow(gate):
     decision, reason = _decide(gate, {})
-    assert decision == "ask" and "no grade on file" in reason
+    assert decision == "ask" and "no answer on file" in reason
 
 
 @pytest.mark.parametrize("overrides", [{"payload_type": "SomethingElse"},

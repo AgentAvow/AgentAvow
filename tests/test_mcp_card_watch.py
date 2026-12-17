@@ -22,16 +22,20 @@ from src.bridges import mcp_streamable as ms
 from src.config import settings
 from tests import mcp_wire as wire
 
-# trust-card-v14 as main served it before the button (87a0f78d...). The ChatGPT caller
-# keeps getting exactly these bytes while CONNECTOR_WATCH_LINE_CHATGPT is off.
+# trust-card-v14 as main served it before the button. The ChatGPT caller keeps getting
+# exactly these bytes while CONNECTOR_WATCH_LINE_CHATGPT is off. Re-pinned 2026-12-15
+# (was 87a0f78d...) for the "verifiable offline" wording, and 2026-12-16 (was
+# 9adf8f67...) for the adoption rule (no level word on thin data or Do not connect,
+# src/adoption_display.py); the owner Rescans after deploy.
 MAIN_V14 = (pathlib.Path(__file__).parent / "fixtures" / "mcp_trust_card_v14_main.html"
             ).read_text(encoding="utf-8")
-MAIN_V14_SHA256 = "87a0f78d8e269b877647960019cf0e4a3487d76b3731489e63568364720fd916"
-# v14 with the button as main served it before Cursor and VS Code got it (84628084):
-# Claude and Codex, and ChatGPT with the setting on. Those bytes do not move.
-MAIN_V14_BUTTON_SHA256 = "e85e11dfb5b758cf9699b31e8edb65686efa7e66f704d2f873571b4106c04cdc"
+MAIN_V14_SHA256 = "c5236141c1886d794781cdeb5fd548b444821d18f078e4df4bc05f1f93ae04f0"
+# v14 with the button: Claude and Codex, and ChatGPT with the setting on. Those bytes
+# move only on purpose (was e85e11df... / f98e560f... before the wording change, then
+# 75627709... / ef266dc9... before the 2026-12-16 adoption rule).
+MAIN_V14_BUTTON_SHA256 = "7db72d635240aa8f067cdf4200e8bb4de3d9ddaf3736dbff1af1fb888ad80a51"
 MAIN_V14_BUTTON_CHATGPT_SHA256 = (
-    "f98e560fdf9e96ad239d0c6bf8e442bf7279bd9fc5cab8e2a24687bcda6c19d7")
+    "e69bafaf91ba8361763f968e9fab683680702d3a84b0fb75855128142970401d")
 
 # argv: [structuredContent, {"openai": bool, "host": str|null}]. Renders through
 # window.openai.toolOutput (ChatGPT) or the ui/notifications/tool-result message

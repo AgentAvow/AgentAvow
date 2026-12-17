@@ -21,19 +21,19 @@ git ls-files '*.py' '*.ts' '*.tsx' '*.js' | xargs wc -l | awk '$1 > 1500 && $2 !
 | 3,093 | `src/models.py` | One module per domain under `src/models/` (entities and auth, scans and catalog, marketplace and payments, marketing, watches and alerts), re-exported from `src/models/__init__.py` so imports don't change. |
 | 2,882 | `web/src/rebrand/pages/Check.tsx` | Extract the result card, findings list, advisory and coverage panels, and the input form into components under `rebrand/components/check/`. |
 | 2,521 | `src/jobs/scheduler.py` | Move each loop next to its job (`src/jobs/<job>.py` already holds most of the work); keep `scheduler.py` to the lock and the task registry. |
-| 2,452 | `plugins/agentavow-trust/scripts/agentavow_pretool_gate.py` | Split the allow-list and confirmation codes, the per-call grade lookup, and the definition-drift check. |
+| 2,452 | `plugins/agentavow-trust/scripts/agentavow_pretool_gate.py` | Split the allow-list and confirmation codes, the per-call answer lookup, and the definition-drift check. |
 | 2,452 | `integrations/claude-code/agentavow_pretool_gate.py` | Byte-identical copy of the plugin script; follows its split. |
 | 2,319 | `tests/test_agentavow_pre_install.py` | Split by the hook's concern (server adds, package installs, own-files guard, hosts), following the script's split. |
 | 2,300 | `src/api/admin_router.py` | Split by admin area: trust and moderation, growth and analytics, cleanup and maintenance, rate limits and audit logs. |
 | 2,145 | `src/api/scan_catalog_router.py` | Separate Browse/catalog reads, the community-row cache and refill, and percentile/stat endpoints. |
-| 2,142 | `integrations/docker-mcp-gateway/agentavow_docker_gate.py` | Split gateway config parsing, the grade lookup, and the decision/report output. |
+| 2,142 | `integrations/docker-mcp-gateway/agentavow_docker_gate.py` | Split gateway config parsing, the answer lookup, and the decision/report output. |
 | 2,072 | `tests/test_docker_mcp_gate.py` | Split along the gate's split. |
 | 2,002 | `src/scanner/credential_flow.py` | Split the source finders (env, files, helpers) from the sink/flow tracker and the vendor-endpoint allow rules. |
 | 1,974 | `src/api/tool_pages_router.py` | Separate the HTML tool pages from the sitemap endpoints. |
 | 1,971 | `src/scanner/skill_key_flow.py` | Split the SKILL.md readers from the key-flow analysis, as `credential_flow.py` would be. |
 | 1,957 | `src/scanner/npm_scripts.py` | Split lifecycle-hook analysis, the known-tool tables, and the host allowlist parsing. |
 | 1,926 | `src/api/marketplace_router.py` | Separate listings/search from payments (Stripe checkout, payment status, webhooks). |
-| 1,836 | `src/api/jwks_router.py` | Most of the file is large inline conformance vectors (webhook, CTE, action-ref near-miss, CTEF error codes, interop harness), not key handling. Move the vector endpoints and their data out of the key routes (`/.well-known/jwks.json` and key revocations). |
+| 1,836 | `src/api/jwks_router.py` | Most of the file is large inline conformance vectors (webhook, CTE, action-ref near-miss, CTEF error codes, interop test vectors), not key handling. Move the vector endpoints and their data out of the key routes (`/.well-known/jwks.json` and key revocations). |
 | 1,778 | `src/scanner/artifact_scan.py` | Split per artifact type (npm tarball, wheel/sdist, crate) behind a shared file-selection core. |
 | 1,763 | `scripts/seed_staging.py` | Move the fixture data to JSON/YAML files and keep the script to loading them. |
 | 1,733 | `src/scanner/artifact_fetch.py` | Split per registry (npm, PyPI, crates, Docker) behind a shared download/size-cap core. |

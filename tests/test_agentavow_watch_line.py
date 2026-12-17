@@ -95,12 +95,12 @@ def test_adoption_text(pc, rec, want):
 def test_answer_carries_both_scores(pc):
     r = {"decision": "review", "decision_reason": "a high finding", "score": 66,
          "adoption": {"score": 59}}
-    assert pc._answer(r) == ("Review before you connect — a high finding · AgentAvow 66/100"
+    assert pc._answer(r) == ("Review before you connect · a high finding · AgentAvow 66/100"
                              " · adoption 59/100")
     r["decision_from_skills"] = True
     assert pc._answer(r).endswith("its own score is 66/100 · adoption 59/100")
     assert pc._answer({"decision": "safe", "decision_reason": "x", "score": 90}) \
-        == "Safe to connect — x · AgentAvow 90/100"
+        == "Safe to connect · x · AgentAvow 90/100"
 
 
 class _Resp(io.BytesIO):
@@ -149,10 +149,11 @@ def test_adoption_without_data_is_new_and_a_failure_stops_asking(pc, monkeypatch
 
 
 @pytest.mark.parametrize("body,want", [
-    # A widely used CLI: one axis (downloads, no dependents) is still a real count.
+    # A widely used CLI: one axis (downloads, no dependents) is still a real count,
+    # flagged thin so the message adds "not enough usage data yet" (#766).
     ({"adoption_score_100": 44, "insufficient_data": True,
       "headline": {"count": 609815, "unit": "downloads/wk"}},
-     {"score": 44, "count": 609815, "unit": "downloads/wk"}),
+     {"score": 44, "count": 609815, "unit": "downloads/wk", "thin": True}),
     ({"adoption_score_100": 61, "insufficient_data": False,
       "headline": {"count": 291153095, "unit": "downloads/wk"}},
      {"score": 61, "count": 291153095, "unit": "downloads/wk"}),
@@ -400,7 +401,8 @@ def test_a_broken_reading_still_asks_in_main(pi, monkeypatch, capsys):
     asked = []
     monkeypatch.setattr(mod, "_touches_own_files", lambda p: 1 / 0)
     monkeypatch.setattr(mod, "_ask_about_allow_list",
-                        lambda codex=False, grok=False: asked.append(True))
+                        lambda codex=False, grok=False, named=True, why="":
+                        asked.append(True))
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
         _bash("cat ~/.cache/x/key"))))
     mod.main()

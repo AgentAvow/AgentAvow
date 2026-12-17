@@ -53,7 +53,7 @@ def pc(tmp_path, monkeypatch):
     monkeypatch.delenv("AGENTAVOW_ANON_ID", raising=False)
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
-    monkeypatch.chdir(tmp_path)  # no manifests: nothing to grade
+    monkeypatch.chdir(tmp_path)  # no manifests: nothing to check
     monkeypatch.setattr(mod, "_targets", lambda: [])
     monkeypatch.setattr(mod, "_dependency_targets", lambda: [])
     sent: list = []
@@ -134,9 +134,9 @@ def test_keeps_other_hook_state(pc):
 
 
 def test_intro_line_keeps_the_day_so_it_does_not_resend(pc, capsys):
-    pc.main()  # nothing to grade: shows the intro once and writes intro_shown
+    pc.main()  # nothing to check: shows the intro once and writes intro_shown
     out = capsys.readouterr().out
-    assert "nothing to grade" in out
+    assert "nothing to check" in out
     meta = _meta(pc)
     assert meta.get("intro_shown") and meta.get(pc.ACTIVE_DAY_KEY)
     pc.main()
@@ -267,6 +267,6 @@ def test_install_time_hook_never_sends_it(tmp_path, monkeypatch, capsys):
 
 def test_plugin_and_manual_copies_are_identical():
     for name in ("agentavow_precheck.py", "agentavow_pre_install.py",
-                 "agentavow_pretool_gate.py"):
+                 "agentavow_pretool_gate.py", "agentavow_shell_guard.py"):
         assert (SCRIPTS / name).read_bytes() == (
             ROOT / "integrations" / "claude-code" / name).read_bytes(), name

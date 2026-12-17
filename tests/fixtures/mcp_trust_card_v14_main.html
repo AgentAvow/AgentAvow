@@ -133,8 +133,11 @@
       +'<div class="num tnum"'+(certified?' ><span class="grad">'+score+'</span>':' style="color:'+numColor+'">'+score)+'<span class="unit">/100</span></div>'
       +'<div class="tw">'+label+'</div></div></div>';
   }
-  function renderAdopt(ad){
+  function renderAdopt(ad, decision){
     var c=ad?(ad.count||0):0, pct=ad?(ad.score_0_100!=null?ad.score_0_100:adoptionPct(c)):0, has=(pct>0||c>0);
+    // One rule on every surface (src/adoption_display.py): too few usage signals reads
+    // "not enough data yet"; neither that nor a Do not connect answer shows a level word.
+    var word=(ad&&ad.insufficient_data)?'<span class="mut">not enough data yet</span>':(decision==="do_not_connect"?'':'<span class="grad">'+adoptTier(pct)+'</span>');
     // The heavier dial (the badge card's arc, close to the trust segments' weight).
     var cx=100,cy=88,r=72,a0=180,a1=360, ang=a0+pct/100*180, n=P(cx,cy,r-22,ang), ticks="";
     for(var i=0;i<9;i++){ var ta=a0+180*((i+1)/10),mid=(i+1===5),p0=P(cx,cy,r-13,ta),p1=P(cx,cy,r-13-(mid?8:4),ta);
@@ -147,7 +150,7 @@
       '<div class="pair"><svg class="dial" width="64" viewBox="0 0 200 94" style="overflow:visible" aria-hidden="true"><defs><linearGradient id="agrad" gradientUnits="userSpaceOnUse" x1="26" y1="0" x2="174" y2="0"><stop stop-color="#2dd4bf"/><stop offset="1" stop-color="#e879f9"/></linearGradient></defs>'+tr+fill+ticks+nd+'</svg>'
       +'<div class="ptxt"><div class="caplabel">Adoption</div>'
       +'<div class="num anum"'+(has&&ad&&ad.unit?' title="'+esc(compact(c)+' '+ad.unit)+'"':'')+'>'+(has?compact(c):'<span class="mut">New</span>')+(has&&ad&&ad.unit?'<span class="unit">'+esc(shortUnit(ad.unit))+'</span>':'')+'</div>'
-      +'<div class="tw atw">'+(has?'<span class="grad">'+adoptTier(pct)+'</span>':'<span class="mut">no signal yet</span>')+'</div></div></div>';
+      +'<div class="tw atw">'+(has?word:'<span class="mut">no signal yet</span>')+'</div></div></div>';
   }
   function renderFinds(list, mode){
     var el=document.getElementById("finds"); el.innerHTML="";
@@ -213,15 +216,15 @@
     else if(lead){ pill.style.display="none"; }
     else { pill.className="pill"; pill.textContent=conf.label; pill.style.color=conf.color; pill.style.background=conf.color+"22"; }
     document.getElementById("posture").textContent = (certified||mode==="safe") ? ("Posture: "+t.posture) : "";
-    renderTrust(score, certified); renderAdopt(sc.adoption); renderFinds(sc.top_findings, mode); renderSubs(sc.subscores);
+    renderTrust(score, certified); renderAdopt(sc.adoption, sc.decision); renderFinds(sc.top_findings, mode); renderSubs(sc.subscores);
     var whys={ clean:"No blocking issues found — signed and safe to connect.",
                blocking_findings:(sc.critical||0)+" critical · "+(sc.high||0)+" high — review these before you connect.",
                thin_coverage:"No risks found; score capped by limited coverage, not detected risk.",
                low_signals:"No risks found; below the bar on non-finding signals, not detected risk." };
-    if(lead){ whys.clean="Signed and recomputable offline."; whys.blocking_findings=(sc.critical||0)+" critical · "+(sc.high||0)+" high."; }
+    if(lead){ whys.clean="Signed. Anyone can verify it offline."; whys.blocking_findings=(sc.critical||0)+" critical · "+(sc.high||0)+" high."; }
     var why=whys[reason]||"";var nc=(sc.not_checked&&sc.not_checked.length)?String(sc.not_checked[0]):"";if(reason==="clean_partial"){why=nc?("Not everything was read: "+nc+"."):"Not everything was read.";}else if(nc&&sc.decision==="review"&&!(sc.critical||sc.high)){why="No risks found in what was read, but "+nc+".";}
-    // The Certified line already says "signed & recomputable"; don't repeat it.
-    if(certified) why="Certified — artifact scanned, provenance verified, no drift, signed & recomputable."+(reason==="clean"&&lead?"":" "+why);
+    // The Certified line already says "signed & verifiable offline"; don't repeat it.
+    if(certified) why="Certified — artifact scanned, provenance verified, no drift, signed & verifiable offline."+(reason==="clean"&&lead?"":" "+why);
     document.getElementById("why").textContent = why;
     // Incident history banner (context only — never part of the score). Red if the
     // current version is flagged malicious, amber for a past-and-cleaned compromise.

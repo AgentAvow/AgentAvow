@@ -48,7 +48,7 @@ The image sets `safe.directory=*` for git. Runners check the repository out as a
 
 ## Using the component
 
-Components need GitLab 17.0 or newer on the instance that runs the pipeline. The component is published in the GitLab CI/CD Catalog as [AgentAvow scan](https://gitlab.com/explore/catalog/agentavow/agentavow-scan) (project [gitlab.com/agentavow/agentavow-scan](https://gitlab.com/agentavow/agentavow-scan), MIT). On gitlab.com:
+Components need GitLab 17.0 or newer on the instance that runs the pipeline. The component is published in the GitLab CI/CD Catalog as [AgentAvow scan](https://gitlab.com/explore/catalog/agentavow/agentavow-scan) (project [gitlab.com/agentavow/agentavow-scan](https://gitlab.com/agentavow/agentavow-scan)). The component's own files are MIT; the scanner image it runs (`ghcr.io/agentavow/scanner`) is source-available under the [repository LICENSE](../LICENSE), not MIT. On gitlab.com:
 
 ```yaml
 include:

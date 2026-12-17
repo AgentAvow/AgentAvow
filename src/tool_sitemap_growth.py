@@ -14,6 +14,10 @@ N is the larger of ``settings.tool_pages_sitemap_size`` (the floor) and the size
   quality gate than the sitemap may list, a bigger size would list nothing more;
 * both runs measured the size in use now (each run records it in
   ``counts["tool_sitemap_size"]``), so runs taken at an older size never count;
+* both runs measured the selection in use now (``counts["tool_sitemap_selection"]``,
+  ``tool_sitemap_selection.SELECTION_VERSION``; a run saved before versions were
+  recorded counts as version 1): a new selection lists other pages, so its indexed share
+  starts over;
 * each inspected at least ``MIN_INSPECTED`` tool URLs (or every one listed), so a run cut
   short doesn't decide on a handful of URLs;
 * the last step is at least a week old (never more than one step a week);
@@ -37,6 +41,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
+from src.tool_sitemap_selection import SELECTION_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +53,9 @@ MIN_STEP_GAP = timedelta(days=7)
 MIN_RUN_GAP = timedelta(days=6)
 MIN_FILL = 0.90
 SIZE_KEY = "tool_sitemap_size"
+# The selection version (src/tool_sitemap_selection.py) a run measured; saved next to
+# the size in the run's counts.
+SELECTION_KEY = "tool_sitemap_selection"
 
 
 def floor_size() -> int:
@@ -106,6 +114,13 @@ def _run_size(run: Any) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+def run_selection(run: Any) -> int:
+    """The selection version a run measured; a run saved before versions were recorded
+    measured version 1 (one global adoption sort)."""
+    v = (run.counts or {}).get(SELECTION_KEY)
+    return v if isinstance(v, int) and not isinstance(v, bool) else 1
+
+
 def _inspected_enough(run: Any) -> bool:
     c = (run.counts or {}).get("tools") or {}
     inspected, listed = int(c.get("inspected") or 0), int(c.get("listed") or 0)
@@ -131,8 +146,9 @@ def decide_step(runs: list[Any], size: int, last_step_at: datetime | None,
     if listed < MIN_FILL * size:
         return None  # fewer pages pass the gate than the sitemap may list already
     for run in recent:
-        if _run_size(run) != size or not _inspected_enough(run):
-            return None
+        if _run_size(run) != size or run_selection(run) != SELECTION_VERSION \
+                or not _inspected_enough(run):
+            return None  # another size or another selection: not like with like
         ratio = tool_indexed_ratio(run)  # None for a run that isn't complete
         if ratio is None or ratio < THRESHOLD:
             return None

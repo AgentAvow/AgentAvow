@@ -84,8 +84,9 @@ def _ok(score: int, verdict: str, blocking: int, **extra) -> dict:
 def test_both_copies_are_identical():
     assert PLUGIN_COPY.read_text() == MANUAL_COPY.read_text()
     assert GATE_COPY.read_text() == GATE_MANUAL_COPY.read_text()
-    assert ((PLUGIN_DIR / "scripts" / "agentavow_pre_install.py").read_text()
-            == (ROOT / "integrations" / "claude-code" / "agentavow_pre_install.py").read_text())
+    for name in ("agentavow_pre_install.py", "agentavow_shell_guard.py"):
+        assert ((PLUGIN_DIR / "scripts" / name).read_text()
+                == (ROOT / "integrations" / "claude-code" / name).read_text()), name
 
 
 def test_versions_agree():
@@ -218,7 +219,7 @@ def test_scanned_target_is_reported_once(hook, monkeypatch, capsys):
     targets = [_mcp("a", "https://mcp.example.com/mcp")]
     first = _run(hook, monkeypatch, capsys, targets, scan)
     second = _run(hook, monkeypatch, capsys, targets, scan)
-    assert "✅ MCP 'a' (https://mcp.example.com/mcp): Safe to connect — nothing found · AgentAvow 92/100" in first
+    assert "✅ MCP 'a' (https://mcp.example.com/mcp): Safe to connect · nothing found · AgentAvow 92/100" in first
     assert second == ""
     assert len(calls) == 1
     rec = json.loads(hook.CACHE.read_text())["a"]
@@ -256,7 +257,7 @@ def test_drifted_server_is_regraded_with_force_and_reported_again(hook, monkeypa
     }}))
     out = _run(hook, monkeypatch, capsys, [_mcp("a", url)], scan)
     assert calls == [True]
-    assert ("tool definitions changed since the last grade; re-checked: Safe to connect — "
+    assert ("tool definitions changed since the last check; re-checked: Safe to connect · "
             "nothing found · AgentAvow 61/100") in out
     rec = json.loads(hook.CACHE.read_text())["a"]
     assert rec["tool_digests"] == {"tool:a": "sha256:new"} and "last_seen" not in rec
@@ -293,7 +294,7 @@ def test_unscannable_target_is_retried_after_the_retry_window(hook, monkeypatch,
     hook.CACHE.write_text(json.dumps({"figma": {"id": url, "retry_after": 1}}))
     out = _run(hook, monkeypatch, capsys, [_mcp("figma", url)],
                lambda t, force=False: _ok(88, "safe", 0))
-    assert "Safe to connect — nothing found · AgentAvow 88/100" in out
+    assert "Safe to connect · nothing found · AgentAvow 88/100" in out
 
 
 def test_retry_after_beyond_the_retry_interval_is_graded_again(hook, monkeypatch, capsys):
@@ -407,7 +408,7 @@ def test_nothing_to_scan_shows_the_intro_once_and_makes_no_request(hook, monkeyp
     calls = []
     first = _run_raw(hook, monkeypatch, capsys, [], lambda t, force=False: calls.append(t))
     second = _run_raw(hook, monkeypatch, capsys, [], lambda t, force=False: calls.append(t))
-    assert "nothing to grade here yet" in first["systemMessage"]
+    assert "nothing to check here yet" in first["systemMessage"]
     assert "/agentavow-trust:scan" in first["systemMessage"]  # the plugin copy names the command
     assert "hookSpecificOutput" not in first  # user-facing only; nothing enters Claude's context
     assert second == {}
@@ -423,7 +424,7 @@ def test_install_count_is_relayed_once_at_the_next_session_start(hook, monkeypat
     calls = []
     first = _run_raw(hook, monkeypatch, capsys, [], lambda t, force=False: calls.append(t))
     assert first["systemMessage"] == (
-        "AgentAvow: Since the last session AgentAvow checked 3 package installs — "
+        "AgentAvow: Since the last session AgentAvow checked 3 package installs: "
         "all Safe to connect.")
     assert "do not mention it again" in first["hookSpecificOutput"]["additionalContext"]
     # said once, then the counter is gone: the next start is silent again
@@ -451,8 +452,9 @@ def test_graded_servers_produce_a_visible_summary_and_a_first_reply_instruction(
               "https://c.example/mcp": _ok(74, "needs review", 0)}
     out = _run_raw(hook, monkeypatch, capsys, targets, lambda t, force=False: scores[t["id"]])
     msg = out["systemMessage"]
-    assert msg.startswith("AgentAvow pre-check: checked 3 MCP servers — 2 Safe, 0 Review, 1 Don't connect")
-    assert "(needs attention: 'b' Do not connect — one critical finding: eval)" in msg
+    assert msg.startswith("AgentAvow pre-check: checked 3 MCP servers: 2 Safe to connect, "
+                          "0 Review before you connect, 1 Do not connect")
+    assert "(needs attention: 'b' Do not connect · one critical finding: eval)" in msg
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "has NOT seen this" in ctx and "first reply" in ctx
     assert msg in ctx  # Claude relays the very line the person may or may not have seen
@@ -462,15 +464,17 @@ def test_graded_servers_produce_a_visible_summary_and_a_first_reply_instruction(
 
 def test_summary_wording_for_one_safe_server_and_for_none_graded(hook):
     assert hook._summary([("a", _ok(90, "safe", 0))]).startswith(
-        "AgentAvow pre-check: checked 1 MCP server — 1 Safe, 0 Review.")
+        "AgentAvow pre-check: checked 1 MCP server: 1 Safe to connect, 0 Review before you "
+        "connect.")
     assert hook._summary([("a", _ok(40, "needs review", 0))]) == (
-        "AgentAvow pre-check: checked 1 MCP server — 0 Safe, 1 Review "
-        "(needs attention: 'a' Review before you connect — trust score 40/100 is under 51). "
+        "AgentAvow pre-check: checked 1 MCP server: 0 Safe to connect, 1 Review before you "
+        "connect (needs attention: 'a' Review before you connect · trust score 40/100 is "
+        "under 51). "
         "Ask for the AgentAvow pre-check for details.")
     cert = _ok(98, "safe", 0, decision="safe", certified=True,
                decision_reason="nothing found in 40 files")
     assert hook._answer(cert) == (
-        "Safe to connect · Certified — nothing found in 40 files · AgentAvow 98/100")
+        "Safe to connect · Certified · nothing found in 40 files · AgentAvow 98/100")
     assert "could not be scanned" in hook._summary([])
 
 
@@ -486,7 +490,7 @@ def test_intro_is_not_shown_when_there_are_targets(hook, monkeypatch, capsys):
     out = _run_raw(hook, monkeypatch, capsys,
                    [_mcp("a", "https://mcp.example.com/mcp")],
                    lambda t, force=False: _ok(92, "safe", 0))
-    assert "nothing to grade here yet" not in out.get("systemMessage", "")
+    assert "nothing to check here yet" not in out.get("systemMessage", "")
     assert "92/100" in out["hookSpecificOutput"]["additionalContext"]
 
 
@@ -538,7 +542,7 @@ def test_elsewhere_is_zero_without_projects_or_on_error(hook, monkeypatch, tmp_p
 def test_summary_mentions_servers_in_other_projects(hook):
     s = hook._summary([("a", _ok(90, "safe", 0))], elsewhere=2)
     assert s.endswith("2 more MCP servers configured for other projects, checked when you open them.")
-    assert "checked 1 MCP server — 1 Safe" in s
+    assert "checked 1 MCP server: 1 Safe to connect" in s
     assert "other projects" not in hook._summary([("a", _ok(90, "safe", 0))])
 
 
@@ -622,7 +626,7 @@ def test_verdict_line_carries_the_sandbox_clause(hook, monkeypatch, capsys):
                 "tool_digests": {}, "tool_manifest_digest": None,
                 "sandbox": "sandbox: called 9 tools, network only api.x.com"}
     out = _run(hook, monkeypatch, capsys, [_mcp("a", "https://mcp.example.com/mcp")], scan)
-    assert ("Safe to connect — nothing found · AgentAvow 92/100 · adoption n/a (hosted server); "
+    assert ("Safe to connect · nothing found · AgentAvow 92/100 · adoption n/a (hosted server); "
             "sandbox: called 9 tools, network only api.x.com.") in out
 
 
@@ -637,7 +641,7 @@ def test_verdict_line_flags_a_deprecated_package(hook, monkeypatch, capsys):
     def scan(t, force=False):
         return dict(v)
     out = _run(hook, monkeypatch, capsys, [_mcp("a", "https://mcp.example.com/mcp")], scan)
-    assert ("⚠️ MCP 'a' (https://mcp.example.com/mcp): Review before you connect — the "
+    assert ("⚠️ MCP 'a' (https://mcp.example.com/mcp): Review before you connect · the "
             "maintainer has deprecated this package · AgentAvow 70/100") in out
 
 
@@ -748,7 +752,8 @@ def test_slow_scan_is_still_being_checked_then_reported_next_session(
     targets = [_mcp("deepwiki", "https://mcp.deepwiki.com/mcp"), _pkg("mem", "claude-mem")]
     first = _run_raw(hook, monkeypatch, capsys, targets, scan)
     assert first["systemMessage"].startswith(
-        "AgentAvow pre-check: checked 1 MCP server — 1 Safe, 0 Review; "
+        "AgentAvow pre-check: checked 1 MCP server: 1 Safe to connect, 0 Review before you "
+        "connect; "
         "1 still being checked; its answer shows next session.")
     ctx = first["hookSpecificOutput"]["additionalContext"]
     assert "⏳ MCP 'mem' (npm:claude-mem): still being checked" in ctx
@@ -775,7 +780,7 @@ def test_slow_scan_is_still_being_checked_then_reported_next_session(
     # Run 3: the answer arrived. Reported with the real answer and recorded as graded.
     slow["on"] = False
     third = _run_raw(hook, monkeypatch, capsys, targets, scan)
-    assert "1 Don't connect" in third["systemMessage"]
+    assert "1 Do not connect" in third["systemMessage"]
     assert "'mem' Do not connect" in third["systemMessage"]
     cache = json.loads(hook.CACHE.read_text())
     assert "approved_at" in cache["mem"]
@@ -884,11 +889,13 @@ def test_your_tools_line_counts_a_server_with_no_grade_on_file(hook):
                dict(_mcp("b", "https://b.example/mcp"), scope="user")]
     cache = _seed_graded(hook, targets[:1], [("safe", 90, "nothing found")])
     msg = hook._fine_message(cache, targets)
-    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe, 0 Review, 1 not checked.")
+    assert msg.startswith("AgentAvow: your 2 tools: 1 Safe to connect, 0 Review before you "
+                          "connect, 1 not checked.")
     cache = _seed_graded(hook, targets[:1], [("do_not_connect", 20, "a critical finding")])
     msg = hook._fine_message(cache, targets)
-    assert msg.startswith("AgentAvow: your 2 tools: 0 Safe, 0 Review, 1 Don't connect, "
-                          "1 not checked (needs attention: 'a' Do not connect — a critical")
+    assert msg.startswith("AgentAvow: your 2 tools: 0 Safe to connect, 0 Review before you "
+                          "connect, 1 Do not connect, 1 not checked (needs attention: 'a' Do "
+                          "not connect · a critical")
 
 
 def test_your_tools_line_is_shown_again_the_same_day_when_it_changed(hook, monkeypatch,
@@ -924,8 +931,9 @@ def test_summary_about_a_new_server_still_names_a_do_not_connect_one(hook, monke
                    lambda t, force=False: _ok(92, "safe", 0, decision="safe",
                                               decision_reason="nothing found"))
     msg = out["systemMessage"]
-    assert msg.startswith("AgentAvow pre-check: checked 1 MCP server — 1 Safe, 0 Review.")
-    assert ("Still connected: 'bad' Do not connect — a critical finding (checked earlier)."
+    assert msg.startswith("AgentAvow pre-check: checked 1 MCP server: 1 Safe to connect, "
+                          "0 Review before you connect.")
+    assert ("Still connected: 'bad' Do not connect · a critical finding (checked earlier)."
             in msg)
     assert hook._still_connected({}, [old], []) == ""
 
@@ -939,9 +947,9 @@ def test_still_connected_names_several_servers_and_drops_checked_earlier_on_a_re
     assert hook._still_connected(cache, [a, b], [], {"b"}) == (
         " Still connected: 2 servers that read Do not connect ('a', 'b').")
     assert hook._still_connected(cache, [a], [], {"a"}) == (
-        " Still connected: 'a' Do not connect — a critical finding.")
+        " Still connected: 'a' Do not connect · a critical finding.")
     assert hook._still_connected(cache, [a, b], [("a", {})]) == (
-        " Still connected: 'b' Do not connect — known-malicious (checked earlier).")
+        " Still connected: 'b' Do not connect · known-malicious (checked earlier).")
 
 
 def test_install_count_only_message_also_names_a_do_not_connect_server(hook, monkeypatch,
@@ -954,6 +962,6 @@ def test_install_count_only_message_also_names_a_do_not_connect_server(hook, mon
     out = _run_raw(hook, monkeypatch, capsys, [bad],
                    lambda t, force=False: pytest.fail("no request expected"))
     assert out["systemMessage"] == (
-        "AgentAvow: Since the last session AgentAvow checked 2 package installs — all Safe "
-        "to connect. Still connected: 'bad' Do not connect — a critical finding "
+        "AgentAvow: Since the last session AgentAvow checked 2 package installs: all Safe "
+        "to connect. Still connected: 'bad' Do not connect · a critical finding "
         "(checked earlier).")

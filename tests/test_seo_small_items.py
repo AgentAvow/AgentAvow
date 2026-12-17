@@ -108,3 +108,21 @@ async def test_head_on_tool_pages_is_not_405(client, db):
                  "/api/v1/toolpages/mcp?endpoint=https://x.example/mcp"):
         assert (await client.head(path)).status_code == 404, path
     tp.reset_index_cache()
+
+
+@pytest.mark.asyncio
+async def test_head_on_sitemaps_and_docs_is_not_405(client, db):
+    """/sitemap.xml, /sitemap-tools*.xml and the /docs pages answered HEAD with 405."""
+    from src.api import tool_pages_router as tp
+
+    tp.reset_index_cache()
+    for path in ("/api/v1/toolpages/sitemap-index.xml", "/api/v1/toolpages/sitemap.xml",
+                 "/api/v1/docpages", "/api/v1/docpages/how-grading-works"):
+        get = await client.get(path)
+        head = await client.head(path)
+        assert get.status_code == head.status_code == 200, path
+        assert head.headers["content-type"] == get.headers["content-type"], path
+        assert head.content == b"", path
+    assert (await client.head("/api/v1/toolpages/sitemap-2.xml")).status_code == 404
+    assert (await client.head("/api/v1/docpages/no-such-doc")).status_code == 404
+    tp.reset_index_cache()

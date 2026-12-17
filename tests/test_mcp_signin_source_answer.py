@@ -278,7 +278,7 @@ async def test_source_scan_failure_is_an_error_with_a_next_step(monkeypatch):
     monkeypatch.setattr(ms, "_get", _api([], repo=_err("/public/scan/x/y", 404)))
     res = await _call({"endpoint_url": "https://mcp.supabase.com/mcp"})
     assert res.is_error is True
-    assert "could not grade Supabase's published source code (supabase/mcp)" in \
+    assert "could not check Supabase's published source code (supabase/mcp)" in \
         res.content[0].text
 
 

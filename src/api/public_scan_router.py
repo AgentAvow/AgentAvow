@@ -684,7 +684,11 @@ async def _run_and_cache_behavioral(
     ``env_names`` / ``readme_text`` are only forwarded when set, so the call shape for
     a plain install plan is unchanged."""
     from src.scanner.behavioral.graders import grade_summary
-    from src.scanner.behavioral.runner import behavioral_findings, run_behavioral
+    from src.scanner.behavioral.runner import (
+        BEHAVIORAL_RUNNER_VERSION,
+        behavioral_findings,
+        run_behavioral,
+    )
     kwargs: dict = {}
     if plan:
         kwargs["plan"] = plan
@@ -707,6 +711,7 @@ async def _run_and_cache_behavioral(
         # (src/jobs/sandbox_watchdog.py): sandbox_disk_low means the box itself is sick.
         await _bump_behavioral(f"runner_error:{str(res.error).split(':', 1)[0][:40]}")
     block = res.to_public_dict()
+    block["runner_version"] = BEHAVIORAL_RUNNER_VERSION
     if version:
         block["version"] = str(version)
     block["findings"] = [
@@ -1010,13 +1015,17 @@ def _apply_behavioral_score(data: dict, block: dict | None) -> dict:
     return out
 
 
-async def _behavioral_block(data: dict, force: bool = False) -> dict | None:
+async def _behavioral_block(data: dict, force: bool = False, *,
+                            rerun_failed: bool = False) -> dict | None:
     """Behavioral tier for a scan's npm/pypi/docker coordinate, kept SEPARATE from the
     signed score (a runtime observation isn't offline-recomputable).
 
     AUTOMATIC + non-blocking: returns the cached result if present; if not, kicks off a
     background run (so the scorecard fills in on the next load) and returns a ``pending``
     marker. ``force=True`` (the manual "re-run" button) runs a fresh one inline.
+    ``rerun_failed=True`` (an explicit ``?force=true`` rescan) starts a background run
+    over a cached block that did not observe the tool, at most once per coordinate per
+    ``_FORCED_RERUN_COOLDOWN`` and under a global hourly cap (``_claim_forced_rerun``).
     A package the static scan flagged as an MCP server gets the exerciser plan
     (``npm-mcp`` / ``pypi-mcp``); a docker coordinate runs the image itself."""
     from src.config import settings
@@ -1045,6 +1054,18 @@ async def _behavioral_block(data: dict, force: bool = False) -> dict | None:
                 surface, str(name), declared, **run_kwargs) or {
                 "ran": False, "reason": "behavioral tier error"}
     cached = await _get_cached_behavioral(surface, str(name), declared, plan, version)
+    if cached and rerun_failed and await _forced_rerun_due(cached, member):
+        # Re-run in the background like any other run (lock, slot, queue). The failed
+        # block stays cached until the new one replaces it, so the page never loses it.
+        await _bump_behavioral("forced_rerun")
+        priority = _behavioral_slots.current_priority()
+        payload = _queue_payload(surface, str(name), declared, run_kwargs, force=True)
+        outcome = await _start_behavioral_payload(payload, priority, check_cache=False)
+        if outcome == "started":
+            return _running_block()
+        if outcome == "no_slot":
+            return _queued_block(await _behavioral_slots.enqueue(member, payload, priority))
+        # locked: a run for it is in flight or just finished; serve what is cached.
     if cached:
         await _bump_behavioral("cache_hit")
         return cached
@@ -1069,6 +1090,65 @@ async def _behavioral_block(data: dict, force: bool = False) -> dict | None:
         return {"ran": False, "pending": False, "state": "unavailable",
                 "reason": BEHAVIORAL_UNAVAILABLE_REASON}
     return _queued_block(pos)
+
+
+# One forced re-run of a failed sandbox block per coordinate per hour, whoever asks, and
+# at most _FORCED_RERUN_GLOBAL_PER_HOUR across all coordinates. The fresh-scan limits
+# (per IP + global) already gate the ?force=true call itself; these stop many callers
+# (or joiners of one in-flight scan) from re-running one target, and many forced
+# rescans of different failed targets from flooding the sandbox queue.
+_FORCED_RERUN_COOLDOWN = 3600
+_FORCED_RERUN_GLOBAL_PER_HOUR = 30
+_FORCED_RERUN_PREFIX = "ag:behavioral:forced_rerun:"
+
+
+async def _forced_rerun_due(block: dict, member: str) -> bool:
+    """True when a forced rescan should drop this cached block and re-run the sandbox:
+    the block did not observe the tool (``runner.block_observed``), and this call claimed
+    the coordinate's cooldown. Fails CLOSED: a Redis error means no re-run."""
+    from src.scanner.behavioral.runner import block_observed
+    if block_observed(block):
+        return False
+    return await _claim_forced_rerun(member)
+
+
+async def _claim_forced_rerun(member: str) -> bool:
+    """Claim the coordinate's hourly forced re-run, then a place under the global hourly
+    cap. A claim refused by the global cap is handed back so the coordinate can try again
+    when the cap frees."""
+    try:
+        from src.redis_client import get_redis
+        r = get_redis()
+        key = f"{_FORCED_RERUN_PREFIX}{member}"
+        if not await r.set(key, "1", nx=True, ex=_FORCED_RERUN_COOLDOWN):
+            return False
+        hour = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
+        gkey = f"{_FORCED_RERUN_PREFIX}global:{hour}"
+        n = int(await r.incr(gkey) or 0)
+        await r.expire(gkey, 2 * 3600)
+        if n > _FORCED_RERUN_GLOBAL_PER_HOUR:
+            await r.delete(key)
+            await _bump_behavioral("forced_rerun_capped")
+            return False
+        return True
+    except Exception:
+        return False
+
+
+async def _forced_rerun_from_scan_job(shaped: dict, out: dict) -> None:
+    """The stale-block re-run of a ``?force=true`` rescan, asked for by the background
+    scan job itself once the fresh static scan is cached.
+
+    A forced rescan that outlives the request's wait answers 202 ``checking``; the
+    response that would have asked for the re-run (``rerun_failed``) is never built, and
+    the next call is a cache hit with no ``force``. So the job asks instead, through
+    ``_behavioral_block`` with ``rerun_failed=True`` (same per-coordinate hourly claim and
+    global hourly cap). The block it returns goes in ``out["block"]`` so a request that
+    did wait for the scan serves it instead of asking a second time. Never raises."""
+    try:
+        out["block"] = await _behavioral_block(shaped, rerun_failed=True)
+    except Exception:  # noqa: BLE001 — a background task has nobody to raise to
+        logger.debug("forced sandbox re-run from the scan job failed", exc_info=True)
 
 
 BEHAVIORAL_RUNNING_REASON = "analysis running — reload in ~1 min"
@@ -1376,13 +1456,16 @@ def page_snapshot(data: dict) -> dict | None:
                     item[k] = item[k][:300]
             items.append(item)
         meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        # A package scan records "is an MCP server" on its artifact scan, not metadata.
+        art = data.get("artifact_scan") or data.get("surface_detail")
+        art = art if isinstance(art, dict) else {}
         files = meta.get("files_scanned")
         snap: dict = {
             "tool_description": str(data.get("tool_description") or "")[:300],
             "items": items,
             "files_scanned": files if isinstance(files, int) and not isinstance(files, bool)
             else None,
-            "is_mcp_server": bool(meta.get("is_mcp_server")),
+            "is_mcp_server": bool(meta.get("is_mcp_server") or art.get("is_mcp_server")),
             # The scanned release, so a version added to the known-malicious list later
             # is matched against the stored row (Browse, the tool page).
             "package_version": str(data["package_version"])[:100]
@@ -1423,6 +1506,7 @@ async def _capture_community_scan(
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     from src.models import CommunityScan
+    from src.tool_sitemap_selection import tool_kind_of_scan
 
     findings = data.get("findings") or {}
     meta = data.get("metadata") or {}
@@ -1484,6 +1568,8 @@ async def _capture_community_scan(
         decision=_dec,
         decision_reason=_dec_reason,
         page_snapshot=page_snapshot(data),
+        # What kind of agent tool it is, for the tool sitemap's ranking (t52).
+        tool_kind=tool_kind_of_scan(surface, repo, data),
         scan_count=1,
     )
     # IndexNow (src/indexnow.py): the row's answer before this write, so only a new
@@ -1531,6 +1617,7 @@ async def _capture_community_scan(
             decision=values["decision"],
             decision_reason=values["decision_reason"],
             page_snapshot=values["page_snapshot"],
+            tool_kind=values["tool_kind"],
             critical=values["critical"],
             high=values["high"],
             findings_count=values["findings_count"],
@@ -2253,6 +2340,126 @@ async def _refresh_package(surface: str, name: str, version: str | None,
         pass  # best-effort; the next stored read serves whatever exists
 
 
+# --- packages checked at install time join the catalog (owner decision 2026-12-16) ---
+# A package the plugin's INSTALL hook checks gets a catalog row (Browse, the sitemap,
+# IndexNow), as a fresh scan would give it. The session-start check, which reads a
+# project's whole dependency list, does not. The row holds the latest release
+# (unpinned), whatever version the hook asked about. It is written in the background,
+# so the hook's answer and its response time do not change. The User-Agent can be
+# spoofed, so this path spends what a fresh scan spends and adds its own limits:
+#   * the same per-IP and global fresh-scan budget (enforce_fresh_scan_limit);
+#   * at most _INSTALL_CATALOG_DAILY_CAP rows added this way per UTC day (Redis);
+#   * one attempt per package an hour (Redis), so a repeated install costs one lookup;
+#   * the refresh queue's pending cap and concurrency (_REFRESH_MAX_PENDING, _refresh_sem).
+# A package that is already in the catalog, is not on the registry or fails to scan
+# gets no new row. Without Redis nothing is added (the daily cap could not be kept).
+_INSTALL_CATALOG_DAILY_CAP = 200
+_INSTALL_CATALOG_DAY_PREFIX = "catalog_install_rows:"
+_INSTALL_CATALOG_SEEN_PREFIX = "catalog_install_seen:"
+_INSTALL_CATALOG_SEEN_TTL = 3600
+_INSTALL_CATALOG_POLL_S = 5
+_INSTALL_CATALOG_WAIT_S = 120
+
+
+def _schedule_install_catalog_capture(surface: str, name: str, request: object) -> None:
+    global _refresh_pending
+    if _refresh_pending >= _REFRESH_MAX_PENDING:
+        return
+    try:
+        asyncio.get_running_loop().create_task(
+            _install_catalog_capture_counted(surface, name, request))
+        _refresh_pending += 1
+    except RuntimeError:
+        pass
+
+
+async def _install_catalog_capture_counted(surface: str, name: str, request: object) -> None:
+    global _refresh_pending
+    try:
+        await _install_catalog_capture(surface, name, request)
+    finally:
+        _refresh_pending = max(0, _refresh_pending - 1)
+
+
+async def _package_row_exists(surface: str, name: str) -> bool:
+    """True when the catalog already has a row for this package (any version)."""
+    from src.database import async_session
+    from src.models import CommunityScan
+
+    repo = canonical_package_name(surface, name)
+    async with async_session() as s:
+        row = (await s.execute(
+            select(CommunityScan.id).where(
+                CommunityScan.surface == surface, CommunityScan.repo == repo,
+            ).limit(1)
+        )).first()
+    return row is not None
+
+
+async def _take_install_catalog_slot() -> bool:
+    """Spend one of today's install-hook catalog rows. False when today's are spent, or
+    when Redis cannot say (fail closed)."""
+    try:
+        from src.redis_client import get_redis
+        r = get_redis()
+        key = f"{_INSTALL_CATALOG_DAY_PREFIX}{datetime.now(timezone.utc).date().isoformat()}"
+        n = await r.incr(key)
+        if n == 1:
+            await r.expire(key, 2 * 24 * 3600)
+        return int(n) <= _INSTALL_CATALOG_DAILY_CAP
+    except Exception:
+        return False
+
+
+async def _install_catalog_capture(surface: str, name: str, request: object) -> None:
+    """Add the unpinned package to the catalog when it is not there yet (see above)."""
+    try:
+        from src.redis_client import get_redis
+
+        canon = canonical_package_name(surface, name)
+        repo = _package_cache_repo(surface, canon, None)
+        try:
+            seen = f"{_INSTALL_CATALOG_SEEN_PREFIX}{surface}/{repo}"
+            if not await get_redis().set(seen, "1", nx=True,
+                                         ex=_INSTALL_CATALOG_SEEN_TTL):
+                return  # tried within the hour
+        except Exception:
+            return
+        if await _package_row_exists(surface, canon):
+            return
+        if await _get_refresh_error(surface, repo):
+            return  # the latest release failed to scan for a reason a retry won't fix
+        from src.api.rate_limit import enforce_fresh_scan_limit
+        try:
+            await enforce_fresh_scan_limit(request)
+        except HTTPException:
+            return  # the fresh-scan budget is spent: a fresh scan would be refused too
+        if not await _take_install_catalog_slot():
+            return
+        data = await _get_cached(surface, repo)
+        if data is None:
+            # The same refresh a stored read queues (one per coordinate across workers).
+            # When another worker holds it, wait for its result.
+            await _refresh_package(surface, name, None, surface, repo)
+            waited = 0
+            while True:
+                data = await _get_cached(surface, repo)
+                if data is not None or waited >= _INSTALL_CATALOG_WAIT_S:
+                    break
+                if await _get_refresh_error(surface, repo):
+                    return  # not on the registry, or not scannable
+                await asyncio.sleep(_INSTALL_CATALOG_POLL_S)
+                waited += _INSTALL_CATALOG_POLL_S
+            if data is None:
+                return
+        from src.database import async_session
+        async with async_session() as s:
+            await _capture_community_scan(surface, name, data, s, surface=surface)
+    except Exception:
+        logger.debug("install-hook catalog capture failed for %s:%s", surface, name,
+                     exc_info=True)
+
+
 # --- slow fresh scans answer "checking" instead of a 503 ----------------------------
 # A first scan can run past any caller's budget (npm claude-mem and hyperframes took
 # ~100 s and hit the old 90 s cap as a 503). Every scan route (package, repo, skill, MCP
@@ -2626,22 +2833,37 @@ async def scan_package_endpoint(
     cache_owner = surface
     cache_repo = _package_cache_repo(surface, canonical_package_name(surface, name), version)
 
+    def _shaped(data: dict) -> dict:
+        return {"package_coordinate": {"surface": surface, "name": name},
+                "package_version": data.get("package_version"),
+                "declared_scope": data.get("declared_scope") or {},
+                "artifact_scan": data.get("artifact_scan") or data.get("surface_detail") or {},
+                "env_reads": data.get("env_reads") or []}
+
+    # Filled by the scan job when it asked for the forced sandbox re-run itself.
+    job_rerun: dict = {}
+    rerun_in_job = (force and not behavioral and request is not None and not version
+                    and surface in ("npm", "pypi", "docker"))
+
     async def _signed_response(data: dict, *, cached: bool) -> PublicScanResponse:
         """Sandbox block first, so a signed observation can be folded into the score
         that gets signed; then sign and shape."""
         block = None
-        shaped = {"package_coordinate": {"surface": surface, "name": name},
-                  "package_version": data.get("package_version"),
-                  "declared_scope": data.get("declared_scope") or {},
-                  "artifact_scan": data.get("artifact_scan") or data.get("surface_detail") or {},
-                  "env_reads": data.get("env_reads") or []}
+        shaped = _shaped(data)
         if surface in ("npm", "pypi", "docker") and version:
             # A pin reads the cached block only, and only when it is stamped with this
             # exact release. A pin never starts a run: the sandbox observes the release the
             # unpinned scan resolves, so pinning old versions cannot churn its one slot.
             block = await _pinned_behavioral_block(shaped, str(version))
+        elif not cached and "block" in job_rerun:
+            # This request's scan job already asked for the forced re-run.
+            block = job_rerun["block"]
         elif surface in ("npm", "pypi", "docker"):
-            block = await _behavioral_block(shaped, force=behavioral)
+            # An explicit ?force=true that got a fresh scan also re-runs a sandbox
+            # block that observed nothing (hourly per coordinate; _forced_rerun_due).
+            block = await _behavioral_block(
+                shaped, force=behavioral,
+                rerun_failed=force and not cached and request is not None)
         scored = _apply_behavioral_score(data, block)
         jws = create_jws(canonicalize(_build_scan_payload(full, scored, behavioral=block)))
         resp = _package_response(full, scored, jws, cached=cached, behavioral=block)
@@ -2651,6 +2873,10 @@ async def scan_package_endpoint(
         # Serve what we have, instantly: the fresh (1h) copy, else the stale (7d) copy
         # while a background refresh runs, else queue a scan and say so. Never a fresh
         # scan inline, never the fresh-scan budget.
+        if _tool_checks.is_install_hook(request):
+            # The install hook (not the session-start dependency read) also adds the
+            # package to the catalog, in the background; this answer is unchanged.
+            _schedule_install_catalog_capture(surface, name, request)
         cached = await _get_cached(cache_owner, cache_repo)
         if cached:
             return await _signed_response(cached, cached=True)
@@ -2694,6 +2920,10 @@ async def scan_package_endpoint(
             except Exception:
                 logger.debug("package capture failed for %s:%s", surface, name,
                              exc_info=True)
+        if rerun_in_job:
+            # ?force=true re-runs a sandbox block that observed nothing even when this
+            # scan outlives the request's wait (202): the job asks, not the response.
+            await _forced_rerun_from_scan_job(_shaped(data), job_rerun)
         return data
 
     data = await _fresh_scan(key=f"{cache_owner}/{cache_repo}", run=_run,
@@ -2774,14 +3004,20 @@ async def _skill_scan(
     full = f"skill:{cache_key}"
     if behavioral:
         force = True  # a deep scan is paired with a fresh static scan (same as repos)
+    # Filled by the scan job when it asked for the forced sandbox re-run itself.
+    job_rerun: dict = {}
+    rerun_in_job = force and not behavioral and request is not None
 
     async def _signed_response(data: dict, *, cached: bool) -> PublicScanResponse:
         """Sandbox block first (cached / background / forced), folded into the score
         that gets signed — the same shape as the repo and package endpoints. Every
         skill in a repo shares the repo's sandbox run (it clones the whole repo)."""
-        block = await _behavioral_block(
-            {**data, "repo_full_name": full_name, "surface_kind": "skill"},
-            force=behavioral)
+        if not cached and "block" in job_rerun:
+            block = job_rerun["block"]  # this request's scan job already asked
+        else:
+            block = await _behavioral_block(
+                {**data, "repo_full_name": full_name, "surface_kind": "skill"},
+                force=behavioral, rerun_failed=force and not cached and request is not None)
         scored = _apply_behavioral_score(data, block)
         jws = create_jws(canonicalize(_build_scan_payload(full, scored, behavioral=block)))
         resp = _package_response(full, scored, jws, cached=cached, behavioral=block)
@@ -2814,6 +3050,9 @@ async def _skill_scan(
                 except Exception:
                     logger.debug("per-skill cache failed for %s/%s", full_name, sub_path,
                                  exc_info=True)
+        if rerun_in_job:  # ?force=true re-runs a failed sandbox block even after a 202
+            await _forced_rerun_from_scan_job(
+                {**data, "repo_full_name": full_name, "surface_kind": "skill"}, job_rerun)
         return data
 
     data = await _fresh_scan(key=f"skill/{cache_key}", run=_run,
@@ -2866,7 +3105,8 @@ async def _mcp_badge_svg(endpoint: str, style: str, theme: str) -> Response:
     data = await _mcp_badge_data(url, key)
     score = data.get("trust_score") if data else None
     decision, certified = await _badge_view(data, score)
-    a_pct, count, unit = await surface_adoption_summary("mcp", "mcp", url)
+    summary = await surface_adoption_summary("mcp", "mcp", url)
+    a_pct, count, unit = summary
     host = url.split("://", 1)[-1]
     svg = render_avow_badge(
         style=style, decision=decision if score is not None else None,
@@ -2875,6 +3115,7 @@ async def _mcp_badge_svg(endpoint: str, style: str, theme: str) -> Response:
         brand=settings.badge_brand, theme=theme, coordinate=f"mcp:{host}",
         adoption=count, adoption_unit=unit, adoption_pct=a_pct,
         not_checked=len(_coverage_gap_notes(data or {})),
+        adoption_insufficient=adoption_insufficient(summary),
     )
     return Response(content=svg, media_type="image/svg+xml", headers={
         "Cache-Control": "public, max-age=3600, s-maxage=86400",
@@ -3512,6 +3753,10 @@ async def _public_scan_repo(
     # that starts a scan (cached 1h hits and joins never consume it). It protects the
     # shared GitHub budget from user traffic; internal callers (no request: the
     # watch/badge/wallet paths) have their own caps.
+    # Filled by the scan job when it asked for the forced sandbox re-run itself.
+    job_rerun: dict = {}
+    rerun_in_job = force and not behavioral and request is not None
+
     async def _run() -> dict:
         from src.github_auth import get_github_token
         from src.scanner.scan import scan_repo
@@ -3554,6 +3799,9 @@ async def _public_scan_repo(
                 asyncio.create_task(notify_scan_change(full_name, new_score, old_score))
             except Exception:
                 logger.debug("Failed to dispatch scan-change webhook for %s", full_name)
+        if rerun_in_job:  # ?force=true re-runs a failed sandbox block even after a 202
+            await _forced_rerun_from_scan_job({**data, "repo_full_name": full_name},
+                                              job_rerun)
         return data
 
     data = await _fresh_scan(key=f"github/{full_name}", run=_run,
@@ -3570,10 +3818,16 @@ async def _public_scan_repo(
     drift = _compute_tool_drift(old_cached, data)
 
     # Behavioral runs AUTOMATICALLY for npm/pypi-mapped repos (cached/background),
-    # enriching the scorecard without a click. ?behavioral=true forces a fresh run.
+    # enriching the scorecard without a click. ?behavioral=true forces a fresh run; a
+    # plain ?force=true re-runs a cached block that observed nothing (_forced_rerun_due).
+    # Internal callers (catalog re-score: no request) leave that to on_scan_change.
     # Computed BEFORE signing so a signed observation can be folded into the score.
-    block = await _behavioral_block(
-        {**data, "repo_full_name": full_name}, force=behavioral)
+    if "block" in job_rerun:
+        block = job_rerun["block"]  # this request's scan job already asked for it
+    else:
+        block = await _behavioral_block(
+            {**data, "repo_full_name": full_name}, force=behavioral,
+            rerun_failed=force and request is not None)
     scored = _apply_behavioral_score(data, block)
 
     # Sign (JCS-canonical payload for cross-implementation verification)
@@ -4558,21 +4812,25 @@ async def _card_adoption(
     """(surface, adoption_score_100, headline_count, unit) for every badge and card
     style, so the compact badge, ``badge?style=card`` and ``card.svg`` can never
     disagree. The level comes from the full multi-axis score the report shows when it
-    has data; the headline count and unit come from the surface summary."""
+    has data; the headline count and unit come from the surface summary. Its
+    ``insufficient`` flag (:func:`adoption_insufficient`) is True when too few usage
+    signals back the score, so no card shows a level word for it."""
     a_surface = owner.lower() if owner.lower() in _PKG_BADGE_SURFACES else "github"
     try:
-        a_pct, count, unit = await surface_adoption_summary(a_surface, owner, repo)
+        summary = await surface_adoption_summary(a_surface, owner, repo)
+        a_pct, count, unit = summary
+        thin = adoption_insufficient(summary)
     except Exception:
-        a_pct, count, unit = None, None, None
+        a_pct, count, unit, thin = None, None, None, False
     if db is not None and a_surface == "github":
         try:
             full = await scan_adoption(owner=owner, repo=repo, db=db)
             fs = full.get("adoption_score_100") if full else None
             if fs is not None and not full.get("insufficient_data"):
-                a_pct = fs
+                a_pct, thin = fs, False
         except Exception:
             pass
-    return a_surface, a_pct, count, unit
+    return AdoptionSummary(a_surface, a_pct, count, unit, insufficient=thin)
 
 
 async def _avow_badge_response(
@@ -4584,13 +4842,15 @@ async def _avow_badge_response(
     """The opt-in Avow badge family (``src.api.badge_avow``) — same inputs and the same
     open-CORS, regenerate-per-view headers as the classic badge."""
     from src.api.badge_avow import render_avow_badge
-    a_surface, a_pct, adoption, a_unit = await _card_adoption(owner, repo, db)
+    card = await _card_adoption(owner, repo, db)
+    a_surface, a_pct, adoption, a_unit = card
     coordinate = f"{owner}/{repo}" if a_surface == "github" else f"{owner}:{repo}"
     svg = render_avow_badge(
         style=style, decision=decision, score=int(score) if score is not None else None,
         certified=certified, brand=settings.badge_brand, theme=theme,
         coordinate=coordinate, adoption=adoption, adoption_unit=a_unit,
         adoption_pct=a_pct, not_checked=not_checked,
+        adoption_insufficient=adoption_insufficient(card),
     )
     return Response(
         content=svg,
@@ -4891,7 +5151,9 @@ async def scan_adoption(
     # server with cached Smithery/PulseMCP data.)
 
     result = compute_adoption(axes, first_party_volume_factor=fp_volume)
-    return result.to_public_dict()
+    out = result.to_public_dict()
+    out["note"] = adoption_note(out.get("insufficient_data"))
+    return out
 
 
 async def _surface_adoption_axes(surface: str, owner: str, repo: str):
@@ -5080,25 +5342,54 @@ async def _surface_adoption_axes(surface: str, owner: str, repo: str):
     return axes, headline
 
 
+class AdoptionSummary(tuple):
+    """``(adoption_score_100, headline_count, unit)``, unpacked as a plain 3-tuple by
+    every caller, with ``insufficient`` riding along: True when too few usage signals
+    back the score (the API's ``insufficient_data``). Read it with
+    :func:`adoption_insufficient`, which also takes a plain tuple (False)."""
+
+    insufficient: bool = False
+
+    def __new__(cls, *items: object, insufficient: bool = False) -> AdoptionSummary:
+        obj = super().__new__(cls, items)
+        obj.insufficient = bool(insufficient)
+        return obj
+
+
+def adoption_insufficient(summary: object) -> bool:
+    """The ``insufficient`` flag of a :class:`AdoptionSummary`; False for anything else."""
+    return bool(getattr(summary, "insufficient", False))
+
+
+def adoption_note(insufficient: object) -> str | None:
+    """The public API's plain ``note`` on an adoption answer: one sentence when there
+    isn't enough usage data yet (``src/adoption_display.py``), else None."""
+    from src.adoption_display import THIN_DATA_SENTENCE
+    return THIN_DATA_SENTENCE if insufficient else None
+
+
 async def surface_adoption_summary(
     surface: str, owner: str, repo: str,
 ) -> tuple[int | None, int | None, str | None]:
-    """(adoption_score_100, headline_count, unit) for community_scans persistence.
-    Fail-open → (None, None, None) so a fetch hiccup never blocks a catalog re-scan."""
+    """(adoption_score_100, headline_count, unit) for community_scans persistence, as an
+    :class:`AdoptionSummary` (its ``insufficient`` flag says when too few usage signals
+    back the score). Fail-open → (None, None, None) so a fetch hiccup never blocks a
+    catalog re-scan."""
     try:
         from src.scanner.adoption import compute_adoption
 
         axes, headline = await _surface_adoption_axes(surface, owner, repo)
         if not axes and not headline:
-            return None, None, None
-        score = compute_adoption(axes).to_public_dict().get("adoption_score_100")
-        return (
-            score,
+            return AdoptionSummary(None, None, None)
+        pub = compute_adoption(axes).to_public_dict()
+        return AdoptionSummary(
+            pub.get("adoption_score_100"),
             (headline or {}).get("count"),
             (headline or {}).get("unit"),
+            insufficient=bool(pub.get("insufficient_data")),
         )
     except Exception:
-        return None, None, None
+        return AdoptionSummary(None, None, None)
 
 
 @router.get("/adoption", dependencies=[Depends(rate_limit_reads)])
@@ -5120,6 +5411,7 @@ async def scan_adoption_surface(
     axes, headline = await _surface_adoption_axes(surface, owner, repo)
     out = compute_adoption(axes).to_public_dict()
     out["headline"] = headline
+    out["note"] = adoption_note(out.get("insufficient_data"))
     return out
 
 
