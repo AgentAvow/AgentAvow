@@ -107,19 +107,23 @@ async def run(approve: str | None, drop: str | None) -> int:
     from sqlalchemy import select, update
 
     from src.database import async_session
-    from src.jobs.vuln_watch import pending_pair, remove_pending, select_approved
+    from src.jobs.vuln_watch import pending_pair, remove_pending, select_approved, unmatched_parts
     from src.models import CommunityScan, ToolWatch
     from src.redis_client import get_redis
 
     redis = get_redis()
     pending = await _load(redis)
     if drop:
+        for part in unmatched_parts(pending, drop):
+            print(f"No pending entry for {part}.")
         dropped, _ = select_approved(pending, drop)
         pending = await remove_pending(redis, {pending_pair(e) for e in dropped})
         print(f"Dropped {len(dropped)}.")
     if not approve:
         _print(pending)
         return 0
+    for part in unmatched_parts(pending, approve):
+        print(f"No pending entry for {part}.")
     chosen, _ = select_approved(pending, approve)
     watched = 0
 

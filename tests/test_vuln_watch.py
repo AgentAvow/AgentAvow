@@ -223,3 +223,11 @@ def test_select_approved_by_advisory_id_survives_a_shifted_list():
     shifted = [_p("new", "GHSA-9")] + pending
     ok, _ = vw.select_approved(shifted, "MAL-2026-7")
     assert [e["full_name"] for e in ok] == ["b"]
+
+
+def test_unmatched_parts_names_typos_and_out_of_range_positions():
+    pending = [{"full_name": "a", "advisory": "GHSA-1111"},
+               {"full_name": "b", "advisory": "MAL-2026-7"}]
+    assert vw.unmatched_parts(pending, "all") == []
+    assert vw.unmatched_parts(pending, "now") == []
+    assert vw.unmatched_parts(pending, "ghsa-1111, 2, 9, GHSA-typo") == ["9", "GHSA-typo"]

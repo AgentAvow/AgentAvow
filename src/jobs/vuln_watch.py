@@ -249,6 +249,26 @@ def select_approved(pending: list[dict], spec: str) -> tuple[list[dict], list[di
             [e for i, e in enumerate(pending) if i not in picks])
 
 
+def unmatched_parts(pending: list[dict], spec: str) -> list[str]:
+    """Parts of an approval spec that pick nothing (a typo'd advisory id, a position
+    past the end), so the script can say so instead of a bare "0 of 0"."""
+    spec = (spec or "").strip()
+    if spec.lower() in ("all", "now"):
+        return []
+    ids = {str(e.get("advisory") or "").lower() for e in pending}
+    out = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if part.isdigit():
+            if not 1 <= int(part) <= len(pending):
+                out.append(part)
+        elif part.lower() not in ids:
+            out.append(part)
+    return out
+
+
 def pending_pair(e: dict) -> tuple[str, str]:
     """What identifies a pending entry: the stored answer and the advisory."""
     return (str(e.get("full_name") or ""), str(e.get("advisory") or ""))
