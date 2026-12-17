@@ -155,7 +155,7 @@ class _Facts:
     """Everything a badge shows, resolved once so both styles say the same thing."""
 
     def __init__(self, decision, score, certified, adoption, adoption_unit, adoption_pct,
-                 coordinate, light, not_checked=0):
+                 coordinate, light, not_checked=0, adoption_insufficient=False):
         self.scored = score is not None
         self.not_checked = max(0, int(not_checked or 0))
         self.score = max(0, min(100, int(score))) if self.scored else None
@@ -176,8 +176,17 @@ class _Facts:
         # accessible title.
         self.adoption_unit_full = (adoption_unit or "").strip()
         self.adoption_unit = short_unit(self.adoption_unit_full)
-        self.adoption_word = (adoption_level(self.adoption_pct) if self.has_adoption
-                              else "no signal yet")
+        # One rule on every surface (src/adoption_display.py): no level word when too
+        # few usage signals back the score or the answer is Do not connect.
+        from src.adoption_display import THIN_DATA_SHORT, show_adoption_level
+        if not self.has_adoption:
+            self.adoption_word = "no signal yet"
+        elif adoption_insufficient:
+            self.adoption_word = THIN_DATA_SHORT
+        elif show_adoption_level(decision=d.value if d else None):
+            self.adoption_word = adoption_level(self.adoption_pct)
+        else:
+            self.adoption_word = ""
         self.coordinate = coordinate
         # A visible "partial scan" marker whenever the scan disclosed coverage gaps
         # (not only in the accessible title), in the Review colour.
@@ -630,6 +639,7 @@ def render_avow_badge(
     brand: str = "AgentAvow", theme: str = "auto", coordinate: str = "",
     adoption: int | None = None, adoption_unit: str | None = None,
     adoption_pct: int | None = None, not_checked: int = 0,
+    adoption_insufficient: bool = False,
 ) -> str:
     """Render one AgentAvow badge as SVG text.
 
@@ -641,6 +651,8 @@ def render_avow_badge(
     ``certified`` only takes effect on a Safe answer with a score. ``adoption`` is the
     headline count; ``adoption_pct`` is the 0-100 adoption score that sets the gauge
     (``score_0_100``; the card's ``adoptionPct`` log scale of the count when missing).
+    ``adoption_insufficient`` (too few usage signals behind that score) swaps the level
+    word for "not enough data yet"; a Do not connect answer shows no level word.
     """
     if style not in AVOW_STYLES:
         raise ValueError(f"unknown badge style {style!r}")
@@ -649,7 +661,8 @@ def render_avow_badge(
     if adoption_pct is None:
         adoption_pct = adoption_pct_from_count(adoption)
     f = _Facts(decision, score, certified, adoption, adoption_unit, adoption_pct,
-               coordinate, light=(theme == "light"), not_checked=not_checked)
+               coordinate, light=(theme == "light"), not_checked=not_checked,
+               adoption_insufficient=adoption_insufficient)
     p = _Paint(theme)
     if style == "card":
         return _card(f, p, brand)

@@ -67,7 +67,10 @@ CLIENTS = ("plugin", "connector", "chatgpt", "web", "cli_api", "other")
 _CARD_CLIENTS = frozenset({"connector", "chatgpt", "web", "other"})
 # The plugin's hooks (src.api.metrics_dashboard_router.HOOK_UA_PREFIXES; kept equal by
 # a test). The pre-tool gate never calls AgentAvow.
-PLUGIN_UA_PREFIXES = ("agentavow-precheck", "agentavow-preinstall", "agentavow-pre_install")
+# The install hook alone: it checks a package the user is about to install. The
+# session-start check (``agentavow-precheck``) reads a project's dependency list.
+INSTALL_HOOK_UA_PREFIXES = ("agentavow-preinstall", "agentavow-pre_install")
+PLUGIN_UA_PREFIXES = ("agentavow-precheck", *INSTALL_HOOK_UA_PREFIXES)
 
 
 def day_key(day: date) -> str:
@@ -133,6 +136,24 @@ def check_client(request: Any) -> str | None:
         return None if (ip and ip in _owner_ips()) else client
     except Exception:
         return None
+
+
+def is_install_hook(request: Any) -> bool:
+    """True when the request comes from the plugin's install hook (by its User-Agent,
+    through the same classifier as ``check_client``). Spoofable, like every
+    User-Agent: callers must not let it bypass a limit."""
+    try:
+        from starlette.requests import Request
+
+        if not isinstance(request, Request):
+            return False
+        from src.traffic_class import classify_user_agent
+
+        ua = request.headers.get("user-agent") or ""
+        return (classify_user_agent(ua) == "agentavow"
+                and ua.strip().lower().startswith(INSTALL_HOOK_UA_PREFIXES))
+    except Exception:
+        return False
 
 
 def counts_for(request: Any) -> bool:

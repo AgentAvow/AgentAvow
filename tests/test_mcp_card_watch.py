@@ -24,15 +24,18 @@ from tests import mcp_wire as wire
 
 # trust-card-v14 as main served it before the button. The ChatGPT caller keeps getting
 # exactly these bytes while CONNECTOR_WATCH_LINE_CHATGPT is off. Re-pinned 2026-12-15
-# (was 87a0f78d...) for the "verifiable offline" wording; the owner Rescans after deploy.
+# (was 87a0f78d...) for the "verifiable offline" wording, and 2026-12-16 (was
+# 9adf8f67...) for the adoption rule (no level word on thin data or Do not connect,
+# src/adoption_display.py); the owner Rescans after deploy.
 MAIN_V14 = (pathlib.Path(__file__).parent / "fixtures" / "mcp_trust_card_v14_main.html"
             ).read_text(encoding="utf-8")
-MAIN_V14_SHA256 = "9adf8f67d32cd384ab4891eaf225699e4a0eb9253929e09073b32fe466a25157"
+MAIN_V14_SHA256 = "c5236141c1886d794781cdeb5fd548b444821d18f078e4df4bc05f1f93ae04f0"
 # v14 with the button: Claude and Codex, and ChatGPT with the setting on. Those bytes
-# move only on purpose (was e85e11df... / f98e560f... before the wording change).
-MAIN_V14_BUTTON_SHA256 = "756277094886ddbdc6a4018c3408af09b7c83d41f3ecf6e93d35ce7a7a8afef4"
+# move only on purpose (was e85e11df... / f98e560f... before the wording change, then
+# 75627709... / ef266dc9... before the 2026-12-16 adoption rule).
+MAIN_V14_BUTTON_SHA256 = "7db72d635240aa8f067cdf4200e8bb4de3d9ddaf3736dbff1af1fb888ad80a51"
 MAIN_V14_BUTTON_CHATGPT_SHA256 = (
-    "ef266dc9f55d6a2eaf90cd26ac47925a1ad8e3b1c88b1dbb871632bc4196ccf8")
+    "e69bafaf91ba8361763f968e9fab683680702d3a84b0fb75855128142970401d")
 
 # argv: [structuredContent, {"openai": bool, "host": str|null}]. Renders through
 # window.openai.toolOutput (ChatGPT) or the ui/notifications/tool-result message

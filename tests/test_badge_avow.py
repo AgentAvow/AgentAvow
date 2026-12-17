@@ -185,7 +185,10 @@ def test_compact_adoption_is_a_small_needle_gauge():
 def test_card_names_both_scores_and_the_full_phrase():
     svg = _render("card", "do_not_connect", 18, False, adoption=82400, pct=70)
     assert "Do not connect" in svg and ">18<" in svg and "82.4k" in svg
-    assert "Widely relied" in svg and "Restricted" in svg  # adoption level + tier word
+    # The tier word, but no adoption level word beside a Do not connect answer
+    # (src/adoption_display.py); a Review answer shows it.
+    assert "Restricted" in svg and "Widely relied" not in svg
+    assert "Widely relied" in _render("card", "review", 60, False, adoption=82400, pct=70)
     assert "trust 18/100" in svg and "adoption 82.4k stars" in svg  # accessible title
 
 
