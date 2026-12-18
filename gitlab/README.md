@@ -10,7 +10,6 @@ Built for self-managed GitLab behind a firewall, where the hosted scanner cannot
 |------|---------|
 | `templates/scan.yml` | The CI/CD component (`include: component:`), with typed inputs. |
 | `agentavow-scan.gitlab-ci.yml` | The same job as a plain includable file, for instances that cannot use components. |
-| `../docker/scanner.Dockerfile` | The slim scanner image the job runs in, published as `ghcr.io/agentavow/scanner:0.1`. |
 
 ## What the scan is
 
@@ -35,14 +34,15 @@ What a local scan does not include, because each needs a network or a key the ru
 
 ## The image
 
-`docker/scanner.Dockerfile` at the repository root builds `python:3.12-slim` plus `git`, `httpx`, `pyyaml` and the scanner package. No web stack, no database driver. Pull the published image, `ghcr.io/agentavow/scanner:0.1`, and mirror it into the registry your runners can reach. Or build it yourself from the repository root:
+The job runs in the published scanner image, `ghcr.io/agentavow/scanner:0.1`: `python:3.12-slim` plus `git`, `httpx`, `pyyaml` and the scanner package. No web stack, no database driver. Pull it and mirror it into the registry your runners can reach:
 
 ```bash
-docker build -f docker/scanner.Dockerfile -t registry.example.internal/mirrors/agentavow/scanner:0.1 .
+docker pull ghcr.io/agentavow/scanner:0.1
+docker tag ghcr.io/agentavow/scanner:0.1 registry.example.internal/mirrors/agentavow/scanner:0.1
 docker push registry.example.internal/mirrors/agentavow/scanner:0.1
 ```
 
-Either way, pin a tag. The image has no entrypoint, so it works as a GitLab job image; `CMD` runs `agentavow scan .` for plain `docker run -v "$PWD:/src"`.
+Pin a tag. The image has no entrypoint, so it works as a GitLab job image; `CMD` runs `agentavow scan .` for plain `docker run -v "$PWD:/src"`.
 
 The image sets `safe.directory=*` for git. Runners check the repository out as a different user than the job runs as, and without that setting git refuses to list the files and the scan would fall back to a filesystem walk with a different file set.
 
@@ -109,7 +109,7 @@ docker run --rm -v "$PWD:/src" ghcr.io/agentavow/scanner:0.1 \
   agentavow scan . --fail-on do_not_connect --gitlab-code-quality gl-code-quality-report.json
 ```
 
-Or without the image: `pip install "git+https://github.com/AgentAvow/AgentAvow.git"` and run `agentavow scan .`.
+The scanner ships only as this image, so the machine needs Docker (Linux, or Docker Desktop on macOS and Windows).
 
 ## Exit codes
 

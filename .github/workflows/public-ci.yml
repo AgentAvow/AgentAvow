@@ -1,0 +1,86 @@
+name: Public CI
+
+# Checks for the folders in this repo: the npm gates, the stdio MCP server, the Python
+# gates, the OPA policy and the standards vectors. Each job runs one section of
+# .github/scripts/public-checks.sh, which the private repo also runs on every export
+# before it is published.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-ci-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  js:
+    name: npm gates (sdk/js)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: bash .github/scripts/public-checks.sh js
+
+  mcp-server:
+    name: Stdio MCP server (sdk/mcp-server, MIT)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The package says >=3.9, but ubuntu-latest has no 3.9 build any more.
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: bash .github/scripts/public-checks.sh mcp-server
+        env:
+          PYTHON: python
+
+  python-gates:
+    name: Python gates (sdk/python-gates, MIT)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: bash .github/scripts/public-checks.sh python-gates
+        env:
+          PYTHON: python
+
+  opa:
+    name: OPA policy tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash .github/scripts/public-checks.sh opa
+
+  standards:
+    name: Standards vectors (generate + verify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # Node 24.7 or later has ML-DSA in node:crypto, which the post-quantum set needs.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: bash .github/scripts/public-checks.sh standards

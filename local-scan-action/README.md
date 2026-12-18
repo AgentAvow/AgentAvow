@@ -3,7 +3,8 @@
 Run AgentAvow's tool-safety scan **inside your CI runner**, on your checked-out code.
 
 - **Private repos work.** The scan runs on the code already checked out in the runner — nothing is sent to AgentAvow, and no token is handed to us.
-- **Same answer and score as a hosted scan.** It uses the exact same detection engine and scoring (`src/scanner/local_scan.py` → shared `scan.py` helpers), over the same file set (git-tracked files only), so the score matches a hosted scan of the same tree.
+- **Same answer and score as a hosted scan.** It runs the published scanner image, `ghcr.io/agentavow/scanner`, which carries the exact same detection engine and scoring as the hosted service, over the same file set (git-tracked files only), so the score matches a hosted scan of the same tree.
+- **Linux runners.** The image runs under Docker, so use a Linux runner (`ubuntu-latest` has Docker). macOS and Windows runners are not supported.
 - **Actionable output.** Emits SARIF (inline PR annotations via code scanning) and a JSON findings file, and can fail the build on the answer — `fail-on: do_not_connect` or `fail-on: review` — or on a finding severity (`critical | high | medium`).
 
 > A local/CI scan proves the findings. It does **not** mint a signed attestation — that requires AgentAvow's key. For a third-party-verifiable attestation, use the hosted scan/REST API on top.
@@ -37,7 +38,7 @@ jobs:
 | `min-score` | `""` | Fail if the trust score is below this (0–100). Empty = no score gate. |
 | `fail-on` | `""` | Fail on the answer `do_not_connect` (Do not connect) or `review` (Review before you connect, or worse); or on any finding at/above `critical`/`high`/`medium`. |
 | `upload-sarif` | `true` | Upload `results.sarif` to GitHub code scanning. |
-| `ref` | `main` | AgentAvow scanner version (git ref) to install. |
+| `ref` | `0.1` | AgentAvow scanner version: a tag of the `ghcr.io/agentavow/scanner` image. |
 
 ## Outputs
 
@@ -51,6 +52,6 @@ jobs:
 ## Same thing locally (inner loop)
 
 ```bash
-pip install "git+https://github.com/AgentAvow/AgentAvow.git"
-agentavow scan . --fail-on do_not_connect --sarif out.sarif --json out.json
+docker run --rm -v "$PWD:/src" ghcr.io/agentavow/scanner:0.1 \
+  agentavow scan . --fail-on do_not_connect --sarif out.sarif --json out.json
 ```

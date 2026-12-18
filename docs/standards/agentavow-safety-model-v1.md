@@ -34,8 +34,8 @@ A scan runs **14 detection categories**: 13 static ones that read the code, and 
 robustness, which only the behavioral sandbox produces. Each finding carries a raw
 `category` key, a `severity` (`critical` | `high` | `medium` | `low` | `info`), and a
 location (`file_path[:line]` or a manifest entry). Every raw key rolls up into exactly one
-detection category; the canonical list and mapping is `src/scanner/categories.py`. The
-categories:
+detection category; the live list and mapping is served at
+`https://agentavow.com/api/v1/public/scan/categories`. The categories:
 
 | # | Detection category | What it detects | Raw `category` keys |
 |---|---|---|---|

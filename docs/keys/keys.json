@@ -1,0 +1,39 @@
+{
+  "about": [
+    "AgentAvow's signing keys and key revocation record, kept in the public repository as a",
+    "second origin beside the JWKS and the signed revocation list served from agentavow.com.",
+    "Compare a key's RFC 7638 thumbprint with this file before you pin it.",
+    "Keys are only ever added; a retired or revoked key keeps its entry. Revocations are only ever added.",
+    "Read the policy at https://agentavow.com/docs/verify-attestations#key-changes-and-pinning"
+  ],
+  "issuer": "did:web:agentgraph.co",
+  "jwks": "https://agentavow.com/.well-known/jwks.json",
+  "revocationList": "https://agentavow.com/.well-known/key-revocations.json",
+  "keys": [
+    {
+      "kid": "agentgraph-security-v1",
+      "role": "Ed25519, scan attestations and behavioral observations",
+      "thumbprint": "6U8Zqv4KpmzaI_MMt0-72wwKx7p72zvQdULYhS3uUWQ",
+      "jwk": {"kty": "OKP", "crv": "Ed25519", "x": "JwovTLVbpgk85zlMNruTiLzp85dAucsZWngs8NisBFg", "alg": "EdDSA", "use": "sig"}
+    },
+    {
+      "kid": "trust-v2-2026",
+      "role": "Ed25519, trust-score envelopes",
+      "thumbprint": "xr4BogLMhNgo-RysVqQcjPCyfhXmtexql0Enihmi4e4",
+      "jwk": {"kty": "OKP", "crv": "Ed25519", "x": "vPk-HNu9TKjPUuEfguB5qc8CW0f5irYpiGwoEWi6W_k", "alg": "EdDSA", "use": "sig"}
+    },
+    {
+      "kid": "catalog-es256-v1",
+      "role": "P-256, signed AI catalog",
+      "thumbprint": "dzj8bdIChCQ-S1i7jI81Kcjh3p0kJuFII1tO3e9FrwA",
+      "jwk": {"kty": "EC", "crv": "P-256", "x": "QNCTyZgv4F93WMRaGqTVd9H08k35LVLnhY3IwfsM1Vk", "y": "sBtNAmkFYPFDQPCXgleuOzZdBVHExK9ooHPhDgmkNDg", "alg": "ES256", "use": "sig"}
+    },
+    {
+      "kid": "agentgraph-security-mldsa87-v1",
+      "role": "ML-DSA-87 (AKP), post-quantum jws_pq on scan reports",
+      "thumbprint": "ke_r0koJPnmAtRl-q7KqRuXHNbeylJiaT2Yp2TIZIYM",
+      "jwk": {"kty": "AKP", "alg": "ML-DSA-87", "use": "sig", "pub": "m0p9xPzZu9RptzaL3uiLj_nM4gog0B6PUQvur5cw-Be0g8mVi_BuhkKsyiZSf1AvpounKrloAu_9C6LNLg0nxp5ZMuclwpTuiEguKgpRw341zmTsQrnJKljTp4id8HZW6c_eS3ybQpmdc7K9nB1qeitFSSj3fXBAPNDuzLKmhjtHARH12M0VMTjyE77DxK7OHCDV6PWJn63YrSnaaqpS_P37hS3aKiV3EV6whRbP4VPcjVP_svLLfM3_gRIIVXQ-hJ2TfQc5-nXR5sOqrSecKRdTun6vOWQeMMwXjTe8WmamX57HL8Yp1o458eQNULruXDezpm1WlyOsjGH5WQN0c4yfeqVrQB_ccUSXqBDji1cpDZOt5CFRHIeJ1OtMQelgktlJsjI1O8FABKgZiAGMrP7Tai3_e9tN9O_N-yWz1lYmzln9lmjMEQxYQNd9UdJt59SjRi5VbyJ0XiUFy2NqjNHhYBSp_WNQ8kUiaTgkx38k34otZUeM0kAXXdd0N3g-MLxP5SVfrrusZBYUjYS40JuiKkojSJOO5X7rFN0JEAS_snWyC4Yi4aQmNb6TrPr20NLk7B2GuF8mYqmtaxLM1QgrFO_i6u6CYfTrQxWk--gVw9VPWznP_NebEPua5vXsEvpBK2vhKkjvgkmQXdJ06oHr5DvYDrTfTMIspc8uZ90gox7Tm_Dad6uNkytK1r-sTm3YWnnwrNvzYXxd_dtAhveI_Uwdd_nOqXfdZy0m7wDpTRSawIbizathAkBB4T-l4EgGFm68jgtXzGP_NP2Ua03L1bQ8HjRZI0hv7E9dBJHwqQVjCyGlUHF9MfZs_JRBSnKSZPwz9KK3zHm_U6Fpd3JoisMJefA_SGSQK2Px6oGHIJJvIxJSJs-zaNu-KMbCBC7dnyz5qVJWaqfBWF9LM-6Nb_hjtYwYiEtBfULQfcIz9GqYLP17L7VN43KPck9hP8WeW8RIXgs_PP0PozfNDdEzwB1ifejxHtYsTiq_QLRlTaik8AH0Tzl5nrCXs_jqsmhhv9hRgZPNcqNkivbWgIRmOGSHBa_e0vFwLuXnUOmYLMqSbAOCi56SOMnoV6pA2rqRh_VqdaVnd6l9JfRlxdM7UGJqQzVm-7tjJs5B97hzxCAoggmai8FI3eIauayVyt27v6XJeTvYObxEqju4skAMaDnkCf50RC2HA7z5ZnqWdfp3OIlzrp_Ikov6MDhYoGrNDjak0RV9lcOoAKJ7sgzARHYErfro0xm1W4-u41QX_vtoS0FOl_-8iTCbOSfKjti6QYZRu5ylibd125UH6EEbSqiC9nhglcv_MtZsps3hEa4V_PDhHH4Umu6sPi-fvYBCdneeJiD0N4HLKHkTNNsYyFp7_AA7qN_leA2xQXb0P0vCldF4f2_OsG2RYkNyqRqi-MU_APHA-eA3zRLJk3M8JhRJp5Yun8ezU26AmidtXIhd3QFd1566WilaybeqrUaH75jUWrLNyfy_k3FRpYgM9glrxAswBHvr6t7fzc87aTPdROoDPXH_GUw5eGlOumxVu7Tjqv6RucCKsJghvwKz1CKP9E6p1MxTm3nBznvf1hRgqJB97a7c9FRi2yOjUM3CzjzV79gKUJ9qZSUNdEjz1li6C6gcL1roS8Fg5rbLdj0y2z4dMu-Wl5Ju0hzPA4YfxgD7KUcCNxxmWhM4BrLa0kq5PDr9mme3Wrfb-8M96BwT4-k-iob8hWqi1k-ubCxNbhIx-J0eCYEruVqLDmX9mRFU0uyikkXGoyikOxvgF10VDRhwm9v8VElD2AKULG-dXV0FwQzEUPq7abAMQQ3PH2JCXrsyfmD-iLTvE62_IzLrP_KOud15fKu-97o0xqSg1ZCcf-oWODmbYm43ciT20BcHD_FNkI4_Ab_p5w59IHd-dBWAMABSfbN8TLCv1MoqQhiDzarXS4PKyIka0KzcBb-JZDOiCIR3RtNzXEGF2-nNn1OfLWxeGCoH2vTIw4WrHN7hzeHM_Vy3DChxgyuN4W7fvyxcHtChxXAJEwj12nm5Smg4DzgHRMrvXpEVW1gTjd4rzPOgg3KIVx7gzbXTIzL2FmWAPWDOwHk7KX36YS8WlL55mVmGqj3K3ZqJ6T5PvASZBpsyonILY9t_24WrXisOFLtLPGaiSW4m8U7mvrnZauu2QuP_q72J9Rxbt231We-RyW6VysbcUTV3IrmuCJlvZtoqJVUXQl28NlEZwkTF0k3ajE1AuB2lNS7jf9wrjMvVT55C8nslP5DV_hB75RumXf6uiYpz7Fxk1tJMp4rWWXh-eE1VXft-TEnxXkKuex6AvTd2PUsx2KQ3jbNysaQsa_tFP6693iY1ol5tR2f-AE9JGlqTVpFF08ktsDJ4v6BYGRj_7s3P6hcmlHpUQtnWPctZyNpYGOo-pkGJjM91JBqpbmrQW7rilLELXTVwh3y8ctCql4yuZam4Ee2-DsaPFagF3U3bcxIL0iAR3KcSfM50_FjhhvtrS-GBT1mznhFjVx0ISy0n2d46sqEp-Ml0xR9z2AUV2szp3i2Wh6b1z3C3erS0P4hUVJ_z9NH87PS38HnqHLpj5NdCd2uSIuCCJ8UT6ZdoxL4UiIezfcvP2Yn_DBMiI2xbIjE1mkH80lfiEvFJwq6FNTxxYGunP5CCc1xeZx1WEAs3BlOaXbxCl8WFKrYQ6Nh3LaGCO83ZHFutPhVmkE-G4--jk_onTaDWcrYJRdaaivQsb5tZMPU_4SMAUY3suK8gGq04ZZSA6H06zaOOzWZHI3c6MoiLF683kbuxqtuaMlcX5q6tX5G-tBBYwXhtQbbJSMR2UnU0891wXS8nIPm6vVFbvg_nBy7grjD4iCDhtNj8yOHt1NDqSGXmiss4DQux9VXmu1D69ppIl6Y9HryDibzdgPpSPvPps-7kfZlrqCoC2jhRKRAmUs_PDWYWbYgbMDGU5Ofp-5sVcjNIICHJMgDAHv0U3QptNcFEyTSC3C-oSnr0n8u2DDR34EavZxQjseTy6rurufR4CAdW8PVwx8KtYVQR5RHa7wBdf4YdryJLbTV1lhXyXAKgrWR42Ruo1_-lFzboQ3ovcRk5OWBbTG2hdi-jYPo5a3LrEz_B2kLmKVt-yfSo-FkajUQY71_7SNf9AF0imtING9DgZrzN4esTrwh0_lvCLwlsd7EksVCe9QCCOwEuDxkgR4bZbaTAp7klYMVGq2jmt6fiAr7h9tq0fWzlsJJbU0Ueu-4YhYUsJdXWtSd_S-Gw0v4G96qx-gCrHQe9T6TJd_UfUwiK-ViCHHcgI2MIauHfW8JV3l9MccsvB6wKxFU-U_HDVPPScTh57C78fndjA7jg3T7BUoQyiprEpQ0mO66rNXOCP_i_ibBNV3XJguOvB0g6-IUBL9K4e65PB93qhjZSv4uHzvvNhJ6V-J4Ng1Dj9ZhQqedNrduWuzFYHYa2m97JkyrS3W8t"}
+    }
+  ],
+  "revocations": []
+}
