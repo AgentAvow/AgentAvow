@@ -77,7 +77,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.80"
+__version__ = "0.1.81"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -1750,11 +1750,14 @@ def _heredocs_live(command: str) -> bool:
     operator: not inside quotes, not after a backslash, not in a `#` comment, and with
     its `<<WORD` line complete (no quote left open, no backslash at the end), so the
     body starts on the next line. Also False for a `<<` the pattern does not take as a
-    here-document. Then no body can be trusted to be text."""
+    here-document. Then no body can be trusted to be text. A `$(` inside double quotes
+    (`--body "$(cat <<'EOF' ...)"`) starts unquoted text again until its `)` (0.1.81)."""
     found = {m.start(): m for m in _HEREDOC_PARTS.finditer(command)}
     if any(m.start() not in found for m in _HEREDOC_START.finditer(command)):
         return False
     quote, i, n, word_start = "", 0, len(command), True
+    subs: list[int] = []  # open `$(` met inside double quotes: `(` depth in each
+    has_case = bool(re.search(r"\bcase\b", command))
     while i < n:
         m = found.get(i)
         if m is not None:
@@ -1776,8 +1779,27 @@ def _heredocs_live(command: str) -> bool:
             word_start = False
             continue
         if quote == '"':
+            if c == "`":
+                return False
+            if command.startswith("$(", i) and not command.startswith("$((", i):
+                if has_case:
+                    return False  # `a)` in a case would end it early
+                subs.append(0)
+                quote, i, word_start = "", i + 2, True
+                continue
             quote = "" if c == '"' else quote
             i += 1
+            continue
+        if subs and c in "()":
+            if c == "(":
+                subs[-1] += 1
+            elif subs[-1]:
+                subs[-1] -= 1
+            else:
+                subs.pop()
+                quote = '"'
+            i += 1
+            word_start = True
             continue
         if c in "'\"":
             if command[i - 1:i] == "$":
@@ -1794,7 +1816,7 @@ def _heredocs_live(command: str) -> bool:
             continue
         word_start = c.isspace() or c in ";&|()<>"
         i += 1
-    return not quote
+    return not quote and not subs
 
 
 def _line_left_open(line: str) -> bool:
@@ -3611,6 +3633,43 @@ def _slugs_dropped(text: str, command: str, cwd: object) -> str:
     return _REPO_SLUG_ANY_CASE.sub("", text)
 
 
+def _awk_reads_only(seg: str) -> bool:
+    return False
+
+
+def _search_reaches(command: str, cwd: object) -> str:
+    return "own"
+
+
+def _quoted_data_blanked(command: str, cwd: object, any_target: bool = False) -> str:
+    return command
+
+
+_SHELL_SECONDS = 5.0
+_SHELL_DEADLINE: list = [None]
+_TIMED_OUT = [False]  # the last reading ran out of time: the "can't check" wording
+
+
+class _ShellTimeUp(BaseException):
+    pass
+
+
+def _shell_tick() -> None:
+    pass
+
+
+_SEARCH_NAMES = re.compile(r"grep|\b(?:rg|ag|ack)\b")
+
+
+def _watched(fn, arg):
+    return fn(arg)
+
+
+def _own_files_verdict(payload: dict) -> dict:
+    return {"touches": _touches_own_files(payload), "named": False, "why": "",
+            "settings": False}
+
+
 _GUARD = _load_shell_guard()
 
 
@@ -3629,30 +3688,44 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     fresh = _GLOB_BUDGET[0] is None
     if fresh:
         _GLOB_BUDGET[0], _GLOB_BUDGET[1] = time.monotonic() + _GLOB_SECONDS, _GLOB_MAX_DIRS
+        _SHELL_DEADLINE[0] = time.monotonic() + _SHELL_SECONDS  # the whole reading (0.1.81)
     try:
         if _nesting_depth(str(command)) > _MAX_NESTING:
             return True
         command = _quoted_angles_masked(str(command))
+        command = _quoted_data_blanked(command, cwd)  # printed or searched-for text
+        _shell_tick()
         if _read_shell_command(command, cwd):
             return True
+        _shell_tick()
         expanded = _braces_expanded_text(str(command))
         if expanded is _BRACES_TOO_MANY:
             return _may_name_own_files(command) or _glob_reaches_own_files(command, cwd)
         if expanded is not None and _read_shell_command(expanded, cwd):
             return True
+        _shell_tick()
         if _cd_lands_in_own(command, cwd):
+            return True
+        search = _search_reaches(command, cwd)  # grep -r / rg over a folder above ours
+        if search:
+            _SETTINGS_HIT[0] = search == "settings"
             return True
         if any(_glob_reaches_own_files(t, cwd) for t in (command, expanded) if t):
             return True
+        _shell_tick()
         if _config_reached(command, cwd):  # the settings folder, ~/.config/agentavow
             _SETTINGS_HIT[0] = True
             return True
+        _shell_tick()
         return False
-    except Exception:
-        return _may_name_own_files(command)
+    except _ShellTimeUp:  # out of time: asked, never let through
+        _TIMED_OUT[0] = True
+        return True
+    except Exception:  # a search that walks folders names nothing: asked too
+        return _may_name_own_files(command) or bool(_SEARCH_NAMES.search(str(command)))
     finally:
         if fresh:
-            _GLOB_BUDGET[0] = None
+            _GLOB_BUDGET[0] = _SHELL_DEADLINE[0] = None
 
 
 # Brace expansion: a `{a,b}` list or a `{x..y[..step]}` range (not `${...}`), innermost
@@ -4040,7 +4113,7 @@ def _runs_note_naming_own_files(command: str, cwd: object) -> bool:
         uses = bool(
             _runs_interpreter(seg) or first in _SOURCE_WORDS or "/" in first
             or first.lower().endswith(_NOTE_SUFFIXES) or _NOTE_RUNNERS.search(seg)
-            or first in ("awk", "gawk", "mawk", "nawk")
+            or (first in ("awk", "gawk", "mawk", "nawk") and not _awk_reads_only(seg))
             or (first in ("sed", "gsed") and re.search(r"[/;\s{}'\"][ewW](?:[\s;}'\"]|$)",
                                                        seg))
             or _LINK_OR_COPY.search(seg) or _note_fed_as_config(seg)
@@ -4054,7 +4127,8 @@ def _runs_note_naming_own_files(command: str, cwd: object) -> bool:
     if _note_as_program(text, places):
         return True  # whatever the file holds now: it may be written again first
     seen = 0
-    words = _note_words(command)
+    # A note this command only writes to (`> out.md`) is not read by it (0.1.81).
+    words = _note_words(_WRITE_TARGET.sub(" ", command))
     if words is None:  # too many, or too long, to read: asked
         return True
     for word in dict.fromkeys(words):
@@ -4177,7 +4251,7 @@ def _read_shell_command(command: str, cwd: object = None) -> bool:
 _PRINT_CMD = re.compile(r"^\s*(?:builtin\s+|command\s+)?(?:echo|printf)\b")
 # An output redirect and its target: `>`, `>>`, `>|`, `>&`, `&>`, `&>>`, `<>`, with an fd
 # number before it or not. (`2>&1` gives the target `1`; keeping it is harmless.)
-_REDIRECT_TARGET = re.compile(r"(?:&|\d*)(?:<>|>>?)[|&]?\s*(\S+)")
+_REDIRECT_TARGET = re.compile(r"(?:&|(?<!\d)\d*)(?:<>|>>?)[|&]?\s*(\S+)")
 
 
 # A here-document in parts: the `<<WORD` and the rest of its line, then the body. It
@@ -4218,7 +4292,7 @@ def _heredoc_feeds_interpreter(command: str, m: re.Match) -> bool:
     return False
 
 
-_WRITE_TARGET = re.compile(r"(?<![<>])\d*>>?\|?[ \t]*([^\s<>|;&()]+)")
+_WRITE_TARGET = re.compile(r"(?<![<>\d])\d*>>?\|?[ \t]*([^\s<>|;&()]+)")
 _SOURCE_WORDS = {"source", "."}
 
 
@@ -4676,7 +4750,9 @@ def _strip_prose(command: str) -> str:
         _, subs = _shell_parts(seg)
         bare = seg
         for sub in subs:
-            bare = bare.replace(sub, " ")
+            _shell_tick()
+            if sub.strip():  # an empty `$()` would put a space between every character
+                bare = bare.replace(sub, " ")
         targets = [m.group(1) for m in _REDIRECT_TARGET.finditer(bare)]
         if targets:
             tmp = _tmpdir_is_tmp(_bodies_dropped(command)) if tmp is None else tmp
@@ -4851,7 +4927,8 @@ def _own_files_named(text: str, cwd: object = None) -> bool:
     because it can't tell where the command goes (a shell function, `$1`, sys.argv, a
     variable). This only picks the wording: both cases ask."""
     try:
-        text = str(text)
+        # Text that is only printed or searched for names no file (0.1.81).
+        text = _quoted_data_blanked(str(text), cwd, any_target=True)
         plain = re.sub(r"[\"'`\\]", "", text)
         flat = plain.lower()
         expanded = _braces_expanded_text(flat)
@@ -5190,28 +5267,14 @@ def main() -> None:
     if payload.get("hook_event_name") not in (None, "PreToolUse"):
         return
     codex = host == "codex"
-    _SETTINGS_HIT[0] = False
-    try:
-        touches = _touches_own_files(payload)
-    except Exception:
-        # The reading broke: asked whenever the step mentions the name, a cache folder
-        # or a glob, as the shell reader's own fallback does (never a silent pass).
-        try:
-            touches = _may_name_own_files(_own_files_text(payload))
-        except Exception:
-            touches = True
-    if touches:
-        named = settings = _SETTINGS_HIT[0]
-        if not settings:
-            named = True
-            if payload.get("tool_name") == "Bash" or payload.get("_agentavow_cwd_unread"):
-                try:
-                    named = _own_files_named(_own_files_text(payload), payload.get("cwd"))
-                except Exception:
-                    named = True
-        why = "" if named else _cant_follow(_own_files_text(payload))
-        _ask_about_allow_list(codex, grok=host in ("grok", "gemini"), named=named, why=why,
-                              **({"settings": True} if settings else {}))
+    # Read under the watchdog (agentavow_shell_guard._watched): out of time, or broken,
+    # the step is asked about, never let through.
+    v = _watched(_own_files_verdict, payload)
+    if v is None or v.get("timeout"):
+        v = {"touches": True, "named": False, "why": "", "settings": False}
+    if v["touches"]:
+        _ask_about_allow_list(codex, grok=host in ("grok", "gemini"), named=v["named"],
+                              why=v["why"], **({"settings": True} if v["settings"] else {}))
         return
     try:
         pc = _precheck()
