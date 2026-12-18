@@ -77,7 +77,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.79"
+__version__ = "0.1.80"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -1235,9 +1235,18 @@ def _account_home() -> pathlib.Path | None:
     return None
 
 
+_OWN_AT: list = [None]  # the settings folder, while it is read as the folder (0.1.80)
+_SETTINGS_HIT = [False]  # the last ask was for the settings folder: its own wording
+
+
 def _own_dir() -> pathlib.Path:
     """AgentAvow's own folder, in the account's home folder (as the other hooks use)."""
-    return (_account_home() or pathlib.Path.home()) / ".cache" / "agentavow"
+    return _OWN_AT[0] or (_account_home() or pathlib.Path.home()) / ".cache" / "agentavow"
+
+
+def _config_dir() -> pathlib.Path:
+    """AgentAvow's settings folder (its config file holds the protection switches)."""
+    return (_account_home() or pathlib.Path.home()) / ".config" / "agentavow"
 
 
 # A second line of defence only: an allow line Claude writes does not count anyway (it
@@ -1273,9 +1282,13 @@ _CD_INTO_CACHE = re.compile(r"\b(?:cd|pushd)\b[\s(]+[^;&|\n]*(?:\.cache\b|xdg_ca
 # A name starting with "allow" anywhere in a path under .cache (~/.cache/x/allowed.json).
 _ALLOW_IN_CACHE_PATH = re.compile(r"\.cache/+(?:[^\s/;&|<>]+/+)*allow")
 # The GitHub org and repo (AgentAvow/AgentAvow, github.com/AgentAvow/...), not the folder.
+# The repo name after an address is cut only where it can't be a path (_slugs_dropped).
 _REPO_SLUG = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)\.com/+agentavow")
 _PATH_PART = re.compile(r"/agentavow(?![\w.-])")
 _CACHE_DIR = re.compile(r"\.cache\b|xdg_cache_home")
+# AgentAvow's settings folder (~/.config/agentavow, $XDG_CONFIG_HOME/agentavow), whose
+# config file holds the protection switches: the whole name, right under that parent.
+_CONFIG_DIR = re.compile(r"(?:\.config|xdg_config_home\}?)/+agentavow(?![\w.-])")
 # A glob, variable or substitution right under .cache: the folder it names is unknown.
 _GLOB_AFTER_CACHE = re.compile(r"\.cache/+[^\s/]*[*?\[$`]")
 # `cd` into a folder named agentavow (the whole name: a checkout at AgentAvow-wt-x is not).
@@ -1343,8 +1356,7 @@ def _segments(text: str) -> list[_Segment]:
 
 
 _KEEP_PARENT = re.compile(r"\.cache\b|cache_home|[*?\[\]${}()]|(?:^|[^\w.@+-])~|^\.{0,2}$")
-_REPO_SLUG_ANY_CASE = re.compile(r"agentavow/agentavow|(?:github(?:usercontent)?|gitlab)"
-                                 r"\.com/+agentavow", re.IGNORECASE)
+_REPO_SLUG_ANY_CASE = re.compile(_REPO_SLUG.pattern, re.IGNORECASE)
 # A command that makes a link can point a plain-looking folder at the cache folder in
 # the same breath (`ln -s ~/.cache q && cat q/agentavow/...`): nothing is ruled out.
 _MAKES_LINK = re.compile(r"\bln\b|symlink|\bmount\b|\bbindfs\b", re.IGNORECASE)
@@ -2632,7 +2644,7 @@ _CD_LITERAL = re.compile(r"\b(?:cd|pushd)[ \t]+([^\s;&|<>()]+)", re.IGNORECASE)
 _HIDDEN_CD_OR_SHELL = re.compile(
     r"(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory)\b"
     r"|\b(?:eval|source|exec|sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|xargs|osascript)\b"
-    r"|-execdir\b|-ok(?:dir)?\b|(?:^|[\s;&|(])\.[ \t]|\$[({]|`")
+    r"|(?<![\w-])-(?:execdir|ok(?:dir)?)\b|(?:^|[\s;&|(])\.[ \t]|\$[({]|`")
 _CD_TARGET_RAW = re.compile(r"\b(?:cd|pushd)[ \t]+([^\s;&|<>()]+)[ \t]*(.?)")
 # Words after which the next word is still in command position.
 _LEAD_WORDS = {"sudo", "doas", "exec", "command", "builtin", "nohup", "time", "env", "nice",
@@ -3591,6 +3603,14 @@ def _cd_lands_in_own(command: str, cwd: object) -> bool:
     return True
 
 
+def _config_reached(command: str, cwd: object) -> bool:
+    return True
+
+
+def _slugs_dropped(text: str, command: str, cwd: object) -> str:
+    return _REPO_SLUG_ANY_CASE.sub("", text)
+
+
 _GUARD = _load_shell_guard()
 
 
@@ -3622,7 +3642,12 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
             return True
         if _cd_lands_in_own(command, cwd):
             return True
-        return any(_glob_reaches_own_files(t, cwd) for t in (command, expanded) if t)
+        if any(_glob_reaches_own_files(t, cwd) for t in (command, expanded) if t):
+            return True
+        if _config_reached(command, cwd):  # the settings folder, ~/.config/agentavow
+            _SETTINGS_HIT[0] = True
+            return True
+        return False
     except Exception:
         return _may_name_own_files(command)
     finally:
@@ -4114,7 +4139,7 @@ def _read_shell_command(command: str, cwd: object = None) -> bool:
         return known[0]
     # Text written to a file is read again when the file runs, with its quotes as code:
     # then a quoted word is not judged as one folder name (the 0.1.64 reading).
-    t = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", raw), cwd,
+    t = _other_agentavow_dirs(_slugs_dropped(raw, command, cwd), cwd,
                               _masked_without_slugs(command), plain_cd,
                               None if _text_goes_to_file(command) else bases,
                               _code_spans(command)).lower()
@@ -4142,7 +4167,7 @@ def _read_shell_command(command: str, cwd: object = None) -> bool:
     if _CACHE_DIR.search(s):
         stripped = _strip_prose(command)
         prose_free = re.sub(r"[\"'`\\]", "", stripped)
-        u = _other_agentavow_dirs(_REPO_SLUG_ANY_CASE.sub("", prose_free), cwd,
+        u = _other_agentavow_dirs(_slugs_dropped(prose_free, command, cwd), cwd,
                                   _masked_without_slugs(stripped), plain_cd, bases).lower()
         if _STANDALONE.search(u):
             return True
@@ -4735,7 +4760,11 @@ def _path_in_own_dir(raw: str, cwd: object) -> bool:
         path = path if path.is_absolute() else base / path
         real = pathlib.Path(os.path.realpath(path))
         own = pathlib.Path(os.path.realpath(_own_dir()))
-        return real == own or own in real.parents
+        if real == own or own in real.parents:
+            return True
+        cfg = pathlib.Path(os.path.realpath(_config_dir()))
+        _SETTINGS_HIT[0] = real == cfg or cfg in real.parents
+        return _SETTINGS_HIT[0]
     except Exception:
         return False
 
@@ -4807,23 +4836,31 @@ def grok_shape(out: dict) -> dict:
 _OWN_FILES_WHAT = ("AgentAvow's own files (~/.cache/agentavow: the answers, the list of "
                    "servers you allowed past a Do not connect answer, and the key behind "
                    "its confirmation codes)")
+_SETTINGS_WHAT = ("AgentAvow's settings (~/.config/agentavow: the switches that turn its "
+                  "checks on or off)")
 
 
 def _own_files_named(text: str, cwd: object = None) -> bool:
     """Whether the step itself names AgentAvow's files, so the ask can say it reads or
-    changes them: the name AgentAvow, one of its file names or a .cache folder in its
-    text (quotes and backslashes dropped, brace lists expanded), or a path in it that
-    leads into ~/.cache through a link that is there now. False when the guard asks
-    only because it can't tell where the command goes (a shell function, `$1`,
-    sys.argv, a variable). This only picks the wording: both cases ask."""
+    changes them: one of its file names, a .cache folder or the settings folder in its
+    text (quotes and backslashes dropped, brace lists expanded), a folder named
+    AgentAvow under a parent that could be ~/.cache (:func:`_other_agentavow_dirs`), or
+    a path in it that leads into ~/.cache through a link that is there now. The name
+    alone does not count: a checkout at ~/projects/AgentAvow-wt-x or the GitHub org
+    (AgentAvow/platform) is not the folder (0.1.80). False when the guard asks only
+    because it can't tell where the command goes (a shell function, `$1`, sys.argv, a
+    variable). This only picks the wording: both cases ask."""
     try:
         text = str(text)
         plain = re.sub(r"[\"'`\\]", "", text)
         flat = plain.lower()
         expanded = _braces_expanded_text(flat)
         for t in (flat, expanded or ""):
-            if "agentavow" in t or _NAMED_FILE.search(t) or _CACHE_DIR.search(t):
+            if _NAMED_FILE.search(t) or _CACHE_DIR.search(t) or _CONFIG_DIR.search(t):
                 return True
+        if _PATH_PART.search(_other_agentavow_dirs(
+                _slugs_dropped(plain, text, cwd), cwd).lower()):
+            return True
         places = _reach_places()
         if places is None:
             return True
@@ -4836,7 +4873,8 @@ def _own_files_named(text: str, cwd: object = None) -> bool:
             g = _GLOB_CHAR.search(w)
             if g:  # the folder before the glob
                 w = w[:g.start()].rsplit("/", 1)[0] if "/" in w[:g.start()] else ""
-            if not w or ("/" not in w and not w.startswith("~")) or "$" in w:
+            if not w or "$" in w or ("/" not in w and not w.startswith("~")
+                                     and w.lower() != _NAME):  # `ls agentavow` in ~/.cache
                 continue
             w = os.path.expanduser(w)
             if not os.path.isabs(w):
@@ -4858,12 +4896,14 @@ def _own_files_named(text: str, cwd: object = None) -> bool:
 
 
 def _ask_about_allow_list(codex: bool = False, grok: bool = False,
-                          named: bool = True, why: str = "") -> None:
+                          named: bool = True, why: str = "", settings: bool = False) -> None:
     """Put the step to the person (Codex: stop it). ``named``: the step names the files
     (or a path to them); otherwise it is built in a way the guard can't follow, and the
     reason says so instead of claiming it touches them. ``why``: what the guard could
-    not follow, in plain words (:func:`_cant_follow`), named in that reason."""
-    what = ("this reads or changes " + _OWN_FILES_WHAT if named else
+    not follow, in plain words (:func:`_cant_follow`), named in that reason.
+    ``settings``: the step reaches the settings folder, and the reason names it."""
+    what = ("this reads or changes " + (_SETTINGS_WHAT if settings else _OWN_FILES_WHAT)
+            if named or settings else
             "this command is built in a way it can't check"
             + (f" (it uses {why})" if why else "") + ", so it might reach "
             + _OWN_FILES_WHAT)
@@ -5150,6 +5190,7 @@ def main() -> None:
     if payload.get("hook_event_name") not in (None, "PreToolUse"):
         return
     codex = host == "codex"
+    _SETTINGS_HIT[0] = False
     try:
         touches = _touches_own_files(payload)
     except Exception:
@@ -5160,14 +5201,17 @@ def main() -> None:
         except Exception:
             touches = True
     if touches:
-        named = True
-        if payload.get("tool_name") == "Bash" or payload.get("_agentavow_cwd_unread"):
-            try:
-                named = _own_files_named(_own_files_text(payload), payload.get("cwd"))
-            except Exception:
-                named = True
+        named = settings = _SETTINGS_HIT[0]
+        if not settings:
+            named = True
+            if payload.get("tool_name") == "Bash" or payload.get("_agentavow_cwd_unread"):
+                try:
+                    named = _own_files_named(_own_files_text(payload), payload.get("cwd"))
+                except Exception:
+                    named = True
         why = "" if named else _cant_follow(_own_files_text(payload))
-        _ask_about_allow_list(codex, grok=host in ("grok", "gemini"), named=named, why=why)
+        _ask_about_allow_list(codex, grok=host in ("grok", "gemini"), named=named, why=why,
+                              **({"settings": True} if settings else {}))
         return
     try:
         pc = _precheck()

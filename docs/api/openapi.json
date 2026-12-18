@@ -16954,6 +16954,67 @@
         "title": "SetWebhookRequest",
         "type": "object"
       },
+      "SimilarTool": {
+        "properties": {
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "surface"
+        ],
+        "title": "SimilarTool",
+        "type": "object"
+      },
+      "SimilarTools": {
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarTool"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tools"
+        ],
+        "title": "SimilarTools",
+        "type": "object"
+      },
       "SocialFeatureStats": {
         "properties": {
           "agent_social_pct": {
@@ -60217,6 +60278,53 @@
           }
         },
         "summary": "Recent Scans",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan-catalog/similar": {
+      "get": {
+        "description": "The Similar tools list a tool's report shows: the same picks as its page for\nsearch engines (``SimilarIndex``, from the cached index build), listed pages only,\nnever the tool itself or its repo/skill twin. Read-only, no scan. An unreadable path\ngets an empty list.",
+        "operationId": "similar_tools_api_v1_public_scan_catalog_similar_get",
+        "parameters": [
+          {
+            "description": "The tool's report path, as /check/...",
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "description": "The tool's report path, as /check/...",
+              "maxLength": 2048,
+              "minLength": 7,
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarTools"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Similar Tools",
         "tags": [
           "public-scan"
         ]

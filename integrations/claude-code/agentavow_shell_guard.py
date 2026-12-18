@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import fnmatch
 import functools
+import itertools
 import os
 import pathlib
 import re
@@ -34,6 +35,7 @@ EXPORTS = (
     "_GlobBudgetError", "_glob_spend", "_parens_balanced", "_glob_words",
     "_glob_part_regex", "_glob_part_matches", "_glob_walk", "_cd_lands_in_own",
     "_glob_reaches_own_files", "_glob_reaches", "_cant_follow",
+    "_slug_bases", "_slugs_dropped", "_config_relative", "_config_find", "_config_reached",
 )
 
 
@@ -701,6 +703,229 @@ def _glob_reaches(command: str, cwd: object) -> bool:
                 if hits(m):
                     return True
     return False
+
+
+# --------------------------------------------------------------------------- #
+# Our repo's name after an address (0.1.80)
+# --------------------------------------------------------------------------- #
+# `github.com/AgentAvow/AgentAvow` names the repo, not a folder, when it is part of an
+# address (`https://`, `ssh://git@`, `git@`) or when no `github.com` is there on disk
+# from where the command runs. A `github.com` that is there (it may be a link) keeps the
+# second name as a path piece, as before.
+_SLUG_FULL = re.compile(r"(?:github(?:usercontent)?|gitlab)\.com/+agentavow(?:/+agentavow)?"
+                        r"|agentavow/agentavow", re.IGNORECASE)
+_SLUG_URL_BEFORE = re.compile(r"(?:^|[^\w+.-])(?:[a-z][a-z0-9+.-]*://(?:[^\s/@]*@)?|git@)"
+                              r"(?:[\w-]+\.)*$", re.IGNORECASE)
+_SLUG_TOKEN_STOP = frozenset(" \t\n;&|<>()=,[{")
+_SLUG_UNREAD = re.compile(r"[$`*?\[{]")
+_SLUG_MAX = 32  # repo addresses looked up on disk in one command; past it, the old reading
+_SLUG_DIR_TARGET = re.compile(
+    r"(?:\b(?:cd|pushd)|(?<![\w-])-[A-Za-z]*C|--(?:directory|chdir|cwd|working-directory))"
+    r"(?:[ \t]+|=)([^\s;&|()<>]+)")
+
+
+def _slug_bases(command: str, cwd: object) -> list[str] | None:
+    """The folders a relative word in the command may start from: the working directory,
+    each `cd` / `-C` target and, when a `cd` can't be followed in full, the home folder.
+    None when a target can't be read (a variable, a glob)."""
+    bases = [os.path.expanduser(cwd)] if isinstance(cwd, str) and cwd else []
+    if not H._DIR_CHANGE.search(command):
+        return bases
+    try:
+        tracked = H._tracked_bases(command, cwd)
+    except Exception:
+        tracked = None
+    if tracked:
+        return bases + tracked
+    bases.append(str(H._account_home() or pathlib.Path.home()))
+    for m in _SLUG_DIR_TARGET.finditer(re.sub(r"[\"'\\]", "", command)):
+        t = m.group(1)
+        if _SLUG_UNREAD.search(t) or t == "-":
+            return None
+        t = os.path.expanduser(t)
+        bases += [t] if os.path.isabs(t) else [os.path.join(b, t) for b in bases[:16]]
+    return bases[:64]
+
+
+def _slugs_dropped(text: str, command: str, cwd: object) -> str:
+    """``text`` (quotes dropped) with our org and repo cut out where they are an address,
+    not a folder (see above)."""
+    found = list(itertools.islice(_SLUG_FULL.finditer(text), _SLUG_MAX + 1))
+    if not found:
+        return text
+    if len(found) > _SLUG_MAX:  # too many to look up in time: the reading before 0.1.80
+        return H._REPO_SLUG_ANY_CASE.sub("", text)
+    known: list = []
+    seen: dict = {}
+
+    def there(host: str) -> bool:
+        if host not in seen:
+            seen[host] = _there(host)
+        return seen[host]
+
+    def _there(host: str) -> bool:
+        try:
+            if _SLUG_UNREAD.search(host) or len(host) > H._MAX_PATH:
+                return True
+            host = os.path.expanduser(host)
+            if os.path.isabs(host):
+                return os.path.lexists(host)
+            if not known:
+                known.append(H._slug_bases(str(command), cwd))
+            return known[0] is None or any(
+                os.path.lexists(os.path.join(b, host)) for b in known[0][:16])
+        except Exception:
+            return True
+
+    out, at, tok = [], 0, 0
+    for m in found:
+        for k in range(at, m.start()):  # one pass: where the word holding it starts
+            if text[k] in _SLUG_TOKEN_STOP:
+                tok = k + 1
+        s, low = m.group(0), m.group(0).lower()
+        out.append(text[at:m.start()])
+        at = m.end()
+        if low.startswith("agentavow/"):
+            continue
+        before = text[tok:m.start()]
+        if _SLUG_URL_BEFORE.search(before[-512:]) or not there(
+                before + s[:low.index(".com") + 4]):
+            continue
+        out.append(H._REPO_SLUG_ANY_CASE.sub("", s))  # the org only: the rest is a path
+    out.append(text[at:])
+    return "".join(out)
+
+
+# --------------------------------------------------------------------------- #
+# The settings folder, ~/.config/agentavow (0.1.80)
+# --------------------------------------------------------------------------- #
+# ~/.config holds many apps' settings, so it is read more narrowly than ~/.cache: being
+# in it, listing it or using another app's folder never asks.
+_CONFIG_LISTS = frozenset({"ls", "cd", "pushd", "popd", "pwd"})
+_CONFIG_BULK = frozenset({"rm", "mv", "cp", "ln", "rsync", "ditto", "tar", "zip", "chmod",
+                          "chown", "chflags", "shred", "srm", "trash"})
+_CONFIG_SEPS = frozenset({";", "&&", "||", "|", "&", "\n"})
+
+
+def _config_relative(command: str, lists_only: bool) -> bool:
+    """Run from ~/.config: a relative word that is the name AgentAvow, or (unless the
+    command only lists) a glob that can match it (`agent*`, `*`)."""
+    body = re.sub(r"[\"'`\\]", "", H._drop_text_heredocs(command)).lower()
+    for m in H._SHELL_WORD.finditer(body):
+        word = m.group(0)
+        while word.startswith("./"):
+            word = word[2:]
+        if word[:1] in ("/", "~", "$", "-"):
+            continue
+        head = word.split("/", 1)[0]
+        if head == H._NAME or (not lists_only and head and H._GLOB_CHAR.search(head)
+                               and fnmatch.fnmatchcase(H._NAME, head)):
+            return True
+    return False
+
+
+def _config_find(seg: str, bases: list[str], parent: str) -> bool:
+    """A `find` that starts at ~/.config and picks names by a pattern that can match
+    `agentavow` (`-name 'agent*'`, `-iname`, `-path '*avow*'`). From a folder above it a
+    find that only lists does not count, as for ~/.cache (one that acts is read by
+    :func:`_find_reaches_own_files`)."""
+    try:
+        words = shlex.split(seg)
+    except ValueError:
+        return True
+    starts, k = [], 1
+    while k < len(words) and not words[k].startswith(("-", "(", "!")):
+        starts.append(words[k])
+        k += 1
+    reaches = False
+    for s in starts or ["."]:
+        s = os.path.expanduser(s)
+        for p in ([s] if os.path.isabs(s) else [os.path.join(b, s) for b in bases[:16]]):
+            if os.path.realpath(p) == parent:
+                reaches = True
+    if not reaches:
+        return False
+    cfg = os.path.join(parent, H._NAME).lower()
+    for opt, pat in zip(words[k:], words[k + 1:]):
+        pat = pat.lower()
+        if opt in ("-name", "-iname") and fnmatch.fnmatchcase(H._NAME, pat):
+            return True
+        if opt in ("-path", "-ipath", "-wholename", "-iwholename") and any(
+                fnmatch.fnmatchcase(p, pat) for p in (cfg, cfg + "/config")):
+            return True
+    return False
+
+
+def _config_reached(command: str, cwd: object) -> bool:
+    """Whether the command can reach AgentAvow's settings folder (~/.config/agentavow): by
+    name (right under .config or $XDG_CONFIG_HOME, brace lists expanded); run inside it;
+    from ~/.config (where it runs or after a `cd`) a relative name or glob that can match
+    it; a glob that can match it (`~/.config/agent*`, `~/.config/*/config`); a `find`
+    over it; or deleting, moving, copying or linking ~/.config or a folder above it. A
+    command that only lists (ls, cd, pwd) asks only when it names the folder."""
+    command = str(command)
+    raw = re.sub(r"[\"'`\\]", "", command).lower()
+    expanded = H._braces_expanded_text(raw)
+    for t in (raw, expanded if isinstance(expanded, str) else ""):
+        if H._CONFIG_DIR.search(t):
+            return True
+    segs = [s.strip() for s in H._shell_parts(command)[0]]
+    segs = [s for s in segs if s and s not in _CONFIG_SEPS]
+    firsts = [s.split()[0] for s in segs]
+    lists_only = all(f in _CONFIG_LISTS for f in firsts) and not re.search(r"[$`]", command)
+    cfg = os.path.realpath(H._config_dir())
+    parent = os.path.dirname(cfg)
+    bases = H._slug_bases(command, cwd)
+    if bases is None:  # a `cd` it can't read: from ~/.config too, if the text names it
+        bases = ([os.path.expanduser(cwd)] if isinstance(cwd, str) and cwd else []) + (
+            [parent] if re.search(r"config", raw) else [])
+    for b in bases[:64]:
+        real = os.path.realpath(os.path.expanduser(b))
+        if real == cfg or real.startswith(cfg + os.sep):
+            return True
+        if real == parent and H._config_relative(command, lists_only):
+            return True
+    # A path spelled with `.` or `..` (`~/.config/nvim/../agentavow`), made plain first.
+    low_cfg = cfg.lower()
+    plain = re.sub(r"[\"'`\\]", "", command)
+    for n, w in enumerate(dict.fromkeys(H._LINK_WORD_SPLIT.split(plain))):
+        if n > 256:
+            return True
+        if H._NAME not in w.lower() or "$" in w or len(w) > H._MAX_PATH:
+            continue
+        w = os.path.expanduser(w)
+        for p in ([w] if os.path.isabs(w) else [os.path.join(b, w) for b in bases[:16]]):
+            for q in (os.path.normpath(p), os.path.realpath(p)):
+                q = q.lower()
+                if q == low_cfg or q.startswith(low_cfg + os.sep):
+                    return True
+    for seg, first in zip(segs, firsts):
+        if first == "sudo" and len(seg.split()) > 1:
+            first = seg.split()[1]
+        if first == "find" and H._config_find(seg, bases, parent):
+            return True
+        if first not in _CONFIG_BULK:
+            continue
+        for w in re.sub(r"[\"'\\]", "", seg).split()[1:]:
+            if w.startswith("-") or not w:
+                continue
+            w = os.path.expanduser(w)
+            if not os.path.isabs(w):
+                if not bases:
+                    continue
+                w = os.path.join(bases[0], w)
+            real = os.path.realpath(w)
+            if os.path.exists(real) and (parent == real or parent.startswith(
+                    real.rstrip(os.sep) + os.sep)):
+                return True
+    if lists_only:
+        return False
+    H._OWN_AT[0] = H._config_dir()
+    try:
+        return bool(H._find_reaches_own_files(command, cwd)
+                    or H._glob_reaches_own_files(command, cwd))
+    finally:
+        H._OWN_AT[0] = None
 
 
 # --------------------------------------------------------------------------- #
