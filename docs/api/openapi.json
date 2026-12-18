@@ -16931,6 +16931,18 @@
       },
       "SimilarTool": {
         "properties": {
+          "adoption_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its stored adoption score (0-100); null when adoption isn't measured.",
+            "title": "Adoption Score"
+          },
           "decision": {
             "anyOf": [
               {
@@ -16950,9 +16962,33 @@
             "title": "Path",
             "type": "string"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The one-line reason its own page gives under its answer.",
+            "title": "Reason"
+          },
           "surface": {
             "title": "Surface",
             "type": "string"
+          },
+          "trust_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The trust score its own page shows (0-100).",
+            "title": "Trust Score"
           }
         },
         "required": [
@@ -59996,7 +60032,7 @@
     },
     "/api/v1/public/scan-catalog/similar": {
       "get": {
-        "description": "The Similar tools list a tool's report shows: the same picks as its page for\nsearch engines (``SimilarIndex``, from the cached index build), listed pages only,\nnever the tool itself or its repo/skill twin. Read-only, no scan. An unreadable path\ngets an empty list.",
+        "description": "The Similar tools list a tool's report shows: the same picks as its page for\nsearch engines (``SimilarIndex``, from the cached index build), listed pages only,\nnever the tool itself or its repo/skill twin. Same kind first, those sharing the\ntool's purpose words (name and own description) first. Each row carries the trust\nscore, adoption score and one-line reason its own page leads with. Read-only, no\nscan; a tool outside the list costs one stored-row read for its kind and words. An\nunreadable path gets an empty list.",
         "operationId": "similar_tools_api_v1_public_scan_catalog_similar_get",
         "parameters": [
           {
