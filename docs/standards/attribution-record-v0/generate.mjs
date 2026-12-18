@@ -49,7 +49,10 @@ const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'he
 function testKey(label) {
   const seed = createHash('sha256').update(label, 'utf8').digest();
   const priv = createPrivateKey({ key: Buffer.concat([PKCS8_ED25519_PREFIX, seed]), format: 'der', type: 'pkcs8' });
-  const jwk = createPublicKey(priv).export({ format: 'jwk' });
+  // Members named in a fixed order: Node versions differ in the order export() uses,
+  // and the vector file must come out byte for byte the same on all of them.
+  const { crv, x, kty } = createPublicKey(priv).export({ format: 'jwk' });
+  const jwk = { crv, x, kty };
   return { priv, jwk };
 }
 const keys = {};

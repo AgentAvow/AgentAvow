@@ -3,7 +3,8 @@ description: >-
   Run AgentAvow's tool-safety scan IN your CI runner, on your checked-out code.
   Works on private repos (the code never leaves the runner, no token needed) and
   emits SARIF + JSON findings you can gate the build on. Same engine and score as
-  a hosted AgentAvow scan of the same tree.
+  a hosted AgentAvow scan of the same tree. Runs the published scanner image
+  (ghcr.io/agentavow/scanner), so it needs a Linux runner with Docker.
 author: "AgentAvow"
 branding:
   icon: "shield"
@@ -27,9 +28,9 @@ inputs:
     required: false
     default: "true"
   ref:
-    description: "AgentAvow scanner version to install (git ref of AgentAvow/AgentAvow)."
+    description: "AgentAvow scanner version: a tag of the ghcr.io/agentavow/scanner image."
     required: false
-    default: "main"
+    default: "0.1"
 
 outputs:
   decision:
@@ -53,9 +54,9 @@ runs:
       with:
         python-version: "3.11"
 
-    - name: Install AgentAvow scanner
+    - name: Pull AgentAvow scanner image
       shell: bash
-      run: pip install --quiet "git+https://github.com/AgentAvow/AgentAvow.git@${{ inputs.ref }}"
+      run: docker pull --quiet "ghcr.io/agentavow/scanner:${{ inputs.ref }}"
 
     - name: Scan
       id: scan
@@ -66,8 +67,11 @@ runs:
         if [ -n "${{ inputs.min-score }}" ]; then ARGS+=(--min-score "${{ inputs.min-score }}"); fi
         if [ -n "${{ inputs.fail-on }}" ]; then ARGS+=(--fail-on "${{ inputs.fail-on }}"); fi
         # Run the scan but capture the gate exit code so we can still publish SARIF.
+        # The workspace is mounted at /src (the image's working directory), so the
+        # path and the report files are relative to it, as before.
         set +e
-        agentavow scan "${ARGS[@]}"
+        docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" \
+          "ghcr.io/agentavow/scanner:${{ inputs.ref }}" agentavow scan "${ARGS[@]}"
         GATE=$?
         set -e
         # Surface score/tier as step outputs regardless of the gate result.

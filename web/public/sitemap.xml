@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<!-- Sitemap index. The pages sitemap is written at build time from web/sitemap-pages.json
-     (web/scripts/sitemap.mjs); the tool pages sitemap is served by the backend. -->
-<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <sitemap><loc>https://agentavow.com/sitemap-pages.xml</loc></sitemap>
-  <sitemap><loc>https://agentavow.com/sitemap-tools.xml</loc></sitemap>
-</sitemapindex>

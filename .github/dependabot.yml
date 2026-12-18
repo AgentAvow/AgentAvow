@@ -1,25 +1,7 @@
-# Conservative dependency updates — grouped + weekly so it's a low-noise safety net,
-# not a PR firehose. Would have surfaced the FastAPI-instrumentator class of issue early.
+# Weekly updates for the actions this repo's workflows use. Package updates for sdk/
+# come from the private repo, which publishes this one.
 version: 2
 updates:
-  - package-ecosystem: "pip"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    groups:
-      python-minor-patch:
-        update-types: ["minor", "patch"]
-
-  - package-ecosystem: "npm"
-    directory: "/web"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    groups:
-      npm-minor-patch:
-        update-types: ["minor", "patch"]
-
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

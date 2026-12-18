@@ -1,8 +1,8 @@
 # Contributing to AgentAvow
 
-Thank you for looking. This repository is source-available, not open source as a whole, so
-what you can contribute depends on the folder. The short version: the open standards
-material and the Claude Code plugin take outside contributions; the product does not.
+Thank you for looking. This repo holds AgentAvow's plugin, SDKs, CI templates,
+integrations and open standards. The service behind agentavow.com is developed in a
+private repository and isn't open to contributions; ideas for it are welcome as issues.
 
 ## What takes contributions
 
@@ -17,15 +17,22 @@ material and the Claude Code plugin take outside contributions; the product does
 | `plugins/agentavow-trust/` | MIT | Welcome: bug fixes and hook improvements |
 | `sdk/python-gates/` (the `agentavow-gates` PyPI package) | MIT | Welcome: bug fixes and framework adapter improvements |
 | CTEF specification documents in `docs/standards/` (listed in `docs/standards/CTEF-LICENSE.md`) | CC BY 4.0 | Welcome: spec diffs for the next version, corrections, worked examples |
-| Everything else (`src/`, `web/`, the rest of `sdk/`, `scripts/`, …) | All rights reserved (see `LICENSE`) | Not accepted. Please open an issue instead |
+| Everything else | See its licence file, or the root `LICENSE` | Please open an issue instead |
 
 Files under `docs/standards/attribution-record-v0/pins/` are byte copies of other projects'
 artifacts under their own licences. Fix those upstream, not here.
 
+## How a pull request lands
+
+This repo is published from the private one. When we merge your pull request here, we
+bring the same change into the private repo, and the next export carries it back to
+`main`. Your commit stays in this repo's history with your name and sign-off.
+
 ## Terms
 
 A contribution to a folder that carries its own `LICENSE` file, or to a file listed in
-`docs/standards/CTEF-LICENSE.md`, is accepted under that licence (inbound equals outbound). There is no separate contributor agreement.
+`docs/standards/CTEF-LICENSE.md`, is accepted under that licence (inbound equals
+outbound). There is no separate contributor agreement.
 
 Sign off each commit to certify the [Developer Certificate of Origin](https://developercertificate.org/):
 
@@ -33,8 +40,7 @@ Sign off each commit to certify the [Developer Certificate of Origin](https://de
 git commit -s
 ```
 
-which adds `Signed-off-by: Your Name <you@example.com>`. A pull request to a proprietary
-folder will be closed with thanks; the idea is still welcome as an issue.
+which adds `Signed-off-by: Your Name <you@example.com>`.
 
 ## Credit
 
