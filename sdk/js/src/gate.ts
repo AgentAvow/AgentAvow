@@ -386,7 +386,8 @@ type Dict = Record<string, any>;
 // Item-level mirrors of `src/scanner/verdict.py` (`_is_malicious_item`,
 // `_is_blocking_item`), so a recompute counts what the API's own rule counts.
 function isMaliciousItem(i: Record<string, unknown>): boolean {
-  return i.kind !== 'capability' && String(i.name ?? '').toLowerCase().includes('malicious');
+  // The name's start only: other names carry file paths ("tests/malicious_sample/…").
+  return i.kind !== 'capability' && String(i.name ?? '').toLowerCase().startsWith('known-malicious');
 }
 
 function isBlockingItem(i: Record<string, unknown>): boolean {

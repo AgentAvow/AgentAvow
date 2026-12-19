@@ -458,7 +458,8 @@ def is_mcp(server: str) -> bool:
 def _is_blocking_item(i: dict) -> bool:
     """Whether a finding counts toward the answer, by the public API's rule. A
     dependency advisory is never blocking."""
-    if i.get("kind") != "capability" and "malicious" in str(i.get("name") or "").lower():
+    name = str(i.get("name") or "").lower()
+    if i.get("kind") != "capability" and name.startswith("known-malicious"):
         return True
     if i.get("kind") == "capability" or i.get("installed") is False:
         return False
