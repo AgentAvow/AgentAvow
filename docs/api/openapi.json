@@ -2821,6 +2821,17 @@
             ],
             "title": "Adoption Unit"
           },
+          "asset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset"
+          },
           "category": {
             "anyOf": [
               {
@@ -3004,6 +3015,17 @@
             "title": "Name",
             "type": "string"
           },
+          "network": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Network"
+          },
           "other_answer": {
             "anyOf": [
               {
@@ -3024,6 +3046,39 @@
               }
             ],
             "title": "Page Path"
+          },
+          "pay_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pay To"
+          },
+          "payee_do_not_connect": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payee Do Not Connect"
+          },
+          "payee_endpoints": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payee Endpoints"
           },
           "price_usd": {
             "anyOf": [
@@ -17168,6 +17223,67 @@
           "website"
         ],
         "title": "StoreOut",
+        "type": "object"
+      },
+      "StoredAnswer": {
+        "properties": {
+          "certified": {
+            "default": false,
+            "title": "Certified",
+            "type": "boolean"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          },
+          "trust_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trust Score"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "surface",
+          "decision",
+          "reason"
+        ],
+        "title": "StoredAnswer",
         "type": "object"
       },
       "SubmitAttestationRequest": {
@@ -56763,6 +56879,54 @@
         ]
       }
     },
+    "/api/v1/public/safety-report": {
+      "get": {
+        "description": "Figures for the live agent tool safety report (/state-of-agent-security).\n\n- ``answer_mix`` and ``answers_by_surface``: Safe to connect, Review before you\n  connect and Do not connect counts (and Certified) overall and per kind.\n- ``caught_this_month``: up to 8 tools listed as Do not connect this calendar month\n  (UTC): confirmed by a person, or known malicious, a known-malicious dependency, a\n  planted credential seen leaving the sandbox, or a scanner rule proven at 95%\n  precision or more. ``listed_because`` says which.\n- ``widely_used_not_safe``: the 10 most adopted tools that read Review before you\n  connect, or Do not connect under the same rule as the Trust Index card, with their\n  reason and both scores.\n\nComputed from the public catalog and kept for 10 minutes.",
+        "operationId": "safety_report_api_v1_public_safety_report_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Safety Report Api V1 Public Safety Report Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Safety Report",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/safety-report/trend": {
+      "get": {
+        "description": "The answer mix, one point per UTC day, for the last 120 days: how many tools read\nSafe to connect, Review before you connect and Do not connect (and Certified),\ncounted as Browse lists the catalog, x402 left out. Taken once a day by the daily\nmetrics job; a day it missed is absent, not zero. ``min_points`` is how many days the\nreport needs before it draws the trend. Kept for 10 minutes.",
+        "operationId": "safety_report_trend_api_v1_public_safety_report_trend_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Safety Report Trend Api V1 Public Safety Report Trend Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Safety Report Trend",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
     "/api/v1/public/sandbox-stats": {
       "get": {
         "description": "Aggregate behavioral-sandbox counts (no names). Cached 5 minutes.\n\n- ``totals``: lifetime ``runs``, ``exercised`` (MCP servers that started and had\n  their tools called), ``tools_called``, ``findings``, ``canary_leaks``.\n- ``last_30_days``: ``runs``, ``exercised``, ``runs_with_findings``, ``findings``\n  (sum of ``findings_by_rule``) and ``findings_by_rule``.",
@@ -57004,7 +57168,7 @@
     },
     "/api/v1/public/scan-catalog/percentile": {
       "get": {
-        "description": "\"Safer than X% of scanned tools.\" Returns the percentile of `score` against the\ncatalog's scored-tool distribution (share scoring strictly lower), plus the population.",
+        "description": "\"Safer than X% of checked tools.\" Returns the percentile of `score` against every\nchecked tool's trust score (the launch corpus plus the tools checked since, one row\nper page; share scoring strictly lower), plus the population. Before 2026-12-18 it\nread the launch corpus alone, which held no scores on a fresh host, so the population\nwas 0 and the report's line stayed empty.",
         "operationId": "score_percentile_api_v1_public_scan_catalog_percentile_get",
         "parameters": [
           {
@@ -57139,6 +57303,56 @@
           }
         },
         "summary": "Similar Tools",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan-catalog/stored": {
+      "get": {
+        "description": "The answer we last stored for a tool, by its report path: the decision, its\nreason, the trust score and when it was checked. The report shows it, dated, when a\nfresh check fails. 404 when nothing is stored for the path.",
+        "operationId": "stored_answer_api_v1_public_scan_catalog_stored_get",
+        "parameters": [
+          {
+            "description": "The tool's report path, as /check/...",
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "description": "The tool's report path, as /check/...",
+              "maxLength": 2048,
+              "minLength": 7,
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No stored answer for this tool"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stored Answer",
         "tags": [
           "public-scan"
         ]
@@ -58941,7 +59155,7 @@
     },
     "/api/v1/public/trust-index/do-not-connect-week": {
       "get": {
-        "description": "Up to 5 tools that read Do not connect now: first those a person confirmed in the\nlast 7 days (newest first, still for the same reason), then tools scanned this week\nthat are known malicious, ship a known-malicious dependency, or leaked a planted\ncredential in the sandbox.",
+        "description": "Up to 5 tools that read Do not connect now: first those a person confirmed in the\nlast 7 days (newest first, still for the same reason), then tools scanned this week\nthat are known malicious, ship a known-malicious dependency, or leaked a planted\ncredential in the sandbox, then tools whose answer rests on a scanner rule proven at\n95% precision or more (a download piped to a shell, credentials or secrets sent out,\nan exfiltration URL). ``listed_because`` says which.",
         "operationId": "dnc_week_api_v1_public_trust_index_do_not_connect_week_get",
         "responses": {
           "200": {
@@ -58965,7 +59179,7 @@
     },
     "/api/v1/public/trust-index/most-checked-week": {
       "get": {
-        "description": "The top 5 tools by checks in the last 7 days (people and agents only; crawlers,\nscripts, our own clients and the owner's machines are not counted).",
+        "description": "The top 5 tools by checks in the last 7 days (people and agents only; crawlers,\nscripts, our own clients and the owner's machines are not counted). A Do not connect\ntool is listed only when \"Do not connect this week\" would list it.",
         "operationId": "most_checked_week_api_v1_public_trust_index_most_checked_week_get",
         "responses": {
           "200": {
@@ -58982,6 +59196,30 @@
           }
         },
         "summary": "Most Checked Week",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/trust-index/this-month": {
+      "get": {
+        "description": "This month so far, as the monthly Trust Index email counts it: new Do not connect\nanswers (final ones only, counted, never named), newly Certified tools and tools\nchecked since the 1st. Cached for an hour.",
+        "operationId": "this_month_api_v1_public_trust_index_this_month_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response This Month Api V1 Public Trust Index This Month Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "This Month",
         "tags": [
           "public-scan"
         ]
