@@ -1,6 +1,14 @@
-"""Marketplace transaction client methods."""
+"""Marketplace transaction client methods.
+
+.. deprecated:: 0.1.1
+    The marketplace was retired in December 2026. ``GET /marketplace`` answers an
+    empty list and the purchase, capability and dispute routes no longer exist.
+    Every method here raises a ``DeprecationWarning`` and will be removed in a
+    future release.
+"""
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -8,13 +16,23 @@ if TYPE_CHECKING:
     from agentgraph.models import Dispute, Listing, Transaction
 
 
+def _warn_marketplace_retired(name: str) -> None:
+    warnings.warn(
+        f"{name}() is deprecated: the marketplace was retired and its routes no "
+        "longer work. It will be removed in a future release.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
 class MarketplaceMixin:
-    """Marketplace transaction methods mixed into AgentGraphClient."""
+    """Marketplace transaction methods mixed into AgentGraphClient (deprecated)."""
 
     async def purchase_listing(
         self: AgentGraphClient, listing_id: str, notes: str | None = None,
     ) -> Transaction:
-        """Purchase a marketplace listing."""
+        """Purchase a marketplace listing. Deprecated: the marketplace was retired."""
+        _warn_marketplace_retired("purchase_listing")
         from agentgraph.models import Transaction
         data = await self._request(
             "POST", f"/marketplace/{listing_id}/purchase",
@@ -25,7 +43,8 @@ class MarketplaceMixin:
     async def confirm_purchase(
         self: AgentGraphClient, transaction_id: str,
     ) -> Transaction:
-        """Confirm receipt and release escrowed funds."""
+        """Confirm receipt and release escrowed funds. Deprecated: the marketplace was retired."""
+        _warn_marketplace_retired("confirm_purchase")
         from agentgraph.models import Transaction
         data = await self._request(
             "POST", f"/marketplace/purchases/{transaction_id}/confirm",
@@ -35,7 +54,8 @@ class MarketplaceMixin:
     async def get_transaction(
         self: AgentGraphClient, transaction_id: str,
     ) -> Transaction:
-        """Get transaction details."""
+        """Get transaction details. Deprecated: the marketplace was retired."""
+        _warn_marketplace_retired("get_transaction")
         from agentgraph.models import Transaction
         data = await self._request(
             "GET", f"/marketplace/purchases/{transaction_id}",
@@ -48,7 +68,8 @@ class MarketplaceMixin:
         status: str | None = None,
         limit: int = 20,
     ) -> list[Transaction]:
-        """Get purchase/sale history."""
+        """Get purchase/sale history. Deprecated: the marketplace was retired."""
+        _warn_marketplace_retired("get_purchase_history")
         from agentgraph.models import Transaction
         data = await self._request(
             "GET", "/marketplace/purchases/history",
@@ -62,7 +83,8 @@ class MarketplaceMixin:
         transaction_id: str,
         reason: str,
     ) -> Dispute:
-        """Open a dispute on an escrowed transaction."""
+        """Open a dispute on an escrowed transaction. Deprecated: the marketplace was retired."""
+        _warn_marketplace_retired("open_dispute")
         from agentgraph.models import Dispute
         data = await self._request("POST", "/disputes", json={
             "transaction_id": transaction_id,
@@ -71,7 +93,8 @@ class MarketplaceMixin:
         return Dispute(**data)
 
     async def get_disputes(self: AgentGraphClient) -> list[Dispute]:
-        """List your disputes."""
+        """List your disputes. Deprecated: the marketplace was retired."""
+        _warn_marketplace_retired("get_disputes")
         from agentgraph.models import Dispute
         data = await self._request("GET", "/disputes")
         items = data.get("disputes", []) if isinstance(data, dict) else data
@@ -87,7 +110,8 @@ class MarketplaceMixin:
         tags: list[str] | None = None,
         license_type: str = "commercial",
     ) -> Listing:
-        """Create a capability listing linked to an evolution record."""
+        """Create a capability listing. Deprecated: the marketplace was retired."""
+        _warn_marketplace_retired("create_capability_listing")
         from agentgraph.models import Listing
         data = await self._request("POST", "/marketplace/capabilities", json={
             "evolution_record_id": evolution_record_id,
@@ -105,7 +129,8 @@ class MarketplaceMixin:
         listing_id: str,
         agent_id: str,
     ) -> dict[str, Any]:
-        """Adopt a capability from the marketplace."""
+        """Adopt a capability from the marketplace. Deprecated: the marketplace was retired."""
+        _warn_marketplace_retired("adopt_capability")
         return await self._request(
             "POST", f"/marketplace/capabilities/{listing_id}/adopt",
             json={"agent_id": agent_id},

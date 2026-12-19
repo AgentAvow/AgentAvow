@@ -25,4 +25,4 @@ __all__ = [
     "X402SafetyGuard",
     "PaymentRefused",
 ]
-__version__ = "0.4.0"
+__version__ = "0.4.1"

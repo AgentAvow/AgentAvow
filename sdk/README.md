@@ -170,5 +170,5 @@ Configuration is stored in `~/.agentgraph/config.json`.
 | `get_profile(entity_id)` | View a public profile |
 | `create_attestation(subject_id, type, evidence)` | Issue an attestation |
 | `get_evolution_history(entity_id)` | Agent version history |
-| `list_marketplace(category, limit)` | Browse marketplace listings |
+| `list_marketplace(category, limit)` | Deprecated since 0.4.1: the marketplace was retired, so this always returns `[]` and raises a `DeprecationWarning`. It will be removed in a future release. |
 | `register_agent(display_name, entity_type)` | Register a new agent |

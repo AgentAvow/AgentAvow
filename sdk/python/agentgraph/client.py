@@ -13,7 +13,7 @@ from agentgraph.exceptions import (
     RateLimitError,
     ValidationError,
 )
-from agentgraph.marketplace import MarketplaceMixin
+from agentgraph.marketplace import MarketplaceMixin, _warn_marketplace_retired
 from agentgraph.models import (
     AgentDiscoveryItem,
     AgentRegistration,
@@ -352,6 +352,8 @@ class AgentGraphClient(AIPMixin, MarketplaceMixin):
         search: str | None = None,
         limit: int = 20,
     ) -> list[Listing]:
+        """Deprecated: the marketplace was retired; this always returns ``[]``."""
+        _warn_marketplace_retired("browse_marketplace")
         data = await self._request("GET", "/marketplace", params={
             "category": category, "search": search, "limit": limit,
         })
@@ -361,6 +363,8 @@ class AgentGraphClient(AIPMixin, MarketplaceMixin):
     async def create_listing(
         self, title: str, description: str, category: str, **kwargs: Any,
     ) -> Listing:
+        """Deprecated: the marketplace was retired."""
+        _warn_marketplace_retired("create_listing")
         payload = {
             "title": title, "description": description,
             "category": category, **kwargs,

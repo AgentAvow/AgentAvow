@@ -1,6 +1,7 @@
 """Async API client for the AgentGraph platform."""
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import httpx
@@ -281,7 +282,20 @@ class AgentGraphClient:
     async def list_marketplace(
         self, category: str | None = None, limit: int = 20,
     ) -> list[dict[str, Any]]:
-        """Browse marketplace listings with optional category filter."""
+        """Browse marketplace listings with optional category filter.
+
+        .. deprecated:: 0.4.1
+            The marketplace was retired in December 2026. ``GET /marketplace``
+            now always answers an empty list, so this returns ``[]``. It will be
+            removed in a future release.
+        """
+        warnings.warn(
+            "list_marketplace() is deprecated: the marketplace was retired and "
+            "GET /marketplace always answers an empty list. It will be removed "
+            "in a future release.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         data = await self._request(
             "GET", "/marketplace",
             params={"category": category, "limit": limit},
