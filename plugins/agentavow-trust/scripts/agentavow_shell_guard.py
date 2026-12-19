@@ -12,6 +12,8 @@ the hook asks about every shell step instead.
 - `find` that can walk into AgentAvow's folder.
 - Glob words that reach ~/.cache or the folder, on a shared time and folder budget.
 - The plain words for what the guard couldn't follow.
+- Whether anything in a step the readings ask about could lead to the folders at all
+  (0.1.82): a step that can't is let through.
 """
 from __future__ import annotations
 
@@ -45,7 +47,7 @@ EXPORTS = (
     "_search_starts", "_search_place_hits", "_search_reaches", "_long_option",
     "_search_vars", "_MAX_VARS", "_SHELL_SECONDS", "_SHELL_DEADLINE", "_ShellTimeUp", "_shell_tick",
     "_WATCHDOG_SECONDS", "_WATCHDOG_TIMEOUT", "_watched", "_SEARCH_NAMES",
-    "_own_files_verdict",
+    "_own_files_verdict", "_reach_risk", "_reach_ask", "_REACH_WHY", "_reach_more",
 )
 
 
@@ -771,6 +773,7 @@ def _glob_reaches_own_files(command: str, cwd: object) -> bool:
     try:
         return H._glob_reaches(command, cwd)
     except _GlobBudgetError:
+        _GLOB_BUDGET[1] = -1  # spent: the 0.1.82 gate asks too
         return True
 
 
@@ -1900,3 +1903,2457 @@ def _cant_follow(text: str) -> str:
         return " and ".join(found[:2])
     except Exception:
         return ""
+
+
+# --------------------------------------------------------------------------- #
+# Ask only when a way to the folders is there (0.1.82)
+# --------------------------------------------------------------------------- #
+# The readings above ask whenever they can't follow a command in full: a wildcard, a
+# pipe into awk, a python edit of a notes file. Most such commands can never reach
+# ~/.cache/agentavow or ~/.config/agentavow, and a question on every one of them teaches
+# the person to click through. So a step the readings ask about is put to the person
+# only when something in it could lead there (:func:`_reach_risk`):
+# - a path at, inside or above either folder (the home folder, /Users, /, ~/.cache), as
+#   written, through a link, or by a `..` that climbs there; a glob that can match one;
+#   a step run from such a folder; a link to one in a folder it starts from;
+# - a folder change, variable or substitution whose value can't be told, used as or in
+#   a path or as a command (what echo prints, a search pattern, a commit message or an
+#   awk program that only reads are not paths);
+# - code run from text it can't read: eval, source, a pipe into a shell or interpreter,
+#   xargs fed by a list it can't tell, text spelled with escapes;
+# - program text (python -c, a here-document fed to node, ...) that names one of its
+#   files, asks for the home folder, climbs out of the folder it runs in, walks from /,
+#   or decodes or builds code.
+# A step it can't read in full, or in time, is still asked about.
+_REACH_WHY = [""]  # why the last step was put to the person ("" when it was let through)
+# `[user@]host:path`, where host may be this machine (0.1.83).
+_REACH_LOCAL_HOST = re.compile(r"^(?:[\w.-]+@)?(\[[0-9a-fA-F:]+\]|[\w.-]+):(?!//)(.*)$", re.S)
+# Files other tools run commands from (0.1.83).
+_REACH_RUN_CONFIG = re.compile(
+    r"(?:^|/)(?:package\.json|(?:GNU)?[Mm]akefile|[\w.-]+\.mk|[Jj]ustfile|\.?npmrc|"
+    r"\.yarnrc(?:\.yml)?|Taskfile\.ya?ml|Rakefile|\.envrc|tox\.ini|pyproject\.toml|"
+    r"\.gitconfig|\.git/config|\.git/hooks/[^/]+|\.husky/[^/]+|\.pre-commit-config\.yaml|"
+    r"tasks\.json|\.(?:bash|zsh)rc|\.z(?:shenv|profile|login)|\.profile|\.bash_profile)$")
+# Variables whose value a program runs as shell code (0.1.83).
+_REACH_CODE_VARS = frozenset({"EDITOR", "VISUAL", "PAGER", "MANPAGER", "LESSOPEN",
+                              "LESSCLOSE", "PROMPT_COMMAND", "GIT_SSH", "GIT_ASKPASS",
+                              "SSH_ASKPASS", "SUDO_ASKPASS", "BROWSER", "PS1", "PS4",
+                              "MAILCAP", "GIT_EXTERNAL_DIFF", "PROMPT", "FCEDIT",
+                              "GIT_PROXY_COMMAND", "CC", "CXX", "CPP", "LD", "AR", "AS",
+                              "FC", "F77", "MAKE", "CCACHE_PREFIX", "RUSTC_WRAPPER",
+                              "TAR_PROG", "PROMPT_COMMAND"})
+_REACH_CODE_FILES = frozenset({"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG",
+                               "GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL", "MAKEFLAGS", "MFLAGS",
+                               "GNUMAKEFLAGS", "NODE_OPTIONS", "PERL5OPT", "RUBYOPT",
+                               "BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "LD_PRELOAD",
+                               "DYLD_INSERT_LIBRARIES", "SHELL", "MAKESHELL"})
+_CODE_VAR_WHY = "a variable that runs code, set to a value it can't tell"
+
+
+def _reach_code_name(name: str) -> bool:
+    """A variable whose value a program runs as code or loads: whatever sets it, the
+    value is what counts."""
+    return (name in _REACH_CODE_VARS or name in _REACH_CODE_FILES
+            or name.endswith(("_EDITOR", "_PAGER", "_COMMAND", "_ASKPASS", "_RSH", "_SSH"))
+            or name.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+            or name.lower().startswith("npm_config_"))
+
+
+# Variables the shell or the environment set to a folder: never plain text (0.1.83).
+_REACH_HOME_VARS = frozenset({"HOME", "PWD", "OLDPWD", "CDPATH", "TMPDIR", "ZDOTDIR",
+                              "USERPROFILE"})
+_REACH_MAX_WORDS = 4000
+_REACH_MAX_DEPTH = 6
+_REACH_MAX_COMBOS = 16
+_REACH_MAX_BASES = 32
+_REACH_MAX_SCAN = 20_000
+# (`$_`, the last word of the step before, is not one: it can be any path)
+_REACH_SAFE_VARS = frozenset({"?", "#", "$", "!", "-", "@", "*", "PIPESTATUS",
+                              "pipestatus", "RANDOM", "SECONDS", "LINENO", "EPOCHSECONDS",
+                              "EPOCHREALTIME", "status", "BASHPID", "PPID", "UID", "EUID",
+                              "COLUMNS", "LINES", "SHLVL", "OSTYPE"})
+_REACH_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh"})
+_REACH_LANGS = re.compile(r"^(?:python[\d.]*|pypy3?|node|nodejs|deno|bun|perl|ruby|php|lua|"
+                          r"osascript|tclsh|rscript)$", re.IGNORECASE)
+# The option that hands each interpreter its program as text.
+_REACH_CODE_FLAG = re.compile(r"^(?:-c|-e|-E|-p|-r|--eval|--print|-[a-zA-Z]*[eE])$")
+# Words before a command that run it (`if`, `do`, `{`, ...): skipped.
+_REACH_LEADS = frozenset({"if", "while", "until", "elif", "{", "(", "!", "then", "do", "else",
+                          "time", "exec", "nohup", "command", "builtin", "noglob", "nice",
+                          "caffeinate", "sudo", "doas", "env", "timeout", "gtimeout",
+                          "stdbuf", "unbuffer"})
+# Commands whose words are only text, numbers or names, never a file they open.
+_REACH_TEXT_CMDS = frozenset({
+    "echo", "printf", "print", "test", "[", "[[", "]]", "]", ":", "true", "false", "exit",
+    "return", "sleep", "wait", "kill", "set", "shift", "unset", "let", "seq", "expr",
+    "basename", "fi", "done", "esac", "case", "in", "break", "continue", "jot",
+    "tput", "}", ")", "read", "mapfile", "readarray", "getopts", "local", "export",
+    "declare", "typeset", "readonly", "alias", "unalias", "pbcopy", "say"})
+# Of those, the ones that look at a file (`test -f x`): their literal words are paths.
+_REACH_TESTS = frozenset({"test", "[", "[["})
+# Options whose value is text (a message, a title, a header, a query), per command and
+# for every command. `@file` in a curl or gh value is a file, and is checked as one.
+_REACH_TEXT_OPTS = {
+    "": frozenset({"-m", "--message", "--body", "--title", "--notes", "--subject",
+                   "--description", "--jq", "--json", "--template", "--search", "--trailer",
+                   "--format", "--pretty", "--grep", "--author", "--since", "--until",
+                   "--date", "--header", "--user-agent", "--request"}),
+    "curl": frozenset({"-H", "-A", "-X", "-d", "--data", "--data-raw", "--data-binary",
+                       "--data-urlencode", "-u", "--user", "-e", "--referer", "-w",
+                       "--write-out", "-F", "--form", "--form-string"}),
+    "jq": frozenset({"--arg", "--argjson"}),
+    "gh": frozenset({"-f", "-F", "--field", "--raw-field", "-q"}),  # key=@file is read
+}
+# Options whose value is a file or folder (every command's, and per command): never left
+# unread where the other words may be.
+_REACH_PATH_OPTS = {
+    "": frozenset({"--output", "--output-document", "--file", "--input", "--body-file",
+                   "--dir", "--directory", "-C", "--git-dir", "--work-tree",
+                   "--template-file", "--config", "--upload-file", "--cwd", "--chdir",
+                   "--prefix", "--root", "--from-file", "--rawfile", "--slurpfile"}),
+    "gh": frozenset({"-D", "-F", "-O"}),
+    "git": frozenset({"-F", "-o"}),
+    "curl": frozenset({"-o", "-K", "-T"}),
+}
+# Programs whose plain words are never files they open (keys, ids, names): what xargs
+# hands them needn't be told.
+_REACH_NOT_FILES = frozenset({"redis-cli", "kill", "echo", "printf", "basename", "gh"})
+# gh and git commands whose plain words are numbers, names, revisions or addresses, never
+# files: a variable or substitution there can't be told, and needn't be (a path option
+# still is read). The other gh / git commands (gist create, add, apply, ...) take files.
+_REACH_GH_FILES = frozenset({("gist", "create"), ("gist", "edit"), ("release", "upload"),
+                             ("release", "create"), ("repo", "clone"), ("attestation", "verify"),
+                             ("ssh-key", "add"), ("gpg-key", "add"), ("secret", "set"),
+                             ("extension", "install")})
+_REACH_GIT_REVS = frozenset({"fetch", "push", "pull", "merge-base", "rev-parse", "rev-list",
+                             "log", "show", "branch", "switch", "merge", "rebase",
+                             "cherry-pick", "revert", "reset", "describe", "ls-remote",
+                             "remote", "status", "tag", "shortlog", "cherry", "range-diff",
+                             "name-rev", "for-each-ref", "show-ref", "symbolic-ref",
+                             "update-ref", "ls-tree", "cat-file", "reflog", "commit",
+                             "stash"})
+# Programs that only read their input: a here-document fed to one is text.
+_REACH_HD_TEXT = frozenset({"cat", "tee", "gh", "git", "glab", "jq", "curl", "wc", "head",
+                            "tail", "grep", "egrep", "fgrep", "rg", "sort", "uniq", "tr",
+                            "cut", "diff", "pbcopy", "column", "less", "more", "fold",
+                            "fmt", "nl", "md5", "shasum", "sha256sum", "true", ":"})
+_REACH_CODE_EXT = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rb", ".pl", ".php",
+                   ".lua", ".sql", ".swift", ".go", ".rs", ".java", ".kt", ".c", ".h")
+# Commands whose output can only be names, numbers or the folder they run in, never a
+# path read from a file or the network (a substitution of one is not unknown).
+_REACH_SAFE_OUT = frozenset({"date", "pwd", "basename", "dirname", "realpath", "grealpath",
+                             "mktemp", "which", "uname", "hostname", "whoami", "logname",
+                             "id", "nproc", "seq", "expr", "jot", "wc", "ls", "find", "fd",
+                             "echo", "printf", "sysctl", "getconf", "tput", "sw_vers",
+                             "true", "false", "git", "grep", "egrep", "fgrep", "rg", "brew",
+                             "command", "type", "stat", "du", "shasum", "md5", "sha256sum",
+                             "uuidgen", "gh"})
+# A piece of a longer word that reads as a path: `/x`, `~/x`, `~user`, `../x`.
+_REACH_PIECE = re.compile(r"^(?:/[\w.~@%+-]|~[\w.-]*/|~$|\.\./|\.\.$)")
+_REACH_SAFE_GIT = frozenset({"rev-parse", "branch", "rev-list", "merge-base", "describe",
+                             "symbolic-ref", "hash-object", "ls-files", "status",
+                             "worktree", "write-tree", "cherry"})
+# grep and rg print the lines they find (file text) unless they only name the files.
+_REACH_NAMES_ONLY = re.compile(r"^-[A-Za-z]*[lLc][A-Za-z]*$|^--(?:files|files-with-matches|"
+                               r"files-without-match|count)$")
+_REACH_FILTERS = frozenset({"head", "tail", "sort", "uniq", "wc", "cut", "grep", "egrep",
+                            "fgrep", "rg", "cat", "tr", "column", "tac", "nl", "fold"})
+# Programs that print what files hold: their text is read (:meth:`_ReachText.file_text`).
+_REACH_READERS = frozenset({"cat", "head", "tail", "sort", "uniq", "cut", "grep", "egrep",
+                            "fgrep", "rg", "sed", "gsed", "awk", "gawk", "mawk", "nawk",
+                            "jq", "tac", "nl", "column"})
+# Text that names a folder or one of its files, or the home folder, in any spelling a
+# program could turn into a path.
+_REACH_DIRTY = re.compile(r"\.cache\b|\.config\b|allowed-servers|allow\.key|scanned\.json|"
+                          r"gate-denied|xdg_c|(?<![\w-])agentavow(?![\w.-])|/users\b|"
+                          r"(?:^|[\s'\"=:(])~|\$home|\$\{home")
+# Program text: names of its files, ways to the home folder, climbs, decoders.
+_RC_NAMES = re.compile(r"\.cache/+agentavow(?![\w.-])|\.config/+agentavow(?![\w.-])|"
+                       r"allowed-servers|allow\.key|gate-denied|(?<![\w-])scanned\.json|"
+                       r"xdg_(?:cache|config)_home")
+# (eval and exec themselves are not listed: what they run is either text checked here,
+# or a file's text, which is like running a script.)
+_RC_OBF = re.compile(
+    r"(?:b64decode|b32decode|b16decode|a85decode|b85decode|decodebytes|fromhex|unhexlify)"
+    r"\s*\(\s*b?['\"]|\bchr\s*\(|fromcharcode|fromcodepoint|\[::-1\]|codecs\.decode|"
+    r"rot_?13|\bmarshal\.|pickle\.loads|(?:zlib|bz2|lzma|gzip)\.decompress|"
+    r"\bnew\s+function\s*\([^)]*\)\s*\(|\bpack\s*\(\s*['\"]")
+# Characters spelled as escapes inside strings (`\x2e`, `\056`): `.`, `/`, `~`, letters.
+_RC_ESC = re.compile(r"\\(?:x|u00)(?:2[ef]|7e|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])|"
+                     r"\\0?(?:5[67]|176|1[0-7][0-7])")
+_RC_SHELL_HOME = re.compile(r"\$home\b|\$\{home\}|\$env\{|%userprofile%")
+# expanduser on a string literal: the literal is read as a path; on anything else, home.
+_RC_EXPAND = re.compile(r"expanduser\s*\(\s*(?:[rbuf]?(['\"])(.*?)\1)?")
+# A program that runs shell command lines (where `~` is the home folder).
+_RC_RUNS_SHELL = re.compile(r"subprocess|os\.system|os\.popen|shell\s*=|child_process|"
+                            r"execsync|spawn|\bsystem\s*\(|`|%x|\bqx")
+_RC_QUOTED = re.compile(r"('''|\"\"\"|['\"`])((?:\\.|(?!\1)[^\\])*)\1", re.S)
+
+
+def _rc_blank(code: str) -> str:
+    """Program text with what its strings and whole-line comments hold blanked: the
+    words of a message or a notes file being edited are not code."""
+    code = re.sub(r"(?m)^[ \t]*(?:#|//).*$", "", code)
+    return _RC_QUOTED.sub(lambda m: m.group(1) + " " * len(m.group(2)) + m.group(1), code)
+_RC_HOME = re.compile(
+    r"expand_path|expandvars|homedir|\bhome\s*\(\s*\)|path\.home|dir\.home|"
+    r"\bgetpw|getpass\.getuser|getlogin|userprofile|\bimport\s+pwd\b|\bfrom\s+pwd\b|"
+    r"posix\.environ|(?:environ|getenv|process\.env|\benv)\s*(?:\[|\.get\s*\(|\(|\.|\{|:)"
+    r"\s*['\"]?(?:home|xdg_\w+|user|logname|userprofile|zdotdir|oldpwd|cdpath)\b|"
+    r"environ\s*\[\s*[^'\"\s]|getenv\s*\(\s*[^'\"\s)]|\$home\b|\$\{home\}|\$env\{|"
+    r"%userprofile%")
+_RC_CLIMB = re.compile(r"\bchdir\b|\bfchdir\b")
+# os.pardir: one level up each, from wherever the program starts.
+_RC_DOTDOT = re.compile(r"pardir")
+# A string that is only the name of a folder on the way (`'.cache'`, `"agentavow"`),
+# ready to be joined into a path.
+_RC_PIECES = re.compile(r"(['\"])/?(?:\.cache|\.config)/?\1")
+# The folder's name as a path piece (`/agentavow`, `agentavow/`), our GitHub org and repos
+# (AgentAvow/platform, github.com/AgentAvow) aside: joined with other text, or after a
+# part that can't be told (`$T/agentavow`, `~/agentavow`), it may name the folder.
+_RC_SLUG = re.compile(r"(?:github(?:usercontent)?\.com|gitlab\.com|repos|orgs|users)/+agentavow\b|"
+                      r"\bagentavow/+(?:agentavow|platform|agentavow-[\w-]+|\.github|"
+                      r"[\w.-]+\.git)\b", re.IGNORECASE)
+_RC_NAME_PIECE = re.compile(r"(?<![\w.-])agentavow/|/agentavow(?![\w.-])", re.IGNORECASE)
+_RC_UNKNOWN_PARENT = re.compile(r"(?:(?<![\w.@+-])~|[$`]|\.\.|\x06|\x02)[^/\s'\"]*/+"
+                                r"agentavow(?![\w.-])", re.IGNORECASE)
+_RC_UP = re.compile(r"\.parent\b|dirname|os\.path\.split\b|\.anchor\b|\.root\b|"
+                    r"parent_path|\.parents\s*\[\s*(-?\d+)\s*\]|\.parents\b")
+_RC_ABS = re.compile(r"\bcwd\s*\(|getcwd|process\.cwd|\bdir\s*\(\s*\)|"
+                     r"(?:abspath|realpath|resolve|absolute|rel2abs)\s*\(\s*(?:['\"]\.?['\"])?\)")
+# The program's own file: it sits in a folder the command uses, or one below.
+_RC_FILE = re.compile(r"__file__|__dirname|import\.meta|\$0\b")
+_RC_ROOT_CALL = re.compile(r"(?:walk|listdir|scandir|glob|chdir|path|open|iterdir|readdir|"
+                           r"opendir|join|rglob|readdirsync|globsync|find)\s*\(\s*r?(['\"])/*"
+                           r"\1")
+_RC_STR = re.compile(r"(['\"`])((?:\\.|(?!\1)[^\\\n])*)\1")
+_RC_BARE = re.compile(r"(?<![\w.$/~@-])(~[\w.-]*(?:/[^\s'\"`;,)\]}]*)?|/[\w.@%+-]"
+                      r"[^\s'\"`;,)\]}]*)")
+
+
+class _ReachUnreadError(Exception):
+    """A part of the command can't be read: the step is asked about."""
+
+
+def _reach_mask(text: str, subs: list, quotes: bool = True) -> str:
+    """``text`` with each outermost `$(...)`, backtick or `<(...)` / `>(...)` swapped for
+    \\x02k\\x02 (its inner text and kind appended to ``subs``), `$((...))` for 0, a `$`
+    or backtick that is only a character (in single quotes, after a backslash) for
+    \\x01 / \\x03, `#` comments dropped and newlines made `;`. Without ``quotes`` (an
+    unquoted here-document body) quotes are plain characters and only substitutions are
+    taken out. Raises _ReachUnreadError when a quote or substitution is left open."""
+    out: list[str] = []
+    i, n, q = 0, len(text), ""
+    while i < n:
+        if not i & 1023:
+            _shell_tick()
+        c = text[i]
+        if q == "'":
+            if c == "'":
+                q = ""
+            out.append("\x01" if c == "$" else "\x03" if c == "`" else c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            d = text[i + 1]
+            if d == "\n" and quotes:
+                i += 2
+                continue
+            if quotes and not q and d in "();|&<>":  # `\(` in find: a word, not a group
+                out.append(f"'\x05{d}'")  # (\x05 keeps it from reading as an operator)
+                i += 2
+                continue
+            out.append("\x01" if d == "$" else "\x03" if d == "`" else text[i:i + 2])
+            i += 2
+            continue
+        if quotes and c == "'" and not q:
+            q = "'"
+            out.append(c)
+            i += 1
+            continue
+        if quotes and c == '"':
+            q = "" if q == '"' else '"'
+            out.append(c)
+            i += 1
+            continue
+        if text.startswith("$((", i):
+            j = _reach_close(text, i + 3, 2)
+            out.append("0")
+            i = j
+            continue
+        if text.startswith("$(", i) or (quotes and not q and text[i:i + 2] in ("<(", ">(")):
+            j = _reach_close(text, i + 2, 1)
+            subs.append((text[i + 2:j - 1], '"' if c == "$" and q else c))  # '"': quoted
+            out.append(f" \x02{len(subs) - 1}\x02 " if c != "$" else f"\x02{len(subs) - 1}\x02")
+            i = j
+            continue
+        if q == '"' and c == "$" and re.match(r"[\w{?#@*!$-]", text[i + 1:i + 2]):
+            out.append("\x06")  # a variable in double quotes: its value is not split
+            i += 1
+            continue
+        if c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                raise _ReachUnreadError
+            subs.append((text[i + 1:j].replace("\\`", "`"), '"' if q else "$"))
+            out.append(f"\x02{len(subs) - 1}\x02")
+            i = j + 1
+            continue
+        if quotes and not q and c == "(" and out and out[-1][-1:] not in " \t\n;&|()<>":
+            m = re.match(r"\([^\s()]{0,200}\)", text[i:])
+            if m:  # a zsh group glued to a word (`.c(a|b)che`): part of the word
+                out.append("'\x05" + m.group(0).replace("'", "") + "'")
+                i += len(m.group(0))
+                continue
+        if quotes and not q:
+            if c == "#" and (not out or out[-1][-1:] in " \t\n;&|()"):
+                j = text.find("\n", i)
+                i = n if j < 0 else j
+                continue
+            if c == "\n":
+                out.append(" ; ")
+                i += 1
+                continue
+        out.append(c)
+        i += 1
+    if q:
+        raise _ReachUnreadError
+    return "".join(out)
+
+
+def _reach_close(text: str, j: int, depth: int) -> int:
+    """The index just past the `)` that closes a `$(` (or the `))` of a `$((`) whose body
+    starts at ``j``, quotes inside it respected. Raises _ReachUnreadError when there is none."""
+    n, q = len(text), ""
+    while j < n and depth:
+        d = text[j]
+        if q:
+            if d == q:
+                q = ""
+            elif d == "\\" and q == '"':
+                j += 1
+        elif d in "'\"":
+            q = d
+        elif d == "\\":
+            j += 1
+        elif d == "(":
+            depth += 1
+        elif d == ")":
+            depth -= 1
+        j += 1
+    if depth:
+        raise _ReachUnreadError
+    return j
+
+
+def _reach_tokens(text: str) -> list[str]:
+    """The shell words and operators of masked text."""
+    lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        return list(lex)
+    except ValueError:
+        raise _ReachUnreadError from None
+
+
+def _reach_segments(tokens: list[str]) -> list[dict]:
+    """Simple commands: their words, redirect targets, here-string, whether a
+    here-document feeds them, and the operator after them."""
+    segs: list[dict] = []
+    cur: dict = {"words": [], "targets": [], "herestr": None, "heredoc": False, "op": ""}
+    k, n = 0, len(tokens)
+    while k < n:
+        t = tokens[k]
+        if t and all(c in ";&|()" for c in t):
+            cur["op"] = t
+            segs.append(cur)
+            cur = {"words": [], "targets": [], "herestr": None, "heredoc": False, "op": ""}
+            k += 1
+            continue
+        if t and all(c in "<>&|" for c in t) and ("<" in t or ">" in t):
+            nxt = tokens[k + 1] if k + 1 < n else ""
+            if t in ("<<", "<<-"):
+                cur["heredoc"] = True
+                k += 2
+                continue
+            if t == "<<<":
+                cur["herestr"] = nxt
+                k += 2
+                continue
+            if t.endswith("&") and re.fullmatch(r"\d+|-", nxt or "x"):
+                k += 2
+                continue
+            cur["targets"].append(nxt)
+            if t == "<":
+                cur.setdefault("inputs", []).append(nxt)
+            k += 2
+            continue
+        cur["words"].append(t)
+        k += 1
+    segs.append(cur)
+    return [s for s in segs if s["words"] or s["targets"] or s["herestr"] is not None
+            or "(" in s["op"] or ")" in s["op"]]
+
+
+def _reach_heredocs(command: str) -> tuple[str, list]:
+    """``command`` without its here-document bodies, and each body with its kind
+    ("text", "code" or "shell") and whether its word was quoted."""
+    if "<<" not in command.replace("<<<", ""):
+        return command, []
+    docs = _reach_heredoc_scan(command)
+    if not docs:
+        return command, []
+    text, at, out, ends = [], 0, [], []
+    for m in docs:
+        text += [command[at:m.start()], m.group(1)]
+        at = m.end()
+        ends.append(sum(len(p) for p in text))
+        rest = m.group(0)[len(m.group(1)) + 1:]
+        body = rest[:rest.rfind("\n")] if "\n" in rest else ""
+        quoted = bool(m.group(2)) or "\\" in m.group(1).split(m.group(3))[0]
+        out.append([body, _reach_heredoc_kind(command, m), quoted])
+    text.append(command[at:])
+    joined = "".join(text)
+    # with each, the shell text after it (later bodies left out): what may run its file
+    return joined, [tuple(d + [joined[e:]]) for d, e in zip(out, ends)]
+
+
+def _reach_heredoc_scan(text: str) -> list[re.Match]:
+    """The here-documents the shell reads in ``text``: each `<<` (not `<<<`) outside
+    quotes and comments (inside a `$(...)` quotes start over), with the body the
+    here-document pattern finds there. Raises _ReachUnreadError when one can't be read as the
+    shell reads it (no body found, a word or closing line the shell reads otherwise) or
+    when the pattern takes a `<<` in quotes for one."""
+    found = {m.start(): m for m in H._HEREDOC_PARTS.finditer(text)}
+    used: list[re.Match] = []
+    stack = [["", 0]]  # per `$(` level: the open quote, `(` depth
+    i, n, word_start = 0, len(text), True
+    while i < n:
+        if not i & 1023:
+            _shell_tick()
+        q, c = stack[-1][0], text[i]
+        if q == "'":
+            stack[-1][0] = "" if c == "'" else q
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            word_start = False
+            continue
+        if text.startswith("$(", i):
+            stack.append(["", 0])
+            i += 2
+            word_start = True
+            continue
+        if q == '"':
+            stack[-1][0] = "" if c == '"' else q
+        elif c in "'\"":
+            stack[-1][0] = c
+        elif c == "#" and word_start:
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        elif c == "(":
+            stack[-1][1] += 1
+        elif c == ")" and len(stack) > 1:
+            if stack[-1][1]:
+                stack[-1][1] -= 1
+            else:
+                stack.pop()
+        elif text.startswith("<<<", i):
+            i += 3
+            continue
+        elif text.startswith("<<", i):
+            m = found.get(i)
+            if m is None or H._line_left_open(m.group(1)) or not H._heredoc_word_ends(text, m):
+                raise _ReachUnreadError
+            word, lines = m.group(3), text[m.end(1) + 1:m.end()].split("\n")
+            if (lines[-1] != word and not (m.group(1).startswith("<<-")
+                                           and lines[-1].lstrip("\t") == word)
+                    or any(x.strip() == word for x in lines[:-1])):
+                raise _ReachUnreadError  # the shell ends it elsewhere
+            used.append(m)
+            i, word_start = m.end(), True
+            continue
+        word_start = q == "" and (c.isspace() or c in ";&|()<>")
+        i += 1
+    if len(used) != len(found):
+        raise _ReachUnreadError
+    return used
+
+
+def _reach_first(words: list[str]) -> str:
+    """A command's own name (assignments and leading words skipped), lower case."""
+    for w in words:
+        if re.match(r"^\w+=", w) or w in _REACH_LEADS or w.startswith("-"):
+            continue
+        return w.rsplit("/", 1)[-1].lower()
+    return ""
+
+
+def _reach_heredoc_kind(command: str, m: re.Match) -> str | list[str]:
+    """"shell", "code" or "text" for what reads the body; for `cat` / `tee`, the files
+    it is written to (judged where their names can be told: _ReachText.doc_kind)."""
+    start = command.rfind("\n", 0, m.start()) + 1
+    line = command[start:m.end(1)]
+    at = m.start() - start
+    pos, part = 0, line
+    for p in re.split(r"(;|&&|\|\||(?<![|<>])&(?![&>]))", line):
+        if pos <= at <= pos + len(p):
+            part = p
+            break
+        pos += len(p)
+    stages = part.split("|")
+    names = [_reach_first(re.sub(r"[\"'\\]", "", s).replace("$(", " ").replace("(", " ")
+                          .split()) for s in stages]
+    if any(x in _REACH_SHELLS for x in names):
+        return "shell"
+    if any(_REACH_LANGS.match(x or "-") for x in names):
+        return "code"
+    off, stage = 0, stages[-1]
+    for s in stages:
+        if off <= at - pos <= off + len(s):
+            stage = s
+            break
+        off += len(s) + 1
+    name = _reach_first(re.sub(r"[\"'\\]", "", stage).replace("$(", " ").replace("(", " ")
+                        .split())
+    if name not in _REACH_HD_TEXT:
+        return "code"
+    try:  # the files it writes: each word after `>` / `>>` (and tee's own words)
+        toks = _reach_tokens(_reach_mask(part, []))
+    except _ReachUnreadError:
+        return ["$?"]  # can't be told
+    targets = [toks[k + 1] for k, t in enumerate(toks[:-1])
+               if t in (">", ">>", ">|", "&>", "&>>")]
+    if name == "tee":
+        i = next((k for k, t in enumerate(toks) if t.rsplit("/", 1)[-1] == "tee"), len(toks))
+        for t in toks[i + 1:]:
+            if t and all(c in ";&|()<>" for c in t):
+                break
+            if not t.startswith("-"):
+                targets.append(t)
+    return [t for t in targets if not t.startswith("&")]
+
+
+_REACH_NOTES = (".md", ".markdown", ".txt", ".rst", ".adoc", ".org", ".csv", ".tsv", ".html",
+                ".htm", ".json", ".svg", ".css", ".xml", ".yaml", ".yml", ".log", ".diff",
+                ".patch", ".jsonl", ".mdx")
+# The rest of a command runs some file as a script: a shell, source, `.`, eval, exec,
+# xargs, or a command word that is a path or a variable.
+_REACH_RUNS_A_FILE = re.compile(r"(?:^|[\s;&|(])(?:(?:ba|z|da|k|mk|c|tc)?sh|source|\.|eval|"
+                                r"exec|xargs)\s|(?:^|[;&|(\n])\s*[\"']?(?:\./|\$)")
+
+
+class _Reach:
+    """One reading of a command for :func:`_reach_risk`: the folders to keep out of,
+    and the shell texts read so far (the command, its substitutions, its code)."""
+
+    def __init__(self, cwd: str):
+        own, cfg = H._own_dir(), H._config_dir()
+        self.targets = sorted({os.path.normpath(str(p)).lower() for p in (own, cfg)}
+                              | {os.path.realpath(p).lower() for p in (own, cfg)})
+        self.home = str(H._account_home() or pathlib.Path.home())
+        self.user = os.path.basename(self.home.rstrip("/"))
+        node = os.uname().nodename.lower() if hasattr(os, "uname") else ""
+        self.local_names = {"localhost", "localhost.localdomain", "0.0.0.0", "::1", "[::1]",
+                            "127.0.0.1", "ip6-localhost", node, node.split(".")[0],
+                            node.split(".")[0] + ".local"} - {"", ".local"}
+        self.cwd = cwd
+        self.scan: set[str] = set()
+        self.words = 0
+        self.written: dict[str, str] = {}  # text this command prints or writes into files
+
+    def hits(self, path: str) -> bool:
+        """``path`` is one of the folders, inside one, or a folder above one."""
+        p = path.lower().rstrip("/")
+        return not p or any(p == t or p.startswith(t + "/") or t.startswith(p + "/")
+                            for t in self.targets)
+
+    def glob_hits(self, path: str) -> bool:
+        parts = os.path.normpath(path).split("/")
+        g = next((i for i, x in enumerate(parts) if H._GLOB_CHAR.search(x)
+                  or re.search(r"\([^)]*[|#]", x)), len(parts))
+        prefix = "/".join(parts[:g]) or "/"
+        if not self.hits(prefix):
+            self.scan.add(prefix)
+        rest = parts[g:]
+        for pre in {os.path.normpath(prefix).lower(), os.path.realpath(prefix).lower()}:
+            pre = pre.rstrip("/")
+            for t in self.targets:
+                if pre == t or pre.startswith(t + "/"):
+                    return True
+                if not pre or t.startswith(pre + "/"):
+                    tparts = t[len(pre) + 1:].split("/")
+                    try:
+                        if self._glob_seq(rest, tparts):
+                            return True
+                    except _GlobBudgetError:
+                        return True
+        return False
+
+    @staticmethod
+    def _glob_seq(gparts: list[str], tparts: list[str]) -> bool:
+        for i, gp in enumerate(gparts):
+            if i >= len(tparts) or "**" in gp:
+                return True
+            if not H._glob_part_matches(tparts[i], gp):
+                return False
+        return True
+
+    def place(self, v: str, bases: list[str]) -> bool:
+        """Whether a path word (its variables put in) can be or lead to a folder."""
+        if not v or v in ("-", "--", ".", "&"):
+            return False
+        if len(v) > H._MAX_PATH:
+            return True
+        if re.match(r"^[a-z][\w+.-]*://", v, re.IGNORECASE):
+            if not v.lower().startswith("file:") or not v.split("://", 1)[1].strip("/"):
+                return False  # an address, or `file://` alone (a prefix being built)
+            v = "/" + v.split("://", 1)[1].lstrip("/")
+        if re.match(r"^[\w.-]+@[\w.-]+:", v):  # host:path (scp, git@): another machine
+            return False
+        if v.startswith(("~-", "~+")) or re.match(r"~\d", v):  # zsh/bash: OLDPWD, PWD, dirs
+            return v.startswith(("~-", "~0", "~1", "~2", "~3", "~4", "~5", "~6", "~7",
+                                 "~8", "~9")) or self.place(v[2:].lstrip("/") or ".", bases)
+        if v.startswith("~"):
+            v = os.path.expanduser(v)
+            if v.startswith("~"):  # a user this machine may have but the hook can't see
+                return True
+        if os.path.basename(v.rstrip("/")).lower() in H._OWN_FILE_NAMES:
+            return True
+        if "$" in v or "`" in v:  # (text a program or note holds) a part that can be anything
+            v = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+", "*", v)
+        alts = H._brace_expanded(v) if "{" in v else [v]
+        if alts is None:
+            return True
+        for a in alts[:64]:
+            globbed = bool(H._GLOB_CHAR.search(a) or re.search(r"\([^)]*[|#]", a))
+            for p in ([a] if os.path.isabs(a) else [os.path.join(b, a) for b in bases]):
+                _shell_tick()
+                if globbed:
+                    if self.glob_hits(p):
+                        return True
+                    continue
+                if self.hits(os.path.normpath(p)) or self.hits(os.path.realpath(p)):
+                    return True
+        return False
+
+    def code(self, code: str, bases: list[str], written: bool = False) -> str:
+        """Why program text could reach a folder, or "". ``written``: a program only
+        written to a file here, not run: only the paths and names it holds count."""
+        low = code.lower()
+        bare = _rc_blank(low)
+        if _RC_NAMES.search(low) or _RC_PIECES.search(low):
+            return "program text that names its files"
+        named = _RC_SLUG.sub(" ", low)
+        if _RC_NAME_PIECE.search(named) and (_RC_UNKNOWN_PARENT.search(named)
+                                             or H._REACH_JOINS.search(named)):
+            return "program text that builds a path with its folder's name"
+        if re.search(r"symlink|\blink\s*\(|linksync|\bln\s+-|\bmklink\b", bare):
+            return "program text that makes a link"
+        if written:
+            return self.code_paths(code, bases, 0, [])
+        if _RC_OBF.search(bare) or _RC_ESC.search(low):
+            return "program text that decodes or builds code"
+        if _RC_HOME.search(bare) or _RC_SHELL_HOME.search(low):
+            return "program text that asks for the home folder"
+        for m in _RC_EXPAND.finditer(low):
+            lit = m.group(2)
+            if lit is None or lit.rstrip("/") == "~" or self.place(lit, bases):
+                return "program text that asks for the home folder"
+        shell = bool(_RC_RUNS_SHELL.search(bare))
+        if _RC_CLIMB.search(bare):
+            return "program text that climbs out of its folder"
+        if _RC_ROOT_CALL.search(low):
+            return "program text that walks from /"
+        ups = len(_RC_DOTDOT.findall(low))
+        dots = ups
+        for m in _RC_UP.finditer(bare):
+            k = m.group(1)
+            ups += 1 if k is None else (int(k) + 1 if int(k) >= 0 else 64)
+        starts: list[str] = []
+        own_file = bool(_RC_FILE.search(bare))
+        if dots or ups and (re.search(r"\bcwd\s*\(|getcwd|process\.cwd|\bdir\s*\(\s*\)", bare)
+                            or _RC_ABS.search(bare) and not own_file):
+            starts += bases
+        if ups and own_file:
+            starts += [os.path.join(b, "x") for b in bases]
+        return self.code_paths(code, bases, ups, starts, shell)
+
+    def code_paths(self, code: str, bases: list[str], ups: int, starts: list[str],
+                   shell: bool = False) -> str:
+        """The paths program text spells out (strings, bare `/x` and `~/x` words): at,
+        inside or above a folder, or a folder above which ``ups`` climbs lead there."""
+        found = [m.group(2) for m in _RC_STR.finditer(code)] + _RC_BARE.findall(code)
+        for s in dict.fromkeys(found):
+            _shell_tick()
+            for tok in dict.fromkeys([s] + s.split()[:64]):
+                if len(tok) > H._MAX_PATH or tok.startswith(("//", "/*")):
+                    continue  # comments, `//host`
+                if tok == "/" or not tok.startswith(("/", "~")) and "/" not in tok:
+                    continue
+                head = tok.split("/", 1)[0]
+                if head.startswith("~") and os.path.expanduser(head) == head:
+                    continue  # `~5,042`, `~L1000`: not a home folder
+                if tok.rstrip("/") == "~" and not shell:
+                    continue  # a bare `~` only means home to a shell or expanduser
+                if self.place(tok, bases):
+                    return "program text with a path to its folder"
+                if ups and tok.startswith("/") and not H._GLOB_CHAR.search(tok):
+                    starts.append(tok)
+        for s in starts[:64]:
+            p = os.path.normpath(os.path.expanduser(s))
+            for _ in range(min(ups, 64)):
+                p = os.path.dirname(p)
+            if self.hits(p):
+                return "program text that climbs out of its folder"
+        return ""
+
+
+class _ReachText:
+    """One shell text (the command, a substitution, code handed to a shell)."""
+
+    def __init__(self, r: _Reach, text: str, bases: list[str], parent: _ReachText | None,
+                 depth: int, docs_done: bool = False):
+        if depth > _REACH_MAX_DEPTH:
+            raise _ReachUnreadError
+        self.r, self.parent, self.depth = r, parent, depth
+        self.bases = list(bases)
+        self.subs: list = []
+        self.sub_out: dict = {}
+        self.vars: dict = {}
+        self.safe: set[str] = set()
+        self.blind = False  # no variable can be followed (too many, or IFS set)
+        self.lit: dict[str, list[str]] = {}  # plain-text values each variable is set to
+        self.nonlit: set[str] = set()  # variables also set some other way
+        self.cond: dict[str, int] = {}  # variables set after `&&`: the chain they hold in
+        self.chain = 0  # the chain of the step being read
+        self.argv_set = False  # `set -- ...`: the positional words can't be told
+        # A substitution's here-documents were taken out with the text it sits in.
+        text, self.docs = (text, []) if docs_done else _reach_heredocs(text)
+        self.shell_text = text
+        self.segs = _reach_segments(_reach_tokens(_reach_mask(text, self.subs)))
+        r.words += sum(len(s["words"]) for s in self.segs)
+        if r.words > _REACH_MAX_WORDS:
+            raise _ReachUnreadError
+
+    # -- variables -----------------------------------------------------------
+    def collect(self) -> None:
+        """The variables this text sets, as the shell would see them where they are used:
+        one set in a subshell, a pipeline, only for one command (`D=x cmd`), or after it
+        is first used is not told; past _MAX_VARS assignments, or when IFS is set, none."""
+        depth, prev_op, used = 0, "", set()
+        count, chain = 0, 0
+        for s in self.segs:
+            words = s["words"]
+            if prev_op not in ("&&", "|", ""):
+                chain += 1  # `a && b` is one chain; `;`, `||`, `&` start another
+            s["chain"] = chain
+            # a subshell, a pipeline, or a step that may be skipped (`a || T=x`)
+            inside = depth > 0 or s["op"] == "|" or prev_op in ("|", "||")
+            if prev_op == "&&":  # `false && T=x`: set only for the rest of this chain
+                for w in words:
+                    if re.match(r"^[A-Za-z_]\w*=", w) and w.split("=", 1)[0] not in self.vars:
+                        self.cond.setdefault(w.split("=", 1)[0], chain)
+            k = 0
+            while k < len(words) and words[k] in _REACH_LEADS:  # `do x=1`, `then for ...`
+                k += 1
+            first = k
+            while k < len(words) and re.match(r"^[A-Za-z_]\w*\+?=", words[k]):
+                k += 1
+            prefix = k < len(words)  # `D=x cmd`: only that command sees it
+            for w in words[first:k]:
+                name, val = w.split("=", 1)
+                count += 1
+                self._assign(name.rstrip("+"), val, append=name.endswith("+")
+                             or inside or prefix or name.rstrip("+") in used,
+                             plus=name.endswith("+"))
+            used.update(m.group(1) for w in words for m in re.finditer(
+                r"[$\x06]\{?[=~^]?([A-Za-z_]\w*)", w))
+            if "(" in s["op"]:
+                depth += s["op"].count("(")
+            if ")" in s["op"]:
+                depth = max(0, depth - s["op"].count(")"))
+            prev_op = s["op"]
+            if k >= len(words):
+                continue
+            w0, rest = words[k], words[k + 1:]
+            if w0 in ("export", "local", "declare", "typeset", "readonly"):
+                for w in rest:
+                    if re.match(r"^[A-Za-z_]\w*=", w):
+                        name, val = w.split("=", 1)
+                        count += 1
+                        self._assign(name, val, append=inside or name in used)
+                    elif re.fullmatch(r"[A-Za-z_]\w*", w) and w not in self.vars:
+                        self.vars[w] = None  # `export T`: its value is the environment's
+                        self.nonlit.add(w)
+            elif w0 in ("for", "select") and rest:
+                if rest[0] in ("(", "(("):
+                    continue
+                for item in rest[2:] if len(rest) > 1 and rest[1] == "in" else []:
+                    self._literal(rest[0], item)
+                if w0 == "select" or len(rest) < 2 or rest[1] != "in":
+                    self.nonlit.add(rest[0])
+                if w0 == "select" or inside:  # chosen at run time
+                    self.vars[rest[0]] = None
+                elif len(rest) > 1 and rest[1] == "in":
+                    if self.vars.get(rest[0], []) is not None:
+                        self.vars[rest[0]] = self.vars.get(rest[0], []) + (rest[2:] or [""])
+                else:
+                    self.safe.add(rest[0])
+            elif w0 in ("read", "mapfile", "readarray", "getopts", "vared"):
+                skip = False
+                for w in rest:
+                    if skip:
+                        skip = False
+                        continue
+                    if w in ("-p", "-d", "-n", "-N", "-t", "-u", "-k", "-C", "-c", "-O",
+                             "-s"):
+                        skip = True
+                        continue
+                    if re.fullmatch(r"[A-Za-z_]\w*", w):
+                        self.vars[w] = None
+                        self.nonlit.add(w)
+            elif w0 == "printf" and rest[:1] and rest[0].startswith("-v"):
+                name = rest[0][2:] or (rest[1] if len(rest) > 1 else "")
+                self.vars[name] = None
+                self.nonlit.add(name)
+            elif w0 == "set" and ("--" in rest or rest and not rest[0].startswith(("-", "+"))):
+                self.argv_set = True  # `set -- $a`: $1, $@ ... are new words
+            elif w0 == "shift":
+                self.argv_set = True
+        if count > _MAX_VARS or "IFS" in self.vars:
+            self.blind = True
+
+    def _assign(self, name: str, val: str, append: bool = False, plus: bool = False) -> None:
+        """``append``: `X+=y`, or an assignment that can't be followed (see collect)."""
+        cur = self.vars.get(name, [])
+        self.vars[name] = None if cur is None or append else cur + [val]
+        if plus:
+            self.nonlit.add(name)
+        else:
+            self._literal(name, val)
+
+    def _literal(self, name: str, val: str) -> None:
+        """Keep a value set as plain text (0.1.83): a variable this command only ever sets
+        to plain text, none of it the home folder, holds one of those texts wherever it is
+        set (a subshell, after `&&`, in a loop). A variable the shell or the environment
+        gives a folder (HOME, PWD, OLDPWD, CDPATH, TMPDIR, XDG_*) is never told."""
+        if name in _REACH_HOME_VARS or name.startswith("XDG_"):
+            self.nonlit.add(name)
+            self.vars[name] = None
+        elif re.search(r"[$\x06\x02`]|^~|:~", val):
+            self.nonlit.add(name)
+        else:
+            self.lit.setdefault(name, []).append(val)
+
+    def _literal_only(self, name: str) -> list[str] | None:
+        if name in self.nonlit or name not in self.lit or self.blind:
+            return None
+        return list(dict.fromkeys(self.lit[name]))[:_REACH_MAX_COMBOS]
+
+    def lookup(self, name: str, seen: frozenset) -> list[str] | None:
+        if name.isdigit() or name in ("@", "*"):
+            scope = self
+            while scope is not None:
+                if scope.argv_set:
+                    return None
+                scope = scope.parent
+        assigned = False
+        scope = self
+        while scope is not None:
+            assigned = assigned or name in scope.vars or name in scope.nonlit
+            scope = scope.parent
+        if (name in _REACH_SAFE_VARS or name.isdigit()) and not assigned or name in self.safe:
+            return ["x"]  # (a shell's own counter or status: unless this command sets it)
+        if name in seen:
+            return None
+        scope: _ReachText | None = self
+        while scope is not None:
+            if scope.blind:
+                return None
+            if name in scope.cond and scope.cond[name] != scope.chain:
+                return scope._literal_only(name)  # set after `&&` elsewhere: maybe unset
+            if name in scope.safe:
+                return ["x"]
+            if name in scope.vars:
+                raw = scope.vars[name]
+                if raw is None:
+                    return scope._literal_only(name)
+                out: list[str] = []
+                for v in raw:
+                    vals = scope.values(v, seen | {name})
+                    if vals is None:
+                        return None
+                    out += vals
+                return out[:_REACH_MAX_COMBOS] or [""]
+            scope = scope.parent
+        if name == "HOME":
+            return [self.r.home]  # (the home folder: a path from it is judged as one)
+        return None  # set outside this command (environment, profile): can't be told
+
+    def values(self, w: str, seen: frozenset = frozenset()) -> list[str] | None:
+        """The literal texts a word can stand for (variables and substitutions put in);
+        None when one of them can't be told."""
+        parts = re.split(r"(\x02\d+\x02|[$\x06]\{[^}]*\}|[$\x06][=~^]?[A-Za-z_]\w*|"
+                         r"[$\x06][0-9?#$!@*_-])", w)
+        combos = [""]
+        vague = False  # a substitution's output that stands for text it can't tell
+        for part in parts:
+            if not part:
+                continue
+            if part.startswith("\x02"):
+                k = int(part[1:-1])
+                vals = self.sub_values(k)
+                if vals is not None and self.subs[k][1] == "$":
+                    # unquoted: its output is split into words and each is a wildcard
+                    if any(re.search(r"[*?\[]", v) for v in vals):
+                        return None
+                    vals = [p for v in vals for p in (v.split() or [""])]
+                vague = vague or vals is not None and any(
+                    not os.path.isabs(v) for v in vals)
+            elif part[1:2] == "{" and part[0] in "$\x06":
+                vals = self._braced(part[2:-1], seen)
+            elif part[0] in "$\x06" and len(part) > 1:
+                vals = self.lookup(part[1:].lstrip("=~^"), seen)
+            else:
+                vals = [part]
+            if vals is not None and part[0] == "$" and len(part) > 1 and any(
+                    re.search(r"\s", v) for v in vals):
+                return None  # unquoted, a value with spaces splits into words
+            if vals is None:
+                return None
+            combos = [c + v for c in combos for v in vals]
+            if len(combos) > _REACH_MAX_COMBOS:
+                return None
+        if vague and any(re.search(r"(?:^|/)\.\.(?:/|$)", c) for c in combos):
+            return None  # `"$(git rev-parse --show-toplevel)"/..`: above a folder unknown
+        return [c.replace("\x01", "$").replace("\x03", "`").replace("\x05", "").replace(
+            "\x06", "$") for c in combos]
+
+    def _braced(self, body: str, seen: frozenset) -> list[str] | None:
+        body = body.lstrip("=~^")  # zsh: split words, glob, join: same value
+        if body.startswith("#") and len(body) > 1:
+            return ["0"]
+        m = re.match(r"^([A-Za-z_]\w*|[0-9?#$!@*_-])(\[[^\]]*\])?(.*)$", body, re.S)
+        if not m:
+            return None
+        name, op = m.group(1), m.group(3)
+        base = self.lookup(name, seen)
+        if not op or base is None:
+            return base
+        mm = re.match(r"^:?([-=+?])(.*)$", op, re.S)
+        if mm:
+            if mm.group(1) == "?":
+                return base
+            alt = self.values(mm.group(2), seen)
+            return None if alt is None else (base + alt)[:_REACH_MAX_COMBOS]
+        # %, #, /, :offset, case changes: a part of the value. With no `/`, `~` or `.` in
+        # it, a part can't name a folder; with one, what is left can't be told.
+        if op.startswith("/") and re.search(r"[/~.$`]", op[1:].split("/", 1)[-1]):
+            return None
+        if any(re.search(r"[/~]|\.\.", v) for v in base):
+            return None
+        return base
+
+    # -- substitutions -------------------------------------------------------
+    def sub_text(self, k: int) -> tuple[_ReachText | None, str]:
+        """The substitution's own reading and why it could reach a folder (memo)."""
+        if k not in self.sub_out:
+            self.sub_out[k] = (None, "")
+            inner, kind = self.subs[k]
+            t = _ReachText(self.r, inner, self.bases, self, self.depth + 1, docs_done=True)
+            t.collect()
+            self.sub_out[k] = (t, t.check())
+        return self.sub_out[k]
+
+    def sub_values(self, k: int) -> list[str] | None:
+        if self.subs[k][1] in "<>":
+            return ["/dev/fd/63"]
+        t, why = self.sub_text(k)
+        return None if why or t is None else t.outputs()
+
+    def outputs(self, stages: list[dict] | None = None) -> list[str] | None:
+        """What this text (or these pipeline stages) prints when it is a substitution or
+        feeds xargs, when that can be told: what its first command prints, through the
+        later ones (`tr` maps characters, `cut` picks fields: their results are kept)."""
+        if stages is None:
+            if not self.segs:
+                return [""]
+            stages = []
+            for s in reversed(self.segs):
+                if stages and s["op"] != "|":
+                    break
+                stages.insert(0, s)
+        out = self._raw_outputs(stages)
+        for s in stages[1:]:
+            if out is None or out == ["0"]:
+                break
+            name = _reach_first(s["words"])
+            plain = [a for a in s["words"][1:] if not a.startswith("-") or a == "-"]
+            if name == "tr":
+                out = _reach_tr(s["words"][1:], out)
+            elif name == "cut":
+                w = s["words"]
+                d = next((a[2:] or (w[i + 1] if i + 1 < len(w) else "") for i, a in enumerate(w)
+                          if a.startswith("-d")), "") or "\t"
+                out = out + [p for v in out for p in v.split(d[:1])]
+            elif plain and name in ("sed", "gsed", "awk", "gawk", "jq"):
+                out = out + ["x"]
+        return None if out is None else list(dict.fromkeys(out))[:_REACH_MAX_COMBOS * 4]
+
+    def _raw_outputs(self, stages: list[dict]) -> list[str] | None:
+        first = stages[0]["words"]
+        for s in stages[1:]:
+            if not self.filter_ok(s["words"]):
+                return None
+        later = [s["words"] for s in stages[1:]]
+        # Counts and line numbers: `... | wc -l`, `grep -n x f | cut -d: -f1`.
+        if any(_reach_first(w) == "wc" for w in later) or (
+                _reach_first(first) in ("grep", "egrep", "fgrep", "rg")
+                and any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) for w in first)
+                and any(_reach_first(w) == "cut" and re.search(r"-d\s?:", " ".join(w))
+                        and re.search(r"-f\s?1\b(?![-,])", " ".join(w)) for w in later)):
+            return ["0"]
+        k = 0
+        while k < len(first) and (re.match(r"^\w+=", first[k]) or first[k] in _REACH_LEADS):
+            k += 1
+        words = first[k:]
+        if not words:  # `$(<file)`: the file's text
+            ins = stages[0].get("inputs")
+            return self.file_text("cat", list(ins)) if ins else [""]
+        name = words[0].rsplit("/", 1)[-1]
+        if stages[0]["heredoc"] or stages[0]["herestr"] is not None:
+            return None
+        if name in ("grep", "egrep", "fgrep", "rg") and any(
+                _REACH_NAMES_ONLY.match(w) for w in words[1:]):
+            return ["x"]
+        if name in _REACH_READERS:
+            if name not in _REACH_FILTERS and not self.filter_ok(words):
+                return None
+            return self.file_text(name, words[1:])
+        if name == "mktemp":  # a new name under the temporary folder, unless placed
+            if any(re.match(r"-[A-Za-z]*p|--tmpdir", w) or "/" in w or "~" in w or "$" in w
+                   or "\x02" in w or "\x06" in w for w in words[1:]):
+                return None
+            return ["/tmp/tmp.x"]
+        if name == "git" and "rev-parse" in words and "--show-toplevel" in words and not any(
+                w in ("-C", "--git-dir", "--work-tree") or w.startswith(("--git-dir=",
+                                                                          "--work-tree="))
+                for w in words):
+            tops = []
+            for b in self.bases:  # the repository the step stands in: at or above it
+                d = os.path.normpath(b)
+                while not os.path.exists(os.path.join(d, ".git")) and os.path.dirname(d) != d:
+                    d = os.path.dirname(d)
+                if not os.path.exists(os.path.join(d, ".git")):
+                    return None
+                tops.append(d)
+            return tops or None
+        if name not in _REACH_SAFE_OUT:
+            return None
+        if name == "pwd":
+            return list(self.bases)
+        if name in ("whoami", "logname") or name == "id" and "-un" in words:
+            return [self.r.user]
+        names_only = any(w in ("--name-only", "--name-status", "-l", "-L",
+                               "--files-with-matches") for w in words)
+        if name == "git":
+            j = 1
+            while j < len(words) and words[j].startswith("-"):
+                j += 2 if words[j] in ("-C", "-c") else 1
+            fmt = next((w.split("=", 1)[1] for w in words if w.startswith(
+                ("--format=", "--pretty="))), None)
+            hashes = fmt is not None and re.fullmatch(  # hashes and dates only
+                r"(?:t?format:)?(?:%(?:[HhTtPp]|[ac][dDiIrt])|[\s,;:|/=-])*", fmt)
+            if j >= len(words) or words[j] not in _REACH_SAFE_GIT and not (
+                    names_only and words[j] in ("diff", "show", "log", "grep")
+                    or hashes and words[j] in ("log", "show")):
+                return None
+        if name == "gh" and not (names_only and words[1:3] == ["pr", "diff"]):
+            return None  # (a pull request's file names: paths inside the repo)
+        if name == "command" and "-v" not in words:
+            return None
+        if name == "type" and not {"-p", "-P"} & set(words):
+            return None
+        if name in ("echo", "printf"):
+            args = [w for w in words[1:] if not re.fullmatch(r"-[neE]+", w)]
+            if any("\\" in w or "%b" in w for w in args):
+                return None
+            out: list[str] = []
+            for w in args:
+                vals = self.values(w)
+                if vals is None:
+                    return None
+                out += vals
+            return out[:_REACH_MAX_COMBOS] or [""]
+        if name in ("realpath", "grealpath", "dirname"):
+            out = []
+            for w in words[1:]:
+                if w.startswith("-"):
+                    continue
+                vals = self.values(w)
+                if vals is None:
+                    return None
+                for v in vals:
+                    v = os.path.expanduser(v)
+                    p = v if os.path.isabs(v) else os.path.join(self.bases[0], v)
+                    out.append(os.path.dirname(p) if name == "dirname" else os.path.realpath(p))
+            return out[:_REACH_MAX_COMBOS] or [""]
+        return ["x"]
+
+    def filter_ok(self, words: list[str]) -> bool:
+        """A pipeline stage after a producer whose output can be told: it only picks
+        lines or fields, or adds text that names none of the folders."""
+        name = _reach_first(words)
+        args = words[words.index(name) + 1:] if name in words else words[1:]
+        prog = next((a for a in args if not a.startswith("-")), "")
+        if name in _REACH_FILTERS:
+            if any(re.match(r"--(?:files0|compress|pre|output|random-source|-?T)|-[A-Za-z]*[oT]$",
+                            a) for a in args) and name in ("sort", "uniq", "wc", "rg", "grep"):
+                return False  # reads files named in its input, runs a program, writes one
+            if name == "uniq" and len([a for a in args if a == "-" or not a.startswith("-")]) > 1:
+                return False  # uniq IN OUT writes OUT
+            if name == "tr":
+                return True  # (what it maps is followed: outputs)
+            if name in ("grep", "egrep", "fgrep", "rg"):
+                read = _search_starts([name] + args)
+                if read is None or read[0]:
+                    return False
+                files = [w for w in read[1] if w != "."]
+            else:
+                files = [a for a in args if not a.startswith("-") and not a.isdigit()]
+            return not files or self.file_text(name, args) is not None
+        if name in ("sed", "gsed", "awk", "gawk", "mawk", "nawk", "jq"):
+            if name in ("sed", "gsed"):
+                read = _sed_parse(prog)
+                ok = read is not None and not read[0] and not read[1]
+            elif name == "jq":
+                ok = _jq_inert(["jq"] + args) is not None
+            else:
+                ok = _awk_inert([name] + args) is not None
+            return ok and not _REACH_DIRTY.search(prog.lower())
+        return False
+
+    def file_text(self, name: str, args: list[str]) -> list[str] | None:
+        """["x"] when the files a reader (cat, grep, sed, ...) prints from can be read here
+        and hold no path to a folder (:meth:`text_ok`); None otherwise."""
+        if name in ("grep", "egrep", "fgrep", "rg"):
+            read = _search_starts([name] + args)
+            if read is None or read[0]:
+                return None
+            cands = [w for w in read[1] if w != "."]
+        else:
+            skip = 1 if name in ("sed", "gsed", "awk", "gawk", "mawk", "nawk", "jq") else 0
+            cands = [a for a in args if not a.startswith("-")][skip:]
+        if not cands:
+            return None  # standard input: not told here
+        total = 0
+        wild = False
+        for w in cands[:16]:
+            vals = self.values(w)
+            if vals is None:
+                return None
+            for v in vals:
+                v = os.path.expanduser(v)
+                path = v if os.path.isabs(v) else os.path.join(self.bases[0], v)
+                if self.r.place(v, self.bases):
+                    return None
+                if not os.path.isfile(path):
+                    top = self
+                    while top.parent is not None:
+                        top = top.parent
+                    if v and re.search(r"(?:>|\btee\b[^;&|]*?\s)\s*['\"]?" + re.escape(v)
+                                       + r"(?![\w.-])", top.shell_text):
+                        return None  # written by this command first: not told here
+                    continue  # an option's value, or no file: nothing printed from it
+                try:
+                    size = os.path.getsize(path)
+                    total += size
+                    if size > 1 << 20 or total > 4 << 20:
+                        return None
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        text = fh.read()
+                except OSError:
+                    return None
+                if not self.text_ok(text):
+                    return None
+                wild = wild or bool(re.search(r"[*?\[]", text))
+        return ["x*"] if wild else ["x"]  # (unquoted, a wildcard in it is expanded)
+
+    def text_ok(self, text: str) -> bool:
+        """Text whose words can't be a path to a folder (read from a file a substitution
+        prints): no `.cache/`, `.config/` or file of its, and no word at, inside or above a
+        folder, as written or through `..`."""
+        low = text.lower()
+        if _REACH_DIRTY.search(low):
+            return False
+        toks = [t for t in dict.fromkeys(re.split(r"[\s'\"`,;()<>\[\]{}=|&*]+", text)) if t]
+        if len(toks) > 20_000:
+            return False
+        for t in toks:
+            if not (t.startswith(("~", "/")) or ".." in t):
+                continue
+            head = t.split("/", 1)[0]
+            if t.startswith("~") and os.path.expanduser(head) == head:
+                continue
+            _shell_tick()
+            if self.r.place(t.rstrip(".:"), self.bases):
+                return False
+        return True
+
+    # -- checks --------------------------------------------------------------
+    def unmask(self, text: str) -> str:
+        """A word as the shell text it came from: code handed to another shell (eval,
+        sh -c, trap) is read again, with its `$` and substitutions live."""
+        def back(m: re.Match) -> str:
+            inner, kind = self.subs[int(m.group(1))]
+            return ("$" if kind in ("$", '"') else kind) + "(" + inner + ")"
+        return re.sub(r"\x02(\d+)\x02", back, text).replace("\x01", "$").replace(
+            "\x03", "`").replace("\x05", "\\").replace("\x06", "$")
+
+    def inner(self, code: str) -> str:
+        t = _ReachText(self.r, self.unmask(code), self.bases, self, self.depth + 1)
+        t.collect()
+        return t.check()
+
+    def word_risk(self, w: str, bases: list[str], why: str = "a path") -> str:
+        if re.match(r"^[a-zA-Z][\w+.-]*://", w) and not w.lower().startswith("file:"):
+            return ""  # an address: what follows its scheme is never a local path
+        if re.match(r"~[^/]*[$\x06\x02`*?\[]", w):
+            return "a home folder it can't tell (`~$USER`, `~r*`)"
+        parts = w.replace("\x05", "").split("/")
+        for k, p in enumerate(parts[1:], 1):  # `~/agentavow`, `$T/agentavow`, `*/agentavow`
+            if p.lower() == "agentavow" and (parts[k - 1] in (".", "..", "") or parts[
+                    k - 1].startswith("~") or re.search(r"[$\x06\x02`*?\[]", parts[k - 1])):
+                return "its folder's name after a part it can't tell"
+        vals = self.values(w)
+        if vals is None:
+            return ("a command substitution" if "\x02" in w else "a variable") + \
+                " it can't tell, used as a path"
+        for v in vals:
+            # A word with spaces may be a command line another program runs (`find -exec
+            # sh -c '...'`, `ssh host '...'`): its path-like pieces count too.
+            pieces = [p for p in v.split()[1:64] if _REACH_PIECE.match(p)] if " " in v else []
+            # `localhost:.cache/x` (rsync, scp): this machine, from the home folder.
+            lm = _REACH_LOCAL_HOST.match(v)
+            if lm and (lm.group(1).lower() in self.r.local_names
+                       or re.fullmatch(r"127(?:\.\d{1,3}){3}", lm.group(1))):
+                p = lm.group(2)
+                pieces.append(p if p.startswith(("/", "~")) else "~/" + p)
+            # A path after a prefix that is not one (`k@/Users/me/...`, `f=@~/...`).
+            pieces += [m.group(1) for m in re.finditer(
+                r"[@=<:,]((?:~[\w.-]*)?/[^\s,;'\"]*)", v[:4096])][:16]
+            if any(self.r.place(p, bases) for p in [v] + pieces):
+                return why + " at, inside or above its folder"
+        return ""
+
+    def check(self) -> str:
+        """Why this text could reach a folder, or ""."""
+        if H._MAY_SET_HOME.search(self.shell_text):
+            return "a change to HOME"
+        for m in re.finditer(r"\(\(([^()]{0,2000})\)\)", self.shell_text[:_REACH_MAX_SCAN]):
+            for a in re.finditer(r"([A-Za-z_]\w*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)|"
+                                 r"(?:\+\+|--)\s*([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*(?:\+\+|--)",
+                                 m.group(1)):
+                if _reach_code_name(a.group(1) or a.group(2) or a.group(3)):
+                    return _CODE_VAR_WHY  # set by arithmetic
+        for body, kind, quoted, rest in self.docs:
+            why = self.doc_risk(body, self.doc_kind(kind, rest), quoted)
+            if why:
+                return why
+            for t in kind if isinstance(kind, list) else []:  # kept for a later `bash f`
+                for v in (self.values(t) or []) if "\x02" not in t else []:
+                    why = self.config_risk(v, body)
+                    if why:
+                        return why
+                    v = os.path.expanduser(v)
+                    path = os.path.normpath(v if os.path.isabs(v)
+                                            else os.path.join(self.bases[0], v))
+                    self.r.written[path] = self.r.written.get(path, "") + body
+        pipe: list[dict] = []
+        saved: list[list[str]] = []  # the folders before each `(`: a subshell's `cd` ends
+        for s in self.segs:
+            _shell_tick()
+            self.chain = s.get("chain", 0)
+            why = self.seg_risk(s, pipe)
+            if why:
+                return why
+            if pipe and s["op"] != "|":
+                why = self.pipe_risk(pipe + [s])
+                if why:
+                    return why
+            pipe = pipe + [s] if s["op"] == "|" else []
+            if "(" in s["op"]:
+                saved.append(list(self.bases))
+            elif ")" in s["op"] and saved:
+                self.bases = list(dict.fromkeys(saved.pop() + self.bases))
+        for k in range(len(self.subs)):
+            why = self.sub_text(k)[1]
+            if why:
+                return why
+        for b in self.bases:
+            if self.r.hits(os.path.normpath(b)) or self.r.hits(os.path.realpath(b)):
+                return "a step run at or above its folder"
+        return ""
+
+    def doc_kind(self, kind: str | list[str], rest: str) -> str:
+        """For a body `cat` or `tee` writes to files: "text" when each is a notes file
+        the rest of the command does not run, "code" for a program file, else "shell".
+        A file whose name can't be told is text unless the rest runs some file."""
+        if isinstance(kind, str):
+            return kind
+        low = rest.lower()
+        for t in kind:
+            vals = None if re.search(r"[$\x06]\{?[0-9@*?]|\x02", t) else self.values(t)
+            if vals is None:
+                if _REACH_RUNS_A_FILE.search(low):
+                    return "shell"
+                continue
+            for v in vals:
+                v = v.lower()
+                if v in H._TERMINAL_TARGETS:
+                    continue
+                base = re.escape(os.path.basename(v))
+                if v.endswith(_REACH_CODE_EXT):  # a program: "written" unless run here
+                    return "code" if base and re.search(r"(?<![\w.-])" + base + r"(?![\w.-])",
+                                                        low) else "written"
+                if not base or re.search(
+                        r"(?:^\s*|[;&|(\n]\s*|(?<![\w.-])(?:(?:ba|z|da|k|mk|c|tc)?sh|source|"
+                        r"\.|eval|xargs|exec)\s+(?:-\S+\s+)*)[\"']?\S*" + base
+                        + r"[\"']?(?:\s|$|[;&|)])", low):
+                    return "shell"  # a file this command runs as a script
+                if not v.endswith(_REACH_NOTES):
+                    return "written"  # a script or settings file for later: its paths count
+        return "text"
+
+    def doc_risk(self, body: str, kind: str, quoted: bool) -> str:
+        if kind == "shell":
+            t = _ReachText(self.r, body, self.bases, self, self.depth + 1)
+            t.collect()
+            return t.check()
+        subs: list = []
+        if not quoted:
+            masked = _reach_mask(body, subs, quotes=False)
+            for inner, _k in subs:
+                t = _ReachText(self.r, inner, self.bases, self, self.depth + 1)
+                t.collect()
+                why = t.check()
+                if why:
+                    return why
+                if kind == "code" and t.outputs() is None:
+                    return "a command substitution in program text"
+            if kind == "code":
+                for m in re.finditer(r"\$\{[^}]*\}|\$[A-Za-z_]\w*", masked):
+                    if self.values(m.group(0)) is None:
+                        return "a variable in program text"
+        if kind in ("code", "written"):
+            return self.r.code(body, self.bases, written=kind == "written")
+        return ""
+
+    def seg_risk(self, s: dict, prev: list[dict]) -> str:
+        r = self.r
+        words = list(s["words"])
+        for t in s["targets"]:
+            why = self.word_risk(t, self.bases, "a redirect")
+            if why:
+                return why
+        k = 0
+        while k < len(words) and (re.match(r"^[A-Za-z_]\w*\+?=", words[k])
+                                  or words[k] in ("if", "while", "until", "elif", "{", "!")):
+            if "=" in words[k]:  # a value that can't be told is judged where it is used
+                why = self.code_var(*words[k].split("=", 1))
+                if why:
+                    return why
+                vals = self.values(words[k].split("=", 1)[1])
+                if vals and any(r.place(v, self.bases) for v in vals):
+                    return "a path at, inside or above its folder"
+            k += 1
+        if prev and words[k:k + 1] == ["read"] and k and words[k - 1] == "while":
+            if self.outputs(prev) is not None:  # `... | while read f`: names it can tell
+                for w in words[k + 1:]:
+                    if re.fullmatch(r"[A-Za-z_]\w*", w):
+                        self.vars[w] = ["x"]
+        words = words[k:]
+        before = words
+        unwrapped, via_xargs, code, moved = _search_unwrapped(words)
+        if moved:
+            return "a folder change it can't follow"
+        for w in before[:len(before) - len(unwrapped)]:  # `env GIT_EDITOR=... git`
+            if re.match(r"^[A-Za-z_]\w*\+?=", w):
+                why = self.code_var(*w.split("=", 1))
+                if why:
+                    return why
+        if code is not None:
+            return self.inner(code)
+        words = unwrapped
+        if not words:
+            return ""
+        if re.search(r"\s", words[0]):  # `watch 'grep -r x ~'`: a command line as one word
+            return self.inner(" ".join(words))
+        if via_xargs:
+            xa = [w.rsplit("/", 1)[-1] for w in before]
+            why = self.xargs_risk(prev, before[xa.index("xargs") + 1:] if "xargs" in xa else [])
+            if why:
+                return why
+        cmd_vals = self.values(words[0])
+        if cmd_vals is None:
+            return "a command it can't tell"
+        name = (cmd_vals[0] if cmd_vals else "").rsplit("/", 1)[-1].lower()
+        if re.sub(r"-?\d+(?:\.\d+)*$", "", name) in _REACH_SHELLS | {"perl", "ruby", "tclsh",
+                                                                    "node", "php", "lua"}:
+            name = re.sub(r"-?\d+(?:\.\d+)*$", "", name)  # zsh-5.9, perl5.34, tclsh8.6
+        if cmd_vals and "/" in cmd_vals[0].rstrip("/"):
+            if any(r.place(v, self.bases) for v in cmd_vals):
+                return "a program at or above its folder"
+        args = words[1:]
+        if any(_reach_code_name(v) for v in self.set_names(name, args)):
+            return _CODE_VAR_WHY  # `read GIT_EDITOR`, `printf -v PAGER ...`, `for CC in`
+        if name in ("make", "gmake") and any(a.startswith(("SHELL=", "MAKESHELL="))
+                                             for a in args):
+            why = next((self.code_var(*a.split("=", 1)) for a in args
+                        if a.startswith(("SHELL=", "MAKESHELL="))), "")
+            if why:
+                return why
+        why = self.note_program(s, name, cmd_vals, args)
+        if why:
+            return why
+        if name in ("cd", "pushd", "chdir"):
+            return self.cd(args, s["op"])
+        if name == "popd":
+            return ""
+        if name == "eval":
+            return self.inner(" ".join(args))
+        if name in ("source", "."):
+            if not args:
+                return "a file it runs as shell code"
+            k = re.fullmatch(r"\x02(\d+)\x02", args[0].strip())
+            if k and self.subs[int(k.group(1))][1] == "<":  # `source <(...)`: its output
+                return "shell code from a substitution"
+            vals = self.values(args[0]) or ["?"]
+            if any(v in ("-", "/dev/stdin") or v.startswith("/dev/fd/") for v in vals):
+                if s["herestr"] is not None:
+                    return self.inner(s["herestr"])
+                for t in s.get("inputs", []):
+                    why = self.file_risk(t)
+                    if why:
+                        return why
+                return "" if s["heredoc"] or s.get("inputs") else "shell code from a pipe"
+            return self.file_risk(args[0])
+        if name in ("export", "declare", "typeset", "local", "readonly", "alias"):
+            for a in args:
+                if name != "alias" and not a.startswith("-") and not re.fullmatch(
+                        r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?", a.split("=", 1)[0]):
+                    return "a variable name it can't tell"  # `export "$(printf ...)"`
+                if "=" in a and not a.startswith("-"):
+                    why = self.code_var(*a.split("=", 1), alias=name == "alias")
+                    if why:
+                        return why
+        if name in ("trap", "watch") and args:
+            return self.inner(next((a for a in args if not a.startswith("-")), ""))
+        if name == "xargs":
+            return self.xargs_risk(prev) or self.args_risk("", args)
+        if name in _REACH_SHELLS:
+            return self.shell_risk(s, args, prev)
+        if _REACH_LANGS.match(name):
+            return self.lang_risk(s, name, args, prev)
+        if name in ("echo", "printf", "print"):
+            return self.printed_risk(s, args)
+        if name in _REACH_TEXT_CMDS:
+            if name in _REACH_TESTS:
+                return self.args_risk(name, args, literal_only=True)
+            return ""
+        # files a tool reads as its program (`awk -f p`, `sed -f p`, `jq -f p`)
+        for i, a in enumerate(args):
+            opt, eq, val = a.partition("=")
+            if name in (*_AWK_NAMES, "sed", "gsed", "jq") and (
+                    (a in ("--file", "--from-file") or re.fullmatch(r"-[a-zA-Z]*f", a))
+                    and i + 1 < len(args) or eq and opt in ("--file", "--from-file")):
+                why = self.file_risk(val if eq else args[i + 1])
+                if why:
+                    return why
+        if name in _SEARCH_GREP or name in _SEARCH_WALKS:
+            read = _search_starts([name] + args)
+            if read is not None:
+                pats = [args[i + 1] for i, a in enumerate(args[:-1]) if a in (
+                    "-f", "--file", "--exclude-from", "--ignore-file", "--pre")]
+                pats += [a.split("=", 1)[1] for a in args if a.startswith((
+                    "--file=", "--exclude-from=", "--ignore-file=", "--pre="))]
+                for w in read[1] + pats:
+                    why = self.word_risk(w, self.bases)
+                    if why:
+                        return why
+                if read[0]:
+                    self.r.scan.update(self.bases)
+                return ""
+        if name in _AWK_NAMES:
+            prog = _awk_inert([name] + args)
+            k = 0
+            while k < len(args) and args[k].startswith(("-F", "-v")):
+                k += 2 if args[k] in ("-F", "-v") else 1
+            if prog is None and k < len(args) and not args[k].startswith("-") and not (
+                    _REACH_AWK_RUNS.search(args[k])):
+                prog = k + 1  # a program that compares (`NR>5`), never runs or writes
+            if prog is None:
+                plain = self._first_plain(args)
+                for i in plain:
+                    why = r.code(args[i], self.bases)
+                    if why:
+                        return why
+                # a program that runs things may run what its input files hold
+                for i, a in enumerate(args):
+                    if i not in plain and not a.startswith("-") and i > min(plain or {0}):
+                        why = self.file_risk(a)
+                        if why:
+                            return why
+                return self.args_risk(name, args, skip=plain)
+            return self.args_risk(name, args, skip={prog - 1})
+        if name in ("sed", "gsed"):
+            return self.sed_risk(args)
+        if name == "jq":
+            prog = _jq_inert(["jq"] + args)
+            for i, a in enumerate(args[:-2]):
+                if a in ("--rawfile", "--slurpfile"):
+                    why = self.word_risk(args[i + 2], self.bases)
+                    if why:
+                        return why
+            return self.args_risk(name, args, skip={prog - 1} if prog is not None else set())
+        if name in ("cp", "mv", "install", "ln", "ditto", "rsync"):
+            plain = [a for a in args if not a.startswith("-")]
+            dest = (self.values(plain[-1]) or ["?"]) if plain else ["?"]
+            if len(plain) > 1 and not all(
+                    d.lower().endswith(_REACH_NOTES) or d.endswith("/") or os.path.isdir(
+                        os.path.join(self.bases[0], os.path.expanduser(d))) for d in dest):
+                for a in plain[:-1]:  # a notes file copied to a name that can be run
+                    why = self.file_risk(a)
+                    if why:
+                        return why
+        if name in ("for", "select"):
+            return ""  # its list is judged where the loop's variable is used
+        if name == "gh":
+            plain = [a for a in args if not a.startswith("-")]
+            return self.args_risk(name, args, literal_only=tuple(plain[:2]) not in
+                                  _REACH_GH_FILES)
+        if name == "git" and self._git_revs(args):
+            return self.args_risk(name, args, literal_only=True)
+        if name in _REACH_NOT_FILES:
+            return self.args_risk(name, args, literal_only=True)
+        return self.args_risk(name, args)
+
+    @staticmethod
+    def _first_plain(args: list[str]) -> set[int]:
+        e = {i + 1 for i, a in enumerate(args) if a in ("-e", "--expression", "--regexp")}
+        if e or any(a in ("-f", "--file") or a.startswith("--file=") for a in args):
+            return e
+        for i, a in enumerate(args):
+            if not a.startswith("-") or a == "-":
+                return {i}
+        return set()
+
+    def args_risk(self, name: str, args: list[str], skip: set | None = None,
+                  literal_only: bool = False) -> str:
+        text_opts = _REACH_TEXT_OPTS[""] | _REACH_TEXT_OPTS.get(name, frozenset())
+        path_opts = _REACH_PATH_OPTS[""] | _REACH_PATH_OPTS.get(name, frozenset())
+        skip = set(skip or ())
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if i in skip or literal_only and re.search(r"[$\x02\x06]", a) and not (
+                    i and args[i - 1] in path_opts or a.partition("=")[0] in path_opts):
+                i += 1
+                continue
+            if a.startswith("-") and len(a) > 1:
+                opt, eq, val = a.partition("=")
+                # `-qm msg`, `-am msg`: short flags ending in one that takes text
+                if not eq and re.fullmatch(r"-[A-Za-z]{2,}", a) and "-" + a[-1] in text_opts:
+                    opt = "-" + a[-1]
+                if opt in text_opts:
+                    if not eq:
+                        i += 1
+                        val = args[i] if i < len(args) else ""
+                    if name == "jq":
+                        i += 1
+                    vv = val.split("=", 1)[1] if name == "gh" and "=" in val else val
+                    if vv.startswith("@") or name == "gh" and opt in ("-F", "--field") \
+                            and "=" not in val:
+                        why = self.word_risk(vv[1:] if vv.startswith("@") else vv,
+                                             self.bases)  # `-F file`, `key=@file`
+                        if why:
+                            return why
+                    for m in re.finditer(r"[@<]((?:~[\w.-]*|\.\.?|[$\x06][\w{}]+|\x02\d+\x02)?"
+                                         r"/[^\s,;'\"]*)", vv[:4096]):
+                        why = self.word_risk(m.group(1), self.bases)  # `k@file`, `f=<file`
+                        if why:
+                            return why
+                    i += 1
+                    continue
+                if eq:
+                    why = self.word_risk(val, self.bases)
+                elif re.match(r"^-[A-Za-z](?:[/~][\w.~-]|\.\.?/|\$|\x02)", a):  # -o/x, -I~/y
+                    why = self.word_risk(a[2:], self.bases)
+                else:
+                    why = ""
+                if why:
+                    return why
+                moves = ("--directory", "--cwd", "--chdir", "--prefix", "--git-dir",
+                         "--work-tree", "--root")
+                if (opt == "-C" or opt in moves) and (eq or i + 1 < len(args)):
+                    vals = self.values(val if eq else args[i + 1])
+                    if vals is None:
+                        return "a folder change it can't follow"
+                    self._move(vals)
+                i += 1
+                continue
+            if re.search(r"\s", a) and re.search(r"[<>|;&]|^\s*(?:exec|sh|bash|zsh|eval|"
+                                                 r"source)\s", a):
+                why = self.inner(a)  # a command line another program runs (hyperfine 'x')
+                if why:
+                    return why
+            why = self.word_risk(a, self.bases)
+            if why:
+                return why
+            i += 1
+        return ""
+
+    def _move(self, vals: list[str], cd: bool = False, sure: bool = False) -> None:
+        """Relative paths after a folder change start from the new folder. A `cd` that
+        can't fail on (`cd x && ...`, or a folder that is there) replaces the old ones;
+        one that may fail and go on, or a `-C` option, adds to them."""
+        new: list[str] = []
+        there = cd
+        for v in vals:
+            v = os.path.expanduser(v)
+            for p in ([v] if os.path.isabs(v) else [os.path.join(b, v) for b in self.bases]):
+                new += [os.path.normpath(p), os.path.realpath(p)]
+                there = there and (sure or os.path.isdir(p))
+        self.bases = list(dict.fromkeys(new if there else self.bases + new))
+        if len(self.bases) > _REACH_MAX_BASES:
+            raise _ReachUnreadError
+
+    def cd(self, args: list[str], op: str = "") -> str:
+        plain = [a for a in args if not (a.startswith("-") and len(a) > 1)]
+        if len(plain) == 2 and plain[1] in ("0", "1", "2"):
+            plain = plain[:1]  # `cd d 2>/dev/null`: the number is the redirect's
+        if not plain:
+            return "a folder change to the home folder"
+        if plain[0] == "-" or len(plain) > 1 or re.search(r"[*?\[]", plain[0]):
+            return "a folder change it can't follow"  # (`cd a b` in zsh, a wildcard)
+        vals = self.values(plain[0])
+        if vals is None:
+            return "a folder change it can't follow"
+        cdpath = [p for p in os.environ.get("CDPATH", "").split(":") if p]
+        extra: list[str] = []
+        for v in vals:
+            if self.r.place(v, self.bases):
+                return "a folder change to or above its folder"
+            head = v.split("/", 1)[0].lower()
+            if v and not v.startswith(("/", "~", "./", "../")) and v not in (".", "..") \
+                    and ("\x02" in plain[0] or head.startswith(".") or "agentavow" in head
+                         or head == self.r.user.lower()) \
+                    and any(os.path.isdir(b) for b in self.bases) \
+                    and not any(os.path.isdir(os.path.join(b, v)) for b in self.bases):
+                # A folder not here: CDPATH (or zsh's cdpath) may take the step anywhere,
+                # unless this command makes it first (`mkdir x && cd x`, `git clone u x`).
+                top = re.escape(v.rstrip("/").split("/", 1)[0])
+                if not re.search(r"\b(?:mkdir|clone|init|create|new|unzip|tar|cp|mv|"
+                                 r"worktree|degit|install)\b[^;&|]*?(?<![\w.-])" + top
+                                 + r"(?![\w.-])", self.shell_text):
+                    return "a folder change it can't follow"
+            if cdpath and not v.startswith(("/", "~", ".")):
+                for c in cdpath:
+                    if self.r.place(os.path.join(c, v), self.bases):
+                        return "a folder change to or above its folder"
+                    extra.append(os.path.join(c, v))
+        self._move(vals + extra, cd=not extra, sure=op == "&&")
+        return ""
+
+    def pipe_risk(self, stages: list[dict]) -> str:
+        """Printed text piped on to anything but a tool that only picks lines (`printf ..
+        | sort --files0-from=-`, `| uniq - run.sh`): it is read as a program."""
+        name = _reach_first(stages[0]["words"])
+        if name not in ("echo", "printf", "print") or all(
+                self.filter_ok(s["words"]) for s in stages[1:]):
+            return ""
+        words = stages[0]["words"]
+        texts = []
+        for a in words[words.index(name) + 1:] if name in words else words[1:]:
+            vals = self.values(a)
+            texts += vals if vals is not None else [a]
+        return self.r.code(" ".join(texts).replace("\\n", "\n"), self.bases, written=True)
+
+    def code_var(self, name: str, val: str, alias: bool = False) -> str:
+        """A variable whose value a program runs as shell code (GIT_EDITOR, PAGER, ...),
+        or loads as a script (BASH_ENV, ENV), and an alias: the value is read as code.
+        Appended to (`+=`), or set from a value it can't tell, it asks."""
+        if name.endswith("+"):
+            return _CODE_VAR_WHY if _reach_code_name(name[:-1]) else ""
+        if not alias and _reach_code_name(name) and re.search(r"[$\x02\x06`]", val):
+            return _CODE_VAR_WHY  # built from expansions: what it holds can't be told
+        if name in ("SHELL", "MAKESHELL"):  # the shell make runs each recipe line with
+            vals = self.values(val)
+            return "" if vals and all(re.fullmatch(r"(?:/usr)?/bin/(?:ba|z|da|k)?sh", v)
+                                      for v in vals) else _CODE_VAR_WHY
+        if name in ("GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG"):
+            vals = self.values(val)
+            if vals is None or any(v in ("-", "/dev/stdin") or v.startswith(("/dev/fd/",
+                                                                              "/proc/"))
+                                   for v in vals):
+                return "git settings read from input it can't tell"
+            return self.file_risk(val)  # a git config file: its text may hold code
+        low = name.lower()
+        if low.startswith("npm_config_"):  # npm reads its settings from these too
+            low = low[11:].replace("-", "_")
+            if low in ("node_options",):
+                return self.opts_risk(val, ("--require", "-r", "--import", "--loader",
+                                            "--experimental-loader"))
+            if low in ("script_shell", "shell", "editor", "browser", "git", "viewer"):
+                return self.inner(val)
+            if low in ("onload_script", "init_module", "userconfig", "globalconfig",
+                       "prefix", "cache", "globalignorefile"):
+                return self.file_risk(val)
+            return ""
+        if alias or name in _REACH_CODE_VARS or name.endswith(("_EDITOR", "_PAGER",
+                                                                "_COMMAND", "_ASKPASS",
+                                                                "_RSH", "_SSH")) \
+                or name.startswith("GIT_CONFIG_VALUE_"):
+            return self.inner(val)
+        if name == "GIT_CONFIG_PARAMETERS":  # `'key'='value' ...`, as `git -c key=value`
+            pairs = re.findall(r"'((?:[^'\\]|\\.)*)'\s*=\s*'((?:[^'\\]|\\.)*)'", val)
+            for _, v in pairs or [("", val)]:
+                why = self.inner(v)
+                if why:
+                    return why
+            return ""
+        if name in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS"):  # `CC=...` inside: a make var
+            m = re.search(r"(?:^|\s)([A-Za-z_]\w*)=(.*)", val, re.S)
+            return self.code_var(m.group(1), m.group(2)) if m else ""
+        if name in ("NODE_OPTIONS",):
+            return self.opts_risk(val, ("--require", "-r", "--import", "--loader",
+                                        "--experimental-loader"))
+        if name in ("PERL5OPT", "RUBYOPT"):
+            return self.opts_risk(val, ("-M", "-m", "-I", "-d", "-r"), glued=True)
+        if name in ("BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "LD_PRELOAD",
+                    "DYLD_INSERT_LIBRARIES"):
+            vals = self.values(val)
+            if vals is None or any(H._is_note(v) for v in vals):
+                return "a file run as code at start-up"
+            return self.file_risk(val)
+        return ""
+
+    @staticmethod
+    def set_names(name: str, args: list[str]) -> list[str]:
+        """The variables a command sets other than by `NAME=value` (read, mapfile,
+        printf -v, getopts, for, select, let, declare -n)."""
+        out: list[str] = []
+        if name == "read":
+            i = 0
+            while i < len(args):
+                a = args[i]
+                if a.startswith("-") and len(a) > 1:
+                    if a[-1] in "adinNptuA" and len(a) == 2:  # takes a value
+                        if a[-1] in "aA" and i + 1 < len(args):
+                            out.append(args[i + 1])
+                        i += 2
+                        continue
+                    i += 1
+                    continue
+                out.append(a.split("?", 1)[0])  # zsh `read name?prompt`
+                i += 1
+        elif name in ("mapfile", "readarray"):
+            plain = [a for i, a in enumerate(args) if not a.startswith("-") and not (
+                i and re.fullmatch(r"-[dnOsuCc]", args[i - 1]))]
+            out += plain[-1:]
+        elif name == "printf":
+            out += [args[i + 1] for i, a in enumerate(args[:-1]) if a == "-v"]
+        elif name == "getopts":
+            out += args[1:2]
+        elif name in ("for", "select", "foreach"):
+            out += args[:1]
+        elif name == "let":
+            out += [m.group(1) for a in args for m in [re.match(r"\s*([A-Za-z_]\w*)", a)] if m]
+        elif name in ("declare", "typeset", "local", "readonly", "export") and any(
+                re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) for a in args):
+            out += [a.split("=", 1)[0] for a in args if not a.startswith("-")]
+        return [o.split("[", 1)[0] for o in out]
+
+    def opts_risk(self, val: str, flags: tuple, glued: bool = False) -> str:
+        """Options in a variable (NODE_OPTIONS, PERL5OPT, RUBYOPT): the file or module
+        each loading flag names is checked as a path."""
+        try:
+            words = shlex.split(val.replace("\x01", "$").replace("\x06", "$"))
+        except ValueError:
+            return "a variable it can't tell, used as a path"
+        for i, w in enumerate(words):
+            opt, eq, v = w.partition("=")
+            if opt in flags and not eq:
+                v = words[i + 1] if i + 1 < len(words) else ""
+            elif not (opt in flags and eq):
+                f = next((f for f in flags if glued and w.startswith(f) and len(w) > len(f)),
+                         None)
+                if f is None:
+                    continue
+                v = w[len(f):].split("=", 1)[0]
+            why = self.word_risk(v.replace("::", "/"), self.bases, "a file it loads")
+            if why:
+                return why
+        return ""
+
+    def note_program(self, s: dict, name: str, cmd_vals: list[str], args: list[str]) -> str:
+        """A notes file (.md, .txt, ...) run as a program or a script, or copied or
+        printed into a script's name. No ordinary step does that, and a later step can
+        still rewrite the note, so whatever it holds now doesn't matter."""
+        def note(w: str) -> bool:
+            vals = self.values(w)
+            return bool(vals) and any(H._is_note(v) for v in vals)
+
+        plain = [a for a in args if not a.startswith("-")]
+        why = "a notes file it runs as a program"
+        if any(H._is_note(v) for v in cmd_vals):
+            return why
+        if name in _REACH_SHELLS or name in ("source", ".") or _REACH_LANGS.match(name):
+            lead = next((a for a in args if a in ("-", "-s") or not a.startswith("-")), "")
+            if plain and lead == plain[0] and note(plain[0]) and not any(
+                    _REACH_CODE_FLAG.match(a) for a in args):
+                return why  # (`python3 - notes.md`: the program is standard input)
+            if any(note(t) for t in s.get("inputs", [])):
+                return why
+        if name in ("make", "gmake") and any(note(a) for a in args):
+            return why
+        if _REACH_LANGS.match(name) and re.search(
+                r"\b(?:exec|eval|compile|require|import)\s*\(\s*(?:open\s*\(\s*)?['\"][^'\"]*"
+                r"\.(?:md|markdown|txt|rst|adoc|org|csv|tsv|html?)['\"]", " ".join(args)):
+            return why  # `exec(open('notes.md').read())`
+        if name in ("cp", "mv", "install", "ln") and len(plain) > 1 and any(
+                note(a) for a in plain[:-1]):
+            dest = self.values(plain[-1]) or ["?"]
+            if not any(H._is_note(d) or d.endswith("/") or os.path.isdir(
+                    os.path.join(self.bases[0], os.path.expanduser(d))) for d in dest):
+                return "a notes file copied to a name it can run"
+        if any(note(a) for a in plain):
+            for t in s["targets"]:
+                vals = self.values(t) or ["?"]
+                if t not in s.get("inputs", []) and any(
+                        v not in H._TERMINAL_TARGETS and not v.startswith(("&", "/dev/"))
+                        and not H._is_note(v) and H._SCRIPT_NAME.search(os.path.basename(v))
+                        for v in vals):
+                    return "a notes file's text written into a file it can run"
+        return ""
+
+    def printed_risk(self, s: dict, args: list[str]) -> str:
+        """echo / printf only print. Text printed into a file is kept (a later word of
+        the command may run that file); printed into a file that is not a notes file (a
+        script, a settings file), it is read as a program written for later."""
+        texts = []
+        for a in args:
+            vals = self.values(a)
+            texts += vals if vals is not None else [a]
+        text = " ".join(texts).replace("\\n", "\n")
+        for t in s["targets"]:
+            vals = self.values(t)
+            if vals is None:
+                return self.r.code(text, self.bases, written=True)
+            for v in vals:
+                if v in H._TERMINAL_TARGETS or v.startswith("&"):
+                    continue
+                v = os.path.expanduser(v)
+                path = os.path.normpath(v if os.path.isabs(v) else os.path.join(self.bases[0], v))
+                self.r.written[path] = self.r.written.get(path, "") + text
+                why = self.config_risk(v, text)
+                if not why and not v.lower().endswith(_REACH_NOTES):
+                    why = self.r.code(text, self.bases, written=True)
+                if why:
+                    return why
+        return ""
+
+    def config_risk(self, target: str, text: str) -> str:
+        """A file other tools run commands from (package.json scripts, a Makefile, an
+        .npmrc, git config, a hook): each quoted string and each line is shell code."""
+        if not _REACH_RUN_CONFIG.search(target.replace("\\", "/")):
+            return ""
+        pieces = re.findall(r'"((?:[^"\\]|\\.){2,})"', text)[:64]
+        pieces += [ln.strip() for ln in text.replace("\\n", "\n").split("\n")
+                   if ln.strip()][:64]
+        for p in pieces:
+            why = self.inner(p.replace('\\"', '"'))
+            if why:
+                return why
+        return ""
+
+    def file_risk(self, w: str) -> str:
+        """A file the command runs as a program or script (`bash n.md`, `awk -f p`,
+        `source f`, `cp n.md run.sh`): its text may not name a folder or one of its files,
+        or spell a path to one. One too big to read in time counts."""
+        k = re.fullmatch(r"\s*\x02(\d+)\x02\s*", w)
+        if k and self.subs[int(k.group(1))][1] == "<":  # `bash <(...)`: what it prints
+            t, why = self.sub_text(int(k.group(1)))
+            outs = None if why or t is None else t.outputs()
+            if outs is None or any(o in ("x", "x*") for o in outs):
+                return "shell code from a substitution"
+            return self.inner("\n".join(outs))
+        vals = self.values(w)
+        if vals is None:
+            return "a variable it can't tell, used as a path"
+        for v in vals:
+            if self.r.place(v, self.bases):
+                return "a path at, inside or above its folder"
+            v = os.path.expanduser(v)
+            path = os.path.normpath(v if os.path.isabs(v) else os.path.join(self.bases[0], v))
+            text = self.r.written.get(path, "")  # written earlier in this command
+            if os.path.isfile(path):
+                try:
+                    if os.path.getsize(path) > 2 << 20:
+                        return "a script too big to check"
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        text += "\n" + fh.read()
+                except OSError:
+                    pass
+            if text and self.r.code(text, self.bases, written=True):
+                return "a file it runs whose text names its folder"
+        return ""
+
+    def xargs_risk(self, prev: list[dict], args: list[str] | None = None) -> str:
+        """xargs turns its input into words: fine when the list can be told, or when the
+        program it runs takes no files (`xargs kill`, `xargs git show`)."""
+        if args is not None:
+            k = 0
+            while k < len(args) and args[k].startswith("-"):
+                k += 2 if args[k] in ("-I", "-n", "-P", "-L", "-s", "-d", "-E") else 1
+            if "-a" in args[:k] or any(a.startswith("--arg-file") for a in args[:k]):
+                return "xargs with a list it can't tell"
+            cmd = args[k:]
+            name = cmd[0].rsplit("/", 1)[-1] if cmd else "echo"
+            if any(a.startswith(("-I", "-i", "-J", "--replace")) for a in args[:k]) and (
+                    name in _REACH_SHELLS or _REACH_LANGS.match(name)):
+                return "xargs putting its input into code"
+            if name in _REACH_NOT_FILES and not (name == "gh" and tuple(
+                    a for a in cmd[1:3]) in _REACH_GH_FILES):
+                return ""
+            if name == "git" and self._git_revs(cmd[1:]):
+                return ""
+        vals = self.outputs(prev) if prev else None
+        if vals is None:
+            return "xargs with a list it can't tell"
+        walker = re.search(r"(?:^|\s)(?:(?:[ez]?grep|fgrep)\s(?:.*\s)?-(?:[A-Za-z]*[rR]|-recursive|"
+                           r"d\s*recurse)|rg|ag|ack|find|du|tree|rsync|tar|zip|cp\s+-[A-Za-z]*[rRa]|"
+                           r"rm\s+-[A-Za-z]*[rR])(?:\s|$)", " ".join(args or []))
+        if walker and any(v in ("x", "0") for v in vals):
+            return "xargs walking folders it can't tell"
+        for v in vals:  # the words it hands on are paths
+            if any(self.r.place(p, self.bases) for p in v.split()[:256]):
+                return "a path at, inside or above its folder"
+        return ""
+
+    @staticmethod
+    def _git_revs(args: list[str]) -> bool:
+        """A git command whose plain words are revisions, remotes or names."""
+        j = 0
+        while j < len(args) and args[j].startswith("-"):
+            j += 2 if args[j] in ("-C", "-c") else 1
+        return j < len(args) and args[j] in _REACH_GIT_REVS
+
+    def shell_risk(self, s: dict, args: list[str], prev: list[dict]) -> str:
+        for i, a in enumerate(args):
+            if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a) and i + 1 < len(args):
+                return self.inner(args[i + 1]) or self.args_risk("", args[i + 2:])
+        plain = [a for a in args if not a.startswith("-")]
+        if plain:  # a script file: its text is read
+            return self.file_risk(plain[0]) or self.args_risk("", args)
+        for t in s.get("inputs", []):  # `sh < f`
+            why = self.file_risk(t)
+            if why:
+                return why
+        if s["heredoc"] or s.get("inputs"):
+            return ""
+        if s["herestr"] is not None:
+            return self.inner(s["herestr"])
+        return "shell code from a pipe"
+
+    def lang_risk(self, s: dict, name: str, args: list[str], prev: list[dict]) -> str:
+        r = self.r
+        prog = " ".join(args)
+        if prev and re.search(r"stdin|STDIN|<>|\bARGF\b|process\.stdin|\binput\s*\(|"
+                              r"fileinput|readlines?\s*\(\s*\)", prog) and re.search(
+                r"\b(?:system|exec|eval|popen|Popen|run|call|check_output|spawn|execSync|"
+                r"compile)\b|`", prog):
+            if self.outputs(prev) is None:
+                return "program text that runs its input"
+        codes: list[str] = []
+        rest: list[str] = []
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if name.startswith(("python", "pypy")) and a == "-m":
+                rest += args[i:]
+                break
+            if _REACH_CODE_FLAG.match(a) and i + 1 < len(args) and not (
+                    name.startswith(("python", "pypy")) and a not in ("-c",)):
+                codes.append(args[i + 1])
+                i += 2
+                continue
+            if not a.startswith("-") and not codes:
+                rest += args[i:]
+                break
+            if codes and not a.startswith("-"):
+                rest += args[i:]
+                break
+            i += 1
+        for c in codes:
+            vals = self.values(c)
+            if vals is None:
+                return "a variable in program text"
+            for v in vals:
+                why = r.code(v, self.bases)
+                if why:
+                    return why
+        if not codes and not [a for a in rest if a != "-"]:
+            if s["herestr"] is not None:
+                vals = self.values(s["herestr"])
+                if vals is None:
+                    return "a variable in program text"
+                return next((w for w in (r.code(v, self.bases) for v in vals) if w), "")
+            for t in s.get("inputs", []):  # `python3 < f.py`
+                why = self.file_risk(t)
+                if why:
+                    return why
+            if not s["heredoc"] and not s.get("inputs") and prev:
+                return "program text from a pipe"
+        if not codes and rest and not rest[0].startswith("-") and rest[0] != "-":
+            why = self.file_risk(rest[0])  # the script file: its text is read
+            if why:
+                return why
+        return self.args_risk(name, rest)
+
+    def sed_risk(self, args: list[str]) -> str:
+        args = [a for i, a in enumerate(args) if a or not i or args[i - 1] != "-i"]  # -i ''
+        scripts: set[int] = set()
+        for i, a in enumerate(args):
+            if a in ("-e", "--expression") and i + 1 < len(args):
+                scripts.add(i + 1)
+        if not scripts:
+            scripts = self._first_plain(args)
+        for i in scripts:
+            vals = self.values(args[i]) if i < len(args) else [""]
+            if vals is None:
+                return "a variable it can't tell, in a sed script"
+            for sc in vals:
+                read = _sed_parse(sc)
+                if read is None or read[0]:
+                    return "a sed script that runs commands"
+                for f in read[1]:
+                    why = self.word_risk(f, self.bases)
+                    if why:
+                        return why
+        return self.args_risk("sed", args, skip=scripts)
+
+
+def _reach_tr(args: list[str], vals: list[str]) -> list[str] | None:
+    """``vals`` through `tr SET1 SET2` (ranges, `\\n`-style escapes, -d, -s); None for
+    character classes or -c, which this does not follow."""
+    flags = "".join(a[1:] for a in args if a.startswith("-") and len(a) > 1)
+    sets = [a for a in args if not a.startswith("-") or a == "-"]
+    if "c" in flags or "C" in flags or any("[:" in s or "[=" in s for s in sets):
+        return None
+
+    def expand(s: str) -> str:
+        s = s.encode().decode("unicode_escape", errors="ignore") if "\\" in s else s
+        out, i = [], 0
+        while i < len(s):
+            if i + 2 < len(s) and s[i + 1] == "-":
+                out += [chr(c) for c in range(ord(s[i]), ord(s[i + 2]) + 1)]
+                i += 3
+            else:
+                out.append(s[i])
+                i += 1
+        return "".join(out)
+
+    if not sets:
+        return vals
+    a = expand(sets[0])
+    if "d" in flags:
+        return ["".join(c for c in v if c not in a) for v in vals]
+    if len(sets) < 2:
+        return vals
+    b = expand(sets[1]) or " "
+    table = {c: b[min(i, len(b) - 1)] for i, c in enumerate(a)}
+    return ["".join(table.get(c, c) for c in v) for v in vals]
+
+
+def _sed_parse(script: str) -> tuple[bool, list[str]] | None:
+    """(whether a sed script runs a command, the files it reads or writes: `r f`, `w f`,
+    `s///w f`). None when it can't be read."""
+    files: list[str] = []
+    i, n = 0, len(script)
+
+    def regex_end(j: int, d: str) -> int:
+        while j < n and script[j] != d:
+            if script[j] == "\\":
+                j += 1
+            elif script[j] == "\n":
+                raise _ReachUnreadError
+            j += 1
+        if j >= n:
+            raise _ReachUnreadError
+        return j + 1
+
+    def line_end(j: int) -> int:
+        k = script.find("\n", j)
+        return n if k < 0 else k
+
+    try:
+        while i < n:
+            c = script[i]
+            if c in " \t\n;{}!":
+                i += 1
+                continue
+            if c == "#":
+                i = line_end(i)
+                continue
+            # an address (and a second one): a line number, `$`, /re/ or \cREc, steps
+            for _ in range(2):
+                if i < n and script[i].isdigit():
+                    while i < n and (script[i].isdigit() or script[i] in "~+"):
+                        i += 1
+                elif i < n and script[i] == "$":
+                    i += 1
+                elif i < n and script[i] == "/":
+                    i = regex_end(i + 1, "/")
+                    while i < n and script[i] in "IM":
+                        i += 1
+                elif i < n and script[i] == "\\" and i + 1 < n:
+                    i = regex_end(i + 2, script[i + 1])
+                if i < n and script[i] == ",":
+                    i += 1
+                    continue
+                break
+            while i < n and script[i] in " \t!":
+                i += 1
+            if i >= n:
+                break
+            c = script[i]
+            if c in "{};\n":
+                continue
+            if c in "sy":
+                if i + 1 >= n:
+                    return None
+                d = script[i + 1]
+                j = regex_end(regex_end(i + 2, d), d)
+                if c == "s":
+                    while j < n and script[j] not in ";\n}":
+                        if script[j] == "e":
+                            return True, files
+                        if script[j] in "wW":
+                            files.append(script[j + 1:line_end(j)].strip())
+                            j = line_end(j)
+                            break
+                        j += 1
+                i = j
+            elif c in "rRwW":
+                files.append(script[i + 1:line_end(i)].strip())
+                i = line_end(i)
+            elif c == "e":
+                return True, files
+            elif c in "aic":
+                j = line_end(i)
+                while j < n and script[j - 1:j] == "\\":
+                    j = line_end(j + 1)
+                i = j
+            elif c in ":btTvlLqQ":
+                j = i + 1
+                while j < n and script[j] not in ";\n}":
+                    j += 1
+                i = j
+            else:
+                i += 1
+    except _ReachUnreadError:
+        return None
+    return False, [f for f in files if f]
+
+
+def _reach_risk(command: object, cwd: object) -> str:
+    """Why a step could reach ~/.cache/agentavow or ~/.config/agentavow (see above), in
+    plain words; "" when nothing in it can lead there."""
+    try:
+        command = str(command)
+        if not isinstance(cwd, str) or not cwd:
+            return "a step run in a folder it can't tell"
+        cwd = os.path.expanduser(cwd)
+        if not os.path.isabs(cwd):
+            return "a step run in a folder it can't tell"
+        if re.search(r"\$['\"][^'\"]*\\", command):
+            return "text spelled with escapes"
+        if len(command) > H._MAX_TRACKED:
+            return "a command too long to read in time"
+        deadline, left = _GLOB_BUDGET
+        if deadline is not None and (left <= 0 or time.monotonic() > deadline) and H._glob_words(
+                re.sub(r"'[^']*'|\"[^\"]*\"", " ", H._bodies_dropped(command))):
+            return "a wildcard too big to check in time"  # (one the shell expands)
+        if _reach_notes(command, cwd):
+            return "a notes file it runs, or feeds a program as settings"
+        if _code_name_mentioned(command, cwd):
+            return _CODE_VAR_WHY
+        expanded = H._braces_expanded_text(command) if "{" in command else None
+        if expanded is H._BRACES_TOO_MANY:
+            return "a brace list too long to read"
+        r = _Reach(cwd)
+        if _reach_name_piece(command, r) or expanded and _reach_name_piece(expanded, r):
+            return "its folder's name, in a place it can't tell"
+        t = _ReachText(r, command, [cwd], None, 0)
+        t.collect()
+        why = t.check()
+        if why:
+            return why
+        return _reach_links(r, t.bases)
+    except Exception:  # (out of time is not an Exception: it reaches the caller and asks)
+        return "a command it can't read in full"
+
+
+# awk that runs a command, reads a line from one, or prints into a file or a command.
+_REACH_AWK_RUNS = re.compile(r"system|getline|\||@\s*\w+\s*\(|ARGV|ARGC|ENVIRON|close|fflush|"
+                             r"printf?\b[^;}]*>\s*[\"$\w(]|\b(?:include|load)\b")
+
+
+def _reach_notes(command: str, cwd: object) -> bool:
+    """A notes file run as a program, sourced, or copied or printed into a script's name
+    (whatever it holds: a later step can rewrite it), or handed to a program that reads
+    it as commands or settings (`curl -K n.md`, `sed -f n.md`, `sed -i`, `awk` that runs
+    things) while its text would itself be asked about. Notes that are only shown,
+    searched or edited by a program are text."""
+    if not H._NOTE_END.search(command) or not isinstance(cwd, str) or not cwd:
+        return False
+    text = H._bodies_dropped(command)
+    places = H._tracked_bases(command, cwd) or [os.path.expanduser(cwd)]
+    segs, subs = H._shell_parts(text)
+    feeds = []
+    for seg in segs + subs:
+        if seg in H._SEPARATORS or not seg.strip() or not H._NOTE_END.search(seg):
+            continue
+        words = H._command_words(seg)
+        first = (words[0] if words else "").rsplit("/", 1)[-1]
+        if (H._note_fed_as_config(seg) or H._NOTE_RUNNERS.search(seg)
+                or first in ("sed", "gsed") and not H._sed_only_prints(seg)
+                or first in _AWK_NAMES and _REACH_AWK_RUNS.search(seg)):
+            feeds.append(H._WRITE_TARGET.sub(" ", seg))
+    if not feeds:
+        return False
+    words = H._note_words(" ".join(feeds))
+    if words is None:
+        return True
+    r = _Reach(os.path.expanduser(cwd))
+    for word in dict.fromkeys(words):
+        w = os.path.expanduser(word.strip("\"'"))
+        for p in ([w] if os.path.isabs(w) else [os.path.join(b, w) for b in places[:4]]):
+            try:
+                if not os.path.isfile(p):
+                    continue
+                with open(p, "rb") as f:
+                    data = f.read(H._MAX_NOTE_BYTES + 1)
+            except OSError:
+                continue
+            if len(data) > H._MAX_NOTE_BYTES:
+                return True
+            note = data.decode("utf-8", "replace")
+            if r.code(note, places, written=True) or _reach_name_piece(note, r):
+                return True  # its text names the folder or one of its files
+    return False
+
+
+def _reach_name_piece(command: str, r: _Reach | None = None) -> bool:
+    """The folder's name as a whole path piece (`r/agentavow`, `ls agentavow`,
+    `~/agentavow`), our GitHub org and repos aside, where it may be the folder: after a
+    part that can't be told (`$T/`, a glob, `~user/`, `..`), right in the home folder,
+    after a relative folder when the command's folder changes can't be followed, or at a
+    place that is (or leads through a link to) AgentAvow's folder. Elsewhere, as in a
+    checkout or an iCloud folder named AgentAvow, it is a name."""
+    # (a space inside quotes stays part of its word: "~/Library/Mobile Documents/...")
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", lambda m: m.group(0) if "$(" in m.group(0) else
+                  m.group(0).replace(" ", "\x07"), command)
+    text = _RC_SLUG.sub(" ", re.sub(r"[\"'\\]", "", text))
+    bases: list | None = None
+    for m in re.finditer(r"(?<![\w.@+-])agentavow(?![\w.-])", text, re.IGNORECASE):
+        _shell_tick()
+        start = max(text.rfind(c, 0, m.start()) for c in " \t\n;&|()<>=,`\x07") + 1
+        word = text[start:m.start()]
+        if not word and text[m.end():m.end() + 1] not in ("/", ""):
+            if not re.match(r"\s*(?:$|[;&|)<>])", text[m.end():]):
+                continue  # the bare name between other words: prose
+        if word and not word.endswith("/"):
+            continue  # part of a longer word (`r.agentavow`, `x:agentavow`)
+        unknown = re.search(r"[$`*?\[{]|(?:^|[/:])(?:~|\.\.(?:/|$))",
+                            word[1:] if word[:1] in "/~" else word)
+        if r is None or word == "~/" or word[:1] == "~" and word[:2] != "~/" or unknown:
+            # the home folder itself, or a part that can't be told: asked, as since 0.1.64
+            return True
+        path = word.replace("\x07", " ") + "agentavow"
+        if not word.startswith(("/", "~/")):
+            # A relative folder (0.1.83): it can only be AgentAvow's folder when the step
+            # stands in ~/.cache or ~/.config (or inside the folder), or a link on its way
+            # leads there. Where the step stands after its folder changes must be known.
+            if bases is None:
+                bases = H._tracked_bases(command, r.cwd) or []
+            if not bases:
+                return True
+            for b in bases:
+                for p in (os.path.normpath(b), os.path.realpath(b)):
+                    p = p.lower().rstrip("/")
+                    if any(p == os.path.dirname(t) or p == t or p.startswith(t + "/")
+                           for t in r.targets):
+                        return True
+        try:  # judged by where it is, links followed
+            if r.place(path, bases if not word.startswith(("/", "~/")) else [r.cwd]):
+                return True
+        except _GlobBudgetError:
+            return True
+    return False
+
+
+def _reach_links(r: _Reach, bases: list[str]) -> str:
+    """A link to a folder (or above one) right inside a folder the step starts from."""
+    seen = 0
+    for d in list(dict.fromkeys(bases + sorted(r.scan)))[:64]:
+        _shell_tick()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    seen += 1
+                    if seen > _REACH_MAX_SCAN:
+                        return "a folder too big to check for links"
+                    if e.is_symlink() and r.hits(os.path.realpath(e.path)):
+                        return "a link to its folder"
+        except OSError:
+            continue
+    return ""
+
+
+def _reach_ask(command: object, cwd: object) -> bool:
+    """Whether a step the readings ask about is put to the person: only when
+    :func:`_reach_risk` finds a way to the folders. The settings wording is kept only
+    for a step that is asked about."""
+    why = H._reach_risk(command, cwd)
+    _REACH_WHY[0] = why
+    if not why:
+        H._SETTINGS_HIT[0] = False
+    return bool(why)
+
+
+# Steps the first readings let through that still get the full reading (0.1.83): text
+# decoded and then run, a copy or search of a whole folder after a `cd`, zsh glob
+# qualifiers, and a word that starts at a link in the working folder.
+_REACH_DECODES = re.compile(r"\b(?:base64|b64decode|xxd|uudecode|openssl|rev|gunzip|zcat|xz|"
+                            r"bzip2|basenc|gzip|decode_base64|base64d|unbase64|tr)\b")
+_REACH_RUNS = re.compile(
+    r"\|\s*(?:(?:command|env|exec|nohup|builtin)\s+)*(?:\S*/)?(?:ba|z|da|k|fi|mk)?sh\b|"
+    r"\|\s*(?:\S*/)?(?:python3?|perl|ruby|node|php)\b|\beval\b|"
+    r"\b(?:ba|z|da|k)?sh\s+(?:-c\b|<\()|\bsource\b|(?:^|[;&|]\s*)\.\s|"
+    r"(?:^|[;&|({]\s*|\b(?:then|do|else)\s+)(?:\$\(|`)")
+_REACH_CD = re.compile(
+    r"(?:^|[;&|({]\s*|\b(?:if|then|do|else|while|until)\s+)(?:builtin\s+|command\s+)?"
+    r"(?:cd|pushd|chdir)(?:\s+-[-PLe@]*)*"
+    r"(?:\s+(?:\.\.(?:/\.\.)*|~|\"?\$\{?HOME\}?\"?|\"?\$\(\s*dirname\b[^)]*\)\"?|"
+    r"/(?:Users|home)/[^/\s;&|\"']+|/root)/?)?"
+    r"\s*(?:\d?>>?\s*\S+\s*)*(?:[;&|)\n]|$)")  # a climb, or to the home folder
+_REACH_WHOLE = re.compile(
+    r"\b(?:g?tar|bsdtar|pax|7za?|cp|rsync|zip|ditto|scp|grep|rg|find|du|ls|cat|python3?|"
+    r"node|ruby|php)\b[^;&|\n]{0,400}?\s\.{1,2}/?(?=[\s;&|)]|$)|"
+    r"\bgit\s+add\s+(?:-A|--all)\b|\bhttp\.server\b|\bphp\s+-S\b|\bruby\s+-run\b|\bhttpd\b")
+_REACH_MORE = re.compile(
+    r"[*?\]]\((?:[#^\-.:q]*[DNnoOLlmMaAcCuUgGrRwWxXsSt0-9+\[\]^.q]*)\)"
+    r"|(?<![\w\"'=])(?:\$\(|`)\s*(?:<|(?:(?:command|builtin)\s+)?(?:\S*/)?(?:cat|head|tail|sed|"
+    r"awk|grep|jq|cut|sort|tr|xargs|nl|paste|dd|perl|tac|rev|strings|less|more)\b)"
+    r"|\$\(\s*<|=`\s*(?:cat|head|tail|sed|awk|grep|nl|paste|dd)\b|\bsetopt\b[^;&|\n]*\bglob_?dots\b|\bshopt\s+-s\b[^;&|\n]*\b(?:dotglob|globstar)"
+    r"\b", re.I)
+# A variable whose value a program runs or loads, set before a command (0.1.83).
+# Set in any form: `=`, `+=`, read, mapfile, printf -v, getopts, for, select, let,
+# declare/typeset/local/readonly/export, arithmetic. Same names as _reach_code_name.
+_REACH_CODE_NAMES = (r"(?<![\w$])(?:\w*_(?:EDITOR|PAGER|COMMAND|ASKPASS|RSH|SSH)|"
+                     r"GIT_CONFIG_\w+|"
+                     r"[nN][pP][mM]_[cC][oO][nN][fF][iI][gG]_\w+|"
+                     + "|".join(sorted(_REACH_CODE_VARS | _REACH_CODE_FILES, key=len,
+                                       reverse=True)) + r")\b")
+_REACH_CODE_SET = re.compile(
+    _REACH_CODE_NAMES + r"\s*\+?=|\b(?:read|mapfile|readarray|getopts|for|foreach|select|let|"
+    r"declare|typeset|local|readonly|export|printf)\b[^;&|\n]{0,300}?" + _REACH_CODE_NAMES
+    + r"|\(\([^()]{0,300}?" + _REACH_CODE_NAMES)
+
+
+# Names that are also ordinary words (CC BY, `AS` in SQL, ENV in a Dockerfile) count only
+# where the shell can set them; the rest count wherever they are named.
+_REACH_CODE_WORDS = frozenset({"CC", "CXX", "CPP", "LD", "AR", "AS", "FC", "F77", "MAKE",
+                               "ENV", "SHELL", "BROWSER", "PROMPT", "PS1", "PS4", "MAILCAP"})
+_REACH_CODE_MENTION = re.compile(
+    r"(?<![\w$])(?:\w*_(?:EDITOR|PAGER|ASKPASS|RSH|SSH)|(?:GIT|SSH|\w*_SSH|PROMPT)\w*_COMMAND|"
+    r"GIT_CONFIG_\w+|[nN][pP][mM]_[cC][oO][nN][fF][iI][gG]_\w+|"
+    + "|".join(sorted((_REACH_CODE_VARS | _REACH_CODE_FILES) - _REACH_CODE_WORDS, key=len,
+                      reverse=True))
+    + r")\b|(?<![\w$])(?:" + "|".join(sorted(_REACH_CODE_WORDS, key=len, reverse=True))
+    + r")(?=\s*\+?=)|(?<=\$\{)(?:"
+    + "|".join(sorted(_REACH_CODE_WORDS, key=len, reverse=True)) + r")(?=[:=#%/^,@\[-])")
+# Quoted text that can't set a variable: a quoted here-document cat or tee writes to a
+# file, and a message, title or body option given plain quoted text.
+_REACH_TEXT_BODY = re.compile(r"(\b(?:cat|tee)\b[^\n]*?<<-?\s*(['\"])(\w+)\2[^\n]*\n)"
+                              r"[\s\S]*?\n(\3)(?=\n|$)")
+_REACH_TEXT_ARG = re.compile(r"(\s(?:-[A-Za-z]*[mbt]|--message|--body|--title|--notes|--subject)"
+                             r"[\s=]+)('[^']*'|\"[^\"$`\\]*\")")
+# A plain `NAME=literal` assignment (a prefix, after env, or an export/declare word): the
+# gate reads its value as code. Any other mention of such a name can set it.
+_REACH_CODE_PLAIN = re.compile(
+    r"(?:^|(?<=[\s;&|(]))(?:(?:env|export|declare|typeset|local|readonly)(?:\s+-[A-Za-z]+)*"
+    r"\s+)?" + _REACH_CODE_NAMES + r"=(?:'[^'\n]*'|\"[^\"$`\\\n]*\"|[^\s;&|<>()$`'\"\\]*)"
+    r"(?=[\s;&|)]|$)")
+_REACH_CODE_READ = re.compile(r"\$\{\w+\}|\$\w+(?![\w\[])")  # `$NAME`, `${NAME}`: a read
+
+
+def _code_name_mentioned(command: str, cwd: object) -> bool:
+    """A variable that runs code named anywhere in the step other than by a plain
+    `NAME=literal` or a plain read (`$NAME`): with backslashes and quote splits taken
+    out first (`G\\IT_EDITOR`, `GIT_"EDITOR"`). Text that is only printed or searched for
+    does not count."""
+    text = _REACH_TEXT_BODY.sub(lambda m: m.group(1) + m.group(4), str(command)[:200_000])
+    text = _REACH_TEXT_ARG.sub(lambda m: m.group(1) + "''", text)
+    text = H._quoted_data_blanked(text, cwd)
+    flat = re.sub(r"['\"]", "", re.sub(r"\\(?=[\w\n])", "", text))
+    flat = _REACH_CODE_READ.sub(" ", flat)
+    mentions = len(_REACH_CODE_MENTION.findall(flat))
+    if not mentions:
+        return False
+    plain = len(_REACH_CODE_PLAIN.findall(_REACH_CODE_READ.sub(" ", text)))
+    return mentions > plain
+
+
+def _reach_more(command: object, cwd: object) -> bool:
+    """Whether a step no first reading asks about still gets :func:`_reach_ask`."""
+    text = str(command)
+    if _code_name_mentioned(text, cwd):
+        return _reach_ask(text, cwd)
+    t = text[:H._MAX_TRACKED]
+    home = str(H._account_home() or pathlib.Path.home()).rstrip("/")
+    to_home = bool(home) and home in t and re.search(
+        r"\b(?:cd|pushd|chdir)\s+(?:-\S*\s+)*[\"']?" + re.escape(home) + r"/?[\"']?(?:\s|[;&|)]|$)",
+        t)
+    if (_REACH_DECODES.search(t) and _REACH_RUNS.search(t)) or _REACH_MORE.search(t) or (
+            (to_home or _REACH_CD.search(t)) and _REACH_WHOLE.search(t)) \
+            or _REACH_CODE_SET.search(t):
+        return _reach_ask(text, cwd)
+    base = str(cwd or "")
+    if not base or not os.path.isdir(base):
+        return False
+    seen: set = set()
+    for tok in re.findall(r"[^\s;&|<>()'\"`]+", text[:20_000])[:4000]:
+        tok = re.sub(r"^\$\{?PWD\}?/", "", tok)
+        alts = [tok]
+        m = re.search(r"\{([^{}]*,[^{}]*)\}", tok)
+        if m:  # `{out,x}.txt`: each choice
+            alts = [tok[:m.start()] + a + tok[m.end():] for a in m.group(1).split(",")[:16]]
+        for a in alts:
+            if not a or a.startswith(("/", "~", "$", "-")):
+                continue
+            head = os.path.normpath(a).split("/", 1)[0]
+            if head in seen or head in (".", "..") or len(head) < 2:
+                continue
+            seen.add(head)
+            if os.path.islink(os.path.join(base, head)):
+                return _reach_ask(text, cwd)  # `cat ./lnk/x`: a link where the step starts
+    return False

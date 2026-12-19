@@ -77,7 +77,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.81"
+__version__ = "0.1.83"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -3641,6 +3641,14 @@ def _search_reaches(command: str, cwd: object) -> str:
     return "own"
 
 
+def _reach_ask(command: object, cwd: object) -> bool:
+    return True
+
+
+def _reach_more(command: object, cwd: object) -> bool:
+    return False
+
+
 def _quoted_data_blanked(command: str, cwd: object, any_target: bool = False) -> str:
     return command
 
@@ -3692,32 +3700,33 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
     try:
         if _nesting_depth(str(command)) > _MAX_NESTING:
             return True
+        raw = str(command)  # 0.1.82: each ask below only if _reach_ask finds a way there
         command = _quoted_angles_masked(str(command))
         command = _quoted_data_blanked(command, cwd)  # printed or searched-for text
         _shell_tick()
         if _read_shell_command(command, cwd):
-            return True
+            return _reach_ask(raw, cwd)
         _shell_tick()
         expanded = _braces_expanded_text(str(command))
         if expanded is _BRACES_TOO_MANY:
             return _may_name_own_files(command) or _glob_reaches_own_files(command, cwd)
         if expanded is not None and _read_shell_command(expanded, cwd):
-            return True
+            return _reach_ask(raw, cwd)
         _shell_tick()
         if _cd_lands_in_own(command, cwd):
-            return True
+            return _reach_ask(raw, cwd)
         search = _search_reaches(command, cwd)  # grep -r / rg over a folder above ours
         if search:
             _SETTINGS_HIT[0] = search == "settings"
-            return True
+            return _reach_ask(raw, cwd)
         if any(_glob_reaches_own_files(t, cwd) for t in (command, expanded) if t):
-            return True
+            return _reach_ask(raw, cwd)
         _shell_tick()
         if _config_reached(command, cwd):  # the settings folder, ~/.config/agentavow
             _SETTINGS_HIT[0] = True
-            return True
+            return _reach_ask(raw, cwd)
         _shell_tick()
-        return False
+        return _reach_more(raw, cwd)
     except _ShellTimeUp:  # out of time: asked, never let through
         _TIMED_OUT[0] = True
         return True
