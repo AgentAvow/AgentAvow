@@ -31576,6 +31576,75 @@
         ]
       }
     },
+    "/api/v1/admin/metrics/adoption": {
+      "get": {
+        "description": "How stores, makers and teams adopt AgentAvow over ``days`` UTC days\n(``src.adoption.summary``): sites using the widget, card or lookup (domain, first\nseen, count), the most-served badges and where they're embedded, recent claims (a\nprivate repo's name left out), Certified earned, and the store / teams / companies\nform submits and coverage-box uses. Site domains and counts only: no path, IP or\nvisitor data. Admin or read-only admin viewer.",
+        "operationId": "adoption_metrics_api_v1_admin_metrics_adoption_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 90,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Adoption Metrics Api V1 Admin Metrics Adoption Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Adoption Metrics",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/metrics/behavioral": {
       "get": {
         "description": "Behavioral sandbox health over a window. Admin only. ``include_today=false``:\nthe complete UTC days ending yesterday, as on /admin/metrics.\n\nRuns, exercised servers, findings, canary leaks, slot rejections (runs turned\naway because every sandbox slot was busy), killed runs, cache hit rate,\ndurations, start-reason and finding-rule breakdowns, a per-day series, and a\n``scaling_hint`` ('add capacity' | 'watch memory' | 'ok'). One Redis MGET.",
