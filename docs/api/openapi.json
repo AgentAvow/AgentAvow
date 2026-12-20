@@ -21442,6 +21442,17 @@
             "title": "Remediation",
             "type": "string"
           },
+          "sample_reached": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Reached"
+          },
           "severity": {
             "title": "Severity",
             "type": "string"
