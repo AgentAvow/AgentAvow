@@ -59033,7 +59033,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/og-image": {
       "get": {
-        "description": "Return a 1200x630 SVG Open Graph preview card for social sharing.\n\nShows the answer (Safe to connect / Review before you connect / Do not connect),\nthe trust score and the findings summary. Used as the ``og:image`` in\n``/check/:owner/:repo`` pages so that links shared on Twitter, Slack, Discord, and\niMessage render a rich preview card.",
+        "description": "The 1200x630 PNG share image for ``/check/{owner}/{repo}`` (``src.api.og_image``):\nthe answer and its reason, the trust and adoption scores, and the date checked.\nA tool with no answer yet, or a render error, gets the site image (a 302).",
         "operationId": "scan_og_image_api_v1_public_scan__owner___repo__og_image_get",
         "parameters": [
           {
