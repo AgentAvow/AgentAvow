@@ -20068,6 +20068,30 @@
       },
       "VerifyRequest": {
         "properties": {
+          "message": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "signature": {
+            "anyOf": [
+              {
+                "maxLength": 140,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signature"
+          },
           "token": {
             "anyOf": [
               {
@@ -20226,6 +20250,120 @@
           "total"
         ],
         "title": "WaitlistResponse",
+        "type": "object"
+      },
+      "WalletClaimedTool": {
+        "properties": {
+          "full_name": {
+            "title": "Full Name",
+            "type": "string"
+          },
+          "href": {
+            "title": "Href",
+            "type": "string"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          }
+        },
+        "required": [
+          "surface",
+          "full_name",
+          "href"
+        ],
+        "title": "WalletClaimedTool",
+        "type": "object"
+      },
+      "WalletLookupResponse": {
+        "description": "``/wallet/{address}``: who holds a wallet (linked by a verified signature claim)\nand the tools they have claimed with a strong proof.",
+        "properties": {
+          "chain": {
+            "title": "Chain",
+            "type": "string"
+          },
+          "claimed_tools": {
+            "items": {
+              "$ref": "#/components/schemas/WalletClaimedTool"
+            },
+            "title": "Claimed Tools",
+            "type": "array"
+          },
+          "entity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity Id"
+          },
+          "found": {
+            "title": "Found",
+            "type": "boolean"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holder"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "deprecated": true,
+            "description": "Deprecated: the repo of the holder's linked GitHub account, when its id names one. Read claimed_tools.",
+            "title": "Repo"
+          },
+          "scan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "deprecated": true,
+            "description": "Deprecated: that repo's scan. Read claimed_tools and each tool's own page.",
+            "title": "Scan"
+          },
+          "wallet": {
+            "title": "Wallet",
+            "type": "string"
+          }
+        },
+        "required": [
+          "found",
+          "wallet",
+          "chain"
+        ],
+        "title": "WalletLookupResponse",
         "type": "object"
       },
       "WatchCreate": {
@@ -23405,7 +23543,7 @@
         ]
       },
       "post": {
-        "description": "Start a claim across any surface. Ownership proof is per-surface:\ngithub/openclaw → add the topic (or, for a private repo, supply a token whose\n                  user has push or admin access to it)\nnpm/pypi        → auto-granted if it links back to a repo you own, else add\n                  the keyword and re-verify\nmcp             → have the endpoint return the challenge, then re-verify.",
+        "description": "Start a claim across any surface. Ownership proof is per-surface:\ngithub/openclaw → add the topic (or, for a private repo, supply a token whose\n                  user has push or admin access to it)\nnpm/pypi        → auto-granted if it links back to a repo you own, else add\n                  the keyword and re-verify\nmcp             → have the endpoint return the challenge, then re-verify\ndocker, huggingface, a2a, x402, wallet → add the surface's proof (see\n                  ``src.api.claim_surfaces``), then re-verify.",
         "operationId": "create_claim_api_v1_account_claims_post",
         "parameters": [
           {
@@ -57931,6 +58069,126 @@
         ]
       }
     },
+    "/api/v1/public/scan/a2a/badge": {
+      "get": {
+        "description": "README/website badge for an A2A Agent Card (`?card=https://…`), in the same\ndesign as the repo, package and MCP badges. Open CORS, regenerated per view.",
+        "operationId": "a2a_badge_api_v1_public_scan_a2a_badge_get",
+        "parameters": [
+          {
+            "description": "The A2A Agent Card URL",
+            "in": "query",
+            "name": "card",
+            "required": true,
+            "schema": {
+              "description": "The A2A Agent Card URL",
+              "title": "Card",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "style",
+            "required": false,
+            "schema": {
+              "default": "compact",
+              "pattern": "^(compact|card|card-stacked)$",
+              "title": "Style",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "theme",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "pattern": "^(auto|light|dark)$",
+              "title": "Theme",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "A2A Badge",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan/a2a/card.svg": {
+      "get": {
+        "description": "The website-embed card for an A2A Agent Card.",
+        "operationId": "a2a_card_api_v1_public_scan_a2a_card_svg_get",
+        "parameters": [
+          {
+            "description": "The A2A Agent Card URL",
+            "in": "query",
+            "name": "card",
+            "required": true,
+            "schema": {
+              "description": "The A2A Agent Card URL",
+              "title": "Card",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "style",
+            "required": false,
+            "schema": {
+              "default": "card",
+              "pattern": "^(card|card-stacked)$",
+              "title": "Style",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "theme",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "pattern": "^(auto|light|dark)$",
+              "title": "Theme",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "A2A Card",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
     "/api/v1/public/scan/adoption": {
       "get": {
         "description": "Surface-aware adoption — 'do real, independent parties rely on this?' — for the\nnon-GitHub surfaces the repo `/adoption` endpoint can't serve. Returns the published\naxis breakdown plus a `headline` {count, unit} for the adoption ring.",
@@ -58996,7 +59254,7 @@
     },
     "/api/v1/public/scan/wallet/{wallet_address}": {
       "get": {
-        "description": "Resolve a wallet address to an entity and return its trust data.\n\nPart of the insumer multi-attestation WG unified query interface.\nEach issuer accepts ``?wallet=&chain=`` for cross-provider lookup.\n\nIf no entity maps to the wallet, returns ``found: false``.\nIf the entity has a linked GitHub repo, triggers a scan.",
+        "description": "Who holds a wallet and the tools they have claimed.\n\nPart of the insumer multi-attestation WG unified query interface\n(``?chain=`` is accepted; every 0x address is read as an Ethereum address, in\nany letter case).\n\nA wallet is linked only by a verified signature claim (EIP-191 over an\nEIP-4361-style message) on AgentAvow. ``claimed_tools`` lists the holder's\nverified, public claims made with a strong proof; it is not the wallet's own\nanswer, and no tool's answer is shown as the wallet's. ``found: false`` when no\naccount has linked the wallet.\n\n``repo`` and ``scan`` are deprecated and kept for older callers: filled, as\nbefore, when the holder's account has a linked GitHub account whose id names an\n``owner/repo``; null otherwise (with ``reason`` saying why).",
         "operationId": "scan_by_wallet_api_v1_public_scan_wallet__wallet_address__get",
         "parameters": [
           {
@@ -59023,7 +59281,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/WalletLookupResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -59040,6 +59300,242 @@
           }
         },
         "summary": "Scan By Wallet",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan/wallet/{wallet_address}/badge": {
+      "get": {
+        "description": "README/website badge for a wallet: the wallet and, once a signed claim linked\nit, how many tools its holder has claimed. Never a tool's answer. Open CORS.",
+        "operationId": "wallet_badge_api_v1_public_scan_wallet__wallet_address__badge_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wallet_address",
+            "required": true,
+            "schema": {
+              "title": "Wallet Address",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "style",
+            "required": false,
+            "schema": {
+              "default": "compact",
+              "pattern": "^(compact|card|card-stacked)$",
+              "title": "Style",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "theme",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "pattern": "^(auto|light|dark)$",
+              "title": "Theme",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wallet Badge",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan/wallet/{wallet_address}/card.svg": {
+      "get": {
+        "description": "The website-embed card for a wallet, resolved as its badge is.",
+        "operationId": "wallet_card_api_v1_public_scan_wallet__wallet_address__card_svg_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wallet_address",
+            "required": true,
+            "schema": {
+              "title": "Wallet Address",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "style",
+            "required": false,
+            "schema": {
+              "default": "card",
+              "pattern": "^(card|card-stacked)$",
+              "title": "Style",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "theme",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "pattern": "^(auto|light|dark)$",
+              "title": "Theme",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wallet Card",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan/x402/badge": {
+      "get": {
+        "description": "README/website badge for an x402 endpoint (`?endpoint=https://…`), from its\nstored check. Never probes the endpoint; an endpoint we haven't checked reads\n\"not checked\". Open CORS.",
+        "operationId": "x402_badge_api_v1_public_scan_x402_badge_get",
+        "parameters": [
+          {
+            "description": "The x402 endpoint URL",
+            "in": "query",
+            "name": "endpoint",
+            "required": true,
+            "schema": {
+              "description": "The x402 endpoint URL",
+              "title": "Endpoint",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "style",
+            "required": false,
+            "schema": {
+              "default": "compact",
+              "pattern": "^(compact|card|card-stacked)$",
+              "title": "Style",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "theme",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "pattern": "^(auto|light|dark)$",
+              "title": "Theme",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "X402 Badge",
+        "tags": [
+          "public-scan"
+        ]
+      }
+    },
+    "/api/v1/public/scan/x402/card.svg": {
+      "get": {
+        "description": "The website-embed card for an x402 endpoint.",
+        "operationId": "x402_card_api_v1_public_scan_x402_card_svg_get",
+        "parameters": [
+          {
+            "description": "The x402 endpoint URL",
+            "in": "query",
+            "name": "endpoint",
+            "required": true,
+            "schema": {
+              "description": "The x402 endpoint URL",
+              "title": "Endpoint",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "style",
+            "required": false,
+            "schema": {
+              "default": "card",
+              "pattern": "^(card|card-stacked)$",
+              "title": "Style",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "theme",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "pattern": "^(auto|light|dark)$",
+              "title": "Theme",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "X402 Card",
         "tags": [
           "public-scan"
         ]
