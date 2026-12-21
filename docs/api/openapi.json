@@ -57861,7 +57861,7 @@
             "required": false,
             "schema": {
               "default": "compact",
-              "pattern": "^(compact|card|card-stacked)$",
+              "pattern": "^(compact|card|card-stacked|classic)$",
               "title": "Style",
               "type": "string"
             }
@@ -58728,7 +58728,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/badge": {
       "get": {
-        "description": "Return an SVG badge for README embedding.\n\n``style`` picks the look from the shared badge design system\n(``src.api.badge_avow``): ``compact`` (default) is the 20px README badge with the\ntrust and adoption meters; ``card`` is the website-embed card as an image;\n``classic`` is the previous shields-style pill. ``theme`` (auto / light / dark)\npins the colours; ``auto`` follows the viewer's colour scheme.\n``metric=adoption`` keeps the adoption-only classic badge.\n\n``metric=trust`` (default) shows the signed grade — the composite trust score\nwhen the repo is imported (\"Trust: A 92\"), else the security scan (\"Scan: B 74\").\n``metric=adoption`` shows the real adoption headline (\"Adopted: 22.6k ★\"), or\n\"new\" when there's no independent-reliance signal yet.\n\nUsage in markdown:\n```\n![Trust](https://agentavow.com/api/v1/public/scan/owner/repo/badge)\n![Adoption](https://agentavow.com/api/v1/public/scan/owner/repo/badge?metric=adoption)\n```",
+        "description": "Return an SVG badge for README embedding.\n\nEvery style leads with the full answer (Safe to connect, Review before you connect\nor Do not connect) and shows the trust score and the adoption score; a Certified\ntool shows the rosette with the trust score inside. ``style`` picks the look from\nthe shared badge design system (``src.api.badge_avow``): ``compact`` (default) is\nthe 20px README badge; ``card`` is the website-embed card as an image; ``classic``\nis the shields-style row (Verdana, flat fills). ``theme`` (auto / light / dark)\npins the colours; ``auto`` follows the viewer's colour scheme. Badges stay within\n384px wide.\n\n``metric=trust`` (default) and ``metric=combined`` are the same badge.\n``metric=adoption`` keeps the older adoption-only badge (\"Adopted: 22.6k ★\").\n\nUsage in markdown:\n```\n[![AgentAvow](https://agentavow.com/api/v1/public/scan/owner/repo/badge)](https://agentavow.com/check/owner/repo)\n```",
         "operationId": "scan_badge_api_v1_public_scan__owner___repo__badge_get",
         "parameters": [
           {
