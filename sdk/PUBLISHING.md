@@ -45,7 +45,7 @@ python3 -m venv /tmp/gates-check && /tmp/gates-check/bin/pip install "agentavow-
 in `sdk/python-gates/src/agentavow_gates/core.py` (a test checks they agree), merge,
 then repeat step 2. PyPI never accepts the same version twice. After the first upload,
 change the "Where each integration stands" row in
-`web/src/rebrand/docs/gate-on-the-grade.md` to "Shipped (<version>)".
+`web/src/rebrand/docs/gate-on-the-answer.md` to "Shipped (<version>)".
 
 ---
 

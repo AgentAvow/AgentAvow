@@ -38,7 +38,7 @@ test = [
 
 [project.urls]
 Homepage = "https://agentavow.com"
-Documentation = "https://agentavow.com/docs/gate-on-the-grade"
+Documentation = "https://agentavow.com/docs/gate-on-the-answer"
 Repository = "https://github.com/AgentAvow/AgentAvow/tree/main/sdk/python-gates"
 
 [tool.hatch.build.targets.wheel]

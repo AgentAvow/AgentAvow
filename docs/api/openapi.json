@@ -13476,7 +13476,7 @@
             "additionalProperties": true,
             "default": {
               "description": "Trust-tiered rate limiting gateway for AI agent tool execution",
-              "docs": "https://agentavow.com/docs/gate-on-the-grade",
+              "docs": "https://agentavow.com/docs/gate-on-the-answer",
               "status": "available"
             },
             "title": "Gateway Info",
