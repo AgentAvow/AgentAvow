@@ -143,9 +143,9 @@ Every scanned PR receives a comment like this:
 
 **Sandbox (gVisor, signed): called 4 tool(s), 0 behavioral finding(s), no unexpected egress; trust score +3 from the sandbox**
 
-[View full report](https://agentavow.com/check/owner/repo) | [Add badge to README](https://agentavow.com/api/v1/public/scan/owner/repo/badge)
+View full report (`https://agentavow.com/check/owner/repo`) | Add badge to README (`https://agentavow.com/api/v1/public/scan/owner/repo/badge`)
 
-> *This is a code security scan score. [Full composite trust score](https://agentavow.com/check/owner/repo) (including identity verification and external signals) is available on AgentAvow.*
+> *This is a code security scan score. The full report (`https://agentavow.com/check/owner/repo`, including identity verification and external signals) is on AgentAvow.*
 
 ---
 

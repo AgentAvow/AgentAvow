@@ -9141,6 +9141,17 @@
           "threshold": {
             "title": "Threshold",
             "type": "number"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting On"
           }
         },
         "required": [
@@ -10559,6 +10570,378 @@
           "status"
         ],
         "title": "LookupResult",
+        "type": "object"
+      },
+      "MakerCounts": {
+        "properties": {
+          "certified": {
+            "default": 0,
+            "title": "Certified",
+            "type": "integer"
+          },
+          "claimed": {
+            "default": 0,
+            "title": "Claimed",
+            "type": "integer"
+          },
+          "do_not_connect": {
+            "default": 0,
+            "title": "Do Not Connect",
+            "type": "integer"
+          },
+          "not_checked": {
+            "default": 0,
+            "title": "Not Checked",
+            "type": "integer"
+          },
+          "review": {
+            "default": 0,
+            "title": "Review",
+            "type": "integer"
+          },
+          "safe": {
+            "default": 0,
+            "title": "Safe",
+            "type": "integer"
+          },
+          "tools": {
+            "default": 0,
+            "title": "Tools",
+            "type": "integer"
+          }
+        },
+        "title": "MakerCounts",
+        "type": "object"
+      },
+      "MakerHistoryItem": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "certified": {
+            "default": false,
+            "title": "Certified",
+            "type": "boolean"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "definition_changed": {
+            "default": false,
+            "title": "Definition Changed",
+            "type": "boolean"
+          },
+          "first": {
+            "default": false,
+            "title": "First",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "page_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Path"
+          },
+          "previous_decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Decision"
+          },
+          "previous_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Score"
+          },
+          "trust_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trust Score"
+          }
+        },
+        "required": [
+          "name",
+          "at"
+        ],
+        "title": "MakerHistoryItem",
+        "type": "object"
+      },
+      "MakerLinks": {
+        "properties": {
+          "github": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github"
+          },
+          "npm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Npm"
+          }
+        },
+        "title": "MakerLinks",
+        "type": "object"
+      },
+      "MakerProof": {
+        "properties": {
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "tools": {
+            "default": 0,
+            "title": "Tools",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "title": "MakerProof",
+        "type": "object"
+      },
+      "MakerResponse": {
+        "properties": {
+          "claimed_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed Since"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/MakerCounts"
+          },
+          "history": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MakerHistoryItem"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "links": {
+            "$ref": "#/components/schemas/MakerLinks"
+          },
+          "owner": {
+            "title": "Owner",
+            "type": "string"
+          },
+          "proofs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MakerProof"
+            },
+            "title": "Proofs",
+            "type": "array"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "tools": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MakerTool"
+            },
+            "title": "Tools",
+            "type": "array"
+          },
+          "tools_total": {
+            "default": 0,
+            "title": "Tools Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "owner",
+          "state",
+          "links",
+          "counts"
+        ],
+        "title": "MakerResponse",
+        "type": "object"
+      },
+      "MakerTool": {
+        "properties": {
+          "adoption_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adoption Count"
+          },
+          "adoption_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adoption Score"
+          },
+          "adoption_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adoption Unit"
+          },
+          "certified": {
+            "default": false,
+            "title": "Certified",
+            "type": "boolean"
+          },
+          "claimed": {
+            "default": false,
+            "title": "Claimed",
+            "type": "boolean"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "decision_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Reason"
+          },
+          "last_scanned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Scanned At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "page_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Path"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          },
+          "trust_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trust Score"
+          }
+        },
+        "required": [
+          "name",
+          "surface"
+        ],
+        "title": "MakerTool",
         "type": "object"
       },
       "MarketingDashboardResponse": {
@@ -19905,6 +20288,34 @@
           "repo"
         ],
         "title": "WatchEmailRequest",
+        "type": "object"
+      },
+      "WatchMakerEmailRequest": {
+        "description": "\"Watch this maker's tools\" (the maker page, src/api/makers_router.py): one\nconfirm email; the click watches the maker's checked tools, most adopted first, up\nto the free limit.",
+        "properties": {
+          "digest": {
+            "default": false,
+            "title": "Digest",
+            "type": "boolean"
+          },
+          "email": {
+            "format": "email",
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "owner": {
+            "maxLength": 101,
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "owner"
+        ],
+        "title": "WatchMakerEmailRequest",
         "type": "object"
       },
       "WatchUpdate": {
@@ -56690,6 +57101,64 @@
         ]
       }
     },
+    "/api/v1/public/makers/{owner}": {
+      "get": {
+        "description": "Every catalog tool by one maker (a GitHub owner or an npm scope): each tool's\nanswer, trust score, adoption score, Certified mark and claim state, the maker's\nproofs of ownership, and the newest answer and score changes. A maker with no\ntools answers 200 with ``state: unknown``.",
+        "operationId": "get_maker_api_v1_public_makers__owner__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MakerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Not a GitHub owner or npm scope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Maker",
+        "tags": [
+          "public"
+        ]
+      }
+    },
     "/api/v1/public/preflight/mcp": {
       "get": {
         "description": "Check a LIVE MCP server against the Anthropic + OpenAI submission gates.",
@@ -57169,7 +57638,7 @@
     },
     "/api/v1/public/scan-catalog/flagged-stat": {
       "get": {
-        "description": "Single source of truth for the headline stat: the share of SCANNED tools that carry\na high or critical finding. The homepage, the Index and the State of Agent Security\nreport all read this, computed server-side over the launch corpus + community rows.\n\nEvery count is an exclusive bucket (see `_severity_bucket`), so a tool is counted\nonce no matter how many findings it has, and the denominator is only tools that\nactually received a verdict. x402 endpoints are compliance probes, not code scans,\nand are excluded entirely.\n\nResponse:\n- `tools_checked`: the site's one headline count of tools checked (every tool page\n  with an answer; equals `scanned_total` and `answer_mix.tools_checked`, which splits\n  it into `checked_live` and `checked_launch`).\n- `scanned_total`: tools with a verdict (the denominator). Alias: `scanned`.\n- `critical`: tools with >=1 critical finding.\n- `high_only`: tools with >=1 high finding and no critical.\n- `flagged`: critical + high_only. Every flagged tool counted exactly once.\n- `clean`: scanned tools with no high or critical finding.\n- `skipped`: catalog rows with no verdict (fetch skipped / scan error). NOT in the\n  denominator. `total` = scanned_total + skipped.\n- `pct`: flagged / scanned_total, whole percent (None if nothing scanned);\n  `flagged_pct` and `critical_pct` carry one decimal.\n- `by_surface`: the same keys per surface (mcp, npm, pypi, openclaw, github, ...).\n\n`pct`, `flagged` and `scanned` are kept for existing callers. Before 2026-10-01 they\ndouble-counted tools with both a critical and a high finding and divided by every\ncatalog row including never-scanned ones; they are now the honest figures.\n\nAgreement guarantee: `critical`, `high_only` and `skipped` (overall and per surface)\nequal the `total` of `GET /public/scan-catalog?severity=critical|high|skipped`. The\nlist's `severity=clean` additionally requires a score >= 80, so it is a subset of\n`clean` here.",
+        "description": "Single source of truth for the headline stat: the share of SCANNED tools that carry\na high or critical finding. The homepage, the Index and the State of Agent Security\nreport all read this, computed server-side over the launch corpus + community rows.\n\nEvery count is an exclusive bucket (see `_severity_bucket`), so a tool is counted\nonce no matter how many findings it has, and the denominator is only tools that\nactually received a verdict. x402 endpoints are compliance probes, not code scans,\nand are excluded entirely.\n\nResponse:\n- `public_counts`: the numbers every page quotes, each with one meaning:\n  `tools_checked`, `tools_listed`, `mcp_servers_checked`, `mcp_servers_listed`,\n  `x402_endpoints` (definitions: docs/adr/0012-headline-tools-checked-count.md).\n- `tools_checked`: the site's one headline count of tools checked (every tool page\n  with an answer; equals `scanned_total` and `answer_mix.tools_checked`, which splits\n  it into `checked_live` and `checked_launch`).\n- `scanned_total`: tools with a verdict (the denominator). Alias: `scanned`.\n- `critical`: tools with >=1 critical finding.\n- `high_only`: tools with >=1 high finding and no critical.\n- `flagged`: critical + high_only. Every flagged tool counted exactly once.\n- `clean`: scanned tools with no high or critical finding.\n- `skipped`: catalog rows with no verdict (fetch skipped / scan error). NOT in the\n  denominator. `total` = scanned_total + skipped.\n- `pct`: flagged / scanned_total, whole percent (None if nothing scanned);\n  `flagged_pct` and `critical_pct` carry one decimal.\n- `by_surface`: the same keys per surface (mcp, npm, pypi, openclaw, github, ...).\n\n`pct`, `flagged` and `scanned` are kept for existing callers. Before 2026-10-01 they\ndouble-counted tools with both a critical and a high finding and divided by every\ncatalog row including never-scanned ones; they are now the honest figures.\n\nAgreement guarantee: `critical`, `high_only` and `skipped` (overall and per surface)\nequal the `total` of `GET /public/scan-catalog?severity=critical|high|skipped`. The\nlist's `severity=clean` additionally requires a score >= 80, so it is a subset of\n`clean` here.",
         "operationId": "flagged_stat_api_v1_public_scan_catalog_flagged_stat_get",
         "responses": {
           "200": {
@@ -59407,6 +59876,66 @@
           }
         },
         "summary": "Confirm Watch By Email",
+        "tags": [
+          "public"
+        ]
+      }
+    },
+    "/api/v1/public/watch-email/maker": {
+      "post": {
+        "description": "\"Watch this maker's tools\": sends one confirm email, as POST /watch-email does.\nThe confirm click watches the maker's checked tools (most adopted first, up to the\nfree limit of watches) from the account for that address. Same limits and answers\nas POST /watch-email; 400 when the maker has no checked tools.",
+        "operationId": "watch_maker_by_email_api_v1_public_watch_email_maker_post",
+        "parameters": [
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchMakerEmailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Watch Maker By Email Api V1 Public Watch Email Maker Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Not a maker name, or no checked tools"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Watch Maker By Email",
         "tags": [
           "public"
         ]
