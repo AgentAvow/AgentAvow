@@ -4,10 +4,12 @@ Stop an AI agent from calling a tool that AgentAvow says not to connect.
 
 Before your agent runs a tool from an MCP server (or a package or repo), the gate looks up
 that server's signed answer on AgentAvow's free public API: **Safe to connect**, **Review
-before you connect** or **Do not connect**, with the reason. The call runs only when the
-answer passes your policy. For a live MCP server the gate also checks the tool definition
-the agent was served against the per-tool digest signed into the scan, so a tool that was
-quietly redefined after it was checked (a rug-pull) is stopped too.
+before you connect** or **Do not connect**, with the reason. Under the answer sit two
+scores: a 0-100 trust score, signed with the answer, and an adoption score for how widely
+the tool is relied on. The gate acts on the answer: the call runs only when it passes your
+policy. For a live MCP server the gate also checks the tool definition the agent was
+served against the per-tool digest signed into the check, so a tool that was quietly
+redefined after it was checked (a rug-pull) is stopped too.
 
 One small core, thin adapters for:
 

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentavow-bridge-crewai"
-version = "0.2.1"
-description = "AgentAvow bridge for CrewAI (formerly agentgraph-bridge-crewai) — trust-gated tools and agent registration for the AgentAvow trust network"
+version = "0.2.2"
+description = "AgentAvow for CrewAI: check a tool's repo before a CrewAI agent runs it, and register agents."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

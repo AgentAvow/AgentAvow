@@ -1,7 +1,7 @@
 [project]
 name = "agentavow-agt"
-version = "0.2.1"
-description = "AgentAvow (formerly agentgraph-agt) trust provider for Microsoft Agent Governance Toolkit"
+version = "0.2.2"
+description = "AgentAvow trust provider for Microsoft Agent Governance Toolkit: an agent's AgentAvow trust score as an AGT trust signal."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

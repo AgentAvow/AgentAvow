@@ -1,10 +1,11 @@
 name: "AgentAvow Trust Scan"
-description: "Check the security posture of your repo with AgentAvow"
+description: "Checks MCP servers, packages and skills before you connect: an answer, trust and adoption scores."
 author: "AgentAvow (agentavow.com)"
 
+# GitHub offers a fixed set of colors; green is the nearest to the brand teal.
 branding:
   icon: "shield"
-  color: "blue"
+  color: "green"
 
 inputs:
   fail_on:

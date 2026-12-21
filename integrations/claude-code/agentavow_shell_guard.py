@@ -459,13 +459,23 @@ _SHELL_SECONDS = 5.0
 _SHELL_DEADLINE: list = [None]
 
 
+def _clock() -> float:
+    """The reading's own CPU time (0.1.85), for its time and glob budgets. On a busy
+    machine the wall clock ran out on ordinary commands (`grep x src/api/*.py` asked
+    "it uses a wildcard" at load ~1000); CPU time only counts the reading's own work.
+    The wall clock still bounds it: the watchdog kills the reading after
+    _WATCHDOG_SECONDS and the step is asked about. Without fork (Windows: no watchdog)
+    the wall clock, as before."""
+    return time.process_time() if hasattr(os, "fork") else time.monotonic()
+
+
 class _ShellTimeUp(BaseException):
     """The reading of one shell command ran out of time: it is asked about."""
 
 
 def _shell_tick() -> None:
     deadline = _SHELL_DEADLINE[0]
-    if deadline is not None and time.monotonic() > deadline:
+    if deadline is not None and _clock() > deadline:
         raise _ShellTimeUp
 
 
@@ -555,7 +565,7 @@ def _own_files_verdict(payload: dict) -> dict:
     glob budget for the whole step (every file of a patch). A reading that breaks asks
     whenever the step mentions the name, a cache folder, a glob or a search tool."""
     H._SETTINGS_HIT[0] = H._TIMED_OUT[0] = False
-    now = time.monotonic()
+    now = _clock()
     _SHELL_DEADLINE[0] = now + H._SHELL_SECONDS
     _GLOB_BUDGET[0], _GLOB_BUDGET[1] = now + H._GLOB_SECONDS, H._GLOB_MAX_DIRS
     try:
@@ -580,6 +590,8 @@ def _own_files_verdict(payload: dict) -> dict:
             except Exception:
                 named = True
     why = "" if named or not touches else H._cant_follow(H._own_files_text(payload))
+    if touches and timed_out:  # 0.1.85: say so, not "a wildcard" it never got to read
+        why = "more than it could check in time"
     return {"touches": bool(touches), "named": bool(named), "why": why,
             "settings": settings}
 
@@ -591,7 +603,7 @@ def _glob_spend(folders: int = 1) -> None:
     deadline, left = _GLOB_BUDGET
     if deadline is None:
         return
-    if left < folders or time.monotonic() > deadline:
+    if left < folders or _clock() > deadline:
         raise _GlobBudgetError
     _GLOB_BUDGET[1] = left - folders
 
@@ -838,6 +850,24 @@ def _glob_reaches(command: str, cwd: object) -> bool:
             starts = [os.path.join(b, w) for b in bases]
         for start in starts:
             parts = os.path.normpath(start).split("/")
+            # 0.1.85: the glob's literal prefix (the folder before its first wildcard
+            # part, from the cwd or the `cd` target) above AgentAvow's folder (/, the
+            # home folder, ~/.cache), with wildcard parts that can match the folders on
+            # the way down: the expansion can land on the way there, so ask, however
+            # deep the glob stops (`cd / && ls */*`). `ls ~/*` stays quiet (`*` doesn't
+            # match `.cache`), and a prefix elsewhere (`src/api/*.py` in a project) can't
+            # reach it; both are left to the checks below.
+            g = next((i for i, x in enumerate(parts) if re.search(r"[*?\[]", x)),
+                     len(parts))
+            lit, rest = "/".join(parts[:g]) or "/", parts[g:]
+            for pre in {os.path.normpath(lit).lower(), os.path.realpath(lit).lower()}:
+                pre = pre.rstrip("/")
+                for o in own_spellings:
+                    if not o.startswith(pre + "/"):
+                        continue
+                    down = o[len(pre) + 1:].split("/")
+                    if all(H._glob_part_matches(t, gp) for t, gp in zip(down, rest)):
+                        return True
             # From AgentAvow's folder itself (a `cd` that can't be followed) every path
             # spells the folder: only what is really there counts (the walk below).
             in_own = os.path.normpath(start).lower().startswith(own + "/")
@@ -4088,7 +4118,7 @@ def _reach_risk(command: object, cwd: object) -> str:
         if len(command) > H._MAX_TRACKED:
             return "a command too long to read in time"
         deadline, left = _GLOB_BUDGET
-        if deadline is not None and (left <= 0 or time.monotonic() > deadline) and H._glob_words(
+        if deadline is not None and (left <= 0 or _clock() > deadline) and H._glob_words(
                 re.sub(r"'[^']*'|\"[^\"]*\"", " ", H._bodies_dropped(command))):
             return "a wildcard too big to check in time"  # (one the shell expands)
         if _reach_notes(command, cwd):

@@ -1,8 +1,10 @@
-# agentgraph-bridge-pydantic
+# agentgraph-bridge-pydantic (retired, not published)
 
-> Register Pydantic AI agents on the AgentAvow trust network
-
-**Status:** Early Development — [feedback welcome](https://github.com/AgentAvow/AgentAvow/issues)
+> **Retired.** This bridge registered Pydantic AI agents with AgentAvow. It was never
+> published, and its `pyproject.toml` carries the `Private :: Do Not Upload` classifier
+> so PyPI refuses it under this pre-rebrand name. To check a tool before a PydanticAI
+> agent uses it, use [`agentavow-pydantic`](https://pypi.org/project/agentavow-pydantic/)
+> (source in `sdk/agentgraph-pydantic/`). The code stays here for reference.
 
 ## Install
 

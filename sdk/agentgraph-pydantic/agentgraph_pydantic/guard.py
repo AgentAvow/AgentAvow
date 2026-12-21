@@ -1,7 +1,7 @@
 """Trust verification guard for PydanticAI agents.
 
-Provides pre-execution trust checks against AgentGraph's public API
-and trust gateway. No AgentGraph account needed for basic scanning.
+Provides pre-execution trust checks against AgentAvow's public API
+and trust gateway. No AgentAvow account needed for basic checks.
 """
 from __future__ import annotations
 
@@ -23,12 +23,15 @@ class TrustResult:
 
     repo: str
     allowed: bool
-    score: int  # 0-100
-    grade: str  # A+/A/B/C/D/F
+    score: int  # trust score, 0-100
+    grade: str  # deprecated: kept for existing callers; read decision and score
     tier: str  # verified/trusted/standard/minimal/restricted/blocked
     reason: str
     category_scores: dict[str, int]
     is_mcp_server: bool = False
+    # The answer: "safe" (Safe to connect), "review" (Review before you connect),
+    # "do_not_connect" (Do not connect), or "" when the check didn't finish.
+    decision: str = ""
 
 
 class TrustGuard:
@@ -73,6 +76,7 @@ class TrustGuard:
                 )
                 resp.raise_for_status()
                 data = resp.json()
+                answer = data.get("scan_decision") or {}
 
                 return TrustResult(
                     repo=repo,
@@ -83,6 +87,9 @@ class TrustGuard:
                     reason=data.get("decision_reason", ""),
                     category_scores=data.get("category_scores", {}),
                     is_mcp_server=False,
+                    decision=(
+                        answer.get("effective_decision") or answer.get("decision") or ""
+                    ),
                 )
         except Exception as e:
             logger.warning("Trust check failed for %s: %s", repo, e)
@@ -101,7 +108,7 @@ async def check_trust(
     repo: str,
     min_tier: str = "standard",
 ) -> TrustResult:
-    """Quick trust check — convenience function.
+    """Quick trust check: a convenience function.
 
     Args:
         repo: GitHub repo in "owner/repo" format
@@ -113,7 +120,7 @@ async def check_trust(
     Example::
 
         result = await check_trust("crewAIInc/crewAI")
-        print(f"{result.grade} {result.score} — {result.reason}")
+        print(f"{result.decision} {result.score}/100: {result.reason}")
     """
     guard = TrustGuard(min_tier=min_tier)
     return await guard.check(repo)

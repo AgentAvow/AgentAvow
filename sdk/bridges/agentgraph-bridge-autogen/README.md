@@ -1,10 +1,13 @@
 # agentavow-bridge-autogen
 
-> **Formerly `agentgraph-bridge-autogen`.** This distribution is now published as **`agentavow-bridge-autogen`**. The import module is unchanged — `import agentgraph_bridge_autogen` still works.
+Check a tool's repo with AgentAvow before an AutoGen agent runs it. AgentAvow answers
+Safe to connect, Review before you connect or Do not connect, with the reason, a 0-100
+trust score and an adoption score. This bridge gates on the trust tier of that score.
 
-> Trust-gated AutoGen tools for the AgentAvow trust network
+Formerly `agentgraph-bridge-autogen`. The import module keeps its old name:
+`import agentgraph_bridge_autogen` still works.
 
-**Status:** Early Development — [feedback welcome](https://github.com/AgentAvow/AgentAvow/issues)
+**Status:** early. [Feedback welcome](https://github.com/AgentAvow/AgentAvow/issues).
 
 ## Install
 
@@ -22,7 +25,7 @@ pip install agentavow-bridge-autogen[autogen]
 > `register_function` no longer exist. To run these examples as written,
 > install the 0.2 API explicitly: `pip install "autogen-agentchat<0.4"`
 > (or the `pyautogen` / `ag2` fork). On 0.4+, the trust gate itself still
-> works — `trust_gated_tool` returns a plain callable — so wrap the function
+> works (`trust_gated_tool` returns a plain callable), so wrap the function
 > in `autogen_core.tools.FunctionTool` and pass it to an
 > `autogen_agentchat.agents.AssistantAgent(tools=[...])` instead of
 > `register_function`.

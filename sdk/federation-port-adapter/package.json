@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "private": true,
   "type": "module",
-  "description": "AgentAvow tool_admission component for the federation-port/v0 adapter contract: signed MCP server grade, per-tool definition binding, validity window.",
+  "description": "AgentAvow tool_admission component for the federation-port/v0 adapter contract: the signed answer for an MCP server, per-tool definition binding, validity window.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=22.18"

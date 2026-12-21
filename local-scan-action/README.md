@@ -1,13 +1,13 @@
-# AgentAvow Local Scan — GitHub Action
+# AgentAvow Local Scan: GitHub Action
 
-Run AgentAvow's tool-safety scan **inside your CI runner**, on your checked-out code.
+Check your checked-out code with AgentAvow **inside your own CI runner**.
 
-- **Private repos work.** The scan runs on the code already checked out in the runner — nothing is sent to AgentAvow, and no token is handed to us.
+- **Private repos work.** The check runs on the code already checked out in the runner. Nothing is sent to AgentAvow, and no token is handed to us.
 - **Same answer and score as a hosted scan.** It runs the published scanner image, `ghcr.io/agentavow/scanner`, which carries the exact same detection engine and scoring as the hosted service, over the same file set (git-tracked files only), so the score matches a hosted scan of the same tree.
 - **Linux runners.** The image runs under Docker, so use a Linux runner (`ubuntu-latest` has Docker). macOS and Windows runners are not supported.
-- **Actionable output.** Emits SARIF (inline PR annotations via code scanning) and a JSON findings file, and can fail the build on the answer — `fail-on: do_not_connect` or `fail-on: review` — or on a finding severity (`critical | high | medium`).
+- **Actionable output.** Emits SARIF (inline PR annotations via code scanning) and a JSON findings file, and can fail the build on the answer (`fail-on: do_not_connect` or `fail-on: review`) or on a finding severity (`critical | high | medium`).
 
-> A local/CI scan proves the findings. It does **not** mint a signed attestation — that requires AgentAvow's key. For a third-party-verifiable attestation, use the hosted scan/REST API on top.
+> A local or CI check shows the findings. It does **not** produce a signed attestation, because that needs AgentAvow's key. For an attestation anyone can verify, use the hosted check or the REST API on top.
 
 ## Usage
 

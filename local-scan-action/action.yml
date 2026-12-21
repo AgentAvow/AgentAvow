@@ -1,9 +1,9 @@
 name: "AgentAvow Local Scan"
 description: >-
-  Run AgentAvow's tool-safety scan IN your CI runner, on your checked-out code.
-  Works on private repos (the code never leaves the runner, no token needed) and
-  emits SARIF + JSON findings you can gate the build on. Same engine and score as
-  a hosted AgentAvow scan of the same tree. Runs the published scanner image
+  Check your checked-out code with AgentAvow inside your own CI runner. Works on
+  private repos: the code never leaves the runner and no token is needed. Writes
+  SARIF and JSON findings you can fail the build on, with the same answer and trust
+  score a hosted check of the same tree gives. Runs the published scanner image
   (ghcr.io/agentavow/scanner), so it needs a Linux runner with Docker.
 author: "AgentAvow"
 branding:

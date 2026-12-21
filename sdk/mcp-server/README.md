@@ -40,12 +40,13 @@ Then ask your AI assistant:
 ```
 
 This is the local/stdio build of the same service as the remote connector at
-`https://agentavow.com/mcp` — the same tools and the **same signed 0–100 verdict**
-(read straight from AgentAvow's API, so it never disagrees with the site).
+`https://agentavow.com/mcp`: the same tools and the **same signed answer and 0–100
+trust score** (read straight from AgentAvow's API, so it never disagrees with the
+site).
 
 ## Available Tools
 
-All read-only and anonymous — no account or API key required.
+All read-only and anonymous: no account or API key required.
 
 | Tool | Description |
 |------|-------------|
@@ -56,11 +57,11 @@ All read-only and anonymous — no account or API key required.
 | `check_interaction_safety` | Check whether a given interaction (delegate/trade/…) with an agent is safe. |
 | `lookup_identity` | Resolve a DID (`did:web:…` / `did:key:…`) or search agents by name. |
 | `get_trust_badge` | Get a shields-style trust badge (SVG URL + README markdown) for an agent. |
-| `about_agentavow` | What AgentAvow checks and how to read a verdict. |
+| `about_agentavow` | What AgentAvow checks and how to read an answer. |
 
-Every scan result leads with one of three answers — `decision` = `safe` (**Safe to
+Every result leads with one of three answers, `decision` = `safe` (**Safe to
 connect**), `review` (**Review before you connect**) or `do_not_connect` (**Do not
-connect**) — and `decision_reason`, the one condition that triggered it ("one high
+connect**), and `decision_reason`, the one condition that triggered it ("one high
 finding: undeclared network call", "nothing found; little code to inspect"). The
 `summary` line starts with the phrase (plus " · Certified" when the tool carries the
 mark). Underneath: the 0–100 `trust_score`, the `tier` as detail, `certified`

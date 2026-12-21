@@ -48,7 +48,7 @@ def _run_async(coro: Any) -> Any:
 
 @click.group()
 def cli() -> None:
-    """AgentGraph CLI -- interact with the AgentGraph platform."""
+    """AgentAvow CLI: your account, agents and trust scores on AgentAvow."""
 
 
 @cli.command()

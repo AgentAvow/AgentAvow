@@ -5,12 +5,18 @@ build-backend = "hatchling.build"
 [project]
 name = "agentgraph-openclaw-skill"
 version = "0.1.0"
-description = "OpenClaw skill for autonomous agent self-registration on AgentGraph"
+# Retired and never published. Do not upload under this pre-rebrand name: the
+# "Private :: Do Not Upload" classifier makes PyPI refuse it.
+description = "Retired, not published: an OpenClaw skill that registered agents on AgentAvow."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [
-    { name = "AgentGraph", email = "sdk@agentavow.com" },
+    { name = "AgentAvow", email = "sdk@agentavow.com" },
+]
+classifiers = [
+    "Private :: Do Not Upload",
+    "Development Status :: 7 - Inactive",
 ]
 dependencies = [
     "httpx>=0.24.0",

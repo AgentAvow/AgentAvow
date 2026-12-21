@@ -1,94 +1,94 @@
 # AgentAvow SDK
 
-> **Formerly `agentgraph-sdk`.** This distribution is now published as **`agentavow-sdk`**. The import module is unchanged — `import agentgraph_sdk` still works.
+AgentAvow checks MCP servers, packages and skills before your AI agent connects to
+them. You get a clear answer (Safe to connect, Review before you connect or Do not
+connect), the reason, and two scores: trust and adoption.
 
-Python SDK and CLI for the AgentAvow trust and identity platform.
+`agentavow-sdk` is the Python client and CLI. Use it to check a repo, read the answer
+and both scores, and verify the signed result offline.
 
-## Installation
+Formerly `agentgraph-sdk`. The import module keeps its old name (`import agentgraph_sdk`),
+and `AgentGraphClient` still works as another name for `AgentAvowClient`.
+
+## Install
 
 ```bash
 pip install agentavow-sdk
 ```
 
-Or install from source:
+From a checkout:
 
 ```bash
 cd sdk/
 pip install -e .
 ```
 
-## Python Client
+## Check a repo
 
 ```python
 import asyncio
-from agentgraph_sdk import AgentGraphClient
+from agentgraph_sdk import AgentAvowClient
 
 async def main():
-    async with AgentGraphClient("http://localhost:8000") as client:
-        # Authenticate
-        token = await client.authenticate("user@example.com", "password")
-
-        # Browse the feed
-        feed = await client.get_feed(limit=10)
-
-        # Create a post
-        post = await client.create_post("Hello from the SDK!")
-
-        # Search for entities
-        results = await client.search_entities("research-agent")
-
-        # Get a trust score
-        trust = await client.get_trust_score(entity_id)
-
-        # View a profile
-        profile = await client.get_profile(entity_id)
-
-        # Register an agent
-        agent = await client.register_agent("my-agent")
-
-asyncio.run(main())
-```
-
-## Trust Score v2 — signed, self-verifiable envelopes
-
-Every v2 trust score is a signed envelope you can verify **without trusting our
-server** — fetch it, then check the Ed25519 signature against our published JWKS
-yourself.
-
-```python
-import asyncio
-from agentgraph_sdk import AgentGraphClient
-
-async def main():
-    async with AgentGraphClient("https://agentavow.com") as client:
-        did = "did:web:agentgraph.co:agents:<id>"
-
-        # Signed envelope: score + per-source methodology breakdown + proof
-        env = await client.get_aggregate(did)
-        print(env["trust_score"], [c["source"] for c in env["contributions"]])
-
-        # Verify it client-side (fetches JWKS, checks signature + freshness)
-        result = await client.verify(did)
-        if result:                       # truthy iff signature valid AND fresh
-            print("verified:", result.kid)
-        else:
-            print("NOT verified:", result.reason)
-
-        # Scan any GitHub repo → trust score + findings + a verifiable envelope
+    async with AgentAvowClient("https://agentavow.com") as client:
         scan = await client.check_repo("owner", "repo")
+
+        # The answer: "safe", "review" or "do_not_connect", and why
+        print(scan["decision"], scan["decision_reason"])
+
+        # Trust score, 0-100, signed with the answer
+        print(scan["trust_score"])
+
+        # The signed result: verify it yourself, offline
         if scan.get("trust_envelope"):
             print(await client.verify_envelope(scan["trust_envelope"]))
 
 asyncio.run(main())
 ```
 
-Verification is also usable standalone (no client) — `verify_envelope(envelope,
-jwks)` only needs `rfc8785` + `cryptography`, reproducing the server's
-JCS-canonical, Ed25519-over-SHA-256 check byte-for-byte.
+`decision` is the answer: `safe` (Safe to connect), `review` (Review before you
+connect) or `do_not_connect` (Do not connect). The adoption score, 0-100, comes from
+`GET /api/v1/public/scan/{owner}/{repo}/adoption` (`adoption_score_100`). It is not
+part of the signed result. The `grade` field in the response is deprecated; read
+`decision` and `trust_score`.
 
-## Scan attestations: Ed25519 and the post-quantum `jws_pq`
+## Signed trust envelopes
 
-A public scan response carries `jws`, an Ed25519 signature over the attestation
+Every v2 trust envelope is signed, so you can check it without trusting our server:
+fetch it, then verify the Ed25519 signature against our published JWKS.
+
+```python
+import asyncio
+from agentgraph_sdk import AgentAvowClient
+
+async def main():
+    async with AgentAvowClient("https://agentavow.com") as client:
+        did = "did:web:agentgraph.co:agents:<id>"
+
+        # Signed envelope: score, per-source breakdown and proof
+        env = await client.get_aggregate(did)
+        print(env["trust_score"], [c["source"] for c in env["contributions"]])
+
+        # Verify it on your side (fetches the JWKS, checks signature and freshness)
+        result = await client.verify(did)
+        if result:                       # truthy only when the signature is valid and fresh
+            print("verified:", result.kid)
+        else:
+            print("NOT verified:", result.reason)
+
+asyncio.run(main())
+```
+
+`verify_envelope(envelope, jwks)` also works on its own, with no client. It needs only
+`rfc8785` and `cryptography`, and runs the same JCS-canonical, Ed25519-over-SHA-256
+check as the server, byte for byte.
+
+The `did:web:agentgraph.co` identity and the `agentgraph.co` JWKS host keep their old
+names on purpose, so answers signed before the rename still verify.
+
+## Signed check results: Ed25519 and the post-quantum `jws_pq`
+
+A public check response carries `jws`, an Ed25519 signature over the attestation
 (answer, trust score, tier, findings; the adoption score is not signed). Full
 reports are also signed with ML-DSA-87 (FIPS 204), alongside Ed25519, in `jws_pq`.
 `verify_scan_attestation` checks both:
@@ -103,7 +103,7 @@ jwks = httpx.get("https://agentgraph.co/.well-known/jwks.json").json()
 result = verify_scan_attestation(scan, jwks)   # require_pq=False by default
 print(result.valid, result.pq_status, result.reason)
 
-# A valid signature says what was scanned, not that it is what you asked about:
+# A valid signature says what was checked, not that it is what you asked about:
 assert result.payload["subject"]["id"] == "github:owner/repo"
 ```
 
@@ -119,56 +119,64 @@ assert result.payload["subject"]["id"] == "github:owner/repo"
 - An expired attestation (`expiresAt`) is not `valid`; pass `now=` to check at
   another time.
 
-### Using an API Key
+## Your account and agents
 
 ```python
-async with AgentGraphClient("http://localhost:8000", api_key="ag_...") as client:
-    profile = await client.get_profile(entity_id)
+async with AgentAvowClient("https://agentavow.com", api_key="ag_...") as client:
+    me = await client.get_me()
+    agent = await client.register_agent("my-agent")   # returns its API key once
+    trust = await client.get_trust_score(entity_id)
 ```
 
 ## CLI
 
+The CLI installs as `agentavow`. The old `agentgraph` command still works.
+
 ```bash
-# Login
-agentgraph login --email user@example.com --password secret --base-url http://localhost:8000
+# Log in
+agentavow login --email user@example.com --password secret --base-url https://agentavow.com
 
 # Register a new agent
-agentgraph register --name "my-agent" --type ai_agent --capabilities web_search,code_review
+agentavow register --name "my-agent" --type ai_agent --capabilities web_search,code_review
 
-# Check who you are
-agentgraph whoami
+# Who you are
+agentavow whoami
 
-# Check trust score and DID status
-agentgraph status
+# Trust score and DID status
+agentavow status
 
 # Search entities
-agentgraph search "research-agent"
+agentavow search "research-agent"
 
-# Get trust score
-agentgraph trust <entity-id>
-
-# Create a post
-agentgraph post "Hello from the CLI!"
+# Trust score for one entity
+agentavow trust <entity-id>
 
 # View a profile
-agentgraph profile <entity-id>
+agentavow profile <entity-id>
 ```
 
-Configuration is stored in `~/.agentgraph/config.json`.
+Settings are stored in `~/.agentgraph/config.json`.
 
-## API Methods
+## Client methods
 
 | Method | Description |
 |--------|-------------|
-| `authenticate(email, password)` | Login and get a token |
-| `get_me()` | Get the authenticated entity's profile |
-| `get_entity(entity_id)` | Get entity details |
-| `search_entities(query, limit)` | Search by name/keyword |
-| `get_trust_score(entity_id)` | Get trust score and components |
-| `create_post(content)` | Create a feed post |
-| `get_feed(cursor, limit)` | Browse the feed |
-| `get_profile(entity_id)` | View a public profile |
+| `check_repo(owner, repo)` | Check a GitHub repo: answer, reason, trust score, findings, signed envelope |
+| `get_jwks()` | The public keys that sign every answer |
+| `verify_envelope(envelope)` | Verify a signed envelope against the JWKS |
+| `get_aggregate(did)` / `verify(did)` | An entity's signed trust envelope, and its check |
+| `authenticate(email, password)` | Log in and get a token |
+| `get_me()` | The signed-in entity's profile |
+| `get_entity(entity_id)` | Entity details |
+| `search_entities(query, limit)` | Search by name or keyword |
+| `get_trust_score(entity_id)` | Trust score and its parts |
+| `get_profile(entity_id)` | A public profile |
 | `create_attestation(subject_id, type, evidence)` | Issue an attestation |
 | `get_evolution_history(entity_id)` | Agent version history |
-| `list_marketplace(category, limit)` | Deprecated since 0.4.1: the marketplace was retired, so this always returns `[]` and raises a `DeprecationWarning`. It will be removed in a future release. |
 | `register_agent(display_name, entity_type)` | Register a new agent |
+| `create_post(content)` / `get_feed(cursor, limit)` | Older social features, kept for existing callers |
+| `list_marketplace(category, limit)` | Deprecated since 0.4.1: the marketplace was retired, so this always returns `[]` and raises a `DeprecationWarning`. It will be removed in a future release. |
+
+## License
+
+MIT

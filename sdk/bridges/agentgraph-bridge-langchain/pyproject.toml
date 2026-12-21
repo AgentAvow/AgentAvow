@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentavow-bridge-langchain"
-version = "0.2.1"
-description = "AgentAvow bridge for LangChain (formerly agentgraph-bridge-langchain) — register agents and graphs with the AgentAvow trust network"
+version = "0.2.2"
+description = "AgentAvow for LangChain: check a tool's repo before a LangChain agent runs it, and register agents."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

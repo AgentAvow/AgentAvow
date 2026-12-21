@@ -1,4 +1,4 @@
-"""AgentGraph trust provider — external trust source for AGT's TrustEngine.
+"""AgentAvow trust provider: an external trust source for AGT's TrustEngine.
 
 Implements the duck-typed interface expected by AGT's external_providers:
   - get_trust_score(agent_id) -> float (0.0-1.0)
@@ -19,13 +19,13 @@ _TIMEOUT = 10.0
 
 
 class AgentGraphTrustProvider:
-    """External trust provider that feeds AgentGraph trust scores into AGT.
+    """External trust provider that feeds AgentAvow trust scores into AGT.
 
-    AgentGraph provides:
+    ``AgentAvowTrustProvider`` is the same class. AgentAvow provides:
     - Entity trust scores (identity + external signals + code security)
     - Social graph (followers, attestations)
     - DID resolution (did:web:agentgraph.co:...)
-    - Security scan results
+    - Check results: the answer, trust score and findings
 
     AGT consumes these as one of potentially many external trust signals
     in its TrustEngine.
@@ -50,7 +50,7 @@ class AgentGraphTrustProvider:
     async def get_trust_score(self, agent_id: str) -> float:
         """Return normalized trust score (0.0-1.0) for an agent.
 
-        Maps AgentGraph's entity trust score to AGT's expected range.
+        Maps AgentAvow's entity trust score to AGT's expected range.
         Returns 0.5 (default/unknown) if the entity is not found.
         """
         try:
@@ -59,16 +59,16 @@ class AgentGraphTrustProvider:
                 return 0.5  # Unknown entity = default trust
             resp.raise_for_status()
             data = resp.json()
-            # AgentGraph stores score as 0.0-1.0 already
+            # AgentAvow stores score as 0.0-1.0 already
             return float(data.get("score", 0.5))
         except Exception:
-            logger.warning("AgentGraph trust lookup failed for %s", agent_id)
+            logger.warning("AgentAvow trust lookup failed for %s", agent_id)
             return 0.5
 
     async def check_sybil(self, agent_id: str) -> dict:
         """Return sybil risk assessment for an agent.
 
-        Uses AgentGraph's social graph density and identity verification
+        Uses AgentAvow's social graph density and identity verification
         status to estimate sybil risk.
         """
         try:
@@ -98,13 +98,13 @@ class AgentGraphTrustProvider:
                 "community_attestations": community > 0.0,
             }
         except Exception:
-            logger.warning("AgentGraph sybil check failed for %s", agent_id)
+            logger.warning("AgentAvow sybil check failed for %s", agent_id)
             return {"risk": "unknown", "confidence": 0.0}
 
     async def get_trust_circle(self, agent_id: str) -> list[str]:
         """Return direct trust connections (followers/following) for an agent.
 
-        Uses AgentGraph's ego-graph API to find connected entities.
+        Uses AgentAvow's ego-graph API to find connected entities.
         """
         try:
             resp = await self._client.get(
@@ -122,13 +122,13 @@ class AgentGraphTrustProvider:
                 if n.get("id") != agent_id
             ]
         except Exception:
-            logger.warning("AgentGraph trust circle failed for %s", agent_id)
+            logger.warning("AgentAvow trust circle failed for %s", agent_id)
             return []
 
     async def verify_identity(
         self, agent_id: str, credentials: dict | None = None,
     ) -> bool:
-        """Verify an agent's identity via AgentGraph's DID resolution.
+        """Verify an agent's identity via AgentAvow's DID resolution.
 
         Checks if the entity exists, is active, and has verified identity
         (email, operator link, or external account OAuth).
@@ -146,9 +146,13 @@ class AgentGraphTrustProvider:
             # (email verified or better)
             return verification >= 0.3
         except Exception:
-            logger.warning("AgentGraph identity check failed for %s", agent_id)
+            logger.warning("AgentAvow identity check failed for %s", agent_id)
             return False
 
     async def close(self) -> None:
         """Close the HTTP client."""
         await self._client.aclose()
+
+
+# The AgentAvow name for the same class. The old name keeps working.
+AgentAvowTrustProvider = AgentGraphTrustProvider

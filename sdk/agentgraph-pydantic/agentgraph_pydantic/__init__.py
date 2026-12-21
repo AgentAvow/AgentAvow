@@ -1,4 +1,4 @@
-"""AgentGraph trust verification for PydanticAI agents.
+"""AgentAvow trust checks for PydanticAI agents.
 
 Usage::
 

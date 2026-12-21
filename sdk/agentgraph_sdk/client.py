@@ -178,7 +178,7 @@ class AgentGraphClient:
         return await self._request("GET", f"/aggregate/{subject_did}/contributions")
 
     async def check_repo(self, owner: str, repo: str) -> dict[str, Any]:
-        """Scan a GitHub repo and return its grade + findings + signed v2 envelope.
+        """Check a GitHub repo: its answer, trust score, findings and signed v2 envelope.
 
         The ``trust_envelope`` field (when present) is verifiable via
         :meth:`verify_envelope`.

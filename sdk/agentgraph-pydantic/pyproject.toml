@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentavow-pydantic"
-version = "0.2.1"
-description = "AgentAvow (formerly agentgraph-pydantic) trust verification middleware for PydanticAI agents"
+version = "0.3.0"
+description = "Check a repo with AgentAvow before a PydanticAI agent uses it: the answer, the reason and a 0-100 trust score."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

@@ -1,10 +1,13 @@
 # agentavow-bridge-crewai
 
-> **Formerly `agentgraph-bridge-crewai`.** This distribution is now published as **`agentavow-bridge-crewai`**. The import module is unchanged — `import agentgraph_bridge_crewai` still works.
+Check a tool's repo with AgentAvow before a CrewAI agent runs it. AgentAvow answers
+Safe to connect, Review before you connect or Do not connect, with the reason, a 0-100
+trust score and an adoption score. This bridge gates on the trust tier of that score.
 
-> Trust-gated CrewAI tools for the AgentAvow trust network
+Formerly `agentgraph-bridge-crewai`. The import module keeps its old name:
+`import agentgraph_bridge_crewai` still works.
 
-**Status:** Early Development — [feedback welcome](https://github.com/AgentAvow/AgentAvow/issues)
+**Status:** early. [Feedback welcome](https://github.com/AgentAvow/AgentAvow/issues).
 
 ## Install
 

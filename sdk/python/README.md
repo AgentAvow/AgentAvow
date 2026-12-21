@@ -1,4 +1,8 @@
-# agentgraph (legacy async client — unpublished)
+# agentgraph (retired async client, not published)
+
+> **Do not upload.** Its `pyproject.toml` carries the `Private :: Do Not Upload`
+> classifier, so PyPI refuses it. The `agentgraph-sdk` name on PyPI is the pointer
+> release in `sdk/legacy/agentgraph-sdk/`.
 
 > **Not the published SDK.** The supported, published Python SDK is
 > **[`agentavow-sdk`](https://pypi.org/project/agentavow-sdk/)** (source in

@@ -99,7 +99,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.84"
+__version__ = "0.1.85"
 
 
 def _account_home() -> pathlib.Path | None:
@@ -2157,13 +2157,19 @@ def _sev(i: dict) -> str:
     return str(i.get("severity") or "").lower()
 
 
+# The whole word "known-malicious" at the very start of a finding name: not "malicious"
+# anywhere in it, and not a longer word that begins the same way ("known-maliciously").
+_KNOWN_MALICIOUS_NAME = re.compile(r"known-malicious(?![a-z0-9_])", re.IGNORECASE)
+
+
 def _is_malicious_item(i: dict) -> bool:
     """A known-malicious package finding (``Known-malicious package: x@1 (MAL-…)``),
-    as src/scanner/verdict.py reads it. Matched on the name's start: other names carry
-    file paths, and a file or folder named ``malicious`` (a scanner's own test sample)
-    is not a malicious dependency."""
+    as src/scanner/verdict.py reads it. Matched as a whole word at the name's start:
+    other names carry file paths and prose, and a file, folder or word that only
+    contains ``malicious`` (a scanner's own test sample, "non-malicious") is not a
+    malicious dependency."""
     return (i.get("kind") != "capability"
-            and str(i.get("name") or "").lower().startswith("known-malicious"))
+            and _KNOWN_MALICIOUS_NAME.match(str(i.get("name") or "").strip()) is not None)
 
 
 def _blocking_item(i: dict) -> bool:

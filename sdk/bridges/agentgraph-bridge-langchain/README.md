@@ -1,10 +1,14 @@
 # agentavow-bridge-langchain
 
-> **Formerly `agentgraph-bridge-langchain`.** This distribution is now published as **`agentavow-bridge-langchain`**. The import module is unchanged — `import agentgraph_bridge_langchain` still works.
+Check a tool's repo with AgentAvow before a LangChain agent runs it. AgentAvow answers
+Safe to connect, Review before you connect or Do not connect, with the reason, a 0-100
+trust score and an adoption score. This bridge gates on the trust tier of that score,
+and can register your agents with AgentAvow.
 
-> Trust-gated LangChain tools + agent registration for the AgentAvow trust network
+Formerly `agentgraph-bridge-langchain`. The import module keeps its old name:
+`import agentgraph_bridge_langchain` still works.
 
-**Status:** Early Development — [feedback welcome](https://github.com/AgentAvow/AgentAvow/issues)
+**Status:** early. [Feedback welcome](https://github.com/AgentAvow/AgentAvow/issues).
 
 ## Install
 
@@ -55,7 +59,7 @@ safe_tool = trust_gated_tool(my_tool, "owner/repo", guard=guard)
 from agentgraph_bridge_langchain import check_trust
 
 result = await check_trust("langchain-ai/langchain")
-print(f"{result.score}/100 {result.tier} — {result.reason}")
+print(f"{result.score}/100 {result.tier}: {result.reason}")
 if result.allowed:
     # proceed
     ...

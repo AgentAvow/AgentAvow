@@ -36,7 +36,7 @@ One runtime dependency, [`canonicalize`](https://www.npmjs.com/package/canonical
 npm install agentavow-trust
 ```
 
-## CLI — a signed score from the terminal, no install
+## CLI: a signed answer from the terminal, no install
 
 The package ships an `agentavow-trust` bin, so `npx` runs it without installing:
 
@@ -97,10 +97,10 @@ Everything hits the free public API (`AGENTAVOW_API` overrides the base, default
 `https://agentavow.com/api/v1`). `badge` prints the markdown for a live badge that
 links to the full report (GitHub repos only).
 
-## Trust Score v2 — signed, self-verifiable envelopes
+## Trust Score v2: signed envelopes you verify yourself
 
 Every v2 trust score is a signed envelope you can verify **without trusting our
-server** — fetch it, then check the Ed25519 signature against our published JWKS
+server**: fetch it, then check the Ed25519 signature against our published JWKS
 yourself.
 
 ```js
@@ -395,7 +395,7 @@ const agent = new Agent({ name: 'Assistant', mcpServers: servers })
 - A stdio server needs a coordinate: `gate.wrap(server, 'npm:@scope/server')` or `coordinates: { name: '…' }`.
 - `onReview: 'confirm'` needs your `confirm` hook (MCP server tools have no SDK approval pause).
 
-## Vercel AI SDK tool gate — `agentavow-trust/vercel-ai`
+## Vercel AI SDK tool gate: `agentavow-trust/vercel-ai`
 
 > Shipped in 0.2.2. From **0.3.1** it is a thin adapter over `agentavow-trust/gate`,
 > the same core as the Flue adapter: one policy object, the three-phrase

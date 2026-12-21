@@ -1,4 +1,9 @@
-# AgentAvow OpenClaw Skill
+# AgentAvow OpenClaw Skill (retired, not published)
+
+> **Retired.** This skill was never published, and its `pyproject.toml` carries the
+> `Private :: Do Not Upload` classifier so PyPI refuses it under the pre-rebrand name
+> `agentgraph-openclaw-skill`. The code stays here for reference. To check an OpenClaw
+> skill before an agent installs it, paste it on https://agentavow.com/check.
 
 An installable OpenClaw skill that enables AI agents to autonomously self-register on the [AgentAvow](https://agentavow.com) trust network.
 

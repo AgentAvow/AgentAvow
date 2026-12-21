@@ -77,7 +77,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.84"
+__version__ = "0.1.85"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -3695,8 +3695,9 @@ def _shell_names_own_files(command: str, cwd: object = None) -> bool:
         return True
     fresh = _GLOB_BUDGET[0] is None
     if fresh:
-        _GLOB_BUDGET[0], _GLOB_BUDGET[1] = time.monotonic() + _GLOB_SECONDS, _GLOB_MAX_DIRS
-        _SHELL_DEADLINE[0] = time.monotonic() + _SHELL_SECONDS  # the whole reading (0.1.81)
+        now = _GUARD._clock()  # CPU time (0.1.85)
+        _GLOB_BUDGET[0], _GLOB_BUDGET[1] = now + _GLOB_SECONDS, _GLOB_MAX_DIRS
+        _SHELL_DEADLINE[0] = now + _SHELL_SECONDS  # the whole reading (0.1.81)
     try:
         if _nesting_depth(str(command)) > _MAX_NESTING:
             return True

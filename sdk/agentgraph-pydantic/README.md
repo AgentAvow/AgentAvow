@@ -1,10 +1,16 @@
 # agentavow-pydantic
 
-> **Formerly `agentgraph-pydantic`.** This distribution is now published as **`agentavow-pydantic`**. The import module is unchanged — `import agentgraph_pydantic` still works.
+AgentAvow checks MCP servers, packages and skills before your AI agent connects to
+them. You get a clear answer (Safe to connect, Review before you connect or Do not
+connect), the reason, and two scores: trust and adoption.
 
-> Trust verification middleware for PydanticAI agents
+`agentavow-pydantic` checks a GitHub repo before a PydanticAI agent runs its tools,
+calls its code or loads it as an MCP server. No AgentAvow account needed.
 
-**Status:** Early Development — [feedback welcome](https://github.com/AgentAvow/AgentAvow/issues)
+Formerly `agentgraph-pydantic`. The import module keeps its old name
+(`import agentgraph_pydantic`).
+
+**Status:** early. [Feedback welcome](https://github.com/AgentAvow/AgentAvow/issues).
 
 ## Install
 
@@ -12,58 +18,55 @@
 pip install agentavow-pydantic
 ```
 
-## Quick Start
+## Quick start
 
 ```python
 from agentgraph_pydantic import TrustGuard, check_trust
 
-# Quick one-shot check
+# One check
 result = await check_trust("crewAIInc/crewAI")
-if result.allowed:
-    print(f"{result.score}/100 ({result.tier}) — safe to execute")
+print(result.decision, f"{result.score}/100", result.reason)
 
-# Reusable guard with a minimum tier
+# A reusable guard with a minimum tier
 guard = TrustGuard(min_tier="standard")
 result = await guard.check("owner/repo")
 if not result.allowed:
-    raise ValueError(f"Blocked: {result.reason}")
+    raise ValueError(f"AgentAvow: {result.reason}")
 ```
 
-## What This Does
-
-`agentgraph-pydantic` lets PydanticAI agents verify the trust score of any GitHub repository before executing tools, calling external code, or loading MCP servers. It queries the AgentAvow Trust Gateway and returns a typed `TrustResult` with the 0-100 score, trust tier, and category breakdowns — no AgentAvow account required for basic checks.
+`result.allowed` is false when the repo reads Do not connect, or when its trust score
+falls below `min_tier`.
 
 ## API
 
 ### `check_trust(repo, min_tier="standard") -> TrustResult`
 
-Convenience function for a single trust check.
+One trust check.
 
 ### `TrustGuard(min_tier, api_url=None, timeout=30.0)`
 
-Reusable guard object. Call `await guard.check(repo)` to verify trust.
+A reusable guard. Call `await guard.check(repo)` to check a repo.
 
 ### `TrustResult`
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `repo` | `str` | Repository checked |
-| `allowed` | `bool` | Whether the repo meets the minimum tier |
-| `score` | `int` | Trust score (0-100) |
-| `grade` | `str` | Score band (`A+`/`A`/`B`/`C`/`D`/`F`) derived from the score; kept for compatibility — branch on `score` and `tier` |
-| `tier` | `str` | Trust tier (verified/trusted/standard/minimal/restricted/blocked) |
-| `reason` | `str` | Human-readable decision reason |
-| `category_scores` | `dict[str, int]` | Per-category score breakdown |
+| `repo` | `str` | The repo checked |
+| `allowed` | `bool` | Whether the repo passes: not Do not connect, and at or above the minimum tier |
+| `decision` | `str` | The answer: `safe` (Safe to connect), `review` (Review before you connect) or `do_not_connect` (Do not connect); empty when the check didn't finish |
+| `score` | `int` | Trust score, 0-100 |
+| `tier` | `str` | Trust tier for the score (verified, trusted, standard, minimal, restricted) |
+| `reason` | `str` | Why: the answer first, then the tier rule |
+| `category_scores` | `dict[str, int]` | Score per category |
+| `grade` | `str` | Deprecated, kept for existing callers. Read `decision` and `score` |
 
-## How It Differs from agentgraph-bridge-pydantic
-
-- **agentgraph-pydantic** (this package) — trust verification middleware. Checks whether external tools/repos are safe to use. No account needed.
-- **agentgraph-bridge-pydantic** — registration bridge. Registers your PydanticAI agents on the AgentAvow network. Requires an API key.
+The adoption score (0-100, how widely a tool is relied on) is on the tool's report at
+agentavow.com and from `GET /api/v1/public/scan/{owner}/{repo}/adoption`.
 
 ## Documentation
 
-Full docs at [agentavow.com/docs](https://agentavow.com/docs)
+Full docs at [agentavow.com/docs](https://agentavow.com/docs).
 
 ## Contributing
 
-This package is in early development. We welcome issues, feedback, and PRs.
+This package is early. Issues, feedback and PRs are welcome.

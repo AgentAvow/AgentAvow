@@ -5,16 +5,20 @@ build-backend = "hatchling.build"
 [project]
 name = "agentgraph-bridge-pydantic"
 version = "0.1.0"
-description = "AgentGraph bridge for Pydantic AI — register agents with the AgentGraph trust network"
+# Retired and never published. Do not upload under this pre-rebrand name: the
+# "Private :: Do Not Upload" classifier makes PyPI refuse it. To check tools from a
+# PydanticAI agent, use agentavow-pydantic (sdk/agentgraph-pydantic/).
+description = "Retired, not published. Use agentavow-pydantic to check tools from a PydanticAI agent."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [
-    { name = "AgentGraph", email = "sdk@agentavow.com" },
+    { name = "AgentAvow", email = "sdk@agentavow.com" },
 ]
-keywords = ["agentgraph", "pydantic", "pydantic-ai", "trust", "agents", "bridge"]
+keywords = ["agentavow", "pydantic", "pydantic-ai", "trust", "agents", "bridge"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Private :: Do Not Upload",
+    "Development Status :: 7 - Inactive",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
