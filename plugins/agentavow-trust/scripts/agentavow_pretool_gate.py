@@ -146,7 +146,7 @@ import time
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.85"
+__version__ = "0.1.86"
 
 
 def _account_home() -> pathlib.Path | None:
@@ -1179,6 +1179,129 @@ def signed_scan(record: object) -> dict | None:
 
 _DECISION_RANK = {"safe": 1, "review": 2, "do_not_connect": 3}
 
+# An answer set by an AgentAvow review (server ADR 0013): a statement of its own, signed
+# by the same pinned key, naming the scanner answer it replaces. The scan attestation
+# above is never changed by it.
+_REVIEW_TYPE = "AnswerReviewAttestation"
+_REASON_SUFFIXES = ("; sandbox still running", "; waiting for a sandbox slot")
+_REVIEWS: dict[str, dict | None] = {}
+
+
+def _base_reason(reason: object) -> str:
+    r = str(reason or "")
+    for suffix in _REASON_SUFFIXES:
+        if r.endswith(suffix):
+            r = r[:-len(suffix)]
+    return r
+
+
+def _content_id(scan: dict) -> str | None:
+    """What a signed npm package scan read (server ``answer_override.content_id``): its
+    ``coverage.artifact_digest``. None for any other surface, a repo scan (it has a
+    ``tree_sha``) or a bare ``repo:<url>`` anchor: only npm packages take a review."""
+    cov = scan.get("coverage") if isinstance(scan.get("coverage"), dict) else {}
+    ad = cov.get("artifact_digest")
+    if (cov.get("surface") != "npm" or cov.get("tree_sha")
+            or not isinstance(ad, str) or not ad or ad.startswith("repo:")):
+        return None
+    return f"artifact_digest:{ad}"
+
+
+def _static_findings_digest(findings: object) -> str:
+    """The digest of the signed finding items (server
+    ``answer_override.static_findings_digest``): each item as the compact JSON row
+    ``[category, name, severity, file_path, line_number, shipped]`` (text or "",
+    integer or null, boolean or null), rows sorted by UTF-16 code units, joined with a
+    newline, SHA-256 over the UTF-8 bytes."""
+    f = findings if isinstance(findings, dict) else {}
+    items = f.get("items") if isinstance(f.get("items"), list) else []
+
+    def _t(v: object) -> str:
+        return v if isinstance(v, str) else ""
+
+    rows = []
+    for i in items:
+        if not isinstance(i, dict):
+            continue
+        ln, sh = i.get("line_number"), i.get("shipped")
+        rows.append(json.dumps(
+            [_t(i.get("category")), _t(i.get("name")), _t(i.get("severity")),
+             _t(i.get("file_path")),
+             ln if isinstance(ln, int) and not isinstance(ln, bool) else None,
+             sh if isinstance(sh, bool) else None],
+            separators=(",", ":"), ensure_ascii=False))
+    rows.sort(key=lambda s: s.encode("utf-16-be"))
+    return "sha256:" + hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
+
+
+def _review_statement(jws: object) -> dict | None:
+    """The verified payload of a review statement (signature and shape only), cached."""
+    if not isinstance(jws, str):
+        return None
+    if jws not in _REVIEWS:
+        payload = verify_jws(jws)
+        review = payload.get("review") if isinstance(payload, dict) else None
+        ok = (isinstance(review, dict) and payload.get("type") == _REVIEW_TYPE
+              and isinstance(review.get("scanner"), dict)
+              and isinstance(review.get("appliesTo"), dict)
+              and _signed_time(payload.get("issuedAt")) is not None
+              and _signed_time(payload.get("expiresAt")) is not None)
+        _REVIEWS[jws] = payload if ok else None
+    return _REVIEWS[jws]
+
+
+def review_expired(record: object, now: float | None = None) -> bool:
+    """True when the record carries a review statement that is past its ``expiresAt``
+    (or unreadable): the answer is then due for a re-check."""
+    jws = record.get("review_jws") if isinstance(record, dict) else None
+    if not isinstance(jws, str):
+        return False
+    payload = _review_statement(jws)
+    if payload is None:
+        return True
+    return _signed_time(payload.get("expiresAt")) <= (time.time() if now is None else now)
+
+
+def signed_review(record: object, scan: object, now: float | None = None) -> dict | None:
+    """The verified ``review`` block of the record's ``review_jws``, or None. A review
+    only ever moves Do not connect to Review before you connect, and counts only when it
+    verifies against a pinned key, is not past ``expiresAt``, names the record's target,
+    names exactly the verified scan's answer and reason, and is bound to what the signed
+    scan read (``contentId``, ``toolManifestDigest``, ``staticFindingsDigest``). Anything
+    else keeps the scan's own, stricter answer."""
+    if not isinstance(record, dict) or not isinstance(scan, dict):
+        return None
+    rid = record.get("id")
+    payload = _review_statement(record.get("review_jws"))
+    if payload is None or not isinstance(rid, str):
+        return None
+    now = time.time() if now is None else now
+    issued, expires = _signed_time(payload.get("issuedAt")), _signed_time(payload.get("expiresAt"))
+    review = payload["review"]
+    scanner, bound = review["scanner"], review["appliesTo"]
+    content = _content_id(scan)
+    ok = (issued <= now + _SIGNED_CLOCK_SKEW and now < expires
+          and review.get("decision") == "review"
+          and scanner.get("decision") == "do_not_connect"
+          and scan.get("decision") == "do_not_connect"
+          and _same_target(review.get("targetId"), _signed_target_of(rid))
+          and _base_reason(scanner.get("decisionReason"))
+          == _base_reason(scan.get("decisionReason"))
+          and content is not None and bound.get("contentId") == content
+          and (bound.get("toolManifestDigest") or None)
+          == (scan.get("toolManifestDigest") or None)
+          and bound.get("staticFindingsDigest") == _static_findings_digest(scan.get("findings")))
+    return review if ok else None
+
+
+def reviewed_answer(record: object, scan: dict) -> tuple[str, str]:
+    """(decision, reason) of the verified scan, or of the AgentAvow review that set it."""
+    review = signed_review(record, scan)
+    if review is not None:
+        return review["decision"], str(review.get("decisionReason") or review.get("note")
+                                       or "")
+    return scan["decision"], str(scan.get("decisionReason") or "")
+
 
 def effective_answer(decision: str, reason: str, record: object) -> tuple[str, str]:
     """(decision, reason) with the API's ``effective_decision`` / ``effective_reason``
@@ -1205,9 +1328,10 @@ def verified_view(record: object, now: float | None = None) -> dict | None:
     if signed_at is None or signed_at > (time.time() if now is None else now) + _SIGNED_CLOCK_SKEW:
         return None
     view = dict(record)
-    # The signed answer, tightened (never loosened) by the record's unsigned effective one.
-    decision, reason = effective_answer(scan["decision"], str(scan.get("decisionReason") or ""),
-                                        record)
+    # The signed answer (or the signed AgentAvow review of it), tightened (never
+    # loosened) by the record's unsigned effective one.
+    signed, signed_reason = reviewed_answer(record, scan)
+    decision, reason = effective_answer(signed, signed_reason, record)
     view.update(decision=decision,
                 decision_reason=reason,
                 decision_final=bool(scan.get("decisionFinal")),
@@ -1215,7 +1339,7 @@ def verified_view(record: object, now: float | None = None) -> dict | None:
                 # True when the unsigned effective answer (a skill the repo holds) set the
                 # decision: the score and tier stay the repository's own, and the wording
                 # says so (never the repo's score shown as the skill's).
-                decision_from_skills=decision != scan["decision"],
+                decision_from_skills=decision != signed,
                 tier=str(scan.get("trustTier") or ""),
                 signed_at=signed_at)
     try:

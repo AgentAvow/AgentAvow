@@ -7679,6 +7679,47 @@
         "title": "EvolutionTimelineResponse",
         "type": "object"
       },
+      "Expected": {
+        "description": "What the admin read in the preview; the save is refused when it differs.",
+        "properties": {
+          "content_id": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Content Id",
+            "type": "string"
+          },
+          "findings_digest": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Findings Digest",
+            "type": "string"
+          },
+          "scanner_reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Scanner Reason",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "content_id",
+          "findings_digest",
+          "scanner_reason"
+        ],
+        "title": "Expected",
+        "type": "object"
+      },
       "ExternalSignal": {
         "description": "A trust signal from an external provider.",
         "properties": {
@@ -12094,6 +12135,46 @@
         "title": "OpportunityAction",
         "type": "object"
       },
+      "OverrideIn": {
+        "properties": {
+          "expect": {
+            "$ref": "#/components/schemas/Expected"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Internal, never served.",
+            "title": "Note"
+          },
+          "page_path": {
+            "maxLength": 1024,
+            "minLength": 2,
+            "title": "Page Path",
+            "type": "string"
+          },
+          "public_reason": {
+            "description": "Shown with the answer on every surface.",
+            "maxLength": 280,
+            "minLength": 10,
+            "title": "Public Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_path",
+          "public_reason",
+          "expect"
+        ],
+        "title": "OverrideIn",
+        "type": "object"
+      },
       "PageActivity": {
         "description": "Distinct sessions per area: page views, and each main action on the page.",
         "properties": {
@@ -13709,6 +13790,18 @@
             "default": "EdDSA",
             "title": "Algorithm",
             "type": "string"
+          },
+          "answer_override": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Override"
           },
           "behavioral": {
             "anyOf": [
@@ -15425,6 +15518,21 @@
           }
         },
         "title": "ReviewSummary",
+        "type": "object"
+      },
+      "RevokeIn": {
+        "properties": {
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 3,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "RevokeIn",
         "type": "object"
       },
       "RevokeResponse": {
@@ -26827,6 +26935,295 @@
         "summary": "Resolve Anomaly Alert",
         "tags": [
           "anomalies"
+        ]
+      }
+    },
+    "/api/v1/admin/answer-overrides": {
+      "get": {
+        "description": "Every review, newest first, with whether it covers the tool as it reads now.",
+        "operationId": "list_overrides_api_v1_admin_answer_overrides_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Overrides Api V1 Admin Answer Overrides Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Overrides",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "description": "Move one tool's Do not connect to Review before you connect, bound to the scan\nits result page shows now, which must be the one the admin previewed.",
+        "operationId": "create_override_api_v1_admin_answer_overrides_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OverrideIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Override Api V1 Admin Answer Overrides Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Override",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/answer-overrides/preview": {
+      "get": {
+        "description": "What the tool's result page reads now, and whether it can be reviewed.",
+        "operationId": "preview_override_api_v1_admin_answer_overrides_preview_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page_path",
+            "required": true,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 2,
+              "title": "Page Path",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Preview Override Api V1 Admin Answer Overrides Preview Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Preview Override",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/answer-overrides/{override_id}/revoke": {
+      "post": {
+        "description": "Take a review back: the scanner's answer leads again on every surface.",
+        "operationId": "revoke_override_api_v1_admin_answer_overrides__override_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "override_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Override Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Revoke Override Api V1 Admin Answer Overrides  Override Id  Revoke Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Override",
+        "tags": [
+          "admin"
         ]
       }
     },
