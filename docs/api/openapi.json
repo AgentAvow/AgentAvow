@@ -59207,13 +59207,13 @@
             }
           },
           {
-            "description": "Return the last STORED grade (up to 7 days old) at once and never run a fresh scan inline; a grade older than 1h is refreshed in the background. 202 {status: queued} when nothing is stored yet (a scan is queued). For hooks and bulk callers that must not block or burn the fresh-scan budget.",
+            "description": "Return the last STORED grade (up to 7 days old) at once and never run a fresh scan inline; a grade older than 1h is refreshed in the background. 202 {status: queued} when nothing is stored yet (a scan is queued). Not read-only: besides that background work, it can start or queue a sandbox run when the package has no cached one. For hooks and bulk callers that must not block or burn the fresh-scan budget.",
             "in": "query",
             "name": "stored",
             "required": false,
             "schema": {
               "default": false,
-              "description": "Return the last STORED grade (up to 7 days old) at once and never run a fresh scan inline; a grade older than 1h is refreshed in the background. 202 {status: queued} when nothing is stored yet (a scan is queued). For hooks and bulk callers that must not block or burn the fresh-scan budget.",
+              "description": "Return the last STORED grade (up to 7 days old) at once and never run a fresh scan inline; a grade older than 1h is refreshed in the background. 202 {status: queued} when nothing is stored yet (a scan is queued). Not read-only: besides that background work, it can start or queue a sandbox run when the package has no cached one. For hooks and bulk callers that must not block or burn the fresh-scan budget.",
               "title": "Stored",
               "type": "boolean"
             }
