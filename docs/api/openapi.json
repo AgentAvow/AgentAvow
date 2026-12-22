@@ -17718,6 +17718,17 @@
       },
       "StoredAnswer": {
         "properties": {
+          "adoption_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adoption Score"
+          },
           "certified": {
             "default": false,
             "title": "Certified",
@@ -17743,6 +17754,29 @@
             "title": "Name",
             "type": "string"
           },
+          "newer_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "npm and PyPI: a later release than the one this answer is about, when that is why still_current is null.",
+            "title": "Newer Version"
+          },
+          "package_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Version"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -17751,9 +17785,29 @@
             "title": "Reason",
             "type": "string"
           },
+          "still_current": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether anything newer than this answer is known: true when nothing is; false when the package left its registry, an advisory came out since or a sandbox run caught something; null when that couldn't be told (a newer release, an answer that wasn't final, a Safe answer over 7 days old on a surface with no version look-up). The report shows the answer during a fresh check only when true.",
+            "title": "Still Current"
+          },
           "surface": {
             "title": "Surface",
             "type": "string"
+          },
+          "top_findings": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/StoredFinding"
+            },
+            "title": "Top Findings",
+            "type": "array"
           },
           "trust_score": {
             "anyOf": [
@@ -17775,6 +17829,29 @@
           "reason"
         ],
         "title": "StoredAnswer",
+        "type": "object"
+      },
+      "StoredFinding": {
+        "properties": {
+          "file_path": {
+            "default": "",
+            "title": "File Path",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "severity": {
+            "default": "",
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "StoredFinding",
         "type": "object"
       },
       "SubmitAttestationRequest": {
@@ -58339,7 +58416,7 @@
     },
     "/api/v1/public/scan-catalog/stored": {
       "get": {
-        "description": "The answer we last stored for a tool, by its report path: the decision, its\nreason, the trust score and when it was checked. The report shows it, dated, when a\nfresh check fails. 404 when nothing is stored for the path.",
+        "description": "The answer we last stored for a tool, by its report path: the decision, its\nreason, the trust score, the top findings and when it was checked. The report shows\nit, dated, while a fresh check runs or when one fails. Not signed: the signed answer\nis the scan's own. 404 when nothing is stored for the path.",
         "operationId": "stored_answer_api_v1_public_scan_catalog_stored_get",
         "parameters": [
           {
