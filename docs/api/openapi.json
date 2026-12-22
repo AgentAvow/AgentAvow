@@ -26873,6 +26873,63 @@
         ]
       }
     },
+    "/api/v1/admin/alerts": {
+      "get": {
+        "description": "The vulnerability watch's waiting list and last run, and the last 14 days of the\nwatch and adoption digest emails as sent. Admins only; read-only.",
+        "operationId": "admin_alerts_api_v1_admin_alerts_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Alerts Api V1 Admin Alerts Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Alerts",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/anomalies/scan": {
       "post": {
         "description": "Trigger a manual anomaly scan. Admin only.",
