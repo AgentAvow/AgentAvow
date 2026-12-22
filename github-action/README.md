@@ -37,8 +37,8 @@ answer is **Do not connect**.
 | **Do not connect** | a critical finding, a planted credential leaving the sandbox, or a known-malicious dependency | `do_not_connect` |
 
 The answer always comes with its reason ("one high finding: undeclared network call").
-The six trust tiers (Verified … Blocked) are shown underneath as detail. A Certified
-tool reads "Safe to connect · Certified".
+The trust score sits underneath, and the comment carries your badge, which shows both
+scores. A Certified tool reads "Safe to connect · Certified".
 
 ## Configuration
 
@@ -129,7 +129,9 @@ Every scanned PR receives a comment like this:
 ### Review before you connect
 2 high findings, including shell command built from user input
 
-**Trust score 67/100** (tier: Standard) — Scan result: warnings
+**Trust score 67/100** — Scan result: warnings
+
+*(your badge, with the trust score and the adoption score)*
 
 | Category | Score |
 |----------|-------|

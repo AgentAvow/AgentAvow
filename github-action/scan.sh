@@ -226,9 +226,11 @@ COMMENT_BODY="## AgentAvow Trust Scan
 
 ### ${HEADLINE}
 ${DECISION_REASON:+${DECISION_REASON}
-}${SKILL_LED_BLOCK}**${SCORE_LABEL} ${SCORE}/100** (tier: ${TIER}) — ${SUMMARY}
+}${SKILL_LED_BLOCK}**${SCORE_LABEL} ${SCORE}/100** — ${SUMMARY}
 
-**Adoption:** ![Adoption](${BADGE_URL}?metric=adoption) — how widely the tool is relied on (stars or downloads); it never changes the answer.
+![AgentAvow: the answer, the trust score and the adoption score](${BADGE_URL})
+
+The badge shows both scores. Adoption is how widely the tool is relied on (stars or downloads); it never changes the answer.
 
 | Category | Score |
 |----------|-------|
