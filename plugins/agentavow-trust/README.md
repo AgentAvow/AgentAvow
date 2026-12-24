@@ -93,7 +93,9 @@ that server and:
   server itself, at most once per server per 15 minutes, and works out each tool's digest
   again and compares it with the one the signed attestation carries. That is done offline, with no call to
   AgentAvow. A server whose definitions changed is checked again at your next session
-  start.
+  start. Since 0.1.91, in Claude Code, it asks once per session for each changed or new
+  definition: say yes and that tool runs until its definition changes again. Changed
+  skills are asked about in the same way. Say no and nothing runs without another yes.
 - **asks** before a tool on a server the session-start hook checks when no verified
   answer is on file for it (see below): it is treated as not yet checked. Since 0.1.90,
   in Claude Code, one yes holds for the rest of the session: once the session's log shows
@@ -106,7 +108,18 @@ that server and:
   is in. A lost, empty or unreadable answers file doesn't bring the question back. Where
   the gate can't tell what you said, it asks before each call until the answer is in: in
   Grok Build and Gemini CLI, without a session ID or a readable log, or when it can't
-  save that it asked. In Codex, which can't ask, each call is stopped until then.
+  save that it asked. In Codex, which can't ask, each call is stopped until then. Since
+  0.1.91 this covers the servers your other plugins bring too, in Claude Code: one that is
+  not checked yet is asked about once per session. A plugin's server that is never checked
+  (local, a script, AgentAvow's own) is never asked about, unless it read Do not connect
+  before its config changed to that. And before it asks about a server, the gate looks for
+  an answer: one on file for the same address under another name, then the one AgentAvow has
+  stored, waited for up to 2 seconds. A server with an answer needs no question. Some
+  addresses are never sent to AgentAvow (see "It does not send"), so no answer will come.
+  For those, in Claude Code, the gate says why and asks once: your yes holds for good, for
+  that server at that exact address. AgentAvow keeps only a fingerprint of the address. A
+  no is never kept as a yes, a changed address asks again, and a "Do not connect" for that
+  address always wins.
 - **allows** everything else: a server AgentAvow could not check at this session start
   (the service was unreachable or still scanning, or the server could not be read; a
   one-line note says so), a stdio server (there is no served definition to re-fetch, so only its
@@ -141,12 +154,11 @@ never in place of a "Do not connect" answer. Any other placeholder is treated as
 yet checked: the gate asks and the next session start checks the server.
 
 A verified "Do not connect" is remembered across sessions, in
-`~/.cache/agentavow/gate-denied.json` beside the stored answers. A remote server on that
+`~/.cache/agentavow/gate-denied.json` beside the stored answers. A server on that
 list keeps being refused, whatever later replaces its answer (a placeholder, or nothing),
 until a newer verified answer for the same server says otherwise; the session start
-checks it again rather than trusting a placeholder. A server run from a package is
-refused in the same way while a placeholder for it is on file, and asked about on every
-call when nothing is. Your own allow line still allows it.
+checks it again rather than trusting a placeholder. Since 0.1.91 that holds for servers run
+from a package too, which asked on every call before. Your own allow line still allows it.
 Entries fall away after 30 days with no verified "Do not connect" seen. Deleting both
 that file and the stored answer makes the gate ask, never allow silently: a "Do not
 connect" also cancels any earlier yes to that server, in every session. A server
@@ -186,16 +198,22 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
 
 - The code is what makes the line yours. It is shown only to you, in the gate's notice;
   Claude's copy of the refusal never carries it, and a line without your code allows
-  nothing. Don't paste the code into the chat. It comes from a random key
-  the gate keeps in `~/.cache/agentavow/allow.key` (readable only by you); deleting that
-  file turns every allow line off, and the next refusal shows new codes.
+  nothing. Don't paste the code into the chat. Since 0.1.91 each refusal shows a new
+  random code, those of the last 7 days keep working, and AgentAvow keeps only a slow
+  one-way fingerprint of each in `~/.cache/agentavow/allow-codes`, so its files hold no
+  usable code. Lines from before 0.1.91 stop working once: the next refusal says so and
+  shows the line to replace yours with. Deleting `~/.cache/agentavow/allow.key` turns
+  every allow line off.
 - It allows that one server only. There are no patterns and no "allow everything": a
   line that is not exactly `<name> <checked URL or package> <code>` allows nothing. A
   line written for 0.1.37 (without a code) no longer counts; the next refusal shows the
   new line.
 - It is tied to what was checked. If the server's config later points at a different URL
   or package, the old line no longer matches and the gate stops calls again.
-- A changed tool definition still asks, allowed or not.
+- Since 0.1.91, the first time a new line lets a call through, Claude Code asks you once
+  whether you added it. Say yes and that line is never asked about again; say no and it
+  stops working.
+- A changed tool definition still asks (once per session in Claude Code), allowed or not.
 - Each session shows one note when an allowed server's tools run.
 - Lines starting with `#` are comments. Delete a line to stop allowing that server.
 - If you can't see the gate's notice (the VS Code extension may not show it), print the
@@ -274,11 +292,11 @@ tab, select `agentavow` and turn auto-update on. Claude Code auto-updates only A
 own marketplaces by default; a marketplace like this one stays off until you turn it on.
 To update by hand, run `claude plugin update agentavow-trust@agentavow` in a terminal (or
 pick the plugin on the **Installed** tab in `/plugin` and choose **Update now**), then
-start a new session or run `/reload-plugins`. Steps from
+start a new session or run `/reload-plugins`. Restart open sessions after updating. Steps from
 [Claude Code's docs](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
 
 Since 0.1.64, an install that is behind says so once a day at session start, for
-example: "AgentAvow 0.1.45 is out of date (latest 0.1.90). Run claude plugin update
+example: "AgentAvow 0.1.45 is out of date (latest 0.1.91). Run claude plugin update
 agentavow-trust@agentavow in a terminal, or turn on auto-update in /plugin →
 Marketplaces → agentavow." It learns the latest version from the answer to the
 once-a-day active request (see below), so `AGENTAVOW_ANON_ID=off` turns it off too.
@@ -451,21 +469,23 @@ install-time hook sends the same header on its requests; the gate never sends it
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.90", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.91", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
 answers from its cache and sends nothing else. The day it was sent is kept in the
 hook's cache file so it never goes twice in a day; it waits at most 2 seconds, runs
 beside the check, prints nothing, and a failure is simply skipped. `AGENTAVOW_ANON_ID=off`
-turns it off too. Its answer is the same for everyone, `{"latest": "0.1.90"}`: the newest
+turns it off too. Its answer is the same for everyone, `{"latest": "0.1.91"}`: the newest
 plugin version, kept in the cache file so the hook can say when your copy is behind.
 
 **It does not send:**
 
-- servers on localhost, a private network, or a `.local` / `.internal` name;
-- any URL whose path looks like it contains a secret (a UUID or a long token). These
-  are reported as "not scanned";
+- servers on localhost, a private network, or a name used only inside one (`.local`,
+  `.internal`, `.corp`, `.home` and the like);
+- any URL whose host or path looks like it contains a secret (a UUID, a long token, a
+  `name=value`). These are reported as "not scanned". A short key in a path that reads
+  like an ordinary word can't be recognized, so keep keys out of server addresses;
 - any URL that still holds a `${...}` placeholder (the hook never reads the environment
   to fill it in);
 - servers that run a local script (`node server.js`, `python server.py`), which have
@@ -496,15 +516,16 @@ sent. The header is never written to the cache or printed, and never goes to
 AgentAvow. Before a skill from a checked server loads, at most once per recheck window,
 the gate sends AgentAvow one GET to its public scan API with that server's URL (the URL
 the session-start check already sends) and no install ID, to read AgentAvow's current
-signed scan of the server's skills. Since 0.1.90, when it asks about a server with no
-answer on file, it also asks AgentAvow to check that server, in the background: the same
-URL or package name the session-start check sends, with the same exclusions and no install
-ID. That it asked is kept for 7 days in `~/.cache/agentavow/asked`, and to know
+signed scan of the server's skills. For a server with no answer on file, it asks AgentAvow
+for the stored one before it asks you (since 0.1.91), and has it checked in the background,
+once per session, together with this session's other servers that have no answer: the same
+URLs and package names the session-start check sends, with the same exclusions and no
+install ID. That it asked is kept for 7 days in `~/.cache/agentavow/asked`, and to know
 whether you said yes it reads the end of Claude Code's log of the session on your machine
 (a helper agent's own log for its calls). Nothing from the log is kept or sent. The gate writes the digests it last saw to the same cache file; the signed
 digests are never overwritten by it. It never writes the allow list. The first time it
 stops a server it creates `~/.cache/agentavow/allow.key`, a random key readable only by
-you that the confirmation codes come from; the key never leaves your machine. Run by
+you that seals the gate's own files; the key never leaves your machine. Run by
 you with `--allow-line <name>`, it reads the cache file and that key (creating the key
 if needed), prints one line to your terminal, and sends nothing.
 

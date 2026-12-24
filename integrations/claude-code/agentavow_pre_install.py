@@ -75,7 +75,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.90"
+__version__ = "0.1.91"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -609,8 +609,8 @@ _SWITCHES: dict[str, set[str]] = {
     "pnpm": {"-p", "-f", "-w"},      # -w is --workspace-root
     "yarn": {"-p", "-f"},
     "bun": {"-p", "-f"},             # --production, --force
-    "uv-add": {"-e", "--editable"},  # uv add --editable is a switch
-    "poetry": {"-e", "--editable"},
+    "uv-add": {"-e", "--editable", "--workspace"},  # switches for uv add
+    "poetry": {"-e", "--editable", "--optional"},
     "pipx": {"-f", "-e", "--editable"},  # --force; pipx's --editable is a switch
 }
 _FLAGS_BY_INSTALLER = {k: frozenset((_VALUE_FLAGS | _EXTRA_VALUE_FLAGS[k])
@@ -674,8 +674,16 @@ def _installer(argv: list[str]) -> tuple[str, str, list[str]] | None:
     tool = "pip" if tool == "pip3" else tool
     if tool in _JS_VERBS or tool == "pip":
         k = 1  # past the options before the verb (npm -g i x, npm --prefix web i x)
+        verbs = _JS_VERBS.get(tool, {"install"})
         while k < len(argv) and argv[k].startswith("-"):
-            k += 2 if argv[k] in _FLAGS_BY_INSTALLER[tool] else 1
+            value = argv[k] in _FLAGS_BY_INSTALLER[tool]
+            if not value and argv[k].startswith("--") and "=" not in argv[k]:
+                pc = _precheck()
+                value = pc._takes_value(argv[k], ())
+                if value is None:  # an option we don't know: a verb after it is the verb
+                    value = argv[k + 1:k + 2] != [] and argv[k + 1] not in verbs and (
+                        argv[k + 2:k + 3] != [] and argv[k + 2] in verbs)
+            k += 2 if value else 1
         if argv[k:k + 1] and argv[k] in _JS_VERBS.get(tool, {"install"}):
             return "pypi" if tool == "pip" else "npm", tool, argv[1:k] + argv[k + 1:]
         return None
@@ -1285,20 +1293,19 @@ def _parse_installs(command: str, pc) -> list[dict]:
         registry, installer, args = hit
         other = _other_index(argv, args, installer)
         value_flags = _FLAGS_BY_INSTALLER[installer]
-        skip_next = False
+        switches = _SWITCHES.get(installer, set())
+        skip_next: bool | None = False
         for a in args:
-            if skip_next:
-                skip_next = False
+            value_next, skip_next = skip_next, False
+            if value_next or (value_next is None and pc._reads_as_value(a)):
                 continue
             if a == "--":
                 continue
-            if a in value_flags:
-                skip_next = True
-                continue
             if a.startswith("-"):
+                skip_next = a not in switches and pc._takes_value(a, value_flags)
                 continue
             parsed = _npm_spec(a) if registry == "npm" else _pypi_spec(a, pc)
-            if not parsed:
+            if not parsed or not pc._published(registry, *parsed):
                 continue
             version = pc._exact_version(registry, parsed[1])
             name_key = (registry, parsed[0].lower())
@@ -1714,7 +1721,7 @@ def _line(t: dict, r: dict | None, pc) -> str:
 
 
 ALLOW_FILE_NAME = "allowed-servers.txt"  # the per-call gate's allow list (same name there)
-ALLOW_KEY_NAME = "allow.key"             # the key its confirmation codes come from
+ALLOW_KEY_NAME = "allow.key"             # the key that seals AgentAvow's own files
 
 
 def _account_home() -> pathlib.Path | None:
