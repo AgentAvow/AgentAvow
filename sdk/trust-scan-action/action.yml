@@ -115,7 +115,12 @@ runs:
         else GRADE="F"
         fi
 
-        BADGE_URL="${SCAN_URL}/badge"
+        # With an owner called like a registry, the short address can also mean a package.
+        case "$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')" in
+          npm|pypi|crates|docker|huggingface|mcp|a2a|skill|package|wallet)
+            BADGE_URL="${AG_API_URL%/}/public/scan/repo/${OWNER}/${NAME}/badge" ;;
+          *) BADGE_URL="${SCAN_URL}/badge" ;;
+        esac
         REPORT_URL="https://agentavow.com/check/${OWNER}/${NAME}"
 
         # Export outputs.

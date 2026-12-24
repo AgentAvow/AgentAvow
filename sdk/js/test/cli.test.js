@@ -290,6 +290,8 @@ test('usage, help and badge', async () => {
   assert.equal(b.code, 0);
   assert.equal(b.calls.length, 0);
   assert.match(b.out, /^\[!\[AgentAvow Trust\]\(https:\/\/agentavow\.com\/api\/v1\/public\/scan\/you\/repo\/badge\)\]/);
+  const n = await run(['badge', 'npm/cli']); // the GitHub repo, not the npm package cli
+  assert.match(n.out, /\/public\/scan\/repo\/npm\/cli\/badge\)\]\(https:\/\/agentavow\.com\/check\/npm\/cli\)/);
   assert.equal((await run(['badge', 'npm:chalk'])).code, 2);
 });
 

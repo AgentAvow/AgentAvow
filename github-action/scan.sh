@@ -153,7 +153,12 @@ LOW=$(jq -r '
 ' /tmp/ag_scan.json)
 
 REPORT_URL="https://agentavow.com/check/${OWNER}/${REPO}"
-BADGE_URL="${API_BASE}/${OWNER}/${REPO}/badge"
+# With an owner called like a registry, the short address can also mean a package.
+case "$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')" in
+  npm|pypi|crates|docker|huggingface|mcp|a2a|skill|package|wallet)
+    BADGE_URL="${API_BASE}/repo/${OWNER}/${REPO}/badge" ;;
+  *) BADGE_URL="${API_BASE}/${OWNER}/${REPO}/badge" ;;
+esac
 
 # Behavioral sandbox tier (present when the repo maps to an npm/PyPI/docker package
 # the sandbox has exercised; absent otherwise). Kept SEPARATE from the signed score.

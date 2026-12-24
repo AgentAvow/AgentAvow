@@ -281,8 +281,13 @@ export function parseTarget(raw) {
   };
 }
 
+// GitHub owners whose short badge address can also mean a package or another page
+// (src/saved_names.py, repo_api_path).
+const UNCLEAR_OWNERS = /^(npm|pypi|crates|docker|huggingface|mcp|a2a|skill|package|wallet)\//i;
+
 export function badgeLine(target) {
-  return `[![AgentAvow Trust](${SITE}/api/v1/public/scan/${target}/badge)](${SITE}/check/${target})`;
+  const path = UNCLEAR_OWNERS.test(target) ? `repo/${target}` : target;
+  return `[![AgentAvow Trust](${SITE}/api/v1/public/scan/${path}/badge)](${SITE}/check/${target})`;
 }
 
 // ── output ───────────────────────────────────────────────────────────────────
