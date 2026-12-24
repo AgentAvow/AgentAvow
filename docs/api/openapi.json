@@ -13892,6 +13892,18 @@
             "title": "Declared Scope",
             "type": "object"
           },
+          "dependencies_checked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the tool's dependencies were looked up in the vulnerability database: yes (every exact production version in the lists we could read; a manifest without a lockfile is not counted), partly, no, or null when nothing says so (no dependency list found, or none declared). Unless it is yes, a category_scores.dependency_health of 100 does not mean that nothing is wrong with them. Unsigned.",
+            "title": "Dependencies Checked"
+          },
           "deprecation": {
             "anyOf": [
               {
