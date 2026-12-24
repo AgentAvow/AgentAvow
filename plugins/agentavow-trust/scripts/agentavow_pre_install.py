@@ -65,6 +65,7 @@ Claude Code's, in the same shape as Grok's.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import pathlib
@@ -74,7 +75,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.88"
+__version__ = "0.1.90"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -489,7 +490,7 @@ def _split_segments(command: str) -> list[str]:
 
 
 def _strip_redirections(command: str) -> str:
-    """The command with every shell redirection removed, operator and target both
+    """The command without its comments and shell redirections, operator and target both
     (``2>&1``, ``>/dev/null``, ``>file``, ``>>log``, ``&>out``, ``<in``, ``2>err``), so
     ``pip install requests 2>&1`` is not read as a package named '2'. Quoted text is
     left alone (``"requests>=2"`` is a version spec, not a redirection)."""
@@ -514,6 +515,10 @@ def _strip_redirections(command: str) -> str:
             quote = c
             out.append(c)
             i += 1
+            continue
+        if c == "#" and (i == 0 or command[i - 1] in " \t\n;|&("):  # a comment
+            end = command.find("\n", i)
+            i = n if end < 0 else end
             continue
         if c in "<>" or (c == "&" and command[i + 1:i + 2] == ">"):
             j = len(out)
@@ -664,12 +669,16 @@ def _installer(argv: list[str]) -> tuple[str, str, list[str]] | None:
     if len(argv) < 2:
         return None
     tool = argv[0].rsplit("/", 1)[-1]
-    if tool in _JS_VERBS and argv[1] in _JS_VERBS[tool]:
-        return "npm", tool, argv[2:]
-    if tool in ("pip", "pip3") and argv[1] == "install":
-        return "pypi", "pip", argv[2:]
-    if tool.startswith("python") and argv[1:4] == ["-m", "pip", "install"]:
-        return "pypi", "pip", argv[4:]
+    if tool.startswith("python") and argv[1:3] == ["-m", "pip"]:
+        tool, argv = "pip", argv[2:]
+    tool = "pip" if tool == "pip3" else tool
+    if tool in _JS_VERBS or tool == "pip":
+        k = 1  # past the options before the verb (npm -g i x, npm --prefix web i x)
+        while k < len(argv) and argv[k].startswith("-"):
+            k += 2 if argv[k] in _FLAGS_BY_INSTALLER[tool] else 1
+        if argv[k:k + 1] and argv[k] in _JS_VERBS.get(tool, {"install"}):
+            return "pypi" if tool == "pip" else "npm", tool, argv[1:k] + argv[k + 1:]
+        return None
     if tool == "uv" and argv[1:3] == ["pip", "install"]:
         return "pypi", "uv-pip", argv[3:]
     if tool in ("uv", "poetry") and argv[1] == "add":
@@ -746,7 +755,466 @@ def _other_index(argv: list[str], args: list[str], installer: str) -> bool:
     return False
 
 
+# ── what a shell command runs, and what in it is only text (0.1.89) ──────────────
+#
+# A README or a commit message written with a here-document names installs and runs none.
+# A here-document counts as text only when a program that treats its input as text reads
+# it, nothing outside that list gets it through a pipe, a $(...) or a <(...), and the file
+# it writes isn't run in the same command. Anything else is read as commands, as before.
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
+# Programs that run what they are given.
+_RUNNERS = _SHELLS | {"source", ".", "eval", "busybox", "ssh", "su", "sudo", "doas", "docker",
+                      "docker-compose", "podman", "kubectl", "xargs", "timeout", "watch",
+                      "$SHELL", "${SHELL}"}
+# Programs that get a text as an argument and don't print it again.
+_SENDERS = frozenset({"git", "gh", "glab", "curl", "wget", "jq", "psql", "mysql", "sqlite3"})
+_READERS = _SENDERS | {
+    "cat", "tee", "yq", "grep", "egrep", "fgrep", "rg", "sed", "gsed", "awk", "gawk", "read",
+    "mapfile", "readarray", "node", "deno", "ruby", "perl", "php", "wc", "head", "tail", "sort",
+    "uniq", "tr", "cut", "column", "paste", "nl", "fold", "fmt", "less", "more", "bat", "diff",
+    "patch", "pbcopy", "xclip", "base64", "md5", "md5sum", "shasum", "sha256sum", "echo",
+    "printf", "true", ":", "pandoc", "glow", "prettier"}
+# Programs a written file is often given to that don't run it.
+_FILERS = frozenset({
+    "cp", "mv", "ln", "rm", "ls", "stat", "file", "touch", "mkdir", "cd", "test", "[", "[[",
+    "open", "code", "vi", "vim", "nvim", "nano", "npx", "bunx", "npm", "pnpm", "yarn", "eslint",
+ "markdownlint", "ruff", "black", "pytest", "zip", "tar", "gzip", "scp", "rsync",
+    "aws", "chmod", "chown", "export", "sleep", "du", "tree", "shellcheck", "shfmt"})
+_SETS = frozenset({"export", "local", "declare", "readonly", "typeset"})
+_OPENS = {"{": "}", "if": "fi", "while": "done", "until": "done", "for": "done",
+          "select": "done", "case": "esac"}
+_LEADS = frozenset({"then", "do", "else", "elif", "!"})
+_PACKAGE_RUNNERS = frozenset({"npx", "bunx", "npm", "pnpm", "yarn"})
+_MAKEFILES = {"make": ("makefile", "gnumakefile"), "gmake": ("makefile", "gnumakefile"),
+              "just": ("justfile", ".justfile")}
+_ADDS = re.compile(r"\bmcp\s+add")
+_TOKEN = re.compile(
+    r"\\(?:\r?\n|.)|\$'(?:[^'\\]|\\.)*'?|'[^']*'?|\$?\(\(|\$\(|[<>]\(|\(\)|<<<|<<-?|&>>?|"
+    r"[<>]{1,2}[&|]?|\|\||&&|\|&|;;|[\"`()|&;#\n]|[ \t\r]+|[^\\$'\"`()|&;#\n <>\t\r]+|.",
+    re.DOTALL)
+_IN_QUOTES = re.compile(r"(?:[^\\\"`$]|\\[^\\\"`$\n])+|\\.|\"|`|\$\(\(|\$\(|.", re.DOTALL)
+_MARKER = re.compile(r"[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|<>()'\"\\`])+)")
+MAX_DOCUMENTS = 200
+MAX_TOKENS = 400_000
+RUN_TEXT_LIMIT = 2.0  # seconds for one command, all that is read inside it included
+
+
+class _Command:
+    """One simple command, or a group ( ... ), { ...; } or if / for / while with what
+    follows it. ``how`` it feeds ``parent``: "sub" $(...), "in" <(...), "out" >(...),
+    "group", "list" for an array, or ""."""
+
+    def __init__(self, parent=None, how: str = "", quoted: bool = False):
+        self.parent, self.how, self.quoted = parent, how, quoted
+        self.words: list[str] = []
+        self.writes: list[str] = []
+        self.reads: list[str] = []
+        self.quotes: list[tuple[int, int]] = []
+        self.pipe: _Command | None = None
+        self.group = self.outs = self.fed = False
+        self.name = ""  # of the function this group defines
+
+    def program(self) -> str:
+        argv = _unwrap(self.words)[1]
+        name = argv[0].rsplit("/", 1)[-1] if argv else ""
+        if name in ("npx", "bunx"):  # npx prettier@3 is prettier
+            what = next((a for a in argv[1:] if a[:1] != "-"), "").split("@")[0]
+            return what if what in _READERS else name
+        return name
+
+    def given(self) -> list[str]:
+        """The words that can name a file this runs or reads. For a shell: its script (the
+        first argument that is not an option), a start-up file, and with -c everything."""
+        argv = _unwrap(self.words)[1]
+        if not argv or argv[0].rsplit("/", 1)[-1] not in _SHELLS | {"source", "."}:
+            return self.words + self.reads
+        out, args = [], iter(argv[1:])
+        for a in args:
+            if re.fullmatch(r"-\w*c\w*", a):
+                return argv[1:] + self.reads
+            if a in ("--rcfile", "--init-file"):
+                out.append(next(args, ""))
+            elif re.fullmatch(r"[-+]\w*[oO]", a):  # -o pipefail
+                next(args, None)
+            elif a[:1] not in ("-", "+"):
+                out.append(a)
+                break
+        return out + self.reads
+
+    def kind(self) -> str:
+        """"text" (reads its input as text), "run", "set" (X=... only) or "other"."""
+        name = self.program()
+        if self.group or not self.words:
+            return "other"
+        if name in _SETS or not name and all(_ENV_ASSIGN.match(w) for w in self.words):
+            return "set"
+        if name == "gh":  # gh codespace ssh, gh -R a/b cs ssh
+            sub = [w for w in _unwrap(self.words)[1][1:] if w[:1] != "-"][:3]
+            if any(a in ("codespace", "cs") and b == "ssh" for a, b in zip(sub, sub[1:])):
+                return "run"
+        if name in _READERS or name.startswith("python"):
+            return "text"
+        return "run" if name in _RUNNERS or not name else "other"
+
+
+class _ShellText:
+    """A shell command read once from left to right: its simple commands, its
+    here-documents, and the places that are comments or quoted. Raises on a command too
+    long to read this way, and TimeoutError when it is not done at ``end``."""
+
+    def __init__(self, text: str, end: float):
+        self.text, self.end = text, end
+        self.closed = True  # no )) was looked for in vain yet
+        self.commands: list[_Command] = []
+        self.documents: list[tuple[_Command, int, int]] = []  # whose, and its text
+        self.cuts: list[tuple[int, int]] = []  # comments, <<EOF and here-document texts
+        self.subs: list[tuple[int, int]] = []  # $(...) inside double quotes
+        self.looked = 0
+        self.names: dict[str, list[str]] | None = None
+        self._read()
+
+    def _tick(self) -> None:
+        if time.monotonic() > self.end:
+            raise TimeoutError
+
+    def _arithmetic(self, pos: int) -> int:
+        """Where the $(( )) opened before ``pos`` ends, or -1."""
+        end = self.text.find("))", pos) if self.closed else -1
+        self.closed = end >= 0
+        return end + 2 if end >= 0 else -1
+
+    def _new(self, parent=None, how: str = "", quoted: bool = False) -> _Command:
+        self.commands.append(_Command(parent, how, quoted))
+        return self.commands[-1]
+
+    def _read(self) -> None:
+        text, n, pos, tokens = self.text, len(self.text), 0, 0
+        self.frames: list[tuple] = []  # (what opened it, command, word, into, start)
+        self.cmd, self.word, self.into = self._new(), None, ""
+        pending: list[tuple[_Command, str, bool]] = []
+        while pos < n:
+            tokens += 1
+            self._tick()
+            if tokens > MAX_TOKENS:
+                raise ValueError("too long")
+            top = self.frames[-1][0] if self.frames else ""
+            m = (_IN_QUOTES if top == '"' else _TOKEN).match(text, pos)
+            t, start, pos = m.group(), pos, m.end()
+            if top == '"':
+                if t == '"':
+                    self.cmd.quotes.append((self.frames.pop()[4], pos))
+                elif t == "$(" or t == "`":
+                    self._open(t, "sub", start, True)
+                elif t == "$((":
+                    pos = max(pos, self._arithmetic(pos))
+                else:
+                    self.word += t[1:] if t[0] == "\\" and t[1:] in ('"', "\\", "$", "`") else (
+                        "" if t == "\\\n" else t)
+            elif t[0] == "\\" and t[-1] == "\n":  # the command goes on on the next line
+                self.cuts.append((start, pos))
+            elif t[0] == "\\":
+                self.word = (self.word or "") + t[1:]
+            elif t[0] == "'" or t[:2] == "$'":
+                body = t[t.index("'") + 1:]
+                self.word = (self.word or "") + (body[:-1] if body[-1:] == "'" else body)
+                self.cmd.quotes.append((start, pos))
+            elif t == '"':
+                self.word = self.word or ""
+                self.frames.append((t, self.cmd, None, "", start))
+            elif t in ("$((", "((") and (t[0] == "$" or self._empty()):
+                end = self._arithmetic(pos)
+                if end >= 0:
+                    self.word, pos = (self.word or "") + "0", end
+            elif t == "`" and top == "`":
+                self._close(start)
+            elif t in ("$(", "`", "<(", ">("):
+                self.cmd.outs = self.cmd.outs or t == ">("
+                self._open(t, {"<(": "in", ">(": "out"}.get(t, "sub"), start, self.cmd.quoted)
+            elif t == "()":  # f() { ...; }
+                self.cmd.name = self.word or "".join(self.cmd.words[-1:])
+                self.cmd.words, self.word = [], None
+            elif t[0] == "(":
+                how = "group" if self._empty() else "list"
+                self.cmd.group = self.cmd.group or how == "group"
+                for _ in t:
+                    self._open("(", how, start, self.cmd.quoted)
+            elif t == ")":
+                self._word()
+                if top == "case":
+                    self._end(";")  # a pattern
+                else:
+                    while self.frames and self.frames[-1][0] in _OPENS:
+                        self.cmd = self.frames.pop()[1]
+                    if self.frames and self.frames[-1][0] != "`":
+                        self._close(start)
+            elif t in ("<<", "<<-"):
+                if (self.word or "").isdigit():
+                    self.word = None
+                self._word()
+                mark = _MARKER.match(text, pos)
+                if mark:
+                    pos = mark.end()
+                    self.cuts.append((start, pos))
+                    name = re.sub(r"'([^']*)'|\"([^\"]*)\"|\\(.)", r"\1\2\3", mark.group(1))
+                    pending.append((self.cmd, name, t == "<<-"))
+                    self.cmd.fed = True
+            elif t[0] in "<>" or t[:2] == "&>":
+                if (self.word or "").isdigit():
+                    self.word = None
+                self._word()
+                self.into = ">" if ">" in t else "<"
+            elif t == "#" and self.word is None:
+                end = text.find("\n", pos)
+                pos = end if end >= 0 else n
+                self.cuts.append((start, pos))
+            elif t == "\n":
+                self._end(t)
+                if pending:
+                    begin = pos
+                    for cmd, name, tabs in pending:
+                        line = re.compile(("^\t*" if tabs else "^") + re.escape(name)
+                                          + r"\r?(?:\n|\Z)", re.MULTILINE).search(text, pos)
+                        self.documents.append((cmd, pos, line.start() if line else n))
+                        pos = line.end() if line else n
+                    if len(self.documents) > MAX_DOCUMENTS:
+                        raise ValueError("too many")
+                    self.cuts.append((begin, pos))
+                    pending = []
+            elif t in ("&&", "||", ";", ";;", "&", "|", "|&"):
+                self._end(t)
+            elif t.isspace():
+                self._word()
+            else:
+                self.word = (self.word or "") + t
+        self._end(";")
+
+    def _empty(self) -> bool:
+        return self.word is None and not self.cmd.words and not self.cmd.group
+
+    def _open(self, what: str, how: str, start: int, quoted: bool) -> None:
+        self.frames.append((what, self.cmd, self.word, self.into, start))
+        self.cmd, self.word, self.into = self._new(self.cmd, how, quoted), None, ""
+
+    def _close(self, end: int) -> None:
+        self._end(";")
+        what, self.cmd, word, self.into, start = self.frames.pop()
+        inner = self.frames and self.frames[-1][0] == '"'
+        if inner and not self.cmd.quoted:  # the outermost: what is in it is read with it
+            self.subs.append((start + len(what), end))
+        self.word = None if what == "(" and self.cmd.group else (word or "") + "$()"
+
+    def _word(self) -> None:
+        w, self.word, cmd = self.word, None, self.cmd
+        if w is None:
+            return
+        if self.into:
+            (cmd.writes if self.into == ">" else cmd.reads).append(w)
+            self.into = ""
+        elif not cmd.words and not cmd.group and w in _OPENS:
+            cmd.group = True
+            self._open(w, "group", 0, cmd.quoted)
+        elif not cmd.words and self.frames and w == _OPENS.get(self.frames[-1][0]):
+            self.cmd = self.frames.pop()[1]
+        elif cmd.words or w not in _LEADS:
+            cmd.words.append(w)
+
+    def _end(self, sep: str) -> None:
+        self._word()
+        cmd = self.cmd
+        if sep in ("|", "|&"):
+            self.cmd = cmd.pipe = self._new(cmd.parent, cmd.how, cmd.quoted)
+        elif cmd.words or cmd.group or cmd.writes or cmd.reads or cmd.fed:
+            self.cmd = self._new(cmd.parent, cmd.how, cmd.quoted)
+
+    # ── where a here-document goes ──
+
+    def is_text(self, cmd: _Command) -> bool:
+        """Whether a here-document that belongs to ``cmd`` is only text."""
+        self.seen: set[str] = set()
+        kind = cmd.kind()
+        if kind == "text":
+            kind = self._goes(cmd)
+        # Inside double quotes the text was never read as commands: only a program that
+        # is known to run it makes it so.
+        return kind == "text" or kind == "other" and cmd.quoted
+
+    def _goes(self, cmd: _Command) -> str:
+        """Where what ``cmd`` prints or writes ends up: "text", "run" or "other"."""
+        while True:
+            if cmd.outs:
+                return "other"
+            if any(self._used(name, cmd) for name in self._written(cmd)):
+                return "run"
+            if cmd.pipe is not None:
+                cmd = cmd.pipe
+                if cmd.kind() != "text":
+                    return "run" if cmd.kind() == "run" else "other"
+                continue
+            up, how = cmd.parent, cmd.how
+            if up is None:
+                return "text"
+            if how == "group":
+                if up.name and self._used(up.name, cmd, function=True):
+                    return "run"
+                cmd = up
+                continue
+            kind = up.kind()
+            if kind == "set":
+                names = [w.split("=", 1)[0] for w in up.words if "$()" in w and "=" in w]
+                return "run" if any(self._used("$" + v, up) for v in names) else "text"
+            if kind != "text":
+                return "run" if kind == "run" else "other"
+            if how == "sub" and up.program() in _SENDERS:
+                return "text"
+            cmd = up
+
+    def _written(self, cmd: _Command) -> list[str]:
+        """The files, and for ``read`` the variables, that ``cmd`` writes."""
+        argv, name = _unwrap(cmd.words)[1][1:], cmd.program()
+        out = [w for w in cmd.writes if not w.startswith("/dev/") and not w.isdigit()]
+        if name == "tee":
+            out += [a for a in argv if a[:1] != "-"]
+        elif name in ("read", "mapfile", "readarray"):
+            out += ["$" + a for a in argv if a.isidentifier()]
+        elif name in ("cp", "mv", "ln"):
+            out += argv[-1:]
+        return out
+
+    def _used(self, name: str, origin: _Command, function: bool = False) -> bool:
+        """Whether a command runs the file, variable or function ``name``: a program that
+        is not known to only read or move it is given it, or it is the program."""
+        name = re.sub(r"\$\{(\w+)\}", r"$\1", name).rstrip("/").rsplit("/", 1)[-1]
+        if not name or name in self.seen:
+            return False
+        self.seen.add(name)
+        self.looked += len(self.commands)
+        if self.looked > MAX_TOKENS:
+            raise ValueError("too long")
+        # The same file under a plain NAME=value, and by its own name.
+        if not function and any(self._used(other, origin) for other in self._aliases(name)):
+            return True
+        whole = re.compile(r"(?<![\w.$-])" + re.escape(name) + r"(?![\w.-])")
+        for c in self.commands:
+            self._tick()
+            if c is origin or not c.words:
+                continue
+            program = c.program()
+            if function:
+                if program == name and self._goes(c) != "text":
+                    return True
+                continue
+            if name.lower() in _MAKEFILES.get(program, ()):
+                return True
+            words = c.given()
+            given = " ".join(words)
+            if program in _SHELLS or program in ("source", "."):
+                first = next((w for w in words if w[:1] not in ("-", "+")), "")
+                if name[0] != "$" and ("*" in first or first[:1] == "$"):
+                    return True  # sh "$f", bash *.sh
+            if name not in given and "${" not in given:
+                continue
+            if not whole.search(re.sub(r"\$\{(\w+)\}", r"$\1", given)):
+                continue
+            if program in _SHELLS and _unwrap(c.words)[1][1:2] == ["-n"]:
+                continue  # only checks it
+            filer = program in _FILERS and not (  # npm exec -- bash s.sh
+                program in _PACKAGE_RUNNERS and _SHELLS & set(c.words))
+            if c.kind() not in ("text", "set") and not filer or self._goes(c) != "text":
+                return True
+        return False
+
+    def _aliases(self, name: str) -> list[str]:
+        """The names a plain NAME=value makes for ``name`` (a file, or "$NAME")."""
+        if self.names is None:
+            self.names = {}
+            for c in self.commands:
+                for w in c.words if c.kind() == "set" else ():
+                    var, _, value = w.partition("=")
+                    value = value.rstrip("/").rsplit("/", 1)[-1]
+                    if value and "$" not in value:
+                        self.names.setdefault("$" + var, []).append(value)
+                        self.names.setdefault(value, []).append("$" + var)
+        return self.names.get(name, [])
+
+    # ── the result ──
+
+    def pieces(self) -> list[str]:
+        """The command without its comments, its here-documents and quoted text about
+        adding a server; then, each by itself, the here-documents that are commands and
+        what ``bash -c '...'`` or ``eval '...'`` runs."""
+        text, cuts, more = self.text, [(a, b, "") for a, b in self.cuts], []
+        for cmd, start, end in self.documents:
+            body = text[start:end]
+            if _names_any(body, _WATCHED) and not self.is_text(cmd):
+                more.append(body)
+        for c in self.commands:
+            self._tick()
+            kind, argv = c.kind(), _unwrap(c.words)[1]
+            shell = next((i for i, w in enumerate(argv) if w.rsplit("/", 1)[-1] in _SHELLS), -1)
+            code = ""
+            if argv[:1] == ["eval"]:
+                code = " ".join(argv[1:])
+            elif shell == 0 or shell > 0 and argv[0] == "timeout":
+                k = next((i for i in range(shell + 1, len(argv)) if argv[i][:1] != "-"), 0)
+                code = argv[k] if k and re.fullmatch(r"-\w*c", argv[k - 1]) else ""
+            more.append(code)
+            for a, b in c.quotes:
+                if kind in ("text", "set", "run") and _ADDS.search(text, a, b):
+                    cuts.append((a, b, "''"))
+                    if kind == "run" and not code:
+                        more.append(text[a + 1:b - 1])
+        more += [text[a:b] for a, b in self.subs if _ADDS.search(text, a, b)]
+        out, pos = [], 0
+        for a, b, put in sorted(cuts, key=lambda cut: (cut[0], -cut[1])):
+            if a >= pos:
+                out += [text[pos:a], put]
+                pos = b
+        return ["".join([*out, text[pos:]]), *more]
+
+
+_RUN_TEXT: dict[str, str] = {}  # the last command and what _run_text made of it
+
+
+def _run_text(command: str) -> str:
+    """``command`` as what it runs: what is only text in it is left out (_ShellText), and
+    here-documents and ``-c`` strings that are commands are put after it. Worked out once
+    per command. One that can't be read this way, or not in RUN_TEXT_LIMIT, is given back
+    as it is."""
+    if command not in _RUN_TEXT:
+        try:
+            out = _runs(command, 0, time.monotonic() + RUN_TEXT_LIMIT)
+        except TimeoutError:
+            out = command
+        _RUN_TEXT.clear()
+        _RUN_TEXT.update({command: out, out: out})
+    return _RUN_TEXT[command]
+
+
+def _runs(command: str, depth: int, end: float) -> str:
+    if depth > 3 or not _names_any(command, _WATCHED):
+        return command
+    try:
+        first, *more = _ShellText(command, end).pieces()
+    except TimeoutError:
+        raise
+    except Exception:
+        return command
+    return "\n".join([first, *(_runs(r, depth + 1, end) for r in dict.fromkeys(more)
+                               if _names_any(r, _WATCHED))])
+
+
+def _segments(command: str) -> list[str]:
+    """The simple commands of ``command``, without redirections and the ) that ends a
+    ( ... ) around them."""
+    out = []
+    for seg in _split_segments(_strip_redirections(command)):
+        seg = seg.strip()
+        out.append(seg if "(" in seg[seg.rfind(" ") + 1:] else seg.rstrip(")"))
+    return out
+
+
 _INSTALL_TOOLS = ("npm", "yarn", "bun", "pip", "python", "uv", "poetry")
+_WATCHED = (*_INSTALL_TOOLS, "mcp", "vite")
 
 
 def _names_any(text: str, names: tuple[str, ...]) -> bool:
@@ -756,9 +1224,50 @@ def _names_any(text: str, names: tuple[str, ...]) -> bool:
     return any(n in plain for n in names)
 
 
+MAX_SEGMENT = 100_000  # characters of one simple command that are split into words
+MAX_SPLIT = 300_000  # ... and of all of them together
+# What can stand before a program: ( { then do ..., and settings (X=...).
+_BEFORE = re.compile(r"(?:[\s(]+|(?:if|elif|then|else|while|until|do|!|\{)(?=\s))*")
+_SETTINGS = re.compile(r"(?:[A-Za-z_]\w*=(?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|[^\s'\"])*\s+)*",
+                       re.DOTALL)
+
+
+def _starts_install(seg: str) -> bool:
+    """Whether a command too long to split is an install, by its first 40 words: settings
+    and wrappers (sudo -u bob, env A=1) with their options, the tool, its options, the
+    verb."""
+    words = re.finditer(r"\S+", seg[_SETTINGS.match(seg).end():])
+    head = " ".join(m.group()[:200] for m in itertools.islice(words, 40))
+    try:
+        argv = shlex.split(head)
+    except ValueError:  # cut inside a quoted text
+        argv = re.sub(r"[\"'\\]", "", head).split()
+    return _installer(argv) is not None
+
+
+def _simple_commands(command: str):
+    """The words of each simple command that names an install tool: also those in (...) and
+    after then / do / else. None stands for an install too long to split."""
+    total = 0
+    for seg in _segments(_run_text(command)):
+        if not _names_any(seg, _INSTALL_TOOLS):
+            continue
+        seg = seg[_BEFORE.match(seg).end():]
+        if len(seg) > MAX_SEGMENT or total + len(seg) > MAX_SPLIT:
+            if _starts_install(seg):
+                yield None
+            continue
+        total += len(seg)
+        try:
+            yield shlex.split(seg)
+        except ValueError:
+            continue
+
+
 def _parse_installs(command: str, pc) -> list[dict]:
     """Every package a shell command installs, in order: {registry, pkg, spec, version
-    (the exact pin or None), other_index}. One entry per (registry, name, exact pin), so
+    (the exact pin or None), other_index}; {too_long} for an install too long to read.
+    One entry per (registry, name, exact pin), so
     ``npm i foo@1.0.0 foo@1.0.15`` checks both releases. Packages past the first PKG_CAP
     names carry ``over_cap`` (not checked, and said so). A bare ``npm install``
     (lockfile), a requirements file, local paths, git URLs and tarballs are not registry
@@ -767,13 +1276,9 @@ def _parse_installs(command: str, pc) -> list[dict]:
     seen: set[tuple[str, str, str | None]] = set()
     names: list[tuple[str, str]] = []
     over: set[tuple[str, str]] = set()
-    for seg in _split_segments(_strip_redirections(command or "")):
-        if not _names_any(seg, _INSTALL_TOOLS):
-            continue
-        try:
-            argv = shlex.split(seg)
-        except ValueError:
-            continue
+    for argv in _simple_commands(command or ""):
+        if argv is None:
+            return [{"too_long": True, "over_cap": True}]
         hit = _installer(argv)
         if not hit:
             continue
@@ -910,6 +1415,9 @@ def _check_packages(command: str, pc, cache: dict, now: float
         pkgs = _parse_installs(command, pc)
     except Exception:
         return [], False, 0
+    if any(p.get("too_long") for p in pkgs):
+        return [f"❔ {TOO_LONG}: this command installs packages and is over "
+                f"{MAX_SEGMENT // 1000} KB, so AgentAvow did not check them."], True, 0
     lines: list[str] = []
     needs = False
     checked = 0
@@ -1049,6 +1557,7 @@ def _check_packages(command: str, pc, cache: dict, now: float
 UNCHECKED_PIN = "not every version this command names could be checked"
 TOO_MANY = "too many packages in one command to check them all"
 TOO_MANY_SERVERS = "too many servers in one step to check them all"
+TOO_LONG = "an install command too long to check"
 NOT_YET = "not checked yet"
 NOT_YET_SAID = "not every package in this command has an answer yet"
 _RETRY: list[str] = []  # how to go ahead once a not-yet-checked package has its answer
@@ -1087,21 +1596,21 @@ def _targets_for(payload: dict, pc) -> list[dict]:
     gemini_ask = False  # ... in a way that is asked whatever the readings say
     if pc._in_codex():
         if tool == "Bash":
-            hit = _server_from_codex_mcp_add(_command_text(inp))
-            if hit:
-                found.append(hit)
+            found.extend(filter(None, map(_server_from_codex_mcp_add,
+                                          _segments(_run_text(_command_text(inp))))))
         elif tool == "apply_patch":
             found.extend(_servers_from_codex_patch(_command_text(inp), pc))
     elif tool == "Bash":
-        command = str(inp.get("command") or "")
-        hit = _server_from_mcp_add(command, _GROK_MCP_ADD) if pc._in_grok() else None
+        command = _run_text(str(inp.get("command") or ""))
         if pc._in_gemini():
             gemini_add, readings, gemini_sure, gemini_ask = (
                 _gemini_mcp_add_candidates(command))
             found.extend(readings)
-        hit = hit or _server_from_mcp_add(command)
-        if hit:
-            found.append(hit)
+        for seg in _segments(command) if _ADDS.search(command) else ():
+            hit = _server_from_mcp_add(seg, _GROK_MCP_ADD) if pc._in_grok() else None
+            hit = hit or _server_from_mcp_add(seg)
+            if hit:
+                found.append(hit)
     elif tool in ("Write", "Edit", "MultiEdit"):
         path = str(inp.get("file_path") or "")
         grok_toml = pc._in_grok() and path.replace("\\", "/").endswith(".grok/config.toml")
@@ -1387,7 +1896,7 @@ VITE_FETCH_TIMEOUT = 4.0  # seconds for the one stored-answer read; no adoption 
 
 def _words(seg: str) -> list[str]:
     try:
-        return shlex.split(seg)
+        return shlex.split(seg) if len(seg) <= MAX_SEGMENT else seg.split()
     except ValueError:
         return seg.split()
 
@@ -1501,7 +2010,7 @@ def _exposed_vite(command: str, cwd: object) -> pathlib.Path | None:
     if not isinstance(cwd, str) or not cwd:
         return None
     here = pathlib.Path(os.path.expanduser(cwd))
-    for seg in re.split(r"&&|\|\||;|\||\n", command or ""):
+    for seg in _segments(command or ""):
         if not _names_any(seg, ("cd", "vite", "npm", "yarn", "bun")):
             continue
         words = _words(seg)
@@ -1649,9 +2158,10 @@ def _install_answer(payload: dict, host: str) -> dict | None:
     if payload.get("tool_name") == "Bash" and isinstance(payload.get("tool_input"), dict):
         command = (_command_text(payload["tool_input"]) if codex
                    else str(payload["tool_input"].get("command") or ""))
+    command = _run_text(command)
     vite_lines = _vite_host_lines(command, payload.get("cwd"), pc) if command else []
     if not targets and not unread_add and not vite_lines and not (
-            command and _install_checks_enabled() and _package_installs(command, pc)):
+            command and _install_checks_enabled() and _parse_installs(command, pc)):
         return None
 
     cache = pc._load_cache()
@@ -1724,7 +2234,7 @@ def _install_answer(payload: dict, host: str) -> dict | None:
     }
     # Do not connect, unless the only reason to stop is something left unchecked: more
     # servers or packages than one step checks, or one of several pinned releases.
-    too_many = [p for p in (TOO_MANY, TOO_MANY_SERVERS, UNREAD_ADD)
+    too_many = [p for p in (TOO_MANY, TOO_MANY_SERVERS, TOO_LONG, UNREAD_ADD)
                 if any(p in ln for ln in lines)]
     if not too_many and any(ln.startswith(f"❔ {NOT_YET}:") for ln in lines):
         too_many = [NOT_YET_SAID]

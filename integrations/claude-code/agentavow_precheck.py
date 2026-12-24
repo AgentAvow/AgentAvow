@@ -99,7 +99,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.88"
+__version__ = "0.1.90"
 
 
 def _account_home() -> pathlib.Path | None:
@@ -3273,10 +3273,19 @@ def watch_line_once(r: object, source: str, now: float | None = None,
         return None
 
 
+_UNREAD: list = []  # the answers file is there but could not be read just now
+
+
 def _load_cache() -> dict:
+    _UNREAD.clear()
     try:
         data = json.loads(CACHE.read_text())
         return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        _UNREAD.append(True)
+        return {}
     except Exception:
         return {}
 
@@ -3284,6 +3293,8 @@ def _load_cache() -> dict:
 def _save_cache(cache: dict) -> bool:
     """Write the whole file at once (temp file + rename) so a gate call running at
     the same moment never reads a half-written file."""
+    if _UNREAD:
+        return False  # never write an empty file over answers that are still there
     try:
         _sync_denied_memory(cache, time.time())
     except Exception:
@@ -4119,6 +4130,17 @@ def _denied_memory(now: float) -> dict:
     return _denied_state(now)["deny"]
 
 
+def _forget_asked(server_id: str) -> None:
+    """A Do not connect for this address: no earlier yes to it counts any more. Removes
+    what the per-call gate kept about it (its _asked_file names the files)."""
+    start = hashlib.sha256(json.dumps(server_id).encode()).hexdigest()[:24]
+    try:
+        for path in CACHE.with_name("asked").glob(start + "-*"):
+            path.unlink()
+    except OSError:
+        pass
+
+
 def _sync_denied_memory(cache: dict, now: float) -> None:
     """Bring the denied-server memory up to date with the answers about to be saved: a
     verified Do not connect is remembered (with its MAC); a verified answer signed after
@@ -4148,6 +4170,7 @@ def _sync_denied_memory(cache: dict, now: float) -> None:
         old = state["deny"].get(rid)
         verified_old = isinstance(old, dict) and not old.get("unverified")
         if view["decision"] == "do_not_connect":
+            _forget_asked(rid)
             if (verified_old and old.get("signed_at") == view["signed_at"]
                     and now - old.get("seen_at", 0) < 24 * 3600):
                 continue

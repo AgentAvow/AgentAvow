@@ -85,7 +85,8 @@ On Do not connect, Claude Code asks before you install it, and stops calls to a 
 that's already connected, unless you allow that server. This gate is the second half.
 
 It runs before each MCP tool call and acts on the result the session-start hook
-stored. It never calls AgentAvow.
+stored. It calls AgentAvow only to check a server that has no answer yet, in the
+background, and to see whether a server's skills changed.
 
 - **Deny** when the server's answer is Do not connect (a critical finding, a planted
   credential leaving the sandbox, a known-malicious package) or its trust score is in
@@ -95,9 +96,10 @@ stored. It never calls AgentAvow.
   from the one that was checked, or a tool the check never saw. The gate re-fetches
   `tools/list` from the server itself (at most once per server per 15 minutes) and
   works out the per-tool digest again, to compare with the one in the signed
-  attestation. It also asks when no verified answer is on file for a server the
-  pre-check covers, or the answer is older than 30 days (answers older than 30 days
-  are checked again; offline, the gate asks).
+  attestation. It also asks when no verified answer is on file for a server the pre-check
+  covers, or the answer is older than 30 days; the server is checked in the background
+  meanwhile. In Claude Code, one yes holds for that server until the session ends; in Grok
+  Build and Gemini CLI each call asks.
 - **Allow**, silently, in every other case: a server the pre-check could not check at
   this session start (a one-line note; an old or out-of-shape placeholder, one
   without a valid local MAC, or one beside a missing or edited `gate-denied.json` asks

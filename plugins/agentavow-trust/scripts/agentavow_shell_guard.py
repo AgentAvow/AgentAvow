@@ -1,5 +1,6 @@
 """When a step is put to the person because of AgentAvow's own files (used by
-agentavow_pre_install.py, after its package and server checks).
+agentavow_pre_install.py and, for MCP calls, by agentavow_pretool_gate.py, each after its
+package and server checks).
 
 A shell command asks only when a whole word of it is the path of the confirmation key, or
 when it changes a file in ~/.cache/agentavow or ~/.config/agentavow in one of the common
@@ -13,6 +14,7 @@ import bisect
 import itertools
 import os
 import re
+import shlex
 import time
 
 LIMIT = 0.4  # seconds
@@ -24,6 +26,8 @@ CHANGES = {"rm", "rmdir", "unlink", "shred", "mv", "ln", "tee", "touch", "trunca
 COPIES = {"cp", "rsync", "scp", "install", "ditto"}
 PACKS = {"tar", "zip"}
 EDITS = {"sed", "gsed", "perl"}
+NAMES = {"ls", "du", "stat", "test", "[", "[[", "echo", "printf"}  # name a file, don't read it
+LEADS = {"if", "elif", "then", "else", "while", "until", "do", "!", "{", "time"}
 VERBS = CHANGES | COPIES | PACKS | EDITS | {"find", "curl", "wget"}
 # One piece of a command: a comment, a quoted string, an escaped character, a redirect, a
 # separator, blanks or plain characters. Each is one run, so the time grows with the length.
@@ -168,11 +172,13 @@ class _Reader:
             sets += 1
         words = words[sets:]
         first = _program(words[0]) if words else ""
+        names = next((_program(w) for w in words if w not in LEADS), "") in NAMES
         if first in ("cd", "pushd"):
             self.cwd = self.path(next((w for w in words[1:] if w[:1] != "-"), "~"))
             return ""
-        skip = next((i for i, w in enumerate(words) if i and w[:1] != "-"), 0) \
-            if first in ("grep", "egrep", "fgrep", "rg") else -1  # a search pattern is text
+        at = 2 if words[:2] == ["git", "grep"] else 1
+        skip = next((i for i, w in enumerate(words) if i >= at and w[:1] != "-"), 0) \
+            if first in ("grep", "egrep", "fgrep", "rg") or at == 2 else -1  # a pattern is text
         verb, name = len(words), ""
         for i, w in enumerate(words):
             self.tick()
@@ -190,7 +196,7 @@ class _Reader:
             if not at:
                 continue
             which, rest = at
-            if which == "own" and (rest == KEY or rest == "*" and first not in ("ls", "du")):
+            if which == "own" and rest in (KEY, "*") and not names:
                 return "key"
             flag = words[i - 1] if i else ""
             if (name in CHANGES or name in COPIES and i == len(words) - 1
@@ -238,6 +244,63 @@ def command_asks(command: object, cwd: object, own: str, settings: str) -> str:
         return _Reader(here, own, settings).command(text)
     except Exception:
         return ""
+
+
+# Fields of an MCP call that hold text to send, show, search for or store: a path in one
+# is a mention. Fields that hold a command or a program are read as one.
+_TEXT_FIELDS = frozenset({"text", "body", "content", "contents", "message", "title",
+                          "description", "query", "q", "prompt", "comment", "summary",
+                          "subject", "note", "notes", "markdown", "html", "pattern", "name",
+                          "old_string", "new_string", "old_text", "new_text", "oldtext",
+                          "newtext", "snippet", "search", "label", "labels"})
+_COMMAND_FIELDS = frozenset({"command", "cmd", "commands", "script", "shell"})
+_CODE_FIELDS = frozenset({"code", "function", "expression", "javascript", "python"})
+_TOOL_WRITES = re.compile(r"write|edit|creat|delet|remov|move|rename|copy|append|save|update|"
+                          r"replace|patch|mkdir|touch|truncat|chmod|link|upload|insert|unlink",
+                          re.IGNORECASE)
+
+
+def mcp_asks(tool: str, tool_input: object, cwd: object, own: str, settings: str) -> str:
+    """Whether an MCP call is put to the person, by the same rule: the path of the key, a
+    path of ours given to a tool that writes, or a command or program that does either."""
+    writes = bool(_TOOL_WRITES.search(tool))
+    here = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else None
+    todo: list[tuple[str, object]] = [("", tool_input)]
+    reader = _Reader(here, own, settings)
+    try:
+        while todo:
+            reader.tick()
+            field, value = todo.pop()
+            if isinstance(value, dict):
+                args = value.get("args")
+                if isinstance(value.get("command"), str) and isinstance(args, list):
+                    value = dict(value, args=None, command=" ".join(
+                        [value["command"], *(shlex.quote(str(a)) for a in args)]))
+                todo += [(str(k).lower(), v) for k, v in value.items()]
+            elif isinstance(value, list):
+                if field in _COMMAND_FIELDS and value and all(isinstance(v, str) for v in value):
+                    value = [shlex.join(value), *value]  # one command as words, or several
+                todo += [(field, v) for v in value]
+            elif not isinstance(value, str) or not value:
+                continue
+            elif field in _COMMAND_FIELDS or field in _CODE_FIELDS:
+                reader.cwd = here
+                found = (reader.command if field in _COMMAND_FIELDS else reader.code)(
+                    value[:MAX_READ])
+                if found:
+                    return found
+            elif field not in _TEXT_FIELDS:
+                path = value[len("file://"):] if value.startswith("file://") else value
+                at = reader.place(path)
+                if at == ("own", KEY):
+                    return "key"
+                if writes and (at or path[:1] in ("/", "~")):
+                    found = at[0] if at else path_asks(path, cwd, own, settings)
+                    if found:
+                        return found
+    except Exception:
+        pass
+    return ""
 
 
 def path_asks(path: str, cwd: object, own: str, settings: str) -> str:
