@@ -172,8 +172,8 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
 ```
 
 - The code is what makes the line yours. It is shown only to you, in the gate's notice;
-  Claude's copy of the refusal never carries it, so a line Claude writes, by whatever
-  route, allows nothing. Don't paste the code into the chat. It comes from a random key
+  Claude's copy of the refusal never carries it, and a line without your code allows
+  nothing. Don't paste the code into the chat. It comes from a random key
   the gate keeps in `~/.cache/agentavow/allow.key` (readable only by you); deleting that
   file turns every allow line off, and the next refusal shows new codes.
 - It allows that one server only. There are no patterns and no "allow everything": a
@@ -195,102 +195,17 @@ example-server https://mcp.example.com/mcp K7Q2M-9XA3B
 
   It prints the line only when it runs in a real terminal (its input and its output
   both a terminal). Run from Claude's Bash tool, a pipe or a file, it refuses and
-  prints no code, so Claude can't fetch the code this way either. A name with no answer
+  prints no code. A name with no answer
   on file is an error; use the name from the refusal.
-- As a second check, the install-time hook asks you first before Claude writes into
-  AgentAvow's folder `~/.cache/agentavow`, or runs a command that:
-  - names that folder as a path (`~`, `$HOME`, `XDG_CACHE_HOME`, quotes or backslashes
-    inside a word, symlinks), or one of its files by name (`allowed-servers.txt`,
-    `allow.key`, `scanned.json`, `gate-denied.json`), or runs `--allow-line`;
-  - puts a glob, a variable or a substitution right under `.cache`, a name starting
-    with "allow" in a path under `.cache`, or a glob that could match one of those file
-    names next to a `.cache` path;
-  - uses the name AgentAvow next to a `.cache` path, either after a `cd` or `pushd` into
-    a `.cache` folder, or as a path or string piece (`agentavow/...`, or quoted);
-  - since 0.1.63, makes a link to, or a copy, move or archive of, that folder or the
-    `~/.cache` folder that holds it (`ln`, `cp`, `mv`, `rsync`, `ditto`, `tar`, `zip`
-    and the like), however the path is spelled, or makes a link to any folder above it
-    (your home folder, `/`);
-  - runs with Claude's working directory inside that folder (any command), or in
-    `~/.cache` with a relative path that reaches it (`agentavow/...`, `agentavow`, or a
-    glob such as `agent*` or `*`);
-  - otherwise names a `.cache` path (`~/.cache`, `$HOME/.cache`, `$XDG_CACHE_HOME`) and
-    the bare name AgentAvow anywhere in the same command (`tar -C ~/.cache ... agentavow`,
-    `~/.cache/{agentavow,pip}`, `find ~/.cache -name agentavow`), unless the name is only
-    printed text: the body of a here-document fed to a command that is not a shell or
-    interpreter (`cat > note <<EOF`), or the words of `echo` / `printf`. A `$(...)` or
-    backtick substitution inside those words still runs, so it is checked, and so is a
-    here-document fed to `sh`, `bash`, `python3` and the like (`bash <<EOF`,
-    `cat <<EOF | sh`). Since 0.1.51 a here-document, `echo` or `printf` that writes a
-    file which a later part of the same command runs (`cat > f <<EOF ... && sh f`,
-    `tee f <<EOF; bash f`, `source f`, `chmod +x f && ./f`) is a script too, and is
-    checked. Since 0.1.56 that also covers a file fed on stdin (`sh < f`), handed to
-    `xargs sh` or `exec`, run after one `cp f g` / `mv f g`, or named another way in
-    the same command (`$TMPDIR/f` for `/tmp/f` when TMPDIR is unset or /tmp, a relative
-    name after `cd /tmp`). Since 0.1.59 it also follows `..` in a path (`cd /tmp/x &&
-    sh ../f`), copies through more than one hop and through `install` or `ln -s`
-    (`cp f g && ln -s g h && sh h`), and keeps a `cd` inside `( ... )` to that subshell.
-    The copies it follows are `cp`, `mv`, `install` and `ln`, through a chain of any
-    length and with combined flags (`-vt DIR`).
-    Writing a file in one command and running it in another is
-    out of reach of a per-command check.
-
-  The gate asks too for an MCP tool call that names the folder or a file. This is a
-  string check, so a command that builds the name some other way can still get past
-  it; an allow line Claude writes lacks your code and allows nothing anyway. Words in
-  prose do not ask: the name AgentAvow in a status note or an `echo`, "allowed" or "scanned" in a note about
-  something else, and a different folder that happens to be named AgentAvow, such as
-  a checkout of this repo or the plugin's own install folder. Since 0.1.61 a `~`
-  inside a folder name (like macOS iCloud's `com~apple~CloudDocs`) no longer counts
-  as your home folder. Since 0.1.65 a folder named AgentAvow somewhere else (an iCloud
-  folder, `r/AgentAvow` in a note) is judged by where it really is, including after a
-  `cd` to a plain folder and inside a program's text, and a plugin slash command such
-  as `/agentavow:link` in a note written with `echo`, `printf` or a quoted `cat` / `tee`
-  here-document no longer asks when the rest of the command only moves between folders
-  or reads and prints. It still asks for `~/.cache/AgentAvow` in any letter case, for a
-  folder named AgentAvow that is a link into AgentAvow's folder, after a `cd` it can't
-  follow, and for a slash command anywhere else in a shell command (a shell or program
-  can turn that text into a path). The slash command itself, typed in Claude Code,
-  never asks. Since 0.1.66, in program text (a quoted here-document fed to python,
-  node, ruby or perl) a name followed by other punctuation, such as `r/AgentAvow:` or
-  `AgentAvow!`, is a name, not the folder, when the folder before it is written out
-  plainly; and a command nested more than 64 `$(` deep always asks. Since 0.1.67 that
-  reading is kept only for a program that neither cuts or swaps characters in its
-  strings nor changes folder, makes a link or runs a command; for one that does, such
-  a name asks again. Since 0.1.70 the name alone never asks: a command asks only when
-  something in it could lead to `~/.cache` (that folder in any spelling, a glob, a link
-  to it that already exists where the command looks, a step run from your home folder
-  or `~/.cache`, a folder change it can't follow, text the shell builds or runs, or a
-  program that can find your home folder or climb out of the folder it runs in). Notes,
-  pages, PR bodies, worktree folders named `AgentAvow-wt-...`, `r/AgentAvow` and slash
-  commands such as `/agentavow:link` stay quiet otherwise. A python program that cuts or
-  joins strings that name AgentAvow stays quiet only when every file it opens is
-  written out whole. Since 0.1.81 quoted text that `echo` or `printf` only prints to the
-  screen or to a plain notes file, a quoted `grep` pattern, and the program of an `awk`
-  or `jq` that can only read its input files are text, not paths, when every other part
-  of the command only reads, prints or moves between folders; a notes file a command
-  only writes to (`> out.md`) is not read as a script; and a here-document inside a
-  quoted `$(...)` (a PR body) is read as one. Quoted code handed to a shell or an
-  interpreter is still checked, and so is a later step that runs such a note. Also
-  since 0.1.81 a search that walks folders (`grep -r`, `rg`, `ag`, `ack`) asks when it
-  starts at AgentAvow's folder, its settings folder, or a folder above either.
-  Since 0.1.82 a command the guard can't follow in full (a wildcard, a pipe into
-  `awk`, a variable, a program it can't read) asks only when something in it could
-  lead to either folder: a path at, inside or above one (the home folder, `/Users`,
-  `/`, `~/.cache`), as written or through a link or `..`; a glob that can match one; a
-  folder change, variable or substitution whose value it can't tell, used as a path; code
-  run from text it can't read (`eval`, `source`, a pipe into a shell, `xargs` fed by a list
-  it can't tell); or program text that names the folder's files, asks for the home
-  folder, climbs out of its folder or decodes text. Everything else runs without a
-  question. A step that names AgentAvow's files asks as before.
-  Since 0.1.83 a relative path is judged from the folder the step is in: from a project
-  it doesn't ask, from `~/.cache` or `~/.config` it does. A variable this command sets to
-  plain text holds that text; one set elsewhere, or one the shell gives a folder (`HOME`,
-  `PWD`, `OLDPWD`, `CDPATH`, `TMPDIR`, `XDG_*`), can't be told. The guard also reads code
-  kept in variables that programs run (`GIT_EDITOR`, `PAGER`, ...), in aliases and in
-  files other tools run commands from (`package.json`, a `Makefile`), and it checks a
-  few kinds of step it used to let through: decoded text run as code, a whole folder
-  copied after a `cd ..`, and a link in the working folder.
+- As a second check, AgentAvow asks you before Claude reads that key or changes a file in
+  `~/.cache/agentavow` or `~/.config/agentavow` in one of the common ways: an edit, or a
+  shell command that writes, moves or deletes there. Reading the answers or your settings
+  doesn't ask, and neither does text that only mentions them.
+- Since 0.1.88 a command that is hard to read never asks. Earlier versions asked about
+  commands they could not follow, which interrupted ordinary work.
+- This catches the plain case. It is not a lock against software running as you. For a
+  hard limit, use your app's sandbox or a separate account.
+- The gate also asks when an MCP tool call names the folder or one of its files.
 
 Settings, all optional, read from the environment and never sent anywhere.
 
@@ -349,7 +264,7 @@ start a new session or run `/reload-plugins`. Steps from
 [Claude Code's docs](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
 
 Since 0.1.64, an install that is behind says so once a day at session start, for
-example: "AgentAvow 0.1.45 is out of date (latest 0.1.86). Run claude plugin update
+example: "AgentAvow 0.1.45 is out of date (latest 0.1.88). Run claude plugin update
 agentavow-trust@agentavow in a terminal, or turn on auto-update in /plugin →
 Marketplaces → agentavow." It learns the latest version from the answer to the
 once-a-day active request (see below), so `AGENTAVOW_ANON_ID=off` turns it off too.
@@ -523,14 +438,14 @@ AgentAvow, so it never sends it.
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.86", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.88", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
 answers from its cache and sends nothing else. The day it was sent is kept in the
 hook's cache file so it never goes twice in a day; it waits at most 2 seconds, runs
 beside the check, prints nothing, and a failure is simply skipped. `AGENTAVOW_ANON_ID=off`
-turns it off too. Its answer is the same for everyone, `{"latest": "0.1.86"}`: the newest
+turns it off too. Its answer is the same for everyone, `{"latest": "0.1.88"}`: the newest
 plugin version, kept in the cache file so the hook can say when your copy is behind.
 
 **It does not send:**

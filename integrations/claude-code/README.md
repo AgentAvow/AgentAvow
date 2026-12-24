@@ -44,7 +44,7 @@ Then merge the contents of `settings.hooks.json` into `~/.claude/settings.json`
 (under the `hooks` key; keep any hooks you already have). Its `PreToolUse` block is
 the per-call gate (below); leave it out for session-start answers only.
 `agentavow_shell_guard.py` is not a hook of its own: `agentavow_pre_install.py` reads
-it from the same folder (without it, every shell step is asked about).
+it from the same folder, to ask you before a command changes AgentAvow's own files.
 
 **Test it:**
 1. Direct run, no Claude needed, after you've added at least one HTTP MCP server:

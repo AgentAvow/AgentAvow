@@ -99,7 +99,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.86"
+__version__ = "0.1.88"
 
 
 def _account_home() -> pathlib.Path | None:
@@ -883,7 +883,7 @@ def normalize_payload(payload: object, host: str | None = None) -> object:
         inp = out.get("tool_input")
         if name == "run_shell_command" and isinstance(inp, dict):
             # The command runs in path.resolve(cwd, dir_path); the own-files check reads
-            # it from there. A dir_path that can't be resolved is flagged, and asked.
+            # it from there. A dir_path that can't be resolved is flagged; it asks nothing.
             raw = inp.get("dir_path", inp.get("directory"))
             if raw is not None:
                 where = gemini_shell_cwd(out.get("cwd"), raw)
@@ -990,7 +990,7 @@ def _in_gemini() -> bool:
 
 
 # Set on a normalized Gemini payload whose shell dir_path could not be resolved: the
-# install hook then treats the command as touching AgentAvow's files (it asks).
+# install hook then reads the command without a working folder.
 GEMINI_CWD_UNREAD = "_agentavow_cwd_unread"
 
 

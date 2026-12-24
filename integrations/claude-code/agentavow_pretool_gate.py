@@ -15,9 +15,9 @@ server in ~/.cache/agentavow/scanned.json and decides:
             a line "<server name> <checked URL or package> <code>" in
             ~/.cache/agentavow/allowed-servers.txt. The code is a confirmation code
             shown ONLY to the person, in the refusal's systemMessage; Claude's copy
-            of the refusal never carries it, so a line Claude writes does not count,
-            however it reaches the file. Only an exact line for that server with its
-            code counts; there is no pattern and no allow-everything. An allowed
+            of the refusal never carries it, and a line without your code allows
+            nothing. Only an exact line for that server with its code counts;
+            there is no pattern and no allow-everything. An allowed
             server's tools run (with one note per session), and a changed
             definition still asks. Where a surface does not show that message (the
             VS Code extension, for one), the person runs this script in their own
@@ -146,7 +146,7 @@ import time
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.86"
+__version__ = "0.1.88"
 
 
 def _account_home() -> pathlib.Path | None:
