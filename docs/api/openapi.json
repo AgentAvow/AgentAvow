@@ -20662,7 +20662,7 @@
         "type": "object"
       },
       "WatchMakerEmailRequest": {
-        "description": "\"Watch this maker's tools\" (the maker page, src/api/makers_router.py): one\nconfirm email; the click watches the maker's checked tools, most adopted first, up\nto the free limit.",
+        "description": "\"Watch this maker's tools\" (the maker page, src/api/makers_router.py): one\nconfirm email; the click watches the maker's checked tools, most adopted first.",
         "properties": {
           "digest": {
             "default": false,
@@ -60408,7 +60408,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/adoption": {
       "get": {
-        "description": "Adoption / engagement score — DISTINCT from the trust score.\n\nAdoption answers \"do real, independent parties rely on this?\"; the trust\nscore answers \"is it safe?\". This endpoint never returns or affects the\ntrust score — it is a separate score with a \"rising\" vs \"established\"\nbadge. Read `adoption_score_100`; the letter `tier` field is a deprecated\nlegacy field. First-party raw counts are kept internal; the published\nformula and per-axis breakdown are returned. Fail-open across every source.",
+        "description": "Adoption / engagement score — DISTINCT from the trust score.\n\nAdoption answers \"do real, independent parties rely on this?\"; the trust\nscore answers \"is it safe?\". This endpoint never returns or affects the\ntrust score — it is a separate score with a \"rising\" vs \"established\"\nbadge. Read `adoption_score_100`; the letter `tier` field is a deprecated\nlegacy field. Only use outside AgentAvow counts: checks, claims, watches and\nbadge views here never move it. The published formula and per-axis breakdown\nare returned. Fail-open across every source.",
         "operationId": "scan_adoption_api_v1_public_scan__owner___repo__adoption_get",
         "parameters": [
           {
@@ -60607,7 +60607,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/checks": {
       "get": {
-        "description": "Real adoption signals — AgentAvow check count, active watchers, GitHub stars\n(public, no claim needed), and the score-history timeline. Increments checks.\n\nThe raw ``checks`` INCR is retained as a vanity number only; the credible,\nhard-to-inflate signal is ``unique_checkers`` — a HyperLogLog of distinct\nauthed identities (fallback hashed IP+UA) used by the adoption metric.",
+        "description": "AgentAvow check count, active watchers, GitHub stars (public, no claim needed),\nand the score-history timeline. Increments checks.\n\n``checks``, ``unique_checkers`` (distinct signed-in accounts) and ``watchers`` are\nuse of AgentAvow: they never count toward the adoption score.",
         "operationId": "scan_checks_api_v1_public_scan__owner___repo__checks_get",
         "parameters": [
           {
@@ -61088,7 +61088,7 @@
         ]
       },
       "post": {
-        "description": "The confirm button. The click proves the address, so it creates the account for\nit (or finds it) and watches the tool from that account; watches made by email\nearlier move into the account too.\n\nIt signs the person in only when this click created the account, only once per\nlink, and only when the button was pressed on our own page (``_from_our_page``).\nThen it lands on the watch list (``/account?watch=confirmed``, or ``?watch=limit`` at\nthe free limit). For an account that already existed it adds the watch and lands on\nthe tool's page (``?watch=added``) with a prompt to sign in to manage it.\n\nThe first re-scan after this sets the watch's baseline from the tool as it is now\n(no alert), so an alert never reports a change from before.",
+        "description": "The confirm button. The click proves the address, so it creates the account for\nit (or finds it) and watches the tool from that account; watches made by email\nearlier move into the account too.\n\nIt signs the person in only when this click created the account, only once per\nlink, and only when the button was pressed on our own page (``_from_our_page``).\nThen it lands on the watch list (``/account?watch=confirmed``, or ``?watch=limit`` when\nthe watch wasn't added). For an account that already existed it adds the watch and lands on\nthe tool's page (``?watch=added``) with a prompt to sign in to manage it.\n\nThe first re-scan after this sets the watch's baseline from the tool as it is now\n(no alert), so an alert never reports a change from before.",
         "operationId": "confirm_watch_by_email_api_v1_public_watch_email_confirm_post",
         "parameters": [
           {
@@ -61148,7 +61148,7 @@
     },
     "/api/v1/public/watch-email/maker": {
       "post": {
-        "description": "\"Watch this maker's tools\": sends one confirm email, as POST /watch-email does.\nThe confirm click watches the maker's checked tools (most adopted first, up to the\nfree limit of watches) from the account for that address. Same limits and answers\nas POST /watch-email; 400 when the maker has no checked tools.",
+        "description": "\"Watch this maker's tools\": sends one confirm email, as POST /watch-email does.\nThe confirm click watches the maker's checked tools (most adopted first) from the\naccount for that address. Same limits and answers as POST /watch-email; 400 when the\nmaker has no checked tools.",
         "operationId": "watch_maker_by_email_api_v1_public_watch_email_maker_post",
         "parameters": [
           {
@@ -67022,7 +67022,7 @@
             "description": "Successful Response"
           },
           "409": {
-            "description": "At the free limit"
+            "description": "Too many watches on"
           },
           "422": {
             "content": {
