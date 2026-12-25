@@ -2,7 +2,7 @@
 
 ## 0.7.0 (unreleased; prepared 2026-12-11)
 
-Catches up with the hosted connector at https://agentavow.com/mcp. Tool names, input schemas and output schemas are unchanged.
+Catches up with the hosted connector at https://agentavow.com/mcp. Tool names and input schemas are unchanged. The output schema allows one more value, for the hosted connector: `decision` can be `not_checked` (no answer yet, the first check is still running), and `trust_score` is then null. This server still answers "still checking" as a tool error.
 
 **Breaking for clients that parse `content[0]` as JSON: read `structuredContent` or the last text block.** A scan result's first text block is now the answer in words (below).
 

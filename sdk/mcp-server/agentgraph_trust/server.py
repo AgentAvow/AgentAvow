@@ -192,6 +192,8 @@ def _decision(data: dict) -> tuple[str, str, bool]:
     dec = data.get("decision")
     if dec in _DECISION_PHRASES:
         return dec, str(data.get("decision_reason") or ""), data.get("decision_final") is not False
+    if isinstance(dec, str) and dec:  # "not_checked", or a word this version doesn't know
+        return "review", "AgentAvow has no answer for it yet", False
     crit, high, _ = _findings_counts(data)
     score = int(data.get("trust_score") or 0)
     if crit:
@@ -1035,17 +1037,22 @@ _SCAN_OUTPUT_SCHEMA: dict = {
         "target_type": {"type": "string",
                         "description": "github, npm, pypi, crates, docker, hf, or mcp."},
         "decision": {
-            "type": "string", "enum": list(_DECISION_VALUES),
+            # not_checked is an answer of the hosted connector; this server says "still
+            # checking" as an error instead. The definitions are one and the same.
+            "type": "string", "enum": [*_DECISION_VALUES, "not_checked"],
             "description": "The answer to lead with: safe = Safe to connect, review = Review "
-                           "before you connect, do_not_connect = Do not connect.",
+                           "before you connect, do_not_connect = Do not connect. not_checked = "
+                           "Not checked yet, we're reading it now. Ask again in a minute. "
+                           "Don't treat this as Safe to connect.",
         },
         "decision_final": {"type": "boolean",
                            "description": "False while the behavioral sandbox is still "
                                           "running; the decision can still change."},
         "decision_reason": {"type": "string",
                             "description": "One sentence naming what decided it."},
-        "trust_score": {"type": "integer", "minimum": 0, "maximum": 100,
-                        "description": "Trust score, 0-100. Evidence under the decision."},
+        "trust_score": {"type": ["integer", "null"], "minimum": 0, "maximum": 100,
+                        "description": "Trust score, 0-100. Evidence under the decision. Null "
+                                       "when the decision is not_checked."},
         "tier": _nullable("string", "Trust tier for the score (detail, not the headline)."),
         "verdict": {"type": "string", "enum": ["safe", "needs_review"],
                     "description": "Binary form of the decision, kept for older clients."},
