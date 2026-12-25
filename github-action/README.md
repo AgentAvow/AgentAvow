@@ -101,8 +101,8 @@ The sandbox run is signed as its own observation, and that signed observation al
 moves the trust score by fixed rules: a leaked canary credential or critical
 behavioral finding caps the score at 45, a high finding costs 10 and caps it at 70,
 medium findings cost 5, and a clean full exercise adds 3. The line's trailing
-`trust score ±N from the sandbox` is that delta; the attestation records the evidence
-so the number stays recomputable (see
+`trust score ±N from the sandbox` is that delta; the attestation records the score
+before the sandbox, the evidence and the delta, so you can check that step (see
 [Behavioral sandbox](https://agentavow.com/docs/behavioral-sandbox)). `min_score` and
 `fail_on_behavioral` are still two separate gates: the first reads the score after the
 sandbox delta, the second fails on the finding itself even when the score clears the

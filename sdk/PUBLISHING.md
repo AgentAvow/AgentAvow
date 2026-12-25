@@ -101,4 +101,4 @@ change the "Where each integration stands" row in
 ## After publishing
 - Re-publishing a new version = bump `version` in `pyproject.toml` / `package.json`,
   rebuild (`python3 -m build` / `npm pack`), and run the same upload command.
-- `scripts/publish_sdks.sh` runs both uploads given `PYPI_TOKEN` + `NPM_TOKEN` env vars.
+- `scripts/publish_sdks.sh` (private repository only) runs both uploads given `PYPI_TOKEN` + `NPM_TOKEN` env vars.

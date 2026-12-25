@@ -12,7 +12,7 @@
 > shared RFC 8785 substrate — credit is mutual and unchanged.
 
 AgentGraph's production JSON canonicalizer (`rfc8785` 0.1.4 — the same library and
-version used in `src/signing.py` to canonicalize every CTEF attestation, `binding_digest`,
+version AgentGraph signs with, to canonicalize every CTEF attestation, `binding_digest`,
 and `action_ref`) reproduces [AlgoVoi's](https://github.com/chopmob-cloud/algovoi-jcs-conformance-vectors)
 published cross-language conformance corpus exactly — both the canonical UTF-8 bytes and
 their SHA-256 digests.
@@ -28,7 +28,7 @@ sign over, or chain another's evidence without drift).
 AgentGraph and AlgoVoi are **two independent implementations of an IETF standard**
 (RFC 8785), both anchoring on `urn:x402:canonicalisation:jcs-rfc8785-v1`. This is
 *bilateral peer interop / cross-validation* — not adoption of one stack by the other.
-AgentGraph imports no AlgoVoi code or corpus at runtime (0 refs in `src/`); both sides
+AgentGraph imports no AlgoVoi code or corpus at runtime; both sides
 implement the same public standard and agree at the byte level. (Conversely, AlgoVoi is
 itself an independent implementer of AgentGraph's CTEF format — see the `ctef_aps_v1`
 anchor set, which models AgentGraph's own `agentgraph.co/ns/trust-evidence` envelope.)

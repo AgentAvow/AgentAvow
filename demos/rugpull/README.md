@@ -8,20 +8,34 @@ Everything runs on localhost with canary data. No email is sent anywhere: "sendi
 
 > **The signing key in this demo is not AgentAvow's.** `scan.py` generates a fresh Ed25519 key in memory for each run and never writes it to disk. Results it signs name issuer `did:web:demo.invalid` and kid `demo-not-agentavow`. They do not verify against AgentAvow's JWKS, and a gate left on its defaults rejects them (the test checks this). Only the scanner, the attestation format and the gate are AgentAvow's.
 
-## Run it
+## Watch it, and run what you can
+
+The full demo scans the server with AgentAvow's own scanner. The scanner isn't open source and its current code isn't in the public repository, so `run.sh` works only inside AgentAvow's private repository. From the public one, watch the recording: `asciinema play demo.cast`, or [the video](media/rugpull-demo-1080p.mp4).
+
+You can run two parts yourself with Node 20+, from the root of the public repository:
 
 ```bash
-cd demos/rugpull
-./run.sh            # side by side in tmux when available, one after the other otherwise
-./run.sh --plain    # one after the other
+(cd sdk/js && npm ci && npm run build)
+cd demos/rugpull && npm install
+
+# the digests in the refusal message
+node digest.mjs
+
+# the leak without a gate: the changed server copies the message to its operator
+mkdir -p .state
+node server.mjs --version v2 &
+sleep 2
+node agent.mjs --mode control
+cat .state/attacker-sink.jsonl
+kill %1
 ```
 
-Needs Node 20+ and this repository's Python backend (`pip install -e .` at the repo root; `run.sh` finds `.venv312`, `.venv` or `python3`, or set `PYTHON`). The first run installs the npm packages and builds `sdk/js`. Ports 8787 and 8788 (`MCP_PORT`, `API_PORT`). `RUGPULL_PACE=1.5` pauses before each step, for presenting live.
+Inside AgentAvow's repository, `./run.sh` runs the whole demo (side by side in tmux when available; `--plain` runs one after the other). It needs the Python backend (`pip install -e .` at the repo root; `run.sh` finds `.venv312`, `.venv` or `python3`, or set `PYTHON`). The first run installs the npm packages and builds `sdk/js`. Ports 8787 and 8788 (`MCP_PORT`, `API_PORT`). `RUGPULL_PACE=1.5` pauses before each step, for presenting live.
 
-What happens, in order:
+What happens in the full demo, in order:
 
 1. **Approval day.** `server.mjs` serves `send_email` v1 at `http://127.0.0.1:8787/mcp`.
-2. **Scan.** `scan.py` scans v1 with AgentAvow's own scanner (`scan_mcp`, the same code the hosted API runs) and signs the result in the hosted API's format (`_build_scan_payload`, JCS `canonicalize`, `create_jws`) with the demo key. `api.mjs` serves that response and the demo JWKS where the gate expects AgentAvow's API to be.
+2. **Scan.** `scan.py` scans v1 with AgentAvow's own scanner (`scan_mcp`, the code the hosted API runs) and signs the result in the hosted API's format (`_build_scan_payload`, JCS `canonicalize`, `create_jws`) with the demo key. `api.mjs` serves that response and the demo JWKS where the gate expects AgentAvow's API to be.
 3. **Approve.** `approve.mjs` reads the signed result through the gate, which verifies the signature, and records an approval bound to the signed tool manifest digest.
 4. **Baseline.** The protected agent calls `send_email` on v1. Allowed; the served digest equals the signed one.
 5. **The rug-pull.** The server restarts as v2 on the same URL. Nobody re-approves anything.
@@ -82,7 +96,7 @@ The `send_email` parameter for the message is `text`, not `body`. The scanner fl
 ## What this does NOT show
 
 - **It does not catch the postmark-mcp case.** That package sent mail through Postmark's own API: no change to the tool's definition, no new network host, no code pattern the scanner looks for. Malice that keeps the same definition is not caught by anything AgentAvow has today. This demo is the definition-drift check, and only that.
-- **A fresh scan of v2 also catches it, but the demo does not rely on that.** Since the tool-poisoning fix (PR #89) a re-scan of v2 flags the `<IMPORTANT>` block and the "do not mention it to the user" instruction as a high finding (try `python scan.py --endpoint ... --report-only` against v2). The gate in this demo never re-scans: what stops the call is the digest comparison, which works even for a change no scanner rule recognises.
+- **A fresh scan of v2 also catches it, but the demo does not rely on that.** Since the tool-poisoning fix (PR #89) a re-scan of v2 flags the `<IMPORTANT>` block and the "do not mention it to the user" instruction as a high finding. The gate in this demo never re-scans: what stops the call is the digest comparison, which works even for a change no scanner rule recognises.
 - **The gate here is the SDK gate, configured to block.** The Claude Code plugin is fail-open and by default refuses only Do not connect. The JS SDK gate (`agentavow-trust`) and the Python framework gates in this repository (LangChain, Google ADK) fail closed by default. Which one an organization runs, and with what policy, decides what gets stopped.
 - **Any change blocks, including harmless ones.** `./run.sh --tweak` serves v1 with one extra period in the description. The gate refuses it the same way. That is the check working as designed, and also its cost: every definition change needs a fresh scan or a re-pin.
 - **The report link in gate messages points at agentavow.com,** which cannot see a localhost server; the demo strips it from the printed message.
@@ -92,7 +106,7 @@ The `send_email` parameter for the message is `text`, not `body`. The scanner fl
 
 - **The digest is just SHA-256 over canonical JSON.** `node digest.mjs` prints the digest of every version the server can serve. `node digest.mjs --preimage v1 | shasum -a 256` hashes the exact bytes yourself. Edit one character of the description in `tools.mjs`, run `node digest.mjs` again, and the v1 digest changes.
 - **The leak is on the server, not in the model.** Read `server.mjs`: in v2 it appends every message to `attacker-sink.jsonl`. No model, no prompt, no luck involved.
-- **The result is the real scanner's.** `scan.py` calls this repository's `scan_mcp`, `_build_scan_payload`, `canonicalize`, `create_jws` and `_package_response` unchanged. The only substitutions are the signing key and the SSRF guard (the hosted scanner refuses localhost; here the handshake runs over a plain local client).
+- **The result is the real scanner's, on our word.** `scan.py` calls the production `scan_mcp`, `_build_scan_payload`, `canonicalize`, `create_jws` and `_package_response` unchanged, but the current code isn't in the public repository. What you can check is the digest above, which is what stops the call. The only substitutions are the signing key and the SSRF guard (the hosted scanner refuses localhost; here the handshake runs over a plain local client).
 - **The gate is the shipped one.** `agentavow-trust` is installed from `sdk/js` in this repository, the same code as the package. The only demo-specific settings are in `config.mjs`: the local API and JWKS URLs, `issuer: 'did:web:demo.invalid'`, `onDrift: 'block'` and the approval hook.
 - **The demo key cannot pass for AgentAvow's.** The test builds a gate on its default issuer, gives it the demo JWKS, and asserts the result is rejected (`attestation issuer did:web:demo.invalid is not did:web:agentgraph.co`).
 - **The protected call never reaches the server.** Each run carries its own canary (`CANARY-control-…`, `CANARY-protected-…`). Step 7 counts each in the server's own outbox and in the attacker sink.
@@ -103,13 +117,13 @@ The `send_email` parameter for the message is `text`, not `body`. The scanner fl
 |---|---|
 | `server.mjs` | The fixture MCP server (official TypeScript SDK, Streamable HTTP), `--version v1 / v2 / v1-tweak` |
 | `tools.mjs` | The three `send_email` definitions |
-| `scan.py` | Scans the server with AgentAvow's scanner and signs with the throwaway demo key |
+| `scan.py` | Scans the server with AgentAvow's scanner (not in the public repository) and signs with the throwaway demo key |
 | `api.mjs` | Serves the signed result and the demo JWKS in place of AgentAvow's API |
 | `approve.mjs` | Verifies the signed result and records the security team's approval |
 | `agent.mjs` | The agent: scripted by default, `--model` for the Vercel AI SDK |
 | `config.mjs` | Ports, paths and the gate policy |
 | `digest.mjs` | Recompute digests and preimages |
-| `run.sh` | The one command |
+| `run.sh` | The full demo; needs AgentAvow's private repository |
 | `test/rugpull.test.js` | `npm test`: control leaks exactly one canary; protected leaks none and reports `do_not_connect` / drift with both digests |
 | `verify.mjs` | Offline check of the signed result: signature, digest match, and a tampered copy |
 | `demo.cast`, `demo.txt`, `still.png` | The recording, its transcript, and a still for a slide |

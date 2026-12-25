@@ -3,7 +3,7 @@
 
 `run_conformance.py` proves cross-substrate JCS *canonicalization agreement*, but it
 only recomputes the digests wired into its INPUT_KEYS/hkey extraction. A 2026-07-28
-mutation audit (`scripts/dev/mutation_test_vectors.py`) found it never independently
+mutation audit found it never independently
 recomputes the top-level published `expected_action_ref` (the CTEF action_ref
 primitive) nor the retention-chain refs — so those stored digests could be swapped and
 the JCS runner still passed.
@@ -24,7 +24,8 @@ retention-chain is AlgoVoi's (draft-hopley-x402-retention-chain). We bind both w
 published preimage is present. The receipt-row content_hash/prev_hash fields in the other
 AlgoVoi receipt vectors remain AlgoVoi-spec-owned and are not bound here.
 
-Exit 0 iff every bindable digest recomputes; nonzero (with a report) otherwise.
+Exit 0 iff vectors were found and every bindable digest recomputes; nonzero (with a report)
+otherwise.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ import json
 import os
 import sys
 
-from src.signing import canonicalize_jcs_strict
+import rfc8785  # pip install rfc8785; the canonicalizer AgentAvow signs with
 
 VEC_DIR = os.environ.get(
     "VECTORS_DIR",
@@ -75,20 +76,25 @@ def main() -> int:
         rows = []
         # action_ref: recompute over the JCS-canonical preimage
         bound += _bind(vecs, "preimage", "expected_action_ref",
-                       lambda p: _hex(canonicalize_jcs_strict(p)), rows)
+                       lambda p: _hex(rfc8785.dumps(p)), rows)
         # retention receipt_hash: SHA-256 of the literal receipt_preimage string
         bound += _bind(vecs, "receipt_preimage", "receipt_hash",
                        lambda p: _hex(p.encode("utf-8")), rows)
         # retention chain ref: recompute over the four-field JCS preimage
         bound += _bind(vecs, "preimage", "expected_chain_ref",
-                       lambda p: _hex(canonicalize_jcs_strict(p)), rows)
+                       lambda p: _hex(rfc8785.dumps(p)), rows)
         # audit-chain row hash: expected_row_content_hash = SHA-256(JCS(row)).
         # Binding this catches any mutation inside `row` — content_hash, prev_hash,
         # receipt_content_hash, row_number — since each changes JCS(row).
         bound += _bind(vecs, "row", "expected_row_content_hash",
-                       lambda r: _hex(canonicalize_jcs_strict(r)), rows)
+                       lambda r: _hex(rfc8785.dumps(r)), rows)
         for vid, key, ok, got, want in rows:
             results.append((os.path.basename(f), vid, key, ok, got, want))
+
+    if not bound:
+        print(f"verify_binding: no vectors found in {VEC_DIR}, so nothing was checked. "
+              "Run ./fetch_vectors.sh first, or set VECTORS_DIR.")
+        return 1
 
     failures = [r for r in results if not r[3]]
     print(f"verify_binding: {bound - len(failures)}/{bound} recompute-bound digests matched")

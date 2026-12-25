@@ -62,5 +62,5 @@ No account or key is needed. The public API is rate-limited per IP (20 scans a m
 
 ## Tests
 
-- `pytest --noconftest tests/test_litellm_guardrail.py` runs the guardrail against a mocked AgentAvow API and MCP server, with or without `litellm` installed.
+- In AgentAvow's private repository, `pytest --noconftest tests/test_litellm_guardrail.py` runs the guardrail against a mocked AgentAvow API and MCP server, with or without `litellm` installed.
 - `integrations/litellm/smoke_test.py` installs nothing itself. Run it in a venv with `litellm[proxy]==1.105.0` and `AGENTAVOW_REPO` set. It loads the guardrail the way the proxy does (from `config.yaml`), confirms it is a real `CustomGuardrail` registered for `pre_mcp_call`, and runs LiteLLM's MCP pre-call hook against the live API: deepwiki is allowed and passes the drift check, and a Do not connect repo is refused.

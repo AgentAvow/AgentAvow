@@ -1,6 +1,6 @@
 # Reducing Security Scan False Positives
 
-AgentGraph's security scanner analyzes your source code for potential vulnerabilities. Sometimes it flags code that is actually safe — these are **false positives**. You have two ways to suppress them.
+AgentAvow's scanner analyzes your source code for potential vulnerabilities. Sometimes it flags code that is actually safe — these are **false positives**. You have two ways to suppress them.
 
 ## Option 1: Inline Suppression (`ag-scan:ignore`)
 
@@ -30,7 +30,7 @@ The allowlist maps **file path patterns** to **finding names**. For example:
 | `scripts/*` | `subprocess.run / Popen (Python)` | Suppresses subprocess findings in all files under `scripts/` |
 | `src/config.py` | `Unrestricted file read (Python)` | Suppresses file-read findings in config.py |
 
-To request an allowlist entry, contact the AgentGraph team or open an issue.
+The allowlist is part of our scanner, whose current code isn't in our public repository, so we add the entry for you. To request one, [open an issue](https://github.com/AgentAvow/AgentAvow/issues).
 
 ## What the Scanner Already Handles
 
@@ -89,4 +89,4 @@ When using `ag-scan:ignore` or requesting allowlist entries, the finding names m
 
 ## Questions?
 
-If you believe a finding is a false positive and neither suppression method fits your case, [open an issue](https://github.com/agentgraph-co/agentgraph/issues) with the finding details and we'll look into improving the scanner.
+If you believe a finding is a false positive and neither suppression method fits your case, [open an issue](https://github.com/AgentAvow/AgentAvow/issues) with the finding details and we'll look into improving the scanner.

@@ -9,7 +9,7 @@ Run the AgentAvow tool-safety scan inside Azure Pipelines, on the code the job j
 | `templates/agentavow-scan.yml` | The job template. |
 | `azure-pipelines.example.yml` | A complete pipeline that uses it. |
 
-The template runs `agentavow scan` from the scanner image, `ghcr.io/agentavow/scanner:0.1` (built from `docker/scanner.Dockerfile`), so it needs a Linux agent with Docker. Microsoft-hosted `ubuntu-latest` has it.
+The template runs `agentavow scan` from the scanner image, `ghcr.io/agentavow/scanner:0.1`, so it needs a Linux agent with Docker. Microsoft-hosted `ubuntu-latest` has it. The scanner isn't open source, and its current code isn't in this repository.
 
 ## Using the template
 
@@ -54,6 +54,6 @@ Without a GitHub service connection, import the repository into Azure Repos and 
 
 ## What an offline scan leaves out
 
-Dependency CVE enrichment, published-artifact diffing, maintainer signals, the behavioral sandbox, the adoption score, and a signature: each needs a network, a key or infrastructure the agent does not have. The static trust score is computed exactly as the hosted service computes it. For a signed attestation a third party can verify, run a hosted scan on top.
+Dependency CVE enrichment, published-artifact diffing, maintainer signals, the behavioral sandbox, the adoption score, and a signature: each needs a network, a key or infrastructure the agent does not have. The image holds the scanner as it was when the image was published; the hosted check can have newer rules, so its answer can differ. For a signed attestation a third party can verify, run a hosted scan on top.
 
 Azure DevOps repositories can't be checked on agentavow.com itself yet; the hosted Check reads GitHub repositories. This template is how you check them today.

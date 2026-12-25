@@ -9,8 +9,8 @@
 #   ./run.sh --model    an LLM drives the agent (Vercel AI SDK; needs ANTHROPIC_API_KEY)
 #
 # Ports: MCP_PORT (8787) and API_PORT (8788). State: .state/ (or RUGPULL_STATE).
-# Python: $PYTHON, else the repo's .venv312/.venv, else python3; it needs this
-# repository's backend installed (pip install -e . from the repo root).
+# Python: $PYTHON, else the repo's .venv312/.venv, else python3. The scan step needs
+# AgentAvow's scanner, which isn't in the public repository (see README.md).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,7 +46,8 @@ if [ -z "${PYTHON:-}" ]; then
 fi
 PYTHON="${PYTHON:-python3}"
 ( cd "$REPO" && "${PYTHON:-python3}" -c "import src.scanner.scan" ) >/dev/null 2>&1 || {
-  echo "scan.py needs this repo's backend: (cd $REPO && pip install -e .), or set PYTHON=..." >&2; exit 1; }
+  echo "The scan step needs AgentAvow's scanner, which isn't in the public repository. README.md says what you can run without it." >&2
+  echo "In AgentAvow's private repository: (cd $REPO && pip install -e .), or set PYTHON=..." >&2; exit 1; }
 [ -d "$REPO/sdk/js/dist" ] || (cd "$REPO/sdk/js" && npm install --silent && npm run build --silent)
 [ -d node_modules/@modelcontextprotocol ] || npm install --silent
 for port in "$MCP_PORT" "$API_PORT"; do

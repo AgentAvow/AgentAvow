@@ -1,17 +1,18 @@
 # AgentAvow Safety Model — v1 (`safety-model-v1`, `safety-model-v1.1`)
 
-**Status:** Stable · **Model versions:** `safety-model-v1`, `safety-model-v1.1` (§4.2; selection rule in §10) · **Last updated:** 2026-10-09 (added §4.2 `safety-model-v1.1` graduated curve, the §10 selection rule, and §11.1 thin coverage; 2026-10-02: §5 tier table aligned with the API's six `trust_tier` values)
+**Status:** Stable · **Model versions:** `safety-model-v1`, `safety-model-v1.1` (§4.2; selection rule in §10) · **Last updated:** 2026-10-09 (added §4.2 `safety-model-v1.1` graduated curve, the §10 selection rule, and §11.1 thin coverage; 2026-10-02: §5 tier table aligned with the API's six `trust_tier` values; 2026-12-24: the introduction, §9 and the conformance note now say what a signed result does and doesn't let you check, no rule changed)
 
 This document specifies the **model** AgentAvow uses to turn a scan into a 0–100 safety
 score, a tier, and a Certified verdict. It is the declarative, versioned counterpart to
 the CTEF evidence format: CTEF says *"here is the signed evidence"*, this says *"here is
-exactly how that evidence composes into a score"*. Publishing the model is the point — a
-trust score you can recompute is only meaningful if the composition rule is open.
+how that evidence composes into a score"*. The model is published so that anyone can see
+what a score is made of.
 
 The model (what is measured and how it composes) is specified here; it is deliberately
-separate from the **implementation** (`src/scanner/`) and the **evidence** (the signed
-JWS/CTEF envelope). An independent implementer can read this document and reproduce a
-conforming score from the same findings.
+separate from the **implementation** (AgentAvow's scanner, which is not open source) and
+the **evidence** (the signed JWS/CTEF envelope). An independent implementer can read this
+document and build a scorer that follows the same rules. §9 says what the signed evidence
+lets a reader check.
 
 The key words MUST, SHOULD, MAY are to be interpreted per BCP 14 (RFC 2119/8174).
 
@@ -117,8 +118,7 @@ Under `safety-model-v1.1`, when the shipped-weighted counts give `C = 0` and `H 
 Every other step (dependencies, provenance, maintainer, positive signals, good practices,
 suppressions, clamp) applies unchanged. Results with any critical or high keep the formula
 in §4 exactly as written, including the ceilings: a shipped critical caps the score at
-**45**, and a blocking high caps it at **90**. Reference implementation:
-`src/scanner/scan.py` (`_CURVE_*`).
+**45**, and a blocking high caps it at **90**.
 
 ## 5. Tiers & posture
 
@@ -133,8 +133,8 @@ The clamped score maps to a tier and a recommended execution posture a gateway M
 | 11–30 | Restricted (`restricted`) | orange | Gated · manual approval | 5 | 1024 | yes |
 | 0–10 | Blocked (`blocked`) | red | Do not connect | 0 | 0 | yes |
 
-These are the six tiers the API has always emitted in `trust_tier` / `recommended_limits`
-(`src/trust_tiers.py`); earlier revisions of this table listed a five-word display
+These are the six tiers the API has always emitted in `trust_tier` /
+`recommended_limits`; earlier revisions of this table listed a five-word display
 scheme at different floors, which no surface shows any more.
 
 Adoption is a **separate** axis (teal→magenta, never a safety colour) and never alters the
@@ -175,18 +175,24 @@ Certified only when **all** hold:
 Certified is **revocable**: it holds only while every check holds, re-evaluated on every
 scan. It gates the top label only — it never lowers a grade.
 
-## 9. Attestation & recomputation
+## 9. Attestation & verification
 
 The canonical verdict (this model applied to the findings) is serialized with RFC 8785 JCS
-and signed with Ed25519 (JWS / EdDSA, RFC 7515). Anyone holding the findings + this model +
-the public JWKS can recompute the score byte-for-byte and verify the signature offline. The
-score is the product; the signature is the proof under it.
+and signed with Ed25519 (JWS / EdDSA, RFC 7515). Anyone holding the attestation and the
+public JWKS can verify the signature offline: it shows that AgentAvow issued this score,
+this answer and the findings it lists, and that none of it changed since.
+
+The attestation alone is not enough to derive the score again. The payload does not carry
+every input of §4 (whether a README, a LICENSE or tests are present, for example), and the
+scanner that produced the findings is not open source. For an MCP server, a reader can derive
+the signed per-tool digests from the server's own `tools/list`; see
+[tool-manifest-digest-vectors-v1](./tool-manifest-digest-vectors-v1/).
 
 ## 10. Versioning
 
 A change to any weight, threshold, tier boundary, or the Certified gate is a new model
-version. The signed payload carries no model-version field, so a recompute selects the
-model by the attestation's signed `scannedAt` (the time the score was computed):
+version. The signed payload carries no model-version field, so a reader finds the model a
+score used by the attestation's signed `scannedAt` (the time the score was computed):
 
 | Signed `scannedAt` | Model | Differs in |
 |---|---|---|
@@ -199,7 +205,7 @@ before 2026-10-09 write it with microseconds and `+00:00`, later ones with milli
 
 `scannedAt` is stamped by the scoring run itself: every path that computes a score
 (including catalog re-scores) runs a fresh scan and stamps a fresh `scannedAt`, and no path
-recomputes a stored score under its old timestamp. `scannedAt`, not `issuedAt`, selects
+works out a stored score again under its old timestamp. `scannedAt`, not `issuedAt`, selects
 the model: a cached result can be re-signed later
 (a new `issuedAt`) without being re-scored, so `issuedAt` can postdate the model that
 computed the score. The boundary is the time production pulled the v1.1 change; the
@@ -242,8 +248,7 @@ static evidence and is marked provisional (`decision_final = false`); it may mov
 Each decision carries `decision_reason`, one sentence naming the triggering condition.
 The decision is **unsigned**: it travels beside the signed verdict, derived from the same
 scan result; it is not part of the JWS payload. Certified (section 8) is a separate
-axis and is shown beside the phrase ("Safe to connect · Certified"). Reference
-implementation: `src/scanner/verdict.py` (`decide`).
+axis and is shown beside the phrase ("Safe to connect · Certified").
 
 ### 11.1 Thin coverage reads safe (since 2026-10-08)
 The phrase layer is unsigned (it rides beside the signed verdict and adds no input to the
@@ -265,7 +270,7 @@ The Certified mark is displayed only beside Safe to
 connect, at a score of 81 or above, when the sandbox result is final and coverage is not
 thin; `certified.eligible` is unchanged. Responses carry the display value as
 `certified_mark` (with `certified_mark_reason` naming why an eligible result shows no
-mark). Reference implementation: `src/scanner/verdict.py` (`certified_mark`).
+mark).
 
 ### 11.3 A critical published advisory reads do_not_connect (since 2026-11-18)
 The phrase layer is unsigned, so this change carries no model version; the score is
@@ -287,5 +292,5 @@ decides (`critical known vulnerability CVE-… affects this version (CVSS 9.8; f
 ---
 
 *Conformance: an implementation conforms when, given the same findings and signals, it
-produces the same clamped score, tier, and Certified verdict as specified here. Reference
-implementation: `src/scanner/scan.py` (`_calculate_trust_score`, `_certified_status`).*
+produces the same clamped score, tier, and Certified verdict as specified here. AgentAvow's
+own implementation is not open source.*

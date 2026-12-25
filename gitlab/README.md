@@ -13,7 +13,7 @@ Built for self-managed GitLab behind a firewall, where the hosted scanner cannot
 
 ## What the scan is
 
-`agentavow scan` is the same static engine and scoring the hosted service runs: the 14 detection categories, the allowlist and inline suppressions, MCP-server context, dependency findings from manifests and lockfiles, and the 0-100 trust score. It reads git-tracked files only, so the score matches a hosted scan of the same tree.
+`agentavow scan` is AgentAvow's own static scanner: the detection categories, the allowlist and inline suppressions, MCP-server context, dependency findings from manifests and lockfiles, and the 0-100 trust score. It reads git-tracked files only. The image holds the scanner as it was when the image was published. The hosted check can have newer rules, so its answer can differ.
 
 Two outputs per run:
 
@@ -30,8 +30,7 @@ AgentAvow — my-mcp-server
   Findings    : 0 critical · 2 high · 1 medium · 0 low
 ```
 
-What a local scan does not include, because each needs a network or a key the runner does not have: dependency CVE enrichment, published-artifact diffing, maintainer signals, the behavioral sandbox, the adoption score, and a signature. Those are additive. Their absence leaves the static score intact, and a hosted scan of the same tree computes the identical static portion on top of them.
-
+What a local scan does not include, because each needs a network or a key the runner does not have: dependency CVE enrichment, published-artifact diffing, maintainer signals, the behavioral sandbox, the adoption score, and a signature.
 ## The image
 
 The job runs in the published scanner image, `ghcr.io/agentavow/scanner:0.1`: `python:3.12-slim` plus `git`, `httpx`, `pyyaml` and the scanner package. No web stack, no database driver. Pull it and mirror it into the registry your runners can reach:
@@ -48,7 +47,7 @@ The image sets `safe.directory=*` for git. Runners check the repository out as a
 
 ## Using the component
 
-Components need GitLab 17.0 or newer on the instance that runs the pipeline. The component is published in the GitLab CI/CD Catalog as [AgentAvow scan](https://gitlab.com/explore/catalog/agentavow/agentavow-scan) (project [gitlab.com/agentavow/agentavow-scan](https://gitlab.com/agentavow/agentavow-scan)). The component's own files are MIT; the scanner image it runs (`ghcr.io/agentavow/scanner`) is source-available under the [repository LICENSE](../LICENSE), not MIT. On gitlab.com:
+Components need GitLab 17.0 or newer on the instance that runs the pipeline. The component is published in the GitLab CI/CD Catalog as [AgentAvow scan](https://gitlab.com/explore/catalog/agentavow/agentavow-scan) (project [gitlab.com/agentavow/agentavow-scan](https://gitlab.com/agentavow/agentavow-scan)). The component's own files are MIT; the scanner image it runs (`ghcr.io/agentavow/scanner`) is not. The scanner isn't open source, its current code isn't in this repository, and the [repository LICENSE](../LICENSE) covers the image. On gitlab.com:
 
 ```yaml
 include:

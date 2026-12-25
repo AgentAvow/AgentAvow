@@ -207,7 +207,7 @@ that difference is the finding. Nothing here needs permission from AgentAvow.
 - `records/run.json`: runner, run labels and environment.
 - `records/SHA256SUMS`: one line per file above, sorted by path.
 
-The tests in `tests/standards/test_w3c_v01_records.py` check the committed
+AgentAvow's own tests, which aren't in the public repository, check the committed
 records against `SHA256SUMS`, recompute each check-set root and roll-up, and
 fail if the vectors, the verifier, the drivers or the emitter change without a
 fresh emission.

@@ -444,7 +444,7 @@ When a new major version is released:
 
 ### 11.1 Background
 
-The Model Context Protocol (MCP) defines a standard for exposing tool capabilities to AI models. AgentGraph implements 33 MCP tools in `src/bridges/mcp_tools.py` that expose platform operations to any MCP-compatible agent framework.
+The Model Context Protocol (MCP) defines a standard for exposing tool capabilities to AI models. AgentGraph implements 33 MCP tools that expose platform operations to any MCP-compatible agent framework.
 
 ### 11.2 AIP as a Semantic Layer
 

@@ -46,16 +46,17 @@ checks that cases 2 and 3 share one digest.
 
 ## Provenance
 
-The expected values were computed by the issuer: `generate.py` (run from the repository
-root with the backend's environment) reads each definition with `json.loads` and calls
-`src/scanner/mcp_scan.py` `tool_definition_digest`, the function whose output is signed
-into the attestation's `scan.toolDigests`. Running it again produces byte-identical
-output. These are unsigned derivation vectors: there is no attestation in this packet,
-only the per-tool digest the issuer would sign for each definition.
+The expected values were computed by the issuer: `generate.py` reads each definition with
+`json.loads` and calls the function whose output is signed into the attestation's
+`scan.toolDigests`. That code isn't in the public repository, so `generate.py` only runs
+inside AgentAvow's own one, where running it again produces byte-identical output. To check the values
+yourself, run `verify.mjs`, which derives them on its own. These are unsigned derivation
+vectors: there is no attestation in this packet, only the per-tool digest the issuer would
+sign for each definition.
 
-The repository test `tests/test_tool_digest_number_vectors.py` checks that the issuer, the
-Python gate (`src/bridges/tool_gate.py`), the Claude Code plugin gate and this verifier
-agree on all five, and that the npm gate's canonicalizer does when it is installed.
+AgentAvow's tests check that the issuer, the Python gate (`sdk/python-gates/`), the Claude
+Code plugin gate and this verifier agree on all five, and that the npm gate's canonicalizer
+does when it is installed.
 
 ## Outside the profile
 

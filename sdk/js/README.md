@@ -2,8 +2,8 @@
 
 > **Formerly `agentgraph-trust`.** This package is now published as **`agentavow-trust`**.
 
-JavaScript/TypeScript SDK for **AgentAvow**: a signed, recomputable trust
-score (0 to 100) and an adoption score for any tool, MCP server, package or
+JavaScript/TypeScript SDK for **AgentAvow**: a signed trust score (0 to 100)
+that you can verify offline, and an adoption score for any tool, MCP server, package or
 repo an AI agent connects to.
 
 What is in the box:

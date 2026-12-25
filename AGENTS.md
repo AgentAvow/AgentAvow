@@ -17,7 +17,7 @@ force-push or push to `main` directly. Changes come in as pull requests.
 - `github-action/`, `local-scan-action/` GitHub Actions. `gitlab/`, `bitbucket/`, `azure-devops/` CI templates around the scanner image `ghcr.io/agentavow/scanner`.
 - `docs/standards/` open specs and test vectors (Apache-2.0 / CC BY 4.0). Each vector folder has `generate.mjs` and `verify.mjs`. `docs/conformance/` and `docs/protocol/` hold more fixtures and specs.
 - `docs/api/openapi.json` the public REST API document. It is generated from the service; don't edit it by hand.
-- `demos/rugpull/` a rug-pull demo.
+- `demos/rugpull/` a recorded rug-pull demo and its code. Its scan step needs the private scanner.
 
 Only the standards folders, `plugins/agentavow-trust/` and `sdk/python-gates/` take
 outside contributions (`CONTRIBUTING.md`).

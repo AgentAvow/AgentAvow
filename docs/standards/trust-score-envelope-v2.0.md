@@ -161,7 +161,7 @@ If steps 1-5 pass, the envelope is authentic AND fresh. Step 6 is optional and d
 This spec is conformant when:
 
 1. **Schema:** the envelope passes the JSON Schema in `trust-score-envelope-v2.0.json`.
-2. **Canonicalization:** the SHA-256 of the JCS preimage is byte-identical across the 5 reference JCS implementations (`rfc8785` Py, `canonicalize` JS, `gowebpki/jcs` Go, `cyberphone/json-canonicalization` Java, `serde_jcs` Rust) when run on the 5 reference fixture envelopes in `tests/standards/fixtures/trust-score-envelope-v2.0/`.
+2. **Canonicalization:** the SHA-256 of the JCS preimage is byte-identical across the 5 reference JCS implementations (`rfc8785` Py, `canonicalize` JS, `gowebpki/jcs` Go, `cyberphone/json-canonicalization` Java, `serde_jcs` Rust) when run on the 5 reference fixture envelopes. The fixtures are in AgentAvow's private repository; [open an issue](https://github.com/AgentAvow/AgentAvow/issues) to get them.
 3. **Signature:** a stock `EdDSA` JWS verifier with the correct public key validates `proof.jws`.
 
 The reference fixture envelopes cover:
@@ -182,7 +182,7 @@ Implementations claiming Trust Score v2 conformance MUST produce byte-identical 
 - **AEOESS architecture (aeoess named on A2A #1628):** v2 envelope IS the attestation-layer aggregate; v0.4 receipt-layer composes via `action_ref` correlation.
 - **C1 substrate (`semantic-divergence-boundary-v0`, planned; not yet published):** the discrimination tuple `(claim_type, evidenceType, source_provider_did)` in the v2 contribution shape directly enforces C1 injectivity at envelope assembly time.
 - **C4 substrate (`cross-issuer-federation-v0`, planned; not yet published):** v2 envelopes aggregate across the 8 federation issuers; the methodology breakdown names every issuer per contribution.
-- **JCS substrate:** [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785), in-tree cross-impl runners at `tests/cross-impl/`.
+- **JCS substrate:** [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785). AgentAvow's own tests run the reference implementations against each other.
 
 ---
 

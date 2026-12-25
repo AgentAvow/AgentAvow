@@ -4,7 +4,7 @@ AgentAvow signs every scan attestation with Ed25519: `jws`, a compact JWS (RFC 7
 payload is the RFC 8785 bytes of the attestation. Full scan reports also carry `jws_pq`, a
 signature over the same payload bytes with ML-DSA-87 (FIPS 204), alongside Ed25519. The two
 signatures use different kinds of maths, so a result can still be checked if one of them
-weakens. The decision record is `docs/adr/0009-post-quantum-signatures.md`.
+weakens.
 
 These vectors pin the format and the acceptance rule, so that a verifier written without our
 code can check that it agrees with ours.
@@ -53,8 +53,8 @@ top-level key set to check it against (here `jwks_ed25519_only`) instead of `jwk
 ## The source: test keys, not production keys
 
 `source.json` holds two responses (A and B), a JWKS, and one ML-DSA-87 signature by a key that is
-not in the JWKS. They were signed by AgentAvow's own signing code (`src/signing.py`:
-`create_jws` and `create_pq_jws`) with **published test keys**, whose seeds are in the file.
+not in the JWKS. They were signed by AgentAvow's own signing code
+(not in the public repository) with **published test keys**, whose seeds are in the file.
 The `kid`s are the production ones, so the wire format is exactly what the API serves, but the
 keys are not: the production JWKS will not verify these signatures, and a verifier must never
 trust this JWKS. The test keys' thumbprints:
@@ -64,8 +64,8 @@ trust this JWKS. The test keys' thumbprints:
 | `agentgraph-security-v1` | Ed25519 (test) | `1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y` |
 | `agentgraph-security-mldsa87-v1` | ML-DSA-87 (test) | `Ndx__Es2p6U6t736nkidzeO2g8jZlR5dmfjLmI5PG0E` |
 
-ML-DSA signing is randomized, so rebuilding `source.json` (`tests/standards/pq_vector_source.py`
-in the repository) gives different signature bytes. `generate.mjs` signs nothing: every case is a
+ML-DSA signing is randomized, so rebuilding `source.json` (which only AgentAvow
+can do) gives different signature bytes. `generate.mjs` signs nothing: every case is a
 response from `source.json` as served, or with one named change, so the vector file is a pure
 function of `source.json`.
 
@@ -96,9 +96,8 @@ subject and the issuer are checked separately and are not covered here.
 ## Implementations
 
 `verify.mjs` checks every case with `node:crypto`, or with `@noble/post-quantum` on older Node.
-The issuer's Python code (pyca `cryptography`, `src/signing.py` `verify_pq_jws`) is checked
-against the same file by `tests/standards/test_pq_signature_vectors.py`, which also runs
-`generate.mjs` and compares the bytes.
+The issuer's Python code (pyca `cryptography`; not in the public repository) is checked against
+the same file by AgentAvow's tests, which also run `generate.mjs` and compare the bytes.
 
 ## Licence
 

@@ -99,6 +99,6 @@ Each vector is that listing with one named change, plus the digests it must give
 A negative case names the keys whose digest moved (`changed_keys`), and only those keys may move.
 `key_vectors` covers the key encoding: spaces, `%`, `=`, non-ASCII, an emoji and an overlong URI.
 
-The issuer's Python implementation (`src/scanner/mcp_skills.py`) is checked against this file by
-`tests/test_mcp_skill_digest.py`. `generate.mjs` and `verify.mjs` are two more implementations,
+AgentAvow's own implementation, whose current code isn't in the public repository, is checked
+against this file by its tests. `generate.mjs` and `verify.mjs` are two more implementations,
 written separately.

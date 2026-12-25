@@ -71,13 +71,13 @@ runnable code rather than prose:
 1. **Signature against published JWKS.** A signed
    [`pre-execution-verdict-v0`](../../standards/v0.4-pre-execution-verdict-v0.md) envelope
    carrying the v0 safety verdict, signed EdDSA/Ed25519 as a detached JWS over the RFC 8785 JCS
-   canonical, proof-stripped verdict (the same discipline as `src/trust/envelope_v2.py`). Each
+   canonical, proof-stripped verdict (the same way AgentAvow signs its envelopes). Each
    vector embeds its own JWKS so it verifies offline. `sig_valid` verifies; `sig_tampered_payload`
    (a field mutated after signing) and `sig_foreign_key` (signed by a key absent from the JWKS)
    both fail.
 2. **`action_ref`-to-effective-call binding.** The verdict binds an `action_ref` computed as
    `"sha256:" + hex(SHA-256(JCS({agent_id, action_type, scope, timestamp_ms})))`, the same
-   recipe as `src/trust/action_ref_vectors.py`. The host recomputes it over the effective call it
+   recipe AgentAvow uses. The host recomputes it over the effective call it
    is about to make and requires a match. `bind_match` (effective call equals the bound call)
    passes; `bind_mismatch` (call drifted to a different endpoint) fails.
 
@@ -97,9 +97,9 @@ python3 verify_v0_1.py    # 5/5; exits non-zero if any vector misbehaves
 | bind_mismatch | action_ref vs effective call | fail |
 
 `verify_v0_1.py` uses only stdlib + the same `cryptography`/`rfc8785` the product uses; the
-signing and `action_ref` primitives are byte-for-byte identical to `src/trust/envelope_v2.py`
-and `src/trust/action_ref_vectors.py` (asserted by `gen_v0_1.py` when the source tree is
-present). Signatures are reproducible from fixed seeds, so regeneration is byte-identical.
+signing and `action_ref` primitives are byte-for-byte identical to AgentAvow's own. That code
+isn't in the public repository, so `gen_v0_1.py` checks it only inside AgentAvow's own one and
+skips the check elsewhere. Signatures are reproducible from fixed seeds, so regeneration is byte-identical.
 
 **What each layer proves.** v0 proves screen determinism + verdict canonicalization. v0.1 adds
 the host-level signature-against-JWKS and `action_ref`-binding checks as runnable vectors. The

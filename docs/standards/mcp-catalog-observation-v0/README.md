@@ -80,8 +80,7 @@ The packet also carries the retained raw page bytes and the catalog the consumer
 | `key_trusted` | The SPKI is trusted, or reached by an authorized rotation from a trusted key. |
 | `fresh` | `evaluationTime` falls inside `[issuedAt, expiresAt)`. |
 
-The manifest fold is AgentAvow's own, byte for byte what `_compute_manifest_digest` in
-`src/scanner/scan.py` signs: the sorted `key=digest` lines of `toolDigests`, joined
+The manifest fold is AgentAvow's own, byte for byte what production signs: the sorted `key=digest` lines of `toolDigests`, joined
 with LF and with no trailing LF, then SHA-256, written `sha256:<hex>`. The fold adds no
 prefix of its own. Its domain label sits inside every per-tool digest
 (`agentavow.mcp-tool-definition.v1`), so it is a different construction from TRACE's
@@ -124,7 +123,7 @@ live capture. Every variant is signed with the documented test observer key only
 
 - **Pagination on the wire.** DeepWiki serves its three tools on one page. The scanner
   follows `nextCursor` and binds each page, which is covered by
-  `tests/test_mcp_observation.py`, but this packet has no live multi-page exchange.
+  AgentAvow's own tests, but this packet has no live multi-page exchange.
 - **Historical TLS re-validation.** The packet records the outcome at capture time. It
   does not retain the certificate chain or its status (OCSP/CRL), so a later verifier
   cannot re-run path validation. It can only check the recorded outcome against the
@@ -141,7 +140,8 @@ live capture. Every variant is signed with the documented test observer key only
 `source.json` is the capture: the unsigned scan payload and the raw bytes of the two
 `tools/list` exchanges. `generate.mjs` derives everything else and signs with the test
 keys (Ed25519 is deterministic), so the packet is reproducible offline. A new live
-capture replaces `source.json`:
+capture replaces `source.json`. `make_packet.py` runs AgentAvow's scanner, whose
+current code isn't in the public repository, so only AgentAvow can take one:
 
     DEBUG=true python docs/standards/mcp-catalog-observation-v0/make_packet.py
     node docs/standards/mcp-catalog-observation-v0/generate.mjs

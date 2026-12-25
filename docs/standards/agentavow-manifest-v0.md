@@ -57,7 +57,7 @@ Unknown top-level keys are ignored (forward-compatible). A malformed manifest is
 - A tool with **no manifest** is judged against the registry allowlist only (the default).
 
 ## Relationship to other pieces
-- Consumed by the behavioral tier: `src/scanner/behavioral/` (`parse_manifest` →
-  `run_behavioral(expected_hosts=...)`).
+- Read by AgentAvow's [behavioral sandbox](https://agentavow.com/docs/behavioral-sandbox),
+  which compares the hosts it observes with the ones you declare.
 - Complements `tool_manifest_digest` drift detection (static "did the definition change")
   with **declaration-vs-behavior** verification (did it do what it said).

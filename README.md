@@ -11,19 +11,19 @@ AgentAvow checks MCP servers, packages and skills before your AI agent connects 
 
 ## What this repo holds
 
-This repo holds the parts of AgentAvow you install, run in CI or build on. The service itself (the checker, the API and agentavow.com) is developed in a private repository.
+This repo holds the parts of AgentAvow you install, run in CI or build on. The scanner, the API and agentavow.com aren't open source. We develop them in a private repository, and their current code isn't here.
 
 | Folder | What it is |
 |---|---|
 | [plugins/agentavow-trust/](plugins/agentavow-trust/) | The Claude Code plugin (MIT). [.claude-plugin/](.claude-plugin/) is its marketplace. |
-| [sdk/](sdk/) | Published packages: the stdio MCP server [sdk/mcp-server/](sdk/mcp-server/) (MIT), the npm gates [sdk/js/](sdk/js/), the Python gates [sdk/python-gates/](sdk/python-gates/) (MIT) and older clients. |
+| [sdk/](sdk/) | Published packages: the stdio MCP server [sdk/mcp-server/](sdk/mcp-server/) (MIT), the npm gates [sdk/js/](sdk/js/) (MIT), the Python gates [sdk/python-gates/](sdk/python-gates/) (MIT) and older clients. |
 | [integrations/](integrations/) | Claude Code hook scripts, a Codex skill, an Open Policy Agent policy, a LiteLLM guardrail and a Docker MCP Gateway interceptor. |
 | [github-action/](github-action/), [local-scan-action/](local-scan-action/) | GitHub Actions that check a repo and can fail a build on Do not connect. |
 | [gitlab/](gitlab/), [bitbucket/](bitbucket/), [azure-devops/](azure-devops/) | The same check for GitLab CI, Bitbucket Pipelines and Azure Pipelines. |
 | [docs/standards/](docs/standards/), [docs/conformance/](docs/conformance/), [docs/protocol/](docs/protocol/) | Open specs and test vectors, each with a verifier you can run offline. |
 | [docs/api/openapi.json](docs/api/openapi.json) | The public REST API document. |
 | [docs/keys/](docs/keys/) | Our signing key thumbprints and the key revocation record, a second place to check them. |
-| [demos/rugpull/](demos/rugpull/) | A runnable demo of a tool definition that changes after you connect it. |
+| [demos/rugpull/](demos/rugpull/) | A recorded demo, with its code, of a tool definition that changes after you connect it. |
 
 ## Add it to Claude
 
@@ -60,7 +60,8 @@ Report a bug in anything here, or a wrong answer for a tool, in [Issues](https:/
 
 ## License
 
-The repository [LICENSE](LICENSE) is source-available: you can read and evaluate the code, and all other rights are reserved. A folder with its own license file is covered by that license instead:
+The plugin, the MCP server and the npm and Python gates are open source under MIT. The scanner isn't open source, and its current code isn't in this repo. A folder with its own license file is covered by that license:
 
-- [plugins/agentavow-trust/](plugins/agentavow-trust/), [sdk/mcp-server/](sdk/mcp-server/) and [sdk/python-gates/](sdk/python-gates/): MIT. Other packages in [sdk/](sdk/) carry their own license files.
+- [plugins/agentavow-trust/](plugins/agentavow-trust/), [sdk/mcp-server/](sdk/mcp-server/), [sdk/js/](sdk/js/) and [sdk/python-gates/](sdk/python-gates/): MIT. Other packages in [sdk/](sdk/) carry their own license files.
 - [docs/standards/](docs/standards/): Apache-2.0 and CC BY 4.0; see [CONTRIBUTING.md](CONTRIBUTING.md).
+- Everything else in this repo: you can read and evaluate it, and all other rights are reserved. See [LICENSE](LICENSE).

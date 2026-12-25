@@ -64,11 +64,11 @@ hex (`preimage_hex`, because the bytes are not valid UTF-8) and the `digest`.
 
 ## Provenance
 
-`generate.py`, run from the repository root with the backend's environment, computes the
-expected values with the issuer's `src/scanner/mcp_scan.py` `tool_definition_digest`.
-Running it again produces byte-identical output. These are unsigned derivation vectors.
-`tests/test_tool_digest_noncanonical_vectors.py` checks that the issuer, the Python gate,
-the Claude Code plugin gate and this verifier agree.
+`generate.py` computes the expected values with the function AgentAvow signs with. That code
+isn't in the public repository, so `generate.py` only runs inside AgentAvow's own one, where
+running it again produces byte-identical output. To check the values yourself, run `verify.mjs`, which
+derives them on its own. These are unsigned derivation vectors. AgentAvow's tests check that
+the issuer, the Python gate, the Claude Code plugin gate and this verifier agree.
 
 ## Licence
 

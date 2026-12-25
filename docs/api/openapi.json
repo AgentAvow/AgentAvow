@@ -57760,7 +57760,7 @@
     },
     "/api/v1/public/drift/{owner}/{repo}": {
       "get": {
-        "description": "Signed score/definition drift timeline for a GitHub repo — the recompute-on-\nrelease feed: every version bump that moved the score or drifted the signed\ntool definition, offline-recomputable against our JWKS.",
+        "description": "Signed score/definition drift timeline for a GitHub repo: every version bump\nthat moved the score or drifted the signed tool definition. The signature can be\nchecked offline against our JWKS.",
         "operationId": "drift_repo_api_v1_public_drift__owner___repo__get",
         "parameters": [
           {
@@ -58042,7 +58042,7 @@
     },
     "/api/v1/public/registry-snippet/{owner}/{repo}": {
       "get": {
-        "description": "Return the signed ``server.json`` ``_meta`` block to paste into an MCP registry\nrecord, so the AgentAvow score travels with the connector (offline-recomputable).",
+        "description": "Return the signed ``server.json`` ``_meta`` block to paste into an MCP registry\nrecord, so the AgentAvow score travels with the connector. Anyone can check its\nsignature offline.",
         "operationId": "registry_snippet_api_v1_public_registry_snippet__owner___repo__get",
         "parameters": [
           {
@@ -58593,7 +58593,7 @@
     },
     "/api/v1/public/scan/a2a": {
       "get": {
-        "description": "Grade an **A2A Agent Card** (A2A 1.0, with 0.3 cards read too). Reads the card\nonly, never the agent's code, and sends the agent nothing but a GET for the card.\nFindings: interface URLs (non-https, private addresses, a different site from\nthe card), auth schemes (none on skills that can run code, write data or move\nmoney; weak schemes), injected or encoded instructions in skill and card text, and\nthe card's own JWS signature (verified, unverifiable, or absent; unverifiable\nreads Review). The card's RFC 8785 digest is signed as `scan.agentCard.digest`, so\nthe verdict recomputes offline. `coverage.surface = a2a`.\nE.g. `/public/scan/a2a?card=https://agent.example.com/.well-known/agent-card.json`.",
+        "description": "Grade an **A2A Agent Card** (A2A 1.0, with 0.3 cards read too). Reads the card\nonly, never the agent's code, and sends the agent nothing but a GET for the card.\nFindings: interface URLs (non-https, private addresses, a different site from\nthe card), auth schemes (none on skills that can run code, write data or move\nmoney; weak schemes), injected or encoded instructions in skill and card text, and\nthe card's own JWS signature (verified, unverifiable, or absent; unverifiable\nreads Review). The card's RFC 8785 digest is signed as `scan.agentCard.digest`, so\nyou can check offline which card we read. `coverage.surface = a2a`.\nE.g. `/public/scan/a2a?card=https://agent.example.com/.well-known/agent-card.json`.",
         "operationId": "scan_a2a_endpoint_api_v1_public_scan_a2a_get",
         "parameters": [
           {

@@ -14,6 +14,8 @@ assets/logo.png                      listing icon (512x512)
 
 ## Build
 
+The build script is in AgentAvow's private repository, not in the public one. There:
+
 ```bash
 python3 scripts/build_openai_plugin.py --check   # validate against OpenAI's limits
 python3 scripts/build_openai_plugin.py           # write dist/agentavow-openai-plugin-<version>.zip

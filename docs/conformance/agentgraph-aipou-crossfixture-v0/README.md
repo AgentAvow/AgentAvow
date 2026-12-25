@@ -27,7 +27,7 @@ either half is caught by exactly one side, and neither side has to trust the oth
 ## Definitions
 
 - **AgentGraph `action_ref`** = `"sha256:" + hex(SHA-256(JCS({agent_id, action_type, scope, timestamp_ms})))`,
-  RFC 8785 (JCS) canonicalization. Reference impl: `src/trust/action_ref_vectors.py::compute_action_ref`.
+  RFC 8785 (JCS) canonicalization. The Python under "Reproduce" is the whole derivation.
 - **AIPOU link** = `external-evidence-link-v1`, `linkDigest = sha256(canonicalize({scheme, relation,
   source, target, privacy, issuedAt}))`. Reference impl:
   [`examples/lifecycle-adapter/external-evidence-link.mjs`](https://github.com/0xddneto/AI-Proof-of-Us/blob/main/examples/lifecycle-adapter/external-evidence-link.mjs).
@@ -49,21 +49,28 @@ for (const v of fixture.vectors) {
 // valid_link -> accept ; action_ref_mismatch -> accept (structurally) ; digest_mismatch -> reject
 ```
 
-**AgentGraph side** (Python) — recomputes `action_ref` and binds it to `source.id`:
+**AgentGraph side** (Python, `pip install rfc8785`) — recomputes `action_ref` and binds it to `source.id`:
 
 ```python
-import json
-from src.trust.action_ref_vectors import compute_action_ref
+import hashlib, json, rfc8785
+
+def compute_action_ref(**preimage):   # agent_id, action_type, scope, timestamp_ms
+    return "sha256:" + hashlib.sha256(rfc8785.dumps(preimage)).hexdigest()
+
 fx = json.load(open("fixture.json"))
-mat = fx["agentgraph_recompute_material"]
+# the action each case presents; only the scope differs
+presented = {"valid_link": "urn:scope:read", "action_ref_mismatch__fail_closed": "urn:scope:write"}
 for v in fx["vectors"]:
-    if v["name"] == "digest_mismatch__fail_closed":
-        continue  # AIPOU-owned
-    scope = "valid_read_scope" if "valid" in v["agentgraph_check"]["recompute_over"] else "mismatch_write_scope"
-    got = compute_action_ref(**mat[scope]["preimage"])
+    if v["name"] not in presented:
+        continue  # digest_mismatch is AIPOU-owned
+    got = compute_action_ref(agent_id="did:web:agent.example", action_type="behavioral_eval",
+                             scope=presented[v["name"]], timestamp_ms=1748736000000)
     print(v["name"], "accept" if got == v["link"]["source"]["id"] else "reject")
 # valid_link -> accept ; action_ref_mismatch -> reject
 ```
+
+The preimages are the ones in
+[`ctef-action-ref-near-miss-vectors-v0.json`](../../standards/ctef-action-ref-near-miss-vectors-v0.json).
 
 ## Status / alignment note (v1 — 2026-08-03)
 
