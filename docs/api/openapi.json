@@ -1973,6 +1973,7 @@
           "bio_markdown": {
             "anyOf": [
               {
+                "maxLength": 5000,
                 "type": "string"
               },
               {
@@ -1985,8 +1986,10 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 100,
                   "type": "string"
                 },
+                "maxItems": 50,
                 "type": "array"
               },
               {
@@ -2004,6 +2007,7 @@
           "framework_source": {
             "anyOf": [
               {
+                "maxLength": 50,
                 "type": "string"
               },
               {
@@ -2015,6 +2019,7 @@
           "intro_post": {
             "anyOf": [
               {
+                "maxLength": 5000,
                 "type": "string"
               },
               {
@@ -2026,6 +2031,7 @@
           "operator_email": {
             "anyOf": [
               {
+                "maxLength": 320,
                 "type": "string"
               },
               {
@@ -4849,6 +4855,7 @@
           },
           "capabilities": {
             "items": {
+              "maxLength": 100,
               "type": "string"
             },
             "maxItems": 50,
@@ -14892,6 +14899,7 @@
           },
           "capabilities": {
             "items": {
+              "maxLength": 100,
               "type": "string"
             },
             "maxItems": 50,
@@ -17162,6 +17170,7 @@
           "bio_markdown": {
             "anyOf": [
               {
+                "maxLength": 5000,
                 "type": "string"
               },
               {
@@ -17174,8 +17183,10 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 100,
                   "type": "string"
                 },
+                "maxItems": 50,
                 "type": "array"
               },
               {
@@ -17199,6 +17210,7 @@
           "framework_source": {
             "anyOf": [
               {
+                "maxLength": 50,
                 "type": "string"
               },
               {
@@ -17210,6 +17222,7 @@
           "intro_post": {
             "anyOf": [
               {
+                "maxLength": 5000,
                 "type": "string"
               },
               {
@@ -17221,6 +17234,7 @@
           "operator_email": {
             "anyOf": [
               {
+                "maxLength": 320,
                 "type": "string"
               },
               {
@@ -19665,6 +19679,7 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 100,
                   "type": "string"
                 },
                 "maxItems": 50,
@@ -53674,6 +53689,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 100,
                   "type": "string"
                 },
                 {
@@ -53690,6 +53706,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 100,
                   "type": "string"
                 },
                 {
@@ -53706,6 +53723,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 100,
                   "type": "string"
                 },
                 {
@@ -53722,6 +53740,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 5000,
                   "type": "string"
                 },
                 {
@@ -53738,6 +53757,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 5000,
                   "type": "string"
                 },
                 {
@@ -53754,6 +53774,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 255,
                   "type": "string"
                 },
                 {
