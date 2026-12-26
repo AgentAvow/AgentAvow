@@ -60736,7 +60736,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/history": {
       "get": {
-        "description": "Return the score timeline + per-framework scan history for a repo.\n\nLiving-record proof: AgentAvow publishes the trail of every score\nchange and every framework-level scan, not a one-shot PDF. If the\nrepo is not yet imported as an AgentAvow entity, returns an empty\npayload (HTTP 200) — the page will show a \"first scan\" empty state.",
+        "description": "Return the score timeline of a repo's own checks, signed.\n\nThe last 50 points where the score or a tool definition changed, oldest first. A\nrepo we have no point of returns an empty payload (HTTP 200).",
         "operationId": "public_scan_history_api_v1_public_scan__owner___repo__history_get",
         "parameters": [
           {
