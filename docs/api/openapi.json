@@ -57781,7 +57781,7 @@
     },
     "/api/v1/public/drift/{owner}/{repo}": {
       "get": {
-        "description": "Signed score/definition drift timeline for a GitHub repo: every version bump\nthat moved the score or drifted the signed tool definition. The signature can be\nchecked offline against our JWKS.",
+        "description": "Signed score/definition drift timeline for a GitHub repo: every version bump\nthat moved the score or drifted the signed tool definition. The signature can be\nchecked offline against our JWKS. A repo that turned private has one only for its\nsigned-in owner.",
         "operationId": "drift_repo_api_v1_public_drift__owner___repo__get",
         "parameters": [
           {
@@ -57811,6 +57811,22 @@
               "title": "Quiet",
               "type": "boolean"
             }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
           }
         ],
         "responses": {
@@ -57833,6 +57849,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Drift Repo",
         "tags": [
           "preflight"
@@ -60736,7 +60757,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/history": {
       "get": {
-        "description": "Return the score timeline of a repo's own checks, signed.\n\nThe last 50 points where the score or a tool definition changed, oldest first, in\nany spelling of the name. A repo we have no point of returns an empty payload\n(HTTP 200) without a signature: nobody has looked whether there is such a repo.",
+        "description": "Return the score timeline of a repo's own checks, signed.\n\nThe last 50 points where the score or a tool definition changed, oldest first, in\nany spelling of the name. A repo we have no point of returns an empty payload\n(HTTP 200) without a signature: nobody has looked whether there is such a repo.\nSo does a repo that turned private, to everybody but its signed-in owner.",
         "operationId": "public_scan_history_api_v1_public_scan__owner___repo__history_get",
         "parameters": [
           {
@@ -60755,6 +60776,22 @@
             "schema": {
               "title": "Repo",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
             }
           }
         ],
@@ -60780,6 +60817,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Public Scan History",
         "tags": [
           "public-scan"
