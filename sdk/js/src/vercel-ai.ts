@@ -57,6 +57,7 @@
 //
 // Runtime: WebCrypto + fetch only (Node 18+, Bun, Deno, edge runtimes).
 
+import { plain } from '../src/plain.js';
 import {
   GateError, createGate, parseCoordinate, toolDigest, toolKey,
   type BlockTrigger, type Decision, type Gate, type GateHooks, type GatePolicy, type OnReview,
@@ -174,14 +175,20 @@ function detail(d: Decision): string {
     .replace(/ Not run\.$/, '');
 }
 
+/** A core warning with our name in front, once. @internal */
+export function warningText(m: string): string {
+  return /^AgentAvow\b/.test(m) ? m : `AgentAvow: ${m}`;
+}
+
 /** The one-line message for a decision, leading with the phrase. `ran`: whether
  *  the tool was run ('blocked' | 'ran' | 'approved'). */
 export function gateMessage(d: Decision, ran: 'blocked' | 'ran' | 'approved' = 'blocked'): string {
-  const who = d.toolName ? `'${d.toolName}'` : (d.server ?? 'the target');
+  const who = d.toolName ? `'${plain(d.toolName, 160)}'` : (d.server ?? 'the target');
   let what: string;
   if (ran === 'blocked') what = `${who} was not run.`;
   else if (ran === 'approved') what = `${who} ran after approval.`;
-  else if (d.decision === 'review') what = `${who} ran (onReview: 'warn').`;
+  else if (d.outcome === 'unscanned') what = `${who} ran (onUnscanned).`; // 'allow', or 'review' with onReview: 'warn'
+  else if (d.decision === 'review' && SWITCH[d.outcome] !== 'onApiError') what = `${who} ran (onReview: 'warn').`;
   else if (d.outcome !== 'allow' && SWITCH[d.outcome]) what = `${who} ran (${SWITCH[d.outcome]}: 'allow').`;
   else what = `${who} ran.`;
   return `${headline(d)} — ${what} ${detail(d)}`;
@@ -325,7 +332,7 @@ export function createVercelGate(options: VercelGateOptions = {}): VercelGate {
     onReview: usesApproval ? 'block' : policy.onReview,
     fetch: options.fetch, confirm: options.confirm, jwks: options.jwks, now: options.now,
     mlDsaVerify: options.mlDsaVerify,
-    onWarn: (m, d) => userWarn(d && m === d.reason ? gateMessage(d, 'ran') : `AgentAvow: ${m}`, d),
+    onWarn: (m, d) => userWarn(d && m === d.reason ? gateMessage(d, 'ran') : warningText(m), d),
   });
   const views = new WeakMap<GateableTool, Promise<{ view: ToolView | null; candidates: Array<[ToolDefinition, string | null]> }>>();
 
@@ -394,8 +401,8 @@ export function createVercelGate(options: VercelGateOptions = {}): VercelGate {
       d.grade?.findings.some((f) => String(f.severity ?? '').toLowerCase() === s));
     if (!hits.length) return d;
     return {
-      ...d, decision: 'do_not_connect', allowed: false, outcome: 'finding',
-      reason: `AgentAvow: do not connect '${d.toolName}' on ${d.server}: the answer carries ${hits.join(' and ')} ` +
+      ...d, decision: 'do_not_connect', allowed: false, certified: false, outcome: 'finding',
+      reason: `AgentAvow: do not connect '${plain(d.toolName, 160)}' on ${d.server}: the answer carries ${hits.join(' and ')} ` +
         `findings (blockOn). Report: ${d.reportUrl}`,
     };
   };

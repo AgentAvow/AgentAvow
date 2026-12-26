@@ -1,14 +1,6 @@
-"""AgentAvow trust provider for Microsoft Agent Governance Toolkit.
+"""agentavow-agt is retired. It sends nothing and answers "unknown" for every agent.
 
-Usage with AGT::
-
-    from agentmesh_agentgraph import AgentAvowTrustProvider
-
-    provider = AgentAvowTrustProvider()
-    engine = TrustEngine(external_providers=[provider])
-    score = await engine.get_trust_score("agent-123")
-
-``AgentGraphTrustProvider`` is the old name of the same class and keeps working.
+It has no successor. ``AgentGraphTrustProvider`` is the old name of the same class.
 """
 from __future__ import annotations
 

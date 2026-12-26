@@ -402,6 +402,12 @@ test('0.2.x aliases: minScore, onFail, failClosed, blockOn severities', { skip }
   const warned = [];
   assert.match(await run(mod.wrapTools(makeTools(), opts(down, { failClosed: false, onWarn: (m) => warned.push(m) }))), /^ran/);
   assert.match(warned.join('\n'), /onApiError: 'allow'.*TypeError: fetch failed/);
+  // a reason that was let through, beside the one that decided: our name stands once
+  const low = fakeNet({ grade: scanJson({ score: 40 }) });
+  const told = [];
+  await run(mod.wrapTools(makeTools(), opts(low, { onApiError: 'allow', onReview: 'block', onWarn: (m) => told.push(m) })));
+  assert.ok(told.some((m) => m.startsWith("AgentAvow's attestation")), told.join('\n'));
+  assert.doesNotMatch(told.join('\n'), /AgentAvow: AgentAvow/);
   const closed = await run(mod.wrapTools(makeTools(), opts(down)));
   assert.equal(closed.agentavow.outcome, 'api_error');
   // blockOn: 0.2.x severities; 'high' blocks, 'medium' still blocks too

@@ -157,8 +157,10 @@ class AgentAvowMCPGate:
         if getattr(server, _WRAPPED, False):
             return server
         coord = coordinate or self.coordinate_of(server)
-        label = str(getattr(server, "name", "") or (display_server(coord) if coord else "")
-                    or "MCP server")
+        name = str(getattr(server, "name", None) or "")
+        if "://" in name:  # the SDK's default name: the transport and the whole address
+            name = ""
+        label = name or (display_server(coord) if coord else "") or "MCP server"
         connect, list_tools, call_tool = server.connect, server.list_tools, server.call_tool
         served: dict[str, dict] = {}
         setattr(server, _WRAPPED, True)

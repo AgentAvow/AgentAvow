@@ -57,6 +57,7 @@ from agentavow_gates.core import (
     display_server,
     evaluate,
     parse_coordinate,
+    plain_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -152,8 +153,9 @@ class AgentAvowClaudeGate:
             d = self.gate.unmapped_decision(tool_name)
             if d.allow and tool_name not in self._warned:
                 self._warned.add(tool_name)
-                self.gate.on_warn(f"AgentAvow: '{tool_name}' comes from a server the gate was "
-                                  "not given (check_mcp_servers or servers=); not gated.")
+                self.gate.on_warn(f"AgentAvow: '{plain_text(tool_name, 160)}' comes from a "
+                                  "server the gate was not given (check_mcp_servers or "
+                                  "servers=); not gated.")
             return d
         return await self.gate.acheck(tool_name, coord, mcp_name=ref[1])
 

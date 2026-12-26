@@ -62,7 +62,9 @@ Settings (environment of the gateway process, all optional):
   AGENTAVOW_FAIL_ON=review               also stop "Review before you connect".
   AGENTAVOW_DENY_BELOW=<0-100>           also stop a score below this number.
   AGENTAVOW_DOCKER_ALLOW=a,b             server names you have reviewed and allow
-                                         (a changed tool definition still stops).
+                                         (a changed tool definition still stops). A
+                                         server at a private address (localhost, 10.x,
+                                         a Tailscale name) runs only when it is here.
   AGENTAVOW_FAIL_CLOSED=1                stop when no answer can be had.
   AGENTAVOW_ON_DRIFT=warn                log a changed or unknown tool definition and
                                          let the call run (default: deny).
@@ -77,10 +79,10 @@ Settings (environment of the gateway process, all optional):
 
 What leaves your machine: one request to https://agentavow.com/api/v1/public/scan
 per image or URL per hour. A URL is sent without its user name, password, query or
-fragment, and never when its path looks like a key. Tool names, arguments and
-results are never sent. For a remote server whose answer carries tool digests, one
-initialize + tools/list exchange with that server itself, at the same URL, per
-recheck window.
+fragment, and never when its path looks like a key or its host is one used only
+inside a network. Tool names, arguments and results are never sent. For a remote
+server whose answer carries tool digests, one initialize + tools/list exchange with
+that server itself, at the same URL, per recheck window.
 
 Standard library only; Python 3.9 or later.
 """
@@ -109,7 +111,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 API = "https://agentavow.com/api/v1"
 WEB = "https://agentavow.com"
@@ -500,15 +502,47 @@ def image_coord(value: str) -> tuple[str, str, str | None]:
     return ("docker", name, digest or None)
 
 
+# Kept for protocols, tunnels (6to4 holds an IPv4 address) and documentation; not every
+# Python version's is_global knows them all.
+_NOT_PUBLIC = [ipaddress.ip_network(n) for n in ("2001::/23", "2002::/16", "3fff::/20")]
+
+
 def _is_local_host(host: str) -> bool:
     host = host.lower().rstrip(".")
     if not host:
         return True
     try:
-        return not ipaddress.ip_address(host).is_global
+        ip = ipaddress.ip_address(host)
+        return not ip.is_global or any(ip in block for block in _NOT_PUBLIC)
     except ValueError:
+        pass
+    try:  # an IP address spelled another way: 127.1, 0x7f.0.0.1
+        socket.inet_aton(host)
+        return True
+    except (OSError, ValueError):
         return "." not in host or host.endswith(
             (".localhost", ".local", ".internal", ".lan", ".home.arpa"))
+
+
+# A server at a private address isn't asked about, so it has no answer: it is always
+# stopped, unless its name is in AGENTAVOW_DOCKER_ALLOW.
+PRIVATE_ADDRESS = "AgentAvow doesn't look up private addresses, so this server has no answer"
+
+
+class PrivateAddressError(BlockedError):
+    """A server on this machine, at a private IP or under a name inside a network."""
+
+
+# Names used only inside a network, and names that often lead back into one.
+_INSIDE_RE = re.compile(
+    r"\.(?:corp|home|intranet|localdomain|private|test|example|invalid|corpnet|domain|workgroup"
+    r"|priv|lab|dmz|cluster|consul|k8s|svc|vpn|server|router|gateway|loc|intern|extranet|onion"
+    r"|nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|vcap\.me|lacolhost\.com|ts\.net"
+    r"|fritz\.box)$")
+
+
+def _private(host: str) -> bool:
+    return _is_local_host(host) or _INSIDE_RE.search(host.lower().rstrip(".")) is not None
 
 
 # Well-known key prefixes (OpenAI/Stripe `sk-`, `pk_`, `rk_`, GitHub `ghp_` and
@@ -538,6 +572,27 @@ def _key_like(part: str) -> bool:
     return False
 
 
+# Hosting services that give every app a random name: a long one or a UUID there is no key.
+_RANDOM_HOSTS = (".on.aws", ".amazonaws.com", ".azurewebsites.net", ".cloudfront.net",
+                 ".run.app", ".azurecontainerapps.io", ".vercel.app", ".workers.dev",
+                 ".replit.dev", ".lovable.app")
+
+
+def _has_secret_host(host: str) -> bool:
+    if ":" in host:
+        return False    # an IPv6 address
+    if host.lower().endswith(_RANDOM_HOSTS):
+        return any("=" in label or _KEY_PREFIX_RE.search(label) for label in host.split("."))
+    return any(_key_like(label) for label in host.split("."))
+
+
+def _random_name(coord: tuple) -> bool:
+    """A server at a hosting service under a name that could be a key: it is looked up, and
+    runs only once there is an answer."""
+    host = (urllib.parse.urlsplit(coord[1]).hostname or "") if coord[0] == "mcp" else ""
+    return host.endswith(_RANDOM_HOSTS) and any(_key_like(label) for label in host.split("."))
+
+
 def _has_secret_path(path: str) -> bool:
     return any(_key_like(seg) for seg in urllib.parse.unquote(path).split("/") if seg)
 
@@ -554,12 +609,15 @@ def url_coord(value: str) -> tuple[str, str, None]:
         port = p.port
     except Exception:  # noqa: BLE001
         raise BlockedError("its URL can't be read") from None
+    if not host or "\\" in value:
+        raise BlockedError("its URL can't be read")
+    if _private(host) and p.scheme.lower() in ("https", "http"):
+        raise PrivateAddressError(PRIVATE_ADDRESS)
     if p.scheme.lower() != "https" or re.search(r"\s", value.strip()):
         raise BlockedError("its URL is not https")
-    if _is_local_host(host):
-        raise BlockedError("it runs on a local or private address AgentAvow can't reach")
-    if _has_secret_path(p.path) or (":" not in host and any(
-            _key_like(label) for label in host.split("."))):
+    if "%" in host:
+        raise BlockedError("its URL can't be read")
+    if _has_secret_path(p.path) or _has_secret_host(host):
         raise BlockedError("its URL carries what looks like a key, which is never sent")
     h = host.lower()
     netloc = (f"[{h}]" if ":" in h else h) + (f":{port}" if port else "")
@@ -1094,7 +1152,9 @@ def _write_cache(updates: dict[str, Any], path: Path | None = None,
 def fetch_answer(kind: str, target: str, version: str | None = None) -> dict[str, Any] | None:
     """{"decision", "reason", "score"} from the public scan API, plus "jws" (the signed
     attestation) when the answer carries one, or None for an explicit "no answer yet"
-    (202). Network errors and timeouts raise."""
+    (202) or a server AgentAvow isn't asked about. Network errors and timeouts raise."""
+    if kind == "mcp" and _private(urllib.parse.urlsplit(target).hostname or ""):
+        return None  # url_coord stops these before; a last look before anything is sent
     req = urllib.request.Request(grade_url(kind, target, version), headers={
         "User-Agent": f"agentavow-docker-gate/{__version__}", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 — fixed https host
@@ -1104,6 +1164,8 @@ def fetch_answer(kind: str, target: str, version: str | None = None) -> dict[str
     if not isinstance(data, dict) or data.get("decision") not in PHRASES:
         return None
     score = data.get("trust_score")
+    if score is None and data["decision"] == "safe":
+        return None  # a Safe without a score is no answer
     out = {"decision": data["decision"],
            "reason": str(data.get("decision_reason") or "")[:300],
            "score": score if isinstance(score, int) and not isinstance(score, bool) else None}
@@ -2035,6 +2097,13 @@ def check_server(tool: str, s: dict[str, Any], rest: str) -> str | None:
     except BlockedError as why:
         if allowed:
             return None
+        if isinstance(why, PrivateAddressError):
+            _log(f"stopped {tool} on {name}: {PRIVATE_ADDRESS}. AGENTAVOW_DOCKER_ALLOW={name} "
+                 "lets this one server through.")
+            return block_result(
+                f"{PRIVATE_ADDRESS}. Server: '{_shown(name)}'. AgentAvow stopped this call. Not "
+                "run. The person running this Docker MCP Gateway can let this server through "
+                "with AGENTAVOW_DOCKER_ALLOW.")
         return _blocked(f"AgentAvow can't check what '{_shown(name)}' runs: {why}")
     if allowed:
         # The person reviewed this server's answer. A tool definition that changed
@@ -2059,7 +2128,15 @@ def check_server(tool: str, s: dict[str, Any], rest: str) -> str | None:
                 f"AgentAvow stopped this call to '{_shown(name)}': {phrase}{score}. Not run. "
                 "The person running this Docker MCP Gateway can review the report and allow "
                 f"this server. Report: {report_url(kind, target, version)}")
-    if any(answers.get(c) is None for c in coords) and _fail_closed():
+    none = [c for c in coords if answers.get(c) is None]
+    if any(_random_name(c) for c in none):
+        _log(f"stopped {tool} on {name}: no answer yet, and the server's address has a random "
+             f"name. AGENTAVOW_DOCKER_ALLOW={name} lets this one server through.")
+        return block_result(f"AgentAvow has no answer yet for '{_shown(name)}', and its address "
+                            "has a random name. AgentAvow stopped this call. Not run. The person "
+                            "running this Docker MCP Gateway can let this server through with "
+                            "AGENTAVOW_DOCKER_ALLOW.")
+    if none and _fail_closed():
         return block_result(f"AgentAvow has no answer yet for '{_shown(name)}', and this "
                             "gateway stops tools it cannot check. AgentAvow stopped this "
                             "call. Not run.")

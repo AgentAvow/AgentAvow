@@ -63,8 +63,6 @@ class Recorder:
      "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.us-east-1.on.aws/mcp"),
     ("https://my-mcp-server-a1b2c3d4e5-uc.a.run.app/mcp",
      "https://my-mcp-server-a1b2c3d4e5-uc.a.run.app/mcp"),
-    ("https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp",
-     "https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp"),
 ])
 def test_public_endpoint_drops_userinfo_query_and_fragment(url, expected):
     assert tg.public_endpoint(url) == expected
@@ -99,6 +97,7 @@ def test_public_endpoint_refuses_a_key_looking_path(url):
     "https://sk-live-Ab3dEfGhIjKlMnOpQrSt1.example.com/mcp",
     "https://hf_AbCdEfGhIjKlMnOpQrStUv.example.com/mcp",
     "https://token=abc.example.com/mcp",
+    "https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp",
 ])
 @pytest.mark.parametrize("fail_closed", [True, False])
 def test_a_key_in_the_host_is_never_sent_and_fail_closed_decides(url, fail_closed):

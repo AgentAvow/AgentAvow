@@ -1,4 +1,7 @@
-"""AgentGraph bridge for CrewAI — trust-gated tools and agent registration."""
+"""agentavow-bridge-crewai is retired. It sends nothing and stops every tool it guards.
+
+Its successor is agentavow-gates: https://pypi.org/project/agentavow-gates/
+"""
 from __future__ import annotations
 
 from agentgraph_bridge_crewai.guard import (

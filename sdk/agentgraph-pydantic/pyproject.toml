@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentavow-pydantic"
-version = "0.3.0"
-description = "Check a repo with AgentAvow before a PydanticAI agent uses it: the answer, the reason and a 0-100 trust score."
+version = "0.3.1"
+description = "Retired: it sends nothing and refuses every tool. Use agentavow-gates instead."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["agentavow", "agentgraph", "pydantic", "pydantic-ai", "trust", "agents", "security"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 7 - Inactive",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
@@ -25,6 +25,7 @@ classifiers = [
     "Topic :: Security",
     "Topic :: Software Development :: Libraries",
 ]
+# Not used any more. They stay, so nothing that came in with this package goes missing.
 dependencies = [
     "httpx>=0.25",
     "pydantic>=2.0",
@@ -35,7 +36,7 @@ dev = ["pytest>=7.0", "pytest-asyncio>=0.21"]
 
 [project.urls]
 Homepage = "https://agentavow.com"
-Documentation = "https://agentavow.com/docs"
+"Use instead" = "https://pypi.org/project/agentavow-gates/"
 Repository = "https://github.com/AgentAvow/AgentAvow"
 
 [tool.hatch.build.targets.wheel]

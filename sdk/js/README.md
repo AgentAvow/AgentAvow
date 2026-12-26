@@ -67,7 +67,23 @@ An MCP server URL is sent without its login (`user:pass@`), query string and
 fragment, so a token there stays on your machine. A URL whose path or host looks
 like it holds a key (a UUID, `sk-…`, `ghp_…`, a JWT, `token=…` and similar) is not
 sent at all; remove the key and try again. Neither is a URL with no host
-(`https:///…`). A `https://github.com/owner/repo/…` URL is checked as the repo.
+(`https:///…`), one at a private address (`*.nip.io`, `*.sslip.io` and `*.ts.net` count
+as one), or something that isn't a name in the place of a package. A `https://github.com/owner/repo/…` URL is checked as the repo.
+The gates below follow the same rules and block by default what isn't sent. For a private
+address `onUnscanned` decides (see [below](#servers-at-a-private-address)), for the rest `onApiError`.
+
+**If you gave the gate or the scan command in 0.2.1 to 0.5.0 a server, repo or package URL
+that holds a login or key, change that login or key.** Those versions could send the whole URL
+to agentavow.com and repeat it in their output. 0.6.0 doesn't.
+
+**The same goes for an address you gave `TrustClient` in 0.2.0 to 0.6.0** (`checkRepo`,
+`getAggregate`, `getContributions`, `verify`): it was sent as it was. 0.6.1 sends only a repo's
+owner and name, or a DID.
+
+**0.6.0 can also stop calls that ran before, with the default settings:** calls to a server at
+a private address, such as `*.ts.net` (`onUnscanned` decides), and calls where AgentAvow's
+answer is one the gate doesn't know, such as `not_checked`, whatever score stands beside it
+(`onApiError` decides).
 
 The first check of a tool can take about a minute. Until it lands, `scan` prints
 "Still checking" on stderr. It exits 0 with the default `--fail-on none`, and 3
@@ -180,11 +196,12 @@ const c = await gate.checkToolCall({ server, toolName: 'ask_wiki_question', serv
 if (!c.allowed) throw new Error(c.reason)
 ```
 
-How it decides, in order:
+How it decides. When more than one of these applies, the strictest decides: an `allow`
+for one reason never lifts another.
 
 1. AgentAvow could not answer, or the attestation did not verify: `onApiError`
    (default `block`, fail closed).
-2. No answer for the target: `onUnscanned` (default `block`).
+2. No answer for the target, or a server at a private address: `onUnscanned` (default `block`).
 3. A `blockOn` trigger fired: `do_not_connect`. Defaults: a critical finding, a
    sandbox canary credential exfiltrated, a known-malicious dependency, the
    blocked tier (score 0 to 10). Add `'high'` to block on high findings too.
@@ -213,15 +230,31 @@ The policy is one JSON-able object:
 | `blockOn` | `['critical', 'sandbox_canary', 'malicious_dependency', 'blocked_tier']` | Hard stops, regardless of score. `'high'` is available. |
 | `onReview` | `'block'` | `block` / `warn` / `confirm`. |
 | `onDrift` | `'block'` | `block` / `review` / `allow` for a changed or unknown tool definition. |
-| `onUnscanned` | `'block'` | `block` / `review` / `allow` when there is no answer. |
-| `onApiError` | `'block'` | `block` (fail closed) / `allow` (run with a warning). Headless agents should keep the default. |
+| `onUnscanned` | `'block'` | `block` / `review` / `allow` when there is no answer (`allow` runs with a warning; the decision reads `review`). |
+| `onApiError` | `'block'` | `block` (fail closed) / `allow` (run with a warning; the decision then reads `review`, never `safe`). `allow` lets every server's calls run while AgentAvow is down. Headless agents should keep the default. |
 | `maxStaleMs` | 30 days | Older analysis is `review`. |
 | `cacheTtlMs` | 1 hour | In-memory answer cache; a stale entry is served while one refresh runs. |
 | `pins` | `{}` | `{ server: { toolName: 'sha256:…' } }`: expected digests you reviewed; they replace the signed map for that server. |
 | `verifySignature` | `true` | Verify the JWS and decide on signed fields only. See below. |
 | `requirePq` | `false` | Also require the post-quantum `jws_pq` (ML-DSA-87) to be present and verified. See below. |
 | `unmapped` | `'allow'` | A tool that maps to no server (your own function). |
-| `baseUrl`, `jwksUrl`, `timeoutMs`, `headers` | AgentAvow's public API and JWKS | Endpoints and transport. |
+| `baseUrl`, `jwksUrl`, `timeoutMs`, `headers` | AgentAvow's public API and JWKS | Endpoints and transport. Of `headers` only `Accept` goes to agentavow.com; an AgentAvow you run yourself gets them all. |
+
+#### Servers at a private address
+
+AgentAvow doesn't look up private addresses: `localhost`, `10.x`, `192.168.x`, `*.corp`,
+`*.ts.net` (Tailscale), `*.nip.io` and the like, also when the server is open to the
+internet. Nothing is sent, and such a server has no answer. `onUnscanned` decides:
+
+- `'block'` (the default): its calls don't run. The reason says "AgentAvow doesn't look up
+  private addresses, so this server has no answer".
+- `'allow'`: they run with a warning, and the decision reads `review`, never `safe`. That
+  goes for every server without an answer.
+- One server only: `onUnscanned: 'review'` with `onReview: 'confirm'` and a `confirm` hook
+  that returns true for that `decision.server`. The hook is then asked about every `review`.
+
+If the server runs a published package or a public repo, name that instead
+(`toolToServer: { my_tool: 'npm:@scope/server' }`), and the gate checks it.
 
 Hooks (not JSON): `fetch` (injected for tests and proxies), `confirm`,
 `onWarn`, `jwks` (an inline JWKS for air-gapped verification), `mlDsaVerify`
@@ -522,6 +555,11 @@ What changes for a 0.2.x caller:
 | `verify(did, { now? })` | `getAggregate` + `verifyEnvelope` in one call |
 
 API base is `<baseUrl>/api/v1`; the JWKS is served outside that prefix.
+
+A `did` or a repo is sent only when it has that form. Anything else, such as an address or
+a known kind of key (`ghp_…`), throws an `AgentGraphError` that starts with "Not sent:",
+before a request is made. Any other key given as an owner's or a repo's name can't be told
+from a name and is sent.
 
 ### `verifyEnvelope(envelope, jwks, { now? })`
 

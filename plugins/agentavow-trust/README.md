@@ -36,6 +36,11 @@ not have to take AgentAvow's word for it.
 
 Scanning is free and needs no account.
 
+**If you used 0.1.0 to 0.1.90 and an MCP server in your config was started from a package
+address with a token or login in it, change that token:
+[the notice](https://github.com/AgentAvow/AgentAvow/security/advisories/GHSA-gcph-vg44-fwf8)
+says what happened and what to do.**
+
 **Cost to Claude:** zero tokens per check (the hooks run as scripts on your machine, and Safe to connect says nothing), and under 1,000 tokens a session for the connector's tool names and instructions, the command and the skill. Run `/context` with the plugin on and off to see it.
 
 ## What the plugin adds
@@ -48,13 +53,13 @@ Scanning is free and needs no account.
 | Install-time hook | When a server is about to be added (`claude mcp add …`, or a write to `.mcp.json`), checks it first. "Do not connect": Claude Code asks you, with the answer as the reason. Anything else (Safe to connect; Review before you connect; not scannable): a one-line answer and the add proceeds. Never denies. | Claude Code, Cowork |
 | Package installs | When Claude runs `npm`/`pnpm`/`yarn`/`bun` add or install, `pip`/`python -m pip` install, `uv add`, `uv pip install`, `pipx install` or `poetry add` with named packages (up to 5 per command; with more, it asks first and names the ones it did not check; an install command over 100 KB asks too), each is checked against its stored answer. Safe to connect: silent, unless part of the package could not be read (a file past the read cap or past the unpack budget), which gets one quiet note. Deprecated by its maintainer: a one-line note that it is deprecated (not a security finding). Review before you connect: a one-line note and the install proceeds; when the only reason is too little code to check (fewer than 8 files read), or code that ships as a few large bundled files not read in full, the note is a quiet ℹ️ line that says so. Do not connect: Claude Code asks you first. Lockfile installs (`npm install`, `npm ci`, `uv sync`), requirements files, local paths and repository or URL installs are left alone, and so is text that only names an install, such as a README being written or a quoted commit message (since 0.1.89; a script that is written and run directly in the same command is still checked; one that another program starts, or that runs later, such as a git hook, is not); a package AgentAvow could not check (not found, not scannable, or the service is busy) gets a one-line "not checked" note; an offline or slow check stays silent. The next session start mentions once how many installs were checked. Turn it off with `AGENTAVOW_INSTALL_CHECKS=off`. | Claude Code, Cowork |
 | Exposed Vite dev server | When Claude is about to start Vite's dev or preview server open to the network (`vite --host`, a `dev`/`start`/`serve`/`preview` script that runs it that way, or `server.host` set to every interface in `vite.config.*`; loopback hosts are left alone, and `cd` within the command is followed), the installed vite's stored answer is read (the same package request as install checks, without the adoption lookup). If that version has an advisory CISA lists as actively exploited, a one-line warning says so. Warn-only: the command goes ahead. Off with `AGENTAVOW_INSTALL_CHECKS=off`. Since 0.1.72. | Claude Code, Cowork |
-| SessionStart hook | At the start of a session, checks each MCP server this session can use (user scope, this project, and the servers your installed plugins bring) that it has not seen before, and the project's direct dependencies: package.json `dependencies` (or `devDependencies` when there are none), requirements.txt, pyproject `[project].dependencies`, and Cargo.toml `[dependencies]` (Rust crates). In a workspace root with no manifest of its own, it reads the manifests one folder down (up to 5 sub-projects; never in your home folder). Up to 8 dependencies per start, re-checked only when the declared version changes; `AGENTAVOW_PRECHECK_DEPS=off` turns the dependency pass off. A server whose check has no answer within the start's time limit (a first scan can take a minute or more) is named as still being checked and asked about again at the next start until its answer shows (at most 5 starts or 24 hours; then it is reported once as "not checked: check timed out" and checked again in a week). Servers for other projects are counted and checked when you open them. Claude opens its first reply with a one-line summary (how many read Safe to connect, Review before you connect and Do not connect, and the one needing attention), and keeps one line per server and dependency for when you ask. Dependencies are already installed: their answer is advice, never a stop. | Claude Code, Cowork |
+| SessionStart hook | At the start of a session, checks each MCP server this session can use (user scope, this project, and the servers your installed plugins bring) that it has not seen before, and the project's direct dependencies: package.json `dependencies` (or `devDependencies` when there are none), requirements.txt, pyproject `[project].dependencies`, and Cargo.toml `[dependencies]` (Rust crates). In a workspace root with no manifest of its own, it reads the manifests one folder down (up to 5 sub-projects; never in your home folder). Up to 8 dependencies per start, re-checked only when the declared version changes; `AGENTAVOW_PRECHECK_DEPS=off` turns the dependency pass off. A server whose check has no answer within the start's time limit (a first scan can take a minute or more) is named as still being checked and asked about again at the next start until its answer shows (at most 5 starts or 24 hours; then it is reported once as "not checked: check timed out" and checked again in a week). When AgentAvow is busy, the check stops, says so in one sentence, and goes on at a later start; that never counts against a server. A server that a version before 0.1.93 left as timed out is asked about once more. Servers for other projects are counted and checked when you open them. Claude opens its first reply with a one-line summary (how many read Safe to connect, Review before you connect and Do not connect, and the one needing attention), and keeps one line per server and dependency for when you ask. Dependencies are already installed: their answer is advice, never a stop. | Claude Code, Cowork |
 | PreToolUse gate | Before each MCP tool call, checks the answer on file for that server. Stops a call to a server whose answer is "Do not connect" (and, as before, one in the blocked tier), unless you allowed that one server; asks before a tool whose definition changed since it was scanned. "Review before you connect" never prompts. | Claude Code, Cowork |
 | Skills an MCP server ships | MCP servers can ship skills (Skills over MCP, named `<server>:<skill>`). The session-start line for a server that is not Safe to connect, or whose skills have a finding, says how many skills it ships and the top finding in them. Before Claude loads one of those skills, the gate checks the server's signed answer on file, exactly as it does for the server's tools (no verified answer on file asks): a server that reads Do not connect is already connected, so its skills are stopped too (unless you allowed that server), and Safe to connect and Review before you connect load as usual. If the server's skills changed since AgentAvow checked them ("this server's skills changed since it was checked"), it asks before the skill loads: when the signed answer saw no skills and one is now called, or when AgentAvow's current signed scan of the server shows a different skill manifest than the one on file. The gate never connects to the server for this; it asks AgentAvow's scan API, and if that can't be reached the skill loads as usual. Your own skills, project skills and plugin skills are never gated. A skill you type yourself as `/<server>:<skill>` loads without a tool call, so the gate does not see it. | Claude Code |
 
-When a server, package or dependency is pinned to an exact version (`npx -y name@1.2.3`,
-`npm install name@1.2.3`, `pip install name==1.2.3`, `uvx name@1.2.3`, `uvx --from
-name==1.2.3 …`, or an exact version in package.json or requirements.txt), the hooks check
+When a server, package or dependency is pinned to an exact version (`npx -y <name>@1.2.3`,
+`npm install <name>@1.2.3`, `pip install <name>==1.2.3`, `uvx <name>@1.2.3`, `uvx --from
+<name>==1.2.3 …`, or an exact version in package.json or requirements.txt), the hooks check
 that version. A range or a tag (`^1.2`, `>=1`, `latest`, `next`) is checked at the
 latest version.
 
@@ -296,7 +301,7 @@ start a new session or run `/reload-plugins`. Restart open sessions after updati
 [Claude Code's docs](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
 
 Since 0.1.64, an install that is behind says so once a day at session start, for
-example: "AgentAvow 0.1.45 is out of date (latest 0.1.91). Run claude plugin update
+example: "AgentAvow 0.1.45 is out of date (latest 0.1.93). Run claude plugin update
 agentavow-trust@agentavow in a terminal, or turn on auto-update in /plugin →
 Marketplaces → agentavow." It learns the latest version from the answer to the
 once-a-day active request (see below), so `AGENTAVOW_ANON_ID=off` turns it off too.
@@ -469,20 +474,23 @@ install-time hook sends the same header on its requests; the gate never sends it
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.91", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.93", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
 answers from its cache and sends nothing else. The day it was sent is kept in the
 hook's cache file so it never goes twice in a day; it waits at most 2 seconds, runs
 beside the check, prints nothing, and a failure is simply skipped. `AGENTAVOW_ANON_ID=off`
-turns it off too. Its answer is the same for everyone, `{"latest": "0.1.91"}`: the newest
+turns it off too. Its answer is the same for everyone, `{"latest": "0.1.93"}`: the newest
 plugin version, kept in the cache file so the hook can say when your copy is behind.
 
 **It does not send:**
 
-- servers on localhost, a private network, or a name used only inside one (`.local`,
-  `.internal`, `.corp`, `.home` and the like);
+- servers at a private address, which AgentAvow doesn't look up, so they have no answer.
+  On localhost, a private IP or a name used only inside a network (`.local`, `.internal`,
+  `.corp`, `.home` and the like), their calls run without a question. A name that can lead
+  into a network or out of it (`*.ts.net`, `*.nip.io` and the like) is asked about once: your
+  yes holds for good, for that one server at that address;
 - any URL whose host or path looks like it contains a secret (a UUID, a long token, a
   `name=value`). These are reported as "not scanned". A short key in a path that reads
   like an ordinary word can't be recognized, so keep keys out of server addresses;
@@ -497,7 +505,9 @@ plugin version, kept in the cache file so the hook can say when your copy is beh
 once: per server, the answer, score and tier, the signed per-tool digests, the report
 link, and when it was scanned. A server AgentAvow cannot read (one that needs sign-in,
 for example) is reported once and retried after a week. A server still being checked
-is kept as its id, when it was first asked about and how many times, never as an answer.
+is kept as its id, since when it waits, when it was last asked about and how many times,
+never as an answer. When AgentAvow is busy, the time until which the plugin waits before
+it asks again (15 minutes at most) is kept there too.
 Delete the file to scan
 everything again.
 

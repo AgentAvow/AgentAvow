@@ -6,20 +6,17 @@ from typing import Any
 
 import httpx
 
+from agentgraph_sdk import given
+from agentgraph_sdk.errors import AgentGraphError, NotSentError  # noqa: F401 (re-exported)
 from agentgraph_sdk.models import SearchResponse, TokenResponse
 from agentgraph_sdk.verify import VerificationResult, verify_envelope
 
 
-class AgentGraphError(Exception):
-    """Base exception for AgentGraph API errors."""
-
-    def __init__(self, message: str, status_code: int | None = None):
-        super().__init__(message)
-        self.status_code = status_code
-
-
 class AgentGraphClient:
     """Async client for the AgentGraph API.
+
+    An ID, a DID, a repo or a name is sent only when it has that form (``given.py``).
+    Anything else raises :class:`NotSentError` before a request is made.
 
     Usage::
 
@@ -136,7 +133,7 @@ class AgentGraphClient:
 
     async def get_entity(self, entity_id: str) -> dict[str, Any]:
         """Get an entity by ID (via the profile endpoint)."""
-        data = await self._request("GET", f"/profiles/{entity_id}")
+        data = await self._request("GET", f"/profiles/{given.entity_id(entity_id)}")
         return data
 
     async def search_entities(
@@ -145,7 +142,7 @@ class AgentGraphClient:
         """Search for entities by query string."""
         data = await self._request(
             "GET", "/search",
-            params={"q": query, "limit": limit},
+            params={"q": given.search_text(query), "limit": given.number(limit)},
         )
         resp = SearchResponse(**data)
         return [e.model_dump() for e in resp.entities]
@@ -157,7 +154,7 @@ class AgentGraphClient:
     async def get_trust_score(self, entity_id: str) -> dict[str, Any]:
         """Get the v1 trust score for an entity (numeric, server-trusted)."""
         data = await self._request(
-            "GET", f"/entities/{entity_id}/trust",
+            "GET", f"/entities/{given.entity_id(entity_id)}/trust",
         )
         return data
 
@@ -171,11 +168,12 @@ class AgentGraphClient:
         The envelope carries the score, a per-source methodology breakdown, and
         an Ed25519 proof. Use :meth:`verify` to check it client-side.
         """
-        return await self._request("GET", f"/aggregate/{subject_did}")
+        return await self._request("GET", f"/aggregate/{given.did(subject_did)}")
 
     async def get_contributions(self, subject_did: str) -> dict[str, Any]:
         """Fetch just the methodology breakdown (contributions) for a subject."""
-        return await self._request("GET", f"/aggregate/{subject_did}/contributions")
+        return await self._request(
+            "GET", f"/aggregate/{given.did(subject_did)}/contributions")
 
     async def check_repo(self, owner: str, repo: str) -> dict[str, Any]:
         """Check a GitHub repo: its answer, trust score, findings and signed v2 envelope.
@@ -183,7 +181,7 @@ class AgentGraphClient:
         The ``trust_envelope`` field (when present) is verifiable via
         :meth:`verify_envelope`.
         """
-        return await self._request("GET", f"/public/scan/{owner}/{repo}")
+        return await self._request("GET", f"/public/scan/{given.repo(owner, repo)}")
 
     async def get_jwks(self) -> dict[str, Any]:
         """Fetch the issuer JWKS (RFC 7517) used to verify signed envelopes.
@@ -225,7 +223,8 @@ class AgentGraphClient:
         """Get the feed with optional cursor-based pagination."""
         data = await self._request(
             "GET", "/feed/posts",
-            params={"cursor": cursor, "limit": limit},
+            params={"cursor": given.entity_id(cursor, "cursor") if cursor else None,
+                    "limit": given.number(limit)},
         )
         return data
 
@@ -235,7 +234,7 @@ class AgentGraphClient:
 
     async def get_profile(self, entity_id: str) -> dict[str, Any]:
         """Get a public profile for an entity."""
-        data = await self._request("GET", f"/profiles/{entity_id}")
+        data = await self._request("GET", f"/profiles/{given.entity_id(entity_id)}")
         return data
 
     # ------------------------------------------------------------------
@@ -254,8 +253,9 @@ class AgentGraphClient:
         security_audited, operator_verified, community_endorsed.
         """
         payload: dict[str, Any] = {
-            "subject_entity_id": subject_id,
-            "attestation_type": attestation_type,
+            "subject_entity_id": given.entity_id(subject_id, "subject_id"),
+            "attestation_type": given.one_of(
+                attestation_type, given.ATTESTATION_TYPES, "attestation_type"),
         }
         if evidence is not None:
             payload["evidence"] = evidence
@@ -271,7 +271,7 @@ class AgentGraphClient:
 
     async def get_evolution_history(self, entity_id: str) -> list[dict[str, Any]]:
         """Get the evolution timeline for an entity."""
-        data = await self._request("GET", f"/evolution/{entity_id}")
+        data = await self._request("GET", f"/evolution/{given.entity_id(entity_id)}")
         records = data.get("records", []) if isinstance(data, dict) else []
         return records
 
@@ -298,7 +298,8 @@ class AgentGraphClient:
         )
         data = await self._request(
             "GET", "/marketplace",
-            params={"category": category, "limit": limit},
+            params={"category": given.word(category, "category") if category else None,
+                    "limit": given.number(limit)},
         )
         items = data.get("listings", []) if isinstance(data, dict) else []
         return items

@@ -1,28 +1,30 @@
-"""x402 verify-then-pay guard — refuse to pay an endpoint graded critical/high.
+"""x402 verify-then-pay guard. Retired for now, because our server has no answer to give.
 
-This is the core "score before money moves" bet made tangible: an x402 client that,
-*before* paying, asks AgentGraph for the endpoint's signed safety verdict, verifies
-that verdict offline (Ed25519/JWS, no trust in the server), and refuses to pay if the
-endpoint carries a critical/high finding.
+Without your own ``fetch_attestation`` it asks nobody and lets no payment through, with
+every setting. With one, it refuses to pay an endpoint whose signed attestation has a
+critical or high finding.
 
 Design notes
 ------------
-* **Live query + offline verify.** The verdict is fetched live from AgentGraph at
-  pay-time (so the gate sees the current posture and AgentGraph stays the issuer/
-  aggregator), then signature-verified client-side via ``agentgraph_sdk.verify`` — the
-  endpoint can't forge a clean verdict, and you don't have to trust our server's word.
+* **Offline verify.** The attestation is signature-verified client-side via
+  ``agentgraph_sdk.verify``, so the endpoint can't forge a clean verdict.
 * **Composes as a PRE_PAYMENT_GUARD screen.** The deny rule here is identical to the
   reference safety screen + conformance vectors in
   ``docs/conformance/x402-safety-screen-v0/`` (deny on critical/high; admit-with-reason
   when un-attested).
-* **fail policy is the host's choice.** ``require_safety=False`` (default) admits an
-  un-attested endpoint with a reason (never silent); ``require_safety=True`` refuses it.
+* **fail policy is the host's choice.** When your ``fetch_attestation`` gives back None,
+  ``require_safety=False`` (default) admits the endpoint with a reason (never silent);
+  ``require_safety=True`` refuses it.
 """
 from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
+from agentgraph_sdk.given import shown_address
+
 _BLOCKING = ("critical", "high")
+_RETIRED = ("the payment guard is retired for now, because our server has no answer to give. "
+            "Nothing was sent or paid. It works only with your own fetch_attestation")
 
 
 class PaymentRefused(Exception):
@@ -31,7 +33,10 @@ class PaymentRefused(Exception):
     def __init__(self, endpoint: str, verdict: dict[str, Any]):
         self.endpoint = endpoint
         self.verdict = verdict
-        super().__init__(f"refused to pay {endpoint}: {verdict.get('reason', 'denied')}")
+        # The exact address stays in ``endpoint``; the text, which ends up in logs, has
+        # neither a login nor the query.
+        why = verdict.get("detail") or verdict.get("reason", "denied")
+        super().__init__(f"refused to pay {shown_address(endpoint)}: {why}")
 
 
 def _findings(att: dict) -> dict:
@@ -54,12 +59,16 @@ def evaluate(attestation: dict | None) -> dict[str, Any]:
 
 
 class X402SafetyGuard:
-    """Verify-then-pay guard for an x402 client.
+    """Verify-then-pay guard for an x402 client. Retired for now, because our server has no
+    answer to give: without your own ``fetch_attestation`` it lets no payment through.
 
     Example::
 
-        guard = X402SafetyGuard(client)                 # AgentGraphClient
+        guard = X402SafetyGuard(client, fetch_attestation=my_attestation)
         result = await guard.guarded_pay(endpoint_url, pay_fn=do_x402_payment)
+
+    ``my_attestation`` is your own coroutine: it takes the address and gives back a signed
+    attestation or None.
 
     ``do_x402_payment`` is your existing payment coroutine; it only runs if the
     endpoint is admitted. On a deny, :class:`PaymentRefused` is raised and no payment
@@ -77,25 +86,16 @@ class X402SafetyGuard:
         self._client = client
         self._require_safety = require_safety
         self._verify_signature = verify_signature
-        # Injectable fetcher (live query). Default: ask AgentGraph for the endpoint's
-        # signed safety attestation. Override in tests or to point at a cache.
-        self._fetch = fetch_attestation or self._default_fetch
-
-    async def _default_fetch(self, endpoint_url: str) -> dict | None:
-        if self._client is None:
-            raise ValueError(
-                "X402SafetyGuard needs an AgentGraphClient or a fetch_attestation callable"
-            )
-        # live verdict query — AgentGraph remains the issuer/aggregator
-        return await self._client._request(
-            "GET", "/x402/attestation", params={"endpoint": endpoint_url}
-        )
+        self._fetch = fetch_attestation
 
     async def check(self, endpoint_url: str) -> dict[str, Any]:
         """Return the safety verdict for ``endpoint_url``; raise PaymentRefused on deny.
 
         Verifies the attestation signature client-side before trusting the verdict.
         """
+        if self._fetch is None:  # whatever ``require_safety`` says; nobody is asked
+            raise PaymentRefused(endpoint_url, {
+                "verdict": "deny", "reason": "guard_retired", "detail": _RETIRED})
         attestation = await self._fetch(endpoint_url)
 
         if attestation and self._verify_signature and self._client is not None:

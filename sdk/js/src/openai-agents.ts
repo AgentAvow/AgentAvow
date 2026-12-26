@@ -39,7 +39,7 @@
 // MCPServerStdio.
 
 import {
-  GateError, createGate, parseCoordinate,
+  GateError, createGate, displayServer, parseCoordinate,
   type Decision, type Gate, type GateHooks, type GatePolicy,
 } from './gate.js';
 import { gateMessage } from './vercel-ai.js';
@@ -110,7 +110,10 @@ export function createOpenAIAgentsGate(options: OpenAIAgentsGateOptions = {}): O
   const wrap = <T extends McpServerLike>(server: T, coordinate?: string): T => {
     if ((server as Record<symbol, unknown>)[WRAPPED]) return server;
     const coord = coordinate ?? coordinateOf(server);
-    const label = server.name || coord || 'MCP server';
+    // The SDK's own default name is the server's whole address ("sse: https://…").
+    const shownCoord = coord ? displayServer(coord) : null;
+    const named = server.name && !server.name.includes('://') ? server.name : null;
+    const label = named || shownCoord || 'MCP server';
     const srv = server as McpServerLike;
     const connect = srv.connect.bind(server);
     const listTools = srv.listTools.bind(server);
@@ -130,7 +133,7 @@ export function createOpenAIAgentsGate(options: OpenAIAgentsGateOptions = {}): O
     srv.connect = async () => {
       const d = await core.check(coord);
       if (!d.allowed) {
-        throw new GateError({ ...d, reason: `AgentAvow refused MCP server "${label}" (${coord}): ${d.reason}` });
+        throw new GateError({ ...d, reason: `AgentAvow refused MCP server "${label}" (${shownCoord}): ${d.reason}` });
       }
       return connect();
     };

@@ -7,8 +7,8 @@ name = "agentgraph-bridge-pydantic"
 version = "0.1.0"
 # Retired and never published. Do not upload under this pre-rebrand name: the
 # "Private :: Do Not Upload" classifier makes PyPI refuse it. To check tools from a
-# PydanticAI agent, use agentavow-pydantic (sdk/agentgraph-pydantic/).
-description = "Retired, not published. Use agentavow-pydantic to check tools from a PydanticAI agent."
+# PydanticAI agent, use agentavow-gates (sdk/python-gates/).
+description = "Retired, not published. Use agentavow-gates to check tools from a PydanticAI agent."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

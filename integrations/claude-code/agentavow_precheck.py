@@ -95,11 +95,12 @@ import socket
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.91"
+__version__ = "0.1.93"
 
 
 def _account_home() -> pathlib.Path | None:
@@ -184,6 +185,53 @@ _NPM_RUNNERS = {"npx", "bunx", "pnpm-dlx"}
 _PYPI_RUNNERS = {"uvx", "pipx"}
 
 
+# Text quoted from a checked tool (a reason that names a finding, a file path), as one line
+# of plain text: Markdown marks and characters that show as nothing go, in this order.
+_MARKS = (
+    (re.compile(  # <https://...>, <me@host>, comments, the HTML tags Markdown lets through
+        r"(?<!<)<+(?=[a-z][a-z0-9+.-]{1,31}:|[\w.+-]{1,64}@|/?[a-z][a-z0-9-]*\s+[\w:-]+\s*="
+        r"|/?(?:a|b|blockquote|br|em|h[1-6]|hr|i|img|li|ol|p|strong|table|td|th|tr|u|ul)\s*/?>"
+        r"|!--)", re.IGNORECASE), ""),
+    (re.compile(r"(`|~)\1{2,}"), r"\1"),
+    (re.compile(r"(?<![^\W_])(?<![/*])\*{2,}(?=[^\s*/])([^*]+)(?<=[^\s*/])\*{2,}"
+                r"(?![^\W_])(?![/*])"), r"\1"),
+    (re.compile(r"(?<!\w)__(?=[^\s_])([^\s_]*\s[^_]*)(?<=[^\s_])__(?!\w)"), r"\1"),
+    (re.compile(r"\](?=\()"), "] "),
+    (re.compile(r"^(?:(?:#{1,6}|>+|[-*+|]|\d{1,9}[.)])\s+)+"), ""),
+)
+_UNSEEN = frozenset(map(chr, (0x034F, 0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0,
+                              *range(0xFE00, 0xFE0F), *range(0xE0100, 0xE01F0))))
+
+
+def plain_text(value: object, limit: int = 400) -> str:
+    """``value`` as one line of plain text of at most ``limit`` characters. Ordinary text
+    comes back unchanged."""
+    s = str(value if value is not None else "")[:4 * limit + 200]
+    s = " ".join("".join(ch for ch in " ".join(s.split()) if ch not in _UNSEEN
+                         and unicodedata.category(ch)[0] != "C").split())
+    for _ in range(5):  # taking one mark away can bring two parts of another together
+        before = s
+        for mark, instead in _MARKS:
+            s = mark.sub(instead, s)
+        if s == before:
+            break
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"
+
+
+def shown_name(name: object) -> str:
+    """A server's or tool's name as our lines show it: at most 160 characters, and never
+    able to close the quotes around it. For display only: look things up by the raw name."""
+    return plain_text(name, 160).replace("'", "’")
+
+
+def one_line(line: str) -> str:
+    """A finished line of ours, kept to one line whatever the names in it hold (a
+    project's own files name its servers and packages): line breaks become spaces,
+    characters that show as nothing go."""
+    return "".join(ch for ch in " ".join(line.splitlines()) if ch not in _UNSEEN
+                   and unicodedata.category(ch)[0] != "C")
+
+
 class _UnscannableError(Exception):
     """The API refused this target (needs sign-in, not publicly reachable, unknown
     coordinate). Retrying every session can't change that, so it is cached."""
@@ -197,19 +245,104 @@ class _QueuedError(Exception):
 # first scan can take the API ~100 s) is reported as "still being checked" and NOT
 # recorded as checked, so the next session start asks again and reports the real answer.
 # It is retried at most PENDING_MAX_TRIES times or for PENDING_MAX_AGE, then reported
-# once as "not checked: check timed out" and left alone like an unscannable server.
+# once as "not checked: check timed out" and left alone like an unscannable server. Only
+# requests that were made and had no answer count, not a 429 and not a start that never
+# got to the server.
 PENDING_MAX_TRIES = 5
 PENDING_MAX_AGE = 24 * 3600
+TIMED_OUT = "check timed out"
+# Before this version a 429 counted as a try too. What one of those counted (its markers
+# carry no version) doesn't hold: a server it gave up on is asked about once more.
+FAIR_COUNT_SINCE = (0, 1, 93)
+
+
+def _counted_busy(entry: dict) -> bool:
+    """Whether a marker's tries were counted by a version that counted a busy AgentAvow."""
+    if entry.get("reason") != TIMED_OUT and "pending_since" not in entry:
+        return False
+    try:
+        return tuple(int(n) for n in str(entry.get("version")).split(".")) < FAIR_COUNT_SINCE
+    except ValueError:
+        return True
 
 
 def _no_answer_yet(e: BaseException) -> bool:
-    """The API is slow, busy or still scanning (a timeout, 202 queued, 408/429/5xx),
-    as opposed to this machine being offline (no route, DNS failure), which stays silent."""
+    """The API is slow or still scanning (a timeout, 202 queued, 408/5xx; for a 429 see
+    _says_busy), as opposed to this machine being offline (no route, DNS failure), which
+    stays silent."""
     if isinstance(e, (_QueuedError, TimeoutError, socket.timeout, urllib.error.HTTPError)):
         return True
     if isinstance(e, urllib.error.URLError):
         return isinstance(e.reason, (TimeoutError, socket.timeout))
     return False
+
+
+# A 429 says AgentAvow is busy; it says nothing about the server that was asked about. The
+# first one ends the asking for this run, and the time its Retry-After names is kept in the
+# hook state, so the next session start and the gate's background check wait for it too.
+BUSY_MAX = 15 * 60  # seconds; a longer wait is cut to this, and one on file isn't ours
+BUSY_UNTIL_KEY = "busy_until"  # meta: no request before this time
+_BUSY: list[float] = []  # one entry per 429 of this run: until when to wait (0: not said)
+
+
+def _says_busy(e: BaseException) -> bool:
+    return isinstance(e, urllib.error.HTTPError) and e.code == 429
+
+
+def _retry_after(e: BaseException, now: float) -> float:
+    """The seconds a refused request's Retry-After asks to wait (a number or a date), at
+    most BUSY_MAX; 0 when there is none or it can't be read."""
+    try:
+        raw = str(e.headers.get("Retry-After") or "").strip()  # type: ignore[attr-defined]
+        if re.fullmatch(r"[0-9]{1,20}", raw):
+            wait = float(raw)
+        else:
+            from email.utils import parsedate_to_datetime
+
+            when = parsedate_to_datetime(raw)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=datetime.timezone.utc)
+            wait = when.timestamp() - now
+    except Exception:
+        return 0.0
+    return min(max(wait, 0.0), BUSY_MAX)
+
+
+def _note_busy(e: BaseException) -> None:
+    now = time.time()
+    wait = _retry_after(e, now)
+    _BUSY.append(now + wait if wait else 0.0)
+
+
+def _keep_busy(cache: dict) -> bool:
+    """Put the longest wait of this run into the hook state; False when there is none."""
+    until = max(_BUSY, default=0.0)
+    if until <= time.time():
+        return False
+    meta = cache.get(META_KEY) if isinstance(cache.get(META_KEY), dict) else {}
+    cache[META_KEY] = dict(meta, **{BUSY_UNTIL_KEY: until})
+    return True
+
+
+def _busy_left(cache: dict) -> float:
+    """The seconds still to wait before AgentAvow is asked again, from the hook state."""
+    meta = cache.get(META_KEY)
+    until = meta.get(BUSY_UNTIL_KEY) if isinstance(meta, dict) else None
+    if isinstance(until, bool) or not isinstance(until, (int, float)):
+        return 0.0
+    left = until - time.time()
+    return left if 0 < left <= BUSY_MAX else 0.0
+
+
+def _last_asked(entry: object, target_id: str, now: float) -> float:
+    """When AgentAvow was last asked about this server (0: never). The session start asks
+    about the longest waiting first, so servers that never get an answer, or a limit used
+    up by the first ones, can't keep the others waiting."""
+    if not isinstance(entry, dict) or entry.get("id") != target_id:
+        return 0.0
+    times = [entry.get(k) for k in ("asked_at", "approved_at", "unreachable_at")]
+    return max([float(t) for t in times if isinstance(t, (int, float))
+                and not isinstance(t, bool) and 0 < t <= now + MARKER_SKEW], default=0.0)
 
 
 # The three headline phrases (src/trust_tiers.py DECISIONS; tests/test_trust_tiers.py pins
@@ -493,7 +626,9 @@ def _host_kind(url: str) -> str:
                             ) else "unclear"
     if ip.version == 6 and (ip.ipv4_mapped or ip in _NAT64):
         ip = ip.ipv4_mapped or ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-    return "public" if ip.is_global else "local"
+    if not ip.is_global:
+        return "local"
+    return "unclear" if any(ip in block for block in _NOT_PUBLIC) else "public"
 
 
 # Last parts of names used only inside a network: reserved ones, and those offices, homes
@@ -505,6 +640,9 @@ _LOCAL_ENDINGS = frozenset("""localhost local internal lan corp home intranet lo
 _UNCLEAR_HOSTS = (".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me", ".vcap.me",
                   ".lacolhost.com", ".ts.net", ".fritz.box", ".onion")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+# Kept for protocols, tunnels (6to4 holds an IPv4 address) and documentation; not every
+# Python version's is_global knows them all.
+_NOT_PUBLIC = [ipaddress.ip_network(n) for n in ("2001::/23", "2002::/16", "3fff::/20")]
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 # How well-known keys start.
@@ -570,7 +708,7 @@ def _why_not_sent(url: str) -> str | None:
     except ValueError:
         return "its address can't be read"
     if _is_local_host(url):
-        return "its address looks like one inside a private network"
+        return "it doesn't look up private addresses, so this server has no answer"
     if "${" in url:
         return "its address has a placeholder in it"
     if _sendable(_sanitize_url(url)) and not re.search(r"[\s\\\x00-\x1f\x7f]", url.strip()):
@@ -2069,8 +2207,9 @@ def _dep_lines_and_graded(cache: dict, deps: list[dict], now: float, started: fl
     """Check up to DEPS_CAP not-yet-checked dependencies within the shared time budget.
     Returns (report lines for the newly checked ones, (name, verdict) for EVERY checked
     dependency of this manifest incl. cached ones, whether the API throttled us). A
-    429 or a 5xx stops the pass for this session: burning the budget on refused
-    requests helps nobody, and the rest are picked up next time."""
+    429 (also one from the servers before them) or a 5xx stops the pass for this session:
+    burning the budget on refused requests helps nobody, and the rest are picked up next
+    time."""
     lines: list[str] = []
     new = 0
     throttled = False
@@ -2079,6 +2218,9 @@ def _dep_lines_and_graded(cache: dict, deps: list[dict], now: float, started: fl
         entry = cache.get(t["name"])
         if _is_cached(entry, t["id"], now):
             continue
+        if _BUSY:
+            throttled = True
+            break
         if new >= DEPS_CAP or time.monotonic() - started > BUDGET:
             break
         new += 1
@@ -2097,6 +2239,8 @@ def _dep_lines_and_graded(cache: dict, deps: list[dict], now: float, started: fl
             queued += 1
             continue
         except urllib.error.HTTPError as e:
+            if _says_busy(e):
+                _note_busy(e)
             if e.code == 429 or e.code >= 500:
                 throttled = True
                 break
@@ -2167,7 +2311,7 @@ def _deps_clause(graded: list[tuple[str, dict]], total: int, throttled: bool = F
     worst = _worst(graded)
     if worst:
         name, r = worst
-        out += f" (needs attention: '{name}' {_headline(r)}{_why(r)})"
+        out += f" (needs attention: '{shown_name(name)}' {_headline(r)}{_why(r)})"
     return out + paused + "."
 
 
@@ -2220,16 +2364,19 @@ def _previously_graded(cache: dict, targets: list[dict], deps: list[dict],
     earlier start, so "show the pre-check" can always answer in full, not only for
     what changed today. Items reported in ``new_lines`` are skipped."""
     out: list[str] = []
+    names = [shown_name(t["name"]) for t in targets]
     for t in targets:
         e = cache.get(t["name"])
         if not (isinstance(e, dict) and e.get("id") == t["id"]):
             continue
-        if any(f"MCP '{t['name']}'" in ln for ln in new_lines):
+        shown = shown_name(t["name"])
+        # Two names that show the same: list both rather than lose one.
+        if names.count(shown) == 1 and any(f"MCP '{shown}'" in ln for ln in new_lines):
             continue
         if "score" in e:
-            out.append(f"  {_flag(e)} MCP '{t['name']}': {_answer(e)}")
+            out.append(f"  {_flag(e)} MCP '{shown_name(t['name'])}': {_answer(e)}")
         elif e.get("reason"):
-            out.append(f"  ➖ MCP '{t['name']}': not checked ({e['reason']})")
+            out.append(f"  ➖ MCP '{shown_name(t['name'])}': not checked ({e['reason']})")
     for t in deps:
         e = cache.get(t["name"])
         if any(f"dependency '{t['pkg']}'" in ln for ln in new_lines):
@@ -2268,6 +2415,7 @@ def _quiet_context(cache: dict, targets: list[dict], deps: list[dict],
         return
     if not earlier:
         return
+    earlier, message = [one_line(ln) for ln in earlier], one_line(message)
     context = (
         "AgentAvow pre-check: nothing new since the last session start. Do NOT mention "
         "AgentAvow unless the user asks about it. If they ask for the pre-check, this is the "
@@ -2471,6 +2619,7 @@ def _why(r: dict) -> str:
         why = str(r.get("decision_reason") or "")
     else:
         why = _legacy_decision(r)[1]
+    why = plain_text(why)
     return f" · {why}" if why else ""
 
 
@@ -2646,6 +2795,25 @@ def _with_signed_decision(verdict: dict, target: dict) -> dict:
     return out
 
 
+# A path is named only when every folder and file name in it is plain, as is_plain_path in
+# AgentAvow's src/scanner/shown_name.py says it: a file's name can hold anything.
+_PLAIN_PART = re.compile(r"(?!.*\]\()[A-Za-z0-9._@()+$\[\]-]*[A-Za-z0-9][A-Za-z0-9._@()+$\[\]-]*")
+_TOP_FINDING = re.compile(r"(.+?) \((critical|high|medium), (?:skill:)?(.*)\)", re.S)
+
+
+def _top_finding(line: str) -> str:
+    """'<finding> (<severity>, skill:<name>/<path>)', its path only when it is plain. ""
+    for anything else (a line kept by an older version may be cut)."""
+    m = _TOP_FINDING.fullmatch(line)
+    if m is None or not m[1].isprintable():
+        return ""
+    parts = [p for p in m[3].split("/") if p not in ("", ".", "..")]
+    if len(line) <= 200 and parts and all(
+            len(p) <= 64 and _PLAIN_PART.fullmatch(p) for p in parts):
+        return line
+    return f"{m[1][:150]} ({m[2]}, a file in one of its skills)"
+
+
 def _skills_summary(data: dict) -> dict:
     """What the scan says about the skills a live MCP server ships (MCP Skills
     extension): how many (``skill_count``, None when the scan did not report skills),
@@ -2662,7 +2830,8 @@ def _skills_summary(data: dict) -> dict:
     top = ""
     if found:
         f = min(found, key=lambda i: _SEV.get(str(i.get("severity")), 4))
-        top = f"{f.get('name') or 'a finding'} ({f.get('severity')}, {f.get('file_path')})"
+        top = _top_finding(f"{f.get('name') or 'a finding'} ({f.get('severity')}, "
+                           f"{f.get('file_path')})")
     digest = data.get("skill_manifest_digest")
     return {
         "skill_count": count,
@@ -2699,8 +2868,9 @@ def _skills_clause(r: dict) -> str:
         return ""
     clause = f"; ships {n} skill{'' if n == 1 else 's'}"
     if k:
+        top = _top_finding(str(r.get("skill_top_finding") or ""))  # (kept lines may be older)
         clause += (f", {k} finding{'' if k == 1 else 's'} in them"
-                   + (f": {r['skill_top_finding']}" if r.get("skill_top_finding") else ""))
+                   + (f": {plain_text(top)}" if top else ""))
     return clause
 
 
@@ -3253,6 +3423,13 @@ def _fetch(path: str, params: dict) -> dict:
             if resp.status == 202 or (isinstance(data, dict) and data.get("status") == "queued"):
                 raise _QueuedError(str((data.get("detail") if isinstance(data, dict) else "")
                                        or "queued"))
+            said = data.get("decision") if isinstance(data, dict) else None
+            if isinstance(said, str) and said and (
+                    said not in DECISION_PHRASES
+                    or said == "safe" and data.get("trust_score") is None):
+                # "not_checked", a word this version doesn't know (whatever score stands
+                # beside it), or a Safe without a score: no answer.
+                raise _QueuedError("no answer yet")
             return data
     except urllib.error.HTTPError as e:
         # 4xx (bar rate limiting) is the API's answer about the target, not a hiccup.
@@ -3260,7 +3437,7 @@ def _fetch(path: str, params: dict) -> dict:
             reason = ""
             try:
                 body = json.loads(e.read() or b"{}")
-                reason = str(body.get("detail") or "") if isinstance(body, dict) else ""
+                reason = plain_text(body.get("detail")) if isinstance(body, dict) else ""
             except Exception:
                 reason = ""
             raise _UnscannableError(reason or str(e.code)) from e
@@ -3348,7 +3525,9 @@ def _adoption(target: dict) -> dict | None:
         timeout = min(ADOPTION_TIMEOUT, TIMEOUT)  # the install check lowers TIMEOUT
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             data = json.loads(resp.read(65536) or b"{}")
-    except Exception:
+    except Exception as e:
+        if _says_busy(e):
+            _note_busy(e)
         _ADOPTION_OFF.append(True)
         return None
     if not isinstance(data, dict):
@@ -3428,10 +3607,7 @@ def watch_line_once(r: object, source: str, now: float | None = None,
         if len(shown) >= WATCH_SHOWN_MAX:
             return None
         shown[key] = day
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(shown))
-        os.replace(tmp, path)
+        _write_private(path, json.dumps(shown))
         return WATCH_LINE_LEAD + watch_url(url, source)
     except Exception:
         return None
@@ -3460,17 +3636,64 @@ def _save_cache(cache: dict) -> bool:
     if _UNREAD:
         return False  # never write an empty file over answers that are still there
     try:
-        _sync_denied_memory(cache, time.time())
+        _sync_denied_memory(cache, time.time())  # first: a refusal is remembered there
     except Exception:
         pass
     try:
-        CACHE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = CACHE.with_name(f"{CACHE.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(cache))
-        os.replace(tmp, CACHE)
+        for name in [n for n, entry in cache.items() if n != META_KEY and not _names_one(entry)]:
+            del cache[name]
+        _write_private(CACHE, json.dumps(cache))
         return True
     except Exception:
         return False
+
+
+def _write_private(path: pathlib.Path, text: str) -> None:
+    """Write the file at once (temp file + rename), for this user's eyes only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
+                   encoding="utf-8") as fh:
+        os.chmod(tmp, 0o600)  # one left behind by an older version keeps its own mode
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+def _names_one(entry: object) -> bool:
+    """Whether an entry of the answers file is about a package or a server by its name.
+    Before 0.1.91 the address a package was installed from was kept as its name, and could
+    hold a login or key. An address inside a network is a name here: only never sent."""
+    rid = entry.get("id") if isinstance(entry, dict) else entry
+    if not isinstance(rid, str):
+        return True
+    if rid.startswith("withheld:"):
+        return not _has_secret_host(rid[len("withheld:"):])
+    if rid.startswith(("https://", "http://")):
+        return (_sanitize_url(rid) == rid and not re.search(r"\s", rid)
+                and not _has_secret_path(rid)
+                and not _has_secret_host(urllib.parse.urlsplit(rid).hostname or ""))
+    rid = rid[len(DEP_PREFIX):] if rid.startswith(DEP_PREFIX) else rid
+    registry, _, rest = rid.partition(":")
+    m = re.fullmatch(r"(@?[^@=\s]+)(?:(==[^=].*)|@(.*))?", rest)
+    if m is None:
+        return False
+    spec = m.group(2) or m.group(3) or ""
+    if registry == "npm" and m.group(2):
+        spec = spec[2:]
+    return _published(registry, m.group(1), spec) and not re.search(r"[@/\\]", spec[1:])
+
+
+def _tidy_files(now: float) -> None:
+    """At a session start: entries that name no tool go, and what earlier versions left in
+    this folder readable for others is so no longer."""
+    if not all(_names_one(e) for n, e in _load_cache().items() if n != META_KEY):
+        _save_cache(_load_cache())
+    for path in CACHE.parent.glob("*.json*"):
+        with contextlib.suppress(OSError):
+            if path.name.endswith(".tmp") and now - path.stat().st_mtime > 3600:
+                path.unlink()  # a save that was cut off
+            elif path.stat().st_mode & 0o077:
+                path.chmod(0o600)
 
 
 # ── signed grades (begin) ───────────────────────────────────────────────────
@@ -3946,6 +4169,7 @@ def _install_clause(cache: dict) -> str:
 def _print_install_only(clause: str) -> None:
     """The quiet line when the install counter is the only news: one sentence for the
     person, and Claude is asked to relay it once."""
+    clause = one_line(clause)
     print(json.dumps({
         "systemMessage": "AgentAvow: " + clause,
         "hookSpecificOutput": {
@@ -4004,7 +4228,7 @@ def _fine_message(cache: dict, targets: list[dict]) -> str:
         return f"AgentAvow: your {tools}: {_counts(graded)}{not_checked}." + tail
     name, r = worst
     return (f"AgentAvow: your {tools}: {_counts(graded)}{not_checked} "
-            f"(needs attention: '{name}' {_headline(r)}{_why(r)})." + tail)
+            f"(needs attention: '{shown_name(name)}' {_headline(r)}{_why(r)})." + tail)
 
 
 FINE_SHOWN_KEY = "fine_shown_day"  # meta: the day the "your N tools" line was last shown
@@ -4040,11 +4264,11 @@ def _mark_named_in(summary: str, cache: dict, targets: list[dict], now: float) -
     still = _still_connected(cache, targets, [])
     if not still:
         return
-    names = [t["name"] for t in targets
+    names = [shown_name(t["name"]) for t in targets
              if isinstance(cache.get(t["name"]), dict)
              and cache[t["name"]].get("id") == t["id"] and "score" in cache[t["name"]]
              and _dval(cache[t["name"]]) == "do_not_connect"]
-    if all(f"'{n}'" in summary for n in names):
+    if len(set(names)) == len(names) and all(f"'{n}'" in summary for n in names):
         _mark_shown_today(cache, "AgentAvow:" + still, now)
 
 
@@ -4053,10 +4277,10 @@ def _show_fine_once_a_day(cache: dict, targets: list[dict], now: float) -> bool:
     read, instead of the intro line or silence. Shown to the person only; recorded in
     the cache so the same line never repeats that day (and is skipped if the cache
     can't be written); a different line is shown. No request. True when shown."""
-    msg = _fine_message(cache, targets)
+    msg = one_line(_fine_message(cache, targets))
     if not msg or not _mark_shown_today(cache, msg, now):
         return False
-    earlier = _previously_graded(cache, targets, [], [])
+    earlier = [one_line(ln) for ln in _previously_graded(cache, targets, [], [])]
     print(json.dumps({
         "systemMessage": msg,
         "hookSpecificOutput": {
@@ -4094,10 +4318,10 @@ def _still_connected(cache: dict, targets: list[dict],
     if len(hits) == 1:
         name, e = hits[0]
         when = "" if name in rechecked else " (checked earlier)"
-        return f" Still connected: '{name}' {_headline(e)}{_why(e)}{when}."
+        return f" Still connected: '{shown_name(name)}' {_headline(e)}{_why(e)}{when}."
     when = "" if any(n in rechecked for n, _ in hits) else ", checked earlier"
     return (f" Still connected: {len(hits)} servers that read Do not connect ("
-            + ", ".join(f"'{n}'" for n, _ in hits) + f"){when}.")
+            + ", ".join(f"'{shown_name(n)}'" for n, _ in hits) + f"){when}.")
 
 
 def _waiting_clause(pending: int, timed_out: int, alone: bool) -> str:
@@ -4115,9 +4339,23 @@ def _waiting_clause(pending: int, timed_out: int, alone: bool) -> str:
     return "; ".join(parts)
 
 
+def _busy_said(n: int) -> str:
+    """The one sentence about the servers not asked about because AgentAvow is busy."""
+    who = "1 server isn't" if n == 1 else f"{n} servers aren't"
+    return (f"AgentAvow is busy, so {who} checked yet. The check goes on at the next "
+            "session start.")
+
+
+def _busy_line(names: list[str]) -> str:
+    shown = ", ".join(f"'{shown_name(n)}'" for n in names[:20])
+    more = f" and {len(names) - 20} more" if len(names) > 20 else ""
+    who = "it has" if len(names) == 1 else "they have"
+    return f"⏳ {_busy_said(len(names))} Waiting: {shown}{more}. Until then {who} no answer."
+
+
 def _summary(graded: list[tuple[str, dict]], elsewhere: int = 0, deps: str = "",
              servers_present: bool = True, server_news: bool = True,
-             pending: int = 0, timed_out: int = 0, still: str = "") -> str:
+             pending: int = 0, timed_out: int = 0, still: str = "", busy: int = 0) -> str:
     """One line a person can act on: how many servers were checked, how many are safe,
     and the one that needs attention most, then the dependency clause. Shown as the
     hook's systemMessage and relayed by Claude at the top of its first reply.
@@ -4131,6 +4369,11 @@ def _summary(graded: list[tuple[str, dict]], elsewhere: int = 0, deps: str = "",
     if not servers_present:
         return ("AgentAvow pre-check: no MCP servers in this project." + deps
                 + " Ask for the AgentAvow pre-check for details." + tail)
+    if busy and not n and not server_news:  # that sentence is all there is about servers
+        return (_busy_said(busy) + still + deps
+                + " Ask for the AgentAvow pre-check for details." + tail)
+    if busy:
+        still = f" {_busy_said(busy)}{still}"
     if not n and not server_news:
         # Every server was already checked; only dependencies are new this time.
         return ("AgentAvow pre-check: MCP servers unchanged." + still + deps
@@ -4146,7 +4389,7 @@ def _summary(graded: list[tuple[str, dict]], elsewhere: int = 0, deps: str = "",
     worst = _worst(graded)
     if worst:
         name, r = worst
-        parts.append(f" (needs attention: '{name}' {_headline(r)}{_why(r)})")
+        parts.append(f" (needs attention: '{shown_name(name)}' {_headline(r)}{_why(r)})")
     if pending or timed_out:
         parts.append("; " + _waiting_clause(pending, timed_out, False))
     parts.append("." + still + deps + " Ask for the AgentAvow pre-check for details." + tail)
@@ -4173,7 +4416,7 @@ def _is_cached(entry: object, target_id: str, now: float) -> bool:
         # machine within the statement's 24 hours.
         return not _drifted(entry) and not _stale(entry, now) \
             and not review_expired(entry, now)
-    if not marker_authentic(entry, _allow_key(create=False)):
+    if not marker_authentic(entry, _allow_key(create=False)) or _counted_busy(entry):
         return False
     memory = _denied_state(now)
     if not memory["intact"] or target_id in memory["raw"]:
@@ -4364,11 +4607,7 @@ def _sync_denied_memory(cache: dict, now: float) -> None:
     if key is not None:
         data["mac"] = _local_mac(key, DENIED_FILE_MAC_LABEL, memory)
     try:
-        path = _denied_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data))
-        os.replace(tmp, path)
+        _write_private(_denied_file(), json.dumps(data))
     except Exception:
         pass
 
@@ -4376,33 +4615,42 @@ def _sync_denied_memory(cache: dict, now: float) -> None:
 def _stored_fallback(t: dict, e: BaseException, started: float) -> dict | None:
     """A package server whose fresh scan did not answer in time: ask for its stored
     answer instead (instant when the catalog has one; 202 queues a background scan).
-    None when there is no answer yet, no time left, or the target is a live URL."""
-    if t["kind"] != "package" or isinstance(e, _QueuedError):
+    None when there is no answer yet, no time left, AgentAvow is busy, or the target is a
+    live URL."""
+    if t["kind"] != "package" or isinstance(e, _QueuedError) or _BUSY:
         return None
     if time.monotonic() - started + TIMEOUT > BUDGET:
         return None
     try:
         with _budget_ends(started + BUDGET):
             return _scan(t, stored=True)
-    except Exception:
+    except Exception as again:
+        if _says_busy(again):
+            _note_busy(again)
         return None
 
 
 def _pending(cache: dict, t: dict, entry: object, now: float, asked: bool,
-             lines: list[str]) -> str:
+             lines: list[str], busy: bool = False) -> str:
     """Record and report a server that has no answer yet. A server already checked for
     this id keeps its answer (a routine re-check that ran out of time says nothing): "".
     Otherwise the cache holds {"id", "pending_since", "tries"} (never read as an answer,
     so the next start asks again and the gate treats it as not yet checked) and the line says
     it is still being checked: "pending". Past PENDING_MAX_TRIES requests or
     PENDING_MAX_AGE it is reported once as timed out and then left alone for
-    RETRY_UNSCANNABLE, like an unscannable server: "timed_out"."""
+    RETRY_UNSCANNABLE, like an unscannable server: "timed_out".
+    ``asked``: it had its turn this start. A server that had none, or was answered 429
+    (``busy``, which is said in one sentence for all of them instead), wasn't tried, and
+    the age starts over with its next try ("held")."""
+    last = {"asked_at": now} if asked else {}
     if isinstance(entry, dict) and entry.get("id") == t["id"] and "approved_at" in entry:
+        if asked:
+            cache[t["name"]] = {**entry, **last}
         return ""
     coord = _target_coord(t)
     # Only a marker this hook wrote (its MAC verifies) carries its count forward.
     prior = entry if (isinstance(entry, dict) and entry.get("id") == t["id"]
-                      and "pending_since" in entry
+                      and "pending_since" in entry and not _counted_busy(entry)
                       and marker_authentic(entry, _allow_key(create=False))) else {}
     try:
         since = float(prior.get("pending_since") or now)
@@ -4411,17 +4659,26 @@ def _pending(cache: dict, t: dict, entry: object, now: float, asked: bool,
         since, tries = now, 0
     if not since <= now + MARKER_SKEW:  # dated in the future (or NaN): start over
         since, tries = now, 0
-    tries += 1 if asked else 0
-    if tries >= PENDING_MAX_TRIES or now - since >= PENDING_MAX_AGE:
+    tried = asked and not busy
+    if not tried or not tries or prior.get("held"):
+        since = now
+    tries += 1 if tried else 0
+    if not asked and "asked_at" in prior:
+        last = {"asked_at": prior["asked_at"]}
+    if tried and (tries >= PENDING_MAX_TRIES or now - since >= PENDING_MAX_AGE):
         cache[t["name"]] = seal_marker({"id": t["id"], "retry_after": now + RETRY_UNSCANNABLE,
-                                        "reason": "check timed out"})
-        lines.append(f"➖ MCP '{t['name']}' ({coord}): not checked: check timed out — "
+                                        "reason": TIMED_OUT, "version": __version__})
+        lines.append(f"➖ MCP '{shown_name(t['name'])}' ({coord}): not checked: check timed out — "
                      "AgentAvow had no answer after several session starts; it is checked "
                      "again in a week. Scan it on demand at https://agentavow.com/check.")
         return "timed_out"
-    cache[t["name"]] = seal_marker({"id": t["id"], "pending_since": since, "tries": tries})
-    lines.append(f"⏳ MCP '{t['name']}' ({coord}): still being checked — AgentAvow had no "
-                 "answer within this session start's time limit; its answer shows next "
+    cache[t["name"]] = seal_marker({"id": t["id"], "pending_since": since, "tries": tries,
+                                    "version": __version__, **last,
+                                    **({} if tried else {"held": True})})
+    if busy:
+        return "busy"
+    lines.append(f"⏳ MCP '{shown_name(t['name'])}' ({coord}): still being checked — AgentAvow had "
+                 "no answer within this session start's time limit; its answer shows next "
                  "session. Until then its tools run without an answer.")
     return "pending"
 
@@ -4436,6 +4693,8 @@ def main() -> None:
     finally:
         if active is not None:  # wait for it only up to ACTIVE_TIMEOUT from the start
             active.join(max(0.0, ACTIVE_TIMEOUT - (time.monotonic() - started)))
+        with contextlib.suppress(Exception):
+            _tidy_files(time.time())
         out = buf.getvalue()
         try:
             out = _with_update_nudge(out, time.time())
@@ -4496,8 +4755,13 @@ def _main() -> None:
     lines: list[str] = []
     graded: list[tuple[str, dict]] = []  # (server name, verdict) for the summary line
     pending = timed_out = 0  # servers still being checked / given up on, this session
+    waiting: list[str] = []  # servers without an answer because AgentAvow is busy
+    turns = 0  # servers asked about, this session
     rechecked: set[str] = set()  # re-checked this start, same answer as before
-    for t in targets:
+    _BUSY.clear()
+    if _busy_left(cache):  # told to wait, by an earlier start or a background check
+        _BUSY.append(0.0)
+    for t in sorted(targets, key=lambda t: _last_asked(cache.get(t["name"]), t["id"], now)):
         entry = cache.get(t["name"])
         if _is_cached(entry, t["id"], now):
             continue
@@ -4505,23 +4769,35 @@ def _main() -> None:
         refresh = _refresh_only(entry, t["id"], now)
         if t["kind"] == "withheld":
             cache[t["name"]] = t["id"]
-            lines.append(f"➖ MCP '{t['name']}' ({t['host']}): not scanned — its URL looks "
-                         "like it contains a secret, so it was not sent to AgentAvow.")
+            lines.append(f"➖ MCP '{shown_name(t['name'])}' ({t['host']}): not scanned — its URL "
+                         "looks like it contains a secret, so it was not sent to AgentAvow.")
             continue
         coord = _target_coord(t)
         if t["id"] not in results:  # the same coordinate under two names scans once
+            if _BUSY:
+                if _pending(cache, t, entry, now, asked=False, lines=lines, busy=True):
+                    waiting.append(t["name"])
+                continue
             if time.monotonic() - started > BUDGET:
                 # Out of time: not asked this session. Said, not silently skipped.
                 state = _pending(cache, t, entry, now, asked=False, lines=lines)
                 pending += state == "pending"
                 timed_out += state == "timed_out"
                 continue
+            turns += 1
             try:
                 with _budget_ends(started + BUDGET):
                     results[t["id"]] = _scan(t, force=regraded)
             except _UnscannableError:
                 results[t["id"]] = None
             except Exception as e:
+                if _says_busy(e):
+                    _note_busy(e)
+                    # It keeps its place and is the first one next time. Refused as the
+                    # first one it goes to the back, so it can't hold up all the others.
+                    if _pending(cache, t, entry, now, asked=turns == 1, lines=lines, busy=True):
+                        waiting.append(t["name"])
+                    continue
                 slow = _no_answer_yet(e)
                 answer = _stored_fallback(t, e, started) if slow else None
                 if answer is None:
@@ -4539,7 +4815,7 @@ def _main() -> None:
         result = results[t["id"]]
         if result is None:
             cache[t["name"]] = seal_marker({"id": t["id"], "retry_after": now + RETRY_UNSCANNABLE})
-            lines.append(f"➖ MCP '{t['name']}' ({coord}): not scanned — AgentAvow "
+            lines.append(f"➖ MCP '{shown_name(t['name'])}' ({coord}): not scanned — AgentAvow "
                          "couldn't read it (it may need sign-in).")
             continue
         cache[t["name"]] = _record(t, result, now)
@@ -4553,23 +4829,27 @@ def _main() -> None:
                    if regraded else
                    f"updated answer (was: {_answer(entry)}): " if refresh else "")
         sandbox = f"; {result['sandbox']}" if result.get("sandbox") else ""
-        lines.append(f"{_flag(result)} MCP '{t['name']}' ({coord}): {changed}"
+        lines.append(f"{_flag(result)} MCP '{shown_name(t['name'])}' ({coord}): {changed}"
                      f"{_answer(cache[t['name']])}{_skills_clause(result)}{sandbox}.")
 
     server_lines = len(lines)
+    if waiting:
+        lines.append(_busy_line(waiting))
     dep_clause = ""
     if deps:
         try:
             dep_lines, dep_graded, throttled, queued = _dep_lines_and_graded(
                 cache, deps, now, started)
             lines += dep_lines
-            dep_clause = _deps_clause(dep_graded, len(deps), throttled, queued)
+            # (Said once: the sentence about the servers covers the dependencies too.)
+            dep_clause = _deps_clause(dep_graded, len(deps), throttled and not waiting, queued)
             if throttled and not lines:
                 lines.append("➖ dependencies: the AgentAvow API rate-limited this session start; "
                              "checking continues next session.")
         except Exception:
             pass  # fail-open: the dependency pass can never break the server report
 
+    _keep_busy(cache)
     _save_cache(cache)
     try:
         still = _still_connected(cache, targets, graded, rechecked)
@@ -4599,9 +4879,10 @@ def _main() -> None:
         elsewhere = _servers_elsewhere(targets)
     except Exception:
         elsewhere = 0
-    summary = _summary(graded, elsewhere, dep_clause, servers_present=bool(targets),
-                       server_news=bool(server_lines), pending=pending,
-                       timed_out=timed_out, still=still) + install_clause
+    summary = one_line(_summary(graded, elsewhere, dep_clause, servers_present=bool(targets),
+                                server_news=bool(server_lines), pending=pending,
+                                timed_out=timed_out, still=still, busy=len(waiting))
+                       + install_clause)
     try:
         watch = _session_watch_line(cache, [n for n, _ in graded], deps, now)
     except Exception:
@@ -4622,7 +4903,7 @@ def _main() -> None:
         "start of your first reply in this session, before anything else, tell them in one "
         f"or two lines: \"{summary}\" Then carry on with whatever they asked. If they want "
         "details, use the lines below; do not repeat the summary in later replies.\n"
-        + "\n".join(lines)
+        + "\n".join(one_line(ln) for ln in lines)
         + "\n" + _LEGEND + " Full reports: https://agentavow.com/check"
     )
     try:

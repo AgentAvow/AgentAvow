@@ -1,11 +1,13 @@
 [project]
 name = "agentavow-agt"
-version = "0.2.2"
-description = "AgentAvow trust provider for Microsoft Agent Governance Toolkit: an agent's AgentAvow trust score as an AGT trust signal."
+version = "0.2.3"
+description = "Retired: it sends nothing and answers \"unknown\" for every agent. There is no successor."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 keywords = ["agentavow", "agentgraph", "agt", "agentmesh", "trust", "agents"]
+classifiers = ["Development Status :: 7 - Inactive"]
+# Not used any more. It stays, so nothing that came in with this package goes missing.
 dependencies = [
     "httpx>=0.25",
 ]
@@ -15,7 +17,6 @@ dev = ["pytest>=7.0", "pytest-asyncio>=0.21"]
 
 [project.urls]
 Homepage = "https://agentavow.com"
-Documentation = "https://agentavow.com/docs"
 Repository = "https://github.com/AgentAvow/AgentAvow"
 
 [build-system]

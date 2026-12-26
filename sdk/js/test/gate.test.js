@@ -122,6 +122,40 @@ function fakeNet({ grade, status = 200, served = [TOOL, OTHER], sse = false, thr
 
 const quiet = { onWarn: () => {} };
 
+// ── no answer ────────────────────────────────────────────────────────────────
+
+test('"not_checked", an unknown decision or an empty score never lets a call through', { skip }, async () => {
+  const no = [];
+  for (const decision of ['not_checked', 'excellent']) for (const score of [95, null]) no.push({ decision, trust_score: score });
+  no.push({ decision: 'safe', trust_score: null });
+  for (const extra of no) {
+    for (const verifySignature of [false, true]) {
+      const scan = scanJson({ score: 95, extra });
+      const grade = verifySignature
+        ? await signedScan(scan, { signed: { decision: extra.decision, trustScore: extra.trust_score } }) : scan;
+      const net = fakeNet({ grade });
+      const gate = mod.createGate({ baseUrl: API, jwksUrl: JWKS_URL, fetch: net.fetch, verifySignature, ...quiet });
+      const d = await gate.checkToolCall({ server: SERVER, toolName: TOOL.name, servedDefinition: TOOL });
+      assert.equal(d.allowed, false, JSON.stringify({ extra, verifySignature }));
+      assert.notEqual(d.decision, 'safe');
+      assert.equal(d.certified, false);
+    }
+    const g = mod.gradeFromResponse(SERVER, scanJson({ score: 95, extra }));
+    assert.equal(mod.evaluate(TOOL.name, SERVER, g).allow, false);
+  }
+  // the same over the network, signed: a critical finding beside the word still stops the call
+  for (const signed of [{ decision: 'not_checked' }, { decision: 'safe' }]) {
+    const scan = await signedScan(scanJson({ critical: 1, extra: { decision: 'not_checked' } }), { signed });
+    const open = mod.createGate({ baseUrl: API, jwksUrl: JWKS_URL, fetch: fakeNet({ grade: scan }).fetch, onApiError: 'allow', ...quiet });
+    const d = await open.check(SERVER);
+    assert.deepEqual([d.decision, d.allowed, d.score], ['do_not_connect', false, null]);
+  }
+  // signed with a word this version doesn't know, whatever the unsigned label says
+  const odd = await signedScan(scanJson({ score: 95, extra: { decision: 'safe' } }), { signed: { decision: 'not_checked' } });
+  const gate = mod.createGate({ baseUrl: API, jwksUrl: JWKS_URL, fetch: fakeNet({ grade: odd }).fetch, ...quiet });
+  assert.equal((await gate.check(SERVER)).allowed, false);
+});
+
 // ── sha256 ───────────────────────────────────────────────────────────────────
 
 test('sha256 matches WebCrypto on every block boundary', { skip }, async () => {
@@ -271,16 +305,67 @@ test('api error, unverified and unscanned follow their policy switches', { skip 
   assert.equal(mod.deriveDecision(err, mod.resolvePolicy({})).outcome, 'api_error');
   const open = mod.deriveDecision(err, mod.resolvePolicy({ onApiError: 'allow' }));
   assert.equal(open.allowed, true);
+  assert.equal(open.decision, 'review'); // it runs, and is never called safe
   assert.equal(open.warnings.length, 1);
 
   const unverified = mod.gradeFromResponse(SERVER, scanJson()); // signature: 'missing'
+  const ran = mod.deriveDecision(unverified, mod.resolvePolicy({ onApiError: 'allow' }));
+  assert.deepEqual([ran.decision, ran.allowed], ['review', true]);
+  // nor after a drift that the owner lets through
+  const both = mod.resolvePolicy({ onApiError: 'allow', onDrift: 'allow' });
+  const drifted = mod.applyDrift(mod.deriveDecision(err, both), err, { name: 't', inputSchema: {} }, both, { 'tool:t': 'sha256:aa' });
+  assert.deepEqual([drifted.outcome, drifted.decision, drifted.allowed], ['api_error', 'review', true]);
+  assert.equal(drifted.warnings.length, 2); // both reasons are told
   assert.equal(mod.deriveDecision(unverified, mod.resolvePolicy({})).outcome, 'unverified');
   assert.equal(mod.deriveDecision(unverified, mod.resolvePolicy({ verifySignature: false })).decision, 'safe');
 
   const none = { ...verified(scanJson()), score: null };
   assert.equal(mod.deriveDecision(none, mod.resolvePolicy({})).decision, 'do_not_connect');
   assert.equal(mod.deriveDecision(none, mod.resolvePolicy({ onUnscanned: 'review' })).decision, 'review');
-  assert.equal(mod.deriveDecision(none, mod.resolvePolicy({ onUnscanned: 'allow' })).allowed, true);
+  const unchecked = mod.deriveDecision(none, mod.resolvePolicy({ onUnscanned: 'allow' }));
+  assert.deepEqual([unchecked.outcome, unchecked.decision, unchecked.allowed], ['unscanned', 'review', true]);
+});
+
+test('an allow for one reason never lifts another: the strictest reason decides', { skip }, () => {
+  const served = { name: 't', inputSchema: {} };
+  const pins = { 'tool:t': 'sha256:aa' }; // the served definition is not this one
+  const none = (fields) => ({ ...verified(scanJson(fields)), score: null });
+  const unverified = (fields) => mod.gradeFromResponse(SERVER, scanJson(fields));
+  const odd = (fields = {}, decision = 'not_checked') =>
+    verified(scanJson({ ...fields, extra: { ...fields.extra, decision } }));
+  const rows = [
+    // [label, grade, policy, with a changed definition, decision, allowed, outcome]
+    ['drift + safe', verified(scanJson()), { onDrift: 'allow' }, true, 'safe', true, 'drift'],
+    ['drift + low score', verified(scanJson({ score: 40 })), { onDrift: 'allow' }, true, 'review', false, 'low_score'],
+    ['drift + high finding', verified(scanJson({ high: 1 })), { onDrift: 'allow' }, true, 'review', false, 'finding'],
+    ['drift + confirm', verified(scanJson({ score: 40 })), { onDrift: 'allow', onReview: 'confirm' }, true, 'review', false, 'low_score'],
+    ['drift + a review that runs', verified(scanJson({ score: 40 })), { onDrift: 'allow', onReview: 'warn' }, true, 'review', true, 'low_score'],
+    ['drift + do not connect', verified(scanJson({ critical: 1 })), { onDrift: 'allow' }, true, 'do_not_connect', false, 'finding'],
+    ['drift blocks what another switch allows', none(), { onUnscanned: 'allow' }, true, 'do_not_connect', false, 'drift'],
+    ['no score + do not connect', none({ extra: { decision: 'do_not_connect' } }), { onUnscanned: 'allow' }, false, 'do_not_connect', false, 'finding'],
+    ['no score + critical', none({ critical: 1 }), { onUnscanned: 'allow' }, false, 'do_not_connect', false, 'finding'],
+    ['no score + review', none({ extra: { decision: 'review' } }), { onUnscanned: 'allow' }, false, 'review', false, 'finding'],
+    ['no score + unverified', { ...unverified(), score: null }, { onUnscanned: 'allow' }, false, 'do_not_connect', false, 'unverified'],
+    ['unverified + no score', { ...unverified(), score: null }, { onApiError: 'allow' }, false, 'do_not_connect', false, 'unscanned'],
+    ['unverified + do not connect', unverified({ extra: { decision: 'do_not_connect' } }), { onApiError: 'allow' }, false, 'do_not_connect', false, 'finding'],
+    // an answer this version doesn't know, and what stands beside it
+    ['not checked', odd(), { onApiError: 'allow' }, false, 'review', true, 'api_error'],
+    ['not checked + critical', odd({ critical: 1 }), { onApiError: 'allow' }, false, 'do_not_connect', false, 'finding'],
+    ['unknown word + critical', odd({ critical: 1 }, 'excellent'), { onApiError: 'allow' }, false, 'do_not_connect', false, 'finding'],
+    ['not checked + its skills', odd({ extra: { effective_decision: 'do_not_connect' } }), { onApiError: 'allow' }, false, 'do_not_connect', false, 'finding'],
+    ['not checked + low score', odd({ score: 40 }), { onApiError: 'allow' }, false, 'review', false, 'low_score'],
+    ['not checked, default', odd(), {}, false, 'do_not_connect', false, 'api_error'],
+    ['unverified + low score', unverified({ score: 40 }), { onApiError: 'allow' }, false, 'review', false, 'low_score'],
+  ];
+  const wrong = [];
+  for (const [label, grade, options, drift, ...want] of rows) {
+    const policy = mod.resolvePolicy(options);
+    let d = mod.deriveDecision(grade, policy, 't');
+    if (drift) d = mod.applyDrift(d, grade, served, policy, pins);
+    const got = [d.decision, d.allowed, d.outcome];
+    if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${label}: ${got}, not ${want}`);
+  }
+  assert.deepEqual(wrong, []);
 });
 
 test('resolvePolicy rejects bad switches and normalizes pins', { skip }, () => {
@@ -631,6 +716,13 @@ test('the Certified mark rides next to the decision, never inside it', { skip },
   const blocked = mod.deriveDecision(verified(scanJson({ score: 97, critical: 1, extra: { certified_mark: true } })), policy);
   assert.equal(blocked.decision, 'do_not_connect');
   assert.equal(blocked.certified, false);
+  // nor beside a changed definition, unless the owner lets that through as safe
+  for (const [onDrift, keeps] of [['block', false], ['review', false], ['allow', true]]) {
+    const p = mod.resolvePolicy({ onDrift });
+    const g = verified(scanJson({ score: 97, extra: { certified_mark: true } }));
+    const d = mod.applyDrift(mod.deriveDecision(g, p, 't'), g, { name: 't', inputSchema: {} }, p, { 'tool:t': 'sha256:aa' });
+    assert.deepEqual([d.outcome, d.certified], ['drift', keeps], onDrift);
+  }
   assert.equal(mod.certifiedOf({ certified_mark: true }), true);
   assert.equal(mod.certifiedOf({ certified: { eligible: true } }), false);
   assert.equal(mod.certifiedOf({ certified: true }), true);

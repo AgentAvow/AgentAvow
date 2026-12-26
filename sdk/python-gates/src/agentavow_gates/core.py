@@ -32,10 +32,12 @@ What leaves the machine: one HTTPS GET per server (cached for ``cache_ttl``) to
 ``https://agentavow.com/api/v1/public/scan/...``, carrying only the server's public
 coordinate. An MCP endpoint is reduced to scheme, host and path first: a
 ``user:pass@``, the query string and the fragment are never sent, and an endpoint
-whose path looks like a key is not sent at all (the gate treats it as an API
-error, so ``fail_closed`` decides). An endpoint the gate cannot read safely is not
-sent either, and the call is refused. No caller-supplied header except ``Accept`` is
-sent to AgentAvow; the gate's own User-Agent always stands. For the drift check the
+whose path or host looks like a key is not sent at all, nor is one inside a private
+network or anything that isn't a package or repo name in the place of one (the gate
+treats these as not checked, so ``fail_closed`` decides; outcome ``unscanned`` for a
+private address). An endpoint the gate cannot
+read safely is not sent either, and the call is refused. No caller-supplied header except
+``Accept`` is sent to AgentAvow; the gate's own User-Agent always stands. For the drift check the
 gate may also call the MCP server's own ``tools/list``; ``server_headers`` go only to
 that server.
 
@@ -50,6 +52,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 import urllib.parse
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
@@ -57,7 +60,17 @@ from typing import Any
 
 import httpx
 
-__version__ = "0.1.0"  # keep in step with pyproject.toml
+from .endpoint import (
+    CredentialedURLError,
+    NotANameError,
+    PrivateURLError,
+    UnparseableURLError,
+    public_endpoint,
+    sendable,
+    shown,
+)
+
+__version__ = "0.2.0"  # keep in step with pyproject.toml
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +85,38 @@ MAX_REDIRECTS = 3
 WEB = "https://agentavow.com"
 ON_FAIL_MODES = ("block", "confirm", "warn", "raise")
 PACKAGE_SURFACES = ("npm", "pypi", "crates", "docker", "huggingface")
+
+# Text quoted from a checked tool (a reason that names a finding, a file path), as one line
+# of plain text: Markdown marks and characters that show as nothing go, in this order.
+_MARKS = (
+    (re.compile(  # <https://...>, <me@host>, comments, the HTML tags Markdown lets through
+        r"(?<!<)<+(?=[a-z][a-z0-9+.-]{1,31}:|[\w.+-]{1,64}@|/?[a-z][a-z0-9-]*\s+[\w:-]+\s*="
+        r"|/?(?:a|b|blockquote|br|em|h[1-6]|hr|i|img|li|ol|p|strong|table|td|th|tr|u|ul)\s*/?>"
+        r"|!--)", re.IGNORECASE), ""),
+    (re.compile(r"(`|~)\1{2,}"), r"\1"),
+    (re.compile(r"(?<![^\W_])(?<![/*])\*{2,}(?=[^\s*/])([^*]+)(?<=[^\s*/])\*{2,}"
+                r"(?![^\W_])(?![/*])"), r"\1"),
+    (re.compile(r"(?<!\w)__(?=[^\s_])([^\s_]*\s[^_]*)(?<=[^\s_])__(?!\w)"), r"\1"),
+    (re.compile(r"\](?=\()"), "] "),
+    (re.compile(r"^(?:(?:#{1,6}|>+|[-*+|]|\d{1,9}[.)])\s+)+"), ""),
+)
+_UNSEEN = frozenset(map(chr, (0x034F, 0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0,
+                              *range(0xFE00, 0xFE0F), *range(0xE0100, 0xE01F0))))
+
+
+def plain_text(value: object, limit: int = 400) -> str:
+    """``value`` as one line of plain text of at most ``limit`` characters. Ordinary text
+    comes back unchanged."""
+    s = str(value if value is not None else "")[:4 * limit + 200]
+    s = " ".join("".join(ch for ch in " ".join(s.split()) if ch not in _UNSEEN
+                         and unicodedata.category(ch)[0] != "C").split())
+    for _ in range(5):  # taking one mark away can bring two parts of another together
+        before = s
+        for mark, instead in _MARKS:
+            s = mark.sub(instead, s)
+        if s == before:
+            break
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"
 
 # Score floor of each tier, as the public API assigns them.
 TIER_FLOORS = {
@@ -244,115 +289,7 @@ def served_tool_key(name: str) -> str:
 # ── coordinates ───────────────────────────────────────────────────────────────
 
 
-class CredentialedURLError(ValueError):
-    """An MCP endpoint whose path looks like a key: the gate will not send it."""
-
-
-class UnparseableURLError(ValueError):
-    """An MCP endpoint the gate cannot read safely (a malformed port or IPv6 host, a
-    backslash, no host). It is never sent, and the gate refuses the call."""
-
-
-_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
-# Well-known key shapes: Stripe / OpenAI / Anthropic style sk- and sk_ (20+ characters
-# after the prefix, at least one a digit, so names like sk-learn pass), Slack xox?-,
-# GitHub ghp_ / gho_ / ghs_ / ghu_ / ghr_ / github_pat_, Hugging Face hf_, AWS access
-# key ids, and JWTs (three base64url parts, the first a JSON object: eyJ...).
-_PREFIXED_KEY_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:"
-    r"sk[-_](?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}"
-    r"|(?:xox[abpr]-|gh[posur]_|github_pat_)[A-Za-z0-9_-]{8,}"
-    r"|hf_[A-Za-z0-9]{20,}"
-    r"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"
-    r"|AKIA[0-9A-Z]{12,}")
-# A segment that names its own secret: key=..., api_key=..., token=..., secret=...
-_NAMED_SECRET_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]*[-_])?"
-    r"(?:key|apikey|token|secret|password|passwd|pwd|auth|sig|signature|credential)s?"
-    r"\s*=\s*[^/]+", re.I)
-# Still percent-encoded after one decode: double encoding, which hides what's there.
-_STILL_ENCODED_RE = re.compile(r"%[0-9A-Fa-f]{2}")
-_JOINED_RUN_RE = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+")
-
-
-def _looks_like_key(segment: str) -> bool:
-    """A path segment (or host label) that reads as a credential rather than a name."""
-    if (_UUID_RE.search(segment) or _PREFIXED_KEY_RE.search(segment)
-            or _NAMED_SECRET_RE.search(segment) or _STILL_ENCODED_RE.search(segment)):
-        return True
-    for run in re.split(r"[-_.~]", segment):
-        if len(run) >= 32 and run.isalnum():
-            return True
-        if len(run) >= 16 and re.search(r"[A-Za-z]", run) and len(re.findall(r"\d", run)) >= 3:
-            return True
-    # a long key split by - or _ (abcd12-ef34gh-...): judge the joined run
-    for m in _JOINED_RUN_RE.finditer(segment):
-        joined = re.sub(r"[-_]", "", m.group(0))
-        if (len(joined) >= 24 and len(re.findall(r"\d", joined)) >= 6
-                and len(re.findall(r"[A-Za-z]", joined)) >= 6):
-            return True
-    return False
-
-
-def _host_looks_like_key(hostname: str) -> bool:
-    """A host that carries a known key shape (a prefixed key or a JWT) or a named
-    secret in a label. The long-run rules don't apply to hosts: opaque ids such as AWS
-    Lambda function URLs are names, not keys."""
-    if ":" in hostname or hostname.replace(".", "").isdigit():
-        return False  # an IP address
-    if _PREFIXED_KEY_RE.search(hostname):
-        return True
-    return any(_NAMED_SECRET_RE.search(label) for label in hostname.split("."))
-
-
-def public_endpoint(url: str) -> str:
-    """The form of an MCP endpoint that is safe to send to AgentAvow: scheme,
-    lowercased host[:port] (an IPv6 host in brackets) and path.
-
-    A ``user:pass@``, the query string, the fragment and any ``;params`` on the path
-    are dropped (they are not part of which server it is). The path is percent-decoded
-    once before that cut, so an encoded ``;``, ``?`` or ``#`` is cut too.
-
-    A path segment that looks like a key cannot be dropped without changing the
-    server, so :class:`CredentialedURLError` is raised and nothing is sent. Key-like
-    means: a UUID; a prefixed key (``sk-``/``sk_`` with 20+ characters including a
-    digit, ``xoxb-`` and the other Slack prefixes, ``ghp_``, ``github_pat_``, ``hf_``,
-    ``AKIA``); a JWT (``eyJ…`` in three dot-separated parts); a ``key=…``, ``token=…``
-    or ``secret=…`` style segment; anything still percent-encoded after one decode; a
-    32+ character alphanumeric run; a 16+ character run mixing letters with three or
-    more digits; or a long run of letters and digits joined by ``-`` or ``_``.
-
-    A host that carries a prefixed key, a JWT or a named secret raises
-    :class:`CredentialedURLError` too (the long-run rules are not applied to hosts).
-
-    A URL that cannot be read safely raises :class:`UnparseableURLError`: a backslash,
-    a malformed port or IPv6 host, or no host.
-    """
-    if "\\" in url:
-        raise UnparseableURLError("endpoint contains a backslash; not sent")
-    try:
-        p = urllib.parse.urlsplit(url)
-        hostname = p.hostname
-        port = p.port
-    except ValueError:
-        raise UnparseableURLError("endpoint is not a readable URL; not sent") from None
-    if not hostname:
-        raise UnparseableURLError("endpoint has no host; not sent")
-    host = hostname.lower()
-    if ":" in host:
-        host = f"[{host}]"
-    if port:
-        host = f"{host}:{port}"
-    if _host_looks_like_key(hostname):
-        raise CredentialedURLError("endpoint host looks like a credential; not sent")
-    # Decode once, then cut: an encoded ; ? or # (%3B %3F %23) is cut like a plain one,
-    # and anything still encoded after that one decode counts as key-like.
-    path = re.split(r"[;?#]", urllib.parse.unquote(p.path or ""), maxsplit=1)[0]
-    for segment in path.split("/"):
-        if _looks_like_key(segment):
-            raise CredentialedURLError("endpoint path looks like a credential; not sent")
-    path = urllib.parse.quote(path, safe="/:@!$&'()*+,=-._~")
-    return urllib.parse.urlunsplit((p.scheme.lower(), host, path, "", ""))
+# What of a coordinate may be sent and shown: endpoint.py.
 
 
 def safe_api_headers(headers: dict[str, str] | None) -> dict[str, str]:
@@ -397,9 +334,9 @@ def grade_url(base_url: str, server: str) -> str:
     """The public scan URL that grades ``server`` (no auth needed)."""
     kind, target = parse_coordinate(server)
     base = base_url.rstrip("/")
+    target = sendable(kind, target, base)  # a ValueError: nothing is sent
     if kind == "mcp":
-        endpoint = public_endpoint(target)  # raises CredentialedURLError: nothing is sent
-        return f"{base}/public/scan/mcp?endpoint={urllib.parse.quote(endpoint, safe='')}"
+        return f"{base}/public/scan/mcp?endpoint={urllib.parse.quote(target, safe='')}"
     if kind == "github":
         return f"{base}/public/scan/{target}"
     return f"{base}/public/scan/package/{kind}/{urllib.parse.quote(target, safe='/@')}"
@@ -408,8 +345,7 @@ def grade_url(base_url: str, server: str) -> str:
 def report_url(server: str) -> str:
     try:
         kind, target = parse_coordinate(server)
-        if kind == "mcp":
-            target = public_endpoint(target)
+        target = sendable(kind, target)
     except ValueError:
         return f"{WEB}/check"
     if kind == "mcp":
@@ -422,27 +358,14 @@ def report_url(server: str) -> str:
 def display_server(server: str) -> str:
     """``server`` as it may be shown to a model, a log or a payload: an MCP endpoint in
     its :func:`public_endpoint` form, ``https://<host>/… (path withheld)`` when its path
-    looks like a key, or "an MCP server" when it cannot be read safely. Never raises."""
+    looks like a key, or "an MCP server" when it cannot be read safely; a package or
+    repo as it is, or "an npm package" when it isn't a name. Never raises."""
     try:
         kind, target = parse_coordinate(server)
     except ValueError:
         return "an unrecognized server"
-    if kind != "mcp":
-        return server
-    try:
-        return public_endpoint(target)
-    except CredentialedURLError:
-        try:
-            host = (urllib.parse.urlsplit(target).hostname or "").lower()
-        except ValueError:
-            host = ""
-        if _host_looks_like_key(host):
-            return "an MCP server"
-        if ":" in host:
-            host = f"[{host}]"
-        return f"https://{host}/… (path withheld)" if host else "an MCP server"
-    except ValueError:
-        return "an MCP server"
+    text = shown(kind, target)
+    return server if kind != "mcp" and text == target else text
 
 
 def is_mcp(server: str) -> bool:
@@ -507,6 +430,8 @@ class Grade:
     jws: str | None = None
     fetched_at: float = 0.0
     error: str | None = None  # set when AgentAvow could not answer
+    # A private address: AgentAvow is never asked about it. No error, and no answer.
+    private: bool = False
     # The endpoint could not be read safely, so it was never sent: always a fail.
     bad_endpoint: bool = False
     # The three-phrase decision: safe | review | do_not_connect (+ reason, final).
@@ -517,15 +442,26 @@ class Grade:
 
     @classmethod
     def from_response(cls, server: str, data: dict) -> Grade:
+        said = data.get("decision")
+        # "not_checked", or an answer this version doesn't know: no answer, whatever score
+        # stands beside it. What speaks against the tool is kept, for ``evaluate``.
+        unknown = isinstance(said, str) and bool(said) and said not in DECISION_PHRASES
         findings = data.get("findings") or {}
         items = findings.get("items") if isinstance(findings, dict) else findings
         items = [f for f in (items or []) if isinstance(f, dict)]
         crit, high = _decision_counts(findings if isinstance(findings, dict) else {}, items)
         score = data.get("trust_score")
-        dec, dec_reason, dec_final = _decision_of(data)
+        if unknown:
+            eff = data.get("effective_decision")
+            worse = eff in ("review", "do_not_connect")
+            dec, dec_final = str(eff) if worse else "", False
+            dec_reason = plain_text(data.get("effective_reason")) if worse else ""
+        else:
+            dec, dec_reason, dec_final = _decision_of(data)
         return cls(
+            error="it has no answer for this yet" if unknown else None,
             decision=dec, decision_reason=dec_reason, decision_final=dec_final,
-            certified=_certified_mark_of(data),
+            certified=not unknown and _certified_mark_of(data),
             server=server,
             score=int(score) if isinstance(score, (int, float)) else None,
             tier=str(data.get("trust_tier") or ""),
@@ -551,13 +487,25 @@ class Grade:
         return [s for s in block_on if counts.get(str(s).lower(), 0) > 0]
 
 
+# What a gate says about a server at a private address.
+PRIVATE_ADDRESS = "AgentAvow doesn't look up private addresses, so this server has no answer"
+
+
+def _not_sent(server: str, why: ValueError) -> Grade:
+    """The grade of a server nothing was sent about."""
+    private = isinstance(why, PrivateURLError)
+    return Grade(server=server, report_url=report_url(server),
+                 error=None if private else str(why), private=private,
+                 bad_endpoint=isinstance(why, UnparseableURLError))
+
+
 @dataclass
 class GateDecision:
     """The gate's verdict for one tool call."""
 
     allow: bool
     # allow | low_score | finding | decision | no_decision | drift | unknown_tool
-    # | api_error | bad_endpoint | unmapped
+    # | unscanned | api_error | bad_endpoint | unmapped
     outcome: str
     reason: str
     tool_name: str
@@ -583,7 +531,8 @@ class GateDecision:
         d["server"] = display_server(self.server) if self.server else self.server
         if self.grade is not None:
             d["grade"] = {
-                "server": display_server(self.grade.server), "score": self.grade.score,
+                "server": display_server(self.grade.server),
+                "score": None if self.grade.error else self.grade.score,
                 "tier": self.grade.tier, "critical": self.grade.critical,
                 "high": self.grade.high, "report_url": self.grade.report_url,
                 "error": self.grade.error, "decision": self.grade.decision,
@@ -636,7 +585,7 @@ def _decision_of(data: dict) -> tuple[str, str, bool]:
     eff = data.get("effective_decision")
     if isinstance(eff, str) and _DECISION_RANK.get(eff, 0) > _DECISION_RANK.get(dec, 0):
         dec, reason = eff, str(data.get("effective_reason") or reason)
-    return dec, reason, data.get("decision_final") is not False
+    return dec, plain_text(reason), data.get("decision_final") is not False
 
 
 def _score_text(grade: Grade) -> str:
@@ -667,41 +616,55 @@ def evaluate(
     """Pure policy: grade + optional served definition -> decision. No I/O.
 
     Reasons name the server by :func:`display_server`, never by a URL that carries
-    a credential, since an adapter hands the reason to the model."""
+    a credential, since an adapter hands the reason to the model.
+
+    ``fail_closed=False`` lets a call through when there is no answer, never against what
+    the response says all the same: a low score, a blocking finding, a failing decision, a
+    definition that differs from its digest."""
     report = grade.report_url or report_url(server)
     label = display_server(server)
+    shown = plain_text(tool_name, 160)  # the server chose this name
+    low = grade.score is not None and grade.score < min_score
+    hits = grade.blocking_findings(block_on)
+    failing = {"review": ("review", "do_not_connect"),
+               "do_not_connect": ("do_not_connect",)}.get(fail_on, ())
     if grade.bad_endpoint:
         return GateDecision(
             False, "bad_endpoint",
-            f"AgentAvow blocked '{tool_name}' on {label}: the server's URL could not be read "
+            f"AgentAvow blocked '{shown}' on {label}: the server's URL could not be read "
             f"safely ({grade.error}), so it was not checked. Not run.",
             tool_name, server, grade)
-    if grade.error:
+    if grade.private:
+        ran = "not run" if fail_closed else "run unchecked"
+        reason = f"{PRIVATE_ADDRESS}; '{shown}' was {ran} (fail_closed). Server: {label}"
+        return GateDecision(not fail_closed, "unscanned", reason, tool_name, server, grade,
+                            warnings=[] if fail_closed else [reason])
+    unchecked: GateDecision | None = None   # let through without an answer
+    if grade.error and (fail_closed or not (low or hits or grade.decision in failing)):
         reason = (f"AgentAvow could not check {label} ({grade.error}); "
-                  f"'{tool_name}' was {'not run' if fail_closed else 'run unchecked'}. "
+                  f"'{shown}' was {'not run' if fail_closed else 'run unchecked'}. "
                   f"Report: {report}")
-        d = GateDecision(not fail_closed, "api_error", reason, tool_name, server, grade)
-        if not fail_closed:
-            d.warnings.append(reason)
-        return d
-    if grade.score is None or grade.score < min_score:
+        unchecked = GateDecision(not fail_closed, "api_error", reason, tool_name, server, grade)
+        if fail_closed:
+            return unchecked
+        unchecked.warnings.append(reason)
+        if not grade.tool_digests:
+            return unchecked
+    if low or (grade.score is None and not grade.error):
         return GateDecision(
             False, "low_score",
-            f"AgentAvow blocked '{tool_name}' on {label}: its trust score is below the floor "
+            f"AgentAvow blocked '{shown}' on {label}: its trust score is below the floor "
             f"of {min_score} ({_score_text(grade)}). Not run. Report: {report}",
             tool_name, server, grade)
-    hits = grade.blocking_findings(block_on)
     if hits:
         return GateDecision(
             False, "finding",
-            f"AgentAvow blocked '{tool_name}' on {label}: the answer "
+            f"AgentAvow blocked '{shown}' on {label}: the answer "
             f"({_score_text(grade)}) carries {' and '.join(hits)} findings. Not run. "
             f"Report: {report}",
             tool_name, server, grade)
-    failing = {"review": ("review", "do_not_connect"),
-               "do_not_connect": ("do_not_connect",)}.get(fail_on, ())
-    if failing and grade.decision not in DECISION_PHRASES:
-        reason = (f"AgentAvow blocked '{tool_name}' on {label}: the response carried no "
+    if failing and grade.decision not in DECISION_PHRASES and unchecked is None:
+        reason = (f"AgentAvow blocked '{shown}' on {label}: the response carried no "
                   f"answer (decision), so the gate cannot apply fail_on={fail_on!r} "
                   f"({_score_text(grade)}). Not run. Report: {report}")
         d = GateDecision(False, "no_decision", reason, tool_name, server, grade)
@@ -710,17 +673,18 @@ def evaluate(
     if grade.decision in failing:
         return GateDecision(
             False, "decision",
-            f"AgentAvow blocked '{tool_name}' on {label}: {_score_text(grade)}. "
+            f"AgentAvow blocked '{shown}' on {label}: {_score_text(grade)}. "
             f"Not run. Report: {report}",
             tool_name, server, grade)
 
-    decision = GateDecision(True, "allow", f"AgentAvow checked {label} ({_score_text(grade)}); "
-                            f"'{tool_name}' allowed.", tool_name, server, grade)
+    decision = unchecked or GateDecision(
+        True, "allow", f"AgentAvow checked {label} ({_score_text(grade)}); "
+        f"'{shown}' allowed.", tool_name, server, grade)
     signed_map = grade.tool_digests
     if served_definition is None:
         if signed_map:
             decision.warnings.append(
-                f"no served definition for '{tool_name}' was available; drift not checked")
+                f"no served definition for '{shown}' was available; drift not checked")
         return decision
     if not signed_map:
         decision.warnings.append(
@@ -734,7 +698,7 @@ def evaluate(
     decision.served_digest = served
     if served is None:
         decision.warnings.append(
-            f"the definition of '{tool_name}' uses a number form the gate cannot "
+            f"the definition of '{shown}' uses a number form the gate cannot "
             "canonicalize; drift not checked")
         return decision
     key = served_tool_key(str(served_definition.get("name") or tool_name))
@@ -743,21 +707,21 @@ def evaluate(
     if signed is None:
         return GateDecision(
             False, "unknown_tool",
-            f"AgentAvow blocked '{tool_name}' on {label}: it was not among the tools "
+            f"AgentAvow blocked '{shown}' on {label}: it was not among the tools "
             f"AgentAvow checked ({_score_text(grade)}); the server added it since. Not run. "
             f"Report: {report}",
             tool_name, server, grade, served, None)
     if served == UNBOUND_DIGEST:
         return GateDecision(
             False, "drift",
-            f"AgentAvow blocked '{tool_name}' on {label}: its definition holds text the "
+            f"AgentAvow blocked '{shown}' on {label}: its definition holds text the "
             "signed digest cannot carry, so a change to it would not "
             f"show ({_score_text(grade)}). Not run. Report: {report}",
             tool_name, server, grade, served, signed)
     if signed != served:
         return GateDecision(
             False, "drift",
-            f"AgentAvow blocked '{tool_name}' on {label}: its definition changed since "
+            f"AgentAvow blocked '{shown}' on {label}: its definition changed since "
             f"AgentAvow checked this server ({_score_text(grade)}) — signed {signed[:19]}…, "
             f"served {served[:19]}…. Not run. Report: {report}",
             tool_name, server, grade, served, signed)
@@ -908,7 +872,7 @@ class TrustGateClient:
             detail = ""
             try:
                 body = resp.json()
-                detail = str(body.get("detail") or body.get("error") or "")[:160]
+                detail = plain_text(body.get("detail") or body.get("error"), 160)
             except Exception:
                 pass
             return Grade(server=server, report_url=report_url(server), fetched_at=time.time(),
@@ -933,9 +897,7 @@ class TrustGateClient:
         try:
             url = grade_url(self.base_url, server)
         except ValueError as e:
-            return self._store_grade(server, Grade(
-                server=server, report_url=report_url(server), error=str(e),
-                bad_endpoint=isinstance(e, UnparseableURLError)))
+            return self._store_grade(server, _not_sent(server, e))
         try:
             with httpx.Client(**self._client_kwargs()) as client:
                 resp = self._get(client, url)
@@ -953,9 +915,7 @@ class TrustGateClient:
         try:
             url = grade_url(self.base_url, server)
         except ValueError as e:
-            return self._store_grade(server, Grade(
-                server=server, report_url=report_url(server), error=str(e),
-                bad_endpoint=isinstance(e, UnparseableURLError)))
+            return self._store_grade(server, _not_sent(server, e))
         try:
             async with httpx.AsyncClient(**self._client_kwargs()) as client:
                 resp = await self._aget(client, url)
@@ -1023,7 +983,8 @@ class TrustGateClient:
             tools = ((listing or {}).get("result") or {}).get("tools")
             return self._store_served(endpoint, tools if isinstance(tools, list) else None)
         except Exception as e:
-            logger.debug("tools/list from %s failed: %s", endpoint, e)
+            logger.debug("tools/list from %s failed: %s", display_server(endpoint),
+                         type(e).__name__)
             return self._store_served(endpoint, None)
 
     async def aserved_tools(self, endpoint: str, *, headers: dict[str, str] | None = None,
@@ -1065,7 +1026,8 @@ class TrustGateClient:
             tools = ((listing or {}).get("result") or {}).get("tools")
             return self._store_served(endpoint, tools if isinstance(tools, list) else None)
         except Exception as e:
-            logger.debug("tools/list from %s failed: %s", endpoint, e)
+            logger.debug("tools/list from %s failed: %s", display_server(endpoint),
+                         type(e).__name__)
             return self._store_served(endpoint, None)
 
 
@@ -1086,8 +1048,8 @@ class ToolGate:
             tool result), ``confirm`` (ask before running), ``warn`` (run, log a
             warning), ``raise`` (raise :class:`ToolGateBlockedError`).
         cache_ttl: seconds a grade (and a served ``tools/list``) is reused.
-        fail_closed: an AgentAvow API error is a fail (True) or an allow with a
-            warning (False).
+        fail_closed: a server with no answer (an API error, or a private address, which
+            is never looked up) is a fail (True) or an allow with a warning (False).
         tool_to_server: ``{tool name: server coordinate}`` — the explicit map.
         servers: ``{server name: server coordinate}`` — matched against the
             framework's notion of the serving server (a ``<name>_`` tool-name
@@ -1182,12 +1144,13 @@ class ToolGate:
         return None, mcp_name
 
     def unmapped_decision(self, tool_name: str) -> GateDecision:
+        shown = plain_text(tool_name, 160)
         if self.unmapped == "block":
             return GateDecision(False, "unmapped",
-                                f"AgentAvow blocked '{tool_name}': it maps to no server for "
+                                f"AgentAvow blocked '{shown}': it maps to no server for "
                                 "AgentAvow to check (unmapped='block'). Not run.", tool_name, None)
         return GateDecision(True, "unmapped",
-                            f"'{tool_name}' maps to no server; not gated.", tool_name, None)
+                            f"'{shown}' maps to no server; not gated.", tool_name, None)
 
     # served definitions --------------------------------------------------
 
@@ -1238,7 +1201,8 @@ class ToolGate:
         """Sync: grade the server and evaluate this call."""
         mcp_name = mcp_name or tool_name
         grade = self.client.grade(server)
-        if served_definition is None and grade.error is None and grade.tool_digests:
+        if served_definition is None and grade.tool_digests and not (
+                grade.error and self.fail_closed):
             served_definition = self.served_definition(server, mcp_name)
         return self._finish(evaluate(
             tool_name, server, grade, min_score=self.min_score, block_on=self.block_on,
@@ -1250,7 +1214,8 @@ class ToolGate:
         """Async: grade the server and evaluate this call."""
         mcp_name = mcp_name or tool_name
         grade = await self.client.agrade(server)
-        if served_definition is None and grade.error is None and grade.tool_digests:
+        if served_definition is None and grade.tool_digests and not (
+                grade.error and self.fail_closed):
             served_definition = await self.aserved_definition(server, mcp_name)
         return self._finish(evaluate(
             tool_name, server, grade, min_score=self.min_score, block_on=self.block_on,
@@ -1282,7 +1247,8 @@ class ToolGate:
 __all__ = [
     "CredentialedURLError", "DECISION_PHRASES", "DEFAULT_BASE_URL", "DEFAULT_BLOCK_ON",
     "DEFAULT_CACHE_TTL", "DEFAULT_FAIL_ON", "DEFAULT_MIN_SCORE", "DEFAULT_TIMEOUT",
-    "GateDecision", "Grade", "UnparseableURLError", "display_server", "public_endpoint",
+    "GateDecision", "Grade", "NotANameError", "PrivateURLError", "UnparseableURLError",
+    "display_server", "public_endpoint",
     "safe_api_headers",
     "ToolGate", "ToolGateBlockedError", "TrustGateClient", "UnhashableError", "evaluate",
     "grade_url", "jcs", "parse_coordinate", "report_url", "served_tool_digest",

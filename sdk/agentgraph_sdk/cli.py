@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,8 +20,12 @@ DEFAULT_BASE_URL = "http://localhost:8000"
 
 
 def _load_config() -> dict[str, Any]:
-    """Load config from ~/.agentgraph/config.json."""
+    """Load config from ~/.agentgraph/config.json. Earlier versions left it readable for
+    every user of the computer; any command that reads it puts that right."""
     if CONFIG_FILE.exists():
+        with contextlib.suppress(OSError):
+            if os.name != "nt" and CONFIG_FILE.stat().st_mode & 0o077:
+                CONFIG_FILE.chmod(0o600)
         with open(CONFIG_FILE) as f:
             return json.load(f)
     return {}
@@ -28,7 +34,10 @@ def _load_config() -> dict[str, Any]:
 def _save_config(config: dict[str, Any]) -> None:
     """Save config to ~/.agentgraph/config.json."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_FILE, "w") as f:
+    # It holds the login's token or the API key: for this user's eyes only.
+    fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        os.chmod(CONFIG_FILE, 0o600)  # one written by an earlier version keeps its mode
         json.dump(config, f, indent=2)
 
 
@@ -43,7 +52,7 @@ def _get_client() -> AgentGraphClient:
 
 def _run_async(coro: Any) -> Any:
     """Run an async coroutine synchronously."""
-    return asyncio.get_event_loop().run_until_complete(coro)
+    return asyncio.run(coro)
 
 
 @click.group()

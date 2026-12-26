@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentavow-gates"
-version = "0.1.0"
+version = "0.2.0"
 description = "Stop an AI agent from calling a tool AgentAvow says not to connect: tool-call gates for LangChain, Google ADK, the Claude Agent SDK, the OpenAI Agents SDK and the LiteLLM proxy."
 keywords = ["mcp", "mcp-security", "ai-agents", "langchain", "google-adk", "claude-agent-sdk", "openai-agents", "litellm", "guardrails", "supply-chain-security"]
 readme = "README.md"

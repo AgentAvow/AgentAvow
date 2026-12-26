@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentavow-sdk"
-version = "0.4.2"
+version = "0.4.3"
 description = "Python client and CLI for AgentAvow: check a tool, read the answer and trust score, and verify the signed result offline."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -45,6 +45,10 @@ Repository = "https://github.com/AgentAvow/AgentAvow"
 
 [tool.hatch.build.targets.wheel]
 packages = ["agentgraph_sdk"]
+
+# This package only: without it the archive holds every other package in sdk/ too.
+[tool.hatch.build.targets.sdist]
+only-include = ["agentgraph_sdk", "README.md", "CHANGELOG.md"]
 
 [project.optional-dependencies]
 # ML-DSA-87 checks of the post-quantum jws_pq (verify_scan_attestation): cryptography

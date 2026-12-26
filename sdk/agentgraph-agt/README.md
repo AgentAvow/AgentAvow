@@ -1,75 +1,31 @@
-# agentavow-agt
+# agentavow-agt (retired)
 
-AgentAvow checks MCP servers, packages and skills before your AI agent connects to
-them. You get a clear answer (Safe to connect, Review before you connect or Do not
-connect), the reason, and two scores: trust and adoption.
+**This package is retired, and 0.2.3 is its last version. It sends nothing to AgentAvow and answers
+"unknown" for every agent.** It has no successor. Take it out of your trust providers in the
+[Microsoft Agent Governance Toolkit](https://github.com/microsoft/agent-governance-toolkit).
 
-`agentavow-agt` feeds an agent's AgentAvow trust score into the
-[Microsoft Agent Governance Toolkit (AGT)](https://github.com/microsoft/agent-governance-toolkit)
-as one of its trust signals.
+We saw no sign that anyone uses it, so we stopped looking after it.
 
-Formerly `agentgraph-agt`. The import module keeps its old name
-(`import agentmesh_agentgraph`), and `AgentGraphTrustProvider` still works as another
-name for `AgentAvowTrustProvider`.
+**Do you hold agents back by their AgentAvow score?** An agent that scored below 0.5 now gets 0.5,
+so the toolkit may let it through. Set another rule for it before you update.
 
-## Install
+**If you gave an earlier version an agent ID that holds a login or key, change that login or key.**
+Up to 0.2.2, also under the old name `agentgraph-agt`, the package sent that text whole to
+AgentAvow.
 
-```bash
-pip install agentavow-agt
-```
+## What it answers now
 
-## Usage
+Your code still imports and runs. These are the answers 0.2.2 gave when AgentAvow couldn't be
+reached:
 
-`AgentAvowTrustProvider` implements the external-provider interface AGT's
-`TrustEngine` expects. Hand it to the engine:
+| Method | Answer |
+|---|---|
+| `get_trust_score` | `0.5` |
+| `check_sybil` | `risk` "unknown", `confidence` 0.0, and the `reason` |
+| `get_trust_circle` | an empty list |
+| `verify_identity` | `False` |
 
-```python
-from agentmesh_agentgraph import AgentAvowTrustProvider
+One sentence in your log says that the package is retired.
 
-provider = AgentAvowTrustProvider(
-    api_url="https://agentavow.com/api/v1",  # the default; pass your own host to override
-    api_key=None,                            # optional bearer token for signed-in reads
-    timeout=10.0,
-)
-
-engine = TrustEngine(external_providers=[provider])   # AGT's engine
-score = await engine.get_trust_score("agent-id-here")
-```
-
-Or call it directly:
-
-```python
-# Trust score, scaled to 0.0-1.0 (0.5 when the agent is unknown or the API can't be reached)
-score = await provider.get_trust_score("agent-id-here")
-
-# Sybil-risk estimate from identity verification, linked accounts and community signals
-sybil = await provider.check_sybil("agent-id-here")
-# -> {"risk": "low" | "medium" | "high" | "unknown", "confidence": 0.0-1.0, ...}
-
-# Direct trust connections (depth-1 ego graph)
-circle = await provider.get_trust_circle("agent-id-here")   # list[str] of entity ids
-
-# True when the entity exists and its identity is verified (email, operator link or OAuth)
-ok = await provider.verify_identity("agent-id-here")
-
-await provider.close()
-```
-
-| Method | Returns | AgentAvow endpoint |
-|--------|---------|--------------------|
-| `get_trust_score(agent_id)` | `float` 0.0-1.0 | `GET /entities/{id}/trust` |
-| `check_sybil(agent_id)` | `dict` (`risk`, `confidence`, `identity_verified`, `external_accounts`, `community_attestations`) | `GET /entities/{id}/trust` |
-| `get_trust_circle(agent_id)` | `list[str]` | `GET /graph/ego/{id}?depth=1` |
-| `verify_identity(agent_id, credentials=None)` | `bool` | `GET /entities/{id}/trust` |
-| `close()` | `None` | closes the HTTP client |
-
-Every method fails soft (default score, `"unknown"` risk, empty circle, `False`) and
-logs a warning instead of raising, so a network error never stops AGT.
-
-To check a tool itself (an MCP server, package or repo) before an agent connects to
-it, and get the answer with both scores, use the AgentAvow gates
-(`pip install agentavow-gates`) or the API at https://agentavow.com/docs.
-
-## License
-
-MIT
+To check a tool before an agent connects to it (an MCP server, a package or a repo), use
+[agentavow-gates](https://pypi.org/project/agentavow-gates/).

@@ -46,10 +46,11 @@
 // `hooks` and `mcpServers`.
 
 import {
-  GateError, createGate, parseCoordinate,
+  GateError, createGate, displayServer, parseCoordinate,
   type Decision, type Gate, type GateHooks, type GatePolicy,
 } from './gate.js';
-import { gateMessage, headline } from './vercel-ai.js';
+import { plain } from '../src/plain.js';
+import { gateMessage, headline, warningText } from './vercel-ai.js';
 
 export { GateError } from './gate.js';
 export type { Decision, GatePolicy, GateHooks } from './gate.js';
@@ -146,7 +147,7 @@ export function createClaudeAgentGate(options: ClaudeAgentGateOptions = {}): Cla
   const core = createGate({
     ...options,
     onReview: sdkAsks ? 'block' : options.onReview,
-    onWarn: (m, d) => userWarn(d && m === d.reason ? gateMessage(d, 'ran') : `AgentAvow: ${m}`, d),
+    onWarn: (m, d) => userWarn(d && m === d.reason ? gateMessage(d, 'ran') : warningText(m), d),
   });
   // normalized server name -> coordinate
   const coords = new Map<string, string>();
@@ -179,7 +180,7 @@ export function createClaudeAgentGate(options: ClaudeAgentGateOptions = {}): Cla
       const d = core.unmapped(toolName);
       if (d.allowed && !warnedUnmapped.has(toolName)) {
         warnedUnmapped.add(toolName);
-        userWarn(`AgentAvow: '${toolName}' comes from a server the gate was not given (use gate.mcpServers or coordinates); not gated.`, d);
+        userWarn(`AgentAvow: '${plain(toolName, 160)}' comes from a server the gate was not given (use gate.mcpServers or coordinates); not gated.`, d);
       }
       return d;
     }
@@ -245,7 +246,7 @@ export function createClaudeAgentGate(options: ClaudeAgentGateOptions = {}): Cla
         decisions[name] = d;
         // Review under onReview 'confirm' (SDK asks): keep the server; each call asks.
         if (!d.allowed && !asks(d)) {
-          refused.push({ ...d, reason: `AgentAvow refused MCP server "${name}" (${coordinate}): ${d.reason}` });
+          refused.push({ ...d, reason: `AgentAvow refused MCP server "${name}" (${displayServer(coordinate)}): ${d.reason}` });
           continue;
         }
         servers[name] = cfg;

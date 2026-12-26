@@ -23,6 +23,17 @@ One small core, thin adapters for:
 
 No account and no API key. MIT licensed.
 
+**If you gave the gate in 0.1.0 a repo or package address that holds a login or key, change that
+login or key.** 0.1.0 sent such an address (`github:https://<token>@github.com/owner/repo`,
+`npm:https://<user>:<token>@host/x.tgz` and the like) whole to agentavow.com and repeated it in
+the reason for a refused call. 0.2.0 doesn't. In the URL of an MCP server, 0.1.0 already cut the
+login and the query before sending; the OpenAI Agents gate could still show them in the error for
+a refused server.
+
+**0.2.0 can also stop calls that ran before:** see "Servers at a private address" below. With
+`fail_on="none"`, an answer the gate doesn't know, such as `not_checked`, is now refused too
+(`fail_closed` decides).
+
 ## Install
 
 ```bash
@@ -33,9 +44,6 @@ pip install "agentavow-gates[claude-agent-sdk]"
 pip install "agentavow-gates[openai-agents]"
 pip install "agentavow-gates[litellm]"
 ```
-
-Until the first release is on PyPI, install from a checkout of the AgentAvow repository:
-`pip install "./sdk/python-gates[langchain]"`.
 
 ## LangChain
 
@@ -163,7 +171,7 @@ Every adapter takes the same options (the LiteLLM guardrail takes them as `litel
 | Option | Default | What it does |
 |---|---|---|
 | `fail_on` | `"review"` (LiteLLM: `"do_not_connect"`) | The answer that fails the gate: `"review"` stops Review and Do not connect, `"do_not_connect"` stops only Do not connect, `"none"` ignores the answer. |
-| `fail_closed` | `True` | When AgentAvow can't answer (network error, timeout, an error response), the call is **refused**. `False` lets it run and reports a warning. |
+| `fail_closed` | `True` | When a server has no answer (a private address, a network error, a timeout, an error response), the call is **refused**. `False` lets it run and reports a warning. |
 | `on_fail` | `"block"` | `"block"` returns the reason in place of the tool result; `"confirm"` asks first; `"warn"` runs and reports; `"raise"` raises `ToolGateBlockedError`. |
 | `min_score` | `51` | Trust score floor (51 is the floor of Safe to connect; 81 is stricter). |
 | `block_on` | `("critical", "high")` | Finding severities that fail the gate. |
@@ -179,7 +187,28 @@ gate doesn't guess one: the call is refused (outcome `no_decision`) and a warnin
 reported, unless `fail_on="none"`.
 
 **The default is fail-closed.** If you'd rather your agent keep working when AgentAvow is
-unreachable, pass `fail_closed=False` and handle the warning (`on_warn=`).
+unreachable, pass `fail_closed=False` and handle the warning (`on_warn=`). It then also runs
+calls to servers the gate doesn't ask about (see below), unchecked, with the same warning.
+It lets a call run only when nothing speaks against it: if the response has an answer the gate
+doesn't know (such as `not_checked`) with a low score, a finding in `block_on`, an
+`effective_decision` that fails `fail_on` or a digest that the tool's definition doesn't match
+beside it, the call is still stopped. It also lets every server's calls run while AgentAvow is down.
+
+## Servers at a private address
+
+AgentAvow doesn't look up private addresses: `localhost`, `10.x`, `192.168.x`, `*.corp`,
+`*.ts.net` (Tailscale), `*.nip.io` and the like, also when the server is open to the internet.
+Nothing is sent, and such a server has no answer (outcome `unscanned`). `fail_closed` decides:
+
+- `True` (the default): its calls are refused. The reason says "AgentAvow doesn't look up
+  private addresses, so this server has no answer".
+- `False`: they run with a warning. That goes for every server without an answer.
+- One server only: `on_fail="confirm"` with
+  `confirm=lambda d: d.outcome == "unscanned" and d.server == "https://box.example.ts.net/mcp"`.
+
+If the server runs a published package or a public repo, name that instead
+(`servers={"box": "npm:@scope/server"}`), and the gate checks it. That works in the LiteLLM
+guardrail too. An AgentAvow you run yourself (`base_url`) can look up servers in your own network.
 
 ## What the gate sends, and what it never sends
 
@@ -192,16 +221,22 @@ unreachable, pass `fail_closed=False` and handle the warning (`on_warn=`).
   unanswered, so `fail_closed` decides. Key-like means:
   - a UUID;
   - a prefixed key: `sk-` or `sk_` with 20+ characters including a digit, `xoxb-` and the
-    other Slack prefixes, `ghp_`, `github_pat_`, `hf_`, `AKIA`;
+    other Slack prefixes, `ghp_`, `github_pat_`, `glpat-`, `hf_`, `AKIA`;
   - a JWT;
-  - a `key=…`, `token=…` or `secret=…` style segment;
+  - a `name=value` segment;
   - anything still percent-encoded after one decode;
   - a long run of letters and digits, including one split up by `-` or `_`.
-- The host gets the same treatment for a prefixed key, a JWT or a `key=…` style label,
-  but not the long-run rules, so opaque hostnames such as AWS Lambda function URLs work.
+- The host gets the same treatment for a UUID, a prefixed key, a JWT, a `key=…` style label
+  or an unbroken label of 32+ characters. The random names of hosting services, such as AWS
+  Lambda function URLs, `*.replit.dev` and `*.lovable.app`, still work.
+- A private address (above), and anything that isn't a name its registry (or GitHub) would
+  take in the place of a package or repo, is not sent either: `fail_closed` decides.
 - A URL the gate can't read safely is never sent, and the call is always refused, whatever
   `fail_closed` or `on_fail` says (`warn` and `confirm` don't let it run). That covers a
-  backslash, a malformed port or IPv6 host, or no host.
+  backslash, a malformed port or IPv6 host, a percent-encoded host, or no host.
+- `httpx`, which the gate uses, logs the address of every request at INFO. For AgentAvow
+  that is the cut-down form, but for the server's own `tools/list` it is the whole URL, with
+  its query. If your app logs at INFO, add `logging.getLogger("httpx").setLevel("WARNING")`.
 - Reasons, confirmation payloads, LangGraph interrupts and `GateDecision.as_dict()` name
   the server in that same cut-down form.
 - No header you pass is sent to AgentAvow except `Accept`. A `User-Agent` you pass is

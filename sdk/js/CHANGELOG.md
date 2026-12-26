@@ -1,6 +1,43 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.6.1 (released 2026-12-26)
+
+**If you gave `TrustClient` in 0.2.0 to 0.6.0 an address that holds a login or key, change that login or key.** Those versions sent what you gave `checkRepo`, `getAggregate`, `getContributions` and `verify` as it was, to the server you set (agentavow.com in the examples). The old package `agentgraph-trust` 0.1.0 did this too. 0.6.1 doesn't.
+
+- **Each of these functions sends only the form it takes:** `checkRepo` a GitHub repo's owner and name, the others a DID such as `did:web:example.com`. An address, a query, a login or a known kind of key, such as `ghp_…`, is not sent.
+- Instead the call fails with an `AgentGraphError` before a request is made. Its text starts with "Not sent:" and doesn't repeat what you gave. `statusCode` is `null`, as for a network error. Any other key given as an owner's or a repo's name can't be told from a name and is sent.
+- `checkRepo` is for GitHub repos only. Something else in the place of the owner, such as `skill/<owner>`, is refused too.
+- A call with a repo or a DID works as before. The gates and the command line are unchanged.
+- The User-Agent / `clientInfo` version now reads 0.6.1.
+
+## 0.6.0 (released 2026-12-25)
+
+**If you gave the gate or the scan command in 0.2.1 to 0.5.0 a server, repo or package URL that holds a login or key, change that login or key.** Those versions could send the whole URL to agentavow.com and repeat it in their output. 0.6.0 doesn't.
+
+The `headers` option was meant for requests to AgentAvow's API, and now only `Accept` is sent there. If you had put your server's `Authorization` into it, move it to `serverHeaders` (Vercel AI gate), which goes only to that server, and replace it.
+
+**A gate can now stop calls that ran before.** That is why this is a minor version.
+
+- **`onUnscanned` decides about a server at a private address** (`localhost`, `10.x`, `*.ts.net`, `*.nip.io` and the like, also when it is open to the internet). AgentAvow doesn't look those up, so such a server has no answer: with the default, `'block'`, its calls don't run. `onUnscanned: 'allow'` runs them with a warning. To allow one server only, or to check it as the package it runs, see "Servers at a private address" in the README. An AgentAvow you run yourself (`baseUrl`) can look them up.
+- With the default settings one more case changes: an answer the gate doesn't know (such as `not_checked`) counts as no answer, whatever score stands beside it. Before, the score decided. `onApiError` now does, and its default blocks. (`onApiError: 'allow'` also lets every other server's calls run while AgentAvow is down.) The CLI treats such an answer, and a Safe without a score, as "couldn't run" (exit 2) when `--fail-on` is set.
+- When several reasons apply to one call, the strictest decides. An `'allow'` lets only its own reason through: a call that is `review` or `do_not_connect` for another reason keeps that decision, and the reason that was let through is a warning.
+- The commonest case is `onApiError: 'allow'` alone. It no longer lets a call through when the answer isn't signed and it also has no score, a low score or a critical finding. The same goes for an answer the gate doesn't know (such as `not_checked`) with a low score or a critical finding beside it.
+- **What to set instead:** add `onUnscanned: 'allow'` to run calls with no score, and `onReview: 'warn'` to run calls with a low score. Nothing lifts a `do_not_connect`, which is what a critical finding gives.
+- With `onApiError: 'allow'` or `onUnscanned: 'allow'`, a call that ran without a verified answer now has `decision: 'review'` (was `'safe'`). `allowed` is still true, so it still runs with a warning.
+- `certified` is false when a changed definition makes the decision anything but `safe`.
+
+Also in this version, cleaner input and output. No option or export was removed.
+
+- **Addresses and names are cleaned before a lookup**, by one set of rules for the CLI and the gates (`src/endpoint.js`): an MCP server is looked up by scheme, host and path, a package or repo by a name its registry would take. An address that looks like it holds a key, a private one, and anything that isn't a name are not looked up. For a private address `onUnscanned` decides, for the others `onApiError` (both `'block'` by default). An AgentAvow you run yourself (`baseUrl`, `AGENTAVOW_API`) can still check servers in your own network. New exports `displayServer` and `publicEndpoint`.
+- `gate`: a server URL with a query (`?tenant=1`), a login or a `#` part now gets that server's real answer. In 0.5.0 the default settings always blocked it, because the signed answer names the server without those parts.
+- `gate`: reasons, warnings and `Decision.server` show an MCP server in that same form, and the signed attestation is checked against it. An AgentAvow you run yourself still gets all your `headers`.
+- **Text quoted from a tool prints on one line of plain text**, in the CLI and in every gate's reason: the reason, a finding's name, a file path, a dependency's name, an API error and a tool's own name. Line breaks, terminal escape codes, invisible and right-to-left characters, Markdown links and bold marks go, and a long text is cut (400 characters, 160 for a name). Ordinary text prints as before.
+- `gate`: a finding counts as a known-malicious dependency only when its name starts with "known-malicious". Before, a finding whose name held a path such as `tests/malicious_sample/` could block a tool.
+- `gate`: the reasons and warnings say "check" and "answer", not "grade", with the same wording as the Python gates (`agentavow-gates`). When the API can't answer: "AgentAvow could not check {server}" (was "could not grade"). No result: "AgentAvow has not checked {server} yet" (was "has no grade for"). Allowed: "AgentAvow checked {server} (72/100, …)" (was "{server} graded 72/100"). Below the floor: "its trust score is below the floor of 51 (40/100, …)" (was "graded 40/100, below the floor of 51"). "the grade (…) carries" is now "the answer (…) carries", "the tools AgentAvow graded" / "since AgentAvow graded this server" now say "checked", "maps to no graded server" is now "maps to no server for AgentAvow to check", and the drift warning starts "the answer for {server} carries no signed tool digests". Identifiers (`Grade`, `verifyGrade`, `gradeUrl`, …) are unchanged. A script that matched the old text needs updating.
+- The README uses the same words, and the package ships its MIT `LICENSE` file.
+- The User-Agent / `clientInfo` version now reads 0.6.0.
+
+## 0.5.0 (released 2026-12-11)
 
 A minor version because the CLI's output and exit codes changed. The library exports are unchanged.
 
@@ -21,7 +58,6 @@ A minor version because the CLI's output and exit codes changed. The library exp
 - Exit codes are documented in the README: 0 an answer below `--fail-on`, 1 the answer matches `--fail-on`, 2 couldn't run, 3 still checking (only with `--fail-on` set). `npx agentavow-trust` with no arguments still prints the usage and exits 0.
 - The CLI sends `User-Agent: agentavow-trust-cli/<version> (js)`. Its logic moved to `src/cli.js` (tested in `test/cli.test.js`); `bin/cli.js` only runs it.
 - The User-Agent / `clientInfo` version now reads 0.5.0.
-- `gate`: the reasons and warnings say "check" and "answer", not "grade", with the same wording as the Python gates (`agentavow-gates`). When the API can't answer: "AgentAvow could not check {server}" (was "could not grade"). No result: "AgentAvow has not checked {server} yet" (was "has no grade for"). Allowed: "AgentAvow checked {server} (72/100, …)" (was "{server} graded 72/100"). Below the floor: "its trust score is below the floor of 51 (40/100, …)" (was "graded 40/100, below the floor of 51"). "the grade (…) carries" is now "the answer (…) carries", "the tools AgentAvow graded" / "since AgentAvow graded this server" now say "checked", "maps to no graded server" is now "maps to no server for AgentAvow to check", and the drift warning starts "the answer for {server} carries no signed tool digests". Identifiers (`Grade`, `verifyGrade`, `gradeUrl`, …) are unchanged. A script that matched the old text needs updating.
 
 ## 0.4.7 (released)
 

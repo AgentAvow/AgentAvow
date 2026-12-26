@@ -1,7 +1,6 @@
-"""Trust verification guard for CrewAI tools.
+"""The guard of a retired package: every guarded tool is stopped, and nothing is sent.
 
-Provides a CrewAI-compatible tool wrapper that checks AgentGraph trust
-scores before allowing tool execution.  Works with any CrewAI BaseTool subclass.
+The names, arguments and results are the ones of 0.2.2, so code that imports them still runs.
 """
 from __future__ import annotations
 
@@ -11,12 +10,27 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import httpx
-
 logger = logging.getLogger(__name__)
 
-_GATEWAY_URL = "https://agentavow.com/api/v1/gateway/check"
 _TIMEOUT = 30.0
+
+RETIRED = (
+    "agentavow-bridge-crewai is retired: it no longer checks anything, sends nothing and "
+    "stops every tool it guards. Its successor is agentavow-gates on PyPI."
+)
+_said = False
+
+
+def _say_once() -> None:
+    global _said
+    if not _said:
+        _said = True
+        logger.warning(RETIRED)
+
+
+def _stopped(name: str, reason: str) -> str:
+    """What the model gets in place of the tool's result."""
+    return f"[AgentGraph] Tool '{name}' blocked: {reason}"
 
 
 @dataclass
@@ -33,26 +47,13 @@ class TrustResult:
 
 
 class TrustGuard:
-    """Pre-execution trust verification for CrewAI tools.
-
-    Checks an agent or tool's trust score via the AgentGraph gateway
-    before allowing execution.  Can be used standalone or as a wrapper
-    around CrewAI tools.
+    """Refuses every repo: this package is retired.
 
     Args:
-        min_tier: Minimum trust tier required (default: "standard").
-        api_url: AgentGraph gateway URL override.
-        timeout: HTTP request timeout in seconds.
-        on_block: Optional callback invoked when a tool is blocked.
-                  Receives ``(tool_name, TrustResult)``.
-
-    Example::
-
-        guard = TrustGuard(min_tier="standard")
-
-        result = await guard.check("owner/repo")
-        if not result.allowed:
-            print(f"Blocked: {result.reason}")
+        min_tier: Taken and not used.
+        api_url: Taken and not used.
+        timeout: Taken and not used.
+        on_block: Called with ``(tool_name, TrustResult)`` when a tool is stopped.
     """
 
     def __init__(
@@ -63,48 +64,21 @@ class TrustGuard:
         on_block: Callable[[str, TrustResult], Any] | None = None,
     ) -> None:
         self.min_tier = min_tier
-        self._gateway_url = api_url or _GATEWAY_URL
-        self._timeout = timeout
         self._on_block = on_block
+        _say_once()
 
     async def check(self, repo: str) -> TrustResult:
-        """Check trust for a repository/tool before execution.
-
-        Args:
-            repo: GitHub repo in "owner/repo" format.
-
-        Returns:
-            TrustResult with allowed/blocked decision.
-        """
-        try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                resp = await client.post(
-                    self._gateway_url,
-                    json={"repo": repo, "min_tier": self.min_tier},
-                )
-                resp.raise_for_status()
-                data = resp.json()
-
-                return TrustResult(
-                    repo=repo,
-                    allowed=data.get("allowed", False),
-                    score=data.get("trust_score", 0),
-                    grade=data.get("grade", "F"),
-                    tier=data.get("trust_tier", "blocked"),
-                    reason=data.get("decision_reason", ""),
-                    category_scores=data.get("category_scores", {}),
-                )
-        except Exception as e:
-            logger.warning("Trust check failed for %s: %s", repo, e)
-            return TrustResult(
-                repo=repo,
-                allowed=False,
-                score=0,
-                grade="F",
-                tier="blocked",
-                reason=f"Trust check failed: {e}",
-                category_scores={},
-            )
+        """The result 0.2.2 gave when AgentAvow couldn't be reached, with the reason."""
+        _say_once()
+        return TrustResult(
+            repo=repo,
+            allowed=False,
+            score=0,
+            grade="F",
+            tier="blocked",
+            reason=RETIRED,
+            category_scores={},
+        )
 
 
 def trust_gated_tool(
@@ -113,86 +87,41 @@ def trust_gated_tool(
     guard: TrustGuard | None = None,
     min_tier: str = "standard",
 ) -> Any:
-    """Wrap a CrewAI BaseTool with a trust gate.
-
-    Returns a new tool that checks trust before every invocation.
-    If the trust check fails, the tool returns an error message
-    instead of executing.
-
-    Args:
-        tool: A CrewAI ``BaseTool`` instance.
-        repo: The GitHub repo to check trust for (e.g. "owner/repo").
-        guard: Optional pre-configured TrustGuard instance.
-        min_tier: Minimum trust tier if no guard is provided.
-
-    Returns:
-        A wrapped tool that performs trust checks before execution.
-
-    Example::
-
-        from crewai.tools import BaseTool
-        from agentgraph_bridge_crewai import trust_gated_tool
-
-        my_tool = MyCustomTool()
-        safe_tool = trust_gated_tool(my_tool, "owner/repo")
-    """
+    """Wrap a CrewAI ``BaseTool``. The wrapped tool isn't run: it returns the reason."""
     try:
-        from crewai.tools import BaseTool as _BaseTool
+        from crewai.tools import BaseTool
     except ImportError:
-        raise ImportError(
-            "crewai is required for trust_gated_tool. "
-            "Install with: pip install agentgraph-bridge-crewai[crewai]"
-        )
+        raise ImportError("crewai is required for trust_gated_tool. " + RETIRED)
 
-    if not isinstance(tool, _BaseTool):
+    if not isinstance(tool, BaseTool):
         raise TypeError(
             f"Expected a CrewAI BaseTool, got {type(tool).__name__}"
         )
 
     _guard = guard or TrustGuard(min_tier=min_tier)
 
-    from crewai.tools import BaseTool
-
-    # Preserve original metadata
     orig_name = tool.name
     orig_description = tool.description
     orig_run = tool._run
 
     class TrustGatedTool(BaseTool):
-        """A CrewAI tool wrapped with AgentGraph trust verification."""
+        """A CrewAI tool behind the guard."""
 
         name: str = orig_name
         description: str = orig_description
 
         def _run(self, *args: Any, **kwargs: Any) -> str:
-            """Synchronous execution with trust check."""
             try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    logger.warning(
-                        "Cannot run async trust check in sync context "
-                        "for tool %s; blocking execution",
-                        orig_name,
-                    )
-                    return (
-                        f"[AgentGraph] Trust check could not run for "
-                        f"{orig_name}. Use async invocation instead."
-                    )
+                if asyncio.get_event_loop().is_running():
+                    return _stopped(orig_name, RETIRED)
             except RuntimeError:
                 pass
-
             result = asyncio.run(_guard.check(repo))
-            if not result.allowed:
-                msg = (
-                    f"[AgentGraph] Tool '{orig_name}' blocked — "
-                    f"repo '{repo}' scored {result.grade} "
-                    f"(tier: {result.tier}). {result.reason}"
-                )
-                if _guard._on_block:
-                    _guard._on_block(orig_name, result)
-                return msg
-
-            return orig_run(*args, **kwargs)
+            if result.allowed:
+                return orig_run(*args, **kwargs)
+            if _guard._on_block:
+                _guard._on_block(orig_name, result)
+            return _stopped(orig_name, result.reason)
 
     return TrustGatedTool()
 
@@ -203,24 +132,7 @@ def trust_gate_tools(
     guard: TrustGuard | None = None,
     min_tier: str = "standard",
 ) -> list[Any]:
-    """Wrap multiple CrewAI tools with trust gates.
-
-    Convenience function for gating an entire tool list at once.
-
-    Args:
-        tools: Sequence of CrewAI BaseTool instances.
-        repo: GitHub repo to check trust for.
-        guard: Optional shared TrustGuard instance.
-        min_tier: Minimum trust tier if no guard provided.
-
-    Returns:
-        List of trust-gated tools.
-
-    Example::
-
-        tools = [MySearchTool(), MyAnalysisTool()]
-        safe_tools = trust_gate_tools(tools, "owner/repo")
-    """
+    """``trust_gated_tool`` for each of the tools."""
     _guard = guard or TrustGuard(min_tier=min_tier)
     return [trust_gated_tool(t, repo, guard=_guard) for t in tools]
 
@@ -229,19 +141,6 @@ async def check_trust(
     repo: str,
     min_tier: str = "standard",
 ) -> TrustResult:
-    """Quick trust check — convenience function.
-
-    Args:
-        repo: GitHub repo in "owner/repo" format.
-        min_tier: Minimum acceptable tier (default: standard).
-
-    Returns:
-        TrustResult with allowed/blocked decision.
-
-    Example::
-
-        result = await check_trust("crewai/crewai")
-        print(f"{result.grade} ({result.score}/100) — {result.reason}")
-    """
+    """One check. It is always refused, and nothing is sent."""
     guard = TrustGuard(min_tier=min_tier)
     return await guard.check(repo)

@@ -40,6 +40,7 @@ guardrails:
 
 - An https MCP server in `mcp_servers` is graded by its URL, read from LiteLLM's MCP server registry.
 - A stdio server (or one you'd rather grade as its published package or repo) needs an entry in `servers`: `{<LiteLLM server name>: <coordinate>}`, where a coordinate is `npm:<name>`, `pypi:<name>`, `owner/repo`, or an https URL.
+- AgentAvow doesn't look up private addresses (`localhost`, `10.x`, `*.ts.net`, `*.nip.io` and the like), so such a server has no answer and `fail_closed` decides. To check it instead, name the package or repo it runs in `servers`.
 - A server with neither is allowed with a warning in the proxy log, or refused if you set `unmapped: block`.
 
 ## Options
@@ -48,7 +49,7 @@ guardrails:
 |---|---|---|
 | `fail_on` | `do_not_connect` | `review` also refuses Review before you connect. |
 | `on_fail` | `block` | `warn` lets a refused call through and logs the reason. |
-| `fail_closed` | `true` | When AgentAvow can't answer, refuse (`true`) or allow with a warning (`false`). |
+| `fail_closed` | `true` | When a server has no answer (AgentAvow can't be reached, or the server is at a private address), refuse (`true`) or allow with a warning (`false`). `false` lets every server's calls run while AgentAvow is down. |
 | `check_drift` | `true` | Fetch the server's own `tools/list` (cached) and compare each definition with the signed digest. https servers only. |
 | `server_headers` | none | `{coordinate: {header: value}}` for fetching a private server's `tools/list`. |
 | `servers` | none | Server name to coordinate, as above. |

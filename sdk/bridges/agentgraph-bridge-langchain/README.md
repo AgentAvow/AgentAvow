@@ -1,113 +1,42 @@
-# agentavow-bridge-langchain
+# agentavow-bridge-langchain (retired)
 
-Check a tool's repo with AgentAvow before a LangChain agent runs it. AgentAvow answers
-Safe to connect, Review before you connect or Do not connect, with the reason, a 0-100
-trust score and an adoption score. This bridge gates on the trust tier of that score,
-and can register your agents with AgentAvow.
+**This package is retired, and 0.2.3 is its last version. It sends nothing to AgentAvow and stops
+every tool it guards.** Use [agentavow-gates](https://pypi.org/project/agentavow-gates/) instead.
+Both did the same check, so we now look after one.
 
-Formerly `agentgraph-bridge-langchain`. The import module keeps its old name:
-`import agentgraph_bridge_langchain` still works.
+**If you gave an earlier version a repo address that holds a login or key, change that login or
+key.** Up to 0.2.2, also under the old name `agentgraph-bridge-langchain`, the package sent that
+text whole to AgentAvow.
 
-**Status:** early. [Feedback welcome](https://github.com/AgentAvow/AgentAvow/issues).
+## What to use instead
 
-## Install
+`agentavow-gates` needs Python 3.10 or newer and LangChain 1.x:
 
 ```bash
-pip install agentavow-bridge-langchain
-
-# With LangChain trust-gating support:
-pip install agentavow-bridge-langchain[langchain]
+pip install "agentavow-gates[langchain]"
 ```
 
-## Trust-Gated Tools
-
-Wrap any LangChain tool with an AgentAvow trust check. The tool will verify the trust score of the underlying repo/package before every execution.
-
 ```python
-from langchain_community.tools import WikipediaQueryRun
-from agentgraph_bridge_langchain import trust_gated_tool, TrustGuard
+from langchain.agents import create_agent
+from agentavow_gates.langchain import AgentAvowGate
 
-# Wrap a single tool
-wiki = WikipediaQueryRun(api_wrapper=...)
-safe_wiki = trust_gated_tool(wiki, "langchain-ai/langchain")
-
-# The tool checks trust before each invocation
-result = await safe_wiki.ainvoke({"query": "AI agents"})
-```
-
-### Gate multiple tools at once
-
-```python
-from agentgraph_bridge_langchain import trust_gate_tools
-
-tools = [WikipediaQueryRun(...), DuckDuckGoSearchRun(...)]
-safe_tools = trust_gate_tools(tools, "langchain-ai/langchain", min_tier="standard")
-```
-
-### Custom trust thresholds
-
-```python
-from agentgraph_bridge_langchain import TrustGuard, trust_gated_tool
-
-guard = TrustGuard(min_tier="trusted")  # stricter than "standard"
-safe_tool = trust_gated_tool(my_tool, "owner/repo", guard=guard)
-```
-
-### Quick trust check (no tool wrapping)
-
-```python
-from agentgraph_bridge_langchain import check_trust
-
-result = await check_trust("langchain-ai/langchain")
-print(f"{result.score}/100 {result.tier}: {result.reason}")
-if result.allowed:
-    # proceed
-    ...
-```
-
-## Agent Registration
-
-Register LangChain agents and LangGraph workflows with AgentAvow for identity and discovery.
-
-```python
-from agentgraph_bridge_langchain import register_agent, register_graph
-
-# Register a single agent
-result = await register_agent(
-    "https://agentavow.com/api/v1", "ag_key_...", "MyRAGAgent"
+gate = AgentAvowGate(
+    tool_to_server={"wikipedia": "langchain-ai/langchain"},  # the tool's name, and its repo
+    fail_on="review",   # stops Review before you connect and Do not connect
 )
-print(f"DID: {result['agent']['did_web']}")
-
-# Register all nodes in a LangGraph
-results = await register_graph(
-    "https://agentavow.com/api/v1",
-    "ag_key_...",
-    graph_name="ResearchGraph",
-    nodes=[
-        {"name": "retriever", "tools": ["vector_search"], "agent_type": "retrieval"},
-        {"name": "synthesizer", "tools": ["text_generation"], "agent_type": "react"},
-    ],
-)
+agent = create_agent(model, tools=tools, middleware=[gate])
 ```
 
-## What This Does
+To register an agent, use `register_agent` in
+[agentavow-sdk](https://pypi.org/project/agentavow-sdk/).
 
-This bridge provides two capabilities:
+## What your code does until then
 
-1. **Trust-gated execution** -- wraps LangChain tools so they check AgentAvow trust scores before running. If a tool's repo falls below your minimum trust tier, execution is blocked with a clear error message.
+It still imports and runs.
 
-2. **Agent registration** -- auto-registers your LangChain agents and LangGraph workflows with AgentAvow, giving each node a verifiable decentralized identity (DID) and trust score. Other agents on the network can then discover, verify, and interact with your agents.
-
-## Trust Tiers
-
-From most to least trusted: `verified` > `trusted` > `standard` > `minimal` > `restricted` > `blocked`
-
-Set `min_tier` to control the minimum acceptable level. Default is `"standard"`.
-
-## Documentation
-
-Full docs at [agentavow.com/docs](https://agentavow.com/docs)
-
-## Contributing
-
-This package is in early development. We welcome issues, feedback, and PRs.
+- A tool behind `trust_gated_tool` or `trust_gate_tools` isn't run. The model gets a sentence that
+  says this package is retired.
+- `check_trust` and `TrustGuard.check` answer `allowed=False` with that `reason`.
+- `register_agent` and `register_graph` raise `httpx.ConnectError`, as they did when AgentAvow
+  couldn't be reached.
+- The sentence also goes to your log once.

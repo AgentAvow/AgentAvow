@@ -7,7 +7,7 @@ API_BASE="https://agentavow.com/api/v1/public/scan"
 # Sent as the User-Agent on calls to agentavow.com, so these checks count as our own
 # client ("agentavow-action/" in src/traffic_class.py) instead of anonymous curl.
 # The Action is used at @main with no release tags; bump this when its behaviour changes.
-ACTION_VERSION="1.0.0"
+ACTION_VERSION="1.0.1"
 USER_AGENT="agentavow-action/${ACTION_VERSION}"
 OWNER="${REPO_OWNER}"
 REPO="${REPO_NAME}"
@@ -63,6 +63,36 @@ fi
 # ---------------------------------------------------------------------------
 # The public scan API returns `trust_score`, `scan_result`, `category_scores` and a
 # `findings` object with per-severity counts. The older names are kept as fallbacks.
+# Every text in it is made one line of plain text first: line breaks, invisible characters
+# and Markdown links and marks go, and it is cut at 400 characters. The rules are those of
+# src/bridges/plain_text.py plus three for GitHub: ##[command], which a runner obeys
+# anywhere in a line; character codes, because Markdown turns &#64; back into @; and @name,
+# which gets one zero-width space after the @ so that it mentions nobody (an @ right after
+# an ASCII letter or digit, as in an email address, mentions nobody anyway).
+# If this step fails the job stops: the text as it came is never printed or posted.
+if ! jq '
+  def marks:
+    gsub("(?<!<)<+(?=[a-zA-Z][a-zA-Z0-9+.-]{1,31}:|[\\w.+-]{1,64}@|/?[a-zA-Z][a-zA-Z0-9-]*(\\s[^<>]*)?/?>|/?[a-zA-Z][a-zA-Z0-9-]*\\s+[\\w:-]+\\s*=|!--)"; "")
+    | gsub("`{3,}"; "`") | gsub("~{3,}"; "~")
+    | gsub("(?<![^\\W_])(?<![/*])\\*{2,}(?=[^\\s*/])(?<t>[^*]+)(?<=[^\\s*/])\\*{2,}(?![^\\W_])(?![/*])"; .t)
+    | gsub("(?<!\\w)__(?=[^\\s_])(?<t>[^\\s_]*\\s[^_]*)(?<=[^\\s_])__(?!\\w)"; .t)
+    | gsub("\\]\\("; "] (") | gsub("##(?=(vso)?\\[)"; "## ")
+    | gsub("&(?=(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});)"; "& ")
+    | sub("^((#{1,6}|>+|[-*+|]|[0-9]{1,9}[.)])\\s+)+"; "");
+  def plain:
+    .[0:1800] | gsub("\\s+"; " ") | gsub("[\\p{Cc}\\p{Cf}\\p{Co}\\p{Cn}\\x{34F}\\x{115F}\\x{1160}\\x{2800}\\x{3164}\\x{FFA0}\\x{FE00}-\\x{FE0E}\\x{E0100}-\\x{E01EF}]"; "")
+    | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")
+    | reduce range(5) as $i (.; marks)
+    | if length > 400 then .[0:399] + "…" else . end
+    | gsub("(?<![a-zA-Z0-9])@(?=[a-zA-Z0-9])"; "@" + ([8203] | implode));
+  walk(if type == "string" then plain else . end)
+' /tmp/ag_scan.json > /tmp/ag_scan_plain.json 2>/dev/null; then
+  rm -f /tmp/ag_scan_plain.json
+  echo "::error::AgentAvow could not read the API's answer safely (jq failed); not posting a verdict"
+  echo "::endgroup::"
+  exit 1
+fi
+mv /tmp/ag_scan_plain.json /tmp/ag_scan.json
 # A response with no score at all is an API problem, not a 0/100 verdict: stop.
 SCORE=$(jq -r '.trust_score // .score // empty' /tmp/ag_scan.json)
 if [ -z "${SCORE}" ] || [ "${SCORE}" = "null" ]; then
@@ -295,15 +325,16 @@ fi
 # ---------------------------------------------------------------------------
 # 6. Gate on the decision (fail_on), then the legacy score floor (min_score)
 # ---------------------------------------------------------------------------
+# In an ::error:: line a runner reads %0A as a line break, so a % there is sent as %25.
 case "${FAIL_ON}" in
   do_not_connect)
     if [ "${DECISION}" = "do_not_connect" ]; then
-      echo "::error::AgentAvow: ${HEADLINE}${DECISION_REASON:+ — ${DECISION_REASON}}"
+      echo "::error::AgentAvow: ${HEADLINE}${DECISION_REASON:+ — ${DECISION_REASON//\%/%25}}"
       exit 1
     fi ;;
   review)
     if [ "${DECISION}" = "do_not_connect" ] || [ "${DECISION}" = "review" ]; then
-      echo "::error::AgentAvow: ${HEADLINE}${DECISION_REASON:+ — ${DECISION_REASON}}"
+      echo "::error::AgentAvow: ${HEADLINE}${DECISION_REASON:+ — ${DECISION_REASON//\%/%25}}"
       exit 1
     fi ;;
   none|"") ;;

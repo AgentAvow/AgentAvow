@@ -1,72 +1,32 @@
-# agentavow-pydantic
+# agentavow-pydantic (retired)
 
-AgentAvow checks MCP servers, packages and skills before your AI agent connects to
-them. You get a clear answer (Safe to connect, Review before you connect or Do not
-connect), the reason, and two scores: trust and adoption.
+**This package is retired, and 0.3.1 is its last version. It sends nothing to AgentAvow and
+refuses every tool.** Use [agentavow-gates](https://pypi.org/project/agentavow-gates/) instead.
+Both did the same check, so we now look after one.
 
-`agentavow-pydantic` checks a GitHub repo before a PydanticAI agent runs its tools,
-calls its code or loads it as an MCP server. No AgentAvow account needed.
+**If you gave an earlier version a repo address that holds a login or key, change that login or
+key.** Up to 0.3.0, also under the old name `agentgraph-pydantic`, the package sent that text whole
+to AgentAvow.
 
-Formerly `agentgraph-pydantic`. The import module keeps its old name
-(`import agentgraph_pydantic`).
+## What to use instead
 
-**Status:** early. [Feedback welcome](https://github.com/AgentAvow/AgentAvow/issues).
-
-## Install
+`agentavow-gates` needs Python 3.10 or newer. It has no ready-made step for PydanticAI, so call the
+gate before your agent runs the tool:
 
 ```bash
-pip install agentavow-pydantic
+pip install agentavow-gates
 ```
-
-## Quick start
 
 ```python
-from agentgraph_pydantic import TrustGuard, check_trust
+from agentavow_gates import ToolGate
 
-# One check
-result = await check_trust("crewAIInc/crewAI")
-print(result.decision, f"{result.score}/100", result.reason)
-
-# A reusable guard with a minimum tier
-guard = TrustGuard(min_tier="standard")
-result = await guard.check("owner/repo")
-if not result.allowed:
-    raise ValueError(f"AgentAvow: {result.reason}")
+gate = ToolGate(fail_on="review")   # stops Review before you connect and Do not connect
+decision = await gate.acheck("my_tool", "owner/repo")
+if not decision.allow:
+    raise ValueError(decision.reason)
 ```
 
-`result.allowed` is false when the repo reads Do not connect, or when its trust score
-falls below `min_tier`.
+## What your code does until then
 
-## API
-
-### `check_trust(repo, min_tier="standard") -> TrustResult`
-
-One trust check.
-
-### `TrustGuard(min_tier, api_url=None, timeout=30.0)`
-
-A reusable guard. Call `await guard.check(repo)` to check a repo.
-
-### `TrustResult`
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `repo` | `str` | The repo checked |
-| `allowed` | `bool` | Whether the repo passes: not Do not connect, and at or above the minimum tier |
-| `decision` | `str` | The answer: `safe` (Safe to connect), `review` (Review before you connect) or `do_not_connect` (Do not connect); empty when the check didn't finish |
-| `score` | `int` | Trust score, 0-100 |
-| `tier` | `str` | Trust tier for the score (verified, trusted, standard, minimal, restricted) |
-| `reason` | `str` | Why: the answer first, then the tier rule |
-| `category_scores` | `dict[str, int]` | Score per category |
-| `grade` | `str` | Deprecated, kept for existing callers. Read `decision` and `score` |
-
-The adoption score (0-100, how widely a tool is relied on) is on the tool's report at
-agentavow.com and from `GET /api/v1/public/scan/{owner}/{repo}/adoption`.
-
-## Documentation
-
-Full docs at [agentavow.com/docs](https://agentavow.com/docs).
-
-## Contributing
-
-This package is early. Issues, feedback and PRs are welcome.
+It still imports and runs. `check_trust` and `TrustGuard.check` answer `allowed=False`, and the
+`reason` says that this package is retired. The same sentence goes to your log once.

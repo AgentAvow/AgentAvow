@@ -187,7 +187,7 @@ def test_a_partial_match_is_never_scanned(rows, query, monkeypatch):
 @pytest.mark.parametrize("raw,sent", [
     ("mcp.example.com/mcp?api_key=sk-abcdefghijklmnopqrstuv1234",
      "https://mcp.example.com/mcp"),
-    ("mcp:https://host.example/mcp?token=abc", "https://host.example/mcp"),
+    ("mcp:https://host.example.com/mcp?token=abc", "https://host.example.com/mcp"),
     ("mcp.example.com", "https://mcp.example.com"),
     ("user:pw@mcp.example.com/mcp#frag", "https://mcp.example.com/mcp"),
 ])
@@ -205,12 +205,41 @@ def test_a_url_without_https_is_cut_and_never_searched(raw, sent, monkeypatch):
     "sk-proj-Ab3dEfGhIjKlMnOpQrSt1",
     "notion ghp_abcdefghijkl1234",
     "mcp.example.com/u/123e4567-e89b-12d3-a456-426614174000",
+    "https://tools.acme.corp/mcp",
+    "https://192.168.1.9/mcp",
+    "localhost:8080/mcp",
 ])
 def test_nothing_raw_reaches_the_api(raw, monkeypatch):
     api = Api(SAFE, catalog=CATALOG)
     result = _call("scan_mcp_server", {"endpoint_url": raw}, api, monkeypatch)
     assert api.calls == [], api.calls
     assert result["isError"] is True and "Not sent" in _text(result)
+
+
+KEY = "ghp_" + "Ab3" * 12
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("scan_package", {"registry": "npm", "name": f"git+https://{KEY}@host.example.com/x"}),
+    ("scan_package", {"registry": "npm", "name": "../private-thing"}),
+    ("scan_package", {"registry": "npm", "name": "zod", "version": KEY}),
+    ("scan_package", {"registry": "docker", "name": "registry.acme.corp/private-thing/app"}),
+    ("scan_repo", {"repo": f"https://{KEY}@github.com/private-thing/x"}),
+    ("scan_repo", {"repo": f"npm/{KEY}"}),
+    ("scan_repo", {"owner": "acme", "repo": "x?token=private-thing"}),
+])
+def test_only_names_and_versions_reach_the_api(tool, args, monkeypatch):
+    api = Api(SAFE)
+    result = _call(tool, args, api, monkeypatch)
+    assert api.calls == [] and result["isError"] is True
+    assert KEY not in _text(result) and "private-thing" not in _text(result)
+
+
+def test_docker_hubs_own_address_is_dropped(monkeypatch):
+    api = Api(SAFE)
+    _call("scan_package", {"registry": "docker", "name": "docker.io/library/nginx"},
+          api, monkeypatch)
+    assert "/public/scan/package/docker/library/nginx" in api.paths()
 
 
 def test_a_known_vendor_connector_resolves_without_the_catalog(monkeypatch):

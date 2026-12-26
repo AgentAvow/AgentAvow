@@ -4,6 +4,7 @@
 // methods). Uses the global `fetch` (Node 18+). API base is `<baseUrl>/api/v1`;
 // the JWKS lives outside that prefix at `<baseUrl>/.well-known/jwks.json`.
 
+import * as given from './given.js';
 import { verifyEnvelope } from './verify.js';
 
 /** Base error for AgentGraph API failures. */
@@ -19,8 +20,20 @@ export class AgentGraphError extends Error {
   }
 }
 
+/** `form(...words)`, with what isn't sent as this client's own error. */
+function sent(form, ...words) {
+  try {
+    return form(...words);
+  } catch (err) {
+    throw new AgentGraphError(err.message);
+  }
+}
+
 /**
  * Async client for the AgentAvow API (Trust Score v2 surface).
+ *
+ * A DID or a repo is sent only when it has that form (`given.js`). Anything else throws an
+ * AgentGraphError that starts with "Not sent:" and doesn't repeat it.
  *
  * @example
  * const client = new TrustClient('https://agentavow.com');
@@ -124,7 +137,7 @@ export class TrustClient {
    * @param {string} subjectDid
    */
   async getAggregate(subjectDid) {
-    return this._request('GET', `/aggregate/${subjectDid}`);
+    return this._request('GET', `/aggregate/${sent(given.did, subjectDid)}`);
   }
 
   /**
@@ -132,7 +145,7 @@ export class TrustClient {
    * @param {string} subjectDid
    */
   async getContributions(subjectDid) {
-    return this._request('GET', `/aggregate/${subjectDid}/contributions`);
+    return this._request('GET', `/aggregate/${sent(given.did, subjectDid)}/contributions`);
   }
 
   /**
@@ -142,7 +155,7 @@ export class TrustClient {
    * @param {string} repo
    */
   async checkRepo(owner, repo) {
-    return this._request('GET', `/public/scan/${owner}/${repo}`);
+    return this._request('GET', `/public/scan/${sent(given.repo, owner, repo)}`);
   }
 
   /**

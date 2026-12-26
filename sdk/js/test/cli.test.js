@@ -81,6 +81,24 @@ test('the worse of decision and effective_decision leads', async () => {
   assert.equal(r.code, cli.EXIT.FAILED);
 });
 
+test('"not_checked" or an unknown decision is no answer: never Safe, never a pass', async () => {
+  for (const decision of ['not_checked', 'excellent']) {
+    for (const trust_score of [null, 95]) {
+      const body = { ...SCAN, decision, trust_score, effective_decision: 'safe', certified_mark: true };
+      const r = await run(['scan', 'o/r', '--fail-on', 'do_not_connect'], { scan: () => json(200, body) });
+      assert.equal(r.code, 2);
+      assert.doesNotMatch(r.out, /Safe to connect|Certified/);
+      const worse = await run(['scan', 'o/r', '--fail-on', 'do_not_connect'], {
+        scan: () => json(200, { ...body, effective_decision: 'do_not_connect' }) });
+      assert.equal(worse.code, 1);
+    }
+  }
+  const empty = await run(['scan', 'o/r', '--fail-on', 'review'], {
+    scan: () => json(200, { ...SCAN, decision: 'safe', trust_score: null }) });
+  assert.equal(empty.code, 2);
+  assert.doesNotMatch(empty.out, /Safe to connect/);
+});
+
 test('--fail-on: none by default, do_not_connect, review, and the = form', async () => {
   const dnc = () => json(200, { ...SCAN, decision: 'do_not_connect' });
   assert.equal((await run(['scan', 'o/r'], { scan: dnc })).code, 0);
@@ -312,8 +330,6 @@ test('publicEndpoint drops login, query, fragment and ;params', () => {
     ['https://mcp.example.com/my%20server/mcp', 'https://mcp.example.com/my%20server/mcp'],
     ['https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.us-east-1.on.aws/mcp',
       'https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.us-east-1.on.aws/mcp'],
-    ['https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp',
-      'https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp'],
   ];
   for (const [url, want] of cases) assert.equal(cli.publicEndpoint(url), want, url);
 });
@@ -335,6 +351,7 @@ test('publicEndpoint refuses key-looking paths and hosts', () => {
     'https://mcp.example.com/t/ab12cd-34ef56-gh78ij-90kl12/mcp',
     'https://hf_AbCdEfGhIjKlMnOpQrStUv.example.com/mcp',
     'https://token=abc.example.com/mcp',
+    'https://123e4567-e89b-12d3-a456-426614174000.mcp.example.com/mcp',
   ];
   for (const url of paths) assert.throws(() => cli.publicEndpoint(url), cli.CredentialedURLError, url);
   assert.throws(() => cli.publicEndpoint('https://mcp.example.com\\mcp'), cli.UnparseableURLError);

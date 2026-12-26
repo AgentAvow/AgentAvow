@@ -8,6 +8,14 @@
 // `main()` takes its fetch, output and sleep from `io` so the tests run with no network.
 
 import { createRequire } from 'node:module';
+import { plain } from './plain.js';
+
+import {
+  CredentialedURLError, NotANameError, PrivateURLError, UnparseableURLError,
+  checkRawAuthority, holdsKey, publicEndpoint, sendable,
+} from './endpoint.js';
+
+export { CredentialedURLError, UnparseableURLError, publicEndpoint };
 
 const SITE = 'https://agentavow.com';
 const DEFAULT_API = `${SITE}/api/v1`;
@@ -59,117 +67,12 @@ function pkgVersion() {
   }
 }
 
-// ── MCP endpoint: only the public part of the URL is ever sent ───────────────
-// A port of public_endpoint() in the Python gates (sdk/python-gates core.py), itself a stricter
-// superset of mcp_endpoint_identity() in src/ssrf.py, which the API applies again.
-
-/** The URL carries what looks like a credential in a place that cannot be dropped. */
-export class CredentialedURLError extends Error {}
-/** The URL cannot be read safely. */
-export class UnparseableURLError extends Error {}
-
-const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const PREFIXED_KEY_RE = new RegExp(
-  '(?:^|[^A-Za-z0-9])(?:'
-  + 'sk[-_](?=[A-Za-z0-9_-]*\\d)[A-Za-z0-9_-]{20,}'
-  + '|(?:xox[abpr]-|gh[posur]_|github_pat_)[A-Za-z0-9_-]{8,}'
-  + '|hf_[A-Za-z0-9]{20,}'
-  + '|eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)'
-  + '|AKIA[0-9A-Z]{12,}');
-const NAMED_SECRET_RE = /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]*[-_])?(?:key|apikey|token|secret|password|passwd|pwd|auth|sig|signature|credential)s?\s*=\s*[^/]+/i;
-const STILL_ENCODED_RE = /%[0-9A-Fa-f]{2}/;
-const JOINED_RUN_RE = /[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+/g;
-
-const digits = (s) => (s.match(/\d/g) || []).length;
-const letters = (s) => (s.match(/[A-Za-z]/g) || []).length;
-
-function looksLikeKey(segment) {
-  if (UUID_RE.test(segment) || PREFIXED_KEY_RE.test(segment)
-      || NAMED_SECRET_RE.test(segment) || STILL_ENCODED_RE.test(segment)) return true;
-  for (const run of segment.split(/[-_.~]/)) {
-    if (run.length >= 32 && /^[A-Za-z0-9]+$/.test(run)) return true;
-    if (run.length >= 16 && /[A-Za-z]/.test(run) && digits(run) >= 3) return true;
-  }
-  for (const m of segment.matchAll(JOINED_RUN_RE)) {
-    const joined = m[0].replace(/[-_]/g, '');
-    if (joined.length >= 24 && digits(joined) >= 6 && letters(joined) >= 6) return true;
-  }
-  return false;
-}
-
-function hostLooksLikeKey(hostname) {
-  if (hostname.includes(':') || /^[\d.]+$/.test(hostname)) return false; // an IP address
-  if (PREFIXED_KEY_RE.test(hostname)) return true;
-  return hostname.split('.').some((label) => NAMED_SECRET_RE.test(label));
-}
-
-// Percent-decode once, like Python's unquote: a malformed escape is left as it is.
-function unquoteOnce(s) {
-  return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, (m) => {
-    try {
-      return decodeURIComponent(m);
-    } catch {
-      return m;
-    }
-  });
-}
-
-// Percent-encode like Python's quote(path, safe="/:@!$&'()*+,=-._~").
-function quotePath(s) {
-  return encodeURIComponent(s).replace(/%(2F|3A|40|24|26|2B|2C|3D)/gi, (m) => decodeURIComponent(m));
-}
-
-/**
- * Refuse a URL before WHATWG `new URL` can reinterpret it. `new URL` strips tabs and
- * newlines anywhere, and turns `https:///<token>/mcp` or `https:/<token>/mcp` (an
- * empty authority) into a URL whose host is the token, so the token would be sent.
- * The raw text must be `http(s)://` followed by a non-empty host.
- * @param {string} url
- */
-function checkRawAuthority(url) {
-  if (url.includes('\\')) throw new UnparseableURLError('the URL contains a backslash');
-  // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x20\x7f]/.test(url)) throw new UnparseableURLError('the URL contains a space or control character');
-  const m = url.match(/^https?:\/\/([^/?#]*)/i);
-  if (!m) throw new UnparseableURLError('the URL has no host');
-  const authority = m[1];
-  const hostPart = authority.slice(authority.lastIndexOf('@') + 1);
-  if (!hostPart || hostPart.startsWith(':')) throw new UnparseableURLError('the URL has no host');
-}
-
-/**
- * The form of an MCP endpoint that is safe to send to AgentAvow: scheme, lowercased
- * host[:port] and path. The login (`user:pass@`), query string, fragment and any
- * `;params` are dropped. A path segment or host that looks like a key throws
- * CredentialedURLError, and nothing is sent.
- * @param {string} url
- * @returns {string}
- */
-export function publicEndpoint(url) {
-  checkRawAuthority(url);
-  let u;
-  try {
-    u = new URL(url);
-  } catch {
-    throw new UnparseableURLError('the URL is not readable');
-  }
-  const hostname = u.hostname.toLowerCase();
-  if (!hostname) throw new UnparseableURLError('the URL has no host');
-  const bare = hostname.replace(/^\[|\]$/g, '');
-  if (hostLooksLikeKey(bare)) throw new CredentialedURLError('the host looks like a key or token');
-  const host = u.port ? `${hostname}:${u.port}` : hostname;
-  const path = unquoteOnce(u.pathname || '').split(/[;?#]/, 1)[0];
-  for (const segment of path.split('/')) {
-    if (looksLikeKey(segment)) throw new CredentialedURLError('the path looks like it holds a key or token');
-  }
-  return `${u.protocol.toLowerCase()}//${host}${quotePath(path)}`;
-}
-
 // ── targets ──────────────────────────────────────────────────────────────────
+// Only the public part of a URL, or a real name, is ever sent: endpoint.js.
 
 const SAFE_CHARS = /^[A-Za-z0-9._-]+$/;
-/** An owner, repo or path part: safe characters, and never only dots (`.`, `..`). */
-const safeName = (s) => typeof s === 'string' && SAFE_CHARS.test(s) && !/^\.+$/.test(s);
+/** An owner, repo or path part: safe characters, never only dots (`.`, `..`), no key. */
+const safeName = (s) => typeof s === 'string' && SAFE_CHARS.test(s) && !/^\.+$/.test(s) && !holdsKey(s);
 
 /** What `publicEndpoint` dropped from the raw URL, for the note on stderr. */
 function droppedParts(url) {
@@ -187,8 +90,9 @@ function droppedParts(url) {
  * Parse a CLI target into what to ask the API and where the report lives.
  * Throws an Error with a user-facing message on bad input.
  * @param {string} raw
+ * @param {string} [api] the AgentAvow to be asked (one of your own may check private servers)
  */
-export function parseTarget(raw) {
+export function parseTarget(raw, api = DEFAULT_API) {
   const s = String(raw ?? '').trim();
   if (!s) throw new Error('no target given');
   const low = s.toLowerCase();
@@ -228,12 +132,12 @@ export function parseTarget(raw) {
         if (!safeName(owner) || !safeName(name)) throw new Error('a GitHub URL is https://github.com/owner/repo');
         return parseTarget(`${owner}/${name}`);
       }
-      endpoint = publicEndpoint(url);
+      endpoint = sendable('mcp', url, api);
     } catch (e) {
       if (e instanceof CredentialedURLError) {
         throw new Error(`${e.message}, so it was not sent. Remove the key from the URL and try again`);
       }
-      if (e instanceof UnparseableURLError || e instanceof TypeError) {
+      if (e instanceof UnparseableURLError || e instanceof PrivateURLError || e instanceof TypeError) {
         throw new Error(`${e instanceof TypeError ? 'the URL is not readable' : e.message}; it was not sent`);
       }
       throw e;
@@ -254,9 +158,15 @@ export function parseTarget(raw) {
   if (m) {
     const surface = PACKAGE_SURFACES[m[1].toLowerCase()];
     if (!surface) {
-      throw new Error(`unknown registry "${m[1]}:" (use npm:, pypi:, crates:, docker: or hf:)`);
+      throw new Error('unknown registry (use npm:, pypi:, crates:, docker: or hf:)');
     }
-    const name = m[2].trim();
+    let name;
+    try {
+      name = sendable(surface, m[2].trim());
+    } catch (e) {
+      if (e instanceof NotANameError) throw new Error(`${e.message}, so it was not sent`);
+      throw e;
+    }
     const cliSurface = m[1].toLowerCase() === 'huggingface' ? 'hf' : m[1].toLowerCase();
     return {
       kind: 'package',
@@ -303,13 +213,16 @@ function compact(n) {
 /** The answer to act on: the worse of `decision` and `effective_decision`. */
 export function answerOf(d) {
   let decision = PHRASES[d.decision] ? d.decision : null;
+  if (decision === 'safe' && (d.trust_score === null || d.trust_score === undefined)) decision = null; // no answer
   let reason = d.decision_reason || '';
   const eff = d.effective_decision;
+  // "not_checked", or a word this version doesn't know, is no answer; only a stricter one counts beside it
+  if (decision === null && d.decision && eff === 'safe') return { decision, reason: plain(reason) };
   if (PHRASES[eff] && (decision === null || RANK[eff] > RANK[decision])) {
     decision = eff;
     reason = d.effective_reason || reason;
   }
-  return { decision, reason };
+  return { decision, reason: plain(reason) };
 }
 
 function topFinding(d) {
@@ -321,9 +234,9 @@ function topFinding(d) {
     return caps ? `none (${caps} capability note${caps === 1 ? '' : 's'}, not scored)` : 'none';
   }
   const where = it.file_path
-    ? `, ${it.file_path}${Number(it.line_number) > 0 ? ':' + it.line_number : ''}`
+    ? `, ${plain(it.file_path)}${Number(it.line_number) > 0 ? ':' + it.line_number : ''}`
     : '';
-  return `${it.severity || 'finding'}: ${it.name || it.category || 'unnamed'}${where}`;
+  return `${it.severity || 'finding'}: ${plain(it.name || it.category, 160) || 'unnamed'}${where}`;
 }
 
 function adoptionText(a, kind) {
@@ -394,7 +307,7 @@ async function getJson(fetchFn, url, timeoutMs, headers, ctrl = new AbortControl
 
 function errorDetail(r) {
   const d = r.body && (r.body.detail ?? r.body.message);
-  if (typeof d === 'string' && d) return d;
+  if (typeof d === 'string' && d) return plain(d);
   if (r.status === 429) return 'too many checks in a short time; try again in a minute';
   return '';
 }
@@ -460,7 +373,7 @@ export async function main(argv, io = {}) {
 
   let t;
   try {
-    t = parseTarget(raw);
+    t = parseTarget(raw, api);
   } catch (e) {
     err(`agentavow-trust: ${e.message}`);
     return EXIT.ERROR;

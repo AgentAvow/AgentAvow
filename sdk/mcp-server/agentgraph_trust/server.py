@@ -32,15 +32,25 @@ import pathlib
 import re
 import sys
 import time
+import unicodedata
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 from .endpoint import (
+    _PREFIXED_KEY_RE,
+    _STILL_ENCODED_RE,
+    _UUID_RE,
+    _WHOLE_KEY_RE,
     CredentialedURLError,
+    PrivateURLError,
     UnparseableURLError,
     _looks_like_key,
-    public_endpoint,
+    sendable,
+    tidy_name,
+    valid_name,
+    valid_version,
 )
+from .plain import plain_text, plain_values
 
 # Base URL for the AgentAvow API/site. Default is the current domain; the old env name
 # (AGENTGRAPH_URL) is still honored so existing configs keep working.
@@ -51,7 +61,7 @@ _BASE_URL = (
 ).rstrip("/")
 _WEB_BASE = _BASE_URL
 
-_VERSION = "0.7.0"
+_VERSION = "0.7.1"
 
 # Package-surface aliases, mirroring the public API + the remote connector.
 _SURFACE_ALIASES = {
@@ -79,7 +89,7 @@ async def _http_get(path: str, params: dict | None = None) -> dict:
             # A 202 body is {state: checking, retry_after, ...} or {status: queued, ...}:
             # the first scan is still running. Never a result (reading it as one would
             # show an empty grade), so raise, as the remote connector does.
-            raise ScanStillChecking(_retry_after(resp))
+            raise ScanStillChecking(_retry_after(resp), _body_or_none(resp))
         return resp.json()
 
 
@@ -87,20 +97,26 @@ _DEFAULT_RETRY_AFTER = 30
 
 
 class ScanStillChecking(Exception):  # noqa: N818 (a state, not a failure)
-    """The API answered 202: a first scan is still running in the background."""
+    """The API answered 202: a first scan is still running in the background. ``body``
+    can already carry the answer of the repo's skills (``effective_decision``)."""
 
-    def __init__(self, retry_after: int = _DEFAULT_RETRY_AFTER):
+    def __init__(self, retry_after: int = _DEFAULT_RETRY_AFTER, body: dict | None = None):
         super().__init__("still checking")
         self.retry_after = retry_after
+        self.body = body
+
+
+def _body_or_none(resp: Any) -> dict | None:
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def _retry_after(resp: Any) -> int:
     """Seconds to wait, from the 202 body's retry_after or the Retry-After header."""
-    try:
-        body = resp.json()
-    except Exception:  # noqa: BLE001
-        body = None
-    candidates = [body.get("retry_after") if isinstance(body, dict) else None,
+    candidates = [(_body_or_none(resp) or {}).get("retry_after"),
                   resp.headers.get("Retry-After")]
     for v in candidates:
         try:
@@ -113,6 +129,13 @@ def _retry_after(resp: Any) -> int:
 
 
 def _still_checking(target: str, e: ScanStillChecking) -> dict:
+    early = _skills_lead(e.body or {}, None)
+    if early and early[0] != "safe":
+        # The skills' answer is in before the repository's own: say it now.
+        decision, reason, _final, score = early
+        return _error(f"{_DECISION_PHRASES[decision]} — {reason}. {_skills_score(score)}"
+                      f"Still checking the repository {target} itself; ask again in about "
+                      f"{e.retry_after} seconds.")
     return _error(f"Still checking {target}; ask again in about {e.retry_after} seconds. "
                   "The first check of this target is still running, and the result is "
                   "cached once ready. Not checked yet is neither safe nor unsafe.")
@@ -150,8 +173,8 @@ def _top_findings(data: dict, limit: int = 5) -> list[dict]:
         out.append({
             "severity": it.get("severity"),
             "category": it.get("category"),
-            "what": it.get("name"),
-            "where": it.get("file_path") or it.get("file") or it.get("location") or "",
+            "what": plain_text(it.get("name"), 160) or None,
+            "where": plain_text(it.get("file_path") or it.get("file") or it.get("location")),
         })
     return out
 
@@ -169,11 +192,11 @@ def _incident(ih: dict) -> dict | None:
         "known_compromise": True,
         "current_version_affected": bool(ih.get("current_version_affected")),
         "count": ih.get("count") or len(incs),
-        "latest": {
+        "latest": plain_values({
             "id": latest.get("id"),
             "summary": latest.get("summary"),
             "published": latest.get("published"),
-        },
+        }),
     }
 
 
@@ -191,7 +214,7 @@ def _decision(data: dict) -> tuple[str, str, bool]:
     connect; high or a score under 51 → review; else safe)."""
     dec = data.get("decision")
     if dec in _DECISION_PHRASES:
-        return dec, str(data.get("decision_reason") or ""), data.get("decision_final") is not False
+        return dec, plain_text(data.get("decision_reason")), data.get("decision_final") is not False
     if isinstance(dec, str) and dec:  # "not_checked", or a word this version doesn't know
         return "review", "AgentAvow has no answer for it yet", False
     crit, high, _ = _findings_counts(data)
@@ -205,7 +228,35 @@ def _decision(data: dict) -> tuple[str, str, bool]:
     return "safe", "no critical or high findings", True
 
 
+_DECISION_RANK = {"safe": 0, "review": 1, "do_not_connect": 2}
+
+
+def _skills_lead(data: dict, own: str | None) -> tuple[str, str, bool, int | None] | None:
+    """(decision, reason, final, trust score) of the repo's agent skills when their answer
+    is worse than ``own``, the repository's (None: not in yet); else None. The API's
+    ``effective_decision`` is unsigned, so it only ever makes the answer stricter."""
+    eff = data.get("effective_decision")
+    if not isinstance(eff, str) or eff not in _DECISION_RANK:
+        return None
+    if own is not None and _DECISION_RANK[eff] <= _DECISION_RANK[own]:
+        return None
+    skills = data.get("skill_collection")
+    skills = skills if isinstance(skills, dict) else {}
+    score = skills.get("trust_score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 100:
+        score = None
+    reason = plain_text(data.get("effective_reason")) or "one of its skills has a worse answer"
+    return (eff, reason, skills.get("decision_final") is not False,
+            None if score is None else int(score))
+
+
+def _skills_score(score: int | None) -> str:
+    return "" if score is None else f"Its skills' trust score {score}/100. "
+
+
 _REASON_BLURB = {
+    "skill_answer": "held back by one of its skills, whose answer is worse than the "
+                    "repository's own",
     "clean": "no critical/high findings and above the safe bar",
     "blocking_findings": "held back by a critical/high finding — review before connecting",
     "thin_coverage": "no risks found, but little code to inspect — coverage cap, not risk",
@@ -239,7 +290,11 @@ def _scan_result(data: dict, target: str, target_type: str,
                  report_url: str, api_path: str, adoption: dict | None = None) -> dict:
     """Build the stable scan contract, matching the remote connector's structuredContent.
     verdict / verdict_reason / trust_score come straight from the API. ``adoption`` is
-    {count, unit, score_0_100} from the adoption API, or None when there is none."""
+    {count, unit, score_0_100} from the adoption API, or None when there is none.
+
+    When a repo's skills have a worse answer than the repo, that answer leads with its own
+    reason and score. ``trust_score`` and ``tier`` stay the repository's (the signed ones),
+    labelled as such in ``summary``, and the repo's own answer is under ``repository``."""
     crit, high, total = _findings_counts(data)
     score = max(0, min(100, int(data.get("trust_score") or 0)))
     incident = _incident(data.get("incident_history") or {})
@@ -249,11 +304,26 @@ def _scan_result(data: dict, target: str, target_type: str,
     decision, decision_reason, decision_final = _decision(data)
     # The Certified MARK is the API's display rule (eligible AND Safe to connect AND
     # final AND score >= 81 AND not thin); an older response without it shows no mark.
-    mark = data.get("certified_mark") is True
+    tier = f" (tier {data.get('trust_tier')})." if data.get("trust_tier") else "."
+    trust = f"Trust {score}/100{tier}"
+    extra: dict = {}
+    lead = _skills_lead(data, decision)
+    if lead:
+        extra = {
+            "repository": {"decision": decision, "decision_reason": decision_reason,
+                           "trust_score": score},
+            "skills": {"decision": lead[0], "trust_score": lead[3],
+                       "report_url": report_url.replace("/check/", "/check/skill/", 1)},
+        }
+        trust = (f"{_skills_score(lead[3])}The repository itself: "
+                 f"{_DECISION_PHRASES[decision]} — {decision_reason}, trust {score}/100{tier}")
+        decision, decision_reason, decision_final = lead[0], lead[1], decision_final and lead[2]
+        verdict, reason = "needs_review", "skill_answer"
+    # The mark only ever sits beside Safe to connect.
+    mark = data.get("certified_mark") is True and decision == "safe"
     phrase = _DECISION_PHRASES[decision] + (" · Certified" if mark else "")
-    headline = f"{phrase} — {decision_reason}. Trust {score}/100" + (
-        f" (tier {data.get('trust_tier')})." if data.get("trust_tier") else ".") + (
-        f" {_adoption_clause(adoption, target_type)}")
+    headline = (f"{phrase} — {decision_reason}. {trust} "
+                f"{_adoption_clause(adoption, target_type)}")
     dep = data.get("deprecation")
     gaps = data.get("coverage_gaps")
     return {
@@ -275,11 +345,12 @@ def _scan_result(data: dict, target: str, target_type: str,
         "high": high,
         "findings_total": total,
         "static_findings_total": total,
-        "package_version": _str_or_none(
+        "package_version": _str_or_none(plain_values(
             data.get("package_version")
-            or (data.get("surface_detail") or data.get("artifact_scan") or {}).get("version")),
+            or (data.get("surface_detail") or data.get("artifact_scan") or {}).get("version"),
+            160)),
         "published_at": _str_or_none(data.get("published_at")),
-        "deprecated": dep.strip()[:300] if isinstance(dep, str) and dep.strip() else None,
+        "deprecated": _str_or_none(plain_values(dep, 300)),
         "not_checked": [str(n) for n in (data.get("not_checked") or [])
                         if isinstance(n, str)],
         "coverage_gaps": gaps if isinstance(gaps, dict) else {},
@@ -287,8 +358,9 @@ def _scan_result(data: dict, target: str, target_type: str,
                       if v is None or (isinstance(v, (int, float))
                                        and not isinstance(v, bool))},
         "top_findings": _top_findings(data),
-        # certified.eligible matches the signed attestation; certified_mark carries the
-        # display rule, same as the remote connector.
+        # certified.eligible matches the signed attestation (the output schema says so), so
+        # it stays as signed even when a skill's worse answer leads; certified_mark carries
+        # the display rule, same as the remote connector, and is false then.
         "certified": certified,
         "certified_mark": mark,
         "incident": incident,  # context only — same key+shape as the remote connector
@@ -301,6 +373,7 @@ def _scan_result(data: dict, target: str, target_type: str,
         "report_url": report_url,
         "report_json_url": f"{_WEB_BASE}{api_path}",
         "verify_url": f"{_WEB_BASE}/verify",
+        **extra,
     }
 
 
@@ -346,6 +419,8 @@ def _answer_text(r: dict) -> str:
         t = tops[0]
         where = f" ({t['where']})" if t.get("where") else ""
         lines.append(f"Top finding: {t.get('severity') or 'finding'}: {t.get('what')}{where}")
+    if isinstance(r.get("skills"), dict):
+        lines.append(f"Its skills' report: {r['skills'].get('report_url')}")
     lines.append(f"Full report: {r.get('report_url')}")
     return "\n".join(lines)
 
@@ -624,11 +699,12 @@ async def _resolve_mcp_name(name: str) -> tuple[str | None, list[dict]]:
 def _url_shaped(raw: str) -> bool:
     """Input that is (part of) a URL, not a server name: it must never go to the
     catalog search as text, because a URL can carry a key."""
-    if any(c in raw for c in ("://", "/", "?", "#", "@", "=")):
+    if "://" in raw or raw.lower().startswith("mcp:"):
         return True
-    if raw.lower().startswith("mcp:"):
-        return True
-    return "." in raw and not any(ch.isspace() for ch in raw)  # a bare host
+    if not any(ch.isspace() for ch in raw) and ("/" in raw or re.search(
+            r"\.[A-Za-z]{2,24}(?::\d+)?$|^[\d.]+(?::\d+)?$|\.xn--", raw)):
+        return True  # 'host/path', 'owner/repo', a bare host
+    return any(c in raw for c in "/?#@=") and not _plain_name(raw)
 
 
 def _name_not_resolved(name: str, candidates: list[dict]) -> str:
@@ -639,7 +715,7 @@ def _name_not_resolved(name: str, candidates: list[dict]) -> str:
                      "scan_mcp_server:")
         for r in candidates:
             score = r.get("trust_score")
-            lines.append(f"- {r.get('name')}: {r.get('endpoint_url')}"
+            lines.append(f"- {plain_text(r.get('name'), 160)}: {plain_text(r['endpoint_url'])}"
                          + (f" (AgentAvow {score}/100)" if isinstance(score, int) else ""))
     else:
         lines.append("Give me its https endpoint URL (in Claude Code: `claude mcp get "
@@ -682,9 +758,83 @@ def _package_nudge(owner: str, repo: str, raw: str) -> str | None:
             reg, name = _REG_ALIAS[toks[0].lower()], toks[-1]
         else:
             return None
+    if not valid_name(reg, tidy_name(reg, name)):
+        name = "<name>"  # never repeat what isn't a name
     return (f"That looks like a package, not a GitHub repo. Use scan_package with "
             f"registry='{reg}', name='{name}' (e.g. the npm package chalk → "
             f"scan_package registry='npm', name='chalk').")
+
+
+# --------------------------------------------------------------------------- #
+# what an identity tool may send: only the forms the API takes. Anything else (an address,
+# a token, a pasted command) gets a "Not sent" answer that doesn't repeat it. The scan
+# tools' rules are in endpoint.py. tests/test_every_argument.py walks the tool list, so a
+# new argument needs a rule here or there.
+# --------------------------------------------------------------------------- #
+_ENTITY_ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+_DID_RE = re.compile(
+    r"did:(?:web:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:%3A\d{1,5})?((?::[A-Za-z0-9._-]+)*)"
+    r"|key:z[1-9A-HJ-NP-Za-km-z]{20,200})")
+# What makes a text an address, or a part of one, and not a name: '//', '=', a backslash, a
+# '?' with text right behind it, an '@' further on than the first character, a host before a
+# '/'. An agent may have any other name, in any script and with emoji.
+_ADDRESS_RE = re.compile(
+    r"//|[=\\]|\?[^\s?!.,;:)\]}\"'”’»]|.@|(?:^|[^\w.-])@?[\w-]+(?:\.[\w-]+)+(?::\d+)?/")
+_JOINERS = "\u200c\u200d"  # join the parts of an emoji, and letters in some scripts
+# A year or a date, which a name often holds and a key's parts seldom are.
+_DATE = r"(?:19|20)\d\d(?:[01]\d(?:[0-3]\d)?)?"
+# A container image's digest: the only place for an '@' in a version.
+_DIGEST_RE = re.compile(r"@?sha256:[0-9a-f]{64}$")
+_NOT_AN_ID = ("Not sent: '{key}' takes the UUID of a registered AgentAvow entity (such as "
+              "'123e4567-e89b-12d3-a456-426614174000'). Find one with lookup_identity.")
+
+
+def _entity_id(args: dict, *keys: str) -> tuple[str, dict | None]:
+    """(the entity's UUID, None), or ("", the error to answer)."""
+    given = next((args[k] for k in keys if args.get(k)), None)
+    if given is None:
+        return "", _error(f"Pass the entity's UUID as '{keys[0]}'.")
+    eid = str(given).strip()
+    if _ENTITY_ID_RE.fullmatch(eid) is None:
+        return "", _error(_NOT_AN_ID.format(key=keys[0]))
+    return eid.lower(), None
+
+
+def _plain_name(text: str) -> bool:
+    """Whether the text can be a name: one printable line, no address, no word of it a key."""
+    return (0 < len(text) <= 200 and _ADDRESS_RE.search(text) is None
+            and not any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
+                        and c not in _JOINERS for c in text)
+            and not any(_key_in_name(word) for word in re.findall(r"[A-Za-z0-9._~%-]+", text)))
+
+
+def _key_in_name(word: str) -> bool:
+    """``_looks_like_key`` for a word of a name. How a well-known key starts, and a UUID, count
+    as ever. In its last rule (many letters and digits, joined by '-') a year, a date and up to
+    four small numbers don't: 'claude-haiku-4-5-20251001-research-agent' is a name."""
+    if any(rule.search(word) for rule in (
+            _PREFIXED_KEY_RE, _WHOLE_KEY_RE, _UUID_RE, _STILL_ENCODED_RE)):
+        return True
+    parts = re.split(r"[-_.~]", word)
+    small = sum(re.fullmatch(r"\d{1,2}", p) is not None for p in parts)
+    kept = [re.sub(rf"^([A-Za-z]+){_DATE}$", r"\1", p) for p in parts
+            if not re.fullmatch(_DATE if small > 4 else rf"{_DATE}|\d{{1,2}}", p)]
+    kept = [p[:31] if p.isalpha() else p for p in kept]  # letters alone are a word
+    return _looks_like_key("-".join(kept))
+
+
+def _did(text: str) -> bool:
+    """Whether the text is a did:web or a did:key. A UUID in a did:web is an entity's id;
+    anything else in it that looks like a key isn't sent."""
+    m = _DID_RE.fullmatch(text)
+    return m is not None and not any(
+        _looks_like_key(part) for part in (m.group(1) or "").split(":")
+        if _ENTITY_ID_RE.fullmatch(part) is None)
+
+
+def _version(text: str) -> bool:
+    """Whether the text can be a version; one with a login in it ('bob:pw@host') can't."""
+    return valid_version(text) and not re.search(r"[:@]", _DIGEST_RE.sub("", text))
 
 
 # --------------------------------------------------------------------------- #
@@ -705,6 +855,9 @@ async def _handle_scan_repo(args: dict) -> dict[str, Any]:
         return _error("Pass the repo as 'owner/name' (e.g. 'modelcontextprotocol/servers'), "
                       "or pass owner and repo separately.")
     repo = f"{owner}/{name}"
+    if not valid_name("github", repo):
+        return _error("Not sent: that isn't a GitHub repo's 'owner/name' "
+                      "(e.g. 'modelcontextprotocol/servers').")
     params = {"force": "true"} if args.get("force") else None
     path = f"/public/scan/{_seg(owner)}/{_seg(name)}"
     try:
@@ -732,6 +885,13 @@ async def _handle_scan_package(args: dict) -> dict[str, Any]:
     # A pin in the name ('chalk@5.3.0', 'requests==2.32.5') wins over 'version'.
     name, version = _split_pinned_version(surface, name)
     version = version or (str(args.get("version") or "").strip() or None)
+    name = tidy_name(surface, name)
+    if not valid_name(surface, name):
+        return _error(f"Not sent: that isn't a package name on {surface}. Pass the name the "
+                      "registry shows, not a path, an address or a file.")
+    if version and not _version(version):
+        return _error("Not sent: that isn't a version. Pass one the registry shows "
+                      "(e.g. '1.2.3'), or leave 'version' out.")
     params: dict = {}
     if args.get("force"):
         params["force"] = "true"
@@ -787,7 +947,18 @@ async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
         if scheme is None:
             target = "https://" + target
         try:
-            url = public_endpoint(target)
+            if any(ch.isspace() for ch in target):
+                raise UnparseableURLError
+            url = sendable("mcp", target, _BASE_URL)
+        except PrivateURLError:
+            if scheme is None:
+                # 'owner/repo' or '@scope/pkg' is not a server address.
+                return _error("Not sent: pass the full https URL of the MCP server as "
+                              "'endpoint_url'. For a GitHub repo use scan_repo; for an npm or "
+                              "PyPI package use scan_package.")
+            return _error("Not sent: that server is inside a private network, where AgentAvow "
+                          "can't reach it. If it runs a published package or a public repo, "
+                          "use scan_package or scan_repo.")
         except CredentialedURLError:
             return _error("Not sent: that URL looks like it carries a key or token in its "
                           "path or host, so it was not sent to AgentAvow. Pass the server's "
@@ -801,9 +972,9 @@ async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
             return _error("Not sent: pass the full https URL of the MCP server as "
                           "'endpoint_url'. For a GitHub repo use scan_repo; for an npm or "
                           "PyPI package use scan_package.")
-    elif any(_looks_like_key(tok) for tok in raw.split()):
-        return _error("Not sent: that looks like a key or token, not a server name. Pass "
-                      "the server's name or its https URL without the key.")
+    elif not _plain_name(raw):
+        return _error("Not sent: that doesn't read as a server's name, or it looks like a key "
+                      "or token. Pass the server's name or its https URL without the key.")
     else:
         # A connector or server NAME, as the remote connector takes it: the reviewed map
         # of common vendor connectors first, then the AgentAvow catalog.
@@ -817,10 +988,10 @@ async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
             if row is None:
                 return _error(_name_not_resolved(raw, candidates))
             try:
-                url = public_endpoint(str(row["endpoint_url"]))
+                url = sendable("mcp", str(row["endpoint_url"]), _BASE_URL)
             except ValueError:
                 return _error(_name_not_resolved(raw, []))
-            matched = {"query": raw, "name": str(row.get("name") or url), "url": url}
+            matched = {"query": raw, "name": plain_text(row.get("name"), 160) or url, "url": url}
     params = {"endpoint": url}
     if args.get("force"):
         params["force"] = "true"
@@ -840,9 +1011,9 @@ async def _handle_scan_mcp_server(args: dict) -> dict[str, Any]:
 
 
 async def _handle_verify_trust(args: dict) -> dict[str, Any]:
-    eid = (args.get("entity_id") or "").strip()
-    if not eid:
-        return _error("Pass the agent's 'entity_id'.")
+    eid, wrong = _entity_id(args, "entity_id")
+    if wrong:
+        return wrong
     raw = args.get("min_trust", 0.3)
     try:
         min_trust = float(raw)
@@ -878,16 +1049,19 @@ _INTERACTION_THRESHOLDS = {
 
 
 async def _handle_check_interaction_safety(args: dict) -> dict[str, Any]:
-    eid = (args.get("target_entity_id") or args.get("entity_id") or "").strip()
-    interaction = (args.get("interaction_type") or "delegate").strip().lower()
-    if not eid:
-        return _error("Pass the 'target_entity_id' you want to interact with.")
+    eid, wrong = _entity_id(args, "target_entity_id", "entity_id")
+    if wrong:
+        return wrong
+    interaction = str(args.get("interaction_type") or "delegate").strip().lower()
+    if interaction not in _INTERACTION_THRESHOLDS:
+        return _error("'interaction_type' must be one of: "
+                      + ", ".join(sorted(_INTERACTION_THRESHOLDS)) + ".")
     try:
         d = await _http_get(f"/entities/{_seg(eid)}/trust")
     except Exception as e:  # noqa: BLE001
         return _error(f"Could not resolve entity {eid}: {_clean_err(e)}")
     pct = _score_pct(d)
-    thr = _INTERACTION_THRESHOLDS.get(interaction, 60)
+    thr = _INTERACTION_THRESHOLDS[interaction]
     safe = pct is not None and pct >= thr
     if safe:
         risk = "low"
@@ -909,13 +1083,20 @@ async def _handle_check_interaction_safety(args: dict) -> dict[str, Any]:
 
 
 async def _handle_lookup_identity(args: dict) -> dict[str, Any]:
-    q = (args.get("query") or "").strip()
+    q = str(args.get("query") or "").strip()
     if not q:
         return _error("Pass a 'query' — a DID (did:web:… / did:key:…) or a name.")
+    did = q.lower().startswith("did:")
+    if did and not _did(q):
+        return _error("Not sent: that isn't a DID. Pass one like 'did:web:example.com' or "
+                      "'did:key:z6Mk…'.")
+    if not did and not _plain_name(q):
+        return _error("Not sent: that doesn't read as an agent's or a tool's name. Pass a "
+                      "display name or a DID, not an address.")
     try:
-        if q.startswith("did:"):
+        if did:
             d = await _http_get("/did/resolve", params={"uri": q})
-            return {"query": q, "resolved": d}
+            return {"query": q, "resolved": plain_values(d)}
         d = await _http_get("/search", params={"q": q, "limit": 5})
     except Exception as e:  # noqa: BLE001
         return _error(f"Lookup failed for {q}: {_clean_err(e)}")
@@ -924,7 +1105,7 @@ async def _handle_lookup_identity(args: dict) -> dict[str, Any]:
         eid = ent.get("entity_id") or ent.get("id")
         results.append({
             "entity_id": eid,
-            "name": ent.get("name") or ent.get("display_name"),
+            "name": plain_values(ent.get("name") or ent.get("display_name"), 160),
             "type": ent.get("type") or ent.get("entity_type"),
             "trust_score": _score_pct(ent),
             "tier": ent.get("tier") or ent.get("trust_tier"),
@@ -934,9 +1115,9 @@ async def _handle_lookup_identity(args: dict) -> dict[str, Any]:
 
 
 async def _handle_get_trust_badge(args: dict) -> dict[str, Any]:
-    eid = (args.get("entity_id") or "").strip()
-    if not eid:
-        return _error("Pass the 'entity_id' to badge.")
+    eid, wrong = _entity_id(args, "entity_id")
+    if wrong:
+        return wrong
     try:
         d = await _http_get(f"/entities/{_seg(eid)}/trust")  # 404s cleanly if unknown
     except Exception as e:  # noqa: BLE001
@@ -1013,7 +1194,7 @@ _ABOUT = (
 # tests/test_mcp_package_tools_match_remote.py fails if the two drift; when the remote
 # changes, copy its definitions here, never the other way round. The remote also sends
 # `_meta` for its hosted trust-card view (a ui:// resource this package does not serve);
-# that is the only field left out.
+# that is left out, and so is the pattern on lookup_identity's query (see there).
 # --------------------------------------------------------------------------- #
 def _ann(title: str, open_world: bool = True) -> dict:
     """Every behavioral hint set explicitly: all tools are read-only lookups."""
@@ -1295,8 +1476,9 @@ _TOOLS = [
                 "query": {
                     "type": "string",
                     "description": "A did:web:... or a display name.",
+                    # The hosted connector has a "pattern" here that refuses emoji, quotes
+                    # and most scripts. A client that checks it would refuse such a name.
                     "maxLength": 200,
-                    "pattern": r"^[\w .:/@#+-]{1,200}$",
                 },
             },
             "required": ["query"],

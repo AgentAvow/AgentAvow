@@ -9,8 +9,10 @@ in a file, and deleted or scoped to one project afterwards.
 | `agentavow-gates` (PyPI) | `sdk/python-gates/` |
 | `agentavow-trust` (PyPI, the MCP server) | `sdk/mcp-server/` |
 | `agentavow-trust` (npm) | `sdk/js/` |
-| `agentavow-agt`, `agentavow-pydantic` (PyPI) | `sdk/agentgraph-agt/`, `sdk/agentgraph-pydantic/` |
-| `agentavow-bridge-langchain`, `-crewai`, `-autogen` (PyPI) | `sdk/bridges/agentgraph-bridge-<name>/` |
+
+Retired: `agentavow-agt` 0.2.3 (`sdk/agentgraph-agt/`), `agentavow-pydantic` 0.3.1
+(`sdk/agentgraph-pydantic/`) and `agentavow-bridge-langchain`, `-crewai` and `-autogen` 0.2.3
+(`sdk/bridges/`) are last versions. They send nothing. Publish no other version of them.
 
 `agentgraph-sdk` and `agentgraph-trust` on PyPI are pointers from `sdk/legacy/`.
 
@@ -21,7 +23,7 @@ in a file, and deleted or scoped to one project afterwards.
 The LangChain, Google ADK, Claude Agent SDK, OpenAI Agents SDK and LiteLLM gates
 (`sdk/python-gates/`). The name `agentavow-gates` was free on PyPI on 2026-12-11.
 `agentavow-trust` on PyPI is the MCP server (`sdk/mcp-server/`); don't publish the
-gates under it. The owner publishes this one himself; the token is never handed over.
+gates under it. The owner publishes this one too; the token is never handed over.
 
 **1. Token (one time):** pypi.org → Account settings → **API tokens** → **Add API
 token**. For the first upload the project doesn't exist yet, so the scope has to be

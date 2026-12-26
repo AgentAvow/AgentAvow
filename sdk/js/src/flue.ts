@@ -52,8 +52,9 @@
 // module scope: the grade is fetched inside the connect, which Flue performs in
 // request context.
 
+import { plain } from '../src/plain.js';
 import {
-  GateError, captureRpc, createGate, parseCoordinate,
+  GateError, captureRpc, createGate, displayServer, parseCoordinate,
   type Decision, type Gate, type GateHooks, type GatePolicy,
 } from './gate.js';
 
@@ -133,10 +134,11 @@ function rpcMessages(body: BodyInit | null | undefined): Rpc[] {
 
 function refusal(serverName: string, coordinate: string, decisions: Decision[]): GateError {
   const lead = decisions[0] as Decision;
+  coordinate = displayServer(coordinate);
   const names = decisions.map((d) => d.toolName).filter(Boolean);
   const reason = names.length > 1
     ? `AgentAvow refused MCP server "${serverName}" (${coordinate}): ${names.length} tools did not pass ` +
-      `(${names.join(', ')}). First: ${lead.reason}`
+      `(${plain(names.join(', '))}). First: ${lead.reason}`
     : `AgentAvow refused MCP server "${serverName}" (${coordinate}): ${lead.reason}`;
   return new GateError({ ...lead, reason, allowed: false });
 }
@@ -214,7 +216,7 @@ export function createFlueGate(options: FlueGateOptions = {}): FlueGate {
       if (messages.some((m) => m.method === 'initialize')) {
         const d = await core.check(coordinate);
         if (!d.allowed) {
-          throw new GateError({ ...d, reason: `AgentAvow refused MCP server "${serverName}" (${coordinate}): ${d.reason}` });
+          throw new GateError({ ...d, reason: `AgentAvow refused MCP server "${serverName}" (${displayServer(coordinate)}): ${d.reason}` });
         }
       }
       const list = messages.find((m) => m.method === 'tools/list' && m.id !== undefined && m.id !== null);
@@ -263,7 +265,7 @@ export function createFlueGate(options: FlueGateOptions = {}): FlueGate {
           if (!d.allowed) throw new GateError(d);
           if (!warnedUnmapped.has(toolName)) {
             warnedUnmapped.add(toolName);
-            onWarn(`AgentAvow: '${toolName}' comes from a connection the gate did not wrap (use gate.connection); not gated.`, d);
+            onWarn(`AgentAvow: '${plain(toolName, 160)}' comes from a connection the gate did not wrap (use gate.connection); not gated.`, d);
           }
           return next();
         }

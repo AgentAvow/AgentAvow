@@ -1,115 +1,44 @@
-# agentavow-bridge-crewai
+# agentavow-bridge-crewai (retired)
 
-Check a tool's repo with AgentAvow before a CrewAI agent runs it. AgentAvow answers
-Safe to connect, Review before you connect or Do not connect, with the reason, a 0-100
-trust score and an adoption score. This bridge gates on the trust tier of that score.
+**This package is retired, and 0.2.3 is its last version. It sends nothing to AgentAvow and stops
+every tool it guards.** Use [agentavow-gates](https://pypi.org/project/agentavow-gates/) instead.
+Both did the same check, so we now look after one.
 
-Formerly `agentgraph-bridge-crewai`. The import module keeps its old name:
-`import agentgraph_bridge_crewai` still works.
+**If you gave an earlier version a repo address that holds a login or key, change that login or
+key.** Up to 0.2.2, also under the old name `agentgraph-bridge-crewai`, the package sent that text
+whole to AgentAvow.
 
-**Status:** early. [Feedback welcome](https://github.com/AgentAvow/AgentAvow/issues).
+## What to use instead
 
-## Install
+`agentavow-gates` needs Python 3.10 or newer. It has no ready-made step for CrewAI, so call the
+gate at the start of your tool:
 
 ```bash
-pip install agentavow-bridge-crewai
-
-# With CrewAI trust-gating support:
-pip install agentavow-bridge-crewai[crewai]
+pip install agentavow-gates
 ```
 
-## Trust-Gated Tools
-
-Wrap any CrewAI tool with an AgentAvow trust check. The tool will verify the trust score of the underlying repo/package before every execution.
-
 ```python
+from agentavow_gates import ToolGate
 from crewai.tools import BaseTool
-from agentgraph_bridge_crewai import trust_gated_tool, TrustGuard
+
+gate = ToolGate(fail_on="review")   # stops Review before you connect and Do not connect
 
 class MySearchTool(BaseTool):
     name: str = "search"
     description: str = "Search the web"
 
     def _run(self, query: str) -> str:
+        decision = gate.check("search", "owner/repo")
+        if not decision.allow:
+            return decision.reason
         return f"Results for {query}"
-
-# Wrap a single tool
-search = MySearchTool()
-safe_search = trust_gated_tool(search, "owner/repo")
-
-# The tool checks trust before each invocation
-result = safe_search._run("AI agents")
 ```
 
-### Gate multiple tools at once
+## What your code does until then
 
-```python
-from agentgraph_bridge_crewai import trust_gate_tools
+It still imports and runs.
 
-tools = [MySearchTool(), MyAnalysisTool()]
-safe_tools = trust_gate_tools(tools, "owner/repo", min_tier="standard")
-```
-
-### Custom trust thresholds
-
-```python
-from agentgraph_bridge_crewai import TrustGuard, trust_gated_tool
-
-guard = TrustGuard(min_tier="trusted")  # stricter than "standard"
-safe_tool = trust_gated_tool(my_tool, "owner/repo", guard=guard)
-```
-
-### Quick trust check (no tool wrapping)
-
-```python
-from agentgraph_bridge_crewai import check_trust
-
-result = await check_trust("crewai/crewai")
-print(f"{result.score}/100 {result.tier} -- {result.reason}")
-if result.allowed:
-    # proceed
-    ...
-```
-
-### Use with CrewAI Agents
-
-```python
-from crewai import Agent, Task, Crew
-from agentgraph_bridge_crewai import trust_gate_tools
-
-# Gate all tools before assigning to an agent
-safe_tools = trust_gate_tools(my_tools, "owner/repo", min_tier="standard")
-
-researcher = Agent(
-    role="Researcher",
-    goal="Find relevant information",
-    backstory="An expert researcher",
-    tools=safe_tools,
-)
-
-task = Task(
-    description="Research AI agent frameworks",
-    agent=researcher,
-)
-
-crew = Crew(agents=[researcher], tasks=[task])
-result = crew.kickoff()
-```
-
-## What This Does
-
-This bridge provides trust-gated execution for CrewAI tools. It wraps CrewAI `BaseTool` instances so they check AgentAvow trust scores before running. If a tool's repo falls below your minimum trust tier, execution is blocked with a clear error message.
-
-## Trust Tiers
-
-From most to least trusted: `verified` > `trusted` > `standard` > `minimal` > `restricted` > `blocked`
-
-Set `min_tier` to control the minimum acceptable level. Default is `"standard"`.
-
-## Documentation
-
-Full docs at [agentavow.com/docs](https://agentavow.com/docs)
-
-## Contributing
-
-This package is in early development. We welcome issues, feedback, and PRs.
+- A tool behind `trust_gated_tool` or `trust_gate_tools` isn't run. The model gets a sentence that
+  says this package is retired.
+- `check_trust` and `TrustGuard.check` answer `allowed=False` with that `reason`.
+- The sentence also goes to your log once.

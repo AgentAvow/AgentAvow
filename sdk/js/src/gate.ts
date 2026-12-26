@@ -40,6 +40,9 @@
 // `canonicalize` (RFC 8785), for the per-tool digest.
 
 import canonicalizeImport from 'canonicalize';
+// Plain JavaScript shared with the CLI; from dist/ these paths reach the published src/ too.
+import { PrivateURLError, publicEndpoint, sendable, shown as shownTarget } from '../src/endpoint.js';
+import { plain } from '../src/plain.js';
 import { bytesToHex, sha256Bytes, sha256Hex } from './sha256.js';
 import {
   DEFAULT_JWKS_URL, JwksCache, decodeJws, findPqJwk, pqKidOf, verifyJws, verifyPqJws, type Jwks,
@@ -66,8 +69,12 @@ export const BLOCKED_TIER_CEILING = 10; // 0-10 is the `blocked` tier
 export const ISSUER_DID = 'did:web:agentgraph.co';
 export { DEFAULT_JWKS_URL };
 const WEB = 'https://agentavow.com';
+const AGENTAVOW_HOST = /^https?:\/\/([^/@]*\.)?(agentavow\.com|agentgraph\.co)(:|\/|$)/i;
 const MAX_REDIRECTS = 3;
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.1';
+
+/** A tool's name as a message shows it: the server chose it, so one short plain line. */
+const shown = (toolName: unknown): string => plain(toolName, 160);
 
 // ── the per-tool digest, exactly as the attestation signs it ────────────────
 
@@ -271,12 +278,30 @@ export function parseCoordinate(server: string): { kind: string; target: string 
   if ((s.match(/\//g) ?? []).length === 1 && !s.includes(':')) {
     return { kind: 'github', target: s.replace(/^\/+|\/+$/g, '') };
   }
-  throw new Error(`unrecognized server coordinate: ${server}`);
+  throw new Error('unrecognized server coordinate'); // never the value: it can hold a key
 }
 
+export { publicEndpoint };
+
+/** `server` as it may be shown to a model, a log or a payload: an MCP endpoint without its
+ *  login and query (`https://<host>/… (path withheld)` when its path looks like a key), a
+ *  package or repo as it is, or only what it is ("an npm package"). Never throws. */
+export function displayServer(server: string): string {
+  try {
+    const { kind, target } = parseCoordinate(server);
+    const text = shownTarget(kind, target);
+    return kind !== 'mcp' && text === target ? server : text;
+  } catch {
+    return 'an unrecognized server';
+  }
+}
+
+/** The scan URL that is asked. Only a server's public address or a real package or repo
+ *  name goes into it; anything else throws, and nothing is sent. */
 export function gradeUrl(baseUrl: string, server: string): string {
-  const { kind, target } = parseCoordinate(server);
+  const c = parseCoordinate(server);
   const base = baseUrl.replace(/\/+$/, '');
+  const kind = c.kind, target = sendable(kind, c.target, base);
   if (kind === 'mcp') return `${base}/public/scan/mcp?endpoint=${encodeURIComponent(target)}`;
   if (kind === 'github') return `${base}/public/scan/${target}`;
   return `${base}/public/scan/package/${kind}/${target}`;
@@ -284,7 +309,8 @@ export function gradeUrl(baseUrl: string, server: string): string {
 
 export function reportUrl(server: string): string {
   try {
-    const { kind, target } = parseCoordinate(server);
+    const c = parseCoordinate(server);
+    const kind = c.kind, target = sendable(kind, c.target);
     if (kind === 'mcp') return `${WEB}/check/mcp?endpoint=${encodeURIComponent(target)}`;
     if (kind === 'github') return `${WEB}/check/${target}`;
     return `${WEB}/check/pkg/${kind}/${target}`;
@@ -294,10 +320,10 @@ export function reportUrl(server: string): string {
 }
 
 /** The attestation `subject.id` AgentAvow signs for a coordinate
- *  (`github:owner/repo`, `npm:name`, `mcp:https://…`). */
-export function subjectId(server: string): string {
+ *  (`github:owner/repo`, `npm:name`, `mcp:https://…`): of what was sent. */
+export function subjectId(server: string, baseUrl?: string): string {
   const { kind, target } = parseCoordinate(server);
-  return `${kind}:${target}`;
+  return `${kind}:${sendable(kind, target, baseUrl)}`;
 }
 
 function sameSubject(a: string, b: string): boolean {
@@ -337,6 +363,9 @@ export interface Grade {
   jws: string | null;
   fetchedAt: number;
   error: string | null;
+  /** Why AgentAvow isn't asked about this server at all (a private address), or absent.
+   *  That is no error: `onUnscanned` decides. */
+  notLookedUp?: string | null;
   /** ISO time the analysis ran (signed `scannedAt` when verified). */
   scannedAt: string | null;
   /** The API's own label when the response carries one (unsigned: tighten-only). */
@@ -380,6 +409,9 @@ export function errorGrade(server: string, error: string): Grade {
     canaryExfil: false, signature: 'missing', signatureReason: null, kid: null, attestation: null,
   };
 }
+
+/** What a gate says about a server at a private address: it is never asked about. */
+export const PRIVATE_ADDRESS = "AgentAvow doesn't look up private addresses, so this server has no answer";
 
 type Dict = Record<string, any>;
 
@@ -537,6 +569,12 @@ export function certifiedOf(data: Dict): boolean {
   return false;
 }
 
+/** A decision that is none of the three: "not_checked", or one this version doesn't know. It is
+ *  no answer, whatever score stands beside it. */
+const noAnswer = (decision: unknown): boolean =>
+  typeof decision === 'string' && decision !== '' && !DECISIONS.includes(decision);
+const NO_ANSWER = 'it has no answer for this yet';
+
 /** The unsigned view of a public scan response. */
 export function gradeFromResponse(server: string, data: Dict): Grade {
   const { items, critical, criticalReview, high } = findingsOf(data.findings);
@@ -549,12 +587,14 @@ export function gradeFromResponse(server: string, data: Dict): Grade {
     toolDigests: digestsOf(data.tool_digests),
     toolManifestDigest: typeof data.tool_manifest_digest === 'string' ? data.tool_manifest_digest : null,
     reportUrl: reportUrl(server),
-    jws: typeof data.jws === 'string' ? data.jws : null, fetchedAt: Date.now(), error: null,
+    jws: typeof data.jws === 'string' ? data.jws : null, fetchedAt: Date.now(),
+    // no answer, but what stands beside it still counts against the call (`byFindings`)
+    error: noAnswer(data.decision) ? NO_ANSWER : null,
     jwsPq: typeof data.jws_pq === 'string' ? data.jws_pq : null,
     scannedAt: typeof data.scanned_at === 'string' ? data.scanned_at : null,
     apiDecision, decisionSigned: false, verdict: typeof data.verdict === 'string' ? data.verdict : null,
     effectiveDecision: DECISIONS.includes(String(data.effective_decision)) ? String(data.effective_decision) : null,
-    effectiveReason: typeof data.effective_reason === 'string' ? data.effective_reason : null,
+    effectiveReason: typeof data.effective_reason === 'string' ? plain(data.effective_reason) : null,
     adoption: typeof adoptionRaw === 'number' ? adoptionRaw : null,
     certified: certifiedOf(data),
     maliciousDeps: maliciousOf(data.supply_chain, items),
@@ -578,7 +618,7 @@ export function gradeFromResponse(server: string, data: Dict): Grade {
  */
 export async function verifyGrade(
   grade: Grade, jwks: Jwks, now: number = Date.now(), expectIssuer: string = ISSUER_DID,
-  opts: { requirePq?: boolean; mlDsaVerify?: MlDsaVerify } = {},
+  opts: { requirePq?: boolean; mlDsaVerify?: MlDsaVerify; baseUrl?: string } = {},
 ): Promise<Grade> {
   if (!grade.jws) return { ...grade, signature: 'missing', signatureReason: 'response carries no jws' };
   const r = await verifyJws(grade.jws, jwks, { expectKid: grade.kid });
@@ -587,9 +627,9 @@ export async function verifyGrade(
   const subject = String(p.subject?.id ?? p.subject?.repo ?? '');
   let expected: string;
   try {
-    expected = subjectId(grade.server);
+    expected = subjectId(grade.server, opts.baseUrl);
   } catch {
-    expected = grade.server;
+    expected = displayServer(grade.server);
   }
   if (!sameSubject(subject, expected)) {
     return { ...grade, signature: 'invalid', kid: r.kid,
@@ -618,7 +658,7 @@ export async function verifyGrade(
   const score = typeof scan.trustScore === 'number' ? Math.trunc(scan.trustScore) : null;
   const signedDecision = DECISIONS.includes(String(scan.decision)) ? String(scan.decision) : null;
   return {
-    ...grade,
+    ...grade, error: noAnswer(scan.decision) ? NO_ANSWER : grade.error,
     score, tier: String(scan.trustTier ?? grade.tier), critical, criticalReview, high, findings: items,
     toolDigests: digestsOf(scan.toolDigests),
     toolManifestDigest: typeof scan.toolManifestDigest === 'string' ? scan.toolManifestDigest : null,
@@ -789,15 +829,24 @@ function scoreText(grade: Grade): string {
   return `${grade.score}/100${grade.tier ? `, tier ${grade.tier}` : ''}`;
 }
 
+/** The grade as a decision carries it: a decision is logged and shown, so its server is too. */
+function shownGrade(grade: Grade): Grade {
+  const server = displayServer(grade.server);
+  return server === grade.server ? grade : { ...grade, server };
+}
+
 function base(grade: Grade, server: string, toolName: string | null): Decision {
   const d: Decision = {
     decision: 'review', allowed: false, outcome: 'low_score', reason: '',
-    score: grade.score, tier: grade.tier || null, certified: grade.certified,
+    // beside an error a score is no answer; `byFindings` still reads it
+    score: grade.error ? null : grade.score, tier: grade.error ? null : grade.tier || null,
+    certified: grade.certified,
     reportUrl: grade.reportUrl || reportUrl(server),
     attestation: grade.jws ? {
       jws: grade.jws, kid: grade.kid, verified: grade.signature === 'verified', payload: grade.attestation,
     } : null,
-    server, toolName, servedDigest: null, signedDigest: null, warnings: [], grade,
+    server: displayServer(server), toolName, servedDigest: null, signedDigest: null, warnings: [],
+    grade: shownGrade(grade),
   };
   if (grade.adoption !== null) d.adoption = grade.adoption;
   return d;
@@ -825,10 +874,21 @@ function softened(d: Decision, mode: OnDrift, policy: ResolvedPolicy): Decision 
     d.decision = 'review';
     return applyReview(d, policy);
   }
-  d.decision = 'safe';
+  // 'allow' runs the call, as the owner chose. The label stays what it was: `review` where
+  // there is no verified answer (`base`), `safe` for a safe tool that drifted.
   d.allowed = true;
   d.warnings.push(d.reason);
   return d;
+}
+
+/** Of several reasons about one call, the strictest: `do_not_connect`, then a `review` that
+ *  doesn't run, one that runs, `safe`. The first of equals. So an `allow` for one reason never
+ *  lifts another; the warnings of the reasons it did let through stay. */
+function strictest(reasons: Decision[]): Decision {
+  const rank = (d: Decision) => d.decision === 'do_not_connect' ? 3 : d.decision === 'safe' ? 0 : d.allowed ? 1 : 2;
+  const top = reasons.reduce((a, b) => (rank(b) > rank(a) ? b : a));
+  top.warnings = [...reasons.slice(0, reasons.indexOf(top)).flatMap((d) => d.warnings), ...top.warnings];
+  return top;
 }
 
 /**
@@ -845,45 +905,59 @@ export function deriveDecision(grade: Grade, policy: ResolvedPolicy, toolName: s
 }
 
 function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: string | null): Decision {
-  const server = grade.server;
-  const d = base(grade, server, toolName);
-  const what = toolName ? `'${toolName}' on ${server}` : server;
-  const report = `Report: ${d.reportUrl}`;
-
-  if (grade.error) {
-    d.outcome = 'api_error';
-    d.reason = `AgentAvow could not check ${server} (${grade.error}). ${report}`;
-    return softened(d, policy.onApiError === 'block' ? 'block' : 'allow', policy);
-  }
-  if (policy.verifySignature && grade.signature !== 'verified') {
-    d.outcome = 'unverified';
-    d.reason = `AgentAvow's attestation for ${server} did not verify (${grade.signatureReason ?? grade.signature}). ${report}`;
-    return softened(d, policy.onApiError === 'block' ? 'block' : 'allow', policy);
-  }
-  if (grade.score === null) {
+  const server = displayServer(grade.server);
+  const lacking = (outcome: DecisionOutcome, reason: string, mode: OnDrift): Decision => {
+    const d = base(grade, grade.server, toolName);
+    d.outcome = outcome;
+    d.reason = `${reason}. Report: ${d.reportUrl}`;
+    return softened(d, mode, policy);
+  };
+  if (grade.notLookedUp) {
+    const d = base(grade, grade.server, toolName);
     d.outcome = 'unscanned';
-    d.reason = `AgentAvow has not checked ${server} yet. ${report}`;
+    d.reason = `${grade.notLookedUp}. Server: ${server}`;
     return softened(d, policy.onUnscanned, policy);
   }
+  const onApiError =policy.onApiError === 'block' ? 'block' : 'allow';
+  const reasons: Decision[] = [];
+  if (grade.error) {
+    reasons.push(lacking('api_error', `AgentAvow could not check ${server} (${grade.error})`, onApiError));
+  } else if (policy.verifySignature && grade.signature !== 'verified') {
+    reasons.push(lacking('unverified',
+      `AgentAvow's attestation for ${server} did not verify (${grade.signatureReason ?? grade.signature})`, onApiError));
+  }
+  if (!grade.error && grade.score === null) {
+    reasons.push(lacking('unscanned', `AgentAvow has not checked ${server} yet`, policy.onUnscanned));
+  }
+  // What the response does say, also when it lacks an answer, a score or a valid signature.
+  reasons.push(byFindings(grade, policy, toolName));
+  return strictest(reasons);
+}
+
+function byFindings(grade: Grade, policy: ResolvedPolicy, toolName: string | null): Decision {
+  const server = displayServer(grade.server);
+  const d = base(grade, grade.server, toolName);
+  const what = toolName ? `'${shown(toolName)}' on ${server}` : server;
+  const report = `Report: ${d.reportUrl}`;
 
   // Hard stops: policy triggers, then an API/signed label that says so.
   // A signed API decision is the answer on the findings (the API's own rule ran on
   // them); the counts below are the recompute for an unsigned or older response.
-  const signedAnswer = grade.decisionSigned && grade.apiDecision !== null;
+  const signedAnswer = !grade.error && grade.decisionSigned && grade.apiDecision !== null;
   const hits: string[] = [];
   for (const t of policy.blockOn) {
     if (t === 'critical' && grade.critical > 0 && !signedAnswer) hits.push(`${grade.critical} critical finding${grade.critical > 1 ? 's' : ''}`);
     if (t === 'high' && grade.high > 0) hits.push(`${grade.high} high finding${grade.high > 1 ? 's' : ''}`);
     if (t === 'sandbox_canary' && grade.canaryExfil) hits.push('a sandbox canary credential was exfiltrated');
     if (t === 'malicious_dependency' && grade.maliciousDeps.length) {
-      hits.push(`a known-malicious dependency (${grade.maliciousDeps.join(', ')})`);
+      hits.push(`a known-malicious dependency (${plain(grade.maliciousDeps.join(', '))})`);
     }
-    if (t === 'blocked_tier' && grade.score <= BLOCKED_TIER_CEILING) hits.push(`the blocked tier (${scoreText(grade)})`);
+    if (t === 'blocked_tier' && grade.score !== null && grade.score <= BLOCKED_TIER_CEILING) hits.push(`the blocked tier (${scoreText(grade)})`);
   }
   // The API's rule on the tool's own published advisories, when no signed decision is
   // there to say it (an unsigned or older response): a critical one is Do not connect.
   const criticalAdvisory = signedAnswer ? null : criticalAdvisoryPhrase(grade.advisories ?? []);
-  if (criticalAdvisory) hits.push(criticalAdvisory);
+  if (criticalAdvisory) hits.push(plain(criticalAdvisory));
   const tierOnly = hits.length === 1 && hits[0]?.startsWith('the blocked tier');
   if (grade.apiDecision === 'do_not_connect') hits.push('AgentAvow says do not connect');
   else if (grade.effectiveDecision === 'do_not_connect') {
@@ -901,7 +975,7 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
   // Review: a floor miss, a high finding, a stale analysis, or the API's label.
   const scanned = grade.scannedAt ? Date.parse(grade.scannedAt) : NaN;
   const stale = Number.isFinite(scanned) && (Date.now() - scanned) > policy.maxStaleMs;
-  if (grade.score < policy.allowFloor) {
+  if (grade.score !== null && grade.score < policy.allowFloor) {
     d.outcome = 'low_score';
     d.reason = `AgentAvow: review ${what}: its trust score is below the floor of ${policy.allowFloor} (${scoreText(grade)}). ${report}`;
   } else if (grade.criticalReview > 0 && !signedAnswer) {
@@ -924,7 +998,7 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
     d.allowed = true;
     d.outcome = 'allow';
     d.reason = `AgentAvow checked ${server} (${scoreText(grade)}${grade.certified ? ', Certified' : ''}` +
-      `${grade.signature === 'verified' ? ', attestation verified' : ''});${toolName ? `'${toolName}' allowed` : 'safe to connect'}.`;
+      `${grade.signature === 'verified' ? ', attestation verified' : ''}); ${toolName ? `'${shown(toolName)}' allowed` : 'safe to connect'}.`;
     return d;
   }
   d.decision = 'review';
@@ -935,6 +1009,7 @@ function deriveDecisionRaw(grade: Grade, policy: ResolvedPolicy, toolName: strin
  * The drift step: compare a served definition with the expected digest (the
  * server's pins, else the signed `toolDigests`). Only runs on a decision that is
  * not already `do_not_connect`; a mismatch or unknown tool is routed by `onDrift`.
+ * `onDrift: 'allow'` keeps a decision that is stricter than `safe` and adds a warning.
  */
 export function applyDrift(
   d: Decision, grade: Grade, served: Record<string, unknown> | null, policy: ResolvedPolicy,
@@ -942,12 +1017,12 @@ export function applyDrift(
 ): Decision {
   if (d.decision === 'do_not_connect' || !served) {
     if (!served && Object.keys(grade.toolDigests).length) {
-      d.warnings.push(`no served definition for '${d.toolName ?? '?'}' was available; drift not checked`);
+      d.warnings.push(`no served definition for '${shown(d.toolName ?? '?')}' was available; drift not checked`);
     }
     return d;
   }
-  const server = grade.server;
-  const pins = runtimePins ?? policy.pins[server];
+  const server = displayServer(grade.server);
+  const pins = runtimePins ?? policy.pins[grade.server];
   const expectedMap = pins && Object.keys(pins).length ? pins : grade.toolDigests;
   const source = expectedMap === grade.toolDigests ? 'signed' : 'pinned';
   if (!Object.keys(expectedMap).length) {
@@ -964,22 +1039,27 @@ export function applyDrift(
   const expected = expectedMap[key];
   d.signedDigest = expected ?? null;
   const report = `Report: ${d.reportUrl}`;
+  const drifted = (outcome: DecisionOutcome, reason: string): Decision => {
+    if (policy.onDrift === 'allow' && d.decision !== 'safe') {
+      d.warnings.push(reason);
+      return d;
+    }
+    d.outcome = outcome;
+    d.reason = `AgentAvow: ${reason}`;
+    softened(d, policy.onDrift, policy);
+    if (d.decision !== 'safe') d.certified = false; // as in `deriveDecision`
+    return d;
+  };
   if (expected === undefined) {
-    d.outcome = 'unknown_tool';
-    d.reason = `AgentAvow: '${d.toolName}' on ${server} is not among the tools ${source === 'signed' ? 'AgentAvow checked' : 'you pinned'} (${scoreText(grade)}); the server added it since. ${report}`;
-    return softened(d, policy.onDrift, policy);
+    return drifted('unknown_tool', `'${shown(d.toolName)}' on ${server} is not among the tools ${source === 'signed' ? 'AgentAvow checked' : 'you pinned'} (${scoreText(grade)}); the server added it since. ${report}`);
   }
   // Fail closed: a definition the gate cannot digest, or one bound only to the
   // issuer's content-free digest, is drift. A change to it would not show.
   if (servedDigest === null || servedDigest === UNBOUND_DIGEST || expected === UNBOUND_DIGEST) {
-    d.outcome = 'drift';
-    d.reason = `AgentAvow: the definition of '${d.toolName}' on ${server} cannot be bound to the ${source} digest, so a change to it would not show (${scoreText(grade)}). ${report}`;
-    return softened(d, policy.onDrift, policy);
+    return drifted('drift', `the definition of '${shown(d.toolName)}' on ${server} cannot be bound to the ${source} digest, so a change to it would not show (${scoreText(grade)}). ${report}`);
   }
   if (expected !== servedDigest) {
-    d.outcome = 'drift';
-    d.reason = `AgentAvow: the definition of '${d.toolName}' on ${server} changed since it was ${source === 'signed' ? 'scanned' : 'pinned'} (${scoreText(grade)}): ${source} ${expected.slice(0, 19)}…, served ${servedDigest.slice(0, 19)}…. ${report}`;
-    return softened(d, policy.onDrift, policy);
+    return drifted('drift', `the definition of '${shown(d.toolName)}' on ${server} changed since it was ${source === 'signed' ? 'scanned' : 'pinned'} (${scoreText(grade)}): ${source} ${expected.slice(0, 19)}…, served ${servedDigest.slice(0, 19)}…. ${report}`);
   }
   if (d.decision === 'safe') d.reason += ` Definition matches the ${source} digest.`;
   return d;
@@ -993,7 +1073,7 @@ export function applyDrift(
 
 /** @deprecated 0.2.x. Use `DecisionOutcome`. */
 export type Outcome =
-  | 'allow' | 'low_score' | 'finding' | 'drift' | 'unknown_tool' | 'api_error' | 'unmapped';
+  | 'allow' | 'low_score' | 'finding' | 'drift' | 'unknown_tool' | 'unscanned' | 'api_error' | 'unmapped';
 
 /** @deprecated 0.2.x. Use `Decision` (`allowed`, `decision`). */
 export interface GateDecision {
@@ -1045,20 +1125,22 @@ export function evaluate(
   const blockOn = opts.blockOn ?? DEFAULT_BLOCK_ON;
   const failClosed = opts.failClosed ?? true;
   const report = grade.reportUrl || reportUrl(server);
+  server = displayServer(server);
   const b = {
-    toolName, server, grade, servedDigest: null, signedDigest: null, warnings: [] as string[],
+    toolName, server, grade: shownGrade(grade), servedDigest: null, signedDigest: null, warnings: [] as string[],
   };
-  if (grade.error) {
-    const reason = `AgentAvow could not check ${server} (${grade.error}); '${toolName}' was ` +
-      `${failClosed ? 'not run' : 'run unchecked'}. Report: ${report}`;
-    const d: GateDecision = { ...b, allow: !failClosed, outcome: 'api_error', reason };
+  if (grade.error || grade.notLookedUp) {
+    const what = `'${shown(toolName)}' was ${failClosed ? 'not run' : 'run unchecked'}`;
+    const reason = grade.notLookedUp ? `${grade.notLookedUp}; ${what}. Server: ${server}`
+      : `AgentAvow could not check ${server} (${grade.error}); ${what}. Report: ${report}`;
+    const d: GateDecision = { ...b, allow: !failClosed, outcome: grade.notLookedUp ? 'unscanned' : 'api_error', reason };
     if (!failClosed) d.warnings.push(reason);
     return d;
   }
   if (grade.score === null || grade.score < minScore) {
     return {
       ...b, allow: false, outcome: 'low_score',
-      reason: `AgentAvow blocked '${toolName}' on ${server}: its trust score is below the floor ` +
+      reason: `AgentAvow blocked '${shown(toolName)}' on ${server}: its trust score is below the floor ` +
         `of ${minScore} (${scoreText(grade)}). Not run. Report: ${report}`,
     };
   }
@@ -1066,20 +1148,20 @@ export function evaluate(
   if (hits.length) {
     return {
       ...b, allow: false, outcome: 'finding',
-      reason: `AgentAvow blocked '${toolName}' on ${server}: the answer (${scoreText(grade)}) ` +
+      reason: `AgentAvow blocked '${shown(toolName)}' on ${server}: the answer (${scoreText(grade)}) ` +
         `carries ${hits.join(' and ')} findings. Not run. Report: ${report}`,
     };
   }
   const decision: GateDecision = {
     ...b, allow: true, outcome: 'allow',
-    reason: `AgentAvow checked ${server} (${scoreText(grade)}); '${toolName}' allowed.`,
+    reason: `AgentAvow checked ${server} (${scoreText(grade)}); '${shown(toolName)}' allowed.`,
   };
   const signedMap = grade.toolDigests;
   const served = opts.servedDefinition ?? null;
   const signedCount = Object.keys(signedMap).length;
   if (!served) {
     if (signedCount) decision.warnings.push(
-      `no served definition for '${toolName}' was available; drift not checked`);
+      `no served definition for '${shown(toolName)}' was available; drift not checked`);
     return decision;
   }
   if (!signedCount) {
@@ -1098,14 +1180,14 @@ export function evaluate(
   if (signed === undefined) {
     return {
       ...decision, allow: false, outcome: 'unknown_tool',
-      reason: `AgentAvow blocked '${toolName}' on ${server}: it was not among the tools AgentAvow ` +
+      reason: `AgentAvow blocked '${shown(toolName)}' on ${server}: it was not among the tools AgentAvow ` +
         `checked (${scoreText(grade)}); the server added it since. Not run. Report: ${report}`,
     };
   }
   if (servedDigest === null || servedDigest === UNBOUND_DIGEST || signed === UNBOUND_DIGEST) {
     return {
       ...decision, allow: false, outcome: 'drift',
-      reason: `AgentAvow blocked '${toolName}' on ${server}: its definition cannot be bound to ` +
+      reason: `AgentAvow blocked '${shown(toolName)}' on ${server}: its definition cannot be bound to ` +
         `the signed digest, so a change to it would not show (${scoreText(grade)}). Not run. ` +
         `Report: ${report}`,
     };
@@ -1113,7 +1195,7 @@ export function evaluate(
   if (signed !== servedDigest) {
     return {
       ...decision, allow: false, outcome: 'drift',
-      reason: `AgentAvow blocked '${toolName}' on ${server}: its definition changed since AgentAvow ` +
+      reason: `AgentAvow blocked '${shown(toolName)}' on ${server}: its definition changed since AgentAvow ` +
         `checked this server (${scoreText(grade)}) — signed ${signed.slice(0, 19)}…, served ` +
         `${servedDigest.slice(0, 19)}…. Not run. Report: ${report}`,
     };
@@ -1313,9 +1395,14 @@ export class GradeClient {
     this.requirePq = opts.requirePq ?? false;
     this._mlDsaVerify = opts.mlDsaVerify;
     this._fetch = opts.fetch ?? ((input, init) => fetch(input, init));
+    // Of your own headers only Accept goes to AgentAvow: it needs no key, so an
+    // Authorization meant for a server never ends up there. An AgentAvow you run
+    // yourself (another baseUrl) gets them all.
+    const own = Object.entries(opts.headers ?? {}).filter(([k]) =>
+      k.toLowerCase() === 'accept' || !AGENTAVOW_HOST.test(this.baseUrl));
     this._headers = {
       'User-Agent': `agentavow-tool-gate/${VERSION} (js)`, Accept: 'application/json',
-      ...(opts.headers ?? {}),
+      ...Object.fromEntries(own),
     };
     this.jwks = new JwksCache({
       url: opts.jwksUrl, fetch: this._fetch, timeoutMs: this.timeoutMs, jwks: opts.jwks,
@@ -1360,7 +1447,10 @@ export class GradeClient {
     try {
       url = gradeUrl(this.baseUrl, server);
     } catch (e) {
-      return this._store(server, errorGrade(server, (e as Error).message));
+      if (e instanceof PrivateURLError) {
+        return this._store(server, { ...errorGrade(server, ''), error: null, notLookedUp: PRIVATE_ADDRESS });
+      }
+      return this._store(server, errorGrade(server, `${(e as Error).message}; not sent`));
     }
     try {
       const res = await this._get(url, this._headers);
@@ -1368,7 +1458,7 @@ export class GradeClient {
         let detail = '';
         try {
           const body = await res.json();
-          detail = String(body?.detail ?? body?.error ?? '').slice(0, 160);
+          detail = plain(body?.detail ?? body?.error, 160);
         } catch { /* no body */ }
         return this._store(server, errorGrade(server, `HTTP ${res.status}${detail ? `: ${detail}` : ''}`));
       }
@@ -1390,7 +1480,7 @@ export class GradeClient {
             const pqKid = pqKidOf(grade.jwsPq);
             if (pqKid !== null && !findPqJwk(keys, pqKid)) keys = await this.jwks.get(pqKid);
             grade = await verifyGrade(grade, keys, Date.now(), this.issuer,
-              { requirePq: this.requirePq, mlDsaVerify: this._mlDsaVerify });
+              { requirePq: this.requirePq, mlDsaVerify: this._mlDsaVerify, baseUrl: this.baseUrl });
           } catch (e) {
             grade = { ...grade, signature: 'invalid', signatureReason: `JWKS: ${(e as Error).message}` };
           }
@@ -1516,11 +1606,12 @@ export function createGate(options: GatePolicy & GateHooks = {}): Gate {
   // One answer per server and reason for a cache period (per tool for drift), so
   // a connect followed by N tool calls asks once, not N+1 times.
   const confirmations = new Map<string, { allowed: boolean; expires: number }>();
-  const finish = async (d: Decision): Promise<Decision> => {
+  // `asked`: the server as you named it, since two may differ only in what isn't shown.
+  const finish = async (d: Decision, asked: string): Promise<Decision> => {
     if (d.decision === 'review' && policy.onReview === 'confirm' && !d.allowed) {
       if (options.confirm) {
         const perTool = d.outcome === 'drift' || d.outcome === 'unknown_tool';
-        const key = `${d.server}|${perTool ? d.toolName : ''}|${d.outcome}`;
+        const key = `${asked}|${perTool ? d.toolName : ''}|${d.outcome}`;
         const prior = confirmations.get(key);
         if (prior && prior.expires > Date.now()) {
           d.allowed = prior.allowed;
@@ -1546,13 +1637,13 @@ export function createGate(options: GatePolicy & GateHooks = {}): Gate {
     policy, client,
     async check(target) {
       const grade = await client.grade(target);
-      return finish(deriveDecision(grade, policy));
+      return finish(deriveDecision(grade, policy), target);
     },
     async checkToolCall({ server, toolName, servedDefinition }) {
       const grade = await client.grade(server); // in memory after the first call
       const def = servedDefinition === undefined ? gate.servedDefinition(server, toolName) : servedDefinition;
       const d = deriveDecision(grade, policy, toolName);
-      return finish(applyDrift(d, grade, def, policy, gate.pins(server) ?? undefined));
+      return finish(applyDrift(d, grade, def, policy, gate.pins(server) ?? undefined), server);
     },
     pin(server, tools) {
       const map = Array.isArray(tools)
@@ -1584,8 +1675,8 @@ export function createGate(options: GatePolicy & GateHooks = {}): Gate {
       return {
         decision: block ? 'do_not_connect' : 'safe', allowed: !block, outcome: 'unmapped',
         reason: block
-          ? `AgentAvow: '${toolName}' maps to no server for AgentAvow to check (unmapped: 'block'). Not run.`
-          : `'${toolName}' maps to no server; not gated.`,
+          ? `AgentAvow: '${shown(toolName)}' maps to no server for AgentAvow to check (unmapped: 'block'). Not run.`
+          : `'${shown(toolName)}' maps to no server; not gated.`,
         score: null, tier: null, certified: false, reportUrl: `${WEB}/check`, attestation: null, server: null, toolName,
         servedDigest: null, signedDigest: null, warnings: [], grade: null,
       };

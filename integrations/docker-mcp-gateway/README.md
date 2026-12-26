@@ -116,6 +116,8 @@ Some of the gateway's own tools run other servers' tools, or change which server
 | The tool can't be tied to exactly one known server, or what it runs can't be checked | Stopped. |
 | One of the gateway tools above | Stopped. |
 | AgentAvow has no answer yet, or can't be reached | Runs (set `AGENTAVOW_FAIL_CLOSED=1` to stop it instead). |
+| AgentAvow has no answer yet, and the server's address has a long random name at a hosting service (such as `<uuid>.replit.dev`) | Stopped until there is an answer. `AGENTAVOW_DOCKER_ALLOW=<server>` lets that one server through. |
+| The server is at a private address: `localhost`, `10.x`, `*.local`, `*.corp`, `*.ts.net` (Tailscale), `*.nip.io` and the like, also when it is open to the internet | Stopped. AgentAvow doesn't look those up, so it has no answer. `AGENTAVOW_DOCKER_ALLOW=<server>` lets that one server through. |
 
 The script never crashes (the gateway would fail the call). On an unexpected error it lets the call run, or stops it with `AGENTAVOW_FAIL_CLOSED=1`.
 
@@ -125,7 +127,7 @@ All are environment variables of the gateway process. Only the person who starts
 
 | Variable | Effect |
 |---|---|
-| `AGENTAVOW_DOCKER_ALLOW=a,b` | Server names you have reviewed and want to allow anyway. A changed tool definition still stops the call. |
+| `AGENTAVOW_DOCKER_ALLOW=a,b` | Server names you have reviewed and want to allow anyway. A changed tool definition still stops the call. **If you reach a server over Tailscale (`*.ts.net`) or at another private address, you need this setting:** since 0.6.1 such a server runs only when its name is here. |
 | `AGENTAVOW_FAIL_ON=review` | Also stop Review before you connect. |
 | `AGENTAVOW_DENY_BELOW=60` | Also stop any server scoring below this. |
 | `AGENTAVOW_FAIL_CLOSED=1` | Stop the call when there's no answer, when AgentAvow's attestation doesn't verify, or when a remote server's tool list can't be read even once. |
@@ -139,7 +141,7 @@ All are environment variables of the gateway process. Only the person who starts
 
 ## What leaves your machine
 
-One request to `https://agentavow.com/api/v1/public/scan` per image or URL per hour. A URL is sent without its user name, password, query or fragment. A URL whose path looks like a key is never sent: calls to that server are stopped until you allow it. Tool names, arguments and results are never sent.
+One request to `https://agentavow.com/api/v1/public/scan` per image or URL per hour. A URL is sent without its user name, password, query or fragment. A URL whose path looks like a key is never sent: calls to that server are stopped until you allow it. A server at a private address isn't asked about either; it has no answer (see the table above). Tool names, arguments and results are never sent.
 
 For a remote server whose answer carries signed tool digests, the interceptor sends that server itself an `initialize` and a `tools/list` request (one per page), at the same URL (without user name, password, query or fragment), at most once per recheck window. No credentials, headers or tokens from your profile are sent. Nothing about it goes to AgentAvow.
 

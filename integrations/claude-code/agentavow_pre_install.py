@@ -75,7 +75,7 @@ import sys
 import time
 import urllib.error
 
-__version__ = "0.1.91"
+__version__ = "0.1.93"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -1712,11 +1712,11 @@ def _needs_decision(r: dict | None) -> bool:
 def _line(t: dict, r: dict | None, pc) -> str:
     coord = _coord(t)
     if r is None:
-        return (f"➖ MCP '{t['name']}' ({coord}): not scanned — AgentAvow couldn't read it "
-                "(it may need sign-in). That is neither safe nor unsafe.")
+        return (f"➖ MCP '{pc.shown_name(t['name'])}' ({coord}): not scanned — AgentAvow "
+                "couldn't read it (it may need sign-in). That is neither safe nor unsafe.")
     sandbox = f"; {r['sandbox']}" if r.get("sandbox") else ""
     flag = "ℹ️" if _thin_coverage_only(r, pc) else pc._flag(r)
-    return (f"{flag} MCP '{t['name']}' ({coord}): {pc._answer(r)}{sandbox}. "
+    return (f"{flag} MCP '{pc.shown_name(t['name'])}' ({coord}): {pc._answer(r)}{sandbox}. "
             f"Report: {_report_url(t, pc)}")
 
 
@@ -2198,7 +2198,8 @@ def _install_answer(payload: dict, host: str) -> dict | None:
         needs_decision = True
         lines.append(f"❔ {TOO_MANY_SERVERS}: AgentAvow checks the "
                      f"first {SERVER_CAP} servers added; not checked: "
-                     + ", ".join(f"'{t['name']}'" for t in targets[SERVER_CAP:]) + ".")
+                     + ", ".join(f"'{pc.shown_name(t['name'])}'"
+                                 for t in targets[SERVER_CAP:]) + ".")
     if unread_add:  # never a silent pass for a `gemini mcp add` it could not read
         needs_decision = True
         lines.append(f"❔ {UNREAD_ADD}: the `gemini mcp add` in this step can be read more "
@@ -2224,7 +2225,7 @@ def _install_answer(payload: dict, host: str) -> dict | None:
     head = ("AgentAvow checked this before it runs:" if only_vite else
             "AgentAvow checked this before it is added:" if not pkg_lines else
             "AgentAvow checked this before it is installed:")
-    body = head + "\n" + "\n".join(lines)
+    body = head + "\n" + "\n".join(pc.one_line(ln) for ln in lines)
     try:
         watch = _watch_line(pc, host, now)
     except Exception:

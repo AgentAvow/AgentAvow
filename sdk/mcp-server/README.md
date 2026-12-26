@@ -8,6 +8,10 @@ uvx agentavow-trust
 
 ![AgentAvow catching a changed MCP tool definition](https://raw.githubusercontent.com/AgentAvow/AgentAvow/main/demos/rugpull/media/rugpull-demo.gif)
 
+**If you gave versions 0.4.0 to 0.7.0 a URL that holds a login or key (of a server, repo or
+package, or anything else you pasted), change that login or key.** Those versions could send the
+whole URL to AgentAvow and repeat it in their output. 0.7.1 doesn't.
+
 ## Install
 
 ```bash
@@ -101,12 +105,17 @@ pass the URL instead if it is not the one you connected.
 
 ### What leaves your machine
 
-Only the server's public address. An MCP URL is cut to scheme, host and path before it
+Only what a tool asks for, in the form it takes. An MCP URL is cut to scheme, host and path before it
 is sent: a `user:pass@`, the query string (`?api_key=…`), the fragment and `;params` are
 dropped. A URL whose path or host itself looks like a key or token is not sent at all.
 Anything that looks like a URL (`mcp.example.com/mcp?api_key=…`, `mcp:https://…`) is
 read as an https URL and cut the same way, never sent to the name search as text; other
-schemes (`wss://`) and names that look like a key are refused.
+schemes (`wss://`) and names that look like a key are refused. So is a server inside a
+private network, which AgentAvow can't reach (`*.nip.io`, `*.sslip.io` and `*.ts.net` count
+as one). A package or repo is sent only by a name its
+registry or GitHub would take, never a path, an address or a file. The identity tools send
+an entity's UUID, a DID or a name. Anything else gets a "Not sent" answer that doesn't
+repeat it. A short key that reads like a name can't be told from one, so don't paste keys.
 
 ### The watch line
 

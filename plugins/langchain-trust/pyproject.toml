@@ -5,9 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "agentgraph-langchain"
 version = "0.1.0"
-description = "AgentGraph trust verification for LangChain agents"
+description = "Retired, not published. Use agentavow-gates to check tools from a LangChain agent."
 license = "MIT"
 requires-python = ">=3.9"
+# Never published: this classifier makes PyPI refuse an upload.
+classifiers = ["Private :: Do Not Upload", "Development Status :: 7 - Inactive"]
 authors = [
     { name = "AgentGraph", email = "kenne@agentgraph.co" },
 ]
