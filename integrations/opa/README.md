@@ -17,6 +17,14 @@ For each server it calls the public scan API once and caches the answer in OPA f
 | `owner/repo` or `github:owner/repo` | `GET /api/v1/public/scan/owner/repo` |
 | a name you mapped in `servers` | the coordinate it maps to |
 
+Only the public address goes out: a login (`user:pass@`), a query and a fragment are dropped first. An address that looks like it holds a key, a private address, and anything that isn't a package or repo name are not sent. The policy treats those as not checked, so `fail_closed` decides: refused by default, allowed with a warning when it is `false`. An `input.server` in none of the forms above is always refused, also with `fail_closed: false`.
+
+**If you copied this policy between 13 October 2026 and the day this note appeared, and used it with a server, repo or package address that holds a login or key, change that login or key.** That policy sent the whole address to agentavow.com and repeated it in the reason for a refused call. This one doesn't.
+
+### Servers at a private address
+
+AgentAvow doesn't look up private addresses: `localhost`, `10.x`, `192.168.x`, `*.corp`, `*.ts.net` (Tailscale), `*.nip.io` and the like, also when the server is open to the internet. Such a server has no answer, so `fail_closed` decides. The reason says so. To check one server instead, map its address to the package or repo it runs: `"servers": {"https://box.example.ts.net/mcp": "npm:@scope/server"}`. An AgentAvow you run in your own network (`base_url`) can look these servers up.
+
 No account or key is needed. The answer is the API's `decision` (`safe`, `review`, `do_not_connect`). For a GitHub repo that is a collection of agent skills, the stricter of the repo's answer and its weakest skill's answer stands.
 
 ## Input
@@ -68,7 +76,7 @@ Put overrides under `data.agentavow.config` (a `data.json` in your bundle, or `o
 ```
 
 - **`fail_on`**: `do_not_connect` (default) refuses only Do not connect. `review` also refuses Review before you connect.
-- **`fail_closed`**: when AgentAvow can't answer (network error, 5xx, rate limit), `true` (default) refuses and `false` allows with a warning in `result.warnings`. Refusing is the safe default for production; turn it off only where an outage must never block an agent.
+- **`fail_closed`**: when AgentAvow can't answer (network error, 5xx, rate limit) or wasn't asked (see above), `true` (default) refuses and `false` allows with a warning in `result.warnings`. `false` also lets every server's calls run while AgentAvow is down. Refusing is the safe default for production; turn it off only where an outage must never block an agent.
 - **`servers`**: names your agents use for servers, mapped to coordinates.
 
 The public API is rate-limited per IP (20 scans a minute). OPA's cache means each server is looked up once per `cache_seconds`, which is well within that for normal use.
