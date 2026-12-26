@@ -60736,7 +60736,7 @@
     },
     "/api/v1/public/scan/{owner}/{repo}/history": {
       "get": {
-        "description": "Return the score timeline of a repo's own checks, signed.\n\nThe last 50 points where the score or a tool definition changed, oldest first. A\nrepo we have no point of returns an empty payload (HTTP 200).",
+        "description": "Return the score timeline of a repo's own checks, signed.\n\nThe last 50 points where the score or a tool definition changed, oldest first, in\nany spelling of the name. A repo we have no point of returns an empty payload\n(HTTP 200) without a signature: nobody has looked whether there is such a repo.",
         "operationId": "public_scan_history_api_v1_public_scan__owner___repo__history_get",
         "parameters": [
           {

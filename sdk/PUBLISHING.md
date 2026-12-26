@@ -1,11 +1,18 @@
-# Publishing the AgentGraph SDKs
+# Publishing the AgentAvow packages
 
-Both packages are **free** to publish (public PyPI + npm cost nothing). The only
-thing needed from you is a free **auth token** for each registry. Names are
-confirmed available: `agentgraph-sdk` (PyPI), `@agentgraph/trust` (npm).
+The owner publishes, in their own terminal. A token is never handed to an agent, never put
+in a file, and deleted or scoped to one project afterwards.
 
-You can either **(A) hand Claude the tokens** and it publishes, or **(B) run the
-two commands yourself**. Both are below. ~5 minutes total, $0.
+| Package | Folder |
+|---|---|
+| `agentavow-sdk` (PyPI) | `sdk/` itself: `sdk/pyproject.toml` and `sdk/agentgraph_sdk/`. **Not** `sdk/python/`, which is retired and was never published. |
+| `agentavow-gates` (PyPI) | `sdk/python-gates/` |
+| `agentavow-trust` (PyPI, the MCP server) | `sdk/mcp-server/` |
+| `agentavow-trust` (npm) | `sdk/js/` |
+| `agentavow-agt`, `agentavow-pydantic` (PyPI) | `sdk/agentgraph-agt/`, `sdk/agentgraph-pydantic/` |
+| `agentavow-bridge-langchain`, `-crewai`, `-autogen` (PyPI) | `sdk/bridges/agentgraph-bridge-<name>/` |
+
+`agentgraph-sdk` and `agentgraph-trust` on PyPI are pointers from `sdk/legacy/`.
 
 ---
 
@@ -49,56 +56,33 @@ change the "Where each integration stands" row in
 
 ---
 
-## Python SDK → PyPI (`agentgraph-sdk`)
+## Python SDK → PyPI (`agentavow-sdk`)
 
-**1. Get a token (one time):**
-- Log in / sign up at https://pypi.org (free).
-- Account settings → **API tokens** → **Add API token**.
-- Name: `agentgraph-sdk`. Scope: **Entire account** (for the first publish; you can
-  scope it to the project after it exists).
-- Copy the token — it starts with `pypi-…`. (You only see it once.)
+The same three steps in `sdk/`, with a token scoped to the `agentavow-sdk` project. Build in
+a clean checkout, and look at the list of files in the archive before the upload:
 
-**2. Publish:**
-- *Option A — give Claude the `pypi-…` token, and it runs the upload.*
-- *Option B — run it yourself* (the wheel/sdist are already built in `sdk/dist/`):
-  ```bash
-  cd sdk
-  python3 -m pip install --quiet twine
-  python3 -m twine upload dist/*
-  #   username:  __token__
-  #   password:  <paste the pypi-… token>
-  ```
+```bash
+cd sdk
+rm -rf dist
+python3 -m build
+tar -tzf dist/agentavow_sdk-*.tar.gz   # agentgraph_sdk/, README.md, CHANGELOG.md, pyproject.toml
+python3 -m twine check --strict dist/*
+```
 
-**3. Verify:** `pip install agentgraph-sdk` (give it a couple minutes to index).
+**Next release:** bump `version` in `sdk/pyproject.toml` and `__version__` in
+`sdk/agentgraph_sdk/__init__.py`, and write the entry in `sdk/CHANGELOG.md`.
 
 ---
 
-## JS SDK → npm (`@agentgraph/trust`)
+## CLI and JS gates → npm (`agentavow-trust`)
 
-**1. Get an account + the org + a token (one time):**
-- Log in / sign up at https://www.npmjs.com (free). Verify your email.
-- Create the org (claims the `@agentgraph` namespace): top-right avatar →
-  **Add Organization** → name `agentgraph` → **Free** ($0).
-- Account → **Access Tokens** → **Generate New Token** → type **Automation** → copy it.
-
-**2. Publish:**
-- *Option A — give Claude the npm token, and it publishes.*
-- *Option B — run it yourself:*
-  ```bash
-  cd sdk/js
-  npm login                      # or: echo "//registry.npmjs.org/:_authToken=<token>" > ~/.npmrc
-  npm publish --access public    # --access public is required for scoped packages
-  ```
-
-**3. Verify:** `npm view @agentgraph/trust` (or `npm i @agentgraph/trust`).
-
-> If you'd rather not create the `@agentgraph` org, change `name` in
-> `sdk/js/package.json` to the unscoped **`agentgraph-trust`** (also available) and
-> publish with plain `npm publish` — no org needed.
+`npm login`, then in `sdk/js/`: `npm pack --dry-run` to see the files, and `npm publish`.
+Bump `version` in `sdk/js/package.json` first, and write the entry in `sdk/js/CHANGELOG.md`.
+Run `npm logout` afterwards.
 
 ---
 
 ## After publishing
-- Re-publishing a new version = bump `version` in `pyproject.toml` / `package.json`,
-  rebuild (`python3 -m build` / `npm pack`), and run the same upload command.
-- `scripts/publish_sdks.sh` (private repository only) runs both uploads given `PYPI_TOKEN` + `NPM_TOKEN` env vars.
+
+Install the package fresh in an empty folder and look at its version. PyPI and npm never
+take the same version twice: a mistake is fixed with the next number.
