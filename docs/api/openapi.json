@@ -10416,7 +10416,7 @@
       "LookupRequest": {
         "properties": {
           "ids": {
-            "description": "Up to 50 tool ids: 'owner/repo', 'npm/chalk', 'pypi/requests', or an MCP server's https URL.",
+            "description": "Up to 50 tool ids: 'owner/repo', 'npm/chalk', 'pypi/requests', or an MCP server's https URL. Name a package without its version: 'npm/chalk@5.0.0' comes back as invalid.",
             "items": {
               "maxLength": 512,
               "type": "string"
@@ -10506,6 +10506,18 @@
               }
             ],
             "title": "Answer Reason"
+          },
+          "answered_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The package version this answer is about. null when we don't know it, and for a repo or an MCP server.",
+            "title": "Answered Version"
           },
           "attestation_url": {
             "anyOf": [
