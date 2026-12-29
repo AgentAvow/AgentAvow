@@ -36,6 +36,8 @@ guardrails:
 
 4. Start the proxy: `AGENTAVOW_REPO=/path/to/AgentAvow litellm --config config.yaml`.
 
+**Stdio servers, both ways of setting up:** `local_files` above is a stdio server. LiteLLM starts those only when `LITELLM_ENABLE_MCP_STDIO=true` is set in the proxy's own environment, so put it in front of the start command. The server's entry in `mcp_servers` also needs `transport: stdio` (see `config.yaml` here). Under `environment_variables` in `config.yaml` it has no effect ([LiteLLM's docs](https://docs.litellm.ai/docs/mcp)).
+
 ## Which server AgentAvow grades
 
 - An https MCP server in `mcp_servers` is graded by its URL, read from LiteLLM's MCP server registry.

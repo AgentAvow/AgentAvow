@@ -17026,6 +17026,44 @@
         "title": "SetWebhookRequest",
         "type": "object"
       },
+      "SignInNotice": {
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "address_changed": {
+            "default": false,
+            "title": "Address Changed",
+            "type": "boolean"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "account"
+        ],
+        "title": "SignInNotice",
+        "type": "object"
+      },
+      "SignInNoticeToken": {
+        "properties": {
+          "token": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "SignInNoticeToken",
+        "type": "object"
+      },
       "SimilarTool": {
         "properties": {
           "adoption_score": {
@@ -25841,6 +25879,189 @@
           }
         ],
         "summary": "Private Scan",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/sign-in-notice/confirm": {
+      "post": {
+        "description": "\"This was me\": noted once, nothing else changes. The undo keeps working, in case the\nwrong button was pressed.",
+        "operationId": "confirm_sign_in_api_v1_account_sign_in_notice_confirm_post",
+        "parameters": [
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInNoticeToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInNotice"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged, expired or used, or that GitHub or Google account is no longer connected"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "summary": "Confirm Sign In",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/sign-in-notice/preview": {
+      "post": {
+        "description": "What the link in the notice is about, shown before its buttons. Changes nothing.",
+        "operationId": "preview_sign_in_notice_api_v1_account_sign_in_notice_preview_post",
+        "parameters": [
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInNoticeToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInNotice"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged, expired or used, or that GitHub or Google account is no longer connected"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "summary": "Preview Sign In Notice",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/sign-in-notice/undo": {
+      "post": {
+        "description": "\"This wasn't me\": disconnects the GitHub or Google account the link names, keeps it\nfrom coming back by address, removes what was added to the account since, and ends every\nsession. No session needed. Works once.",
+        "operationId": "undo_sign_in_api_v1_account_sign_in_notice_undo_post",
+        "parameters": [
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInNoticeToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInNotice"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The link is damaged, expired or used, or that GitHub or Google account is no longer connected"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "summary": "Undo Sign In",
         "tags": [
           "account"
         ]
@@ -52846,7 +53067,7 @@
     },
     "/api/v1/linked-accounts/github/connect": {
       "get": {
-        "description": "Return GitHub OAuth consent URL (frontend navigates to it).",
+        "description": "Return GitHub OAuth consent URL (frontend navigates to it). The GitHub account can\nsign in here afterwards, so this needs a browser session with a recent sign-in: an API\nkey is refused.",
         "operationId": "github_connect_api_v1_linked_accounts_github_connect_get",
         "parameters": [
           {

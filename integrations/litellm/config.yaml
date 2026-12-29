@@ -1,5 +1,6 @@
 # LiteLLM proxy with its MCP gateway, and AgentAvow deciding every MCP tool call.
-# Run: AGENTAVOW_REPO=/path/to/AgentAvow litellm --config config.yaml
+# Run: LITELLM_ENABLE_MCP_STDIO=true AGENTAVOW_REPO=/path/to/AgentAvow litellm --config config.yaml
+# (LiteLLM starts stdio servers, such as local_files below, only with that first setting.)
 model_list:
   - model_name: claude
     litellm_params:
@@ -10,6 +11,7 @@ mcp_servers:
   deepwiki:                       # https: AgentAvow grades this URL
     url: "https://mcp.deepwiki.com/mcp"
   local_files:                    # stdio: give AgentAvow its package below
+    transport: stdio              # without this line LiteLLM looks for a URL
     command: npx
     args: ["-y", "@modelcontextprotocol/server-filesystem", "/srv/shared"]
 
