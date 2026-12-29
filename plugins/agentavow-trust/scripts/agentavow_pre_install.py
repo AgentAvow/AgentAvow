@@ -25,6 +25,10 @@ not connect" — then the 0-100 score (" · Certified" when the tool carries the
                        review_kind "thin_coverage"), reads as a quiet ℹ️ note.
   • anything else   -> silent, exit 0 (fail-open). A hook bug can never block a command.
 
+Since 0.1.94 it also looks up a package that a command starts without installing it (npx,
+npm exec, pnpm dlx, yarn dlx, bunx, uvx, uv tool run, pipx run): see "packages started
+without installing them" below.
+
 After those checks, a command that plainly reads the key behind the allow list's codes, or
 changes a file in AgentAvow's own folders (~/.cache/agentavow, ~/.config/agentavow) in one
 of the common ways, asks the person first, and so does an edit of a file there
@@ -71,11 +75,13 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import sys
+import threading
 import time
 import urllib.error
 
-__version__ = "0.1.93"
+__version__ = "0.1.94"
 
 TIMEOUT = 12  # seconds per scan: an install is rare, so a slower fresh scan is fine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -632,12 +638,18 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "exec": frozenset({"-a"}),
     "command": frozenset(),
     "nohup": frozenset(),
+    "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
+    "gtimeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
+    "xargs": frozenset({"-n", "-P", "-I", "-L", "-d", "-a", "-s", "-E", "-J", "-R", "-S",
+                        "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file",
+                        "--max-chars"}),
+    "corepack": frozenset(),
 }
 
 
 def _unwrap(argv: list[str]) -> tuple[list[str], list[str]]:
     """(the ``VAR=value`` settings, the command itself) for ``argv`` with any leading
-    settings and wrapper commands (sudo, doas, env, time, nice, nohup, command, exec) and their
+    settings and wrapper commands (sudo, env, nice, timeout 60, xargs ...: _WRAPPERS) and their
     flags taken off."""
     settings: list[str] = []
     i, n = 0, len(argv)
@@ -659,7 +671,25 @@ def _unwrap(argv: list[str]) -> tuple[list[str], list[str]]:
                 break
             if flag in takes_value and "=" not in flag:
                 i += 1  # its value
+        i += name in ("timeout", "gtimeout")  # how long
+        if name == "corepack" and i < n:  # corepack pnpm@9 dlx x
+            return settings, [argv[i].partition("@")[0], *argv[i + 1:]]
     return settings, argv[i:]
+
+
+def _after_verb(tool: str, argv: list[str], verbs: set[str]) -> list[str] | None:
+    """The other words of ``argv`` when its verb is one of ``verbs``, the options before the
+    verb included (npm -g i x, npm --prefix web i x); None when the verb is another."""
+    k = 1
+    while k < len(argv) and argv[k].startswith("-"):
+        value = argv[k] in _FLAGS_BY_INSTALLER[tool]
+        if not value and argv[k].startswith("--") and "=" not in argv[k]:
+            value = _precheck()._takes_value(argv[k], ())
+            if value is None:  # an option we don't know: a verb after it is the verb
+                value = argv[k + 1:k + 2] != [] and argv[k + 1] not in verbs and (
+                    argv[k + 2:k + 3] != [] and argv[k + 2] in verbs)
+        k += 2 if value else 1
+    return argv[1:k] + argv[k + 1:] if argv[k:k + 1] and argv[k] in verbs else None
 
 
 def _installer(argv: list[str]) -> tuple[str, str, list[str]] | None:
@@ -673,20 +703,8 @@ def _installer(argv: list[str]) -> tuple[str, str, list[str]] | None:
         tool, argv = "pip", argv[2:]
     tool = "pip" if tool == "pip3" else tool
     if tool in _JS_VERBS or tool == "pip":
-        k = 1  # past the options before the verb (npm -g i x, npm --prefix web i x)
-        verbs = _JS_VERBS.get(tool, {"install"})
-        while k < len(argv) and argv[k].startswith("-"):
-            value = argv[k] in _FLAGS_BY_INSTALLER[tool]
-            if not value and argv[k].startswith("--") and "=" not in argv[k]:
-                pc = _precheck()
-                value = pc._takes_value(argv[k], ())
-                if value is None:  # an option we don't know: a verb after it is the verb
-                    value = argv[k + 1:k + 2] != [] and argv[k + 1] not in verbs and (
-                        argv[k + 2:k + 3] != [] and argv[k + 2] in verbs)
-            k += 2 if value else 1
-        if argv[k:k + 1] and argv[k] in _JS_VERBS.get(tool, {"install"}):
-            return "pypi" if tool == "pip" else "npm", tool, argv[1:k] + argv[k + 1:]
-        return None
+        args = _after_verb(tool, argv, _JS_VERBS.get(tool, {"install"}))
+        return None if args is None else ("pypi" if tool == "pip" else "npm", tool, args)
     if tool == "uv" and argv[1:3] == ["pip", "install"]:
         return "pypi", "uv-pip", argv[3:]
     if tool in ("uv", "poetry") and argv[1] == "add":
@@ -709,8 +727,9 @@ def _npm_spec(token: str) -> tuple[str, str] | None:
     low = token.strip()
     if low[:4].lower() == "npm:":
         return _npm_spec(low[4:]) if low[4:5] else None
-    if not low or low.startswith(("file:", "link:", "git", "http", ".", "/", "~",
-                                  "workspace:", "github:")) or low.endswith((".tgz", ".tar.gz")):
+    # An address or a path; http-server and gitignore are packages.
+    if not low or low.startswith((".", "/", "~", "git@")) or ":" in low.split("@")[0] or \
+            low.endswith((".tgz", ".tar.gz")):
         return None
     _, sep, rest = low[1:].partition("@") if low.startswith("@") else low.partition("@")
     if sep and rest[:4].lower() == "npm:":
@@ -1222,7 +1241,7 @@ def _segments(command: str) -> list[str]:
 
 
 _INSTALL_TOOLS = ("npm", "yarn", "bun", "pip", "python", "uv", "poetry")
-_WATCHED = (*_INSTALL_TOOLS, "mcp", "vite")
+_WATCHED = (*_INSTALL_TOOLS, "mcp", "vite", "npx")
 
 
 def _names_any(text: str, names: tuple[str, ...]) -> bool:
@@ -1559,6 +1578,558 @@ def _check_packages(command: str, pc, cache: dict, now: float
         lines.append(f"❔ {TOO_MANY}: AgentAvow checks the first {PKG_CAP} packages named; "
                      f"not checked: {', '.join(over_cap)}.")
     return lines, needs, checked
+
+
+# ── packages started without installing them (0.1.94) ─────────────────────────────
+#
+# npx, npm exec, pnpm dlx, yarn dlx, bunx, uvx, uv tool run and pipx run download a package
+# and run it at once. Such a package is looked up before the command runs, read by the same
+# rules as an install. Do not connect asks. Review before you connect is one line, once per
+# package and session. Safe to connect says nothing. Anything else (no answer yet, slow, busy,
+# offline, not found, a command that can't be read for certain) never holds the command up and
+# never asks; at most one line a session says that something runs unchecked.
+RUN_TIME = 1.5  # seconds for all lookups of one command; the rest goes on in the background
+RUN_READ = 0.5  # seconds to read a command for them
+RUN_CAP = 5  # packages asked about per command; answers on file count for all of them
+RUN_RETRY = 10 * 60  # seconds before a package without an answer is asked about again
+RUN_BACKGROUND = 180  # seconds one background check may take
+RUN_KEY = "dep:run:"  # cache keys of these answers, by exact release
+_RUN_VERBS = {"npm": {"exec", "x"}, "pnpm": {"dlx"}, "yarn": {"dlx"}, "bun": {"x"}}
+# "dlx": pnpm dlx and yarn dlx, which never use what the project has installed.
+_RUN_FROM = {"npm": ("-p", "--package"), "dlx": ("-p", "--package"), "uv": ("--from",),
+             "pipx": ("--spec",)}
+_RUN_WITH = {"uv": ("--with", "-w"), "pipx": ("--with",)}  # packages beside the one that runs
+_RUN_SHORT = {"npm": {"-y", "-q", "-v", "-h"}, "dlx": {"-y", "-q", "-v", "-h"}, "uv": {"-q", "-v", "-n", "-U", "-h", "-V"},
+              "pipx": {"-q", "-v", "-h"}}
+# Another place than the public registry, or a command inside an option.
+_RUN_ELSEWHERE = _OTHER_INDEX_FLAGS | {"-c", "--call", "--userconfig", "--globalconfig",
+                                       "--config-file", "--shell", "--with-editable", "--path",
+                                       "--pip-args", "--location"}
+_RUN_ELSEWHERE_ENV = _OTHER_INDEX_ENV | {"bun_config_registry", "yarn_npm_registry_server",
+                                         "yarn_registry", "uv_config_file", "pip_config_file"}
+_RUN_FOLDER = {"-C", "--chdir", "--prefix", "--dir", "--cwd", "--directory", "--project"}
+_PUBLIC_REGISTRY = re.compile(
+    r"https?://(?:registry\.(?:npmjs\.org|yarnpkg\.com)|(?:www\.)?pypi\.org)(?:[/:\"'\s]|$)")
+_CONFIG_BYTES = 200_000
+_LOCK_BYTES = 20_000_000
+
+
+def _runner(argv: list[str]) -> tuple[str, list[str]] | None:
+    """("npm", "dlx", "uv" or "pipx", the words after npx / npm exec / uvx ...) when ``argv`` starts
+    a package without installing it."""
+    argv = _unwrap(argv)[1]
+    if len(argv) < 2:
+        return None
+    tool = re.sub(r"\.(?:cmd|exe)$", "", argv[0].rsplit("/", 1)[-1])
+    if tool in ("npx", "bunx", "pnpx"):
+        return "dlx" if tool == "pnpx" else "npm", argv[1:]
+    if tool == "uvx":
+        return "uv", argv[1:]
+    if tool in _RUN_VERBS:
+        args = _after_verb(tool, argv, _RUN_VERBS[tool])
+        return None if args is None else (
+            "dlx" if tool in ("pnpm", "yarn") else "npm", args)
+    if tool == "uv" and argv[1:3] == ["tool", "run"]:
+        return "uv", argv[3:]
+    return ("pipx", argv[2:]) if tool == "pipx" and argv[1] == "run" else None
+
+
+def _run_words(kind: str, args: list[str], pc) -> tuple[list[str], int]:
+    """(packages, how many of ``args`` are the runner's own: the rest is the tool's.)
+
+    The packages a runner is given, as written: its first word, or each one an option
+    names (npx -p A -p B tool), and those that come with it (uvx --with A tool). Empty when that can't be told for certain: an option we
+    don't know may take the next word as its value, and a value is never looked up."""
+    named: list[str] = []
+    beside: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            continue
+        if not a.startswith("-"):
+            return (named or [a]) + beside, i
+        option, eq, value = a.partition("=")
+        if kind == "uv" and re.match(r"-w[^=]", a):  # -wNAME
+            option, eq, value = "-w", "=", a[2:]
+        if option in _RUN_ELSEWHERE or option.startswith("--@"):
+            return [], i
+        if option in _RUN_FROM[kind]:
+            if not eq:
+                value = args[i] if i < len(args) else ""
+                i += 1
+            named.append(value)
+        elif option in _RUN_WITH.get(kind, ()):
+            if not eq:
+                value = args[i] if i < len(args) else ""
+                i += 1
+            beside += re.split(r",(?![^\[]*\])", value)
+        elif option in pc._RUNNER_VALUE_FLAGS:
+            if not eq:
+                if args[i:i + 1] == [] or args[i].startswith("-"):
+                    return [], i
+                i += 1
+        elif not (_RUN_SHORT[kind].issuperset("-" + c for c in option[1:])  # -yq
+                  if not option.startswith("--")
+                  else pc._takes_value(option, ()) is False):
+            return [], i
+    return named + beside, i
+
+
+def _may_run(command: str) -> bool:
+    """A quick look, so that a command with nothing to look up costs nothing."""
+    return _names_any(command, ("npx", "bunx", "uvx", "pipx", "dlx")) or (
+        _names_any(command, ("npm", "bun", "uv"))
+        and _names_any(command, ("exec", " x ", "tool")))
+
+
+def _goes_to(folder: str, here: pathlib.Path) -> pathlib.Path | None:
+    """The folder a command names, from ``here``; None when that can't be told."""
+    folder = re.sub(r"\$(?:(HOME|PWD)\b|\{(HOME|PWD)\})", lambda m: str(
+        here if "PWD" in m.group() else pathlib.Path.home()), folder)
+    if folder == "-" or re.search(r"[$`*?]", folder):
+        return None
+    return here / os.path.expanduser(folder)
+
+
+def _parse_runs(command: str, cwd: object, pc) -> list[dict]:
+    """Every package a shell command starts without installing it, that AgentAvow may be
+    asked about: {registry, pkg, version, sure}. Not one that is installed already, and none
+    that a setting or a config file says comes from another registry. Not ``sure``: it runs in
+    a folder that can't be told (cd "$DIR"), so it may be installed there."""
+    try:  # also what stands in $( ), and each command by itself
+        commands = _ShellText(_run_text(command), time.monotonic() + RUN_READ).commands
+    except Exception:
+        return []  # too long to read
+    if any(_other_place(f"{name}={value}") for name, value in os.environ.items()):
+        return []
+    out: dict[tuple, dict] = {}
+    here = pathlib.Path(cwd) if isinstance(cwd, str) and cwd else pathlib.Path.cwd()
+    folders = [here]  # the session's folder, and those the command goes to
+    known = True  # whether the folder a command runs in can be told
+    for argv in (c.words for c in commands if c.words):
+        settings, rest = _unwrap(argv)
+        hit = _runner(argv)
+        if rest[:1] in (["cd"], ["pushd"], ["popd"]):
+            to = [w for w in rest[1:] if w not in ("--", "-P", "-L")] or ["~"]
+            goes = _goes_to(to[0], here) if rest[0] != "popd" else None
+            # From a folder that can't be told, only a whole path leads to a known one.
+            known = goes is not None and (known or os.path.isabs(os.path.expanduser(
+                to[0].replace("${HOME}", "~").replace("$HOME", "~"))))
+            if goes is not None:
+                here = goes
+                folders.append(here)
+            continue
+        lasts = not rest or rest[0] == "export"  # it holds for every command after it
+        if any(map(_other_place, argv if lasts else settings)):
+            if lasts:
+                break
+            continue
+        if not hit:
+            continue
+        at, sure = here, known
+        words, own = _run_words(*hit, pc)
+        if rest[0].rsplit("/", 1)[-1] == "npm":  # npm exec reads its options up to a "--"
+            own = max(own, [*hit[1], "--"].index("--"))
+        own_words = argv[:len(argv) - len(rest)] + hit[1][:own]
+        for a, b in zip(own_words, [*own_words[1:], ""]):
+            if a.split("=")[0] in _RUN_FOLDER:
+                goes = _goes_to((a + "=" + b).split("=")[1], at)
+                at, sure = goes or at, sure and goes is not None
+                folders.append(at)
+        for word in words:
+            registry = "npm" if hit[0] in ("npm", "dlx") else "pypi"
+            spec = _npm_spec(word) if registry == "npm" else _pypi_spec(word, pc)
+            if not spec or not pc._published(registry, *spec):
+                continue
+            if not sure and spec[0].startswith("@"):
+                continue  # a scope can have a registry of its own, set in that folder
+            one = {"registry": registry, "pkg": spec[0],
+                   "version": pc._exact_version(registry, spec[1])}
+            if not _already_here(one, spec[1], hit[0], at) and not _from_elsewhere(one, folders):
+                kept = out.setdefault(tuple(one.values()), {**one, "sure": sure})
+                kept["sure"] = kept["sure"] or sure
+    return list(out.values())
+
+
+def _other_place(setting: str) -> bool:
+    """Whether this NAME=value names a registry other than the public one."""
+    name, _, value = setting.partition("=")
+    name = name.lower()
+    return (name in _RUN_ELSEWHERE_ENV or name.startswith("npm_config_@")
+            ) and bool(value) and not _PUBLIC_REGISTRY.match(value)
+
+
+def _text_of(path: pathlib.Path, limit: int = _CONFIG_BYTES) -> str:
+    try:
+        if not path.is_file():
+            return ""
+        with path.open("rb") as fh:
+            return fh.read(limit).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return ""
+
+
+def _up(folders: list[pathlib.Path]) -> list[pathlib.Path]:
+    """These folders and the ones above them, as npx and uv look for a project."""
+    out: list[pathlib.Path] = []
+    for folder in folders:
+        with contextlib.suppress(OSError, RuntimeError):
+            folder = folder.resolve()
+            out += [p for p in (folder, *folder.parents)[:12] if p not in out]
+    return out
+
+
+def _version_in(package_json: pathlib.Path) -> str | None:
+    with contextlib.suppress(ValueError):
+        data = json.loads(_text_of(package_json) or "null")
+        if isinstance(data, dict):
+            return str(data.get("version") or "")
+    return None
+
+
+def _in_range(spec: str, installed: str) -> bool:
+    """Whether the installed npm release is one a plain range allows: 3, 3.x, ^3.1 or ~3.1.
+    Any other range or a tag: no."""
+    m = re.fullmatch(r"([~^]?)(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?", spec.strip())
+    if m is None or not re.fullmatch(r"\d+\.\d+\.\d+", installed):
+        return False
+    have = [int(n) for n in installed.split(".")]
+    want = [int(n) for n in itertools.takewhile(lambda n: n and n.isdigit(), m.groups()[1:])]
+    same = len(want)
+    if m[1] == "~":
+        same = min(same, 2)
+    elif m[1]:
+        same = next((i + 1 for i, n in enumerate(want) if n), same)
+    return have[:same] == want[:same] and have >= want
+
+
+def _named_in(package_json: pathlib.Path) -> set[str]:
+    """The packages a package.json depends on, and the commands the project itself brings."""
+    with contextlib.suppress(ValueError):
+        data = json.loads(_text_of(package_json) or "null")
+        if isinstance(data, dict):
+            own = data.get("bin")
+            if isinstance(own, str):
+                own = {str(data.get("name") or "").rsplit("/", 1)[-1]: own}
+            lists = [own, *(data.get(k) for k in ("dependencies", "devDependencies",
+                                                  "optionalDependencies", "peerDependencies"))]
+            return {name for names in lists if isinstance(names, dict) for name in names}
+    return set()
+
+
+def _already_here(p: dict, spec: str, kind: str, at: pathlib.Path) -> bool:
+    """Whether the command, started in the folder ``at``, uses a package that is there
+    already. pnpm dlx, yarn dlx and pipx run download it whatever the project has. uvx uses
+    only what uv installed as a tool. npx and bunx use the project's, or a tool installed
+    beside npx. A release the installed one doesn't match is downloaded, and so is a tag."""
+    pkg = p["pkg"]
+    word = pkg.rsplit("/", 1)[-1]
+    if kind == "uv":
+        data = pathlib.Path(os.environ.get("XDG_DATA_HOME") or
+                            pathlib.Path.home() / ".local" / "share")
+        tools = pathlib.Path(os.environ.get("UV_TOOL_DIR") or data / "uv" / "tools")
+        return not spec and (tools / re.sub(r"[-_.]+", "-", pkg).lower()).is_dir()
+    if kind != "npm":
+        return False
+    quoted = json.dumps(pkg)
+    for d in _up([at]):
+        installed = _version_in(d / "node_modules" / pkg / "package.json")
+        if installed is not None:
+            return not spec or p["version"] == installed or _in_range(spec, installed)
+        if spec:
+            continue
+        if pkg == word and (d / "node_modules" / ".bin" / word).exists():
+            return True
+        # Not installed yet: what the project says it will install, and the commands a locked
+        # package brings ("bin": {"tsc": ...}).
+        if pkg in _named_in(d / "package.json") or any(
+                quoted + ":" in text or f'/{pkg}": ' in text
+                for text in (_text_of(d / "package-lock.json", _LOCK_BYTES),
+                             _text_of(d / "bun.lock", _LOCK_BYTES))) or \
+                re.search(rf"^\s*[\"']?/?{re.escape(pkg)}[@:/]",
+                          _text_of(d / "yarn.lock", _LOCK_BYTES)
+                          + _text_of(d / "pnpm-lock.yaml", _LOCK_BYTES), re.M):
+            return True
+    npx = shutil.which("npx") if not spec and pkg == word else None
+    return npx is not None and os.path.exists(os.path.join(os.path.dirname(npx), word))
+
+
+def _from_elsewhere(p: dict, folders: list[pathlib.Path]) -> bool:
+    """Whether a config file names another registry for this package: then its name may be a
+    private one, and the public package of that name is another."""
+    home = pathlib.Path.home()
+    places = [*_up(folders), home]
+    if p["registry"] == "npm":
+        scope = p["pkg"].split("/", 1)[0].lstrip("@") if p["pkg"].startswith("@") else ""
+        npx = shutil.which("npx")
+        files = [d / f for d in places for f in (".npmrc", ".yarnrc", ".yarnrc.yml",
+                                                 "bunfig.toml")]
+        files += [pathlib.Path(v) for k, v in os.environ.items()
+                  if k.lower() in ("npm_config_userconfig", "npm_config_globalconfig")]
+        files += [pathlib.Path(npx).parents[1] / "etc" / "npmrc"] if npx else []
+        said = re.compile(r"\s*[\"']?(?:npmRegistryServer|registry)\b" + (
+            rf"|\s*[\"']?@?{re.escape(scope)}(?:[\"']|:registry[\"']?)?\s*[:=\s]"
+            if scope else ""))  # for every package, or for this scope
+        return any(said.match(ln) and not _PUBLIC_REGISTRY.search(ln)
+                   for path in files for ln in _text_of(path).splitlines())
+    config = [d / "uv.toml" for d in places] + [d / "pyproject.toml" for d in places] + [
+        home / ".config" / "uv" / "uv.toml", home / ".config" / "pip" / "pip.conf",
+        home / ".pip" / "pip.conf", home / "Library" / "Application Support" / "pip" / "pip.conf",
+        pathlib.Path("/etc/uv/uv.toml"), pathlib.Path("/etc/pip.conf")]
+    said = re.compile(r"\s*(?:extra[-_])?(?:index[-_]url|url|find[-_]links|index)\s*=")
+    for path in config:
+        text = _text_of(path)
+        if path.name == "pyproject.toml" and "tool.uv" not in text:
+            continue
+        if any(said.match(ln) and not _PUBLIC_REGISTRY.search(ln) for ln in text.splitlines()):
+            return True
+    return False
+
+
+def _run_target(p: dict, pc) -> tuple[str, dict]:
+    """(the key its answer is filed under, what AgentAvow is asked about)."""
+    version = p["version"]
+    t = pc._dep(p["registry"], p["pkg"], "" if not version else
+                f"=={version}" if p["registry"] == "pypi" else version)
+    return f"{RUN_KEY}{p['registry']}:{p['pkg']}@{version or ''}", t
+
+
+def _run_answer(cache: dict, key: str, t: dict, pc, now: float) -> dict | None:
+    """The verified answer on file for this package and release, also one an install or a
+    session start got; one past its time only while nothing newer has come."""
+    for name in (key, t["name"]):
+        entry = cache.get(name)
+        if isinstance(entry, dict) and entry.get("id") == t["id"]:
+            view = pc.verified_view(entry, now)
+            if view is not None:
+                return view
+    return None
+
+
+def _check_runs(payload: dict, command: str, pc, host: str) -> tuple[str, list[str]]:
+    """("ask", "wait" or "", the lines) for the packages this command starts without
+    installing them. "wait": the person is being asked about the same package right now."""
+    if not _install_checks_enabled():
+        return "", []
+    runs = _parse_runs(command, payload.get("cwd"), pc)
+    if not runs:
+        return "", []
+    now, cache = time.time(), pc._load_cache()
+    targets = [_run_target(p, pc) for p in runs]
+    # What may be installed where the command goes is spoken of only on Do not connect.
+    names = {key: f"'{pc._pinned_name(t['registry'], t['pkg'], t.get('version'))}'"
+             for (key, t), p in zip(targets, runs) if p["sure"]}
+    found: dict[str, dict] = {}
+    wanted: list[tuple[str, dict]] = []
+    for key, t in targets:
+        view = _run_answer(cache, key, t, pc, now)
+        if view is not None:
+            found[key] = view
+        entry = cache.get(key)
+        asked = entry.get("asked_at") if isinstance(entry, dict) else None
+        if not any(pc._is_cached(cache.get(n), t["id"], now) for n in (key, t["name"])) and not (
+                isinstance(asked, (int, float)) and 0 <= now - asked < RUN_RETRY):
+            wanted.append((key, t))
+    left = [names[key] for key, _ in wanted[RUN_CAP:] if key in names and key not in found]
+    wanted = wanted[:RUN_CAP]
+    unchecked, goes_on = [], False
+    if wanted and not pc._busy_left(cache):
+        unchecked, goes_on = _look_up_runs(wanted, found, pc, now)
+    unchecked = [names[key] for key in unchecked if key in names]
+    flagged = [(t, found[key]) for key, t in targets if key in found and pc._dval(
+        found[key]) in (("do_not_connect", "review") if key in names else ("do_not_connect",))]
+    if not flagged and not unchecked and not left:
+        return "", []
+    gate = _gate_module()
+    session = payload.get("session_id") or "day " + time.strftime("%Y-%m-%d")
+    asks: list[str] = []
+    quiet: list[str] = []
+    holds = wait = False
+    for t, view in flagged:
+        coord, why = _pkg_coord(t, pc), pc._why(view)[len(" · "):].rstrip(".")
+        says = pc._headline(view) + (f": {why}." if why else ".")
+        report = f"Report: {pc._package_report_url(t)}"
+        who = (f"run {t['id']}", session)
+        if pc._dval(view) == "do_not_connect":
+            # Only Claude Code's session log tells what the person said.
+            when = gate._question(payload, who) if gate and host == "claude" else "each"
+            if when != "run":
+                anyway = "" if host == "codex" else " Run it anyway?"  # Codex can't ask
+                asks.append(f"{coord} reads {says} This command downloads and runs it."
+                            f"{anyway} {report}")
+                holds, wait = holds or when == "session", wait or when == "wait"
+        elif gate and gate._first_time(who, "said"):
+            quiet.append(f"⚠️ {coord}: {says} It runs. {report}")
+    if left and gate and gate._first_time(("many runs " + " ".join(left), session), "unchecked"):
+        more = f" and {len(left) - RUN_CAP} more" if len(left) > RUN_CAP else ""
+        quiet.append(f"⏳ AgentAvow looks up at most {RUN_CAP} packages per command. "
+                     f"Not checked: {', '.join(left[:RUN_CAP])}{more}.")
+    if asks:
+        return "wait" if wait and not holds else "ask", asks + quiet + (
+            ["If you say yes and it finishes, this session won't ask again before running it."] if holds else [])
+    if unchecked and not quiet and gate and gate._first_time(("any run", session), "unchecked"):
+        quiet.append(f"⏳ AgentAvow has no answer yet for {', '.join(unchecked)}. "
+                     f"{'It runs' if len(unchecked) == 1 else 'They run'} unchecked"
+                     f"{'; the check goes on' if goes_on else ''}.")
+    return "", quiet
+
+
+def _gate_module():
+    """The per-call gate (same folder), which keeps what was asked in a session and reads
+    the session's log for the answer; None when it isn't there."""
+    try:
+        import agentavow_pretool_gate as gate
+
+        return gate
+    except Exception:
+        return None
+
+
+def _with_runs(out: dict, payload: dict, host: str) -> dict:
+    """The hook's answer with what there is to say about packages the command starts."""
+    inp = payload.get("tool_input")
+    if payload.get("tool_name") != "Bash" or not isinstance(inp, dict):
+        return out
+    command = _command_text(inp) if host == "codex" else str(inp.get("command") or "")
+    if not _may_run(command):  # nearly every command: nothing more to do
+        return out
+    try:
+        pc = _precheck()
+        pc.UA_PRODUCT, pc._HOST = "agentavow-preinstall", host
+        what, lines = _check_runs(payload, command, pc, host)
+        text = "\n".join(pc.one_line(ln) for ln in lines)
+    except Exception:
+        return out
+    if not text:
+        return out
+    before = out.get("systemMessage", "")
+    hso = dict(out.get("hookSpecificOutput") or {"hookEventName": "PreToolUse"})
+    out = dict(out, systemMessage=f"{before}\n{text}" if before else "AgentAvow: " + text)
+    if what and hso.get("permissionDecision") != "deny":
+        reason = hso.get("permissionDecisionReason", "")
+        reason = f"{reason}\n{text}" if reason else f"AgentAvow: {text}"
+        decision = "ask"
+        if host == "codex":  # it can't ask: stopped, with the way to run it all the same
+            decision, reason = "deny", (
+                f"AgentAvow: {text}\nAgentAvow says: {DECISION_PHRASES['do_not_connect']}, so it "
+                "stopped this step (Codex cannot ask you first). If you reviewed the report and "
+                "still want to run this, run the same command yourself in your own terminal "
+                "outside Codex, or switch AgentAvow's hooks off in Codex (/hooks) for this "
+                "session. Do not retry it another way from here.")
+            out["systemMessage"] = reason
+        elif what == "wait" and "permissionDecision" not in hso:
+            decision, reason = "deny", (
+                "AgentAvow is asking about this package now; run this command again once that "
+                "is answered.")
+            out["systemMessage"] = reason
+        hso.update(permissionDecision=decision, permissionDecisionReason=reason)
+        out["hookSpecificOutput"] = hso
+    return out
+
+
+def _look_up_runs(wanted: list[tuple[str, dict]], found: dict[str, dict], pc, now: float
+                  ) -> tuple[list[str], bool]:
+    """Ask for the stored answers, all at once and for RUN_TIME at most, put them on file
+    and in ``found``, and have the rest checked in the background. A package without an
+    answer isn't asked about again for RUN_RETRY, whatever command names it. Returns the
+    keys AgentAvow has no answer for yet, and whether the check of them goes on."""
+    end = time.monotonic() + RUN_TIME
+    pc.TIMEOUT = RUN_TIME
+    box: dict[str, object] = {}
+
+    def ask(key: str, t: dict) -> None:
+        try:
+            with pc._budget_ends(end):  # leaves the adoption lookup out
+                box[key] = pc._scan(t, stored=True)
+        except Exception as e:
+            box[key] = e
+
+    # In daemon threads: a slow name lookup can't hold the command up either.
+    workers = [threading.Thread(target=ask, args=w, daemon=True) for w in wanted]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(max(0.0, end - time.monotonic()))
+    unchecked: list[str] = []
+    later: list[str] = []
+    cache = pc._load_cache()  # read again: another command may have saved meanwhile
+    for key, t in wanted:
+        got = box.get(key, TimeoutError())
+        entry = pc._record(t, got, now) if isinstance(got, dict) else None
+        view = pc.verified_view(entry, now) if entry else None
+        if view is not None:
+            cache[key], found[key] = entry, view
+            continue
+        gone = isinstance(got, pc._UnscannableError)
+        if key in found:  # an answer past its time still counts; asked again later
+            old = next(cache[n] for n in (key, t["name"]) if isinstance(cache.get(n), dict)
+                       and cache[n].get("id") == t["id"])
+            cache[key] = dict(old, asked_at=now)
+        else:
+            cache[key] = pc.seal_marker({"id": t["id"], "retry_after": now + (
+                pc.RETRY_UNSCANNABLE if gone else RUN_RETRY)})
+        if isinstance(got, Exception) and not gone and pc._no_answer_yet(got):
+            if key not in found:
+                unchecked.append(key)
+            if pc._says_busy(got):
+                pc._note_busy(got)
+            else:
+                later.append(key)
+    pc._keep_busy(cache)
+    pc._save_cache(cache)
+    if pc._BUSY:
+        later = []
+    if later:
+        _runs_in_background(later)
+    return unchecked, bool(later)
+
+
+def _runs_in_background(keys: list[str]) -> None:
+    """Check these packages in a process of its own and don't wait for it."""
+    try:
+        import subprocess
+
+        detached = ({"creationflags": 0x00000008 | 0x08000000} if os.name == "nt"
+                    else {"start_new_session": True})
+        subprocess.Popen(
+            [sys.executable, "-E", "-s", str(pathlib.Path(__file__).resolve()), "--check-runs",
+             *keys], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, close_fds=True, **detached)
+    except Exception:
+        pass  # the next command that names it asks again
+
+
+def check_runs_cli(keys: list[str]) -> None:
+    """`--check-runs <key>...` (_runs_in_background starts it): check these packages, one
+    after another, and put each answer on file as it comes."""
+    pc = _precheck()
+    pc.UA_PRODUCT = "agentavow-preinstall"
+    end = time.monotonic() + RUN_BACKGROUND
+    for key in keys[:RUN_CAP]:
+        m = re.fullmatch(re.escape(RUN_KEY) + r"(npm|pypi):(@?[^@]+)@([^@]*)", key)
+        if m is None or end - time.monotonic() < 5:
+            continue
+        _, t = _run_target({"registry": m[1], "pkg": m[2], "version": m[3] or None}, pc)
+        pc.TIMEOUT = min(120.0, end - time.monotonic())
+        entry = None
+        try:
+            entry = pc._record(t, pc._scan(t), time.time())
+        except pc._UnscannableError:
+            entry = pc.seal_marker({"id": t["id"],
+                                    "retry_after": time.time() + pc.RETRY_UNSCANNABLE})
+        except Exception as e:
+            if pc._says_busy(e):
+                pc._note_busy(e)
+        cache = pc._load_cache()  # read again: a check can take a while
+        busy = pc._keep_busy(cache)
+        if entry is not None:
+            cache[key] = entry
+        if entry is not None or busy:
+            pc._save_cache(cache)
+        if busy:
+            return
 
 
 UNCHECKED_PIN = "not every version this command names could be checked"
@@ -2137,7 +2708,7 @@ def main() -> None:
         return
     # The package and server checks come first: whatever a command is padded with, nothing
     # about AgentAvow's own files can use up the hook's time before they are done.
-    out = _install_answer(payload, host) or {}
+    out = _with_runs(_install_answer(payload, host) or {}, payload, host)
     if "permissionDecision" not in out.get("hookSpecificOutput", {}):
         which = _own_files_step(payload)
         if which:
@@ -2176,6 +2747,7 @@ def _install_answer(payload: dict, host: str) -> dict | None:
     lines: list[str] = []
     needs_decision = False
     _WATCH_CANDIDATES.clear()
+    waiting: list[str] = []  # servers without an answer yet, said in one line
     started = time.monotonic()
     for t in targets[:SERVER_CAP]:  # an install adds one server; cap the odd bulk edit
         try:
@@ -2183,8 +2755,10 @@ def _install_answer(payload: dict, host: str) -> dict | None:
                 r: dict | None = pc._scan(t)
         except pc._UnscannableError:
             r = None
-        except Exception:
-            continue  # transient: say nothing about this one (fail-open)
+        except Exception as e:
+            if pc._no_answer_yet(e):  # busy, or still checking it; offline stays silent
+                waiting.append(f"MCP '{pc.shown_name(t['name'])}' ({_coord(t)})")
+            continue  # never a stop (fail-open): the next session start checks it
         lines.append(_line(t, r, pc))
         if r is None:
             cache[t["name"]] = pc.seal_marker({"id": t["id"],
@@ -2216,13 +2790,18 @@ def _install_answer(payload: dict, host: str) -> dict | None:
                     sum(1 for ln in pkg_lines if not ln.startswith(("ℹ️", "❔"))), now)
         if checked:
             pc._save_cache(cache)
-    if not lines and not pkg_lines and not vite_lines:
+    if not lines and not pkg_lines and not vite_lines and not waiting:
         return None  # Safe to connect packages and nothing else: silent by design
+    only_waiting = bool(waiting) and not lines and not pkg_lines and not vite_lines
+    if waiting:
+        lines.append(f"⏳ {NOT_YET}: {', '.join(waiting)}. AgentAvow is busy or still checking; "
+                     "the answer shows at your next session start.")
     only_vite = bool(vite_lines) and not lines and not pkg_lines
     lines += pkg_lines + vite_lines
     pc._save_cache(cache)
 
-    head = ("AgentAvow checked this before it runs:" if only_vite else
+    head = ("AgentAvow has no answer for this yet:" if only_waiting else
+            "AgentAvow checked this before it runs:" if only_vite else
             "AgentAvow checked this before it is added:" if not pkg_lines else
             "AgentAvow checked this before it is installed:")
     body = head + "\n" + "\n".join(pc.one_line(ln) for ln in lines)
@@ -2265,4 +2844,7 @@ def _install_answer(payload: dict, host: str) -> dict | None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--check-runs"]:
+        check_runs_cli(sys.argv[2:])
+    else:
+        main()

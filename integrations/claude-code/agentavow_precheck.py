@@ -100,7 +100,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.93"
+__version__ = "0.1.94"
 
 
 def _account_home() -> pathlib.Path | None:
@@ -246,8 +246,8 @@ class _QueuedError(Exception):
 # recorded as checked, so the next session start asks again and reports the real answer.
 # It is retried at most PENDING_MAX_TRIES times or for PENDING_MAX_AGE, then reported
 # once as "not checked: check timed out" and left alone like an unscannable server. Only
-# requests that were made and had no answer count, not a 429 and not a start that never
-# got to the server.
+# requests that were made and had no answer count, not a 429 or a 503 (AgentAvow has too
+# much to do, or is still at it) and not a start that never got to the server.
 PENDING_MAX_TRIES = 5
 PENDING_MAX_AGE = 24 * 3600
 TIMED_OUT = "check timed out"
@@ -4631,7 +4631,7 @@ def _stored_fallback(t: dict, e: BaseException, started: float) -> dict | None:
 
 
 def _pending(cache: dict, t: dict, entry: object, now: float, asked: bool,
-             lines: list[str], busy: bool = False) -> str:
+             lines: list[str], busy: bool = False, counts: bool = True) -> str:
     """Record and report a server that has no answer yet. A server already checked for
     this id keeps its answer (a routine re-check that ran out of time says nothing): "".
     Otherwise the cache holds {"id", "pending_since", "tries"} (never read as an answer,
@@ -4641,7 +4641,8 @@ def _pending(cache: dict, t: dict, entry: object, now: float, asked: bool,
     RETRY_UNSCANNABLE, like an unscannable server: "timed_out".
     ``asked``: it had its turn this start. A server that had none, or was answered 429
     (``busy``, which is said in one sentence for all of them instead), wasn't tried, and
-    the age starts over with its next try ("held")."""
+    the age starts over with its next try ("held"). Nor was one answered 503 (``counts``
+    False): it goes to the back of the line, and is said as still being checked."""
     last = {"asked_at": now} if asked else {}
     if isinstance(entry, dict) and entry.get("id") == t["id"] and "approved_at" in entry:
         if asked:
@@ -4659,7 +4660,7 @@ def _pending(cache: dict, t: dict, entry: object, now: float, asked: bool,
         since, tries = now, 0
     if not since <= now + MARKER_SKEW:  # dated in the future (or NaN): start over
         since, tries = now, 0
-    tried = asked and not busy
+    tried = asked and counts and not busy
     if not tried or not tries or prior.get("held"):
         since = now
     tries += 1 if tried else 0
@@ -4802,7 +4803,8 @@ def _main() -> None:
                 answer = _stored_fallback(t, e, started) if slow else None
                 if answer is None:
                     if slow:
-                        state = _pending(cache, t, entry, now, asked=True, lines=lines)
+                        state = _pending(cache, t, entry, now, asked=True, lines=lines,
+                                         counts=getattr(e, "code", None) != 503)
                         pending += state == "pending"
                         timed_out += state == "timed_out"
                     elif not (isinstance(entry, dict) and entry.get("id") == t["id"]

@@ -154,7 +154,7 @@ import unicodedata
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.93"
+__version__ = "0.1.94"
 
 
 def _account_home() -> pathlib.Path | None:
