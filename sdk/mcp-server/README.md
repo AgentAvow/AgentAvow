@@ -12,6 +12,8 @@ uvx agentavow-trust
 package, or anything else you pasted), change that login or key.** Those versions could send the
 whole URL to AgentAvow and repeat it in their output. 0.7.1 doesn't.
 
+Try it in the browser and see its tools on [Glama](https://glama.ai/mcp/servers/AgentAvow/agentavow-trust-mcp).
+
 ## Install
 
 ```bash
