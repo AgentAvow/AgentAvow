@@ -100,7 +100,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.94"
+__version__ = "0.1.95"
 
 
 def _account_home() -> pathlib.Path | None:
@@ -238,7 +238,12 @@ class _UnscannableError(Exception):
 
 
 class _QueuedError(Exception):
-    """No stored answer yet; the API queued a scan (HTTP 202). Ask again next session."""
+    """No stored answer yet; the API queued a scan (HTTP 202). Ask again next session.
+    ``none_before``: the API said that no earlier answer of its own was Do not connect."""
+
+    def __init__(self, message: str = "", none_before: bool = False) -> None:
+        super().__init__(message)
+        self.none_before = none_before
 
 
 # A server whose scan has not answered within this session start's time budget (a slow
@@ -3421,8 +3426,9 @@ def _fetch(path: str, params: dict) -> dict:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 (https only)
             data = json.load(resp)
             if resp.status == 202 or (isinstance(data, dict) and data.get("status") == "queued"):
-                raise _QueuedError(str((data.get("detail") if isinstance(data, dict) else "")
-                                       or "queued"))
+                said = data if isinstance(data, dict) else {}
+                raise _QueuedError(str(said.get("detail") or "queued"),
+                                   none_before=said.get("earlier_decision", "") is None)
             said = data.get("decision") if isinstance(data, dict) else None
             if isinstance(said, str) and said and (
                     said not in DECISION_PHRASES

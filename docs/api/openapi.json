@@ -3555,6 +3555,30 @@
         "title": "ClaimDecisionRequest",
         "type": "object"
       },
+      "ClaimFoundRequest": {
+        "properties": {
+          "repos": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Repos",
+            "type": "array"
+          },
+          "state": {
+            "maxLength": 128,
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "repos"
+        ],
+        "title": "ClaimFoundRequest",
+        "type": "object"
+      },
       "ClaimItem": {
         "properties": {
           "agent_id": {
@@ -7917,6 +7941,17 @@
         "title": "FeedResponse",
         "type": "object"
       },
+      "FindRequest": {
+        "properties": {
+          "other_account": {
+            "default": false,
+            "title": "Other Account",
+            "type": "boolean"
+          }
+        },
+        "title": "FindRequest",
+        "type": "object"
+      },
       "FindingsSummary": {
         "properties": {
           "categories": {
@@ -8123,6 +8158,20 @@
           "email"
         ],
         "title": "ForgotPasswordRequest",
+        "type": "object"
+      },
+      "FoundRequest": {
+        "properties": {
+          "state": {
+            "maxLength": 128,
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "FoundRequest",
         "type": "object"
       },
       "FrameworkDistributionEntry": {
@@ -23932,6 +23981,80 @@
         ]
       }
     },
+    "/api/v1/account/claims/github-claim": {
+      "post": {
+        "description": "Claim the picked repos of that list. Each is proven by GitHub's own answer; a number\nthat isn't on the list is refused, and then nothing is claimed.",
+        "operationId": "claim_github_found_api_v1_account_claims_github_claim_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimFoundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Claim Github Found",
+        "tags": [
+          "account"
+        ]
+      }
+    },
     "/api/v1/account/claims/github-confirm": {
       "post": {
         "description": "What GitHub answered, once, for the person who asked. A yes marks the claim\nverified. ``outcome`` names the case and ``detail`` says it with the next step.",
@@ -24001,6 +24124,161 @@
           }
         ],
         "summary": "Read Github Confirm",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/claims/github-find": {
+      "post": {
+        "description": "GitHub's address where the person lets us see which public repos they run.",
+        "operationId": "start_github_find_api_v1_account_claims_github_find_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/FindRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Github Find",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/claims/github-found": {
+      "post": {
+        "description": "The public repos GitHub says you run: the ones AgentAvow already checks first, each\nwith its answer, and whether you have claimed it.",
+        "operationId": "read_github_found_api_v1_account_claims_github_found_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FoundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Github Found",
         "tags": [
           "account"
         ]
@@ -41989,7 +42267,7 @@
     },
     "/api/v1/auth/github/callback": {
       "get": {
-        "description": "Handle GitHub OAuth2 callback — login/register, account linking OR a claim.\n\nRouting: if state starts with \"login:\", it's a login flow; with \"claim-\", someone\nconfirming they administer a repo (claim_github_confirm), which signs nobody in.\nOtherwise it's an account-linking flow (from linked_accounts_router).\nGitHub sends ``error`` in place of ``code`` when the person stops there.",
+        "description": "Handle GitHub OAuth2 callback — login/register, account linking OR a claim.\n\nRouting: if state starts with \"login:\", it's a login flow; with \"claim-\", someone\nconfirming they administer a repo (claim_github_confirm), and with \"find-\", someone\nlooking for their repos (claim_github_find). Those two sign nobody in.\nOtherwise it's an account-linking flow (from linked_accounts_router).\nGitHub sends ``error`` in place of ``code`` when the person stops there.",
         "operationId": "github_callback_api_v1_auth_github_callback_get",
         "parameters": [
           {

@@ -103,7 +103,8 @@ that server and:
   definition: say yes and that tool runs until its definition changes again. Changed
   skills are asked about in the same way. Say no and nothing runs without another yes.
 - **asks** before a tool on a server the session-start hook checks when no verified
-  answer is on file for it (see below): it is treated as not yet checked. Since 0.1.90,
+  answer is on file for it, unless that is only because AgentAvow is busy (next point): it
+  is treated as not yet checked. Since 0.1.90,
   in Claude Code, one yes holds for the rest of the session: once the session's log shows
   that a call you were asked about has run, that server's later calls run, with one quiet
   note. Calls Claude makes at the same moment are one question: the others are stopped
@@ -126,6 +127,22 @@ that server and:
   that server at that exact address. AgentAvow keeps only a fingerprint of the address. A
   no is never kept as a yes, a changed address asks again, and a "Do not connect" for that
   address always wins.
+- **runs, with one quiet line per session,** a tool on a server with no answer when
+  AgentAvow itself is the reason: it failed, it was connected to in good time and then
+  didn't answer within the two seconds, or it is still checking and has no earlier "Do not
+  connect" for that server. The line says the server isn't checked yet, or was last checked
+  over 30 days ago. The check goes on in the background, and once "Do not connect" is in,
+  calls are stopped. Since 0.1.95, in every app the plugin runs in: in Codex the call runs
+  instead of being stopped. It still asks
+  (in Codex, stops) when something on this machine speaks against the server: an answer
+  that doesn't verify, a "Do not connect" of any age for anything on that server's host or
+  for another release of that package, a changed definition or address, or an answers file
+  or record of refusals that is missing. It also asks without a session ID, when you were
+  already asked about that server this session, and when AgentAvow can't check it or can't
+  say what it answered before (so for a package pinned to one release, while that is still
+  being checked). And it asks when AgentAvow says there were too many requests, or
+  can't be reached in good time: then the cause may be on this side. For the same reason a
+  slow answer through a proxy asks, and so does every missing answer while `SSL_CERT_FILE` or `SSL_CERT_DIR` is set.
 - **allows** everything else: a server AgentAvow could not check at this session start
   (the service was unreachable or still scanning, or the server could not be read; a
   one-line note says so), a stdio server (there is no served definition to re-fetch, so only its
@@ -302,7 +319,7 @@ start a new session or run `/reload-plugins`. Restart open sessions after updati
 [Claude Code's docs](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
 
 Since 0.1.64, an install that is behind says so once a day at session start, for
-example: "AgentAvow 0.1.45 is out of date (latest 0.1.94). Run claude plugin update
+example: "AgentAvow 0.1.45 is out of date (latest 0.1.95). Run claude plugin update
 agentavow-trust@agentavow in a terminal, or turn on auto-update in /plugin →
 Marketplaces → agentavow." It learns the latest version from the answer to the
 once-a-day active request (see below), so `AGENTAVOW_ANON_ID=off` turns it off too.
@@ -433,7 +450,7 @@ observation (tools called, network, file writes, credentials) as its own section
 ## What the hook reads and what leaves your machine
 
 What leaves your machine: the server URL or package name being checked. The
-session-start and install checks also send a random install ID (made on this machine,
+session-start and install checks also include a random install ID (made on this machine,
 not tied to you, your account or your files) with their requests to AgentAvow, plus one
 daily ping with the plugin version and app type (desktop, CLI, SDK or cloud) and nothing
 about your tools or code. It is used only to count active installs and how often checks
@@ -502,14 +519,14 @@ install-time hook sends the same header on its requests; the gate never sends it
 **Once a day** (the first session start of each UTC day, even when there is nothing new
 to check) the session-start hook sends one more small request, a POST to
 `https://agentavow.com/api/v1/public/plugin/active` with the same install ID header and
-a body of `{"version": "0.1.94", "app": "desktop"}`: the plugin version and the app
+a body of `{"version": "0.1.95", "app": "desktop"}`: the plugin version and the app
 type, one of `desktop`, `cli`, `sdk`, `cloud` or `other`, read from Claude Code's
 `CLAUDE_CODE_ENTRYPOINT`. No tool, server, path or repo name goes in it. It lets
 AgentAvow count the machines the plugin protects, including the many days the hook
 answers from its cache and sends nothing else. The day it was sent is kept in the
 hook's cache file so it never goes twice in a day; it waits at most 2 seconds, runs
 beside the check, prints nothing, and a failure is simply skipped. `AGENTAVOW_ANON_ID=off`
-turns it off too. Its answer is the same for everyone, `{"latest": "0.1.94"}`: the newest
+turns it off too. Its answer is the same for everyone, `{"latest": "0.1.95"}`: the newest
 plugin version, kept in the cache file so the hook can say when your copy is behind.
 
 **It does not send:**
@@ -590,7 +607,7 @@ or your machine. Scan results for public tools are public.
 ## Privacy and support
 
 - Privacy policy: https://agentavow.com/legal/privacy
-- Install ID: the session-start and install checks send a random install ID (made on
+- Install ID: the session-start and install checks include a random install ID (made on
   your machine, not tied to you), plus one daily ping with the plugin version and app
   type. It is used only to count active installs and how often checks fail per install;
   the per-call gate never sends it. Off with `AGENTAVOW_ANON_ID=off` (details in "What

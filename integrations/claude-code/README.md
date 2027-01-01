@@ -99,7 +99,10 @@ background, and to see whether a server's skills changed.
   attestation. It also asks when no verified answer is on file for a server the pre-check
   covers, or the answer is older than 30 days; the server is checked in the background
   meanwhile. In Claude Code, one yes holds for that server until the session ends; in Grok
-  Build and Gemini CLI each call asks.
+  Build and Gemini CLI each call asks. When there is no answer only because AgentAvow
+  itself failed, was slow or is still checking, and nothing speaks against the server, the
+  call runs with one quiet line per session instead (since 0.1.95; the plugin README lists
+  the exceptions).
 - **Allow**, silently, in every other case: a server the pre-check could not check at
   this session start (a one-line note; an old or out-of-shape placeholder, one
   without a valid local MAC, or one beside a missing or edited `gate-denied.json` asks

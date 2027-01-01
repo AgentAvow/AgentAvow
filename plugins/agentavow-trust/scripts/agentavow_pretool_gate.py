@@ -42,6 +42,14 @@ server in ~/.cache/agentavow/scanned.json and decides:
             session for a server (again only after a "no"), while the answer is
             fetched in the background; later calls run with one quiet note. Codex,
             which can't ask, stops each call until the answer is there.
+  • allow — the same server while AgentAvow itself is the reason there is no answer
+            (it failed, had a fair time to answer once connected, or is still checking
+            and has no earlier Do not connect): one quiet note per session, in every
+            app, and the check goes on in the background (since 0.1.95). Only when
+            nothing here speaks against the server (_never_refused, _only_old), the
+            person wasn't asked about it this session, and there is a session ID. When
+            AgentAvow can't be reached, or says there were too many requests, the cause may
+            be on this machine, and the gate asks.
   • deny  — a server AgentAvow denied on a verified answer (in this session or an
             earlier one, kept in gate-denied.json beside the answers) whose answer was
             since replaced by an unsigned placeholder or removed: the earlier verified
@@ -154,7 +162,7 @@ import unicodedata
 import urllib.parse
 import urllib.request
 
-__version__ = "0.1.94"
+__version__ = "0.1.95"
 
 
 def _account_home() -> pathlib.Path | None:
@@ -1182,10 +1190,12 @@ _UNREAD: list = []  # the answers file is there but could not be read just now
 
 
 _LOADED: list[str] = []  # the answers file as _load_cache read it ("{}": nothing usable)
+_WHOLE: list = []  # the answers file was there and could be read
 
 
 def _load_cache() -> dict:
     _UNREAD.clear()
+    _WHOLE.clear()
     _LOADED[:] = ["{}"]
     try:
         text = CACHE.read_text()
@@ -1193,6 +1203,7 @@ def _load_cache() -> dict:
         if not isinstance(data, dict):
             return {}
         _LOADED[:] = [text]
+        _WHOLE.append(True)
         return data
     except FileNotFoundError:
         return {}
@@ -2653,6 +2664,8 @@ def _question(payload: dict, who: tuple, no_is_final: bool = False) -> str:
 
 
 ASK_LOOKUP = 2.0  # seconds a question waits for AgentAvow's stored answer
+BUSY = "busy"  # no answer, and that is AgentAvow's own doing (_our_side)
+BUSY_HOLDS = 60  # seconds before a call looks again, beside the background check
 RETRY_BUSY = 65  # seconds before the background check asks a busy AgentAvow once more
 BACKGROUND_MAX = 600  # seconds one background check may take
 BACKGROUND_LOCK = "background.lock"
@@ -2704,22 +2717,95 @@ def _usable(entry: object) -> dict | None:
     return view if recent else None
 
 
-def _look_up(server: str) -> dict | None:
+BUSY_CODES = (500, 502, 503, 504)
+LIMITED = "limited"  # no answer: AgentAvow had too many requests from this address (429)
+WHY_LIMITED = " (AgentAvow turned the request down because there were too many)"
+ASK_FAIR = 1.2  # seconds AgentAvow must have had, once connected, before it counts as slow
+
+
+@contextlib.contextmanager
+def _connections():
+    """A list that gets the time when a connection to AgentAvow itself is made, its
+    certificate checked. One through a proxy is left out: a proxy that lets the connection
+    through and then goes quiet looks just like a slow AgentAvow."""
+    import http.client
+
+    made: list = []
+    real = http.client.HTTPSConnection.connect
+
+    def connect(self) -> None:
+        real(self)
+        if self.host == urllib.parse.urlsplit(API).hostname and not self._tunnel_host:
+            made.append(time.monotonic())
+
+    http.client.HTTPSConnection.connect = connect
+    try:
+        yield made
+    finally:
+        http.client.HTTPSConnection.connect = real
+
+
+def _our_side(pc, e: BaseException | None, waited: bool) -> bool:
+    """Whether a look-up without an answer is surely AgentAvow's own doing: it failed (a
+    5xx) and didn't add that its last answer was Do not connect or isn't known, had a fair
+    time to answer once connected (``waited``, ASK_FAIR; ``e`` None: still waiting),
+    or is still checking and says that no earlier answer of its own was Do not connect. Not
+    when it never got there (offline, a slow name lookup or connection), when AgentAvow
+    refused (a 4xx; a 429 is about who asks, and another program here can cause it), when it
+    doesn't say what it answered before, nor while the environment names other certificates
+    to trust: then it need not be AgentAvow that answered. Reads the answer's body: call it
+    where waiting is limited."""
+    import socket
+    import urllib.error
+
+    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return False
+    if isinstance(e, pc._QueuedError):
+        return e.none_before
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code not in BUSY_CODES:
+            return False
+        try:
+            body = e.read()
+            if body.lstrip().startswith(b"<"):  # the page of the web server in front of it
+                return True
+            return json.loads(body).get("earlier_decision") is None
+        except Exception:  # cut off, or nothing AgentAvow sends
+            return False
+    return waited and (e is None or isinstance(e, (TimeoutError, socket.timeout)))
+
+
+def _look_up(server: str) -> dict | str | None:
     """AgentAvow's stored answer for this server, to put on file, waited for up to
-    ASK_LOOKUP. A package's adoption score comes with it when there is time left."""
-    target, end = _target(server), time.monotonic() + _left(ASK_LOOKUP)
+    ASK_LOOKUP; BUSY when it is surely AgentAvow that has none just now, LIMITED when it
+    turned the request down for being one too many. A package's adoption score comes with it
+    when there is time left."""
+    target, wait = _target(server), _left(ASK_LOOKUP)
+    end = time.monotonic() + wait
     if target is None:
         return None
+    full = wait > ASK_LOOKUP - 0.05  # with less, a slow answer isn't AgentAvow's fault
     try:
         pc = _asking(ASK_LOOKUP)
 
-        def scan() -> dict:
-            with pc._budget_ends(end):  # leaves the adoption score out
-                return pc._scan(target, stored=True)
+        def waited() -> bool:
+            return full and bool(made) and time.monotonic() - made[-1] >= ASK_FAIR
 
-        result = _in_time(scan, _left(ASK_LOOKUP))
+        def scan() -> dict | str:
+            try:
+                with pc._budget_ends(end):  # leaves the adoption score out
+                    return pc._scan(target, stored=True)
+            except Exception as e:
+                if getattr(e, "code", None) == 429:
+                    return LIMITED
+                return BUSY if _our_side(pc, e, waited()) else ""
+
+        with _connections() as made:
+            result = _in_time(scan, wait)
+        if result is None:  # still waiting
+            return BUSY if _our_side(pc, None, waited()) else None
         if not isinstance(result, dict):
-            return None
+            return result or None
         adoption = _in_time(lambda: pc._adoption(target), max(0.0, end - time.monotonic())) \
             if target["kind"] == "package" else None
         entry = pc._record(target, {**result, **({"adoption": adoption} if adoption else {})},
@@ -2729,12 +2815,20 @@ def _look_up(server: str) -> dict | None:
         return None
 
 
-def _answer_now(server: str, who: tuple, look: bool) -> dict | None:
+def _was_busy(who: tuple) -> bool:
+    """Whether AgentAvow was busy for this server when this session looked, less than
+    BUSY_HOLDS ago. The mark carries a MAC: one written by hand is none."""
+    at = (_kept(who, BUSY) or {}).get("at")
+    return isinstance(at, (int, float)) and 0 <= time.time() - at < BUSY_HOLDS
+
+
+def _answer_now(server: str, who: tuple, look: bool) -> dict | str | None:
     """The answers with one for this server among them, when there is one after all: on
     file for the same address under another name, or (``look``) stored at AgentAvow. A
-    session that got no answer doesn't look again; the background check goes on."""
+    session that got no answer doesn't look again; the background check goes on. BUSY
+    when AgentAvow is (_our_side): looked up again after BUSY_HOLDS."""
     if (server, who) in _LOOKED:
-        return None
+        return BUSY if _was_busy(who) else None
     _LOOKED.add((server, who))
     if not _CALL_CACHE:
         _CALL_CACHE.append(_load_cache())
@@ -2745,10 +2839,18 @@ def _answer_now(server: str, who: tuple, look: bool) -> dict | None:
     if same:
         cache[server] = cache[max(same)[1]]
         return cache
-    if not look or _left(1) < 0.3 or _asked_file(who, "no answer").exists():
+    if not look or _asked_file(who, "no answer").exists():
+        return None
+    if _was_busy(who):
+        return BUSY
+    if _left(1) < 0.3:
         return None
     entry = _look_up(server)
-    if entry is None:
+    if entry == BUSY:  # where that can't be kept, the gate asks, as for any other reason
+        return BUSY if _keep(who, BUSY, {"at": time.time()}) else None
+    if not isinstance(entry, dict):
+        if entry == LIMITED:
+            _first_time(who, LIMITED)
         _first_time(who, "no answer")
         return None
     cache[server] = entry
@@ -2905,7 +3007,7 @@ def _ask_all(pc, todo: list[tuple[dict, list[str]]], end: float) -> tuple[list, 
                 if pc._says_busy(e):
                     pc._note_busy(e)
                     file_wait()
-            elif not isinstance(e, pc._QueuedError):
+            elif not isinstance(e, pc._QueuedError) and not _our_side(pc, e, True):
                 return
             later.append(item)
             return
@@ -3013,9 +3115,61 @@ def _session(payload: dict) -> str | None:
     return session if isinstance(session, str) and session else None
 
 
+def _tool_of(address: object) -> str:
+    """What an address is of, for telling whether a refusal is about the same tool: a
+    package whatever its release and spelling (also one refused as a dependency,
+    "dep:npm:name@^1.0"), a remote server's host whatever the path."""
+    text = str(address).strip().lower()
+    if "://" in text:
+        with contextlib.suppress(ValueError):
+            return (urllib.parse.urlsplit(text).hostname or text).rstrip(".")
+        return text
+    registry, _, name = text[4 if text.startswith("dep:") else 0:].partition(":")
+    name = re.split(r"(?<=.)@|[=<>~!^;\[\s]", name)[0]
+    return f"{registry}:{re.sub(r'[-_.]+', '-', name) if registry == 'pypi' else name}"
+
+
+def _never_refused(server: str, address: str) -> bool:
+    """Whether nothing on this machine, of any age, says Do not connect for this tool (any
+    release or path of it) or this name. The record of refusals and the answers file must
+    both be whole: without them an earlier Do not connect can't be ruled out."""
+    state, tool = _denied_state(), _tool_of(address)
+    if not address or not state["intact"] or not _WHOLE:
+        return False
+    if any(_tool_of(rid) == tool or server in (seen.get("names") or ())
+           for rid, seen in state["raw"].items()):
+        return False
+    cache = _CALL_CACHE[0] if _CALL_CACHE else {}
+    return not any(_refused_view(entry["id"], {"": entry}) for entry in cache.values()
+                   if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+                   and _tool_of(entry["id"]) == tool)
+
+
+def _only_old(view: dict, record: dict, tool: str | None = None) -> bool:
+    """Whether age is all there is against an answer: it didn't refuse, it covers what is
+    called now (``tool``; None: one of the server's skills), and the gate saw neither its
+    tools nor its skills change since."""
+    if denies(view, _setting("AGENTAVOW_GATE_DENY_BELOW")):
+        return False
+    signed = view.get("tool_digests")
+    if (view.get("skills_state") == NO_SKILLS if tool is None
+            else signed and tool_key(tool) not in signed):
+        return False
+    skills = record.get("last_api_skills")
+    seen = skills.get("state") if isinstance(skills, dict) else None
+    return not _precheck_module()._drifted(
+        {**record, "tool_digests": view.get("tool_digests")}) and (
+            not seen or seen == view.get("skills_state"))
+
+
 def unchecked_decision(server: str, tool: str, why: str, payload: dict, runs: str = "tools",
-                       ids: set | None = None) -> tuple | None:
-    """A server with no usable answer on file: look for one (_answer_now), else ask, and
+                       ids: set | None = None, quiet: str = "") -> tuple | None:
+    """``quiet``: nothing on file speaks against this server, it only has no answer (what is
+    said about that). Then, when it has none because AgentAvow is busy (_our_side), it was
+    never refused and the person wasn't asked about it this session, the call runs with one
+    line per session instead of a question (0.1.95).
+
+    A server with no usable answer on file: look for one (_answer_now), else ask, and
     once a call the person was asked about has run in this session, let its later calls run
     with one quiet note. Every call asks when
     that can't be known: no session ID, no session log Claude Code writes (Codex, Grok
@@ -3035,9 +3189,16 @@ def unchecked_decision(server: str, tool: str, why: str, payload: dict, runs: st
         return None if refused == _EXCEPTED else refused
     knows = session and _HOST == "claude"  # what the person says can be known
     cache = None if moved else _answer_now(server, who, not (knows and _kept(who, "yes")))
-    if cache is not None:
+    if isinstance(cache, dict):
         return (decide_server if runs == "tools" else _decide_skill_of)(
             server, tool, payload, cache)
+    if (cache == BUSY and quiet and session and not _asked_file(who, "was asked").exists()
+            and _never_refused(server, address)):
+        _say(f"AgentAvow gate: MCP '{shown_name(server)}' {quiet}, and AgentAvow is busy or "
+             f"still checking it. Its {runs} run unchecked for now. The check goes on in the "
+             "background, and calls are stopped if the answer is Do not connect.",
+             (who, "busy note"))
+        return None
     when = _question(payload, (who[0], FOR_GOOD, server, never[0]) if never else who) \
         if knows else "each"
     if when == "wait":
@@ -3047,18 +3208,30 @@ def unchecked_decision(server: str, tool: str, why: str, payload: dict, runs: st
             "ask", never_checked_reason(server, tool, never[1], moved, when))
     if when != "run":
         _first_time(who, "was asked")
+        if _asked_file(who, LIMITED).exists():
+            why += WHY_LIMITED
         return "ask", not_graded_reason(server, tool, why, when, _target(server) is not None)
-    if _first_time(who, "note"):
-        _say(f"AgentAvow gate: there is still no answer for MCP '{shown_name(server)}'. You "
-             f"said yes to it this session, so its {runs} run without another question.")
+    _say(f"AgentAvow gate: there is still no answer for MCP '{shown_name(server)}'. You "
+         f"said yes to it this session, so its {runs} run without another question.",
+         (who, "note"))
     return None
 
 
-_SAID: list[str] = []  # this call's notes; decide() prints one, and only without a decision
+NOT_YET = "is not checked yet"
+IS_OLD = "was last checked over 30 days ago"
+# This call's notes, with what each is said once for. decide() prints them, and only without
+# a decision: one that wasn't shown is said at a later call.
+_SAID: list[tuple] = []
 
 
-def _say(message: str) -> None:
-    _SAID.append(message)
+def _say(message: str, once: tuple | None = None) -> None:
+    _SAID.append((message, once))
+
+
+def _first_note(who: tuple, kind: str) -> bool:
+    """_first_time for a line to the person: a file the gate didn't write hides none."""
+    return _keep(who, kind, {}, first=True) or (
+        _kept(who, kind) is None and _keep(who, kind, {}))
 
 
 def _say_the_answer_came(server: str, view: dict, payload: dict) -> None:
@@ -3333,7 +3506,8 @@ def _decide_skill_of(server: str, full: str, payload: dict, cache: dict) -> tupl
                                   {record.get("id")})
     if time.time() - view["signed_at"] > GATE_MAX_SIGNED_AGE:
         return unchecked_decision(name, full, "has an answer on file that is too old to rely on",
-                                  payload, "tools and skills", {record.get("id")})
+                                  payload, "tools and skills", {record.get("id")},
+                                  quiet=IS_OLD if _only_old(view, record) else "")
     if denies(view, _setting("AGENTAVOW_GATE_DENY_BELOW")):
         _remember_denied(view, name)
         if not is_allowed(name, view):
@@ -3419,12 +3593,18 @@ def no_record_decision(server: str, tool: str, payload: dict, cache: dict,
         return None
     if isinstance(entry, dict) and any(k in entry for k in _MARKER_KEYS):
         # Out of date, dated in the future, too far out or for another URL: not a
-        # shape the pre-check writes, so not relied on.
+        # shape the pre-check writes, so not relied on. (One of its own for this address
+        # has only grown old, in a session open for more than a day.)
+        own = (marker_authentic(entry, _allow_key(create=False))
+               and entry.get("id") == (server_id or _address(server)))
         return unchecked_decision(server, tool, "has a placeholder on file in place of an answer "
-                                  "that is out of date or not one AgentAvow wrote", payload, runs)
+                                  "that is out of date or not one AgentAvow wrote", payload, runs,
+                                  quiet=NOT_YET if own else "")
     # A server the pre-check checks, with no record at all: not checked yet. Asked about,
-    # never a silent allow, so removing a record does not let a server through unseen.
-    return unchecked_decision(server, tool, "has no answer on file", payload, runs)
+    # or said in one line while AgentAvow is busy and the record of refusals is whole: never
+    # a silent allow, so removing a record does not let a server through unseen.
+    return unchecked_decision(server, tool, "has no answer on file", payload, runs,
+                              quiet=NOT_YET if entry is None else "")
 
 
 def _with_confirmation(judge, payload: dict) -> tuple | None:
@@ -3478,8 +3658,10 @@ def decide(payload: dict, cache: dict) -> tuple | None:
                 own = (f"AgentAvow: {OWN_FILES_ASK[what]}. Only approve it if you asked for "
                        "this yourself.")
                 result = "ask", f"{own}\n{result[1]}" if result else own
-    if _SAID and not result:  # Claude Code reads one JSON object: the decision or a note
-        print(json.dumps({"systemMessage": _SAID[0]}))
+    if _SAID and not result:  # Claude Code reads one JSON object: the decision or the notes
+        lines = [line for line, once in _SAID if once is None or _first_note(*once)]
+        if lines:
+            print(json.dumps({"systemMessage": "\n".join(dict.fromkeys(lines))}))
     return result
 
 
@@ -3510,7 +3692,8 @@ def decide_server(server: str, tool: str, payload: dict, cache: dict) -> tuple |
                                   ids={record.get("id")})
     if time.time() - view["signed_at"] > GATE_MAX_SIGNED_AGE:
         return unchecked_decision(name, tool, "has an answer on file that is too old to rely on",
-                                  payload, ids={record.get("id")})
+                                  payload, ids={record.get("id")},
+                                  quiet=IS_OLD if _only_old(view, record, tool) else "")
     stored, record = record, view  # decision, score, tier and tool digests as signed
     if denies(record, _setting("AGENTAVOW_GATE_DENY_BELOW")):
         _remember_denied(record, name)
