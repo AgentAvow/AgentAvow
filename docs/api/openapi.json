@@ -24369,6 +24369,80 @@
         ]
       }
     },
+    "/api/v1/account/claims/{claim_id}/badge-check": {
+      "post": {
+        "description": "Look for our badge in the README of a claimed public GitHub repo now. ``badge``:\n``added`` (the image and its link are this repo's), ``none`` (no badge for this repo),\n``link`` (this repo's badge, without a link to its report), ``old_name`` (the repo's old\nname), ``other`` (one other repo's badge), or null when the README couldn't be read.",
+        "operationId": "check_readme_badge_api_v1_account_claims__claim_id__badge_check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "claim_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Claim Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Check Readme Badge",
+        "tags": [
+          "account"
+        ]
+      }
+    },
     "/api/v1/account/claims/{claim_id}/github-confirm": {
       "post": {
         "description": "GitHub's address where the person confirms they administer this claim's repo. For a\npublic repo that isn't a fork; private repos use the GitHub App or a token.",
