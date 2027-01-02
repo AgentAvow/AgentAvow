@@ -10842,6 +10842,88 @@
         "title": "MakerHistoryItem",
         "type": "object"
       },
+      "MakerHistoryPoint": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "certified": {
+            "default": false,
+            "title": "Certified",
+            "type": "boolean"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "definition_changed": {
+            "default": false,
+            "title": "Definition Changed",
+            "type": "boolean"
+          },
+          "first": {
+            "default": false,
+            "title": "First",
+            "type": "boolean"
+          },
+          "trust_score": {
+            "title": "Trust Score",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "trust_score"
+        ],
+        "title": "MakerHistoryPoint",
+        "type": "object"
+      },
+      "MakerHistoryResponse": {
+        "description": "One timeline per tool, the ones that changed last first.",
+        "properties": {
+          "owner": {
+            "title": "Owner",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "timelines": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MakerTimeline"
+            },
+            "title": "Timelines",
+            "type": "array"
+          },
+          "tools_total": {
+            "default": 0,
+            "title": "Tools Total",
+            "type": "integer"
+          },
+          "with_history": {
+            "default": 0,
+            "title": "With History",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "owner",
+          "state"
+        ],
+        "title": "MakerHistoryResponse",
+        "type": "object"
+      },
       "MakerLinks": {
         "properties": {
           "github": {
@@ -10868,6 +10950,248 @@
           }
         },
         "title": "MakerLinks",
+        "type": "object"
+      },
+      "MakerProfileEdit": {
+        "description": "What the page shows from now on. An empty field shows nothing.",
+        "properties": {
+          "line": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "npm": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Npm"
+          },
+          "photo": {
+            "default": true,
+            "title": "Photo",
+            "type": "boolean"
+          },
+          "website": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Website"
+          }
+        },
+        "title": "MakerProfileEdit",
+        "type": "object"
+      },
+      "MakerProfileForm": {
+        "properties": {
+          "can_edit": {
+            "default": false,
+            "title": "Can Edit",
+            "type": "boolean"
+          },
+          "edited": {
+            "default": false,
+            "title": "Edited",
+            "type": "boolean"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "no_answer": {
+            "default": false,
+            "title": "No Answer",
+            "type": "boolean"
+          },
+          "npm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Npm"
+          },
+          "photo": {
+            "default": true,
+            "title": "Photo",
+            "type": "boolean"
+          },
+          "photo_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Photo Url"
+          },
+          "reconnect": {
+            "default": false,
+            "title": "Reconnect",
+            "type": "boolean"
+          },
+          "shown": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MakerProfileInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "website": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Website"
+          }
+        },
+        "title": "MakerProfileForm",
+        "type": "object"
+      },
+      "MakerProfileHide": {
+        "properties": {
+          "hidden": {
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "reason": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hidden"
+        ],
+        "title": "MakerProfileHide",
+        "type": "object"
+      },
+      "MakerProfileInfo": {
+        "description": "What a claimed maker says about themselves (src/maker_profiles.py): plain text and\nhttps addresses, written by them or on their public GitHub profile.",
+        "properties": {
+          "line": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "npm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Npm"
+          },
+          "photo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Photo"
+          },
+          "website": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Website"
+          }
+        },
+        "title": "MakerProfileInfo",
         "type": "object"
       },
       "MakerProof": {
@@ -10914,8 +11238,43 @@
             ],
             "title": "Claimed Since"
           },
+          "copies": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MakerTool"
+            },
+            "title": "Copies",
+            "type": "array"
+          },
+          "copies_do_not_connect": {
+            "default": 0,
+            "title": "Copies Do Not Connect",
+            "type": "integer"
+          },
+          "copies_total": {
+            "default": 0,
+            "title": "Copies Total",
+            "type": "integer"
+          },
           "counts": {
             "$ref": "#/components/schemas/MakerCounts"
+          },
+          "first_checks_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Checks Since"
+          },
+          "first_checks_total": {
+            "default": 0,
+            "title": "First Checks Total",
+            "type": "integer"
           },
           "history": {
             "default": [],
@@ -10954,6 +11313,21 @@
             ],
             "title": "Page Title"
           },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MakerProfileInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile_on_github": {
+            "default": false,
+            "title": "Profile On Github",
+            "type": "boolean"
+          },
           "proofs": {
             "default": [],
             "items": {
@@ -10987,6 +11361,75 @@
           "counts"
         ],
         "title": "MakerResponse",
+        "type": "object"
+      },
+      "MakerTimeline": {
+        "properties": {
+          "certified": {
+            "default": false,
+            "title": "Certified",
+            "type": "boolean"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "earlier": {
+            "default": false,
+            "title": "Earlier",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "page_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Path"
+          },
+          "points": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MakerHistoryPoint"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          },
+          "trust_score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trust Score"
+          }
+        },
+        "required": [
+          "name",
+          "surface"
+        ],
+        "title": "MakerTimeline",
         "type": "object"
       },
       "MakerTool": {
@@ -11104,6 +11547,45 @@
           "surface"
         ],
         "title": "MakerTool",
+        "type": "object"
+      },
+      "MakerWatches": {
+        "description": "How many of a maker's checked tools this account watches.",
+        "properties": {
+          "email_on": {
+            "title": "Email On",
+            "type": "boolean"
+          },
+          "email_unconfirmed": {
+            "title": "Email Unconfirmed",
+            "type": "boolean"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "integer"
+          },
+          "tools": {
+            "title": "Tools",
+            "type": "integer"
+          },
+          "watching": {
+            "title": "Watching",
+            "type": "integer"
+          },
+          "yours": {
+            "title": "Yours",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tools",
+          "watching",
+          "paused",
+          "yours",
+          "email_on",
+          "email_unconfirmed"
+        ],
+        "title": "MakerWatches",
         "type": "object"
       },
       "MarketingDashboardResponse": {
@@ -24371,7 +24853,7 @@
     },
     "/api/v1/account/claims/{claim_id}/badge-check": {
       "post": {
-        "description": "Look for our badge in the README of a claimed public GitHub repo now. ``badge``:\n``added`` (the image and its link are this repo's), ``none`` (no badge for this repo),\n``link`` (this repo's badge, without a link to its report), ``old_name`` (the repo's old\nname), ``other`` (one other repo's badge), or null when the README couldn't be read.",
+        "description": "Look for our badge in the README of a claimed public GitHub repo now. ``badge``:\n``added`` (the image and its link are this repo's), ``none`` (no badge for this repo),\n``link`` (this repo's badge, without a link to its report), ``old_name`` (the repo's old\nname), ``other`` (one other repo's badge), or null when the README couldn't be read.\n``auto``: My tools looks by itself, as it opens (``open``), when the owner comes back to it\n(``back``), and for the last time after that (``last``). Null then also means that we can't\nsay yet. The owner gets one in-app notification, the first time the badge is found.",
         "operationId": "check_readme_badge_api_v1_account_claims__claim_id__badge_check_post",
         "parameters": [
           {
@@ -24382,6 +24864,27 @@
               "format": "uuid",
               "title": "Claim Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "auto",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "open",
+                    "back",
+                    "last"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Auto"
             }
           },
           {
@@ -25836,6 +26339,204 @@
           }
         ],
         "summary": "Disconnect",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/maker-profile/{owner}": {
+      "delete": {
+        "description": "Forget what was saved: the page shows the public GitHub profile again, read now.",
+        "operationId": "reset_maker_profile_api_v1_account_maker_profile__owner__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MakerProfileForm"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reset Maker Profile",
+        "tags": [
+          "account"
+        ]
+      },
+      "get": {
+        "description": "What a maker's page says about its maker, to edit. ``can_edit`` is false, and nothing\nelse is filled in, for anyone GitHub didn't confirm as the account's owner (an\norganization: an active admin who connected the GitHub App).",
+        "operationId": "get_maker_profile_api_v1_account_maker_profile__owner__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MakerProfileForm"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Maker Profile",
+        "tags": [
+          "account"
+        ]
+      },
+      "put": {
+        "description": "Save the name, line, website, npm user name and whether the photo shows. Plain text\nand public https addresses only (422 says which field and why). Other admins of the same\norganization edit the same profile.",
+        "operationId": "put_maker_profile_api_v1_account_maker_profile__owner__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MakerProfileEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MakerProfileForm"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Maker Profile",
         "tags": [
           "account"
         ]
@@ -31138,6 +31839,83 @@
         ]
       }
     },
+    "/api/v1/admin/makers/{owner}/profile": {
+      "put": {
+        "description": "Take a maker's name, line, photo and links off their page, or put them back. The tools\nand their answers stay. Full admins only; audited.",
+        "operationId": "hide_maker_profile_api_v1_admin_makers__owner__profile_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MakerProfileHide"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Hide Maker Profile Api V1 Admin Makers  Owner  Profile Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Hide Maker Profile",
+        "tags": [
+          "account",
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/marketing/activity": {
       "get": {
         "description": "Get recent marketing bot activity grouped by status.",
@@ -33925,6 +34703,75 @@
           }
         ],
         "summary": "Traffic Metrics",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/metrics/visitors": {
+      "get": {
+        "description": "Visits, website installs and checks per UTC day (today included, last), people first\nand automated traffic apart, with the day each split counts from (``counted_from``; null\nvalues before it), and the kinds of visitor behind the last 24 hours' requests. Counts\nonly. Admin or read-only admin viewer.",
+        "operationId": "visitor_metrics_api_v1_admin_metrics_visitors_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 190,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Visitor Metrics Api V1 Admin Metrics Visitors Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Visitor Metrics",
         "tags": [
           "admin"
         ]
@@ -58642,7 +59489,7 @@
     },
     "/api/v1/public/makers/{owner}": {
       "get": {
-        "description": "Every catalog tool by one maker (a GitHub owner or an npm scope): each tool's\nanswer, trust score, adoption score, Certified mark and claim state, the maker's\nproofs of ownership, and the newest answer and score changes. A maker with no\ntools answers 200 with ``state: unknown``.",
+        "description": "Every catalog tool by one maker (a GitHub owner or an npm scope): each tool's\nanswer, trust score, adoption score, Certified mark and claim state, the maker's\nproofs of ownership, and the newest answer and score changes. Forks of other people's\nrepos are listed apart (``copies``) and in no count. A maker with no tools answers 200\nwith ``state: unknown``.",
         "operationId": "get_maker_api_v1_public_makers__owner__get",
         "parameters": [
           {
@@ -58693,6 +59540,55 @@
           }
         },
         "summary": "Get Maker",
+        "tags": [
+          "public"
+        ]
+      }
+    },
+    "/api/v1/public/makers/{owner}/history": {
+      "get": {
+        "description": "The recorded checks of a maker's own listed tools, one timeline per tool: the 20 that\nchanged last, each with its newest 30 checks where the trust score or the signed tool\ndefinition changed. ``decision`` is null where the answer wasn't recorded. Forks of\nother people's repos are left out. A maker with no tools answers 200 with\n``state: unknown``.",
+        "operationId": "get_maker_history_api_v1_public_makers__owner__history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MakerHistoryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Not a GitHub owner or npm scope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "The history can't be read right now"
+          }
+        },
+        "summary": "Get Maker History",
         "tags": [
           "public"
         ]
@@ -67738,6 +68634,220 @@
           }
         ],
         "summary": "Add Watch",
+        "tags": [
+          "watches"
+        ]
+      }
+    },
+    "/api/v1/watches/maker/{owner}": {
+      "delete": {
+        "description": "Stop watching a maker's tools. A paused watch stays paused, and the account's own\ntools (a verified claim) stay watched.",
+        "operationId": "unwatch_maker_api_v1_watches_maker__owner__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MakerWatches"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Not a maker name"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Unwatch Maker",
+        "tags": [
+          "watches"
+        ]
+      },
+      "get": {
+        "description": "How many of a maker's own checked tools the account watches now.",
+        "operationId": "maker_watches_api_v1_watches_maker__owner__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MakerWatches"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Not a maker name"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Maker Watches",
+        "tags": [
+          "watches"
+        ]
+      },
+      "post": {
+        "description": "\"Watch this maker's tools\", signed in, for an account whose address is proven already.\nA watch the person paused stays paused. Tools the maker adds later are not watched by\nthis. The first re-scan sets each baseline.",
+        "operationId": "watch_maker_api_v1_watches_maker__owner__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          },
+          {
+            "description": "Optional. Send a unique value (1-255 printable ASCII characters) to make a retry safe: a repeat with the same key and request gets the first answer again, with `Idempotent-Replayed: true`, for 24 hours. The same key with a different request answers 422, and a repeat while the first still runs answers 409 with Retry-After. Honoured for callers with an API key or access token; an anonymous request ignores it. See docs/adr/0007-idempotency-key.md.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MakerWatches"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Not a maker name, or no checked tools"
+          },
+          "403": {
+            "description": "The account's email address isn't confirmed"
+          },
+          "409": {
+            "description": "Too many watches on"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Watch Maker",
         "tags": [
           "watches"
         ]
