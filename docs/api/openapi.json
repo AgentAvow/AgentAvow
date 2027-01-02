@@ -10932,6 +10932,28 @@
             "title": "Owner",
             "type": "string"
           },
+          "page_description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Description"
+          },
+          "page_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Title"
+          },
           "proofs": {
             "default": [],
             "items": {
@@ -17930,6 +17952,12 @@
             "title": "Decision",
             "type": "string"
           },
+          "kept_warning": {
+            "default": false,
+            "description": "A Do not connect that stays after its tool was taken down. Show it also when the tool can't be found any more.",
+            "title": "Kept Warning",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -24212,7 +24240,7 @@
     },
     "/api/v1/account/claims/github-found": {
       "post": {
-        "description": "The public repos GitHub says you run: the ones AgentAvow already checks first, each\nwith its answer, and whether you have claimed it.",
+        "description": "The public repos GitHub says you run: the ones AgentAvow already checks first, each\nwith its answer, and whether you have claimed it. ``needs_again``: your claim is of another\nrepo that had this name, or says it is private, so it has to be claimed anew.",
         "operationId": "read_github_found_api_v1_account_claims_github_found_post",
         "parameters": [
           {
@@ -24406,7 +24434,7 @@
     },
     "/api/v1/account/claims/{claim_id}/publish": {
       "post": {
-        "description": "List a verified NON-GitHub claim (npm/pypi/mcp/skill) in the public browse\ncatalog under its real surface. A claim lists itself when it becomes\nverified; this is the owner's way to list it again after Unlist,\nor when the automatic listing's scan failed. GitHub public repos are listed on\nclaim; private GitHub repos use /private-report/.../publish.",
+        "description": "List a verified claim (a public GitHub repo, npm/pypi/mcp/skill) in the public browse\ncatalog under its real surface. A claim lists itself when it becomes\nverified; this is the owner's way to list it again after Unlist,\nor when the automatic listing's scan failed. A GitHub repo is listed only when GitHub\nsays, now, that it is public; ``checking`` true means its check is still running and\nlists it when done. An Unlist pressed while this runs wins. ``kept_warning`` true: an\nearlier Do not connect stays, because no check has replaced it, and the tool isn't\nlisted. ``detail`` says what to tell the owner, when there is something. Private GitHub\nrepos use /private-report/.../publish.",
         "operationId": "publish_claim_api_v1_account_claims__claim_id__publish_post",
         "parameters": [
           {
@@ -24480,7 +24508,7 @@
     },
     "/api/v1/account/claims/{claim_id}/unpublish": {
       "post": {
-        "description": "Withdraw a claimed non-GitHub tool from the public catalog (delete its\ncommunity_scans row). Idempotent. The claim + its watch stay. Unlist always wins\nover the automatic listing: a queued one is cancelled, one already running\nremoves its row when it sees this (``auto_list_claim``), and a claim verified\nlater is never listed by itself.",
+        "description": "Withdraw a claimed non-GitHub tool from the public catalog (delete its\ncommunity_scans row; a Do not connect stays, with its date and without findings).\nIdempotent. The claim + its watch stay. Unlist always wins\nover the automatic listing: a queued one is cancelled, one already running\nremoves its row when it sees this (``auto_list_claim``), and a claim verified\nlater is never listed by itself.",
         "operationId": "unpublish_claim_api_v1_account_claims__claim_id__unpublish_post",
         "parameters": [
           {
@@ -25926,7 +25954,7 @@
     },
     "/api/v1/account/private-report/{owner}/{repo}/publish": {
       "post": {
-        "description": "Owner opt-in (\"Make this report public\"): publish a connected private repo's\nstored answer and findings to the public catalog + search. Unlike a one-time\ntoken check (which keeps nothing and re-scans with a token), this publishes the\nALREADY-STORED App scan result — no token needed. Makes the repo's grade + name\npublic; the owner's explicit choice, and the ONLY way a private repo's report is\never listed (no claim or scan path publishes one by itself). Needs a verified\nclaim on the repo.",
+        "description": "Owner opt-in (\"List it\"): publish a connected private repo's\nstored answer and findings to the public catalog + search. Unlike a one-time\ntoken check (which keeps nothing and re-scans with a token), this publishes the\nALREADY-STORED App scan result — no token needed. Makes the repo's grade + name\npublic; the owner's explicit choice, and the ONLY way a private repo's report is\never listed (no claim or scan path publishes one by itself). Needs a verified\nclaim on the repo.",
         "operationId": "publish_private_report_api_v1_account_private_report__owner___repo__publish_post",
         "parameters": [
           {
